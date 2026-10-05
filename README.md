@@ -32,6 +32,7 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 |---|---|
 | `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Files, Claude, Terminal (où qu'ils soient) |
 | `Ctrl+P` | Rechercher un fichier (sans requête : fichiers récents) |
+| `Ctrl+T` | Rechercher un symbole dans le projet (classe, méthode, fonction) |
 | `Ctrl+S` | Enregistrer |
 | `Ctrl+W` | Fermer l'onglet |
 | `Ctrl+O` | Ouvrir un dossier |
@@ -82,6 +83,9 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
   - `auto` : dès qu'un fichier du langage est ouvert.
   - `off` : aucun serveur.
   - **Mise en veille** : un serveur sans interaction depuis `idle_stop_minutes` (15 par défaut, 0 = jamais) est arrêté ; le prochain geste le relance. Ses diagnostics disparaissent avec lui.
+- **Problèmes** (panneau du bas, déplaçable) : tous les diagnostics des serveurs actifs, regroupés par fichier, filtrables par gravité ; un clic ouvre le fichier à la ligne. Pastille = erreurs + avertissements.
+- **Symboles du projet** (`Ctrl+T`) : recherche `workspace/symbol` sur tous les serveurs actifs ; l'ouvrir réveille les serveurs des langages des onglets ouverts (geste de l'utilisateur).
+- Le journal de chaque serveur indique la raison de son démarrage (clic dans l'éditeur, ouverture d'un fichier, menu, etc.).
 - Indicateur d'état à droite de la barre d'onglets (actif, en veille, désactivé) : démarrer, mettre en veille, redémarrer, changer de mode, afficher le journal.
 - Client LSP propre à IDEuh (`src/lib/lsp/`) : celui fourni avec Monaco 0.57 démarre les serveurs sans dossier de projet et met les URI en minuscules (chemins faux sous Linux).
 

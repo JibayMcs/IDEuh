@@ -62,9 +62,10 @@ export default function EditorArea() {
     addClaudeAction(diff);
     // Analyse « à la demande » : un clic ou une frappe dans un fichier l'active (et la garde éveillée).
     for (const ed of [editor, diff.getModifiedEditor()]) {
-      const touch = () => activateFor(ed.getModel()?.uri.scheme === "file" ? ed.getModel()!.getLanguageId() : undefined);
-      ed.onMouseDown(touch);
-      ed.onKeyDown(touch);
+      const touch = (what: string) => () =>
+        activateFor(ed.getModel()?.uri.scheme === "file" ? ed.getModel()!.getLanguageId() : undefined, what);
+      ed.onMouseDown(touch("clic dans l'éditeur"));
+      ed.onKeyDown(touch("frappe dans l'éditeur"));
     }
     // Fichier déjà affiché : on déplace simplement le curseur.
     setRevealHandler((path, range) => {
@@ -264,7 +265,7 @@ export default function EditorArea() {
                 }}
                 onClick={() => {
                 setState("activeTab", tab.id);
-                activateFor(languageFor(tab.path));
+                activateFor(languageFor(tab.path), "clic sur un onglet");
               }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -337,6 +338,9 @@ export default function EditorArea() {
                 </div>
                 <div>
                   <kbd>Ctrl</kbd>+<kbd>P</kbd> Rechercher un fichier
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>T</kbd> Rechercher un symbole
                 </div>
                 <div>
                   <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd> Nouvelle conversation

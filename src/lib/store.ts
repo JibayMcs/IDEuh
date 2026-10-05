@@ -36,8 +36,8 @@ export type TreeEdit = { kind: "create"; dir: string; isDir: boolean } | { kind:
 /** Zones d'ancrage des panneaux, autour de l'éditeur. */
 export type ZoneId = "left" | "right" | "bottom";
 /** Panneaux déplaçables d'une zone à l'autre. */
-export type ViewId = "files" | "changes" | "claude" | "terminal";
-export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal"];
+export type ViewId = "files" | "changes" | "claude" | "terminal" | "problems";
+export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal", "problems"];
 const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
 
 export interface Layout {
@@ -65,8 +65,8 @@ const defaultLayout = (): Layout => ({
   showLeft: true,
   showRight: true,
   showBottom: true,
-  zones: { left: ["files", "changes"], right: ["claude"], bottom: ["terminal"] },
-  collapsed: {},
+  zones: { left: ["files", "changes"], right: ["claude"], bottom: ["terminal", "problems"] },
+  collapsed: { problems: true },
   weights: { files: 2, changes: 1 },
   conversationsHeight: 180,
   conversationsCollapsed: false,
@@ -77,9 +77,16 @@ function loadLayout(): Layout {
   try {
     const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}");
     const layout: Layout = { ...base, ...saved };
-    // Chaque panneau doit apparaître exactement une fois (mise en page ancienne ou corrompue).
+    // Mise en page corrompue (panneau inconnu ou en double) : on repart de zéro.
     const placed = Object.values(layout.zones ?? {}).flat();
-    if (placed.length !== VIEWS.length || VIEWS.some((v) => !placed.includes(v))) layout.zones = base.zones;
+    if (placed.some((v) => !VIEWS.includes(v)) || new Set(placed).size !== placed.length) return base;
+    // Panneaux ajoutés depuis : placés en bas et repliés, sans toucher au reste.
+    for (const v of VIEWS) {
+      if (!placed.includes(v)) {
+        layout.zones = { ...layout.zones, bottom: [...layout.zones.bottom, v] };
+        layout.collapsed = { ...layout.collapsed, [v]: true };
+      }
+    }
     return layout;
   } catch {
     return base;

@@ -8,7 +8,9 @@ import { api } from "../api";
 import { openDocument } from "../documents";
 import { monaco } from "../monaco";
 import { settings } from "../settings";
-import { LanguageClient, type ClientStatus } from "./client";
+import { LanguageClient, type ClientStatus, type ProjectSymbol } from "./client";
+import type { LspDiagnostic } from "./convert";
+import type { CancellationToken } from "./jsonrpc";
 
 export interface ComponentStatus {
   id: string;
@@ -53,9 +55,18 @@ interface LspStore {
   /** Propositions d'installation refusées (« Pas maintenant »), pour la session. */
   dismissed: Record<string, boolean>;
   logs: Record<string, string[]>;
+  /** Diagnostics publiés, par langage puis par fichier (panneau « Problèmes »). */
+  problems: Record<string, Record<string, LspDiagnostic[]>>;
 }
 
-export const [lsp, setLsp] = createStore<LspStore>({ languages: [], status: {}, installing: {}, dismissed: {}, logs: {} });
+export const [lsp, setLsp] = createStore<LspStore>({
+  languages: [],
+  status: {},
+  installing: {},
+  dismissed: {},
+  logs: {},
+  problems: {},
+});
 
 /** Fonctions fournies par l'application (évite une dépendance circulaire avec le store). */
 export interface LspAppBridge {
@@ -116,6 +127,15 @@ function hostFor(lang: string) {
     notify: (m: string) => bridge?.notify(m),
     status: (s: ClientStatus) => setLsp("status", lang, { ...s }),
     log: (line: string) => log(lang, line),
+    diagnostics: (path: string, list: LspDiagnostic[]) =>
+      setLsp(
+        produce((s) => {
+          const byFile = (s.problems[lang] ??= {});
+          if (list.length) byFile[path] = list;
+          else delete byFile[path];
+        }),
+      ),
+    clearDiagnostics: () => setLsp("problems", lang, undefined!),
   };
 }
 
@@ -128,8 +148,9 @@ export function isRunning(id: string): boolean {
   return clients.has(id);
 }
 
-function startClient(l: LanguageStatus) {
+function startClient(l: LanguageStatus, reason: string) {
   if (!root || clients.has(l.id) || settings.analysis.mode === "off") return;
+  log(l.id, `Démarrage du serveur : ${reason}`);
   lastActivity.set(l.id, Date.now());
   const client = new LanguageClient({ id: l.id, name: l.name, monaco: l.monaco }, hostFor(l.id));
   clients.set(l.id, client);
@@ -149,19 +170,19 @@ async function stopClient(id: string, message: string) {
 function ensureFor(model: monaco.editor.ITextModel) {
   if (model.uri.scheme !== "file" || settings.analysis.mode !== "auto") return;
   const l = languageForMonaco(model.getLanguageId());
-  if (l && canStart(l)) startClient(l);
+  if (l && canStart(l)) startClient(l, "mode automatique, fichier ouvert");
 }
 
 /**
  * L'utilisateur interagit avec un fichier (clic, frappe) : on démarre l'analyse de son
  * langage si besoin (mode « à la demande ») et on repousse sa mise en veille.
  */
-export function activateFor(monacoId: string | undefined) {
+export function activateFor(monacoId: string | undefined, reason = "interaction avec un fichier") {
   if (!monacoId || settings.analysis.mode === "off") return;
   const l = languageForMonaco(monacoId);
   if (!l) return;
   lastActivity.set(l.id, Date.now());
-  if (canStart(l)) startClient(l);
+  if (canStart(l)) startClient(l, reason);
 }
 
 /** Un geste de l'utilisateur ouvre ce fichier (arbre, Ctrl+P, onglet, navigation…). */
@@ -171,7 +192,7 @@ export function markUserIntent(path: string) {
 
 /** L'éditeur affiche le fichier : si son ouverture venait de l'utilisateur, on active l'analyse. */
 export function consumeUserIntent(path: string, monacoId: string) {
-  if (userIntents.delete(path)) activateFor(monacoId);
+  if (userIntents.delete(path)) activateFor(monacoId, `ouverture de ${path.split("/").pop()} par l'utilisateur`);
 }
 
 /** Menu de l'indicateur : démarrer tout de suite, ou mettre en veille. */
@@ -179,7 +200,7 @@ export function startLanguageNow(id: string) {
   const l = lsp.languages.find((x) => x.id === id);
   if (l && canStart(l)) {
     lastActivity.set(id, Date.now());
-    startClient(l);
+    startClient(l, "« Démarrer l'analyse » (menu)");
   }
 }
 
@@ -222,6 +243,7 @@ export async function stopLsp() {
   clients.clear();
   await Promise.all(all.map((c) => c.stop()));
   setLsp("status", reconcile({}));
+  setLsp("problems", reconcile({}));
   root = null;
 }
 
@@ -233,7 +255,7 @@ export async function restartLanguage(id: string) {
   await refreshToolchain();
   const l = lsp.languages.find((x) => x.id === id);
   if (l && canStart(l) && monaco.editor.getModels().some((m) => m.uri.scheme === "file" && l.monaco.includes(m.getLanguageId()))) {
-    startClient(l);
+    startClient(l, "redémarrage");
   }
 }
 
@@ -282,6 +304,19 @@ export function dismissOffer(id: string) {
 
 export function clearInstallError(id: string) {
   setLsp("installing", id, undefined!);
+}
+
+/** Ctrl+T : symboles de tout le projet, auprès de chaque serveur actif. */
+export async function searchSymbols(query: string, token?: CancellationToken): Promise<Array<ProjectSymbol & { language: string }>> {
+  const results = await Promise.all(
+    [...clients.entries()].map(async ([id, c]) => (await c.workspaceSymbols(query, token).catch(() => [])).map((s) => ({ ...s, language: id }))),
+  );
+  return results.flat();
+}
+
+/** Nombre de serveurs actifs (pour expliquer un résultat vide). */
+export function runningCount(): number {
+  return [...clients.values()].filter((c) => c.running).length;
 }
 
 /** Après un enregistrement depuis l'éditeur. */

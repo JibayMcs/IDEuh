@@ -15,6 +15,7 @@ import { createViewBodies, DockProvider, Zone } from "./Dock";
 import EditorArea from "./EditorArea";
 import { openPreferences } from "./Preferences";
 import { openQuickOpen } from "./QuickOpen";
+import { openSymbolSearch } from "./SymbolSearch";
 import ResizeHandle from "./ResizeHandle";
 
 /** Raccourcis globaux. Les combinaisons Ctrl ne s'appliquent pas dans un terminal (Ctrl+S, Ctrl+W… y ont un sens). */
@@ -30,6 +31,7 @@ function useShortcuts() {
     else if (e.ctrlKey && e.shiftKey && key === "n") void newConversation();
     else if (e.ctrlKey && !e.shiftKey && key === ",") openPreferences();
     else if (e.ctrlKey && !e.shiftKey && key === "p") openQuickOpen();
+    else if (e.ctrlKey && !e.shiftKey && key === "t" && !inTerminal) openSymbolSearch();
     else if (e.ctrlKey && e.shiftKey && key === "t") {
       addTerminal();
       showView("terminal");

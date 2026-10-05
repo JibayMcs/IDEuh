@@ -141,6 +141,7 @@ const VIEW_NAME: Record<ViewId, string> = {
   changes: "Changes",
   claude: "Claude",
   terminal: "Terminal",
+  problems: "Problèmes",
 };
 const ZONE_FILL: Record<ZoneId, { x: number; y: number; width: number; height: number }> = {
   left: { x: 1.5, y: 2.5, width: 4.5, height: 11 },

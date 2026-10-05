@@ -27,6 +27,19 @@ export interface ClientHost {
   notify(message: string): void;
   status(s: ClientStatus): void;
   log(line: string): void;
+  /** Diagnostics publiés pour un fichier (liste vide = plus de problème). */
+  diagnostics(path: string, list: cv.LspDiagnostic[]): void;
+  /** Le serveur s'arrête : ses diagnostics ne valent plus rien. */
+  clearDiagnostics(): void;
+}
+
+/** Symbole trouvé dans le projet (Ctrl+T). */
+export interface ProjectSymbol {
+  name: string;
+  kind: number;
+  container?: string;
+  path: string;
+  range?: monaco.IRange;
 }
 
 export interface LanguageDef {
@@ -151,6 +164,8 @@ export class LanguageClient {
   }
 
   private teardown() {
+    this.diagnostics.clear();
+    this.host.clearDiagnostics();
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
     for (const { model, subs } of this.opened.values()) {
@@ -196,6 +211,26 @@ export class LanguageClient {
     if (known) monaco.editor.setModelMarkers(model, this.owner, known.map(cv.toMarker));
   }
 
+  /** Recherche de symboles dans tout le projet (`workspace/symbol`). */
+  async workspaceSymbols(query: string, token?: CancellationToken): Promise<ProjectSymbol[]> {
+    if (!this.caps.workspaceSymbolProvider || this.conn?.isClosed !== false) return [];
+    const r: any[] | null = await this.req("workspace/symbol", { query }, token);
+    return (r ?? [])
+      .filter((s) => s.location?.uri)
+      .map((s) => ({
+        name: s.name,
+        kind: s.kind,
+        container: s.containerName,
+        path: cv.uriToPath(s.location.uri),
+        // WorkspaceSymbol (LSP 3.17) peut omettre la plage : on ouvrira le fichier en haut.
+        range: s.location.range ? cv.fromRange(s.location.range) : undefined,
+      }));
+  }
+
+  get running() {
+    return this.conn?.isClosed === false;
+  }
+
   didSave(path: string) {
     const uri = cv.pathToUri(path);
     const doc = this.opened.get(uri);
@@ -229,6 +264,7 @@ export class LanguageClient {
     c.onNotification("textDocument/publishDiagnostics", (p: { uri: string; diagnostics: cv.LspDiagnostic[] }) => {
       const path = cv.uriToPath(p.uri);
       this.diagnostics.set(path, p.diagnostics);
+      this.host.diagnostics(path, p.diagnostics);
       const model = monaco.editor.getModel(monaco.Uri.file(path));
       if (model) monaco.editor.setModelMarkers(model, this.owner, p.diagnostics.map(cv.toMarker));
     });

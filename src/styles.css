@@ -1482,3 +1482,72 @@ body.dragging * {
   position: relative;
   z-index: 20;
 }
+
+/* Panneau « Problèmes » */
+.problems-file .badge {
+  margin-left: auto;
+}
+.problems-item {
+  padding-left: 30px;
+  gap: 6px;
+}
+.problems-message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.problems-item .tree-dim {
+  flex-shrink: 0;
+}
+.problems .codicon {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.sev-1 {
+  color: var(--git-conflicted);
+}
+.sev-2 {
+  color: #e0a030;
+}
+.sev-3,
+.sev-4 {
+  color: var(--git-modified);
+}
+.problems-filters {
+  gap: 2px;
+}
+.problems-filters .filter-btn {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  background: none;
+  border: 1px solid transparent;
+  padding: 1px 5px;
+  color: var(--text-dim);
+  opacity: 0.55;
+}
+.problems-filters .filter-btn.on {
+  opacity: 1;
+  border-color: var(--border-soft);
+}
+.problems-filters .codicon {
+  font-size: 13px;
+}
+.problems-filters .codicon-error {
+  color: var(--git-conflicted);
+}
+.problems-filters .codicon-warning {
+  color: #e0a030;
+}
+.qo-item .codicon {
+  align-self: center;
+  flex-shrink: 0;
+  color: var(--git-modified);
+}
+.qo-path {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
