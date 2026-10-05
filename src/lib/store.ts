@@ -1,6 +1,7 @@
 /* @refresh reload */
 import { createEffect, createMemo, createRoot } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -54,6 +55,8 @@ export interface Layout {
   showBottom: boolean;
   /** Panneaux de chaque zone, dans l'ordre d'affichage. */
   zones: Record<ZoneId, ViewId[]>;
+  /** Panneaux masqués (menu Afficher) : ils gardent leur place dans `zones` pour y revenir. */
+  hidden: Partial<Record<ViewId, boolean>>;
   collapsed: Partial<Record<ViewId, boolean>>;
   /** Part de l'espace de la zone occupée par chaque panneau déplié. */
   weights: Partial<Record<ViewId, number>>;
@@ -71,17 +74,20 @@ const defaultLayout = (): Layout => ({
   showRight: true,
   showBottom: true,
   zones: { left: ["files", "changes", "search"], right: ["claude"], bottom: ["terminal", "problems", "history"] },
+  hidden: {},
   collapsed: { problems: true, history: true, search: true },
   weights: { files: 2, changes: 1 },
   conversationsHeight: 180,
   conversationsCollapsed: false,
 });
 
-function loadLayout(): Layout {
+/** Disposition enregistrée → disposition valide (panneaux ajoutés depuis, fichier abîmé…). */
+function normalizeLayout(saved: unknown): Layout {
   const base = defaultLayout();
   try {
-    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}");
-    const layout: Layout = { ...base, ...saved };
+    if (!saved || typeof saved !== "object") return base;
+    const layout: Layout = { ...base, ...(saved as Partial<Layout>) };
+    layout.hidden = { ...(layout.hidden ?? {}) };
     // Mise en page corrompue (panneau inconnu ou en double) : on repart de zéro.
     const placed = Object.values(layout.zones ?? {}).flat();
     if (placed.some((v) => !VIEWS.includes(v)) || new Set(placed).size !== placed.length) return base;
@@ -96,6 +102,40 @@ function loadLayout(): Layout {
   } catch {
     return base;
   }
+}
+
+function loadLayout(): Layout {
+  try {
+    return normalizeLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "null"));
+  } catch {
+    return defaultLayout();
+  }
+}
+
+/** Le fichier de disposition a été lu : on peut l'écrire sans écraser son contenu. */
+let layoutLoaded = false;
+
+/**
+ * Charge `~/.config/ideuh/layout.json` (à appeler avant d'afficher l'espace de travail).
+ * Sans fichier, la disposition du stockage local est reprise puis enregistrée dans le fichier.
+ */
+export async function initLayout() {
+  try {
+    const saved = await invoke<unknown>("layout_load");
+    if (saved) setState("layout", reconcile(normalizeLayout(saved)));
+  } catch (e) {
+    console.warn("Disposition non chargée", e);
+  }
+  layoutLoaded = true;
+  saveLayoutSoon();
+}
+
+let layoutTimer: number | undefined;
+function saveLayoutSoon() {
+  if (!layoutLoaded) return;
+  clearTimeout(layoutTimer);
+  const layout = JSON.parse(JSON.stringify(state.layout));
+  layoutTimer = window.setTimeout(() => void invoke("layout_save", { layout }).catch((e) => console.warn(e)), 400);
 }
 
 interface State {
@@ -154,7 +194,12 @@ export const changeByPath = createRoot(() =>
 );
 
 createRoot(() => {
-  createEffect(() => localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...state.layout })));
+  createEffect(() => {
+    // Lecture profonde : l'effet suit aussi zones, poids, panneaux masqués…
+    const json = JSON.stringify(state.layout);
+    localStorage.setItem(LAYOUT_KEY, json);
+    saveLayoutSoon();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -604,25 +649,42 @@ export function zoneOf(view: ViewId): ZoneId {
   return (Object.keys(state.layout.zones) as ZoneId[]).find((z) => state.layout.zones[z].includes(view)) ?? "left";
 }
 
-export function zoneShown(zone: ZoneId): boolean {
-  return state.layout[SHOW_KEY[zone]] && state.layout.zones[zone].length > 0;
+/** Panneaux d'une zone qui ne sont pas masqués (ceux qu'on dessine). */
+export function visibleViews(zone: ZoneId): ViewId[] {
+  return state.layout.zones[zone].filter((v) => !state.layout.hidden[v]);
 }
 
-/** Le contenu du panneau est à l'écran (zone affichée, panneau déplié). */
+export function zoneShown(zone: ZoneId): boolean {
+  return state.layout[SHOW_KEY[zone]] && visibleViews(zone).length > 0;
+}
+
+/** Le contenu du panneau est à l'écran (non masqué, zone affichée, panneau déplié). */
 export function viewVisible(view: ViewId): boolean {
-  return zoneShown(zoneOf(view)) && !state.layout.collapsed[view];
+  return !state.layout.hidden[view] && zoneShown(zoneOf(view)) && !state.layout.collapsed[view];
 }
 
 export function showView(view: ViewId) {
+  setState("layout", "hidden", view, false);
   setState("layout", SHOW_KEY[zoneOf(view)], true);
   setState("layout", "collapsed", view, false);
+}
+
+/** Menu Afficher : masque complètement un panneau, ou le remet à sa place (déplié). */
+export function setViewHidden(view: ViewId, hidden: boolean) {
+  if (hidden) setState("layout", "hidden", view, true);
+  else showView(view);
+}
+
+/** Retour à la disposition par défaut (tailles, positions, panneaux masqués). */
+export function resetLayout() {
+  setState("layout", reconcile(defaultLayout()));
 }
 
 /** Alt+1/2/3 : affiche le panneau, ou le replie (et masque la zone s'il était le seul déplié). */
 export function toggleView(view: ViewId) {
   if (!viewVisible(view)) return showView(view);
   const zone = zoneOf(view);
-  const othersOpen = state.layout.zones[zone].some((v) => v !== view && !state.layout.collapsed[v]);
+  const othersOpen = visibleViews(zone).some((v) => v !== view && !state.layout.collapsed[v]);
   if (othersOpen) setState("layout", "collapsed", view, true);
   else setState("layout", SHOW_KEY[zone], false);
 }

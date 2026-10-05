@@ -92,6 +92,12 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 - Indicateur d'état à droite de la barre d'onglets (actif, en veille, désactivé) : démarrer, mettre en veille, redémarrer, changer de mode, afficher le journal.
 - Client LSP propre à IDEuh (`src/lib/lsp/`) : celui fourni avec Monaco 0.57 démarre les serveurs sans dossier de projet et met les URI en minuscules (chemins faux sous Linux).
 
+## Disposition
+
+Menu **Afficher** (à droite du sélecteur de projet) : masquer complètement un panneau (Files, Changes, Claude, Terminal, Problèmes, Historique, Recherche) ou le réafficher à sa place, et réinitialiser la disposition. Un panneau masqué continue de tourner (sessions Claude, terminaux). Les panneaux se déplacent en glissant leur barre.
+
+Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.config/ideuh/layout.json` (à côté de `settings.toml`) : la même disposition pour la version de développement et la version installée.
+
 ## Session
 
 À la réouverture d'un projet, IDEuh restaure les onglets, les conversations Claude ouvertes (lancées seulement au premier affichage), les terminaux et les dossiers dépliés.

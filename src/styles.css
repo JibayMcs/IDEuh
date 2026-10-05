@@ -2459,3 +2459,39 @@ body.dragging * {
   font: 11px var(--mono);
   user-select: text;
 }
+
+/* Menu Afficher (barre de titre) */
+.view-menu-wrap {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+.titlebar-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+}
+.titlebar-btn:hover,
+.titlebar-btn.on {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.view-menu {
+  min-width: 260px;
+}
+.view-item {
+  justify-content: flex-start;
+  gap: 8px;
+}
+.view-check {
+  width: 12px;
+  color: var(--accent);
+}
+.view-name {
+  flex: 1;
+}

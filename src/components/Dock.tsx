@@ -14,6 +14,7 @@ import {
   startCreate,
   state,
   toggleCollapsed,
+  visibleViews,
   VIEWS,
   zoneShown,
   type ViewId,
@@ -107,6 +108,14 @@ function createEdges(): HTMLElement[] {
     });
 }
 
+/** Position parmi les panneaux affichés → position dans la zone (panneaux masqués compris). */
+function fullIndex(zone: ZoneId, visibleIndex: number): number {
+  const all = state.layout.zones[zone];
+  const shown = visibleViews(zone);
+  if (visibleIndex < shown.length) return all.indexOf(shown[visibleIndex]);
+  return shown.length ? all.indexOf(shown[shown.length - 1]) + 1 : all.length;
+}
+
 function startViewDrag(e: PointerEvent, view: ViewId) {
   if ((e.target as HTMLElement).closest("button, input, [data-tab]")) return;
   let target: { zone: ZoneId; index: number } | null = null;
@@ -127,7 +136,7 @@ function startViewDrag(e: PointerEvent, view: ViewId) {
         return null;
       }
       const hit = insertionIndex([...el.querySelectorAll(":scope > [data-section]")], x, y, zone === "bottom");
-      target = { zone, index: hit.index };
+      target = { zone, index: fullIndex(zone, hit.index) };
       return hit.line;
     },
     onDrop: () => {
@@ -216,7 +225,7 @@ function Section(props: { view: ViewId; horizontal: boolean }) {
 
 export function Zone(props: { zone: ZoneId }) {
   const horizontal = props.zone === "bottom";
-  const views = () => state.layout.zones[props.zone];
+  const views = () => visibleViews(props.zone);
   return (
     <div class="zone" classList={{ horizontal, vertical: !horizontal }} data-zone={props.zone}>
       <For each={views()}>

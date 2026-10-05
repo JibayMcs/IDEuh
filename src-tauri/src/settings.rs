@@ -552,6 +552,38 @@ pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, Settin
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Disposition des panneaux : ~/.config/ideuh/layout.json
+// ---------------------------------------------------------------------------
+
+/// Fichier plutôt que stockage du navigateur : partagé entre version de développement et
+/// version installée, et conservé si le cache de l'application est vidé. Le contenu
+/// appartient au frontend (positions, tailles, panneaux masqués) ; on ne fait que le ranger.
+fn layout_path() -> Result<PathBuf> {
+    Ok(settings_path()?.with_file_name("layout.json"))
+}
+
+#[tauri::command]
+pub fn layout_load() -> Result<Option<serde_json::Value>> {
+    match std::fs::read_to_string(layout_path()?) {
+        // Fichier abîmé : disposition par défaut plutôt qu'une erreur au démarrage.
+        Ok(text) => Ok(serde_json::from_str(&text).ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[tauri::command]
+pub fn layout_save(layout: serde_json::Value) -> Result<()> {
+    let path = layout_path()?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    // Écriture atomique : un arrêt brutal ne laisse pas un fichier à moitié écrit.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&layout)?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,10 +8,12 @@ import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
 import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
-import { openProject, setState, state } from "./lib/store";
+import { initLayout, openProject, setState, state } from "./lib/store";
 
 export default function App() {
   onMount(async () => {
+    // Disposition des panneaux (layout.json) avant d'afficher l'espace de travail.
+    await initLayout();
     // Dossier passé en argument, sinon on rouvre le dernier projet (comme JetBrains).
     const startup = (await api.startupProject()) ?? (await api.recentProjects())[0];
     if (startup) await openProject(startup);

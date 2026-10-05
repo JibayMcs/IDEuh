@@ -114,6 +114,8 @@ pub fn run() {
             toolchain::toolchain_uninstall,
             settings::settings_get,
             settings::settings_save,
+            settings::layout_load,
+            settings::layout_save,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage de l'application")

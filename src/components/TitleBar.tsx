@@ -8,7 +8,10 @@ import {
   pickProject,
   reportError,
   state,
+  resetLayout,
+  setViewHidden,
   togglePanel,
+  visibleViews,
   zoneShown,
   type ViewId,
   type ZoneId,
@@ -157,7 +160,7 @@ const SHOW = { left: "showLeft", right: "showRight", bottom: "showBottom" } as c
 
 /** Affiche / masque une zone ; l'infobulle rappelle les panneaux qu'elle contient. */
 function ZoneToggle(props: { zone: ZoneId }) {
-  const views = () => state.layout.zones[props.zone];
+  const views = () => visibleViews(props.zone);
   return (
     <Show when={views().length}>
       <button
@@ -174,6 +177,65 @@ function ZoneToggle(props: { zone: ZoneId }) {
         </svg>
       </button>
     </Show>
+  );
+}
+
+const ZONE_SHORT: Record<ZoneId, string> = { left: "gauche", bottom: "bas", right: "droite" };
+const VIEW_KEY: Partial<Record<ViewId, string>> = { files: "Alt+1", claude: "Alt+2", terminal: "Alt+3", search: "Ctrl+Maj+F" };
+
+/** Menu Afficher : masquer / réafficher chaque panneau, réinitialiser la disposition. */
+function ViewMenu() {
+  const [open, setOpen] = createSignal(false);
+  let el!: HTMLDivElement;
+  const onDoc = (e: MouseEvent) => el && !el.contains(e.target as Node) && setOpen(false);
+  onMount(() => document.addEventListener("mousedown", onDoc));
+  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  const zones: ZoneId[] = ["left", "bottom", "right"];
+
+  return (
+    <div class="view-menu-wrap" ref={el}>
+      <button class="titlebar-btn" classList={{ on: open() }} onClick={() => setOpen(!open())} title="Panneaux affichés">
+        Afficher <span class="caret">▾</span>
+      </button>
+      <Show when={open()}>
+        <div class="menu view-menu">
+          <For each={zones}>
+            {(zone) => (
+              <Show when={state.layout.zones[zone].length}>
+                <div class="menu-label">Zone {ZONE_SHORT[zone]}</div>
+                <For each={state.layout.zones[zone]}>
+                  {(view) => (
+                    <div class="menu-item view-item" onClick={() => setViewHidden(view, !state.layout.hidden[view])}>
+                      <span class="view-check">{state.layout.hidden[view] ? "" : "✓"}</span>
+                      <span class="view-name">{VIEW_NAME[view]}</span>
+                      <Show when={VIEW_KEY[view]}>
+                        <kbd>{VIEW_KEY[view]}</kbd>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            )}
+          </For>
+          <div class="menu-sep" />
+          <div
+            class="menu-item"
+            onClick={async () => {
+              setOpen(false);
+              const ok = await ask("Positions, tailles et panneaux masqués reviennent à la disposition par défaut.", {
+                title: "Réinitialiser la disposition ?",
+                okLabel: "Réinitialiser",
+                cancelLabel: "Annuler",
+              });
+              if (ok) resetLayout();
+            }}
+          >
+            Réinitialiser la disposition
+          </div>
+          <div class="menu-label tree-dim">Glisser la barre d'un panneau pour le déplacer.</div>
+        </div>
+      </Show>
+    </div>
   );
 }
 
@@ -202,6 +264,7 @@ export default function TitleBar() {
           <Show when={menu()}>
             <ProjectMenu onClose={() => setMenu(false)} />
           </Show>
+          <ViewMenu />
           <Show when={state.git.isRepo && state.git.branch}>
             <BranchMenu />
           </Show>
