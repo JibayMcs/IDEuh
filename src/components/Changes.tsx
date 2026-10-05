@@ -18,7 +18,10 @@ import {
   stashPush,
 } from "../lib/git";
 import { locale, t } from "../lib/i18n";
-import { mentionInClaude, openDiff, openFile, showView, state } from "../lib/store";
+import { mentionInClaude } from "../lib/conversations";
+import { showView } from "../lib/layout";
+import { state } from "../lib/store";
+import { openDiff, openFile } from "../lib/tabs";
 import { showContextMenu } from "./ContextMenu";
 import { activeConversation, useTouchedFiles } from "./Conversations";
 import { openPreferences } from "./Preferences";

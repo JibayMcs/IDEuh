@@ -1,0 +1,162 @@
+/* ------------------------------------------------------------------ */
+/* Barre latérale                                                      */
+/* ------------------------------------------------------------------ */
+
+.badge {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding-right: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tree-row:hover {
+  background: var(--bg-hover);
+}
+.tree-row.active {
+  background: var(--bg-active);
+}
+.tree-row.ignored .tree-name {
+  color: var(--text-dim);
+}
+.tree-chevron {
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 10px;
+  text-align: center;
+}
+.tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-dim {
+  color: var(--text-dim);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-loading,
+.empty-hint {
+  color: var(--text-dim);
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  margin-left: 4px;
+}
+
+.git-modified .tree-name,
+.tab.git-modified .tab-name,
+.change-letter.git-modified {
+  color: var(--git-modified);
+}
+.git-added .tree-name,
+.tab.git-added .tab-name,
+.change-letter.git-added {
+  color: var(--git-added);
+}
+.git-untracked .tree-name,
+.tab.git-untracked .tab-name,
+.change-letter.git-untracked {
+  color: var(--git-untracked);
+}
+.git-deleted .tree-name,
+.change-letter.git-deleted {
+  color: var(--git-deleted);
+  text-decoration: line-through;
+}
+.git-renamed .tree-name,
+.change-letter.git-renamed {
+  color: var(--git-modified);
+}
+.git-conflicted .tree-name,
+.change-letter.git-conflicted {
+  color: var(--git-conflicted);
+}
+.change-letter {
+  width: 14px;
+  margin-left: 10px;
+  flex-shrink: 0;
+  font: 600 11px var(--mono);
+  text-decoration: none !important;
+}
+.change-letter + .tree-name {
+  margin-right: 4px;
+}
+
+.conv-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 8px 5px 12px;
+  cursor: pointer;
+}
+.conv-row:hover {
+  background: var(--bg-hover);
+}
+.conv-row.active {
+  background: var(--bg-active);
+}
+.conv-row.external .conv-title {
+  font-style: italic;
+}
+.conv-dot {
+  font-size: 9px;
+  line-height: 18px;
+  color: transparent;
+}
+.conv-dot.live {
+  color: var(--claude);
+}
+.conv-main {
+  flex: 1;
+  min-width: 0;
+}
+.conv-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conv-meta {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.conv-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-actions {
+  display: none;
+  flex-shrink: 0;
+}
+.conv-row:hover .row-actions {
+  display: flex;
+}
+.inline-input {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  padding: 1px 4px;
+  outline: none;
+  user-select: text;
+}

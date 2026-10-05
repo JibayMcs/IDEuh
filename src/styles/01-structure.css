@@ -1,0 +1,77 @@
+/* ------------------------------------------------------------------ */
+/* Structure                                                           */
+/* ------------------------------------------------------------------ */
+
+.workbench {
+  display: flex;
+  flex-direction: column;
+}
+
+.workbench-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workbench-top {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+.panel.center {
+  flex: 1;
+  background: var(--bg);
+}
+.panel.left,
+.panel.right {
+  flex-shrink: 0;
+}
+.panel.bottom {
+  flex-shrink: 0;
+}
+
+.resize-handle {
+  flex-shrink: 0;
+  background: var(--border);
+  position: relative;
+  z-index: 5;
+}
+.resize-handle.horizontal {
+  width: 1px;
+  cursor: col-resize;
+}
+.resize-handle.vertical {
+  height: 1px;
+  cursor: row-resize;
+}
+/* Zone de saisie plus large que le trait visible. */
+.resize-handle::after {
+  content: "";
+  position: absolute;
+}
+.resize-handle.horizontal::after {
+  inset: 0 -3px;
+}
+.resize-handle.vertical::after {
+  inset: -3px 0;
+}
+.resize-handle:hover {
+  background: var(--accent);
+}
+body.resizing-h,
+body.resizing-h * {
+  cursor: col-resize !important;
+}
+body.resizing-v,
+body.resizing-v * {
+  cursor: row-resize !important;
+}

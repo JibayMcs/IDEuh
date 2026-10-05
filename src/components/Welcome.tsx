@@ -1,7 +1,7 @@
 import { createResource, For, Show } from "solid-js";
 import { api, basename } from "../lib/api";
 import { t } from "../lib/i18n";
-import { openProject, pickProject } from "../lib/store";
+import { openProject, pickProject } from "../lib/project";
 
 export default function Welcome() {
   const [recents] = createResource(api.recentProjects);

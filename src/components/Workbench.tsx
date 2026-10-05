@@ -1,16 +1,9 @@
 import { onCleanup, onMount, Show } from "solid-js";
-import {
-  addTerminal,
-  closeTab,
-  newConversation,
-  pickProject,
-  resizePanel,
-  saveActive,
-  showView,
-  state,
-  toggleView,
-  zoneShown,
-} from "../lib/store";
+import { newConversation } from "../lib/conversations";
+import { resizePanel, showView, toggleView, zoneShown } from "../lib/layout";
+import { addTerminal, pickProject } from "../lib/project";
+import { state } from "../lib/store";
+import { closeTab, saveActive } from "../lib/tabs";
 import { openCommandPalette } from "./CommandPalette";
 import { createViewBodies, DockProvider, Zone } from "./Dock";
 import EditorArea from "./EditorArea";

@@ -6,27 +6,19 @@ import { checkMcp } from "../lib/mcp";
 import { t } from "../lib/i18n";
 import { monaco } from "../lib/monaco";
 import { settings, updateSettings, type AnalysisMode, type ThemeSetting } from "../lib/settings";
+import { mentionInClaude, newConversation } from "../lib/conversations";
 import {
-  activeTab,
-  addTerminal,
-  closeTab,
-  mentionInClaude,
-  newConversation,
-  pickProject,
-  reportError,
   resetLayout,
-  saveActive,
-  shortcutLabel,
   setViewHidden,
   showView,
-  state,
   toggleEditor,
   togglePanel,
   toggleView,
   viewVisible,
-  VIEWS,
-  type ViewId,
-} from "../lib/store";
+} from "../lib/layout";
+import { addTerminal, pickProject } from "../lib/project";
+import { reportError, shortcutLabel, state, type ViewId, VIEWS } from "../lib/store";
+import { activeTab, closeTab, saveActive } from "../lib/tabs";
 import { openBranchMenu } from "./BranchMenu";
 import { focusCommitMessage } from "./Changes";
 import { openPreferences } from "./Preferences";

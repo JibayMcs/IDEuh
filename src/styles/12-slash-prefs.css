@@ -1,0 +1,119 @@
+/* Aide-mémoire des commandes slash (panneau Claude) */
+.slash-btn {
+  font-family: var(--mono, monospace);
+  font-weight: 700;
+}
+.slash-btn.on {
+  background: var(--bg-active);
+}
+.slash-sheet {
+  position: fixed;
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  max-height: min(70vh, 640px);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px var(--shadow);
+  overflow: hidden;
+}
+.slash-target {
+  padding: 5px 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border-soft);
+}
+.slash-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+}
+.slash-section {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.slash-item.selected {
+  background: var(--bg-active);
+}
+.slash-item.disabled {
+  cursor: default;
+}
+.slash-name {
+  flex-shrink: 0;
+  font-family: var(--mono, monospace);
+  color: var(--accent);
+}
+.slash-args {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.slash-kind {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+.slash-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+}
+.slash-foot {
+  padding: 5px 14px;
+  font-size: 11px;
+  border-top: 1px solid var(--border-soft);
+}
+
+/* Préférences : aperçu de la commande Claude */
+.pref-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.pref-note code {
+  font-family: var(--mono);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.pref-note code.bypass {
+  border-color: color-mix(in srgb, #c4392c 50%, transparent);
+}
+
+.toast.info {
+  background: var(--bg-panel);
+  border-color: var(--border-soft);
+}

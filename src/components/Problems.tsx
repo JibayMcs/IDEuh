@@ -4,7 +4,8 @@ import { fromRange, type LspDiagnostic } from "../lib/lsp/convert";
 import { lsp } from "../lib/lsp/manager";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
-import { openAt, state } from "../lib/store";
+import { state } from "../lib/store";
+import { openAt } from "../lib/tabs";
 import FileIcon from "./FileIcon";
 
 type Severity = 1 | 2 | 3 | 4;

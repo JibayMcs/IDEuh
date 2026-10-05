@@ -137,6 +137,9 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
 - **`src/`** (TypeScript, SolidJS) : l'interface. Monaco pour l'éditeur et le diff, xterm.js pour les terminaux.
   - `components/Dock.tsx` : zones et panneaux déplaçables. Le contenu de chaque panneau est créé une seule fois puis déplacé dans le DOM : les sessions Claude et les terminaux survivent aux déplacements.
   - `lib/drag.ts` : glisser-déposer aux événements pointeur (le drag-and-drop HTML5 est peu fiable sous WebKitGTK).
+  - `lib/store.ts` : état central et notifications ; les actions sont rangées par domaine : `layout.ts` (panneaux, `layout.json`), `tabs.ts` (onglets, navigation), `explorer.ts` (arbre), `conversations.ts` (Claude), `project.ts` (projet, session, Git, terminaux). `layoutModel.ts` ne dépend de rien (le store en a besoin à sa création).
+  - `lib/popover.ts` : fermeture des menus et listes au clic extérieur et sur Échap.
+  - `styles/` : feuilles de style par zone de l'interface, importées dans l'ordre de la cascade par `styles/index.css`.
 
 ## Git
 

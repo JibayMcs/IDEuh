@@ -1,7 +1,7 @@
 /* @refresh reload */
 import { render } from "solid-js/web";
 import "@fontsource-variable/jetbrains-mono";
-import "./styles.css";
+import "./styles/index.css";
 import App from "./App";
 import { loadSettings } from "./lib/settings";
 

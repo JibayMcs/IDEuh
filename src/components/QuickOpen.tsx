@@ -2,7 +2,9 @@ import { createMemo, createResource, createSignal, For, Index, Show } from "soli
 import { basename, dirname } from "../lib/api";
 import { fuzzySearch, type FuzzyMatch } from "../lib/fuzzy";
 import { t } from "../lib/i18n";
-import { openFile, projectFiles, state } from "../lib/store";
+import { projectFiles } from "../lib/explorer";
+import { state } from "../lib/store";
+import { openFile } from "../lib/tabs";
 import FileIcon from "./FileIcon";
 import { dismissOnOutside } from "../lib/popover";
 

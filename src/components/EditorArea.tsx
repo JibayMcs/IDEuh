@@ -3,27 +3,21 @@ import { api, basename, type FileContent } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
 import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
+import { conversationTitle, mentionInClaude } from "../lib/conversations";
+import { changeByPath, moveItem, setState, shortcutLabel, state, type Tab } from "../lib/store";
 import {
   activeTab,
-  changeByPath,
   closeTab,
   closeTabs,
-  conversationTitle,
-  mentionInClaude,
-  moveItem,
   openDiff,
   openFile,
   revealInTree,
-  shortcutLabel,
-  tabsBeside,
-  unmodifiedTabs,
   setRevealHandler,
   setSelectionProvider,
-  setState,
-  state,
+  tabsBeside,
   takePendingReveal,
-  type Tab,
-} from "../lib/store";
+  unmodifiedTabs,
+} from "../lib/tabs";
 import { LspBanner, LspStatusChip } from "./LspStatus";
 import { activateFor, consumeUserIntent } from "../lib/lsp/manager";
 import { startTabDrag } from "../lib/drag";

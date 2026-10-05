@@ -2,7 +2,9 @@ import { createEffect, createMemo, createResource, createSignal, For, on, Show }
 import { api, basename, dirname, type CommitInfo } from "../lib/api";
 import { createBranch, revertCommit } from "../lib/git";
 import { locale, t } from "../lib/i18n";
-import { openCommitDiff, reportError, state, viewVisible } from "../lib/store";
+import { viewVisible } from "../lib/layout";
+import { reportError, state } from "../lib/store";
+import { openCommitDiff } from "../lib/tabs";
 import { showContextMenu } from "./ContextMenu";
 import FileIcon from "./FileIcon";
 

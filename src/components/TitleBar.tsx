@@ -4,21 +4,9 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "../lib/api";
 import { t } from "../lib/i18n";
 import { settings, updateSettings } from "../lib/settings";
-import {
-  openProject,
-  pickProject,
-  reportError,
-  shortcutLabel,
-  state,
-  resetLayout,
-  setViewHidden,
-  toggleEditor,
-  togglePanel,
-  visibleViews,
-  zoneShown,
-  type ViewId,
-  type ZoneId,
-} from "../lib/store";
+import { resetLayout, setViewHidden, toggleEditor, togglePanel, visibleViews, zoneShown } from "../lib/layout";
+import { openProject, pickProject } from "../lib/project";
+import { reportError, shortcutLabel, state, type ViewId, type ZoneId } from "../lib/store";
 import BranchMenu from "./BranchMenu";
 import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";

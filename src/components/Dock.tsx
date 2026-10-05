@@ -8,21 +8,17 @@
 import { createContext, For, type JSX, onMount, Show, useContext } from "solid-js";
 import { insertionIndex, startDrag } from "../lib/drag";
 import { t } from "../lib/i18n";
+import { startCreate } from "../lib/explorer";
 import {
   moveView,
   resetLayout,
   setViewHidden,
-  setState,
   setViewWeights,
-  startCreate,
-  state,
   toggleCollapsed,
   visibleViews,
-  VIEWS,
   zoneShown,
-  type ViewId,
-  type ZoneId,
-} from "../lib/store";
+} from "../lib/layout";
+import { setState, state, type ViewId, VIEWS, type ZoneId } from "../lib/store";
 import { Changes, ChangesActions } from "./Changes";
 import { showContextMenu } from "./ContextMenu";
 import { ClaudeBody, ClaudeTabs } from "./ClaudePanel";

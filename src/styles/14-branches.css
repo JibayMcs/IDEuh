@@ -1,0 +1,102 @@
+/* Branche courante et menu Git (barre de titre) */
+.branch-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+.branch-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+}
+.branch-btn:hover,
+.branch-btn.on {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.git-ahead,
+.git-behind {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.git-ahead {
+  color: var(--git-added);
+}
+.git-behind {
+  color: #e0a030;
+}
+.branch-menu {
+  width: 480px;
+  max-width: 90vw;
+  white-space: normal;
+}
+.branch-remote-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+}
+.branch-remote-actions button {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.branch-remote-actions .spacer {
+  flex: 1;
+}
+.danger-btn {
+  color: var(--git-untracked);
+}
+.branch-list {
+  max-height: 50vh;
+  overflow: auto;
+}
+.branch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.branch-row:hover,
+.branch-row.expanded {
+  background: var(--bg-active);
+}
+.branch-mark {
+  width: 10px;
+  flex-shrink: 0;
+  color: var(--accent);
+  font-size: 9px;
+}
+.branch-row.current .branch-name {
+  font-weight: 600;
+}
+.branch-name {
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.branch-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.branch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 4px 10px 8px 26px;
+  font-size: 12px;
+}
+.branch-form {
+  padding-bottom: 4px;
+}

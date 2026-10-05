@@ -1,7 +1,9 @@
 import { For, Show } from "solid-js";
 import { startTabDrag } from "../lib/drag";
 import { t } from "../lib/i18n";
-import { addTerminal, closeTerminal, moveItem, setState, shortcutLabel, showView, state, viewVisible } from "../lib/store";
+import { showView, viewVisible } from "../lib/layout";
+import { addTerminal, closeTerminal } from "../lib/project";
+import { moveItem, setState, shortcutLabel, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 import Terminal from "./Terminal";
 

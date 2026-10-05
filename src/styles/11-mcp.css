@@ -1,0 +1,112 @@
+/* Serveurs MCP (barre de titre) */
+.mcp-wrap {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+.mcp-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 12px;
+  background: none;
+  border: 1px solid var(--border-soft);
+  color: var(--text-dim);
+}
+.mcp-btn:hover {
+  background: var(--bg-hover);
+}
+.mcp-btn.failing {
+  border-color: color-mix(in srgb, var(--git-conflicted) 60%, transparent);
+}
+.mcp-count {
+  font-weight: 400;
+  padding: 0 5px;
+  border-radius: 8px;
+  line-height: 16px;
+}
+.mcp-count.ok {
+  color: var(--git-added);
+  background: color-mix(in srgb, var(--git-added) 15%, transparent);
+}
+.mcp-count.ko {
+  color: var(--git-conflicted);
+  background: color-mix(in srgb, var(--git-conflicted) 15%, transparent);
+}
+.mcp-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e0a030;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.mcp-menu {
+  left: auto;
+  right: 0;
+  width: 460px;
+  max-width: 80vw;
+}
+.mcp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-error {
+  color: var(--git-untracked);
+  white-space: normal;
+}
+.mcp-list {
+  max-height: 60vh;
+  overflow: auto;
+}
+.mcp-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 4px;
+}
+.mcp-item:hover {
+  background: var(--bg-hover);
+}
+.mcp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-dim);
+}
+.mcp-dot.state-connected {
+  background: var(--git-added);
+}
+.mcp-dot.state-failed {
+  background: var(--git-conflicted);
+}
+.mcp-dot.state-needs-auth {
+  background: #e0a030;
+}
+.mcp-name {
+  flex-shrink: 0;
+}
+.mcp-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.mcp-detail {
+  flex-basis: 100%;
+  padding-left: 15px;
+  font-size: 11px;
+  color: var(--git-untracked);
+  white-space: normal;
+}

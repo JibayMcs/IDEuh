@@ -1,0 +1,77 @@
+// Modèle de la disposition des panneaux, sans dépendance : le store en a besoin à sa
+// création, et layout.ts (actions) a besoin du store.
+
+/** Zones d'ancrage des panneaux, autour de l'éditeur. */
+export type ZoneId = "left" | "right" | "bottom";
+/** Panneaux déplaçables d'une zone à l'autre. */
+export type ViewId = "files" | "changes" | "claude" | "terminal" | "problems" | "history" | "search";
+export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal", "problems", "history", "search"];
+export const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
+export interface Layout {
+  left: number;
+  right: number;
+  bottom: number;
+  showLeft: boolean;
+  showRight: boolean;
+  showBottom: boolean;
+  /** Zone centrale (éditeur) affichée ; masquée, les panneaux latéraux prennent sa place. */
+  showCenter: boolean;
+  /** Panneaux de chaque zone, dans l'ordre d'affichage. */
+  zones: Record<ZoneId, ViewId[]>;
+  /** Panneaux masqués (menu Afficher) : ils gardent leur place dans `zones` pour y revenir. */
+  hidden: Partial<Record<ViewId, boolean>>;
+  collapsed: Partial<Record<ViewId, boolean>>;
+  /** Part de l'espace de la zone occupée par chaque panneau déplié. */
+  weights: Partial<Record<ViewId, number>>;
+  /** Liste des conversations, en haut du panneau Claude. */
+  conversationsHeight: number;
+  conversationsCollapsed: boolean;
+}
+
+export const LAYOUT_KEY = "ideuh.layout";
+export const defaultLayout = (): Layout => ({
+  left: 280,
+  right: 520,
+  bottom: 240,
+  showLeft: true,
+  showRight: true,
+  showBottom: true,
+  showCenter: true,
+  zones: { left: ["files", "changes", "search"], right: ["claude"], bottom: ["terminal", "problems", "history"] },
+  hidden: {},
+  collapsed: { problems: true, history: true, search: true },
+  weights: { files: 2, changes: 1 },
+  conversationsHeight: 180,
+  conversationsCollapsed: false,
+});
+
+/** Disposition enregistrée → disposition valide (panneaux ajoutés depuis, fichier abîmé…). */
+export function normalizeLayout(saved: unknown): Layout {
+  const base = defaultLayout();
+  try {
+    if (!saved || typeof saved !== "object") return base;
+    const layout: Layout = { ...base, ...(saved as Partial<Layout>) };
+    layout.hidden = { ...(layout.hidden ?? {}) };
+    // Mise en page corrompue (panneau inconnu ou en double) : on repart de zéro.
+    const placed = Object.values(layout.zones ?? {}).flat();
+    if (placed.some((v) => !VIEWS.includes(v)) || new Set(placed).size !== placed.length) return base;
+    // Panneaux ajoutés depuis : placés en bas et repliés, sans toucher au reste.
+    for (const v of VIEWS) {
+      if (!placed.includes(v)) {
+        layout.zones = { ...layout.zones, bottom: [...layout.zones.bottom, v] };
+        layout.collapsed = { ...layout.collapsed, [v]: true };
+      }
+    }
+    return layout;
+  } catch {
+    return base;
+  }
+}
+
+export function loadLayout(): Layout {
+  try {
+    return normalizeLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "null"));
+  } catch {
+    return defaultLayout();
+  }
+}

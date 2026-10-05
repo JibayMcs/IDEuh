@@ -4,7 +4,8 @@ import { api } from "../lib/api";
 import { sendToClaude } from "../lib/claude";
 import { t } from "../lib/i18n";
 import { slashCommands, type SlashCommand } from "../lib/slashCommands";
-import { conversationTitle, state } from "../lib/store";
+import { conversationTitle } from "../lib/conversations";
+import { state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 
 /** Minuscules sans accents, pour chercher « resume » dans « Résume ». */

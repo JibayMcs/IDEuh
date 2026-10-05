@@ -1,0 +1,219 @@
+/* ------------------------------------------------------------------ */
+/* Barre de titre (fenêtre sans décorations)                           */
+/* ------------------------------------------------------------------ */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.app > .workbench,
+.app > .welcome {
+  flex: 1;
+  min-height: 0;
+}
+
+.titlebar {
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 8px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+.titlebar-left,
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  position: relative;
+}
+.titlebar-left {
+  flex: 1;
+}
+.app-name {
+  font-weight: 700;
+  padding: 0 8px;
+  background: linear-gradient(135deg, #6c8cf5, #d97757);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.titlebar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-soft);
+  margin: 0 2px;
+}
+.project-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  font-weight: 600;
+  padding: 4px 8px;
+}
+.project-btn:hover {
+  background: var(--bg-hover);
+}
+.project-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: linear-gradient(135deg, #5f74e3, #a05ad6);
+  color: white;
+}
+.caret {
+  color: var(--text-dim);
+  font-size: 10px;
+}
+.branch {
+  color: var(--text-dim);
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+}
+.toggle svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+.toggle svg .fill {
+  fill: currentColor;
+  stroke: none;
+  opacity: 0.35;
+}
+.toggle.on {
+  color: var(--text);
+}
+.toggle.on svg .fill {
+  opacity: 0.9;
+}
+.toggle:hover {
+  background: var(--bg-hover);
+}
+
+.bypass-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 12px;
+  background: none;
+  border: 1px solid var(--border-soft);
+  color: var(--text-dim);
+}
+.bypass-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--git-added);
+}
+.bypass-switch.on {
+  color: #fff;
+  background: #c4392c;
+  border-color: #c4392c;
+  font-weight: 600;
+}
+.bypass-switch.on .bypass-dot {
+  background: #fff;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.window-controls {
+  display: flex;
+  height: 100%;
+}
+.win-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--text-dim);
+}
+.win-btn svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+}
+.win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.win-btn.close:hover {
+  background: #e81123;
+  color: #fff;
+}
+
+.menu {
+  position: absolute;
+  top: 36px;
+  left: 0;
+  min-width: 320px;
+  max-width: 520px;
+  padding: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px var(--shadow);
+  z-index: 100;
+}
+.menu-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.menu-item:hover {
+  background: var(--bg-active);
+}
+.menu-item .tree-dim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-soft);
+}
+.menu-label {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+}

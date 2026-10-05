@@ -2,7 +2,8 @@ import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } f
 import { createStore } from "solid-js/store";
 import { DEFAULT_BYPASS_ARGS, DEFAULT_COMMIT_PROMPT, saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
 import { t } from "../lib/i18n";
-import { openFile, reportError, state } from "../lib/store";
+import { reportError, state } from "../lib/store";
+import { openFile } from "../lib/tabs";
 import LanguagesSection from "./LanguagesSection";
 
 const [open, setOpen] = createSignal(false);

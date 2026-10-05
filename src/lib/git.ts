@@ -6,7 +6,8 @@ import { createStore } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "./api";
 import { t } from "./i18n";
-import { notify, refreshGit, reportError, state } from "./store";
+import { refreshGit } from "./project";
+import { notify, reportError, state } from "./store";
 
 // ---------------------------------------------------------------------------
 // Opération en cours

@@ -4,19 +4,10 @@ import { api, type DirEntry } from "../lib/api";
 import { docState } from "../lib/documents";
 import { t } from "../lib/i18n";
 import { dirname } from "../lib/api";
-import {
-  cancelTreeEdit,
-  changeByPath,
-  commitTreeEdit,
-  mentionInClaude,
-  notify,
-  openFile,
-  startCreate,
-  startRename,
-  state,
-  toggleDir,
-  trashPath,
-} from "../lib/store";
+import { mentionInClaude } from "../lib/conversations";
+import { cancelTreeEdit, commitTreeEdit, startCreate, startRename, toggleDir, trashPath } from "../lib/explorer";
+import { changeByPath, notify, state } from "../lib/store";
+import { openFile } from "../lib/tabs";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
 import FileIcon from "./FileIcon";
 

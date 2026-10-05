@@ -1,0 +1,58 @@
+/* Menu Afficher (barre de titre) */
+.view-menu-wrap {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+.titlebar-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+}
+.titlebar-btn:hover,
+.titlebar-btn.on {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.view-menu {
+  min-width: 260px;
+}
+.view-item {
+  justify-content: flex-start;
+  gap: 8px;
+}
+.view-check {
+  width: 12px;
+  color: var(--accent);
+}
+.view-name {
+  flex: 1;
+}
+
+/* Icônes de fichiers (JetBrains expUI) */
+.file-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-right: 4px;
+  pointer-events: none;
+}
+.qo-item .file-icon {
+  align-self: center;
+}
+.tab .file-icon {
+  margin-right: 0;
+}
+
+.menu-item.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.menu-item.disabled:hover {
+  background: none;
+}

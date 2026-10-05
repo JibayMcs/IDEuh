@@ -6,12 +6,11 @@ import {
   hideConversation,
   newConversation,
   openClaude,
-  openReview,
   renameConversation,
-  state,
-  tabId,
   visibleConversations,
-} from "../lib/store";
+} from "../lib/conversations";
+import { state, tabId } from "../lib/store";
+import { openReview } from "../lib/tabs";
 import { ActivityDot } from "./ClaudePanel";
 import FileIcon from "./FileIcon";
 

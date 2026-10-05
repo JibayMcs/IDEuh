@@ -1,0 +1,101 @@
+/* @refresh reload */
+// Conversations Claude du projet et sessions ouvertes dans le panneau Claude.
+import { reconcile } from "solid-js/store";
+import { listen } from "@tauri-apps/api/event";
+import { api, type Conversation } from "./api";
+import { sendToClaude } from "./claude";
+import { t } from "./i18n";
+import { showView } from "./layout";
+import { reportError, setState, state } from "./store";
+
+export async function refreshConversations() {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const list = await api.conversationsList(root);
+    if (state.project?.root === root) setState("conversations", reconcile(list, { key: "id" }));
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+export function openClaude(id: string) {
+  if (!state.claudeTabs.includes(id)) setState("claudeTabs", (t) => [...t, id]);
+  setState("activeClaude", id);
+  showView("claude");
+}
+
+export function closeClaude(id: string) {
+  const idx = state.claudeTabs.indexOf(id);
+  const remaining = state.claudeTabs.filter((t) => t !== id);
+  setState("claudeTabs", remaining);
+  if (state.activeClaude === id) setState("activeClaude", remaining[Math.min(idx, remaining.length - 1)] ?? null);
+}
+
+export async function newConversation(): Promise<string | undefined> {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const id = await api.conversationCreate(root);
+    await refreshConversations();
+    openClaude(id);
+    return id;
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/**
+ * Mentionne un fichier (et éventuellement des lignes) dans la session Claude active,
+ * au format `@chemin#L10-20`. Sans session ouverte, on en crée une.
+ */
+export async function mentionInClaude(path: string, lines?: { start: number; end: number }) {
+  const root = state.project?.root;
+  if (!root) return;
+  const rel = path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+  const range = lines ? (lines.start === lines.end ? `#L${lines.start}` : `#L${lines.start}-${lines.end}`) : "";
+  const text = `@${rel}${range} `;
+  let id = state.activeClaude && state.claudeTabs.includes(state.activeClaude) ? state.activeClaude : undefined;
+  if (!id) id = await newConversation();
+  if (!id) return;
+  openClaude(id);
+  sendToClaude(id, text);
+}
+
+export async function renameConversation(id: string, title: string) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    await api.conversationRename(root, id, title);
+    await refreshConversations();
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+export async function hideConversation(id: string) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    closeClaude(id);
+    await api.conversationHide(root, id);
+    await refreshConversations();
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Conversations affichées : on masque celles jamais utilisées, sauf si leur terminal est ouvert. */
+export function visibleConversations(): Conversation[] {
+  return state.conversations.filter((c) => !c.empty || state.claudeTabs.includes(c.id));
+}
+
+export function conversationTitle(id: string): string {
+  return state.conversations.find((c) => c.id === id)?.title ?? t("app.newConversation");
+}
+
+let convTimer: number | undefined;
+listen("conversations:changed", () => {
+  clearTimeout(convTimer);
+  convTimer = window.setTimeout(refreshConversations, 200);
+});

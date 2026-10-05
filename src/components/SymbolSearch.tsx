@@ -6,7 +6,8 @@ import { activateFor, lsp, searchSymbols } from "../lib/lsp/manager";
 import { monaco } from "../lib/monaco";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
-import { openAt, state } from "../lib/store";
+import { state } from "../lib/store";
+import { openAt } from "../lib/tabs";
 import { dismissOnOutside } from "../lib/popover";
 
 const [open, setOpen] = createSignal(false);

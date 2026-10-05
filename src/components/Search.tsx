@@ -3,7 +3,9 @@ import { createStore } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
 import { basename, dirname } from "../lib/api";
 import { t } from "../lib/i18n";
-import { openAt, selectedText, showView, state } from "../lib/store";
+import { showView } from "../lib/layout";
+import { state } from "../lib/store";
+import { openAt, selectedText } from "../lib/tabs";
 import FileIcon from "./FileIcon";
 
 interface SearchMatch {

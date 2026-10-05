@@ -9,17 +9,13 @@ import {
   closeClaude,
   conversationTitle,
   hideConversation,
-  moveItem,
   newConversation,
   openClaude,
   refreshConversations,
-  resizeConversations,
-  setState,
-  shortcutLabel,
-  state,
-  viewVisible,
   visibleConversations,
-} from "../lib/store";
+} from "../lib/conversations";
+import { resizeConversations, viewVisible } from "../lib/layout";
+import { moveItem, setState, shortcutLabel, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 import { ConversationsBar, ConversationsList } from "./Conversations";
 import ResizeHandle from "./ResizeHandle";

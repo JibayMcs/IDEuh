@@ -8,7 +8,9 @@ import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
 import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
-import { initLayout, openProject, setState, state } from "./lib/store";
+import { initLayout } from "./lib/layout";
+import { openProject } from "./lib/project";
+import { setState, state } from "./lib/store";
 
 export default function App() {
   onMount(async () => {
