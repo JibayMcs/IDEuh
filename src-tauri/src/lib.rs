@@ -6,6 +6,7 @@ mod guard;
 mod hooks;
 mod project;
 mod pty;
+mod review;
 mod settings;
 
 use tauri::webview::PageLoadEvent;
@@ -62,6 +63,8 @@ pub fn run() {
             conversations::conversation_launch,
             conversations::conversation_rename,
             conversations::conversation_hide,
+            review::conversation_files,
+            review::conversation_baseline,
             settings::settings_get,
             settings::settings_save,
         ])

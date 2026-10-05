@@ -9,7 +9,7 @@ import {
   setDocState,
 } from "../lib/documents";
 import { editorOptions, monaco } from "../lib/monaco";
-import { activeTab, changeByPath, closeTab, mentionInClaude, setState, state, type Tab } from "../lib/store";
+import { activeTab, changeByPath, closeTab, conversationTitle, mentionInClaude, setState, state, type Tab } from "../lib/store";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -33,8 +33,9 @@ export default function EditorArea() {
   let diff: monaco.editor.IStandaloneDiffEditor;
   /** Fichier affiché dans l'éditeur simple (pour mémoriser curseur/scroll en changeant d'onglet). */
   let shownPath: string | null = null;
-  /** Côté « original » (HEAD) des diffs ouverts, et modèles vides pour les fichiers supprimés. */
-  const headModels = new Map<string, monaco.editor.ITextModel>();
+  /** Par onglet de diff : côté « original » (HEAD ou avant la conversation), et modèle vide
+   *  pour le côté « modifié » quand le fichier n'existe plus. */
+  const originalModels = new Map<string, monaco.editor.ITextModel>();
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
   const [mode, setMode] = createSignal<"editor" | "diff" | "none">("none");
@@ -66,7 +67,7 @@ export default function EditorArea() {
     onCleanup(() => {
       editor.dispose();
       diff.dispose();
-      for (const m of [...headModels.values(), ...emptyModels.values()]) m.dispose();
+      for (const m of [...originalModels.values(), ...emptyModels.values()]) m.dispose();
     });
   });
 
@@ -92,14 +93,18 @@ export default function EditorArea() {
     editor.focus();
   }
 
-  async function headModel(path: string): Promise<monaco.editor.ITextModel | null> {
-    const head = await api.gitHeadContent(state.project!.root, path);
-    const text = textOf(head);
+  /** Contenu de référence : HEAD pour un diff Git, état avant la conversation pour une revue. */
+  async function originalModel(tab: Tab): Promise<monaco.editor.ITextModel | null> {
+    const root = state.project!.root;
+    const content =
+      tab.kind === "review" ? await api.conversationBaseline(root, tab.conv!, tab.path) : await api.gitHeadContent(root, tab.path);
+    const text = textOf(content);
     if (text === null) return null;
-    let model = headModels.get(path);
+    let model = originalModels.get(tab.id);
     if (!model) {
-      model = monaco.editor.createModel(text, languageFor(path), monaco.Uri.from({ scheme: "ideuh-head", path }));
-      headModels.set(path, model);
+      const scheme = tab.kind === "review" ? "ideuh-before" : "ideuh-head";
+      model = monaco.editor.createModel(text, languageFor(tab.path), monaco.Uri.from({ scheme, path: tab.path, query: tab.conv ?? "" }));
+      originalModels.set(tab.id, model);
     } else if (model.getValue() !== text) {
       model.setValue(text);
     }
@@ -107,23 +112,31 @@ export default function EditorArea() {
   }
 
   async function showDiff(tab: Tab) {
-    const deleted = changeByPath().get(tab.path) === "deleted";
+    setPlaceholder({ kind: "none" });
+    const deletedInGit = tab.kind === "diff" && changeByPath().get(tab.path) === "deleted";
     const [original, working] = await Promise.all([
-      headModel(tab.path),
-      deleted ? Promise.resolve(undefined) : openDocument(tab.path),
+      originalModel(tab).catch((e) => {
+        setPlaceholder({ kind: "message", text: String(e) });
+        return null;
+      }),
+      deletedInGit ? Promise.resolve(undefined) : openDocument(tab.path),
     ]);
     if (state.activeTab !== tab.id) return;
+    // Revue : un fichier supprimé depuis s'affiche contre un côté « modifié » vide.
+    const deleted = deletedInGit || (tab.kind === "review" && !working && docState.status[tab.path]?.kind === "error");
     if (!original || (!deleted && !working)) {
       setMode("none");
-      setPlaceholder({ kind: "message", text: "Diff indisponible (fichier binaire ou trop volumineux)" });
+      if (placeholder().kind === "none") {
+        setPlaceholder({ kind: "message", text: "Diff indisponible (fichier binaire ou trop volumineux)" });
+      }
       return;
     }
     let modified = working;
     if (!modified) {
-      modified = emptyModels.get(tab.path);
+      modified = emptyModels.get(tab.id);
       if (!modified) {
-        modified = monaco.editor.createModel("", languageFor(tab.path), monaco.Uri.from({ scheme: "ideuh-empty", path: tab.path }));
-        emptyModels.set(tab.path, modified);
+        modified = monaco.editor.createModel("", languageFor(tab.path), monaco.Uri.from({ scheme: "ideuh-empty", path: tab.path, query: tab.id }));
+        emptyModels.set(tab.id, modified);
       }
     }
     setPlaceholder({ kind: "none" });
@@ -157,7 +170,7 @@ export default function EditorArea() {
     on(
       () => state.gitRevision,
       () => {
-        for (const path of headModels.keys()) void headModel(path);
+        for (const tab of state.tabs) if (tab.kind === "diff" && originalModels.has(tab.id)) void originalModel(tab);
       },
       { defer: true },
     ),
@@ -165,13 +178,13 @@ export default function EditorArea() {
 
   // Libère les modèles des diffs fermés.
   createEffect(() => {
-    const diffPaths = new Set(state.tabs.filter((t) => t.kind === "diff").map((t) => t.path));
-    for (const map of [headModels, emptyModels]) {
-      for (const [path, model] of map) {
-        if (!diffPaths.has(path)) {
+    const diffTabs = new Set(state.tabs.filter((t) => t.kind !== "file").map((t) => t.id));
+    for (const map of [originalModels, emptyModels]) {
+      for (const [id, model] of map) {
+        if (!diffTabs.has(id)) {
           if (mode() === "diff" && diff.getModel()?.original === model) diff.setModel(null);
           model.dispose();
-          map.delete(path);
+          map.delete(id);
         }
       }
     }
@@ -201,6 +214,11 @@ export default function EditorArea() {
             >
               <Show when={tab.kind === "diff"}>
                 <span class="tab-diff">±</span>
+              </Show>
+              <Show when={tab.kind === "review"}>
+                <span class="tab-review" title={`Modifications de « ${conversationTitle(tab.conv!)} »`}>
+                  ✳
+                </span>
               </Show>
               <span class="tab-name">{basename(tab.path)}</span>
               <span

@@ -34,6 +34,7 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 | `Ctrl+O` | Ouvrir un dossier |
 | `Ctrl+,` | Préférences |
 | `Ctrl+Maj+N` | Nouvelle conversation Claude |
+| `Ctrl+Alt+K` | Envoyer la sélection (ou le fichier) à Claude |
 | `Ctrl+Maj+T` | Nouveau terminal |
 | `Ctrl+Maj+C` / `Ctrl+Maj+V` | Copier / coller dans un terminal |
 
@@ -64,6 +65,8 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
   - `settings.rs` : réglages TOML, rechargement à chaud.
   - `guard.rs` : garde-fou des chemins (projet ouvert uniquement, sauf bypass).
   - `conversations.rs` : registre `.conversations/` et lecture des transcripts Claude.
+  - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
+  - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
 - **`src/`** (TypeScript, SolidJS) : l'interface. Monaco pour l'éditeur et le diff, xterm.js pour les terminaux.
 
 ## Conversations Claude
@@ -75,6 +78,13 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
 - **Titres** : lus dans les transcripts de Claude (`~/.claude/projects/<chemin-encodé>/<uuid>.jsonl`) : titre `/rename` > titre généré par Claude > premier prompt. Un titre donné dans IDEuh (double-clic) est prioritaire.
 - Les sessions lancées hors d'IDEuh (ex. `claude` dans un terminal) apparaissent aussi, en italique.
 - Le stockage interne de Claude n'est jamais modifié, seulement lu.
+
+### Intégration
+
+- **État des sessions** : les sessions lancées par IDEuh reçoivent, via `--settings`, des hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SessionEnd`) qui exécutent `ideuh --hook`. Ce relais transmet l'événement à l'application par un socket Unix local (`$XDG_RUNTIME_DIR/ideuh-<pid>.sock`). Pastille sur les onglets et dans la liste : rouage = travaille, orange = attend une réponse, vert = au repos. La fenêtre est signalée quand Claude attend alors qu'elle est en arrière-plan. Ces hooks s'ajoutent à ceux de l'utilisateur, qui restent actifs.
+- **Envoyer à Claude** (clic droit ou `Ctrl+Alt+K` dans l'éditeur, clic droit dans l'explorateur) : insère `@fichier#L10-20` dans la session active, ou en crée une et l'envoie dès qu'elle est prête.
+- **Fichiers modifiés par une conversation** : chevron ▸ devant chaque conversation. Un clic ouvre le diff « avant la conversation / maintenant », reconstitué à partir des sauvegardes de Claude (`~/.claude/file-history/`). Le bouton ✳ de « Changes » filtre la liste sur la conversation active.
+- Les variables d'environnement qui identifient un Claude parent (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`…) sont retirées des terminaux : sans ça, un IDEuh lancé depuis une session Claude ouvrirait des sessions qui n'enregistrent pas leur transcript.
 
 Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.claude/local`… La variable `IDEUH_CLAUDE_BIN` permet de forcer un chemin.
 

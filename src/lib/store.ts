@@ -18,8 +18,15 @@ import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from
 
 export interface Tab {
   id: string;
-  kind: "file" | "diff";
+  /** file : éditeur ; diff : HEAD / copie de travail ; review : avant la conversation / maintenant. */
+  kind: "file" | "diff" | "review";
   path: string;
+  /** Conversation Claude dont on revoit les modifications (onglets « review »). */
+  conv?: string;
+}
+
+export function tabId(kind: Tab["kind"], path: string, conv?: string): string {
+  return kind === "review" ? `review:${conv}:${path}` : `${kind}:${path}`;
 }
 
 export type TreeEdit = { kind: "create"; dir: string; isDir: boolean } | { kind: "rename"; path: string };
@@ -259,6 +266,13 @@ export function openFile(path: string) {
   setState("activeTab", id);
 }
 
+/** Diff « avant la conversation » / état actuel, pour un fichier modifié par Claude. */
+export function openReview(conv: string, path: string) {
+  const id = tabId("review", path, conv);
+  if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "review", path, conv }]);
+  setState("activeTab", id);
+}
+
 export function openDiff(path: string) {
   const id = `diff:${path}`;
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "diff", path }]);
@@ -358,11 +372,11 @@ function remapTabs(oldBase: string, newBase: string) {
   const active = state.tabs.find((t) => t.id === state.activeTab);
   const tabs = state.tabs.map((t) => {
     const path = remap(t.path);
-    return { ...t, path, id: `${t.kind}:${path}` };
+    return { ...t, path, id: tabId(t.kind, path, t.conv) };
   });
   setState({
     tabs,
-    activeTab: active ? `${active.kind}:${remap(active.path)}` : state.activeTab,
+    activeTab: active ? tabId(active.kind, remap(active.path), active.conv) : state.activeTab,
     expanded: Object.fromEntries(Object.entries(state.expanded).map(([k, v]) => [remap(k), v])),
   });
 }

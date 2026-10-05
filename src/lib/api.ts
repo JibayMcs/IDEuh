@@ -44,6 +44,13 @@ export interface Conversation {
   empty: boolean;
 }
 
+export interface TouchedFile {
+  path: string;
+  created: boolean;
+  exists: boolean;
+  inProject: boolean;
+}
+
 export interface LaunchSpec {
   program: string;
   args: string[];
@@ -97,6 +104,9 @@ export const api = {
   conversationRename: (root: string, id: string, title: string) =>
     invoke<void>("conversation_rename", { root, id, title }),
   conversationHide: (root: string, id: string) => invoke<void>("conversation_hide", { root, id }),
+  conversationFiles: (root: string, id: string) => invoke<TouchedFile[]>("conversation_files", { root, id }),
+  conversationBaseline: (root: string, id: string, path: string) =>
+    invoke<FileContent | null>("conversation_baseline", { root, id, path }),
 };
 
 export function basename(path: string): string {

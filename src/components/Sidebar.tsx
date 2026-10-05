@@ -1,12 +1,14 @@
-import { createSignal, For, type JSX, Show } from "solid-js";
-import { basename, dirname, type ChangeKind, type Conversation } from "../lib/api";
+import { createMemo, createResource, createSignal, For, type JSX, Show } from "solid-js";
+import { api, basename, dirname, type ChangeKind, type Conversation, type TouchedFile } from "../lib/api";
 import {
   hideConversation,
   newConversation,
   openClaude,
   openDiff,
+  openReview,
   renameConversation,
   state,
+  tabId,
   visibleConversations,
 } from "../lib/store";
 import { claudeStatus } from "../lib/claude";
@@ -55,11 +57,44 @@ function Section(props: {
   );
 }
 
+const [filterByConversation, setFilterByConversation] = createSignal(
+  localStorage.getItem("ideuh.changesFilter") === "on",
+);
+
+/** Fichiers modifiés par une conversation, rechargés quand son transcript avance. */
+function useTouchedFiles(conv: () => Conversation | undefined) {
+  const [files] = createResource(
+    () => {
+      const c = conv();
+      return c?.hasTranscript ? { id: c.id, at: c.lastActivity } : undefined;
+    },
+    ({ id }) => api.conversationFiles(state.project!.root, id).catch((): TouchedFile[] => []),
+  );
+  return files;
+}
+
+const activeConversation = () => state.conversations.find((c) => c.id === state.activeClaude);
+
 function Changes() {
+  const touched = useTouchedFiles(activeConversation);
+  const changes = createMemo(() => {
+    if (!filterByConversation() || !activeConversation()) return state.git.changes;
+    const paths = new Set((touched.latest ?? []).map((f) => f.path));
+    return state.git.changes.filter((c) => paths.has(c.path));
+  });
   return (
     <Show when={state.git.isRepo} fallback={<div class="empty-hint">Pas un dépôt Git</div>}>
-      <Show when={state.git.changes.length} fallback={<div class="empty-hint">Aucune modification</div>}>
-        <For each={state.git.changes}>
+      <Show
+        when={changes().length}
+        fallback={
+          <div class="empty-hint">
+            {filterByConversation() && activeConversation()
+              ? "Aucune modification de cette conversation"
+              : "Aucune modification"}
+          </div>
+        }
+      >
+        <For each={changes()}>
           {(c) => (
             <div
               class={`tree-row git-${c.kind}`}
@@ -87,8 +122,40 @@ function relativeTime(iso: string): string {
   return new Date(iso).toLocaleDateString();
 }
 
+/** Fichiers modifiés par la conversation ; un clic ouvre le diff « avant la conversation ». */
+function ConversationFiles(props: { conv: Conversation }) {
+  const files = useTouchedFiles(() => props.conv);
+  const root = () => state.project!.root;
+  return (
+    <div class="conv-files">
+      <Show when={!files.loading || files.latest} fallback={<div class="empty-hint">…</div>}>
+        <For each={files.latest} fallback={<div class="empty-hint">Aucun fichier modifié</div>}>
+          {(f) => {
+            const rel = f.inProject ? f.path.slice(root().length + 1) : f.path;
+            const letter = !f.exists ? "D" : f.created ? "A" : "M";
+            const kind = !f.exists ? "deleted" : f.created ? "added" : "modified";
+            return (
+              <div
+                class={`tree-row git-${kind}`}
+                classList={{ active: state.activeTab === tabId("review", f.path, props.conv.id) }}
+                onClick={() => openReview(props.conv.id, f.path)}
+                title={`${f.path}\nDiff avant la conversation / maintenant`}
+              >
+                <span class={`change-letter git-${kind}`}>{letter}</span>
+                <span class="tree-name">{basename(rel)}</span>
+                <span class="tree-dim">{rel.includes("/") ? dirname(rel) : ""}</span>
+              </div>
+            );
+          }}
+        </For>
+      </Show>
+    </div>
+  );
+}
+
 function ConversationRow(props: { conv: Conversation }) {
   const [editing, setEditing] = createSignal(false);
+  const [showFiles, setShowFiles] = createSignal(false);
   const isOpen = () => state.claudeTabs.includes(props.conv.id);
 
   function commit(input: HTMLInputElement) {
@@ -98,76 +165,113 @@ function ConversationRow(props: { conv: Conversation }) {
   }
 
   return (
-    <div
-      class="conv-row"
-      classList={{ active: state.activeClaude === props.conv.id, external: !props.conv.tracked }}
-      onClick={() => !editing() && openClaude(props.conv.id)}
-      onDblClick={() => setEditing(true)}
-      title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n(session lancée hors d'IDEuh)`}
-    >
-      <Show
-        when={claudeStatus[props.conv.id]}
-        fallback={
-          <span class="conv-dot" classList={{ live: isOpen() }}>
-            ●
-          </span>
-        }
+    <>
+      <div
+        class="conv-row"
+        classList={{ active: state.activeClaude === props.conv.id, external: !props.conv.tracked }}
+        onClick={() => !editing() && openClaude(props.conv.id)}
+        onDblClick={() => setEditing(true)}
+        title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n(session lancée hors d'IDEuh)`}
       >
-        <span class="conv-activity">
-          <ActivityDot id={props.conv.id} />
+        <span
+          class="tree-chevron conv-chevron"
+          title={props.conv.hasTranscript ? "Fichiers modifiés par cette conversation" : undefined}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (props.conv.hasTranscript) setShowFiles(!showFiles());
+          }}
+        >
+          {props.conv.hasTranscript ? (showFiles() ? "▾" : "▸") : ""}
         </span>
-      </Show>
-      <div class="conv-main">
-        <Show when={editing()} fallback={<div class="conv-title">{props.conv.title}</div>}>
-          <input
-            class="inline-input"
-            value={props.conv.title}
-            ref={(el) => requestAnimationFrame(() => el.select())}
-            onClick={(e) => e.stopPropagation()}
-            onBlur={(e) => commit(e.currentTarget)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commit(e.currentTarget);
-              if (e.key === "Escape") setEditing(false);
-            }}
-          />
+        <Show
+          when={claudeStatus[props.conv.id]}
+          fallback={
+            <span class="conv-dot" classList={{ live: isOpen() }}>
+              ●
+            </span>
+          }
+        >
+          <span class="conv-activity">
+            <ActivityDot id={props.conv.id} />
+          </span>
         </Show>
-        <div class="conv-meta">
-          {relativeTime(props.conv.lastActivity)}
-          <Show when={props.conv.branch}>
-            <span class="conv-branch">⎇ {props.conv.branch}</span>
+        <div class="conv-main">
+          <Show when={editing()} fallback={<div class="conv-title">{props.conv.title}</div>}>
+            <input
+              class="inline-input"
+              value={props.conv.title}
+              ref={(el) => requestAnimationFrame(() => el.select())}
+              onClick={(e) => e.stopPropagation()}
+              onBlur={(e) => commit(e.currentTarget)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commit(e.currentTarget);
+                if (e.key === "Escape") setEditing(false);
+              }}
+            />
           </Show>
+          <div class="conv-meta">
+            {relativeTime(props.conv.lastActivity)}
+            <Show when={props.conv.branch}>
+              <span class="conv-branch">⎇ {props.conv.branch}</span>
+            </Show>
+          </div>
         </div>
+        <span class="row-actions">
+          <button
+            class="icon-btn"
+            title="Renommer"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditing(true);
+            }}
+          >
+            ✎
+          </button>
+          <button
+            class="icon-btn"
+            title="Masquer (le transcript Claude est conservé)"
+            onClick={(e) => {
+              e.stopPropagation();
+              void hideConversation(props.conv.id);
+            }}
+          >
+            ×
+          </button>
+        </span>
       </div>
-      <span class="row-actions">
-        <button
-          class="icon-btn"
-          title="Renommer"
-          onClick={(e) => {
-            e.stopPropagation();
-            setEditing(true);
-          }}
-        >
-          ✎
-        </button>
-        <button
-          class="icon-btn"
-          title="Masquer (le transcript Claude est conservé)"
-          onClick={(e) => {
-            e.stopPropagation();
-            void hideConversation(props.conv.id);
-          }}
-        >
-          ×
-        </button>
-      </span>
-    </div>
+      <Show when={showFiles()}>
+        <ConversationFiles conv={props.conv} />
+      </Show>
+    </>
   );
 }
 
 export default function Sidebar() {
   return (
     <aside class="sidebar">
-      <Section id="changes" title="Changes" count={state.git.changes.length}>
+      <Section
+        id="changes"
+        title="Changes"
+        count={state.git.changes.length}
+        actions={
+          <button
+            class="icon-btn filter-btn"
+            classList={{ on: filterByConversation() }}
+            title={
+              activeConversation()
+                ? `Ne montrer que les fichiers modifiés par « ${activeConversation()!.title} »`
+                : "Filtrer sur la conversation Claude active (aucune ouverte)"
+            }
+            onClick={() => {
+              const v = !filterByConversation();
+              setFilterByConversation(v);
+              localStorage.setItem("ideuh.changesFilter", v ? "on" : "off");
+            }}
+          >
+            ✳
+          </button>
+        }
+      >
         <Changes />
       </Section>
       <Section id="files" title="Files" grow>

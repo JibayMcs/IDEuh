@@ -102,14 +102,18 @@ pub fn encode_project_path(root: &Path) -> String {
         .collect()
 }
 
-pub fn claude_sessions_dir(root: &Path) -> Option<PathBuf> {
-    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+/// Dossier de données de Claude Code (`~/.claude`, ou `CLAUDE_CONFIG_DIR`).
+pub fn claude_home() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
-    Some(base.join("projects").join(encode_project_path(root)))
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
 }
 
-fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
+pub fn claude_sessions_dir(root: &Path) -> Option<PathBuf> {
+    Some(claude_home()?.join("projects").join(encode_project_path(root)))
+}
+
+pub fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
     claude_sessions_dir(root).map(|d| d.join(format!("{id}.jsonl")))
 }
 
