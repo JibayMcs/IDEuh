@@ -99,7 +99,10 @@ export function fromSeverity(s?: number): monaco.MarkerSeverity {
 }
 
 export function toMarker(d: LspDiagnostic): monaco.editor.IMarkerData {
-  const code = typeof d.code === "object" ? { value: String(d.code.value), target: monaco.Uri.parse(d.code.target) } : d.code?.toString();
+  const code =
+    typeof d.code === "object"
+      ? { value: String(d.code.value), target: monaco.Uri.parse(d.code.target) }
+      : d.code?.toString();
   return {
     ...fromRange(d.range),
     severity: fromSeverity(d.severity),
@@ -113,17 +116,62 @@ export function toMarker(d: LspDiagnostic): monaco.editor.IMarkerData {
 const K = monaco.languages.CompletionItemKind;
 /** Ordre des `CompletionItemKind` LSP (1 = Text…). */
 const COMPLETION_KINDS = [
-  K.Text, K.Method, K.Function, K.Constructor, K.Field, K.Variable, K.Class, K.Interface, K.Module,
-  K.Property, K.Unit, K.Value, K.Enum, K.Keyword, K.Snippet, K.Color, K.File, K.Reference, K.Folder,
-  K.EnumMember, K.Constant, K.Struct, K.Event, K.Operator, K.TypeParameter,
+  K.Text,
+  K.Method,
+  K.Function,
+  K.Constructor,
+  K.Field,
+  K.Variable,
+  K.Class,
+  K.Interface,
+  K.Module,
+  K.Property,
+  K.Unit,
+  K.Value,
+  K.Enum,
+  K.Keyword,
+  K.Snippet,
+  K.Color,
+  K.File,
+  K.Reference,
+  K.Folder,
+  K.EnumMember,
+  K.Constant,
+  K.Struct,
+  K.Event,
+  K.Operator,
+  K.TypeParameter,
 ];
 export const fromCompletionKind = (k?: number) => (k && COMPLETION_KINDS[k - 1]) ?? K.Text;
 
 const S = monaco.languages.SymbolKind;
 const SYMBOL_KINDS = [
-  S.File, S.Module, S.Namespace, S.Package, S.Class, S.Method, S.Property, S.Field, S.Constructor,
-  S.Enum, S.Interface, S.Function, S.Variable, S.Constant, S.String, S.Number, S.Boolean, S.Array,
-  S.Object, S.Key, S.Null, S.EnumMember, S.Struct, S.Event, S.Operator, S.TypeParameter,
+  S.File,
+  S.Module,
+  S.Namespace,
+  S.Package,
+  S.Class,
+  S.Method,
+  S.Property,
+  S.Field,
+  S.Constructor,
+  S.Enum,
+  S.Interface,
+  S.Function,
+  S.Variable,
+  S.Constant,
+  S.String,
+  S.Number,
+  S.Boolean,
+  S.Array,
+  S.Object,
+  S.Key,
+  S.Null,
+  S.EnumMember,
+  S.Struct,
+  S.Event,
+  S.Operator,
+  S.TypeParameter,
 ];
 export const fromSymbolKind = (k: number) => SYMBOL_KINDS[k - 1] ?? S.Variable;
 

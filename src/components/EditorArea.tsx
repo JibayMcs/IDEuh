@@ -327,9 +327,9 @@ export default function EditorArea() {
                   [`git-${changeByPath().get(tab.path)}`]: !!changeByPath().get(tab.path),
                 }}
                 onClick={() => {
-                setState("activeTab", tab.id);
-                activateFor(languageFor(tab.path), "tabClick");
-              }}
+                  setState("activeTab", tab.id);
+                  activateFor(languageFor(tab.path), "tabClick");
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
@@ -413,16 +413,20 @@ export default function EditorArea() {
                   <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>T</kbd> {t("editor.shortcuts.findSymbol")}
                 </div>
                 <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>F</kbd> {t("editor.shortcuts.findInFiles")}
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>F</kbd>{" "}
+                  {t("editor.shortcuts.findInFiles")}
                 </div>
                 <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>P</kbd> {t("editor.shortcuts.commandPalette")}
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>P</kbd>{" "}
+                  {t("editor.shortcuts.commandPalette")}
                 </div>
                 <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>N</kbd> {t("editor.shortcuts.newConversation")}
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>N</kbd>{" "}
+                  {t("editor.shortcuts.newConversation")}
                 </div>
                 <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>T</kbd> {t("editor.shortcuts.newTerminal")}
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>T</kbd>{" "}
+                  {t("editor.shortcuts.newTerminal")}
                 </div>
                 <div>
                   <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>,</kbd> {t("editor.shortcuts.preferences")}
@@ -449,7 +453,11 @@ function tabMenu(e: MouseEvent, tab: Tab) {
     { label: t("menu.tabs.closeOthers"), disabled: !others.length, action: () => void closeTabs(others) },
     { label: t("menu.tabs.closeLeft"), disabled: !left.length, action: () => void closeTabs(left) },
     { label: t("menu.tabs.closeRight"), disabled: !right.length, action: () => void closeTabs(right) },
-    { label: t("menu.tabs.closeUnmodified"), disabled: !unmodifiedTabs().length, action: () => void closeTabs(unmodifiedTabs()) },
+    {
+      label: t("menu.tabs.closeUnmodified"),
+      disabled: !unmodifiedTabs().length,
+      action: () => void closeTabs(unmodifiedTabs()),
+    },
     { label: t("menu.tabs.closeAll"), action: () => void closeTabs(state.tabs.map((x) => x.id)) },
     "separator",
     ...(tab.kind === "file"
@@ -460,7 +468,11 @@ function tabMenu(e: MouseEvent, tab: Tab) {
         ? [{ label: t("menu.tabs.openFile"), action: () => openFile(tab.path) }]
         : []),
     { label: t("menu.tabs.revealInTree"), disabled: changed === "deleted", action: () => revealInTree(tab.path) },
-    { label: t("menu.tabs.sendToClaude"), hint: shortcutLabel("Ctrl+Alt+K"), action: () => void mentionInClaude(tab.path) },
+    {
+      label: t("menu.tabs.sendToClaude"),
+      hint: shortcutLabel("Ctrl+Alt+K"),
+      action: () => void mentionInClaude(tab.path),
+    },
     "separator",
     { label: t("common.actions.copyPath"), action: () => void navigator.clipboard.writeText(tab.path) },
     { label: t("common.actions.copyRelativePath"), action: () => void navigator.clipboard.writeText(rel) },
@@ -501,7 +513,10 @@ function describeStatus(status: ReturnType<() => (typeof docState.status)[string
       return t("editor.binary");
     case "tooLarge":
       return t("editor.tooLarge", {
-        size: (status.size / 1024 / 1024).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+        size: (status.size / 1024 / 1024).toLocaleString(locale(), {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        }),
       });
     case "error":
       return status.message;

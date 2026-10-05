@@ -14,7 +14,11 @@ function terminalMenu(e: MouseEvent, id: number) {
   const closeAll = (ids: number[]) => ids.forEach(closeTerminal);
   showContextMenu(e, [
     { label: t("menu.tabs.close"), action: () => closeTerminal(id) },
-    { label: t("menu.tabs.closeOthers"), disabled: tabs.length < 2, action: () => closeAll(tabs.filter((x) => x !== id)) },
+    {
+      label: t("menu.tabs.closeOthers"),
+      disabled: tabs.length < 2,
+      action: () => closeAll(tabs.filter((x) => x !== id)),
+    },
     { label: t("menu.tabs.closeLeft"), disabled: i <= 0, action: () => closeAll(tabs.slice(0, i)) },
     { label: t("menu.tabs.closeRight"), disabled: i >= tabs.length - 1, action: () => closeAll(tabs.slice(i + 1)) },
     "separator",

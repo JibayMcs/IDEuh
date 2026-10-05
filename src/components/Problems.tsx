@@ -9,7 +9,12 @@ import { openAt } from "../lib/tabs";
 import FileIcon from "./FileIcon";
 
 type Severity = 1 | 2 | 3 | 4;
-const SEVERITY_ICON: Record<Severity, string> = { 1: "codicon-error", 2: "codicon-warning", 3: "codicon-info", 4: "codicon-lightbulb" };
+const SEVERITY_ICON: Record<Severity, string> = {
+  1: "codicon-error",
+  2: "codicon-warning",
+  3: "codicon-info",
+  4: "codicon-lightbulb",
+};
 
 // Filtres partagés par la barre (boutons) et le corps (liste) du panneau.
 const [showErrors, setShowErrors] = createSignal(true);
@@ -59,13 +64,28 @@ export function ProblemsActions() {
   const counts = createMemo(problemCounts);
   return (
     <span class="bar-actions problems-filters">
-      <button class="filter-btn" classList={{ on: showErrors() }} onClick={() => setShowErrors(!showErrors())} title={t("problems.filters.errors")}>
+      <button
+        class="filter-btn"
+        classList={{ on: showErrors() }}
+        onClick={() => setShowErrors(!showErrors())}
+        title={t("problems.filters.errors")}
+      >
         <span class="codicon codicon-error" /> {counts().errors}
       </button>
-      <button class="filter-btn" classList={{ on: showWarnings() }} onClick={() => setShowWarnings(!showWarnings())} title={t("problems.filters.warnings")}>
+      <button
+        class="filter-btn"
+        classList={{ on: showWarnings() }}
+        onClick={() => setShowWarnings(!showWarnings())}
+        title={t("problems.filters.warnings")}
+      >
         <span class="codicon codicon-warning" /> {counts().warnings}
       </button>
-      <button class="filter-btn" classList={{ on: showInfos() }} onClick={() => setShowInfos(!showInfos())} title={t("problems.filters.infos")}>
+      <button
+        class="filter-btn"
+        classList={{ on: showInfos() }}
+        onClick={() => setShowInfos(!showInfos())}
+        title={t("problems.filters.infos")}
+      >
         <span class="codicon codicon-info" />
       </button>
     </span>
@@ -78,7 +98,9 @@ export function ProblemsBody() {
     [...allProblems().entries()]
       .map(([path, list]) => ({
         path,
-        items: list.filter(shown).sort((a, b) => severityOf(a) - severityOf(b) || a.range.start.line - b.range.start.line),
+        items: list
+          .filter(shown)
+          .sort((a, b) => severityOf(a) - severityOf(b) || a.range.start.line - b.range.start.line),
         errors: list.filter((d) => severityOf(d) === 1).length,
       }))
       .filter((f) => f.items.length)
@@ -102,7 +124,11 @@ export function ProblemsBody() {
       <For each={files()} fallback={<div class="empty-hint">{emptyText()}</div>}>
         {(f) => (
           <>
-            <div class="tree-row problems-file" onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })} title={f.path}>
+            <div
+              class="tree-row problems-file"
+              onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })}
+              title={f.path}
+            >
               <span class="tree-chevron">{folded()[f.path] ? "▸" : "▾"}</span>
               <FileIcon path={f.path} />
               <span class="tree-name">{basename(f.path)}</span>
@@ -112,11 +138,17 @@ export function ProblemsBody() {
             <Show when={!folded()[f.path]}>
               <For each={f.items}>
                 {(d) => (
-                  <div class="tree-row problems-item" onClick={() => openAt(f.path, fromRange(d.range))} title={d.message}>
+                  <div
+                    class="tree-row problems-item"
+                    onClick={() => openAt(f.path, fromRange(d.range))}
+                    title={d.message}
+                  >
                     <span class={`codicon ${SEVERITY_ICON[severityOf(d)]} sev-${severityOf(d)}`} />
                     <span class="problems-message">{d.message.split("\n")[0]}</span>
                     <span class="tree-dim">
-                      {d.source ? `${d.source}${d.code != null ? `(${typeof d.code === "object" ? d.code.value : d.code})` : ""} ` : ""}
+                      {d.source
+                        ? `${d.source}${d.code != null ? `(${typeof d.code === "object" ? d.code.value : d.code})` : ""} `
+                        : ""}
                       [{d.range.start.line + 1}, {d.range.start.character + 1}]
                     </span>
                   </div>

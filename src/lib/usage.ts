@@ -54,7 +54,9 @@ export function limitLabel(label: string): string {
   if (/^current session$/i.test(label)) return t("usage.limits.session");
   const week = label.match(/^current week(?: \((.+)\))?$/i);
   if (week)
-    return week[1] && !/all models/i.test(week[1]) ? t("usage.limits.weekModel", { model: week[1] }) : t("usage.limits.weekAll");
+    return week[1] && !/all models/i.test(week[1])
+      ? t("usage.limits.weekModel", { model: week[1] })
+      : t("usage.limits.weekAll");
   return label;
 }
 

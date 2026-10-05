@@ -16,7 +16,14 @@ use tauri::{AppHandle, Emitter};
 pub const SOCKET_ENV: &str = "IDEUH_HOOK_SOCKET";
 
 /// Événements suivis. `PreToolUse` sert à repasser en « travaille » après une permission accordée.
-const EVENTS: [&str; 6] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd"];
+const EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "Notification",
+    "Stop",
+    "SessionEnd",
+];
 
 /// Ce qui circule sur le socket (et est émis vers le frontend).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -83,7 +90,8 @@ fn shell_quote(s: &str) -> String {
 pub fn settings_json() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let command = format!("{} --hook", shell_quote(&exe.to_string_lossy()));
-    let hook = serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
+    let hook =
+        serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
     let hooks: serde_json::Map<String, serde_json::Value> =
         EVENTS.iter().map(|e| (e.to_string(), hook.clone())).collect();
     Some(serde_json::json!({ "hooks": hooks }).to_string())

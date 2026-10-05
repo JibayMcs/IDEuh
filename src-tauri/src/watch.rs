@@ -64,7 +64,9 @@ mod tests {
         assert!(!is_change(&EventKind::Access(AccessKind::Open(AccessMode::Any))));
         assert!(!is_change(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
         assert!(is_change(&EventKind::Access(AccessKind::Close(AccessMode::Write))));
-        assert!(!is_change(&EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))));
+        assert!(!is_change(&EventKind::Modify(ModifyKind::Metadata(
+            MetadataKind::AccessTime
+        ))));
         assert!(is_change(&EventKind::Modify(ModifyKind::Any)));
         assert!(is_change(&EventKind::Create(CreateKind::File)));
         assert!(is_change(&EventKind::Remove(RemoveKind::Any)));
@@ -87,7 +89,10 @@ mod tests {
             let _ = std::fs::read_to_string(dir.join("a.txt"));
             let _ = std::fs::read_dir(&dir).map(|r| r.count());
         }
-        assert!(rx.recv_timeout(Duration::from_millis(600)).is_err(), "une lecture a déclenché le watcher");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(600)).is_err(),
+            "une lecture a déclenché le watcher"
+        );
 
         // Écriture : un événement.
         std::fs::write(dir.join("a.txt"), "y").unwrap();

@@ -70,7 +70,12 @@ body,
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font: var(--ui-font-size)/1.4 system-ui, -apple-system, "Segoe UI", Ubuntu, sans-serif;
+  font:
+    var(--ui-font-size)/1.4 system-ui,
+    -apple-system,
+    "Segoe UI",
+    Ubuntu,
+    sans-serif;
   user-select: none;
 }
 

@@ -28,22 +28,22 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 
 ## Raccourcis
 
-| Raccourci | Action |
-|---|---|
-| `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Files, Claude, Terminal (où qu'ils soient) |
-| `Ctrl+P` | Rechercher un fichier (sans requête : fichiers récents) |
-| `Ctrl+T` | Rechercher un symbole dans le projet (classe, méthode, fonction) |
-| `Ctrl+Maj+F` | Rechercher dans les fichiers (reprend la sélection de l'éditeur) |
-| `Ctrl+Maj+P` | Palette de commandes (fichiers, Git, panneaux, Claude, analyse…) |
-| `Ctrl+Entrée` / `Ctrl+Maj+Entrée` | Dans le message de commit : Commit / Commit et push |
-| `Ctrl+S` | Enregistrer |
-| `Ctrl+W` | Fermer l'onglet |
-| `Ctrl+O` | Ouvrir un dossier |
-| `Ctrl+,` | Préférences |
-| `Ctrl+Maj+N` | Nouvelle conversation Claude |
-| `Ctrl+Alt+K` | Envoyer la sélection (ou le fichier) à Claude |
-| `Ctrl+Maj+T` | Nouveau terminal |
-| `Ctrl+Maj+C` / `Ctrl+Maj+V` | Copier / coller dans un terminal |
+| Raccourci                               | Action                                                           |
+| --------------------------------------- | ---------------------------------------------------------------- |
+| `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Files, Claude, Terminal (où qu'ils soient)    |
+| `Ctrl+P`                                | Rechercher un fichier (sans requête : fichiers récents)          |
+| `Ctrl+T`                                | Rechercher un symbole dans le projet (classe, méthode, fonction) |
+| `Ctrl+Maj+F`                            | Rechercher dans les fichiers (reprend la sélection de l'éditeur) |
+| `Ctrl+Maj+P`                            | Palette de commandes (fichiers, Git, panneaux, Claude, analyse…) |
+| `Ctrl+Entrée` / `Ctrl+Maj+Entrée`       | Dans le message de commit : Commit / Commit et push              |
+| `Ctrl+S`                                | Enregistrer                                                      |
+| `Ctrl+W`                                | Fermer l'onglet                                                  |
+| `Ctrl+O`                                | Ouvrir un dossier                                                |
+| `Ctrl+,`                                | Préférences                                                      |
+| `Ctrl+Maj+N`                            | Nouvelle conversation Claude                                     |
+| `Ctrl+Alt+K`                            | Envoyer la sélection (ou le fichier) à Claude                    |
+| `Ctrl+Maj+T`                            | Nouveau terminal                                                 |
+| `Ctrl+Maj+C` / `Ctrl+Maj+V`             | Copier / coller dans un terminal                                 |
 
 Clic droit : menus propres à IDEuh partout (le menu de WebKit, avec « Inspecter l'élément », est désactivé, même en développement). Onglets de l'éditeur : fermer, fermer les autres / à gauche / à droite / non modifiés / tous, voir le diff ou le fichier, sélectionner dans l'arborescence, envoyer à Claude, copier le chemin. Barres des panneaux : replier, masquer, déplacer vers une autre zone, réinitialiser la disposition. Sessions Claude : fermer (autres, à gauche, à droite), relancer, copier l'identifiant, retirer de la liste. Terminaux : fermer (autres, à gauche, à droite), nouveau terminal ; dans le terminal : copier, coller, tout sélectionner, effacer. Champs de saisie : couper, copier, coller, tout sélectionner.
 
@@ -74,17 +74,17 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
 
 IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris, dans sa boîte à outils : `~/.local/share/ideuh/toolchain/` (un dossier par composant et par version ; le supprimer remet tout à zéro). Rien n'est installé sur le système, et IDEuh n'utilise jamais le `PATH` pour lancer ses serveurs.
 
-| Langage | Serveur | Runtime géré | Téléchargement |
-|---|---|---|---|
-| PHP | Intelephense 1.18.5 | Node.js 24.21.0 | ≈ 58 Mo + paquets npm |
-| C# | csharp-ls 0.28.0 | .NET SDK 10.0.401 | ≈ 262 Mo |
-| Java | Eclipse JDT LS 1.61.0 | Temurin JRE 21 | ≈ 103 Mo |
-| Kotlin | Kotlin LSP (JetBrains) | JBR embarqué | ≈ 371 Mo |
-| Rust | rust-analyzer 2026-10-05 | aucun | ≈ 14 Mo |
+| Langage | Serveur                  | Runtime géré      | Téléchargement        |
+| ------- | ------------------------ | ----------------- | --------------------- |
+| PHP     | Intelephense 1.18.5      | Node.js 24.21.0   | ≈ 58 Mo + paquets npm |
+| C#      | csharp-ls 0.28.0         | .NET SDK 10.0.401 | ≈ 262 Mo              |
+| Java    | Eclipse JDT LS 1.61.0    | Temurin JRE 21    | ≈ 103 Mo              |
+| Kotlin  | Kotlin LSP (JetBrains)   | JBR embarqué      | ≈ 371 Mo              |
+| Rust    | rust-analyzer 2026-10-05 | aucun             | ≈ 14 Mo               |
 
 - À l'ouverture d'un fichier dont le support n'est pas installé, un bandeau **propose** l'installation (rien n'est téléchargé sans clic). Progression affichée ; empreintes SHA-256/512 vérifiées ; extraction dans un dossier temporaire puis bascule atomique.
 - npm (pour Intelephense) tourne avec le Node géré, un cache et des `npmrc` propres à IDEuh : la configuration npm de l'utilisateur n'est ni lue ni modifiée.
-- **Préférences > Langages** sépare ce qui est *géré par IDEuh* (versions, tailles, installer / désinstaller) de ce qui est *détecté sur le système* (information). Le serveur du système n'est utilisé que si on l'active pour ce langage (`[lsp.<langage>] use_system = true` dans `settings.toml`).
+- **Préférences > Langages** sépare ce qui est _géré par IDEuh_ (versions, tailles, installer / désinstaller) de ce qui est _détecté sur le système_ (information). Le serveur du système n'est utilisé que si on l'active pour ce langage (`[lsp.<langage>] use_system = true` dans `settings.toml`).
 - La chaîne d'outils **du projet** (cargo, Gradle, SDK Android…) reste celle de l'utilisateur ; IDEuh signale quand elle manque.
 - Installation aussi possible en console, avec exactement le même code : `ideuh --install <php|csharp|java|kotlin|rust>` (préparer une machine, scripts).
 - Particularités validées :

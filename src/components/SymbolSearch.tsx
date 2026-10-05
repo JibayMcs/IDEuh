@@ -15,9 +15,32 @@ export const openSymbolSearch = () => setOpen(true);
 
 /** Icônes Monaco (codicons) par `SymbolKind` LSP (1 = File…). */
 const KIND_ICONS = [
-  "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum",
-  "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key",
-  "null", "enum-member", "struct", "event", "operator", "type-parameter",
+  "file",
+  "module",
+  "namespace",
+  "package",
+  "class",
+  "method",
+  "property",
+  "field",
+  "constructor",
+  "enum",
+  "interface",
+  "function",
+  "variable",
+  "constant",
+  "string",
+  "number",
+  "boolean",
+  "array",
+  "object",
+  "key",
+  "null",
+  "enum-member",
+  "struct",
+  "event",
+  "operator",
+  "type-parameter",
 ];
 const kindIcon = (k: number) => `codicon codicon-symbol-${KIND_ICONS[k - 1] ?? "misc"}`;
 
@@ -91,7 +114,11 @@ function SymbolDialog() {
     list.querySelector(".qo-item.selected")?.scrollIntoView({ block: "nearest" });
   };
 
-  dismissOnOutside(() => setOpen(false), () => [".quick-open"], { escape: false });
+  dismissOnOutside(
+    () => setOpen(false),
+    () => [".quick-open"],
+    { escape: false },
+  );
   onCleanup(() => {
     clearTimeout(timer);
     current?.cancel();
@@ -130,7 +157,12 @@ function SymbolDialog() {
       <div class="qo-list" ref={list}>
         <For each={results()} fallback={<div class="empty-hint">{hint()}</div>}>
           {(r, i) => (
-            <div class="qo-item" classList={{ selected: i() === selected() }} onMouseMove={() => setSelected(i())} onClick={() => choose(r)}>
+            <div
+              class="qo-item"
+              classList={{ selected: i() === selected() }}
+              onMouseMove={() => setSelected(i())}
+              onClick={() => choose(r)}
+            >
               <span class={kindIcon(r.kind)} />
               <span class="qo-name">{r.name}</span>
               <Show when={r.container}>

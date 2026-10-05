@@ -31,12 +31,17 @@ export default function McpStatus() {
   const ok = () => mcp.servers.filter((s) => s.state === "connected").length;
   const ko = () => mcp.servers.length - ok();
   let el!: HTMLDivElement;
-  dismissOnOutside(() => setOpen(false), () => [el]);
+  dismissOnOutside(
+    () => setOpen(false),
+    () => [el],
+  );
 
   const recheck = () => state.project && void checkMcp(state.project.root);
   // Trié : les serveurs en échec d'abord, ce sont eux qu'on vient voir.
   const sorted = () =>
-    [...mcp.servers].sort((a, b) => Number(a.state === "connected") - Number(b.state === "connected") || a.name.localeCompare(b.name));
+    [...mcp.servers].sort(
+      (a, b) => Number(a.state === "connected") - Number(b.state === "connected") || a.name.localeCompare(b.name),
+    );
 
   return (
     <div class="mcp-wrap" ref={el}>
@@ -53,14 +58,17 @@ export default function McpStatus() {
         }
       >
         MCP
-        <Show when={mcp.checking} fallback={
-          <Show when={mcp.servers.length}>
-            <span class="mcp-count ok">{ok()}</span>
-            <Show when={ko()}>
-              <span class="mcp-count ko">{ko()}</span>
+        <Show
+          when={mcp.checking}
+          fallback={
+            <Show when={mcp.servers.length}>
+              <span class="mcp-count ok">{ok()}</span>
+              <Show when={ko()}>
+                <span class="mcp-count ko">{ko()}</span>
+              </Show>
             </Show>
-          </Show>
-        }>
+          }
+        >
           <span class="mcp-pulse" />
         </Show>
       </button>
@@ -81,11 +89,7 @@ export default function McpStatus() {
           <div class="mcp-list">
             <For
               each={sorted()}
-              fallback={
-                <div class="menu-label">
-                  {mcp.checking ? t("mcp.launching") : t("mcp.none")}
-                </div>
-              }
+              fallback={<div class="menu-label">{mcp.checking ? t("mcp.launching") : t("mcp.none")}</div>}
             >
               {(s) => (
                 <div class="mcp-item" title={`${s.target}\n${s.detail}`}>

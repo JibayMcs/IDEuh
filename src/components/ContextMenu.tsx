@@ -4,8 +4,7 @@ import { reportError } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 
 export type MenuItem =
-  | { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void }
-  | "separator";
+  { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void } | "separator";
 
 const [menu, setMenu] = createSignal<{ x: number; y: number; items: MenuItem[] } | null>(null);
 
@@ -98,7 +97,8 @@ function blockNativeMenu(e: MouseEvent) {
   // Monaco et xterm ont un textarea interne : ils gèrent eux-mêmes leur menu.
   if (target?.closest?.(".monaco-editor, .xterm")) return;
   const field = target?.closest?.("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
-  if (field && (field.tagName === "TEXTAREA" || TEXT_INPUTS.has((field as HTMLInputElement).type))) textFieldMenu(e, field);
+  if (field && (field.tagName === "TEXTAREA" || TEXT_INPUTS.has((field as HTMLInputElement).type)))
+    textFieldMenu(e, field);
 }
 
 export default function ContextMenuHost() {

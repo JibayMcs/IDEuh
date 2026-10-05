@@ -43,7 +43,9 @@ fn git_cmd(root: &Path) -> Command {
 fn git(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut cmd = git_cmd(root);
     cmd.args(args);
-    Ok(Run::new(&format!("git {}", args.first().unwrap_or(&"")), timeout).exec(cmd)?.stdout)
+    Ok(Run::new(&format!("git {}", args.first().unwrap_or(&"")), timeout)
+        .exec(cmd)?
+        .stdout)
 }
 
 /// Commande avec une liste de chemins passée sur l'entrée standard (pas de limite de longueur).
@@ -55,7 +57,10 @@ fn git_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<String> {
         input.extend_from_slice(p.as_bytes());
         input.push(0);
     }
-    Ok(Run::new(&format!("git {}", args[0]), LOCAL_TIMEOUT).stdin(&input).exec(cmd)?.stdout)
+    Ok(Run::new(&format!("git {}", args[0]), LOCAL_TIMEOUT)
+        .stdin(&input)
+        .exec(cmd)?
+        .stdout)
 }
 
 fn workdir(root: &Path) -> Result<PathBuf> {
@@ -84,7 +89,13 @@ fn relative(workdir: &Path, paths: &[String]) -> Result<Vec<String>> {
 /// indexé pour d'autres fichiers n'est pas emporté. Sans fichier, `amend` ne change
 /// que le message.
 #[tauri::command]
-pub async fn git_commit(root: String, message: String, paths: Vec<String>, amend: bool, app: AppHandle) -> Result<String> {
+pub async fn git_commit(
+    root: String,
+    message: String,
+    paths: Vec<String>,
+    amend: bool,
+    app: AppHandle,
+) -> Result<String> {
     let root = guard::check(&app, &root)?;
     blocking(move || commit(&root, &message, &paths, amend)).await
 }
@@ -155,7 +166,11 @@ pub fn rollback(root: &Path, paths: &[String]) -> Result<()> {
         }
     }
     if !in_head.is_empty() {
-        git_paths(&workdir, &["restore", "--source=HEAD", "--staged", "--worktree"], &in_head)?;
+        git_paths(
+            &workdir,
+            &["restore", "--source=HEAD", "--staged", "--worktree"],
+            &in_head,
+        )?;
     }
     if !new_files.is_empty() {
         // Retirés de l'index s'ils y étaient (fichier ajouté ou renommé), puis à la corbeille.
@@ -216,10 +231,15 @@ fn default_remote(repo: &Repository, branch: &str) -> Result<String> {
     let remotes = repo.remotes()?;
     let names: Vec<&str> = remotes.iter().flatten().flatten().collect();
     match names.as_slice() {
-        [] => Err(Error::msg("aucun dépôt distant configuré (git remote add origin <url>)")),
+        [] => Err(Error::msg(
+            "aucun dépôt distant configuré (git remote add origin <url>)",
+        )),
         [only] => Ok(only.to_string()),
         _ if names.contains(&"origin") => Ok("origin".into()),
-        _ => Err(Error::msg(format!("plusieurs dépôts distants ({}) : précisez remote.pushDefault", names.join(", ")))),
+        _ => Err(Error::msg(format!(
+            "plusieurs dépôts distants ({}) : précisez remote.pushDefault",
+            names.join(", ")
+        ))),
     }
 }
 
@@ -268,14 +288,24 @@ pub async fn git_checkout(root: String, name: String, remote: bool, app: AppHand
 }
 
 #[tauri::command]
-pub async fn git_branch_create(root: String, name: String, start: Option<String>, checkout: bool, app: AppHandle) -> Result<()> {
+pub async fn git_branch_create(
+    root: String,
+    name: String,
+    start: Option<String>,
+    checkout: bool,
+    app: AppHandle,
+) -> Result<()> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let name = name.trim().to_string();
         git(&workdir, &["check-ref-format", "--branch", &name], LOCAL_TIMEOUT)
             .map_err(|_| Error::msg(format!("« {name} » n'est pas un nom de branche valide")))?;
-        let mut args = if checkout { vec!["switch", "-c", &name] } else { vec!["branch", &name] };
+        let mut args = if checkout {
+            vec!["switch", "-c", &name]
+        } else {
+            vec!["branch", &name]
+        };
         // `--no-track` : une branche créée depuis origin/x ne suit pas origin/x par défaut.
         if let Some(s) = start.as_deref() {
             args.extend(["--no-track", s]);
@@ -295,8 +325,15 @@ pub async fn git_branch_rename(root: String, old: String, new: String, app: AppH
 #[tauri::command]
 pub async fn git_branch_delete(root: String, name: String, force: bool, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
-    blocking(move || git(&workdir(&root)?, &["branch", if force { "-D" } else { "-d" }, &name], LOCAL_TIMEOUT).map(|_| ()))
-        .await
+    blocking(move || {
+        git(
+            &workdir(&root)?,
+            &["branch", if force { "-D" } else { "-d" }, &name],
+            LOCAL_TIMEOUT,
+        )
+        .map(|_| ())
+    })
+    .await
 }
 
 /// Fusionne une branche dans la branche courante. En cas de conflit, la fusion reste en
@@ -363,8 +400,15 @@ pub async fn git_stash_action(root: String, index: usize, action: String, app: A
         "apply" | "pop" | "drop" => action,
         other => return Err(Error::msg(format!("action inconnue : {other}"))),
     };
-    blocking(move || git(&workdir(&root)?, &["stash", &action, &format!("stash@{{{index}}}")], LOCAL_TIMEOUT).map(|_| ()))
-        .await
+    blocking(move || {
+        git(
+            &workdir(&root)?,
+            &["stash", &action, &format!("stash@{{{index}}}")],
+            LOCAL_TIMEOUT,
+        )
+        .map(|_| ())
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +438,9 @@ pub async fn git_generate_message(
         let rel = relative(&workdir, &paths)?;
         let (diff, truncated) = diff_for(&workdir, &rel, amend)?;
         if diff.trim().is_empty() {
-            return Err(Error::msg("rien à décrire : aucune modification dans les fichiers cochés"));
+            return Err(Error::msg(
+                "rien à décrire : aucune modification dans les fichiers cochés",
+            ));
         }
         let recent = git(&workdir, &["log", "-n", "12", "--format=%s"], LOCAL_TIMEOUT).unwrap_or_default();
         let mut prompt = settings.git.commit_prompt.trim().to_string();
@@ -415,7 +461,14 @@ pub async fn git_generate_message(
 
         let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, &workdir);
         cmd.args(["-p", "--model", settings.git.commit_model.trim()])
-            .args(["--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
+            .args([
+                "--tools",
+                "",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+            ])
             .args(["--output-format", "text"]);
         let out = Run::new("claude", GENERATE_TIMEOUT)
             .stdin(prompt.as_bytes())
@@ -450,7 +503,11 @@ fn diff_for(workdir: &Path, rel: &[String], amend: bool) -> Result<(String, bool
     let has_head = repo.head().ok().and_then(|h| h.target()).is_some();
     let base = if amend && has_head {
         let has_parent = repo.head()?.peel_to_commit()?.parent_count() > 0;
-        if has_parent { "HEAD~1" } else { "4b825dc642cb6eb9a060e54bf8d69288fbee4904" } // arbre vide
+        if has_parent {
+            "HEAD~1"
+        } else {
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        } // arbre vide
     } else if has_head {
         "HEAD"
     } else {
@@ -460,7 +517,8 @@ fn diff_for(workdir: &Path, rel: &[String], amend: bool) -> Result<(String, bool
     let index = repo.index()?;
     let base_tree = repo.revparse_single(base).ok().and_then(|o| o.peel_to_tree().ok());
     let (tracked, untracked): (Vec<String>, Vec<String>) = rel.iter().cloned().partition(|r| {
-        index.get_path(Path::new(r), 0).is_some() || base_tree.as_ref().is_some_and(|t| t.get_path(Path::new(r)).is_ok())
+        index.get_path(Path::new(r), 0).is_some()
+            || base_tree.as_ref().is_some_and(|t| t.get_path(Path::new(r)).is_ok())
     });
     let mut out = String::new();
     if !tracked.is_empty() || (amend && has_head) {

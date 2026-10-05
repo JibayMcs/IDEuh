@@ -33,7 +33,14 @@ function DirChildren(props: { path: string; depth: number }) {
   );
 
   return (
-    <Show when={loaded()} fallback={<div class="tree-loading" style={{ "padding-left": `${pad(props.depth)}px` }}>…</div>}>
+    <Show
+      when={loaded()}
+      fallback={
+        <div class="tree-loading" style={{ "padding-left": `${pad(props.depth)}px` }}>
+          …
+        </div>
+      }
+    >
       <Show when={state.treeEdit?.kind === "create" && state.treeEdit.dir === props.path}>
         <div class="tree-input-row" style={{ "padding-left": `${pad(props.depth)}px` }}>
           <span class="tree-chevron" />

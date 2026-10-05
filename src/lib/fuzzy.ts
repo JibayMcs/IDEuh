@@ -16,7 +16,12 @@ function isBoundary(text: string, i: number): boolean {
 }
 
 /** Score d'une correspondance de `query` (déjà en minuscules) dans `text` à partir de `offset`, ou null. */
-function matchFrom(text: string, lower: string, query: string, offset: number): { score: number; positions: number[] } | null {
+function matchFrom(
+  text: string,
+  lower: string,
+  query: string,
+  offset: number,
+): { score: number; positions: number[] } | null {
   const positions: number[] = [];
   let score = 0;
   let from = offset;

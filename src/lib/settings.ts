@@ -53,7 +53,14 @@ export type AnalysisMode = "on-demand" | "auto" | "off";
 
 export const [settings, setSettingsStore] = createStore<Settings>({
   appearance: { theme: "dark", uiFontSize: 13, language: "auto" },
-  editor: { fontFamily: "JetBrains Mono Variable", fontSize: 13, lineHeight: 20, tabSize: 4, wordWrap: false, minimap: false },
+  editor: {
+    fontFamily: "JetBrains Mono Variable",
+    fontSize: 13,
+    lineHeight: 20,
+    tabSize: 4,
+    wordWrap: false,
+    minimap: false,
+  },
   terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
   claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS] },
   lsp: {},

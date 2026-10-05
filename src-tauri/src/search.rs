@@ -2,8 +2,8 @@
 //! Ctrl+P (.gitignore respecté, fichiers cachés inclus, .git exclu), en parallèle.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use ignore::{WalkBuilder, WalkState};
 use regex::{Regex, RegexBuilder};
@@ -74,12 +74,25 @@ pub async fn search_text(root: String, query: SearchQuery, app: AppHandle) -> Re
 }
 
 pub fn build_regex(q: &SearchQuery) -> Result<Regex> {
-    let pattern = if q.regex { q.query.clone() } else { regex::escape(&q.query) };
-    let pattern = if q.whole_word { format!(r"\b(?:{pattern})\b") } else { pattern };
+    let pattern = if q.regex {
+        q.query.clone()
+    } else {
+        regex::escape(&q.query)
+    };
+    let pattern = if q.whole_word {
+        format!(r"\b(?:{pattern})\b")
+    } else {
+        pattern
+    };
     RegexBuilder::new(&pattern)
         .case_insensitive(!q.case_sensitive)
         .build()
-        .map_err(|e| Error::msg(format!("expression régulière invalide : {}", e.to_string().lines().last().unwrap_or(""))))
+        .map_err(|e| {
+            Error::msg(format!(
+                "expression régulière invalide : {}",
+                e.to_string().lines().last().unwrap_or("")
+            ))
+        })
 }
 
 fn globs(list: &str) -> impl Iterator<Item = &str> {
@@ -93,10 +106,14 @@ pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchRes
     let re = build_regex(q)?;
     let mut overrides = ignore::overrides::OverrideBuilder::new(root);
     for g in globs(&q.include) {
-        overrides.add(g).map_err(|e| Error::msg(format!("motif « {g} » : {e}")))?;
+        overrides
+            .add(g)
+            .map_err(|e| Error::msg(format!("motif « {g} » : {e}")))?;
     }
     for g in globs(&q.exclude) {
-        overrides.add(&format!("!{g}")).map_err(|e| Error::msg(format!("motif « {g} » : {e}")))?;
+        overrides
+            .add(&format!("!{g}"))
+            .map_err(|e| Error::msg(format!("motif « {g} » : {e}")))?;
     }
     let overrides = overrides.build().map_err(|e| Error::msg(e.to_string()))?;
 
@@ -123,7 +140,9 @@ pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchRes
                 if entry.metadata().is_ok_and(|m| m.len() > MAX_FILE_SIZE) {
                     return WalkState::Continue;
                 }
-                let Ok(bytes) = std::fs::read(entry.path()) else { return WalkState::Continue };
+                let Ok(bytes) = std::fs::read(entry.path()) else {
+                    return WalkState::Continue;
+                };
                 if bytes[..bytes.len().min(8192)].contains(&0) {
                     return WalkState::Continue; // binaire
                 }
@@ -222,7 +241,10 @@ mod tests {
         let m = &matches_in(&re, "  été 🎉 Café crème\nrien")[0];
         assert_eq!((m.line, m.column, m.end_column), (1, 10, 14));
         assert_eq!(m.preview, "été 🎉 Café crème");
-        assert_eq!(&m.preview.encode_utf16().collect::<Vec<_>>()[m.preview_start as usize..m.preview_end as usize], "Café".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(
+            &m.preview.encode_utf16().collect::<Vec<_>>()[m.preview_start as usize..m.preview_end as usize],
+            "Café".encode_utf16().collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -236,7 +258,11 @@ mod tests {
         assert_eq!(matches_in(&build_regex(&query).unwrap(), text).len(), 1);
         let mut re = q("fo+d|F.o");
         re.regex = true;
-        assert_eq!(matches_in(&build_regex(&re).unwrap(), text).len(), 3, "insensible à la casse : Foo, foo, food");
+        assert_eq!(
+            matches_in(&build_regex(&re).unwrap(), text).len(),
+            3,
+            "insensible à la casse : Foo, foo, food"
+        );
         assert!(build_regex(&SearchQuery { regex: true, ..q("(") }).is_err());
         // Sans regex, les caractères spéciaux sont littéraux.
         assert_eq!(matches_in(&build_regex(&q("f.o")).unwrap(), text).len(), 0);
@@ -266,10 +292,26 @@ mod tests {
         let files: Vec<_> = r.files.iter().map(|f| (f.rel_path.as_str(), f.matches.len())).collect();
         assert_eq!(files, [("b.txt", 2), ("src/a.rs", 1)]);
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        let r = search(&tmp, &SearchQuery { include: "*.rs".into(), ..q("alpha") }, generation).unwrap();
+        let r = search(
+            &tmp,
+            &SearchQuery {
+                include: "*.rs".into(),
+                ..q("alpha")
+            },
+            generation,
+        )
+        .unwrap();
         assert_eq!(r.files.len(), 1);
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        let r = search(&tmp, &SearchQuery { exclude: "src/**".into(), ..q("alpha") }, generation).unwrap();
+        let r = search(
+            &tmp,
+            &SearchQuery {
+                exclude: "src/**".into(),
+                ..q("alpha")
+            },
+            generation,
+        )
+        .unwrap();
         assert_eq!(r.files.len(), 1);
         std::fs::remove_dir_all(tmp).unwrap();
     }

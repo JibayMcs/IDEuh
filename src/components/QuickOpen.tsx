@@ -59,7 +59,11 @@ function QuickOpenDialog() {
     list.querySelector(".qo-item.selected")?.scrollIntoView({ block: "nearest" });
   };
 
-  dismissOnOutside(() => setOpen(false), () => [".quick-open"], { escape: false });
+  dismissOnOutside(
+    () => setOpen(false),
+    () => [".quick-open"],
+    { escape: false },
+  );
 
   return (
     <div class="quick-open">
@@ -85,7 +89,14 @@ function QuickOpenDialog() {
         <Show when={!query().trim() && results().length}>
           <div class="menu-label">{t("palette.quickOpen.recent")}</div>
         </Show>
-        <For each={results()} fallback={<div class="empty-hint">{files.loading ? t("palette.quickOpen.indexing") : t("palette.quickOpen.empty")}</div>}>
+        <For
+          each={results()}
+          fallback={
+            <div class="empty-hint">
+              {files.loading ? t("palette.quickOpen.indexing") : t("palette.quickOpen.empty")}
+            </div>
+          }
+        >
           {(m, i) => {
             const nameStart = m.path.lastIndexOf("/") + 1;
             return (

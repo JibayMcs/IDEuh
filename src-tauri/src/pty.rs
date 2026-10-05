@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
 
 use crate::error::{Error, Result};
 use crate::guard;
@@ -124,26 +124,24 @@ pub fn pty_spawn(
         })),
     );
 
-    std::thread::Builder::new()
-        .name(format!("pty-{id}"))
-        .spawn(move || {
-            let mut buf = [0u8; 64 * 1024];
-            let mut decoder = Utf8Stream::default();
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let text = decoder.push(&buf[..n]);
-                        if !text.is_empty() && on_event.send(PtyEvent::Output(text)).is_err() {
-                            break;
-                        }
+    std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || {
+        let mut buf = [0u8; 64 * 1024];
+        let mut decoder = Utf8Stream::default();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let text = decoder.push(&buf[..n]);
+                    if !text.is_empty() && on_event.send(PtyEvent::Output(text)).is_err() {
+                        break;
                     }
                 }
             }
-            let code = child.wait().ok().map(|s| s.exit_code());
-            app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
-            let _ = on_event.send(PtyEvent::Exit { code });
-        })?;
+        }
+        let code = child.wait().ok().map(|s| s.exit_code());
+        app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
+        let _ = on_event.send(PtyEvent::Exit { code });
+    })?;
 
     Ok(id)
 }

@@ -115,11 +115,7 @@ export async function reloadFromDisk(path: string) {
     setDocState("conflict", path, true);
     return;
   }
-  doc.model.pushEditOperations(
-    [],
-    [{ range: doc.model.getFullModelRange(), text: content.content }],
-    () => null,
-  );
+  doc.model.pushEditOperations([], [{ range: doc.model.getFullModelRange(), text: content.content }], () => null);
   doc.savedVersion = doc.model.getAlternativeVersionId();
   refreshDirty(path);
 }

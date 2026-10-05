@@ -3,7 +3,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 
-type LspEvent = { kind: "message"; data: string } | { kind: "log"; data: string } | { kind: "exit"; data: { code: number | null } };
+type LspEvent =
+  { kind: "message"; data: string } | { kind: "log"; data: string } | { kind: "exit"; data: { code: number | null } };
 
 export interface Started {
   id: number;

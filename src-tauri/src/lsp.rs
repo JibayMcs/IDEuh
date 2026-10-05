@@ -31,7 +31,9 @@ pub enum LspEvent {
     Message(String),
     /// Ligne écrite par le serveur sur sa sortie d'erreur (journal).
     Log(String),
-    Exit { code: Option<i32> },
+    Exit {
+        code: Option<i32>,
+    },
 }
 
 #[derive(Serialize)]
@@ -196,7 +198,11 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
         }
         "kotlin" => Launch {
             program: toolchain::installed_path("kotlin-lsp", "bin/intellij-server")?,
-            args: vec![os("--stdio"), os("--system-path"), toolchain::state_dir("kotlin-lsp")?.into()],
+            args: vec![
+                os("--stdio"),
+                os("--system-path"),
+                toolchain::state_dir("kotlin-lsp")?.into(),
+            ],
             env: vec![("PATH", path(&[]))],
             server: "Kotlin LSP".into(),
             managed: true,
@@ -282,11 +288,13 @@ pub fn lsp_start(
         .insert(id, Arc::new(Mutex::new(Server { stdin, pgid })));
 
     let logs = on_event.clone();
-    std::thread::Builder::new().name(format!("lsp-{id}-err")).spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
-            let _ = logs.send(LspEvent::Log(line));
-        }
-    })?;
+    std::thread::Builder::new()
+        .name(format!("lsp-{id}-err"))
+        .spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                let _ = logs.send(LspEvent::Log(line));
+            }
+        })?;
 
     std::thread::Builder::new().name(format!("lsp-{id}")).spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -365,7 +373,8 @@ mod tests {
 
     #[test]
     fn reads_framed_messages() {
-        let raw = "Content-Length: 7\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n{\"a\":1}Content-Length: 2\r\n\r\n{}";
+        let raw =
+            "Content-Length: 7\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n{\"a\":1}Content-Length: 2\r\n\r\n{}";
         let mut r = BufReader::new(raw.as_bytes());
         assert_eq!(read_message(&mut r).as_deref(), Some("{\"a\":1}"));
         assert_eq!(read_message(&mut r).as_deref(), Some("{}"));

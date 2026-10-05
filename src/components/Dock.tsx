@@ -42,7 +42,11 @@ function FilesActions() {
       <button class="icon-btn" title={t("layout.files.newFile")} onClick={() => startCreate(root(), false)}>
         +
       </button>
-      <button class="icon-btn" title={t("layout.files.collapseAll")} onClick={() => setState("expanded", { [root()]: true })}>
+      <button
+        class="icon-btn"
+        title={t("layout.files.collapseAll")}
+        onClick={() => setState("expanded", { [root()]: true })}
+      >
         ⊟
       </button>
     </span>
@@ -223,12 +227,12 @@ function Section(props: { view: ViewId; horizontal: boolean }) {
       classList={{ collapsed: collapsed() }}
       style={{ flex: collapsed() ? undefined : `${state.layout.weights[props.view] ?? 1} 1 0` }}
     >
-      <div class="bar" onPointerDown={(e) => startViewDrag(e, props.view)} onContextMenu={(e) => panelMenu(e, props.view)}>
-        <span
-          class="bar-toggle"
-          title={t("layout.sectionToggle")}
-          onClick={() => toggleCollapsed(props.view)}
-        >
+      <div
+        class="bar"
+        onPointerDown={(e) => startViewDrag(e, props.view)}
+        onContextMenu={(e) => panelMenu(e, props.view)}
+      >
+        <span class="bar-toggle" title={t("layout.sectionToggle")} onClick={() => toggleCollapsed(props.view)}>
           <span class="tree-chevron">{collapsed() ? "▸" : "▾"}</span>
           <span class="bar-title">{viewTitle(props.view)}</span>
           <Show when={def.count?.()}>

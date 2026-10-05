@@ -26,15 +26,23 @@ const fail = (msg) => {
   console.error(msg);
 };
 
-for (const [a, b] of [["fr", "en"], ["en", "fr"]]) {
+for (const [a, b] of [
+  ["fr", "en"],
+  ["en", "fr"],
+]) {
   for (const k of keys[a].keys()) if (!keys[b].has(k)) fail(`${k} : présente en ${a}, absente en ${b}`);
 }
 for (const lang of LANGS) {
   for (const [k, v] of keys[lang]) {
     const other = keys[lang === "fr" ? "en" : "fr"].get(k);
     if (other === undefined) continue;
-    const params = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(",");
-    if (lang === "fr" && params(v) !== params(other)) fail(`${k} : paramètres différents ({${params(v)}} / {${params(other)}})`);
+    const params = (s) =>
+      [...s.matchAll(/\{(\w+)\}/g)]
+        .map((m) => m[1])
+        .sort()
+        .join(",");
+    if (lang === "fr" && params(v) !== params(other))
+      fail(`${k} : paramètres différents ({${params(v)}} / {${params(other)}})`);
   }
 }
 
@@ -49,11 +57,14 @@ for (const file of walk("src")) {
   for (const m of text.matchAll(/\bt\(\s*["'`]([\w.-]+)["'`]/g)) {
     used.add(m[1]);
     const k = m[1];
-    if (!keys.fr.has(k) && !keys.fr.has(`${k}_one`) && !keys.fr.has(`${k}_other`)) fail(`${file} : clé inconnue « ${k} »`);
+    if (!keys.fr.has(k) && !keys.fr.has(`${k}_one`) && !keys.fr.has(`${k}_other`))
+      fail(`${file} : clé inconnue « ${k} »`);
   }
 }
 const unused = [...keys.fr.keys()].filter((k) => !used.has(k) && !used.has(k.replace(/_(one|other)$/, "")));
-console.log(`${keys.fr.size} clés, ${used.size} utilisées littéralement, ${unused.length} construites dynamiquement ou inutilisées.`);
+console.log(
+  `${keys.fr.size} clés, ${used.size} utilisées littéralement, ${unused.length} construites dynamiquement ou inutilisées.`,
+);
 if (errors) {
   console.error(`${errors} erreur(s).`);
   process.exit(1);

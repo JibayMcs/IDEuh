@@ -183,7 +183,10 @@ export function ConversationsBar(props: { collapsed: boolean; onToggle: () => vo
 export function ConversationsList() {
   return (
     <div class="conversations-list">
-      <Show when={visibleConversations().length} fallback={<div class="empty-hint">{t("claude.conversations.empty")}</div>}>
+      <Show
+        when={visibleConversations().length}
+        fallback={<div class="empty-hint">{t("claude.conversations.empty")}</div>}
+      >
         <For each={visibleConversations()}>{(c) => <ConversationRow conv={c} />}</For>
       </Show>
     </div>

@@ -123,7 +123,15 @@ export function HistoryBody() {
         <div class="history-list">
           <For
             each={shown()}
-            fallback={<div class="empty-hint">{loading() ? t("history.loading") : state.git.hasCommits ? t("history.noMatch") : t("history.noCommits")}</div>}
+            fallback={
+              <div class="empty-hint">
+                {loading()
+                  ? t("history.loading")
+                  : state.git.hasCommits
+                    ? t("history.noMatch")
+                    : t("history.noCommits")}
+              </div>
+            }
           >
             {(c) => (
               <>
@@ -134,7 +142,11 @@ export function HistoryBody() {
                   onContextMenu={(e) => menu(e, c)}
                   title={`${c.short} · ${c.author} <${c.email}>\n${new Date(c.time * 1000).toLocaleString(locale())}\n\n${c.message}`}
                 >
-                  <span class="history-dot" classList={{ unpushed: c.unpushed }} title={c.unpushed ? t("history.unpushed") : undefined} />
+                  <span
+                    class="history-dot"
+                    classList={{ unpushed: c.unpushed }}
+                    title={c.unpushed ? t("history.unpushed") : undefined}
+                  />
                   <span class="history-summary">{c.summary}</span>
                   <For each={c.refs}>
                     {(r) => (
@@ -193,17 +205,25 @@ function CommitDetails(props: { commit: CommitInfo }) {
   return (
     <div class="history-details">
       <div class="history-meta">
-        <span class="history-hash" title={t("history.copyHash")} onClick={() => void navigator.clipboard.writeText(props.commit.id)}>
+        <span
+          class="history-hash"
+          title={t("history.copyHash")}
+          onClick={() => void navigator.clipboard.writeText(props.commit.id)}
+        >
           {props.commit.short}
         </span>
         <span>
-          {props.commit.author} · {new Date(props.commit.time * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })}
+          {props.commit.author} ·{" "}
+          {new Date(props.commit.time * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })}
         </span>
       </div>
       <Show when={body()}>
         <pre class="history-body">{body()}</pre>
       </Show>
-      <For each={files()} fallback={<div class="tree-dim history-nofile">{files.loading ? "…" : t("history.noFiles")}</div>}>
+      <For
+        each={files()}
+        fallback={<div class="tree-dim history-nofile">{files.loading ? "…" : t("history.noFiles")}</div>}
+      >
         {(f) => (
           <div
             class={`tree-row history-file git-${f.kind}`}

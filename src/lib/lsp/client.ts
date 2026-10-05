@@ -127,7 +127,8 @@ export class LanguageClient {
     this.conn.onLog = (line) => this.host.log(line);
     this.conn.onExit = (code) => {
       this.teardown();
-      if (!this.stopping) this.setStatus({ state: "error", message: t("lsp.status.exited", { code: code ?? "?" }), progress: undefined });
+      if (!this.stopping)
+        this.setStatus({ state: "error", message: t("lsp.status.exited", { code: code ?? "?" }), progress: undefined });
     };
     this.registerServerHandlers();
 
@@ -199,8 +200,13 @@ export class LanguageClient {
         const kind = this.syncKind();
         if (kind === 0) return;
         const contentChanges =
-          kind === 2 ? e.changes.map((c) => ({ range: cv.toRange(c.range), rangeLength: c.rangeLength, text: c.text })) : [{ text: model.getValue() }];
-        this.conn.notify("textDocument/didChange", { textDocument: { uri, version: model.getVersionId() }, contentChanges });
+          kind === 2
+            ? e.changes.map((c) => ({ range: cv.toRange(c.range), rangeLength: c.rangeLength, text: c.text }))
+            : [{ text: model.getValue() }];
+        this.conn.notify("textDocument/didChange", {
+          textDocument: { uri, version: model.getVersionId() },
+          contentChanges,
+        });
       }),
       model.onWillDispose(() => {
         subs.forEach((s) => s.dispose());
@@ -292,7 +298,9 @@ export class LanguageClient {
     });
 
     c.onRequest("workspace/configuration", (p: { items: Array<{ section?: string }> }) => p.items.map(() => ({})));
-    c.onRequest("workspace/workspaceFolders", () => [{ uri: cv.pathToUri(this.host.root), name: this.host.root.split("/").pop() }]);
+    c.onRequest("workspace/workspaceFolders", () => [
+      { uri: cv.pathToUri(this.host.root), name: this.host.root.split("/").pop() },
+    ]);
     c.onRequest("window/workDoneProgress/create", () => null);
     c.onRequest("window/showMessageRequest", (p: { message: string }) => {
       this.host.notify(t("lsp.status.serverMessage", { server: this.def.name, message: p.message }));
@@ -302,19 +310,27 @@ export class LanguageClient {
       this.host.openAt(cv.uriToPath(p.uri), p.selection ? cv.fromRange(p.selection) : undefined);
       return { success: true };
     });
-    c.onRequest("client/registerCapability", (p: { registrations: Array<{ method: string; registerOptions?: any }> }) => {
-      for (const r of p.registrations) {
-        if (r.method === "workspace/didChangeWatchedFiles") {
-          for (const w of r.registerOptions?.watchers ?? []) {
-            const glob = typeof w.globPattern === "string" ? w.globPattern : w.globPattern?.pattern;
-            if (glob) this.watchers.push(globToRegExp(glob));
+    c.onRequest(
+      "client/registerCapability",
+      (p: { registrations: Array<{ method: string; registerOptions?: any }> }) => {
+        for (const r of p.registrations) {
+          if (r.method === "workspace/didChangeWatchedFiles") {
+            for (const w of r.registerOptions?.watchers ?? []) {
+              const glob = typeof w.globPattern === "string" ? w.globPattern : w.globPattern?.pattern;
+              if (glob) this.watchers.push(globToRegExp(glob));
+            }
           }
         }
-      }
-      return null;
-    });
+        return null;
+      },
+    );
     c.onRequest("client/unregisterCapability", () => null);
-    for (const refresh of ["workspace/semanticTokens/refresh", "workspace/inlayHint/refresh", "workspace/codeLens/refresh", "workspace/diagnostic/refresh"]) {
+    for (const refresh of [
+      "workspace/semanticTokens/refresh",
+      "workspace/inlayHint/refresh",
+      "workspace/codeLens/refresh",
+      "workspace/diagnostic/refresh",
+    ]) {
       c.onRequest(refresh, () => null);
     }
     c.onRequest("workspace/applyEdit", async (p: { edit: cv.LspWorkspaceEdit }) => {
@@ -388,7 +404,11 @@ export class LanguageClient {
         this.req("workspace/executeCommand", { command: cmd.command, arguments: cmd.arguments }),
       ),
     );
-    const toCommand = (cmd?: { title: string; command: string; arguments?: unknown[] }): monaco.languages.Command | undefined =>
+    const toCommand = (cmd?: {
+      title: string;
+      command: string;
+      arguments?: unknown[];
+    }): monaco.languages.Command | undefined =>
       cmd ? { id: this.commandId, title: cmd.title, arguments: [cmd] } : undefined;
 
     for (const lang of this.def.monaco) {
@@ -410,23 +430,38 @@ export class LanguageClient {
               const items: any[] = Array.isArray(result) ? result : (result.items ?? []);
               const defaults = Array.isArray(result) ? {} : (result.itemDefaults ?? {});
               const word = model.getWordUntilPosition(position);
-              const wordRange = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+              const wordRange = new monaco.Range(
+                position.lineNumber,
+                word.startColumn,
+                position.lineNumber,
+                word.endColumn,
+              );
               const suggestions = items.map((item): monaco.languages.CompletionItem => {
                 let range: monaco.IRange | monaco.languages.CompletionItemRanges = wordRange;
                 let text: string = item.insertText ?? item.label;
                 const te = item.textEdit;
                 if (te) {
                   text = te.newText;
-                  range = "range" in te ? cv.fromRange(te.range) : { insert: cv.fromRange(te.insert), replace: cv.fromRange(te.replace) };
+                  range =
+                    "range" in te
+                      ? cv.fromRange(te.range)
+                      : { insert: cv.fromRange(te.insert), replace: cv.fromRange(te.replace) };
                 } else if (defaults.editRange) {
                   const er = defaults.editRange;
                   text = item.textEditText ?? item.insertText ?? item.label;
-                  range = "start" in er ? cv.fromRange(er) : { insert: cv.fromRange(er.insert), replace: cv.fromRange(er.replace) };
+                  range =
+                    "start" in er
+                      ? cv.fromRange(er)
+                      : { insert: cv.fromRange(er.insert), replace: cv.fromRange(er.replace) };
                 }
                 const snippet = (item.insertTextFormat ?? defaults.insertTextFormat) === 2;
                 const completion: monaco.languages.CompletionItem & { _lsp?: unknown } = {
                   label: item.labelDetails
-                    ? { label: item.label, detail: item.labelDetails.detail, description: item.labelDetails.description }
+                    ? {
+                        label: item.label,
+                        detail: item.labelDetails.detail,
+                        description: item.labelDetails.description,
+                      }
                     : item.label,
                   kind: cv.fromCompletionKind(item.kind),
                   detail: item.detail,
@@ -438,7 +473,10 @@ export class LanguageClient {
                   insertTextRules: snippet ? L.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
                   range,
                   commitCharacters: item.commitCharacters ?? defaults.commitCharacters,
-                  additionalTextEdits: item.additionalTextEdits?.map((e: cv.LspTextEdit) => ({ range: cv.fromRange(e.range), text: e.newText })),
+                  additionalTextEdits: item.additionalTextEdits?.map((e: cv.LspTextEdit) => ({
+                    range: cv.fromRange(e.range),
+                    text: e.newText,
+                  })),
                   tags: item.tags?.includes(1) || item.deprecated ? [L.CompletionItemTag.Deprecated] : undefined,
                   command: toCommand(item.command),
                 };
@@ -456,8 +494,10 @@ export class LanguageClient {
                     detail: r.detail ?? item.detail,
                     documentation: cv.fromMarkup(r.documentation) ?? item.documentation,
                     additionalTextEdits:
-                      r.additionalTextEdits?.map((e: cv.LspTextEdit) => ({ range: cv.fromRange(e.range), text: e.newText })) ??
-                      item.additionalTextEdits,
+                      r.additionalTextEdits?.map((e: cv.LspTextEdit) => ({
+                        range: cv.fromRange(e.range),
+                        text: e.newText,
+                      })) ?? item.additionalTextEdits,
                   };
                 }
               : undefined,
@@ -469,9 +509,15 @@ export class LanguageClient {
         reg(
           L.registerHoverProvider(lang, {
             provideHover: async (model, position, token) => {
-              const r = await this.req("textDocument/hover", { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
+              const r = await this.req(
+                "textDocument/hover",
+                { textDocument: this.doc(model), position: cv.toPosition(position) },
+                token,
+              );
               if (!r?.contents) return null;
-              const contents = (Array.isArray(r.contents) ? r.contents : [r.contents]).map(cv.fromMarkup).filter(Boolean) as monaco.IMarkdownString[];
+              const contents = (Array.isArray(r.contents) ? r.contents : [r.contents])
+                .map(cv.fromMarkup)
+                .filter(Boolean) as monaco.IMarkdownString[];
               return { contents, range: r.range ? cv.fromRange(r.range) : undefined };
             },
           }),
@@ -484,7 +530,11 @@ export class LanguageClient {
             signatureHelpTriggerCharacters: caps.signatureHelpProvider.triggerCharacters,
             signatureHelpRetriggerCharacters: caps.signatureHelpProvider.retriggerCharacters,
             provideSignatureHelp: async (model, position, token) => {
-              const r = await this.req("textDocument/signatureHelp", { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
+              const r = await this.req(
+                "textDocument/signatureHelp",
+                { textDocument: this.doc(model), position: cv.toPosition(position) },
+                token,
+              );
               if (!r?.signatures?.length) return null;
               return {
                 value: {
@@ -493,7 +543,10 @@ export class LanguageClient {
                   signatures: r.signatures.map((s: any) => ({
                     label: s.label,
                     documentation: cv.fromMarkup(s.documentation),
-                    parameters: (s.parameters ?? []).map((p: any) => ({ label: p.label, documentation: cv.fromMarkup(p.documentation) })),
+                    parameters: (s.parameters ?? []).map((p: any) => ({
+                      label: p.label,
+                      documentation: cv.fromMarkup(p.documentation),
+                    })),
                   })),
                 },
                 dispose: () => {},
@@ -503,14 +556,28 @@ export class LanguageClient {
         );
       }
 
-      const locationProvider = (method: string) => async (model: monaco.editor.ITextModel, position: monaco.Position, token: CancellationToken) => {
-        const r = await this.req(method, { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
-        return this.withModels(cv.fromLocations(r));
-      };
-      if (caps.definitionProvider) reg(L.registerDefinitionProvider(lang, { provideDefinition: locationProvider("textDocument/definition") }));
-      if (caps.declarationProvider) reg(L.registerDeclarationProvider(lang, { provideDeclaration: locationProvider("textDocument/declaration") }));
-      if (caps.typeDefinitionProvider) reg(L.registerTypeDefinitionProvider(lang, { provideTypeDefinition: locationProvider("textDocument/typeDefinition") }));
-      if (caps.implementationProvider) reg(L.registerImplementationProvider(lang, { provideImplementation: locationProvider("textDocument/implementation") }));
+      const locationProvider =
+        (method: string) =>
+        async (model: monaco.editor.ITextModel, position: monaco.Position, token: CancellationToken) => {
+          const r = await this.req(method, { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
+          return this.withModels(cv.fromLocations(r));
+        };
+      if (caps.definitionProvider)
+        reg(L.registerDefinitionProvider(lang, { provideDefinition: locationProvider("textDocument/definition") }));
+      if (caps.declarationProvider)
+        reg(L.registerDeclarationProvider(lang, { provideDeclaration: locationProvider("textDocument/declaration") }));
+      if (caps.typeDefinitionProvider)
+        reg(
+          L.registerTypeDefinitionProvider(lang, {
+            provideTypeDefinition: locationProvider("textDocument/typeDefinition"),
+          }),
+        );
+      if (caps.implementationProvider)
+        reg(
+          L.registerImplementationProvider(lang, {
+            provideImplementation: locationProvider("textDocument/implementation"),
+          }),
+        );
 
       if (caps.referencesProvider) {
         reg(
@@ -518,7 +585,11 @@ export class LanguageClient {
             provideReferences: async (model, position, context, token) => {
               const r = await this.req(
                 "textDocument/references",
-                { textDocument: this.doc(model), position: cv.toPosition(position), context: { includeDeclaration: context.includeDeclaration } },
+                {
+                  textDocument: this.doc(model),
+                  position: cv.toPosition(position),
+                  context: { includeDeclaration: context.includeDeclaration },
+                },
                 token,
               );
               return this.withModels(cv.fromLocations(r));
@@ -531,7 +602,11 @@ export class LanguageClient {
         reg(
           L.registerDocumentHighlightProvider(lang, {
             provideDocumentHighlights: async (model, position, token) => {
-              const r = await this.req("textDocument/documentHighlight", { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
+              const r = await this.req(
+                "textDocument/documentHighlight",
+                { textDocument: this.doc(model), position: cv.toPosition(position) },
+                token,
+              );
               return (r ?? []).map((h: any) => ({ range: cv.fromRange(h.range), kind: (h.kind ?? 1) - 1 }));
             },
           }),
@@ -563,14 +638,24 @@ export class LanguageClient {
         );
       }
 
-      const formatOptions = (o: monaco.languages.FormattingOptions) => ({ tabSize: o.tabSize, insertSpaces: o.insertSpaces });
-      const toEdits = (r: cv.LspTextEdit[] | null) => (r ?? []).map((e) => ({ range: cv.fromRange(e.range), text: e.newText }));
+      const formatOptions = (o: monaco.languages.FormattingOptions) => ({
+        tabSize: o.tabSize,
+        insertSpaces: o.insertSpaces,
+      });
+      const toEdits = (r: cv.LspTextEdit[] | null) =>
+        (r ?? []).map((e) => ({ range: cv.fromRange(e.range), text: e.newText }));
       if (caps.documentFormattingProvider) {
         reg(
           L.registerDocumentFormattingEditProvider(lang, {
             displayName: this.def.name,
             provideDocumentFormattingEdits: async (model, options, token) =>
-              toEdits(await this.req("textDocument/formatting", { textDocument: this.doc(model), options: formatOptions(options) }, token)),
+              toEdits(
+                await this.req(
+                  "textDocument/formatting",
+                  { textDocument: this.doc(model), options: formatOptions(options) },
+                  token,
+                ),
+              ),
           }),
         );
       }
@@ -594,20 +679,41 @@ export class LanguageClient {
         reg(
           L.registerRenameProvider(lang, {
             provideRenameEdits: async (model, position, newName, token) => {
-              const r = await this.req("textDocument/rename", { textDocument: this.doc(model), position: cv.toPosition(position), newName }, token);
+              const r = await this.req(
+                "textDocument/rename",
+                { textDocument: this.doc(model), position: cv.toPosition(position), newName },
+                token,
+              );
               if (!r) return { edits: [], rejectReason: t("lsp.rename.impossible") };
               return cv.fromWorkspaceEdit(await this.applyOutsideTabs(r));
             },
             resolveRenameLocation:
               typeof caps.renameProvider === "object" && caps.renameProvider.prepareProvider
                 ? async (model, position, token) => {
-                    const r = await this.req("textDocument/prepareRename", { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
-                    if (!r) return { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
+                    const r = await this.req(
+                      "textDocument/prepareRename",
+                      { textDocument: this.doc(model), position: cv.toPosition(position) },
+                      token,
+                    );
+                    if (!r)
+                      return { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
                     if ("start" in r) return { range: cv.fromRange(r), text: model.getValueInRange(cv.fromRange(r)) };
-                    if (r.range) return { range: cv.fromRange(r.range), text: r.placeholder ?? model.getValueInRange(cv.fromRange(r.range)) };
+                    if (r.range)
+                      return {
+                        range: cv.fromRange(r.range),
+                        text: r.placeholder ?? model.getValueInRange(cv.fromRange(r.range)),
+                      };
                     const word = model.getWordAtPosition(position);
                     return word
-                      ? { range: new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn), text: word.word }
+                      ? {
+                          range: new monaco.Range(
+                            position.lineNumber,
+                            word.startColumn,
+                            position.lineNumber,
+                            word.endColumn,
+                          ),
+                          text: word.word,
+                        }
                       : { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
                   }
                 : undefined,
@@ -626,7 +732,11 @@ export class LanguageClient {
               );
               const r = await this.req(
                 "textDocument/codeAction",
-                { textDocument: this.doc(model), range: lspRange, context: { diagnostics, only: context.only ? [context.only] : undefined } },
+                {
+                  textDocument: this.doc(model),
+                  range: lspRange,
+                  context: { diagnostics, only: context.only ? [context.only] : undefined },
+                },
                 token,
               );
               const actions: monaco.languages.CodeAction[] = [];
@@ -653,7 +763,9 @@ export class LanguageClient {
               ? async (action: monaco.languages.CodeAction & { _lsp?: any }, token) => {
                   if (action.edit || !action._lsp) return action;
                   const r = await this.req("codeAction/resolve", action._lsp, token);
-                  return r?.edit ? { ...action, edit: cv.fromWorkspaceEdit(await this.applyOutsideTabsLazily(r.edit)) } : action;
+                  return r?.edit
+                    ? { ...action, edit: cv.fromWorkspaceEdit(await this.applyOutsideTabsLazily(r.edit)) }
+                    : action;
                 }
               : undefined,
           }),
@@ -668,7 +780,10 @@ export class LanguageClient {
    * modifiera si l'action est appliquée (cas rare : la plupart des correctifs sont locaux).
    */
   private async applyOutsideTabsLazily(edit: cv.LspWorkspaceEdit): Promise<cv.LspWorkspaceEdit> {
-    const uris = [...Object.keys(edit.changes ?? {}), ...(edit.documentChanges ?? []).flatMap((c) => ("textDocument" in c ? [c.textDocument.uri] : []))];
+    const uris = [
+      ...Object.keys(edit.changes ?? {}),
+      ...(edit.documentChanges ?? []).flatMap((c) => ("textDocument" in c ? [c.textDocument.uri] : [])),
+    ];
     await Promise.all([...new Set(uris)].map((u) => this.host.ensureModel(cv.uriToPath(u))));
     return edit;
   }
@@ -676,7 +791,11 @@ export class LanguageClient {
 
 const CLIENT_CAPABILITIES = {
   general: { positionEncodings: ["utf-16"] },
-  window: { workDoneProgress: true, showMessage: { messageActionItem: { additionalPropertiesSupport: false } }, showDocument: { support: true } },
+  window: {
+    workDoneProgress: true,
+    showMessage: { messageActionItem: { additionalPropertiesSupport: false } },
+    showDocument: { support: true },
+  },
   workspace: {
     applyEdit: true,
     workspaceEdit: { documentChanges: true },
@@ -708,7 +827,11 @@ const CLIENT_CAPABILITIES = {
     hover: { dynamicRegistration: false, contentFormat: ["markdown", "plaintext"] },
     signatureHelp: {
       dynamicRegistration: false,
-      signatureInformation: { documentationFormat: ["markdown", "plaintext"], parameterInformation: { labelOffsetSupport: true }, activeParameterSupport: true },
+      signatureInformation: {
+        documentationFormat: ["markdown", "plaintext"],
+        parameterInformation: { labelOffsetSupport: true },
+        activeParameterSupport: true,
+      },
     },
     definition: { dynamicRegistration: false, linkSupport: true },
     declaration: { dynamicRegistration: false, linkSupport: true },
@@ -726,7 +849,18 @@ const CLIENT_CAPABILITIES = {
       disabledSupport: true,
       resolveSupport: { properties: ["edit"] },
       codeActionLiteralSupport: {
-        codeActionKind: { valueSet: ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] },
+        codeActionKind: {
+          valueSet: [
+            "",
+            "quickfix",
+            "refactor",
+            "refactor.extract",
+            "refactor.inline",
+            "refactor.rewrite",
+            "source",
+            "source.organizeImports",
+          ],
+        },
       },
     },
     publishDiagnostics: { relatedInformation: false, tagSupport: { valueSet: [1, 2] }, versionSupport: false },

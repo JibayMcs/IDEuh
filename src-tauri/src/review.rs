@@ -138,7 +138,12 @@ pub async fn conversation_files(root: String, id: String, app: AppHandle) -> Res
 
 /// Contenu d'un fichier avant la conversation. `None` si la conversation ne l'a pas touché.
 #[tauri::command]
-pub async fn conversation_baseline(root: String, id: String, path: String, app: AppHandle) -> Result<Option<FileContent>> {
+pub async fn conversation_baseline(
+    root: String,
+    id: String,
+    path: String,
+    app: AppHandle,
+) -> Result<Option<FileContent>> {
     let root = guard::check(&app, &root)?;
     uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
     let Some(transcript) = transcript_path(&root, &id).filter(|p| p.exists()) else {
@@ -163,7 +168,10 @@ pub async fn conversation_baseline(root: String, id: String, path: String, app: 
                 .join(name);
             match std::fs::read(&file) {
                 Ok(bytes) => Ok(Some(decode_text(bytes))),
-                Err(e) => Err(Error::msg(format!("sauvegarde Claude introuvable ({}) : {e}", file.display()))),
+                Err(e) => Err(Error::msg(format!(
+                    "sauvegarde Claude introuvable ({}) : {e}",
+                    file.display()
+                ))),
             }
         }
     }

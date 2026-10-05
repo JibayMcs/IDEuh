@@ -81,11 +81,7 @@ function BypassSwitch() {
       class="bypass-switch"
       classList={{ on: settings.security.bypassPermissions }}
       onClick={() => void toggle()}
-      title={
-        settings.security.bypassPermissions
-          ? t("titlebar.bypass.tooltipOn")
-          : t("titlebar.bypass.tooltipOff")
-      }
+      title={settings.security.bypassPermissions ? t("titlebar.bypass.tooltipOn") : t("titlebar.bypass.tooltipOff")}
     >
       <span class="bypass-dot" />
       {settings.security.bypassPermissions ? t("titlebar.bypass.labelOn") : t("titlebar.bypass.labelOff")}
@@ -165,18 +161,31 @@ function ZoneToggle(props: { zone: ZoneId }) {
   );
 }
 
-const VIEW_KEY: Partial<Record<ViewId, string>> = { files: "Alt+1", claude: "Alt+2", terminal: "Alt+3", search: "Ctrl+Shift+F" };
+const VIEW_KEY: Partial<Record<ViewId, string>> = {
+  files: "Alt+1",
+  claude: "Alt+2",
+  terminal: "Alt+3",
+  search: "Ctrl+Shift+F",
+};
 
 /** Menu Afficher : masquer / réafficher chaque panneau, réinitialiser la disposition. */
 function ViewMenu() {
   const [open, setOpen] = createSignal(false);
   let el!: HTMLDivElement;
-  dismissOnOutside(() => setOpen(false), () => [el]);
+  dismissOnOutside(
+    () => setOpen(false),
+    () => [el],
+  );
   const zones: ZoneId[] = ["left", "bottom", "right"];
 
   return (
     <div class="view-menu-wrap" ref={el}>
-      <button class="titlebar-btn" classList={{ on: open() }} onClick={() => setOpen(!open())} title={t("titlebar.viewMenu.tooltip")}>
+      <button
+        class="titlebar-btn"
+        classList={{ on: open() }}
+        onClick={() => setOpen(!open())}
+        title={t("titlebar.viewMenu.tooltip")}
+      >
         {t("titlebar.viewMenu.button")} <span class="caret">▾</span>
       </button>
       <Show when={open()}>
@@ -267,7 +276,12 @@ export default function TitleBar() {
         <Show when={state.project}>
           <span class="titlebar-sep" />
           <ZoneToggle zone="left" />
-          <button class="toggle" classList={{ on: state.layout.showCenter }} onClick={toggleEditor} title={t("titlebar.editorToggle")}>
+          <button
+            class="toggle"
+            classList={{ on: state.layout.showCenter }}
+            onClick={toggleEditor}
+            title={t("titlebar.editorToggle")}
+          >
             <svg viewBox="0 0 16 16">
               <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
               <rect class="fill" x="5" y="2.5" width="6" height="11" rx="0.5" />
@@ -276,7 +290,11 @@ export default function TitleBar() {
           <ZoneToggle zone="bottom" />
           <ZoneToggle zone="right" />
         </Show>
-        <button class="toggle" onClick={() => openPreferences()} title={t("titlebar.preferences", { shortcut: shortcutLabel("Ctrl+,") })}>
+        <button
+          class="toggle"
+          onClick={() => openPreferences()}
+          title={t("titlebar.preferences", { shortcut: shortcutLabel("Ctrl+,") })}
+        >
           <svg viewBox="0 0 16 16">
             <circle cx="8" cy="8" r="2.2" />
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />

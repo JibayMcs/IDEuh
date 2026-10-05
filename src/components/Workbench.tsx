@@ -68,7 +68,12 @@ export default function Workbench() {
                 <Zone zone="left" />
               </div>
               <Show when={fill() !== "left"}>
-                <ResizeHandle direction="horizontal" sign={1} size={() => layout().left} onResize={(s) => resizePanel("left", s)} />
+                <ResizeHandle
+                  direction="horizontal"
+                  sign={1}
+                  size={() => layout().left}
+                  onResize={(s) => resizePanel("left", s)}
+                />
               </Show>
             </Show>
 
@@ -79,9 +84,17 @@ export default function Workbench() {
 
             <Show when={zoneShown("right")}>
               <Show when={layout().showCenter}>
-                <ResizeHandle direction="horizontal" sign={-1} size={() => layout().right} onResize={(s) => resizePanel("right", s)} />
+                <ResizeHandle
+                  direction="horizontal"
+                  sign={-1}
+                  size={() => layout().right}
+                  onResize={(s) => resizePanel("right", s)}
+                />
               </Show>
-              <div class="panel right" style={fill() === "right" ? { flex: "1 1 0" } : { width: `${layout().right}px` }}>
+              <div
+                class="panel right"
+                style={fill() === "right" ? { flex: "1 1 0" } : { width: `${layout().right}px` }}
+              >
                 <Zone zone="right" />
               </div>
             </Show>
@@ -89,7 +102,12 @@ export default function Workbench() {
 
           <Show when={zoneShown("bottom")}>
             <Show when={topShown()}>
-              <ResizeHandle direction="vertical" sign={-1} size={() => layout().bottom} onResize={(s) => resizePanel("bottom", s)} />
+              <ResizeHandle
+                direction="vertical"
+                sign={-1}
+                size={() => layout().bottom}
+                onResize={(s) => resizePanel("bottom", s)}
+              />
             </Show>
             <div class="panel bottom" style={topShown() ? { height: `${layout().bottom}px` } : { flex: "1 1 0" }}>
               <Zone zone="bottom" />

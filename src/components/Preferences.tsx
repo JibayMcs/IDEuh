@@ -1,6 +1,13 @@
 import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
-import { DEFAULT_BYPASS_ARGS, DEFAULT_COMMIT_PROMPT, saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
+import {
+  DEFAULT_BYPASS_ARGS,
+  DEFAULT_COMMIT_PROMPT,
+  saveSettings,
+  type Settings,
+  settings,
+  settingsPath,
+} from "../lib/settings";
 import { t } from "../lib/i18n";
 import { reportError, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
@@ -44,7 +51,14 @@ function LinesField(props: { rows: number; placeholder?: string; value: string[]
     const v = props.value;
     if (JSON.stringify(toLines(el.value)) !== JSON.stringify(v)) el.value = v.join("\n");
   });
-  return <textarea ref={el} rows={props.rows} placeholder={props.placeholder} onInput={(e) => props.onChange(toLines(e.currentTarget.value))} />;
+  return (
+    <textarea
+      ref={el}
+      rows={props.rows}
+      placeholder={props.placeholder}
+      onInput={(e) => props.onChange(toLines(e.currentTarget.value))}
+    />
+  );
 }
 
 function PreferencesDialog() {
@@ -99,7 +113,12 @@ function PreferencesDialog() {
           <div class="prefs-content">
             <Show when={section() === "appearance"}>
               <Row label={t("prefs.appearance.theme")}>
-                <select value={draft.appearance.theme} onChange={(e) => setDraft("appearance", "theme", e.currentTarget.value as Settings["appearance"]["theme"])}>
+                <select
+                  value={draft.appearance.theme}
+                  onChange={(e) =>
+                    setDraft("appearance", "theme", e.currentTarget.value as Settings["appearance"]["theme"])
+                  }
+                >
                   <option value="dark">{t("prefs.appearance.themeDark")}</option>
                   <option value="light">{t("prefs.appearance.themeLight")}</option>
                   <option value="system">{t("prefs.appearance.themeSystem")}</option>
@@ -108,7 +127,9 @@ function PreferencesDialog() {
               <Row label={t("prefs.appearance.language")} hint={t("prefs.appearance.languageHint")}>
                 <select
                   value={draft.appearance.language}
-                  onChange={(e) => setDraft("appearance", "language", e.currentTarget.value as Settings["appearance"]["language"])}
+                  onChange={(e) =>
+                    setDraft("appearance", "language", e.currentTarget.value as Settings["appearance"]["language"])
+                  }
                 >
                   <option value="auto">{t("common.languages.auto")}</option>
                   <option value="fr">{t("common.languages.fr")}</option>
@@ -116,49 +137,111 @@ function PreferencesDialog() {
                 </select>
               </Row>
               <Row label={t("prefs.appearance.uiFontSize")}>
-                <input type="number" min="10" max="20" value={draft.appearance.uiFontSize} onInput={(e) => setDraft("appearance", "uiFontSize", num(e.currentTarget.value, 13))} />
+                <input
+                  type="number"
+                  min="10"
+                  max="20"
+                  value={draft.appearance.uiFontSize}
+                  onInput={(e) => setDraft("appearance", "uiFontSize", num(e.currentTarget.value, 13))}
+                />
               </Row>
             </Show>
 
             <Show when={section() === "editor"}>
               <Row label={t("prefs.editor.fontFamily")}>
-                <input type="text" value={draft.editor.fontFamily} onInput={(e) => setDraft("editor", "fontFamily", e.currentTarget.value)} />
+                <input
+                  type="text"
+                  value={draft.editor.fontFamily}
+                  onInput={(e) => setDraft("editor", "fontFamily", e.currentTarget.value)}
+                />
               </Row>
               <Row label={t("prefs.editor.fontSize")}>
-                <input type="number" min="8" max="32" value={draft.editor.fontSize} onInput={(e) => setDraft("editor", "fontSize", num(e.currentTarget.value, 13))} />
+                <input
+                  type="number"
+                  min="8"
+                  max="32"
+                  value={draft.editor.fontSize}
+                  onInput={(e) => setDraft("editor", "fontSize", num(e.currentTarget.value, 13))}
+                />
               </Row>
               <Row label={t("prefs.editor.lineHeight")} hint={t("prefs.editor.lineHeightHint")}>
-                <input type="number" min="10" max="48" value={draft.editor.lineHeight} onInput={(e) => setDraft("editor", "lineHeight", num(e.currentTarget.value, 20))} />
+                <input
+                  type="number"
+                  min="10"
+                  max="48"
+                  value={draft.editor.lineHeight}
+                  onInput={(e) => setDraft("editor", "lineHeight", num(e.currentTarget.value, 20))}
+                />
               </Row>
               <Row label={t("prefs.editor.tabSize")} hint={t("prefs.editor.tabSizeHint")}>
-                <input type="number" min="1" max="8" value={draft.editor.tabSize} onInput={(e) => setDraft("editor", "tabSize", num(e.currentTarget.value, 4))} />
+                <input
+                  type="number"
+                  min="1"
+                  max="8"
+                  value={draft.editor.tabSize}
+                  onInput={(e) => setDraft("editor", "tabSize", num(e.currentTarget.value, 4))}
+                />
               </Row>
               <Row label={t("prefs.editor.wordWrap")}>
-                <input type="checkbox" checked={draft.editor.wordWrap} onChange={(e) => setDraft("editor", "wordWrap", e.currentTarget.checked)} />
+                <input
+                  type="checkbox"
+                  checked={draft.editor.wordWrap}
+                  onChange={(e) => setDraft("editor", "wordWrap", e.currentTarget.checked)}
+                />
               </Row>
               <Row label={t("prefs.editor.minimap")}>
-                <input type="checkbox" checked={draft.editor.minimap} onChange={(e) => setDraft("editor", "minimap", e.currentTarget.checked)} />
+                <input
+                  type="checkbox"
+                  checked={draft.editor.minimap}
+                  onChange={(e) => setDraft("editor", "minimap", e.currentTarget.checked)}
+                />
               </Row>
             </Show>
 
             <Show when={section() === "terminal"}>
               <Row label={t("prefs.terminal.fontSize")}>
-                <input type="number" min="8" max="32" value={draft.terminal.fontSize} onInput={(e) => setDraft("terminal", "fontSize", num(e.currentTarget.value, 13))} />
+                <input
+                  type="number"
+                  min="8"
+                  max="32"
+                  value={draft.terminal.fontSize}
+                  onInput={(e) => setDraft("terminal", "fontSize", num(e.currentTarget.value, 13))}
+                />
               </Row>
               <Row label={t("prefs.terminal.shell")} hint={t("prefs.terminal.shellHint")}>
-                <input type="text" placeholder="/bin/zsh" value={draft.terminal.shell} onInput={(e) => setDraft("terminal", "shell", e.currentTarget.value)} />
+                <input
+                  type="text"
+                  placeholder="/bin/zsh"
+                  value={draft.terminal.shell}
+                  onInput={(e) => setDraft("terminal", "shell", e.currentTarget.value)}
+                />
               </Row>
               <Row label={t("prefs.terminal.scrollback")} hint={t("prefs.terminal.scrollbackHint")}>
-                <input type="number" min="1000" step="1000" value={draft.terminal.scrollback} onInput={(e) => setDraft("terminal", "scrollback", num(e.currentTarget.value, 10000))} />
+                <input
+                  type="number"
+                  min="1000"
+                  step="1000"
+                  value={draft.terminal.scrollback}
+                  onInput={(e) => setDraft("terminal", "scrollback", num(e.currentTarget.value, 10000))}
+                />
               </Row>
               <Row label={t("prefs.terminal.webgl")} hint={t("prefs.terminal.webglHint")}>
-                <input type="checkbox" checked={draft.terminal.webgl} onChange={(e) => setDraft("terminal", "webgl", e.currentTarget.checked)} />
+                <input
+                  type="checkbox"
+                  checked={draft.terminal.webgl}
+                  onChange={(e) => setDraft("terminal", "webgl", e.currentTarget.checked)}
+                />
               </Row>
             </Show>
 
             <Show when={section() === "claude"}>
               <Row label={t("prefs.claude.binary")} hint={t("prefs.claude.binaryHint")}>
-                <input type="text" placeholder="~/.local/bin/claude" value={draft.claude.binary} onInput={(e) => setDraft("claude", "binary", e.currentTarget.value)} />
+                <input
+                  type="text"
+                  placeholder="~/.local/bin/claude"
+                  value={draft.claude.binary}
+                  onInput={(e) => setDraft("claude", "binary", e.currentTarget.value)}
+                />
               </Row>
               <Row label={t("prefs.claude.args")} hint={t("prefs.claude.argsHint")}>
                 <LinesField
@@ -169,7 +252,11 @@ function PreferencesDialog() {
                 />
               </Row>
               <Row label={t("prefs.claude.bypassArgs")} hint={t("prefs.claude.bypassArgsHint")}>
-                <LinesField rows={3} value={draft.claude.bypassArgs} onChange={(v) => setDraft("claude", "bypassArgs", v)} />
+                <LinesField
+                  rows={3}
+                  value={draft.claude.bypassArgs}
+                  onChange={(v) => setDraft("claude", "bypassArgs", v)}
+                />
               </Row>
               <div class="pref-note">
                 <code>{commandPreview(false)}</code>
@@ -188,11 +275,12 @@ function PreferencesDialog() {
             </Show>
 
             <Show when={section() === "security"}>
-              <Row
-                label={t("prefs.security.bypass")}
-                hint={t("prefs.security.bypassHint")}
-              >
-                <input type="checkbox" checked={draft.security.bypassPermissions} onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)} />
+              <Row label={t("prefs.security.bypass")} hint={t("prefs.security.bypassHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.security.bypassPermissions}
+                  onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)}
+                />
               </Row>
             </Show>
 
@@ -248,19 +336,27 @@ function PreferencesDialog() {
                   type="number"
                   min="0"
                   value={draft.analysis.idleStopMinutes}
-                  onInput={(e) => setDraft("analysis", "idleStopMinutes", Math.max(0, parseInt(e.currentTarget.value, 10) || 0))}
+                  onInput={(e) =>
+                    setDraft("analysis", "idleStopMinutes", Math.max(0, parseInt(e.currentTarget.value, 10) || 0))
+                  }
                 />
               </Row>
               <LanguagesSection
                 useSystem={(id) => !!draft.lsp?.[id]?.useSystem}
                 systemPath={(id) => draft.lsp?.[id]?.systemPath ?? ""}
-                setLsp={(id, v) => setDraft("lsp", id, Object.assign({ useSystem: false, systemPath: "" }, draft.lsp?.[id], v))}
+                setLsp={(id, v) =>
+                  setDraft("lsp", id, Object.assign({ useSystem: false, systemPath: "" }, draft.lsp?.[id], v))
+                }
               />
             </Show>
 
             <Show when={section() === "files"}>
               <Row label={t("prefs.files.watchExclude")} hint={t("prefs.files.watchExcludeHint")}>
-                <LinesField rows={6} value={draft.files.watchExclude} onChange={(v) => setDraft("files", "watchExclude", v)} />
+                <LinesField
+                  rows={6}
+                  value={draft.files.watchExclude}
+                  onChange={(v) => setDraft("files", "watchExclude", v)}
+                />
               </Row>
             </Show>
           </div>

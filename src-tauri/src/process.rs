@@ -120,9 +120,13 @@ impl<'a> Run<'a> {
     /// dernières lignes de stderr (ou de stdout), celles qui portent l'essentiel.
     pub fn exec(self, mut cmd: Command) -> Result<Output> {
         let what = self.what;
-        cmd.stdin(if self.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.stdin(if self.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         // SAFETY: setsid est sûr entre fork et exec (aucune allocation).
         unsafe {
             cmd.pre_exec(|| {
@@ -162,7 +166,10 @@ impl<'a> Run<'a> {
                 Ok(None) if Instant::now() > deadline => {
                     kill_group(pid, libc::SIGKILL);
                     let _ = child.wait();
-                    break Err(Error::msg(format!("{what} : pas de réponse au bout de {} s", self.timeout.as_secs())));
+                    break Err(Error::msg(format!(
+                        "{what} : pas de réponse au bout de {} s",
+                        self.timeout.as_secs()
+                    )));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
                 Err(e) => break Err(e.into()),
@@ -180,10 +187,17 @@ impl<'a> Run<'a> {
         if cancelled {
             return Err(Error::msg("annulé"));
         }
-        let text = if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr };
+        let text = if output.stderr.trim().is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
         let lines: Vec<&str> = text.trim().lines().collect();
         let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-        Err(Error::msg(format!("{what} : {}", if tail.is_empty() { status.to_string() } else { tail })))
+        Err(Error::msg(format!(
+            "{what} : {}",
+            if tail.is_empty() { status.to_string() } else { tail }
+        )))
     }
 }
 
@@ -199,7 +213,10 @@ mod tests {
 
     #[test]
     fn captures_output_and_stdin() {
-        let out = Run::new("cat", Duration::from_secs(5)).stdin(b"bonjour").exec(sh("cat")).unwrap();
+        let out = Run::new("cat", Duration::from_secs(5))
+            .stdin(b"bonjour")
+            .exec(sh("cat"))
+            .unwrap();
         assert_eq!(out.stdout, "bonjour");
     }
 
@@ -217,7 +234,10 @@ mod tests {
     #[test]
     fn timeout_kills_the_group() {
         let started = Instant::now();
-        let err = Run::new("lent", Duration::from_millis(300)).exec(sh("sleep 5 & sleep 5")).err().unwrap();
+        let err = Run::new("lent", Duration::from_millis(300))
+            .exec(sh("sleep 5 & sleep 5"))
+            .err()
+            .unwrap();
         assert!(err.to_string().contains("pas de réponse"));
         assert!(started.elapsed() < Duration::from_secs(3));
     }
@@ -225,7 +245,11 @@ mod tests {
     #[test]
     fn cancel_from_another_thread() {
         static CANCEL: Cancel = Cancel::new();
-        let handle = std::thread::spawn(|| Run::new("long", Duration::from_secs(10)).cancel(&CANCEL).exec(sh("sleep 5")));
+        let handle = std::thread::spawn(|| {
+            Run::new("long", Duration::from_secs(10))
+                .cancel(&CANCEL)
+                .exec(sh("sleep 5"))
+        });
         std::thread::sleep(Duration::from_millis(300));
         CANCEL.cancel();
         assert_eq!(handle.join().unwrap().err().unwrap().to_string(), "annulé");

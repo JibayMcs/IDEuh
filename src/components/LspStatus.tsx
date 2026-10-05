@@ -139,9 +139,13 @@ export function LspStatusChip(props: { language?: string }) {
   const running = () => status()?.state === "starting" || status()?.state === "ready";
   const mode = () => settings.analysis.mode;
   /** Libellé quand aucun serveur ne tourne. */
-  const idleLabel = () => (mode() === "off" ? t("lsp.chip.off") : status()?.state === "error" ? t("lsp.chip.error") : t("lsp.chip.idle"));
+  const idleLabel = () =>
+    mode() === "off" ? t("lsp.chip.off") : status()?.state === "error" ? t("lsp.chip.error") : t("lsp.chip.idle");
   let el!: HTMLDivElement;
-  dismissOnOutside(() => setMenu(false), () => [el]);
+  dismissOnOutside(
+    () => setMenu(false),
+    () => [el],
+  );
   const act = (f: () => void) => () => {
     setMenu(false);
     f();
@@ -153,7 +157,9 @@ export function LspStatusChip(props: { language?: string }) {
         <div class="lsp-chip-wrap" ref={el}>
           <button
             class="lsp-chip"
-            classList={{ [`state-${running() ? status()!.state : status()?.state === "error" ? "error" : "idle"}`]: true }}
+            classList={{
+              [`state-${running() ? status()!.state : status()?.state === "error" ? "error" : "idle"}`]: true,
+            }}
             onClick={() => setMenu(!menu())}
             title={
               status()?.message ??

@@ -78,7 +78,9 @@ export const setChecked = (path: string, on: boolean) => setDraft("excluded", pa
 
 /** Fichiers cochés parmi les modifications actuelles (avec l'ancien chemin des renommés). */
 export function checkedPaths(): string[] {
-  return state.git.changes.filter((c) => isChecked(c.path)).flatMap((c) => (c.oldPath ? [c.path, c.oldPath] : [c.path]));
+  return state.git.changes
+    .filter((c) => isChecked(c.path))
+    .flatMap((c) => (c.oldPath ? [c.path, c.oldPath] : [c.path]));
 }
 
 let lastMessage = "";
@@ -105,14 +107,20 @@ export async function commit(push = false) {
   if (!draft.message.trim()) return notify(t("git.commit.noMessage"));
   if (!paths.length && !draft.amend) return notify(t("git.commit.noFiles"));
   const amend = draft.amend;
-  const summary = await op(amend ? t("git.busy.amend") : t("git.busy.commit"), (root) => api.gitCommit(root, draft.message, paths, amend));
+  const summary = await op(amend ? t("git.busy.amend") : t("git.busy.commit"), (root) =>
+    api.gitCommit(root, draft.message, paths, amend),
+  );
   if (summary === undefined) return;
   // Les fichiers décochés le restent ; on oublie ceux qui n'ont plus de modification.
   const remaining = new Set(state.git.changes.map((c) => c.path));
   setDraft({
     message: "",
     amend: false,
-    excluded: Object.fromEntries(Object.keys(draft.excluded).filter((p) => remaining.has(p)).map((p) => [p, true])),
+    excluded: Object.fromEntries(
+      Object.keys(draft.excluded)
+        .filter((p) => remaining.has(p))
+        .map((p) => [p, true]),
+    ),
   });
   if (push) await pushBranch(false, t("git.commit.pushPrefix", { summary }));
   else notify(t(amend ? "git.commit.amended" : "git.commit.created", { summary }), "info");
@@ -154,7 +162,12 @@ export async function rollback(paths: string[]) {
   const ok = await ask(
     `${names.slice(0, 8).join("\n")}${names.length > 8 ? `\n${t("git.rollback.more", { count: names.length - 8 })}` : ""}\n\n` +
       t("git.rollback.details"),
-    { title: t("git.rollback.title"), kind: "warning", okLabel: t("git.rollback.ok"), cancelLabel: t("git.rollback.keep") },
+    {
+      title: t("git.rollback.title"),
+      kind: "warning",
+      okLabel: t("git.rollback.ok"),
+      cancelLabel: t("git.rollback.keep"),
+    },
   );
   if (!ok) return;
   await op(t("git.busy.rollback"), (root) => api.gitRollback(root, paths));
@@ -168,35 +181,61 @@ const lastLine = (s: string) => s.trim().split("\n").filter(Boolean).pop() ?? ""
 
 export async function pushBranch(force = false, prefix?: string) {
   if (force) {
-    const ok = await ask(
-      t("git.remote.forceMessage"),
-      { title: t("git.remote.forceTitle"), kind: "warning", okLabel: t("git.remote.forceOk"), cancelLabel: t("common.actions.cancel") },
-    );
+    const ok = await ask(t("git.remote.forceMessage"), {
+      title: t("git.remote.forceTitle"),
+      kind: "warning",
+      okLabel: t("git.remote.forceOk"),
+      cancelLabel: t("common.actions.cancel"),
+    });
     if (!ok) return;
   }
-  await op(t("git.busy.push"), (root) => api.gitPush(root, force), (out) =>
-    [prefix, t("git.remote.pushDone", { result: lastLine(out) || t("git.remote.upToDate") })].filter(Boolean).join("\n"),
+  await op(
+    t("git.busy.push"),
+    (root) => api.gitPush(root, force),
+    (out) =>
+      [prefix, t("git.remote.pushDone", { result: lastLine(out) || t("git.remote.upToDate") })]
+        .filter(Boolean)
+        .join("\n"),
   );
 }
 
 export const pull = () =>
-  op(t("git.busy.pull"), (root) => api.gitPull(root), (out) => t("git.remote.pullDone", { result: lastLine(out) || t("git.remote.upToDate") }));
-export const fetchAll = () => op(t("git.busy.fetch"), (root) => api.gitFetch(root), () => t("git.remote.fetchDone"));
+  op(
+    t("git.busy.pull"),
+    (root) => api.gitPull(root),
+    (out) => t("git.remote.pullDone", { result: lastLine(out) || t("git.remote.upToDate") }),
+  );
+export const fetchAll = () =>
+  op(
+    t("git.busy.fetch"),
+    (root) => api.gitFetch(root),
+    () => t("git.remote.fetchDone"),
+  );
 
 // ---------------------------------------------------------------------------
 // Branches
 // ---------------------------------------------------------------------------
 
 export const checkout = (name: string, remote = false) =>
-  op(t("git.busy.checkout", { name }), (root) => api.gitCheckout(root, name, remote), () =>
-    t("git.branch.checkedOut", { name: remote ? name.split("/").slice(1).join("/") : name }),
+  op(
+    t("git.busy.checkout", { name }),
+    (root) => api.gitCheckout(root, name, remote),
+    () => t("git.branch.checkedOut", { name: remote ? name.split("/").slice(1).join("/") : name }),
   );
 
 export const createBranch = (name: string, start: string | null, checkoutAfter = true) =>
-  op(t("git.busy.createBranch"), (root) => api.gitBranchCreate(root, name, start, checkoutAfter), () => t("git.branch.created", { name }));
+  op(
+    t("git.busy.createBranch"),
+    (root) => api.gitBranchCreate(root, name, start, checkoutAfter),
+    () => t("git.branch.created", { name }),
+  );
 
 export const renameBranch = (old: string, name: string) =>
-  op(t("git.busy.renameBranch"), (root) => api.gitBranchRename(root, old, name), () => t("git.branch.renamed", { name }));
+  op(
+    t("git.busy.renameBranch"),
+    (root) => api.gitBranchRename(root, old, name),
+    () => t("git.branch.renamed", { name }),
+  );
 
 export async function deleteBranch(name: string) {
   const ok = await ask(t("git.branch.deleteMessage", { name }), {
@@ -219,7 +258,12 @@ export async function deleteBranch(name: string) {
       okLabel: t("git.branch.deleteAnyway"),
       cancelLabel: t("common.actions.cancel"),
     });
-    if (force) await op(t("git.busy.deleting"), (r) => api.gitBranchDelete(r, name, true), () => t("git.branch.deleted", { name }));
+    if (force)
+      await op(
+        t("git.busy.deleting"),
+        (r) => api.gitBranchDelete(r, name, true),
+        () => t("git.branch.deleted", { name }),
+      );
   }
   await refreshGit();
 }
@@ -232,8 +276,10 @@ export async function merge(name: string) {
     cancelLabel: t("common.actions.cancel"),
   });
   if (!ok) return;
-  await op(t("git.busy.merge", { name }), (root) => api.gitMerge(root, name), (out) =>
-    t("git.merge.done", { result: lastLine(out) || t("git.merge.finished") }),
+  await op(
+    t("git.busy.merge", { name }),
+    (root) => api.gitMerge(root, name),
+    (out) => t("git.merge.done", { result: lastLine(out) || t("git.merge.finished") }),
   );
   if (state.git.operation === "merge") notify(t("git.conflictsToResolve", { view: t("common.views.changes") }));
 }
@@ -245,7 +291,11 @@ export async function revertCommit(id: string, summary: string) {
     cancelLabel: t("common.actions.cancel"),
   });
   if (!ok) return;
-  await op(t("git.busy.revert"), (root) => api.gitRevert(root, id), (s) => t("git.revert.done", { summary: s }));
+  await op(
+    t("git.busy.revert"),
+    (root) => api.gitRevert(root, id),
+    (s) => t("git.revert.done", { summary: s }),
+  );
   if (state.git.operation === "revert") notify(t("git.conflictsToResolve", { view: t("common.views.changes") }));
 }
 
@@ -261,7 +311,12 @@ export async function abortOperation() {
     okLabel: t("git.abort.ok"),
     cancelLabel: t("git.abort.cancel"),
   });
-  if (ok) await op(t("git.busy.abort"), (root) => api.gitAbort(root, operation), () => t("git.abort.done"));
+  if (ok)
+    await op(
+      t("git.busy.abort"),
+      (root) => api.gitAbort(root, operation),
+      () => t("git.abort.done"),
+    );
 }
 
 /** « la fusion », « le rebase »… (nom brut pour une opération inconnue). */
@@ -276,7 +331,11 @@ export const operationBanner = (op: string) =>
 // ---------------------------------------------------------------------------
 
 export const stashPush = (message: string, includeUntracked: boolean) =>
-  op(t("git.busy.stash"), (root) => api.gitStashPush(root, message, includeUntracked), () => t("git.stash.pushed"));
+  op(
+    t("git.busy.stash"),
+    (root) => api.gitStashPush(root, message, includeUntracked),
+    () => t("git.stash.pushed"),
+  );
 
 export async function stashAction(index: number, action: "apply" | "pop" | "drop") {
   if (action === "drop") {
@@ -290,5 +349,9 @@ export async function stashAction(index: number, action: "apply" | "pop" | "drop
   }
   const label = t({ apply: "git.busy.applying", pop: "git.busy.applying", drop: "git.busy.deleting" }[action]);
   const done = t({ apply: "git.stash.applied", pop: "git.stash.popped", drop: "git.stash.dropped" }[action]);
-  await op(label, (root) => api.gitStashAction(root, index, action), () => done);
+  await op(
+    label,
+    (root) => api.gitStashAction(root, index, action),
+    () => done,
+  );
 }

@@ -9,7 +9,11 @@ import { state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 
 /** Minuscules sans accents, pour chercher « resume » dans « Résume ». */
-const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+const fold = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
 
 interface Section {
   title: string;
@@ -48,10 +52,15 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
       kind: c.kind === "skill" ? "skill" : "commande",
       category: sourceLabel(c.source),
     }));
-    const groups = [[t("slash.ui.mine"), mine, true] as const, ...groupBy(slashCommands()).map(([title, all]) => [title, all, false] as const)];
+    const groups = [
+      [t("slash.ui.mine"), mine, true] as const,
+      ...groupBy(slashCommands()).map(([title, all]) => [title, all, false] as const),
+    ];
     for (const [title, all, isMine] of groups) {
       // Les commandes dont le nom correspond passent avant celles trouvées par la description.
-      const items = all.filter(match).sort((a, b) => (q ? Number(!fold(a.name).startsWith(q)) - Number(!fold(b.name).startsWith(q)) : 0));
+      const items = all
+        .filter(match)
+        .sort((a, b) => (q ? Number(!fold(a.name).startsWith(q)) - Number(!fold(b.name).startsWith(q)) : 0));
       if (items.length) out.push({ title, mine: isMine, items });
     }
     return out;
@@ -81,7 +90,11 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
   const left = Math.max(8, Math.min(props.anchor.right - width, window.innerWidth - width - 8));
 
   return (
-    <div class="slash-sheet" ref={el} style={{ top: `${props.anchor.bottom + 2}px`, left: `${left}px`, width: `${width}px` }}>
+    <div
+      class="slash-sheet"
+      ref={el}
+      style={{ top: `${props.anchor.bottom + 2}px`, left: `${left}px`, width: `${width}px` }}
+    >
       <input
         class="qo-input"
         placeholder={t("slash.ui.filter")}

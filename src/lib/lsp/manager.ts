@@ -153,7 +153,17 @@ const userIntents = new Set<string>();
  * Raisons de démarrage connues (clés `lsp.reason.*`), traduites au moment d'écrire le journal.
  * Tout autre texte passé comme raison est repris tel quel.
  */
-const REASONS = new Set(["fileInteraction", "autoOpen", "menuStart", "restart", "symbolSearch", "editorClick", "editorKey", "tabClick", "commandPalette"]);
+const REASONS = new Set([
+  "fileInteraction",
+  "autoOpen",
+  "menuStart",
+  "restart",
+  "symbolSearch",
+  "editorClick",
+  "editorKey",
+  "tabClick",
+  "commandPalette",
+]);
 const reasonText = (reason: string) => (REASONS.has(reason) ? t(`lsp.reason.${reason}`) : reason);
 
 function startClient(l: LanguageStatus, reason: string) {
@@ -201,7 +211,8 @@ export function markUserIntent(path: string) {
 
 /** L'éditeur affiche le fichier : si son ouverture venait de l'utilisateur, on active l'analyse. */
 export function consumeUserIntent(path: string, monacoId: string) {
-  if (userIntents.delete(path)) activateFor(monacoId, t("lsp.reason.userOpen", { file: path.split("/").pop() ?? path }));
+  if (userIntents.delete(path))
+    activateFor(monacoId, t("lsp.reason.userOpen", { file: path.split("/").pop() ?? path }));
 }
 
 /** Menu de l'indicateur : démarrer tout de suite, ou mettre en veille. */
@@ -263,7 +274,11 @@ export async function restartLanguage(id: string) {
   setLsp("status", id, undefined!);
   await refreshToolchain();
   const l = lsp.languages.find((x) => x.id === id);
-  if (l && canStart(l) && monaco.editor.getModels().some((m) => m.uri.scheme === "file" && l.monaco.includes(m.getLanguageId()))) {
+  if (
+    l &&
+    canStart(l) &&
+    monaco.editor.getModels().some((m) => m.uri.scheme === "file" && l.monaco.includes(m.getLanguageId()))
+  ) {
     startClient(l, "restart");
   }
 }
@@ -283,9 +298,14 @@ export async function installLanguage(id: string) {
         ratio,
         text: t("lsp.install.downloading", { name, received: formatSize(ev.received), total: formatSize(ev.total) }),
       });
-    } else if (ev.phase === "extract") setLsp("installing", id, { component: ev.component, text: t("lsp.install.extracting", { name }) });
+    } else if (ev.phase === "extract")
+      setLsp("installing", id, { component: ev.component, text: t("lsp.install.extracting", { name }) });
     else if (ev.phase === "setup") {
-      setLsp("installing", id, { component: ev.component, ratio: undefined, text: t("lsp.install.installing", { name }) });
+      setLsp("installing", id, {
+        component: ev.component,
+        ratio: undefined,
+        text: t("lsp.install.installing", { name }),
+      });
       log(id, ev.line);
     }
   };
@@ -316,13 +336,17 @@ export function clearInstallError(id: string) {
 }
 
 /** Ctrl+T : symboles de tout le projet, auprès de chaque serveur actif. */
-export async function searchSymbols(query: string, token?: CancellationToken): Promise<Array<ProjectSymbol & { language: string }>> {
+export async function searchSymbols(
+  query: string,
+  token?: CancellationToken,
+): Promise<Array<ProjectSymbol & { language: string }>> {
   const results = await Promise.all(
-    [...clients.entries()].map(async ([id, c]) => (await c.workspaceSymbols(query, token).catch(() => [])).map((s) => ({ ...s, language: id }))),
+    [...clients.entries()].map(async ([id, c]) =>
+      (await c.workspaceSymbols(query, token).catch(() => [])).map((s) => ({ ...s, language: id })),
+    ),
   );
   return results.flat();
 }
-
 
 /** Après un enregistrement depuis l'éditeur. */
 export function lspDidSave(path: string) {

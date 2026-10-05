@@ -13,10 +13,7 @@ export interface DirEntry {
   ignored: boolean;
 }
 
-export type FileContent =
-  | { kind: "text"; content: string }
-  | { kind: "binary" }
-  | { kind: "tooLarge"; size: number };
+export type FileContent = { kind: "text"; content: string } | { kind: "binary" } | { kind: "tooLarge"; size: number };
 
 export type ChangeKind = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
@@ -171,7 +168,8 @@ export const api = {
   gitBranches: (root: string) => invoke<BranchInfo[]>("git_branches", { root }),
   gitLog: (root: string, skip: number, limit: number) => invoke<CommitInfo[]>("git_log", { root, skip, limit }),
   gitCommitFiles: (root: string, id: string) => invoke<CommitFile[]>("git_commit_files", { root, id }),
-  gitFileAt: (root: string, rev: string, path: string) => invoke<FileContent | null>("git_file_at", { root, rev, path }),
+  gitFileAt: (root: string, rev: string, path: string) =>
+    invoke<FileContent | null>("git_file_at", { root, rev, path }),
   gitStashList: (root: string) => invoke<StashInfo[]>("git_stash_list", { root }),
   gitCommit: (root: string, message: string, paths: string[], amend: boolean) =>
     invoke<string>("git_commit", { root, message, paths, amend }),
@@ -183,8 +181,10 @@ export const api = {
   gitCheckout: (root: string, name: string, remote: boolean) => invoke<void>("git_checkout", { root, name, remote }),
   gitBranchCreate: (root: string, name: string, start: string | null, checkout: boolean) =>
     invoke<void>("git_branch_create", { root, name, start, checkout }),
-  gitBranchRename: (root: string, old: string, newName: string) => invoke<void>("git_branch_rename", { root, old, new: newName }),
-  gitBranchDelete: (root: string, name: string, force: boolean) => invoke<void>("git_branch_delete", { root, name, force }),
+  gitBranchRename: (root: string, old: string, newName: string) =>
+    invoke<void>("git_branch_rename", { root, old, new: newName }),
+  gitBranchDelete: (root: string, name: string, force: boolean) =>
+    invoke<void>("git_branch_delete", { root, name, force }),
   gitMerge: (root: string, name: string) => invoke<string>("git_merge", { root, name }),
   gitRevert: (root: string, id: string) => invoke<string>("git_revert", { root, id }),
   gitAbort: (root: string, operation: string) => invoke<void>("git_abort", { root, operation }),

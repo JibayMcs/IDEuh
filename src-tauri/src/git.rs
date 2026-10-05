@@ -7,8 +7,8 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::error::{Result, blocking};
-use crate::guard;
 use crate::fs::{FileContent, decode_text};
+use crate::guard;
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -75,10 +75,11 @@ pub fn status(root: &Path) -> Result<GitStatus> {
         .filter_map(|entry| {
             let rel = String::from_utf8_lossy(entry.path_bytes()).into_owned();
             let s = entry.status();
-            let old_path = entry
-                .head_to_index()
-                .filter(|_| s.is_index_renamed())
-                .and_then(|d| d.old_file().path().map(|p| workdir.join(p).to_string_lossy().into_owned()));
+            let old_path = entry.head_to_index().filter(|_| s.is_index_renamed()).and_then(|d| {
+                d.old_file()
+                    .path()
+                    .map(|p| workdir.join(p).to_string_lossy().into_owned())
+            });
             Some(FileChange {
                 path: workdir.join(&rel).to_string_lossy().into_owned(),
                 rel_path: rel,
@@ -99,13 +100,17 @@ pub fn status(root: &Path) -> Result<GitStatus> {
     let head = repo.head().ok();
     let detached = repo.head_detached().unwrap_or(false);
     let (mut upstream, mut ahead, mut behind) = (None, 0, 0);
-    if let Some(name) = head.as_ref().filter(|h| h.is_branch()).and_then(|h| h.shorthand().ok().map(String::from))
-        && let Ok(up) = repo.find_branch(&name, BranchType::Local).and_then(|b| b.upstream()) {
-            upstream = up.name().ok().flatten().map(String::from);
-            if let (Some(local), Some(remote)) = (head.as_ref().and_then(|h| h.target()), up.get().target()) {
-                (ahead, behind) = repo.graph_ahead_behind(local, remote).unwrap_or((0, 0));
-            }
+    if let Some(name) = head
+        .as_ref()
+        .filter(|h| h.is_branch())
+        .and_then(|h| h.shorthand().ok().map(String::from))
+        && let Ok(up) = repo.find_branch(&name, BranchType::Local).and_then(|b| b.upstream())
+    {
+        upstream = up.name().ok().flatten().map(String::from);
+        if let (Some(local), Some(remote)) = (head.as_ref().and_then(|h| h.target()), up.get().target()) {
+            (ahead, behind) = repo.graph_ahead_behind(local, remote).unwrap_or((0, 0));
         }
+    }
     let operation = match repo.state() {
         RepositoryState::Clean => None,
         RepositoryState::Merge => Some("merge"),
@@ -150,9 +155,9 @@ fn classify(s: Status) -> Option<ChangeKind> {
         Some(ChangeKind::Deleted)
     } else if s.is_index_renamed() || s.is_wt_renamed() {
         Some(ChangeKind::Renamed)
-    } else if s.intersects(
-        Status::INDEX_MODIFIED | Status::WT_MODIFIED | Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE,
-    ) {
+    } else if s
+        .intersects(Status::INDEX_MODIFIED | Status::WT_MODIFIED | Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE)
+    {
         Some(ChangeKind::Modified)
     } else {
         None
@@ -164,10 +169,12 @@ fn branch_name(repo: &Repository) -> Option<String> {
         Ok(head) if head.is_branch() => Some(String::from_utf8_lossy(head.shorthand_bytes()).into_owned()),
         Ok(head) => head.target().map(|oid| oid.to_string()[..7].to_string()),
         // Dépôt sans commit : HEAD pointe vers une branche qui n'existe pas encore.
-        Err(_) => repo
-            .find_reference("HEAD")
-            .ok()
-            .and_then(|r| r.symbolic_target().ok().flatten().map(|t| t.trim_start_matches("refs/heads/").to_string())),
+        Err(_) => repo.find_reference("HEAD").ok().and_then(|r| {
+            r.symbolic_target()
+                .ok()
+                .flatten()
+                .map(|t| t.trim_start_matches("refs/heads/").to_string())
+        }),
     }
 }
 
@@ -193,7 +200,6 @@ fn head_content(root: &Path, path: &Path) -> Result<Option<FileContent>> {
     let blob = entry.to_object(&repo)?.peel_to_blob()?;
     Ok(Some(decode_text(blob.content().to_vec())))
 }
-
 
 // ---------------------------------------------------------------------------
 // Branches
@@ -225,7 +231,9 @@ pub fn branches(root: &Path) -> Result<Vec<BranchInfo>> {
     let mut out = Vec::new();
     for item in repo.branches(None)? {
         let (branch, kind) = item?;
-        let Some(name) = branch.name().ok().flatten().map(String::from) else { continue };
+        let Some(name) = branch.name().ok().flatten().map(String::from) else {
+            continue;
+        };
         // `origin/HEAD` n'est qu'un alias.
         if kind == BranchType::Remote && name.ends_with("/HEAD") {
             continue;
@@ -233,12 +241,13 @@ pub fn branches(root: &Path) -> Result<Vec<BranchInfo>> {
         let commit = branch.get().peel_to_commit().ok();
         let (mut upstream, mut ahead, mut behind) = (None, 0, 0);
         if kind == BranchType::Local
-            && let Ok(up) = branch.upstream() {
-                upstream = up.name().ok().flatten().map(String::from);
-                if let (Some(l), Some(r)) = (branch.get().target(), up.get().target()) {
-                    (ahead, behind) = repo.graph_ahead_behind(l, r).unwrap_or((0, 0));
-                }
+            && let Ok(up) = branch.upstream()
+        {
+            upstream = up.name().ok().flatten().map(String::from);
+            if let (Some(l), Some(r)) = (branch.get().target(), up.get().target()) {
+                (ahead, behind) = repo.graph_ahead_behind(l, r).unwrap_or((0, 0));
             }
+        }
         out.push(BranchInfo {
             name,
             remote: kind == BranchType::Remote,
@@ -246,7 +255,10 @@ pub fn branches(root: &Path) -> Result<Vec<BranchInfo>> {
             upstream,
             ahead,
             behind,
-            summary: commit.as_ref().and_then(|c| c.summary().ok().flatten().map(String::from)).unwrap_or_default(),
+            summary: commit
+                .as_ref()
+                .and_then(|c| c.summary().ok().flatten().map(String::from))
+                .unwrap_or_default(),
             time: commit.map(|c| c.time().seconds()).unwrap_or(0),
         });
     }
@@ -293,9 +305,10 @@ pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
             continue;
         }
         if let (Some(name), Ok(target)) = (r.shorthand().ok().map(String::from), r.peel_to_commit().map(|c| c.id()))
-            && (r.is_branch() || r.is_remote() || r.is_tag()) {
-                refs.entry(target).or_default().push(name);
-            }
+            && (r.is_branch() || r.is_remote() || r.is_tag())
+        {
+            refs.entry(target).or_default().push(name);
+        }
     }
     // Commits locaux absents de la branche distante suivie.
     let mut unpushed = HashSet::new();
@@ -378,7 +391,9 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
             Some(CommitFile {
                 path: abs(new),
                 rel_path: new.to_string_lossy().into_owned(),
-                old_path: (kind == ChangeKind::Renamed).then(|| d.old_file().path().map(abs)).flatten(),
+                old_path: (kind == ChangeKind::Renamed)
+                    .then(|| d.old_file().path().map(abs))
+                    .flatten(),
                 kind,
             })
         })
@@ -437,7 +452,6 @@ pub async fn git_stash_list(root: String, app: AppHandle) -> Result<Vec<StashInf
     })
     .await
 }
-
 
 #[cfg(test)]
 mod tests {

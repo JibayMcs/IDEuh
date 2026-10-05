@@ -135,7 +135,12 @@ pub fn resolve_claude(configured: &str) -> String {
         }
     }
     if let Some(home) = dirs::home_dir() {
-        for rel in [".local/bin/claude", ".claude/local/claude", ".npm-global/bin/claude", ".bun/bin/claude"] {
+        for rel in [
+            ".local/bin/claude",
+            ".claude/local/claude",
+            ".npm-global/bin/claude",
+            ".bun/bin/claude",
+        ] {
             let candidate = home.join(rel);
             if candidate.is_file() {
                 return candidate.to_string_lossy().into_owned();
@@ -184,7 +189,13 @@ fn update_index(root: &Path, f: impl FnOnce(&mut Index) -> Result<()>) -> Result
 pub fn init(root: &Path) -> Result<()> {
     std::fs::create_dir_all(root.join(DIR))?;
     if !index_path(root).exists() {
-        save_index(root, &Index { version: 1, sessions: vec![] })?;
+        save_index(
+            root,
+            &Index {
+                version: 1,
+                sessions: vec![],
+            },
+        )?;
     }
     exclude_from_git(root)
 }
@@ -322,7 +333,9 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
         }
         let transcript = transcripts.get(&entry.id);
         let derived = transcript.and_then(|(p, m)| cache.title(p, m));
-        let modified = transcript.and_then(|(_, m)| m.modified().ok()).map(DateTime::<Utc>::from);
+        let modified = transcript
+            .and_then(|(_, m)| m.modified().ok())
+            .map(DateTime::<Utc>::from);
         out.push(Conversation {
             id: entry.id.clone(),
             title: entry
@@ -352,7 +365,10 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
             continue;
         };
-        let modified = meta.modified().map(DateTime::<Utc>::from).unwrap_or_else(|_| Utc::now());
+        let modified = meta
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now());
         let created = meta.created().map(DateTime::<Utc>::from).unwrap_or(modified);
         out.push(Conversation {
             id: id.clone(),
@@ -375,7 +391,11 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn conversations_list(root: String, app: AppHandle, cache: State<'_, TitleCache>) -> Result<Vec<Conversation>> {
+pub async fn conversations_list(
+    root: String,
+    app: AppHandle,
+    cache: State<'_, TitleCache>,
+) -> Result<Vec<Conversation>> {
     list(&guard::check(&app, &root)?, &cache)
 }
 

@@ -88,7 +88,10 @@ export const unmodifiedTabs = () => state.tabs.filter((t) => !docState.dirty[t.p
 export function revealInTree(path: string) {
   const root = state.project?.root;
   if (!root || !path.startsWith(root + "/")) return;
-  const parts = path.slice(root.length + 1).split("/").slice(0, -1);
+  const parts = path
+    .slice(root.length + 1)
+    .split("/")
+    .slice(0, -1);
   setState(
     "expanded",
     produce((e) => {

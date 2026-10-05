@@ -77,7 +77,10 @@ pub struct Claude {
 }
 
 /// Options du mode Bypass par défaut.
-pub const DEFAULT_BYPASS_ARGS: [&str; 2] = ["--permission-mode bypassPermissions", "--allow-dangerously-skip-permissions"];
+pub const DEFAULT_BYPASS_ARGS: [&str; 2] = [
+    "--permission-mode bypassPermissions",
+    "--allow-dangerously-skip-permissions",
+];
 
 impl Default for Claude {
     fn default() -> Self {
@@ -106,10 +109,14 @@ const RESERVED_ARGS: [&str; 9] = [
 impl Claude {
     /// Options à ajouter au lancement d'une session, découpées et vérifiées.
     pub fn launch_args(&self, bypass: bool) -> Result<Vec<String>> {
-        let lines = self.args.iter().chain(if bypass { self.bypass_args.iter() } else { [].iter() });
+        let lines = self
+            .args
+            .iter()
+            .chain(if bypass { self.bypass_args.iter() } else { [].iter() });
         let mut out = Vec::new();
         for line in lines {
-            let words = shell_words::split(line).map_err(|e| Error::msg(format!("option de Claude « {line} » : {e}")))?;
+            let words =
+                shell_words::split(line).map_err(|e| Error::msg(format!("option de Claude « {line} » : {e}")))?;
             for w in &words {
                 let flag = w.split('=').next().unwrap_or(w);
                 if RESERVED_ARGS.contains(&flag) {
@@ -279,9 +286,17 @@ impl Default for Terminal {
 impl Default for Files {
     fn default() -> Self {
         Self {
-            watch_exclude: ["node_modules", "target", "dist", "build", "vendor", ".venv", "__pycache__"]
-                .map(String::from)
-                .to_vec(),
+            watch_exclude: [
+                "node_modules",
+                "target",
+                "dist",
+                "build",
+                "vendor",
+                ".venv",
+                "__pycache__",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 }
@@ -527,25 +542,32 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
     let app = app.clone();
     let file = path.clone();
     // On surveille le dossier : les éditeurs remplacent souvent le fichier (écriture atomique).
-    crate::watch::watch(path.parent().unwrap(), RecursiveMode::NonRecursive, Duration::from_millis(200), move |paths| {
-        if !paths.contains(&file) {
-            return;
-        }
-        let Ok(text) = std::fs::read_to_string(&file) else { return };
-        match parse(&text) {
-            Ok(new) => {
-                let state = app.state::<SettingsState>();
-                let changed = *state.current.read().unwrap() != new;
-                if changed {
-                    *state.current.write().unwrap() = new.clone();
-                    let _ = app.emit("settings:changed", new);
+    crate::watch::watch(
+        path.parent().unwrap(),
+        RecursiveMode::NonRecursive,
+        Duration::from_millis(200),
+        move |paths| {
+            if !paths.contains(&file) {
+                return;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                return;
+            };
+            match parse(&text) {
+                Ok(new) => {
+                    let state = app.state::<SettingsState>();
+                    let changed = *state.current.read().unwrap() != new;
+                    if changed {
+                        *state.current.write().unwrap() = new.clone();
+                        let _ = app.emit("settings:changed", new);
+                    }
+                }
+                Err(e) => {
+                    let _ = app.emit("settings:error", e.to_string());
                 }
             }
-            Err(e) => {
-                let _ = app.emit("settings:error", e.to_string());
-            }
-        }
-    })
+        },
+    )
 }
 
 #[derive(Serialize)]
@@ -621,7 +643,13 @@ mod tests {
         s.analysis.idle_stop_minutes = 0;
         s.lsp.0.get_mut("php").unwrap().system_path = "/opt/intelephense".into();
         assert_eq!(parse(&render(&s)).unwrap(), s);
-        for prompt in ["Une ligne", "Deux\nlignes", "Fin par apostrophe\nl'", "Avec ''' dedans\nici", "\nCommence par un saut"] {
+        for prompt in [
+            "Une ligne",
+            "Deux\nlignes",
+            "Fin par apostrophe\nl'",
+            "Avec ''' dedans\nici",
+            "\nCommence par un saut",
+        ] {
             s.git.commit_prompt = prompt.into();
             assert_eq!(parse(&render(&s)).unwrap().git.commit_prompt, prompt, "{prompt:?}");
         }
@@ -633,7 +661,10 @@ mod tests {
         assert_eq!(s.analysis.mode, AnalysisMode::OnDemand);
         assert!(render(&s).contains("mode = \"on-demand\""));
         assert_eq!(parse(&render(&s)).unwrap(), s);
-        assert_eq!(parse("[analysis]\nmode = \"auto\"\n").unwrap().analysis.mode, AnalysisMode::Auto);
+        assert_eq!(
+            parse("[analysis]\nmode = \"auto\"\n").unwrap().analysis.mode,
+            AnalysisMode::Auto
+        );
     }
 
     #[test]
@@ -642,9 +673,16 @@ mod tests {
         assert!(c.launch_args(false).unwrap().is_empty());
         assert_eq!(
             c.launch_args(true).unwrap(),
-            ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"]
+            [
+                "--permission-mode",
+                "bypassPermissions",
+                "--allow-dangerously-skip-permissions"
+            ]
         );
-        c.args = vec!["--model sonnet".into(), r#"--append-system-prompt "Réponds en français""#.into()];
+        c.args = vec![
+            "--model sonnet".into(),
+            r#"--append-system-prompt "Réponds en français""#.into(),
+        ];
         assert_eq!(
             c.launch_args(false).unwrap(),
             ["--model", "sonnet", "--append-system-prompt", "Réponds en français"]

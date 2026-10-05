@@ -44,7 +44,9 @@ export default function LanguagesSection(props: Props) {
               <div class="lang-head">
                 <span class="lang-name">{l.name}</span>
                 <span class="lang-state" classList={{ ok: l.installed }}>
-                  {l.installed ? t("prefs.languages.installed", { size: formatSize(total()) }) : t("prefs.languages.notInstalled")}
+                  {l.installed
+                    ? t("prefs.languages.installed", { size: formatSize(total()) })
+                    : t("prefs.languages.notInstalled")}
                 </span>
                 <span class="spacer" />
                 <Show
@@ -80,7 +82,9 @@ export default function LanguagesSection(props: Props) {
                       </span>
                       <span>{c.name}</span>
                       <span class="tree-dim">{c.version}</span>
-                      <span class="tree-dim">{c.kind === "runtime" ? t("prefs.languages.runtime") : t("prefs.languages.server")}</span>
+                      <span class="tree-dim">
+                        {c.kind === "runtime" ? t("prefs.languages.runtime") : t("prefs.languages.server")}
+                      </span>
                       <span class="spacer" />
                       <span class="tree-dim">
                         {c.installed

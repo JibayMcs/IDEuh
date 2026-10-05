@@ -167,7 +167,12 @@ fn walk_files(root: &Path) -> Vec<String> {
         .build()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .filter_map(|e| e.path().strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned()))
+        .filter_map(|e| {
+            e.path()
+                .strip_prefix(root)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
         .take(MAX_LISTED_FILES)
         .collect()
 }

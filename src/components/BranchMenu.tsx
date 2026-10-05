@@ -94,7 +94,9 @@ function Menu(props: { onClose: () => void }) {
   onCleanup(() => window.removeEventListener("keydown", onKey));
 
   const visible = (remote: boolean) =>
-    (branches() ?? []).filter((b) => b.remote === remote && b.name.toLowerCase().includes(filter().trim().toLowerCase()));
+    (branches() ?? []).filter(
+      (b) => b.remote === remote && b.name.toLowerCase().includes(filter().trim().toLowerCase()),
+    );
   const current = () => state.git.branch ?? "";
 
   /** Ferme le menu puis lance l'action (le résultat s'affiche en notification). */
@@ -173,7 +175,11 @@ function Menu(props: { onClose: () => void }) {
         <button
           disabled={!!gitBusy() || !state.git.upstream}
           onClick={act(pull)}
-          title={state.git.upstream ? t("git.branchMenu.pullTitle", { upstream: state.git.upstream }) : t("git.branchMenu.noUpstream")}
+          title={
+            state.git.upstream
+              ? t("git.branchMenu.pullTitle", { upstream: state.git.upstream })
+              : t("git.branchMenu.noUpstream")
+          }
         >
           {t("git.branchMenu.pull")}
           {state.git.behind ? ` ↓${state.git.behind}` : ""}
@@ -181,13 +187,22 @@ function Menu(props: { onClose: () => void }) {
         <button
           disabled={!!gitBusy() || !!state.git.detached}
           onClick={act(() => pushBranch(false))}
-          title={state.git.upstream ? t("git.branchMenu.pushTitle", { upstream: state.git.upstream }) : t("git.branchMenu.publishTitle")}
+          title={
+            state.git.upstream
+              ? t("git.branchMenu.pushTitle", { upstream: state.git.upstream })
+              : t("git.branchMenu.publishTitle")
+          }
         >
           {state.git.upstream ? t("git.branchMenu.push") : t("git.branchMenu.publish")}
           {state.git.ahead ? ` ↑${state.git.ahead}` : ""}
         </button>
         <Show when={state.git.ahead && state.git.behind}>
-          <button class="danger-btn" disabled={!!gitBusy()} onClick={act(() => pushBranch(true))} title={t("git.branchMenu.forcePushTitle")}>
+          <button
+            class="danger-btn"
+            disabled={!!gitBusy()}
+            onClick={act(() => pushBranch(true))}
+            title={t("git.branchMenu.forcePushTitle")}
+          >
             {t("git.branchMenu.forcePush")}
           </button>
         </Show>
@@ -220,7 +235,11 @@ function Menu(props: { onClose: () => void }) {
             </div>
             <Show when={f().kind === "create"}>
               <label class="stash-option">
-                <input type="checkbox" checked={switchAfter()} onChange={(e) => setSwitchAfter(e.currentTarget.checked)} />
+                <input
+                  type="checkbox"
+                  checked={switchAfter()}
+                  onChange={(e) => setSwitchAfter(e.currentTarget.checked)}
+                />
                 {t("git.branchMenu.checkoutNew")}
               </label>
             </Show>

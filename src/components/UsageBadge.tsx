@@ -6,7 +6,10 @@ import { dismissOnOutside } from "../lib/popover";
 function Bar(props: { percent: number; small?: boolean }) {
   return (
     <span class="usage-bar" classList={{ small: props.small }}>
-      <span class={`usage-fill level-${levelOf(props.percent)}`} style={{ width: `${Math.min(100, props.percent)}%` }} />
+      <span
+        class={`usage-fill level-${levelOf(props.percent)}`}
+        style={{ width: `${Math.min(100, props.percent)}%` }}
+      />
     </span>
   );
 }
@@ -24,14 +27,18 @@ const ago = (at?: number) => {
 export default function UsageBadge() {
   const [open, setOpen] = createSignal(false);
   let el!: HTMLDivElement;
-  dismissOnOutside(() => setOpen(false), () => [el]);
+  dismissOnOutside(
+    () => setOpen(false),
+    () => [el],
+  );
 
   const worst = () => worstLimit();
   const title = () =>
     usage.error
       ? t("usage.unavailable", { error: usage.error })
-      : (usage.data?.limits ?? []).map((l) => t("usage.limitLine", { label: limitLabel(l.label), percent: l.percent })).join("\n") ||
-        t("usage.title");
+      : (usage.data?.limits ?? [])
+          .map((l) => t("usage.limitLine", { label: limitLabel(l.label), percent: l.percent }))
+          .join("\n") || t("usage.title");
 
   return (
     <div class="usage-wrap" ref={el}>
@@ -50,7 +57,9 @@ export default function UsageBadge() {
           {(w) => (
             <>
               <Bar percent={w().percent} small />
-              <span class={`usage-pct level-${levelOf(w().percent)}`}>{t("usage.percent", { percent: w().percent })}</span>
+              <span class={`usage-pct level-${levelOf(w().percent)}`}>
+                {t("usage.percent", { percent: w().percent })}
+              </span>
             </>
           )}
         </Show>
@@ -74,7 +83,9 @@ export default function UsageBadge() {
               <div class="usage-limit">
                 <div class="usage-limit-head">
                   <span>{limitLabel(l.label)}</span>
-                  <span class={`usage-pct level-${levelOf(l.percent)}`}>{t("usage.percent", { percent: l.percent })}</span>
+                  <span class={`usage-pct level-${levelOf(l.percent)}`}>
+                    {t("usage.percent", { percent: l.percent })}
+                  </span>
                 </div>
                 <Bar percent={l.percent} />
                 <Show when={l.resets}>

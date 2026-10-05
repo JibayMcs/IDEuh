@@ -37,7 +37,6 @@ const KIND_LETTER: Record<ChangeKind, string> = {
   conflicted: "C",
 };
 
-
 let messageInput: HTMLTextAreaElement | undefined;
 
 /** Affiche Changes et place le curseur dans le message de commit. */
@@ -101,7 +100,9 @@ export function Changes() {
             when={changes().length}
             fallback={
               <div class="empty-hint">
-                {filterByConversation() && activeConversation() ? t("git.changes.noChangesInConversation") : t("git.changes.noChanges")}
+                {filterByConversation() && activeConversation()
+                  ? t("git.changes.noChangesInConversation")
+                  : t("git.changes.noChanges")}
               </div>
             }
           >
@@ -301,14 +302,24 @@ function StashMenu(props: { onClose: () => void }) {
         {(s) => (
           <div class="stash-item" title={s.message}>
             <span class="stash-msg">{s.message.replace(/^On [^:]+: /, "")}</span>
-            <span class="tree-dim">{new Date(s.time * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" })}</span>
+            <span class="tree-dim">
+              {new Date(s.time * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" })}
+            </span>
             <button class="link-btn" title={t("git.stash.popTitle")} onClick={() => void stashAction(s.index, "pop")}>
               {t("git.stash.pop")}
             </button>
-            <button class="link-btn" title={t("git.stash.applyTitle")} onClick={() => void stashAction(s.index, "apply")}>
+            <button
+              class="link-btn"
+              title={t("git.stash.applyTitle")}
+              onClick={() => void stashAction(s.index, "apply")}
+            >
               {t("git.stash.apply")}
             </button>
-            <button class="link-btn danger" title={t("common.actions.delete")} onClick={() => void stashAction(s.index, "drop")}>
+            <button
+              class="link-btn danger"
+              title={t("common.actions.delete")}
+              onClick={() => void stashAction(s.index, "drop")}
+            >
               ×
             </button>
           </div>

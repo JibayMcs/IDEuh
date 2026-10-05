@@ -58,7 +58,8 @@ createRoot(() => {
     const root = state.project?.root;
     const session = snapshot();
     clearTimeout(sessionTimer);
-    if (root) sessionTimer = window.setTimeout(() => localStorage.setItem(sessionKey(root), JSON.stringify(session)), 300);
+    if (root)
+      sessionTimer = window.setTimeout(() => localStorage.setItem(sessionKey(root), JSON.stringify(session)), 300);
   });
 });
 

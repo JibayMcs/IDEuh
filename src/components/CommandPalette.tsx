@@ -1,6 +1,15 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { sendToClaude } from "../lib/claude";
-import { abortOperation, commit, fetchAll, generateMessage, operationLabel, pull, pushBranch, stashPush } from "../lib/git";
+import {
+  abortOperation,
+  commit,
+  fetchAll,
+  generateMessage,
+  operationLabel,
+  pull,
+  pushBranch,
+  stashPush,
+} from "../lib/git";
 import { activateFor, languageForMonaco, lsp, sleepLanguage } from "../lib/lsp/manager";
 import { checkMcp } from "../lib/mcp";
 import { t } from "../lib/i18n";
@@ -70,10 +79,34 @@ function commands(): Command[] {
     // Fichiers
     { category: cat.file, title: t("palette.cmd.openFolder"), shortcut: "Ctrl+O", run: pickProject },
     { category: cat.file, title: t("palette.cmd.findFile"), shortcut: "Ctrl+P", when: project, run: openQuickOpen },
-    { category: cat.file, title: t("palette.cmd.findSymbol"), shortcut: "Ctrl+T", when: project, run: openSymbolSearch },
-    { category: cat.file, title: t("palette.cmd.findInFiles"), shortcut: "Ctrl+Shift+F", when: project, run: focusSearch },
-    { category: cat.file, title: t("common.actions.save"), shortcut: "Ctrl+S", when: () => !!activeTab(), run: saveActive },
-    { category: cat.file, title: t("palette.cmd.closeTab"), shortcut: "Ctrl+W", when: () => !!state.activeTab, run: () => closeTab(state.activeTab!) },
+    {
+      category: cat.file,
+      title: t("palette.cmd.findSymbol"),
+      shortcut: "Ctrl+T",
+      when: project,
+      run: openSymbolSearch,
+    },
+    {
+      category: cat.file,
+      title: t("palette.cmd.findInFiles"),
+      shortcut: "Ctrl+Shift+F",
+      when: project,
+      run: focusSearch,
+    },
+    {
+      category: cat.file,
+      title: t("common.actions.save"),
+      shortcut: "Ctrl+S",
+      when: () => !!activeTab(),
+      run: saveActive,
+    },
+    {
+      category: cat.file,
+      title: t("palette.cmd.closeTab"),
+      shortcut: "Ctrl+W",
+      when: () => !!state.activeTab,
+      run: () => closeTab(state.activeTab!),
+    },
     {
       category: cat.file,
       title: t("palette.cmd.closeAllTabs"),
@@ -83,19 +116,36 @@ function commands(): Command[] {
       },
     },
     // Claude
-    { category: cat.claude, title: t("palette.cmd.newConversation"), shortcut: "Ctrl+Shift+N", when: project, run: newConversation },
-    { category: cat.claude, title: t("palette.cmd.sendActiveFile"), when: () => !!activeTab(), run: () => mentionInClaude(activeTab()!.path) },
+    {
+      category: cat.claude,
+      title: t("palette.cmd.newConversation"),
+      shortcut: "Ctrl+Shift+N",
+      when: project,
+      run: newConversation,
+    },
+    {
+      category: cat.claude,
+      title: t("palette.cmd.sendActiveFile"),
+      when: () => !!activeTab(),
+      run: () => mentionInClaude(activeTab()!.path),
+    },
     {
       category: cat.claude,
       title: t("palette.cmd.compact"),
       when: () => !!state.activeClaude,
       run: () => sendToClaude(state.activeClaude!, "/compact"),
     },
-    { category: cat.claude, title: t("palette.cmd.recheckMcp"), when: project, run: () => checkMcp(state.project!.root) },
+    {
+      category: cat.claude,
+      title: t("palette.cmd.recheckMcp"),
+      when: project,
+      run: () => checkMcp(state.project!.root),
+    },
     {
       category: cat.claude,
       title: settings.security.bypassPermissions ? t("palette.cmd.bypassOff") : t("palette.cmd.bypassOn"),
-      run: () => updateSettings((s) => (s.security.bypassPermissions = !s.security.bypassPermissions)).catch(reportError),
+      run: () =>
+        updateSettings((s) => (s.security.bypassPermissions = !s.security.bypassPermissions)).catch(reportError),
     },
     // Git
     { category: cat.git, title: t("palette.cmd.commit"), shortcut: "Ctrl+Enter", when: repo, run: focusCommitMessage },
@@ -131,7 +181,9 @@ function commands(): Command[] {
     // Affichage
     ...VIEWS.map<Command>((v) => ({
       category: cat.view,
-      title: viewVisible(v) ? t("palette.cmd.collapseView", { view: viewTitle(v) }) : t("palette.cmd.showView", { view: viewTitle(v) }),
+      title: viewVisible(v)
+        ? t("palette.cmd.collapseView", { view: viewTitle(v) })
+        : t("palette.cmd.showView", { view: viewTitle(v) }),
       shortcut: { files: "Alt+1", claude: "Alt+2", terminal: "Alt+3" }[v as string],
       when: project,
       run: () => toggleView(v),
@@ -169,15 +221,20 @@ function commands(): Command[] {
     {
       category: cat.analysis,
       title: t("palette.cmd.startAnalysis", { language: activeLanguage()?.name ?? "" }),
-      when: () => !!activeLanguage()?.installed && settings.analysis.mode !== "off" && lsp.status[activeLanguage()!.id]?.state !== "ready",
-      run: () => activateFor(monaco.editor.getModel(monaco.Uri.file(activeTab()!.path))?.getLanguageId(), "commandPalette"),
+      when: () =>
+        !!activeLanguage()?.installed &&
+        settings.analysis.mode !== "off" &&
+        lsp.status[activeLanguage()!.id]?.state !== "ready",
+      run: () =>
+        activateFor(monaco.editor.getModel(monaco.Uri.file(activeTab()!.path))?.getLanguageId(), "commandPalette"),
     },
     {
       category: cat.analysis,
       title: t("palette.cmd.sleepAll"),
       when: () => Object.values(lsp.status).some((s) => s?.state === "ready" || s?.state === "starting"),
       run: () => {
-        for (const [id, s] of Object.entries(lsp.status)) if (s?.state === "ready" || s?.state === "starting") sleepLanguage(id);
+        for (const [id, s] of Object.entries(lsp.status))
+          if (s?.state === "ready" || s?.state === "starting") sleepLanguage(id);
       },
     },
     ...(["on-demand", "auto", "off"] as AnalysisMode[]).map<Command>((mode) => ({
@@ -190,7 +247,11 @@ function commands(): Command[] {
   return list.filter((c) => !c.when || c.when());
 }
 
-const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+const fold = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
 
 const [open, setOpen] = createSignal(false);
 export const openCommandPalette = () => setOpen(true);
@@ -247,7 +308,11 @@ function Palette() {
     requestAnimationFrame(() => list.querySelector(".qo-item.selected")?.scrollIntoView({ block: "nearest" }));
   };
 
-  dismissOnOutside(() => setOpen(false), () => [".command-palette"], { escape: false });
+  dismissOnOutside(
+    () => setOpen(false),
+    () => [".command-palette"],
+    { escape: false },
+  );
 
   return (
     <div class="quick-open command-palette">
@@ -272,7 +337,12 @@ function Palette() {
       <div class="qo-list" ref={list}>
         <For each={results()} fallback={<div class="empty-hint">{t("palette.empty")}</div>}>
           {(c, i) => (
-            <div class="qo-item palette-item" classList={{ selected: i() === selected() }} onMouseMove={() => setSelected(i())} onClick={() => run(c)}>
+            <div
+              class="qo-item palette-item"
+              classList={{ selected: i() === selected() }}
+              onMouseMove={() => setSelected(i())}
+              onClick={() => run(c)}
+            >
               <span class="tree-dim palette-category">{c.category}</span>
               <span class="qo-name">{c.title}</span>
               <Show when={c.shortcut}>

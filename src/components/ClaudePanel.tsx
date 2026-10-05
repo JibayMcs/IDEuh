@@ -46,9 +46,9 @@ export function ActivityDot(props: { id: string }) {
 // Par conversation : mode de permissions et options du lancement en cours, et « génération »
 // du terminal (l'incrémenter remonte le terminal, donc relance la session). Partagé entre
 // la barre (badge BYPASS) et le corps du panneau.
-const [sessions, setSessions] = createStore<
-  Record<string, { bypass?: boolean; options?: string; generation: number }>
->({});
+const [sessions, setSessions] = createStore<Record<string, { bypass?: boolean; options?: string; generation: number }>>(
+  {},
+);
 const optionsKey = () => JSON.stringify(claudeOptions(false));
 
 /** Relance des sessions (même conversation, `--resume`) : leur terminal est remonté. */
@@ -71,7 +71,11 @@ function sessionMenu(e: MouseEvent, id: string) {
     "separator",
     { label: t("menu.claude.relaunch"), action: () => relaunch([id]) },
     { label: t("menu.claude.copyId"), action: () => void navigator.clipboard.writeText(id) },
-    { label: t("menu.claude.newConversation"), hint: shortcutLabel("Ctrl+Shift+N"), action: () => void newConversation() },
+    {
+      label: t("menu.claude.newConversation"),
+      hint: shortcutLabel("Ctrl+Shift+N"),
+      action: () => void newConversation(),
+    },
     "separator",
     { label: t("menu.claude.hide"), danger: true, action: () => void hideConversation(id) },
   ]);
@@ -218,7 +222,11 @@ export function ClaudeBody() {
               {t("claude.newConversation")}
             </button>
             <Show when={latest()}>
-              {(conv) => <button onClick={() => openClaude(conv().id)}>{t("claude.empty.resume", { title: conv().title })}</button>}
+              {(conv) => (
+                <button onClick={() => openClaude(conv().id)}>
+                  {t("claude.empty.resume", { title: conv().title })}
+                </button>
+              )}
             </Show>
           </div>
         </Show>

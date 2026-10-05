@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sha2::Digest;
-use tauri::ipc::Channel;
 use tauri::State;
+use tauri::ipc::Channel;
 
 use crate::error::{Error, Result, blocking};
 
@@ -89,7 +89,9 @@ const INTELEPHENSE: Component = Component {
     name: "Intelephense",
     version: "1.18.5",
     kind: Kind::Server,
-    source: Source::Npm { package: "intelephense@1.18.5" },
+    source: Source::Npm {
+        package: "intelephense@1.18.5",
+    },
 };
 
 const DOTNET_SDK: Component = Component {
@@ -116,7 +118,9 @@ const CSHARP_LS: Component = Component {
         url: "https://api.nuget.org/v3-flatcontainer/csharp-ls/0.28.0/csharp-ls.0.28.0.nupkg",
         size: 21_643_814,
         checksum: Checksum::Sha256("8f815e4f22674106a8244beba07e4b4b062e31528e404aa8489312effb8c0e0c"),
-        archive: Archive::Zip { prefix: "tools/net10.0/any/" },
+        archive: Archive::Zip {
+            prefix: "tools/net10.0/any/",
+        },
     },
 };
 
@@ -156,7 +160,9 @@ const KOTLIN_LSP: Component = Component {
         url: "https://download.jetbrains.com/language-server/kotlin-server/263.6379.0/kotlin-server-0.0.13-linux-amd64.vsix",
         size: 371_308_864,
         checksum: Checksum::Sha256("0b5cf7568b1955f9f42273fa926b1313847d13f2c84cea8310a45617a2975ca9"),
-        archive: Archive::Zip { prefix: "extension/server/" },
+        archive: Archive::Zip {
+            prefix: "extension/server/",
+        },
     },
 };
 
@@ -173,7 +179,16 @@ const RUST_ANALYZER: Component = Component {
     },
 };
 
-const COMPONENTS: [Component; 8] = [NODE, INTELEPHENSE, DOTNET_SDK, CSHARP_LS, JRE, JDTLS, KOTLIN_LSP, RUST_ANALYZER];
+const COMPONENTS: [Component; 8] = [
+    NODE,
+    INTELEPHENSE,
+    DOTNET_SDK,
+    CSHARP_LS,
+    JRE,
+    JDTLS,
+    KOTLIN_LSP,
+    RUST_ANALYZER,
+];
 
 fn component(id: &str) -> Result<&'static Component> {
     COMPONENTS
@@ -242,8 +257,14 @@ pub const LANGUAGES: [Language; 5] = [
         components: &["rust-analyzer"],
         system_command: "rust-analyzer",
         project_tools: &[
-            ProjectTool { command: "cargo", purpose: "analyser le projet (cargo metadata)" },
-            ProjectTool { command: "rustc", purpose: "bibliothèque standard (rust-src)" },
+            ProjectTool {
+                command: "cargo",
+                purpose: "analyser le projet (cargo metadata)",
+            },
+            ProjectTool {
+                command: "rustc",
+                purpose: "bibliothèque standard (rust-src)",
+            },
         ],
     },
 ];
@@ -459,10 +480,21 @@ type Emit = std::sync::Arc<dyn Fn(InstallEvent) + Send + Sync>;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "phase")]
 pub enum InstallEvent {
-    Download { component: String, received: u64, total: u64 },
-    Extract { component: String },
-    Setup { component: String, line: String },
-    Done { component: String },
+    Download {
+        component: String,
+        received: u64,
+        total: u64,
+    },
+    Extract {
+        component: String,
+    },
+    Setup {
+        component: String,
+        line: String,
+    },
+    Done {
+        component: String,
+    },
 }
 
 /// Composants en cours d'installation (évite deux installations simultanées du même).
@@ -472,7 +504,7 @@ pub struct Installing(Mutex<HashSet<&'static str>>);
 struct InstallGuard<'a>(&'a Installing, &'static str);
 impl Drop for InstallGuard<'_> {
     fn drop(&mut self) {
-        self.0 .0.lock().unwrap().remove(self.1);
+        self.0.0.lock().unwrap().remove(self.1);
     }
 }
 
@@ -516,7 +548,12 @@ fn install_component(c: &'static Component, events: &Emit) -> Result<()> {
 
     let result = (|| -> Result<()> {
         match c.source {
-            Source::Download { url, size, checksum, archive } => {
+            Source::Download {
+                url,
+                size,
+                checksum,
+                archive,
+            } => {
                 let file = download(c, url, size, checksum, events)?;
                 events(InstallEvent::Extract { component: c.id.into() });
                 extract(&file, archive, &partial)?;
@@ -581,13 +618,7 @@ fn expected_hex(c: Checksum) -> &'static str {
     }
 }
 
-fn download(
-    c: &Component,
-    url: &str,
-    expected_size: u64,
-    checksum: Checksum,
-    events: &Emit,
-) -> Result<PathBuf> {
+fn download(c: &Component, url: &str, expected_size: u64, checksum: Checksum, events: &Emit) -> Result<PathBuf> {
     let dir = toolchain_dir()?.join(".downloads");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}-{}.part", c.id, c.version));
@@ -611,7 +642,9 @@ fn download(
     let mut received = 0u64;
     let mut last = Instant::now() - Duration::from_secs(1);
     loop {
-        let n = resp.read(&mut buf).map_err(|e| Error::msg(format!("téléchargement interrompu : {e}")))?;
+        let n = resp
+            .read(&mut buf)
+            .map_err(|e| Error::msg(format!("téléchargement interrompu : {e}")))?;
         if n == 0 {
             break;
         }
@@ -620,11 +653,19 @@ fn download(
         received += n as u64;
         if last.elapsed() >= Duration::from_millis(150) {
             last = Instant::now();
-            events(InstallEvent::Download { component: c.id.into(), received, total });
+            events(InstallEvent::Download {
+                component: c.id.into(),
+                received,
+                total,
+            });
         }
     }
     out.flush()?;
-    events(InstallEvent::Download { component: c.id.into(), received, total });
+    events(InstallEvent::Download {
+        component: c.id.into(),
+        received,
+        total,
+    });
 
     let actual = hasher.hex();
     if !actual.eq_ignore_ascii_case(expected_hex(checksum)) {
@@ -659,7 +700,9 @@ fn extract(archive_path: &Path, archive: Archive, dest: &Path) -> Result<()> {
             tar.set_preserve_permissions(true);
             for entry in tar.entries()? {
                 let mut entry = entry?;
-                let Some(rel) = safe_relative(&entry.path()?, strip) else { continue };
+                let Some(rel) = safe_relative(&entry.path()?, strip) else {
+                    continue;
+                };
                 let target = dest.join(rel);
                 if let Some(parent) = target.parent() {
                     std::fs::create_dir_all(parent)?;
@@ -672,8 +715,12 @@ fn extract(archive_path: &Path, archive: Archive, dest: &Path) -> Result<()> {
             for i in 0..zip.len() {
                 let mut f = zip.by_index(i).map_err(|e| Error::msg(e.to_string()))?;
                 let name = f.name().to_string();
-                let Some(stripped) = name.strip_prefix(prefix) else { continue };
-                let Some(rel) = safe_relative(Path::new(stripped), 0) else { continue };
+                let Some(stripped) = name.strip_prefix(prefix) else {
+                    continue;
+                };
+                let Some(rel) = safe_relative(Path::new(stripped), 0) else {
+                    continue;
+                };
                 let target = dest.join(rel);
                 if f.is_dir() {
                     std::fs::create_dir_all(&target)?;
@@ -722,7 +769,14 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Resu
     }
     let mut child = Command::new(node_dir.join("bin/node"))
         .arg(node_dir.join("lib/node_modules/npm/bin/npm-cli.js"))
-        .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--no-save", "--prefix"])
+        .args([
+            "install",
+            "--omit=dev",
+            "--no-audit",
+            "--no-fund",
+            "--no-save",
+            "--prefix",
+        ])
         .arg(dest)
         .arg(package)
         .env("PATH", server_path_env(&[node_dir.join("bin")]))
@@ -742,7 +796,10 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Resu
     let err_lines = std::thread::spawn(move || {
         let mut tail = Vec::new();
         for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
-            ev(InstallEvent::Setup { component: id.clone(), line: line.clone() });
+            ev(InstallEvent::Setup {
+                component: id.clone(),
+                line: line.clone(),
+            });
             tail.push(line);
             if tail.len() > 20 {
                 tail.remove(0);
@@ -752,7 +809,10 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Resu
     });
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
-            events(InstallEvent::Setup { component: c.id.into(), line });
+            events(InstallEvent::Setup {
+                component: c.id.into(),
+                line,
+            });
         }
     }
     let status = child.wait()?;
@@ -776,7 +836,11 @@ pub fn install_cli(language: &str) -> i32 {
     };
     let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
     let events: Emit = std::sync::Arc::new(move |e| match e {
-        InstallEvent::Download { component, received, total } => {
+        InstallEvent::Download {
+            component,
+            received,
+            total,
+        } => {
             let mut last = last.lock().unwrap();
             if last.elapsed() >= Duration::from_secs(1) || received >= total {
                 *last = Instant::now();
@@ -787,7 +851,11 @@ pub fn install_cli(language: &str) -> i32 {
         InstallEvent::Setup { component, line } => println!("  {component} | {line}"),
         InstallEvent::Done { component } => println!("  {component} : installé"),
     });
-    println!("Installation du support {} dans {}", lang.name, toolchain_dir().map(|d| d.display().to_string()).unwrap_or_default());
+    println!(
+        "Installation du support {} dans {}",
+        lang.name,
+        toolchain_dir().map(|d| d.display().to_string()).unwrap_or_default()
+    );
     for id in lang.components {
         let Ok(c) = component(id) else { return 1 };
         if is_installed(c) {
@@ -832,12 +900,18 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_archive_paths() {
-        assert_eq!(safe_relative(Path::new("node-v1/bin/node"), 1), Some(PathBuf::from("bin/node")));
+        assert_eq!(
+            safe_relative(Path::new("node-v1/bin/node"), 1),
+            Some(PathBuf::from("bin/node"))
+        );
         assert_eq!(safe_relative(Path::new("node-v1"), 1), None);
         assert_eq!(safe_relative(Path::new("../evil"), 0), None);
         assert_eq!(safe_relative(Path::new("a/../../evil"), 0), None);
         assert_eq!(safe_relative(Path::new("/etc/passwd"), 0), None);
-        assert_eq!(safe_relative(Path::new("./lib/x.jar"), 0), Some(PathBuf::from("lib/x.jar")));
+        assert_eq!(
+            safe_relative(Path::new("./lib/x.jar"), 0),
+            Some(PathBuf::from("lib/x.jar"))
+        );
     }
 
     #[test]

@@ -133,10 +133,25 @@ export function SearchBody() {
             onInput={(e) => set("query", e.currentTarget.value)}
             onKeyDown={(e) => e.key === "Enter" && run()}
           />
-          <Toggle on={query.caseSensitive} title={t("search.matchCase")} label="Aa" onClick={() => set("caseSensitive", !query.caseSensitive)} />
-          <Toggle on={query.wholeWord} title={t("search.wholeWord")} label="ab" onClick={() => set("wholeWord", !query.wholeWord)} />
+          <Toggle
+            on={query.caseSensitive}
+            title={t("search.matchCase")}
+            label="Aa"
+            onClick={() => set("caseSensitive", !query.caseSensitive)}
+          />
+          <Toggle
+            on={query.wholeWord}
+            title={t("search.wholeWord")}
+            label="ab"
+            onClick={() => set("wholeWord", !query.wholeWord)}
+          />
           <Toggle on={query.regex} title={t("search.regex")} label=".*" onClick={() => set("regex", !query.regex)} />
-          <Toggle on={showFilters()} title={t("search.filterFiles")} label="…" onClick={() => setShowFilters(!showFilters())} />
+          <Toggle
+            on={showFilters()}
+            title={t("search.filterFiles")}
+            label="…"
+            onClick={() => setShowFilters(!showFilters())}
+          />
         </div>
         <Show when={showFilters() || query.include || query.exclude}>
           <input
@@ -170,7 +185,11 @@ export function SearchBody() {
         <For each={result()?.files}>
           {(f) => (
             <>
-              <div class="tree-row search-file" onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })} title={f.relPath}>
+              <div
+                class="tree-row search-file"
+                onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })}
+                title={f.relPath}
+              >
                 <span class="tree-chevron">{folded()[f.path] ? "▸" : "▾"}</span>
                 <FileIcon path={f.relPath} />
                 <span class="tree-name">{basename(f.relPath)}</span>

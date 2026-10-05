@@ -62,53 +62,67 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
     let mut repo = None;
     let mut repo_opened = false;
 
-    watch::watch(root, RecursiveMode::Recursive, Duration::from_millis(250), move |changed| {
-        if !repo_opened {
-            repo = git2::Repository::discover(&repo_root).ok();
-            repo_opened = true;
-        }
-        let workdir = repo.as_ref().and_then(|r| r.workdir().map(Path::to_path_buf));
-        // Hors dépôt Git, pas de .gitignore : on se rabat sur la liste des réglages.
-        let excludes = if repo.is_none() {
-            app.state::<crate::settings::SettingsState>().get().files.watch_exclude
-        } else {
-            Vec::new()
-        };
+    watch::watch(
+        root,
+        RecursiveMode::Recursive,
+        Duration::from_millis(250),
+        move |changed| {
+            if !repo_opened {
+                repo = git2::Repository::discover(&repo_root).ok();
+                repo_opened = true;
+            }
+            let workdir = repo.as_ref().and_then(|r| r.workdir().map(Path::to_path_buf));
+            // Hors dépôt Git, pas de .gitignore : on se rabat sur la liste des réglages.
+            let excludes = if repo.is_none() {
+                app.state::<crate::settings::SettingsState>().get().files.watch_exclude
+            } else {
+                Vec::new()
+            };
 
-        let mut git = false;
-        let mut paths = Vec::new();
-        for p in changed {
-            if let Some(rel) = workdir.as_ref().and_then(|wd| p.strip_prefix(wd).ok()) {
-                if rel.starts_with(".git") {
-                    // Seuls les fichiers qui changent le statut nous intéressent (pas objects/, logs/…).
-                    let r = rel.to_string_lossy();
-                    // Opérations en cours (fusion, rebase…) et refs compactées comprises.
-                    const STATE_FILES: [&str; 7] =
-                        ["HEAD", "index", "packed-refs", "MERGE_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
-                    let name = r.trim_start_matches(".git/");
-                    if STATE_FILES.contains(&name) || name.starts_with("refs") || name.starts_with("rebase-") {
-                        git = true;
+            let mut git = false;
+            let mut paths = Vec::new();
+            for p in changed {
+                if let Some(rel) = workdir.as_ref().and_then(|wd| p.strip_prefix(wd).ok()) {
+                    if rel.starts_with(".git") {
+                        // Seuls les fichiers qui changent le statut nous intéressent (pas objects/, logs/…).
+                        let r = rel.to_string_lossy();
+                        // Opérations en cours (fusion, rebase…) et refs compactées comprises.
+                        const STATE_FILES: [&str; 7] = [
+                            "HEAD",
+                            "index",
+                            "packed-refs",
+                            "MERGE_HEAD",
+                            "ORIG_HEAD",
+                            "CHERRY_PICK_HEAD",
+                            "REVERT_HEAD",
+                        ];
+                        let name = r.trim_start_matches(".git/");
+                        if STATE_FILES.contains(&name) || name.starts_with("refs") || name.starts_with("rebase-") {
+                            git = true;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                // Événements dans target/, node_modules/… : bruit pur pendant un build.
-                // `.conversations` est ignoré par Git mais reste affiché dans l'arbre.
-                if !rel.starts_with(".conversations")
-                    && repo.as_ref().is_some_and(|r| r.is_path_ignored(rel).unwrap_or(false))
+                    // Événements dans target/, node_modules/… : bruit pur pendant un build.
+                    // `.conversations` est ignoré par Git mais reste affiché dans l'arbre.
+                    if !rel.starts_with(".conversations")
+                        && repo.as_ref().is_some_and(|r| r.is_path_ignored(rel).unwrap_or(false))
+                    {
+                        continue;
+                    }
+                } else if let Ok(rel) = p.strip_prefix(&repo_root)
+                    && rel
+                        .components()
+                        .any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str()))
                 {
                     continue;
                 }
-            } else if let Ok(rel) = p.strip_prefix(&repo_root)
-                && rel.components().any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str()))
-            {
-                continue;
+                paths.push(p.to_string_lossy().into_owned());
             }
-            paths.push(p.to_string_lossy().into_owned());
-        }
-        if git || !paths.is_empty() {
-            let _ = app.emit("fs:changed", FsChanged { paths, git });
-        }
-    })
+            if git || !paths.is_empty() {
+                let _ = app.emit("fs:changed", FsChanged { paths, git });
+            }
+        },
+    )
 }
 
 /// Surveille les transcripts de Claude pour ce projet : les titres (ai-title) arrivent

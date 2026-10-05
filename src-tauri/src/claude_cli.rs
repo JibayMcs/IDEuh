@@ -52,7 +52,10 @@ fn parse_mcp_line(line: &str) -> Option<McpServer> {
     let target = rest[..cut].trim().to_string();
     let status = rest[cut + 3..].trim();
     // Retire le symbole (✔, ✘, ⚠, !…) devant le texte.
-    let detail = status.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string();
+    let detail = status
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim()
+        .to_string();
     let lower = detail.to_lowercase();
     let state = if lower.starts_with("connected") {
         McpState::Connected
@@ -95,7 +98,9 @@ pub async fn mcp_list(
     blocking(move || {
         let mut cmd = claude_command(&binary, &root);
         cmd.args(["mcp", "list"]);
-        Run::new("claude mcp list", MCP_LIST_TIMEOUT).exec(cmd).map(|out| parse_mcp_list(&out.stdout))
+        Run::new("claude mcp list", MCP_LIST_TIMEOUT)
+            .exec(cmd)
+            .map(|out| parse_mcp_list(&out.stdout))
     })
     .await
 }
@@ -167,15 +172,22 @@ pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -
         cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
             .args(["--strict-mcp-config", "--setting-sources", ""]);
         let out = Run::new("claude /usage", Duration::from_secs(30)).exec(cmd)?.stdout;
-        let json: serde_json::Value = serde_json::from_str(out.trim())
-            .map_err(|_| Error::msg(format!("claude /usage : réponse inattendue : {}", out.chars().take(200).collect::<String>())))?;
+        let json: serde_json::Value = serde_json::from_str(out.trim()).map_err(|_| {
+            Error::msg(format!(
+                "claude /usage : réponse inattendue : {}",
+                out.chars().take(200).collect::<String>()
+            ))
+        })?;
         let text = json.get("result").and_then(|r| r.as_str()).unwrap_or_default();
         if json.get("is_error").and_then(|e| e.as_bool()) == Some(true) {
             return Err(Error::msg(format!("claude /usage : {text}")));
         }
         let usage = parse_usage(text);
         if usage.limits.is_empty() {
-            return Err(Error::msg(format!("claude /usage : aucune limite trouvée ({})", text.lines().next().unwrap_or(""))));
+            return Err(Error::msg(format!(
+                "claude /usage : aucune limite trouvée ({})",
+                text.lines().next().unwrap_or("")
+            )));
         }
         Ok(usage)
     })
@@ -215,11 +227,16 @@ fn frontmatter(text: &str) -> (HashMap<String, String>, &str) {
         if line.starts_with([' ', '\t']) {
             continue;
         }
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let mut value = value.trim().to_string();
         if value.starts_with('>') || value.starts_with('|') {
             let mut block = Vec::new();
-            while let Some(next) = lines.peek().filter(|l| l.starts_with([' ', '\t']) || l.trim().is_empty()) {
+            while let Some(next) = lines
+                .peek()
+                .filter(|l| l.starts_with([' ', '\t']) || l.trim().is_empty())
+            {
                 block.push(next.trim().to_string());
                 lines.next();
             }
@@ -240,13 +257,17 @@ fn read_command(path: &Path, name: String, source: &str, kind: &'static str) -> 
     if meta.get("user-invocable").is_some_and(|v| v == "false") {
         return None;
     }
-    let description = meta.get("description").cloned().filter(|d| !d.is_empty()).unwrap_or_else(|| {
-        body.lines()
-            .map(|l| l.trim().trim_start_matches('#').trim())
-            .find(|l| !l.is_empty())
-            .unwrap_or_default()
-            .to_string()
-    });
+    let description = meta
+        .get("description")
+        .cloned()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| {
+            body.lines()
+                .map(|l| l.trim().trim_start_matches('#').trim())
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .to_string()
+        });
     Some(CustomCommand {
         name,
         description,
@@ -266,7 +287,11 @@ fn scan_commands(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomCom
                 walk(&path, base, prefix, source, out);
             } else if path.extension().is_some_and(|e| e == "md") {
                 let rel = path.strip_prefix(base).unwrap().with_extension("");
-                let name = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join(":");
+                let name = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(":");
                 out.extend(read_command(&path, format!("{prefix}{name}"), source, "command"));
             }
         }
@@ -294,7 +319,8 @@ fn scan_skills(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomComma
 
 /// Plugins installés et non désactivés (`enabledPlugins` des réglages de Claude).
 fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
-    let read = |p: PathBuf| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() };
+    let read =
+        |p: PathBuf| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() };
     let Some(installed) = read(claude_dir.join("plugins/installed_plugins.json")) else {
         return vec![];
     };
@@ -387,7 +413,8 @@ mod tests {
 
     #[test]
     fn reads_frontmatter() {
-        let (m, body) = frontmatter("---\nname: x\ndescription: \"Fait \\\"ceci\\\"\"\nargument-hint: [cible]\n---\n\n# Titre\n");
+        let (m, body) =
+            frontmatter("---\nname: x\ndescription: \"Fait \\\"ceci\\\"\"\nargument-hint: [cible]\n---\n\n# Titre\n");
         assert_eq!(m["description"], "Fait \"ceci\"");
         assert_eq!(m["argument-hint"], "[cible]");
         assert_eq!(body, "# Titre\n");
@@ -405,18 +432,39 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
-        write(user.join("skills/revue/SKILL.md"), "---\nname: revue\ndescription: Revue perso\n---\n");
-        write(user.join("skills/cache/SKILL.md"), "---\ndescription: Interne\nuser-invocable: false\n---\n");
-        write(project.join(".claude/commands/front/test.md"), "Lance les tests du front\n");
-        write(project.join(".claude/skills/revue/SKILL.md"), "---\ndescription: Revue du projet\n---\n");
-        write(user.join("plugins/cache/p/1/commands/aide.md"), "---\ndescription: Aide\nargument-hint: <sujet>\n---\n");
+        write(
+            user.join("skills/revue/SKILL.md"),
+            "---\nname: revue\ndescription: Revue perso\n---\n",
+        );
+        write(
+            user.join("skills/cache/SKILL.md"),
+            "---\ndescription: Interne\nuser-invocable: false\n---\n",
+        );
+        write(
+            project.join(".claude/commands/front/test.md"),
+            "Lance les tests du front\n",
+        );
+        write(
+            project.join(".claude/skills/revue/SKILL.md"),
+            "---\ndescription: Revue du projet\n---\n",
+        );
+        write(
+            user.join("plugins/cache/p/1/commands/aide.md"),
+            "---\ndescription: Aide\nargument-hint: <sujet>\n---\n",
+        );
         write(
             user.join("plugins/installed_plugins.json"),
-            &format!(r#"{{"plugins":{{"p@m":[{{"installPath":"{}"}}]}}}}"#, user.join("plugins/cache/p/1").display()),
+            &format!(
+                r#"{{"plugins":{{"p@m":[{{"installPath":"{}"}}]}}}}"#,
+                user.join("plugins/cache/p/1").display()
+            ),
         );
         let list = custom_commands(&project, Some(&user));
         let names: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.source.as_str())).collect();
-        assert_eq!(names, [("front:test", "projet"), ("p:aide", "plugin p"), ("revue", "projet")]);
+        assert_eq!(
+            names,
+            [("front:test", "projet"), ("p:aide", "plugin p"), ("revue", "projet")]
+        );
         assert_eq!(list[0].description, "Lance les tests du front");
         assert_eq!(list[1].argument_hint.as_deref(), Some("<sujet>"));
         std::fs::remove_dir_all(tmp).unwrap();
