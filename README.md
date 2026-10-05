@@ -47,13 +47,13 @@ Clic droit dans l'explorateur : créer, renommer, supprimer (vers la corbeille),
 
 ## Réglages
 
-`~/.config/ideuh/settings.toml`, documenté clé par clé, rechargé à chaud quand on l'édite à la main. Aussi éditable depuis l'écran Préférences (`Ctrl+,`) : thème (sombre, clair, système), polices, shell, rendu WebGL des terminaux, binaire `claude`, exclusions du watcher.
+`~/.config/ideuh/settings.toml`, documenté clé par clé, rechargé à chaud quand on l'édite à la main. Aussi éditable depuis l'écran Préférences (`Ctrl+,`) : thème (sombre, clair, système), polices, shell, rendu WebGL des terminaux, binaire et options de lancement de `claude`, exclusions du watcher.
 
 ## Sécurité et bypass
 
 Par défaut, les commandes fichiers sont limitées au projet ouvert (et au dossier des réglages) ; les sessions Claude demandent les permissions normalement.
 
-Le switch **Protégé / Bypass** de la barre de titre lève toutes les restrictions : accès aux fichiers hors du projet, et nouvelles sessions Claude lancées avec `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`. Les sessions déjà ouvertes affichent un bandeau pour être relancées dans le nouveau mode (même conversation, via `--resume`).
+Le switch **Protégé / Bypass** de la barre de titre lève toutes les restrictions : accès aux fichiers hors du projet, et nouvelles sessions Claude lancées avec les options du mode Bypass (`[claude] bypass_args`, par défaut `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`). Les sessions déjà ouvertes affichent un bandeau pour être relancées dans le nouveau mode (même conversation, via `--resume`).
 
 ## Serveurs de langage (LSP)
 
@@ -103,6 +103,7 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
   - `settings.rs` : réglages TOML, rechargement à chaud.
   - `guard.rs` : garde-fou des chemins (projet ouvert uniquement, sauf bypass).
   - `conversations.rs` : registre `.conversations/` et lecture des transcripts Claude.
+  - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
   - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
   - `toolchain.rs` : boîte à outils (catalogue épinglé, téléchargement, vérification, installation).
@@ -121,12 +122,15 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 - **Titres** : lus dans les transcripts de Claude (`~/.claude/projects/<chemin-encodé>/<uuid>.jsonl`) : titre `/rename` > titre généré par Claude > premier prompt. Un titre donné dans IDEuh (double-clic) est prioritaire.
 - Les sessions lancées hors d'IDEuh (ex. `claude` dans un terminal) apparaissent aussi, en italique.
 - Le stockage interne de Claude n'est jamais modifié, seulement lu.
+- **Options de lancement** (Préférences > Claude, ou `[claude]` dans `settings.toml`) : `args` sont ajoutées à chaque session (ex. `"--model sonnet"`, `"--effort high"`), `bypass_args` en plus quand le switch Bypass est actif. Une option et sa valeur par entrée, découpées comme dans un shell. `--session-id`, `--resume`, `--continue`, `--print` et `--settings` sont refusées : IDEuh les gère lui-même. Après un changement, les sessions ouvertes proposent d'être relancées (`--resume`, même conversation).
 
 ### Intégration
 
 - **État des sessions** : les sessions lancées par IDEuh reçoivent, via `--settings`, des hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SessionEnd`) qui exécutent `ideuh --hook`. Ce relais transmet l'événement à l'application par un socket Unix local (`$XDG_RUNTIME_DIR/ideuh-<pid>.sock`). Pastille sur les onglets et dans la liste : rouage = travaille, orange = attend une réponse, vert = au repos. La fenêtre est signalée quand Claude attend alors qu'elle est en arrière-plan. Ces hooks s'ajoutent à ceux de l'utilisateur, qui restent actifs.
 - **Envoyer à Claude** (clic droit ou `Ctrl+Alt+K` dans l'éditeur, clic droit dans l'explorateur) : insère `@fichier#L10-20` dans la session active, ou en crée une et l'envoie dès qu'elle est prête.
 - **Conversations** : liste repliable en haut du panneau Claude.
+- **Commandes slash** (bouton `/` de la barre Claude) : aide-mémoire des commandes de Claude Code (doc de la v2.1.289), classées par thème, plus vos commandes et skills (`~/.claude/`, `.claude/` du projet, plugins installés), relus à chaque ouverture. Filtre sans accents, flèches et Entrée ; un clic insère la commande dans la session active sans la valider.
+- **Serveurs MCP** (bouton `MCP` de la barre de titre) : connectés / en échec selon `claude mcp list`, lancé depuis le projet à son ouverture et sur « Revérifier » (≈ 4 s : Claude démarre chaque serveur pour le tester). Les échecs d'abord, avec leur raison ; « Gérer dans la session » insère `/mcp`.
 - **Fichiers modifiés par une conversation** : chevron ▸ devant chaque conversation. Un clic ouvre le diff « avant la conversation / maintenant », reconstitué à partir des sauvegardes de Claude (`~/.claude/file-history/`). Le bouton ✳ de « Changes » filtre la liste sur la conversation active.
 - Les variables d'environnement qui identifient un Claude parent (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`…) sont retirées des terminaux : sans ça, un IDEuh lancé depuis une session Claude ouvrirait des sessions qui n'enregistrent pas leur transcript.
 

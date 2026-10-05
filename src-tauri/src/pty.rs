@@ -69,7 +69,7 @@ impl PtyManager {
 /// session Claude (ex. `npm run tauri dev` exécuté par Claude), ses terminaux en hériteraient :
 /// un `claude` lancé dedans se croirait alors sous-session et n'enregistrerait pas son
 /// transcript. Les réglages (ANTHROPIC_*, CLAUDE_CODE_EFFORT_LEVEL…) sont conservés.
-const PARENT_SESSION_VARS: [&str; 15] = [
+pub(crate) const PARENT_SESSION_VARS: [&str; 15] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SESSION_ID",

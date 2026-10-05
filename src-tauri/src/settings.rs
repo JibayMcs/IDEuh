@@ -52,18 +52,71 @@ pub struct Terminal {
     pub scrollback: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Claude {
     /// Vide = détection automatique (PATH, ~/.local/bin…).
     pub binary: String,
+    /// Options ajoutées à chaque lancement ; une option (et sa valeur) par entrée,
+    /// découpée comme dans un shell (`--model sonnet`, `--append-system-prompt "…"`).
+    pub args: Vec<String>,
+    /// Options ajoutées quand le mode Bypass est actif.
+    pub bypass_args: Vec<String>,
+}
+
+/// Options du mode Bypass par défaut.
+pub const DEFAULT_BYPASS_ARGS: [&str; 2] = ["--permission-mode bypassPermissions", "--allow-dangerously-skip-permissions"];
+
+impl Default for Claude {
+    fn default() -> Self {
+        Self {
+            binary: String::new(),
+            args: Vec::new(),
+            bypass_args: DEFAULT_BYPASS_ARGS.map(String::from).to_vec(),
+        }
+    }
+}
+
+/// Options gérées par IDEuh lui-même : les accepter casserait la reprise des conversations
+/// ou le suivi de leur état.
+const RESERVED_ARGS: [&str; 9] = [
+    "--session-id",
+    "--resume",
+    "-r",
+    "--continue",
+    "-c",
+    "--fork-session",
+    "--print",
+    "-p",
+    "--settings",
+];
+
+impl Claude {
+    /// Options à ajouter au lancement d'une session, découpées et vérifiées.
+    pub fn launch_args(&self, bypass: bool) -> Result<Vec<String>> {
+        let lines = self.args.iter().chain(if bypass { self.bypass_args.iter() } else { [].iter() });
+        let mut out = Vec::new();
+        for line in lines {
+            let words = shell_words::split(line).map_err(|e| Error::msg(format!("option de Claude « {line} » : {e}")))?;
+            for w in &words {
+                let flag = w.split('=').next().unwrap_or(w);
+                if RESERVED_ARGS.contains(&flag) {
+                    return Err(Error::msg(format!(
+                        "option de Claude « {flag} » : gérée par IDEuh, à retirer des réglages"
+                    )));
+                }
+            }
+            out.extend(words);
+        }
+        Ok(out)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Security {
     /// Lève toutes les restrictions : accès fichiers hors projet et Claude lancé
-    /// avec `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`.
+    /// avec les options `claude.bypass_args`.
     pub bypass_permissions: bool,
 }
 
@@ -257,6 +310,7 @@ pub fn render(s: &Settings) -> String {
         .map(|e| q(e))
         .collect::<Vec<_>>()
         .join(", ");
+    let list = |v: &[String]| v.iter().map(|e| q(e)).collect::<Vec<_>>().join(", ");
     let default_lsp = LspLanguage::default();
     let lsp = crate::toolchain::LANGUAGES
         .iter()
@@ -302,10 +356,15 @@ scrollback = {scrollback}
 [claude]
 # Chemin du binaire claude ; vide = détection automatique
 binary = {binary}
+# Options ajoutées à chaque lancement de Claude, une option (et sa valeur) par entrée.
+# Ex. : args = ["--model sonnet", "--effort high", "--add-dir ../commun"]
+args = [{args}]
+# Options ajoutées en mode Bypass (switch de la barre de titre)
+bypass_args = [{bypass_args}]
 
 [security]
 # true = aucune restriction : accès aux fichiers hors du projet, et Claude lancé avec
-# --permission-mode bypassPermissions --allow-dangerously-skip-permissions
+# les options claude.bypass_args
 bypass_permissions = {bypass}
 
 [analysis]
@@ -336,6 +395,8 @@ watch_exclude = [{excludes}]
         webgl = s.terminal.webgl,
         scrollback = s.terminal.scrollback,
         binary = q(&s.claude.binary),
+        args = list(&s.claude.args),
+        bypass_args = list(&s.claude.bypass_args),
         bypass = s.security.bypass_permissions,
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
@@ -472,6 +533,32 @@ mod tests {
         assert!(render(&s).contains("mode = \"on-demand\""));
         assert_eq!(parse(&render(&s)).unwrap(), s);
         assert_eq!(parse("[analysis]\nmode = \"auto\"\n").unwrap().analysis.mode, AnalysisMode::Auto);
+    }
+
+    #[test]
+    fn claude_launch_args() {
+        let mut c = Claude::default();
+        assert!(c.launch_args(false).unwrap().is_empty());
+        assert_eq!(
+            c.launch_args(true).unwrap(),
+            ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"]
+        );
+        c.args = vec!["--model sonnet".into(), r#"--append-system-prompt "Réponds en français""#.into()];
+        assert_eq!(
+            c.launch_args(false).unwrap(),
+            ["--model", "sonnet", "--append-system-prompt", "Réponds en français"]
+        );
+        let s = Settings {
+            claude: c.clone(),
+            ..Default::default()
+        };
+        assert_eq!(parse(&render(&s)).unwrap(), s);
+        c.args = vec!["--resume abc".into()];
+        assert!(c.launch_args(false).is_err());
+        c.args = vec!["--settings=x.json".into()];
+        assert!(c.launch_args(false).is_err());
+        c.args = vec![r#"--model "sonnet"#.into()];
+        assert!(c.launch_args(false).is_err());
     }
 
     #[test]

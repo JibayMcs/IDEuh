@@ -437,11 +437,7 @@ pub async fn conversation_launch(
     let flag = if has_transcript { "--resume" } else { "--session-id" };
     let mut args = vec![flag.into(), id];
     let bypass = settings.security.bypass_permissions;
-    if bypass {
-        args.extend(
-            ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"].map(String::from),
-        );
-    }
+    args.extend(settings.claude.launch_args(bypass)?);
     // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
     if let Some(hooks) = crate::hooks::settings_json() {
         args.extend(["--settings".to_string(), hooks]);

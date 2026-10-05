@@ -57,6 +57,26 @@ export interface LaunchSpec {
   bypass: boolean;
 }
 
+export type McpState = "connected" | "failed" | "needs-auth" | "unknown";
+
+export interface McpServer {
+  name: string;
+  /** Commande ou URL du serveur. */
+  target: string;
+  state: McpState;
+  /** Texte d'état de Claude (« Connected », « Failed to connect — … »). */
+  detail: string;
+}
+
+/** Commande slash de l'utilisateur, du projet ou d'un plugin. */
+export interface CustomCommand {
+  name: string;
+  description: string;
+  argumentHint: string | null;
+  source: string;
+  kind: "skill" | "command";
+}
+
 export type PtyEvent = { event: "output"; data: string } | { event: "exit"; data: { code: number | null } };
 
 export interface SpawnRequest {
@@ -101,6 +121,8 @@ export const api = {
   conversationsList: (root: string) => invoke<Conversation[]>("conversations_list", { root }),
   conversationCreate: (root: string, title?: string) => invoke<string>("conversation_create", { root, title }),
   conversationLaunch: (root: string, id: string) => invoke<LaunchSpec>("conversation_launch", { root, id }),
+  mcpList: (root: string) => invoke<McpServer[]>("mcp_list", { root }),
+  customCommands: (root: string) => invoke<CustomCommand[]>("claude_custom_commands", { root }),
   conversationRename: (root: string, id: string, title: string) =>
     invoke<void>("conversation_rename", { root, id, title }),
   conversationHide: (root: string, id: string) => invoke<void>("conversation_hide", { root, id }),

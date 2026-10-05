@@ -14,6 +14,7 @@ import {
   type ProjectInfo,
 } from "./api";
 import { sendToClaude } from "./claude";
+import { checkMcp, resetMcp } from "./mcp";
 import { lspDidSave, lspFilesChanged, markUserIntent, setLspBridge, startLsp } from "./lsp/manager";
 import type { monaco } from "./monaco";
 import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from "./documents";
@@ -263,6 +264,8 @@ export async function openProject(path: string) {
       git: { isRepo: false, branch: null, changes: [] },
     });
     document.title = `${project.name} - IDEuh`;
+    resetMcp();
+    void checkMcp(project.root);
     await Promise.all([refreshGit(), refreshConversations(), restoreSession(project.root), startLsp(project.root)]);
   } catch (e) {
     reportError(e);

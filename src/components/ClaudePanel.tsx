@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store";
 import { api } from "../lib/api";
 import { claudeStatus, registerClaudeTerminal } from "../lib/claude";
 import { startTabDrag } from "../lib/drag";
-import { settings } from "../lib/settings";
+import { claudeOptions, settings } from "../lib/settings";
 import {
   closeClaude,
   conversationTitle,
@@ -19,6 +19,7 @@ import {
 } from "../lib/store";
 import { ConversationsBar, ConversationsList } from "./Conversations";
 import ResizeHandle from "./ResizeHandle";
+import SlashCommandsButton from "./SlashCommands";
 import Terminal from "./Terminal";
 
 /** Pastille d'activité : tourne quand Claude travaille, orange quand il attend une réponse. */
@@ -42,10 +43,13 @@ export function ActivityDot(props: { id: string }) {
   );
 }
 
-// Par conversation : mode de permissions du lancement en cours, et « génération » du
-// terminal (l'incrémenter remonte le terminal, donc relance la session). Partagé entre
+// Par conversation : mode de permissions et options du lancement en cours, et « génération »
+// du terminal (l'incrémenter remonte le terminal, donc relance la session). Partagé entre
 // la barre (badge BYPASS) et le corps du panneau.
-const [sessions, setSessions] = createStore<Record<string, { bypass?: boolean; generation: number }>>({});
+const [sessions, setSessions] = createStore<
+  Record<string, { bypass?: boolean; options?: string; generation: number }>
+>({});
+const optionsKey = () => JSON.stringify(claudeOptions(false));
 
 /** Onglets des sessions Claude ouvertes, dans la barre du panneau ; réordonnables au glisser. */
 export function ClaudeTabs() {
@@ -89,6 +93,7 @@ export function ClaudeTabs() {
           )}
         </For>
       </div>
+      <SlashCommandsButton />
       <button class="icon-btn" title="Nouvelle conversation (Ctrl+Maj+N)" onClick={() => void newConversation()}>
         +
       </button>
@@ -106,20 +111,29 @@ export function ClaudeBody() {
 
   const launch = async (id: string) => {
     const spec = await api.conversationLaunch(root(), id);
-    setSessions(id, (s) => ({ generation: s?.generation ?? 0, bypass: spec.bypass }));
+    setSessions(id, (s) => ({ generation: s?.generation ?? 0, bypass: spec.bypass, options: optionsKey() }));
     void refreshConversations();
     return spec;
   };
 
-  /** Sessions lancées dans un autre mode que celui actuellement demandé par le switch. */
-  const outdated = () =>
+  /** Sessions lancées dans un autre mode que celui demandé par le switch Bypass. */
+  const bypassOutdated = () =>
     state.claudeTabs.filter((id) => {
       const b = sessions[id]?.bypass;
       return b !== undefined && b !== settings.security.bypassPermissions;
     });
+  /** Sessions lancées avec d'autres options (Préférences > Claude). Les options du mode
+   *  Bypass n'interviennent que via le switch, déjà couvert au-dessus. */
+  const optionsOutdated = () =>
+    state.claudeTabs.filter((id) => {
+      const o = sessions[id]?.options;
+      return o !== undefined && o !== optionsKey();
+    });
+  const outdated = () => [...new Set([...bypassOutdated(), ...optionsOutdated()])];
 
   const relaunch = (ids: string[]) => {
-    for (const id of ids) setSessions(id, (s) => ({ generation: (s?.generation ?? 0) + 1, bypass: undefined }));
+    for (const id of ids)
+      setSessions(id, (s) => ({ generation: (s?.generation ?? 0) + 1, bypass: undefined, options: undefined }));
   };
 
   const latest = () => visibleConversations()[0];
@@ -145,9 +159,11 @@ export function ClaudeBody() {
 
       <Show when={outdated().length}>
         <div class="banner">
-          {settings.security.bypassPermissions
-            ? "Bypass activé : les sessions ouvertes demandent encore les permissions."
-            : "Bypass désactivé : des sessions ouvertes tournent encore sans restriction."}
+          {bypassOutdated().length
+            ? settings.security.bypassPermissions
+              ? "Bypass activé : les sessions ouvertes demandent encore les permissions."
+              : "Bypass désactivé : des sessions ouvertes tournent encore sans restriction."
+            : "Options de lancement de Claude modifiées : les sessions ouvertes utilisent les anciennes."}
           <button onClick={() => relaunch(outdated())}>
             Relancer {outdated().length > 1 ? `les ${outdated().length} sessions` : "la session"}
           </button>

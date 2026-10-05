@@ -13,6 +13,7 @@ import {
   type ViewId,
   type ZoneId,
 } from "../lib/store";
+import McpStatus from "./McpStatus";
 import { openPreferences } from "./Preferences";
 
 const appWindow = getCurrentWindow();
@@ -66,7 +67,7 @@ function BypassSwitch() {
     if (enable) {
       const ok = await ask(
         "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude " +
-          "seront lancées avec --permission-mode bypassPermissions --allow-dangerously-skip-permissions " +
+          `seront lancées avec ${settings.claude.bypassArgs.join(" ") || "(aucune option : Préférences > Claude)"} ` +
           "(aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit).",
         { title: "Activer le bypass des permissions ?", kind: "warning", okLabel: "Activer", cancelLabel: "Annuler" },
       );
@@ -206,6 +207,9 @@ export default function TitleBar() {
       </div>
 
       <div class="titlebar-right" data-tauri-drag-region>
+        <Show when={state.project}>
+          <McpStatus />
+        </Show>
         <BypassSwitch />
         <Show when={state.project}>
           <span class="titlebar-sep" />

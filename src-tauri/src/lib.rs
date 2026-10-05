@@ -1,3 +1,4 @@
+mod claude_cli;
 mod conversations;
 mod error;
 mod fs;
@@ -72,6 +73,8 @@ pub fn run() {
             conversations::conversations_list,
             conversations::conversation_create,
             conversations::conversation_launch,
+            claude_cli::mcp_list,
+            claude_cli::claude_custom_commands,
             conversations::conversation_rename,
             conversations::conversation_hide,
             review::conversation_files,

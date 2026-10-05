@@ -19,7 +19,8 @@ export interface Settings {
     minimap: boolean;
   };
   terminal: { fontSize: number; shell: string; webgl: boolean; scrollback: number };
-  claude: { binary: string };
+  /** Options de lancement de Claude : une option (et sa valeur) par entrée. */
+  claude: { binary: string; args: string[]; bypassArgs: string[] };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   security: { bypassPermissions: boolean };
@@ -28,13 +29,22 @@ export interface Settings {
   analysis: { mode: AnalysisMode; idleStopMinutes: number };
 }
 
+/** Options du mode Bypass par défaut (miroir de `DEFAULT_BYPASS_ARGS`). */
+export const DEFAULT_BYPASS_ARGS = ["--permission-mode bypassPermissions", "--allow-dangerously-skip-permissions"];
+
+/** Options ajoutées au lancement de Claude, telles qu'écrites dans les réglages. */
+export const claudeOptions = (bypass = settings.security.bypassPermissions) => [
+  ...settings.claude.args,
+  ...(bypass ? settings.claude.bypassArgs : []),
+];
+
 export type AnalysisMode = "on-demand" | "auto" | "off";
 
 export const [settings, setSettingsStore] = createStore<Settings>({
   appearance: { theme: "dark", uiFontSize: 13 },
   editor: { fontFamily: "JetBrains Mono Variable", fontSize: 13, lineHeight: 20, tabSize: 4, wordWrap: false, minimap: false },
   terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
-  claude: { binary: "" },
+  claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS] },
   lsp: {},
   security: { bypassPermissions: false },
   files: { watchExclude: [] },

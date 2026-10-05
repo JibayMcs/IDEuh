@@ -1,6 +1,6 @@
-import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
-import { saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
+import { DEFAULT_BYPASS_ARGS, saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
 import { openFile, reportError, state } from "../lib/store";
 import LanguagesSection from "./LanguagesSection";
 
@@ -26,10 +26,33 @@ function Row(props: { label: string; hint?: string; children: JSX.Element }) {
   );
 }
 
+/** Une valeur par ligne, lignes vides ignorées. */
+const toLines = (v: string) =>
+  v
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+/**
+ * Liste éditée une entrée par ligne. La valeur n'est réécrite dans le champ que si elle
+ * diffère vraiment de ce qui est tapé : sinon la ligne vide qu'on vient d'ouvrir disparaîtrait.
+ */
+function LinesField(props: { rows: number; placeholder?: string; value: string[]; onChange: (v: string[]) => void }) {
+  let el!: HTMLTextAreaElement;
+  createEffect(() => {
+    const v = props.value;
+    if (JSON.stringify(toLines(el.value)) !== JSON.stringify(v)) el.value = v.join("\n");
+  });
+  return <textarea ref={el} rows={props.rows} placeholder={props.placeholder} onInput={(e) => props.onChange(toLines(e.currentTarget.value))} />;
+}
+
 function PreferencesDialog() {
   // Brouillon : rien n'est appliqué avant « Enregistrer ».
   const [draft, setDraft] = createStore<Settings>(JSON.parse(JSON.stringify(settings)));
   const [section, setSection] = createSignal(initialSection());
+
+  const commandPreview = (bypass: boolean) =>
+    ["claude", "--session-id <id>", ...draft.claude.args, ...(bypass ? draft.claude.bypassArgs : [])].join(" ");
 
   const num = (v: string, fallback: number) => {
     const n = parseInt(v, 10);
@@ -134,12 +157,38 @@ function PreferencesDialog() {
               <Row label="Binaire claude" hint="vide = détection automatique">
                 <input type="text" placeholder="~/.local/bin/claude" value={draft.claude.binary} onInput={(e) => setDraft("claude", "binary", e.currentTarget.value)} />
               </Row>
+              <Row label="Options de lancement" hint="ajoutées à chaque session ; une option (et sa valeur) par ligne, ex. --model sonnet">
+                <LinesField
+                  rows={4}
+                  placeholder={"--model sonnet\n--effort high"}
+                  value={draft.claude.args}
+                  onChange={(v) => setDraft("claude", "args", v)}
+                />
+              </Row>
+              <Row label="Options du mode Bypass" hint="ajoutées en plus quand le switch Bypass de la barre de titre est actif">
+                <LinesField rows={3} value={draft.claude.bypassArgs} onChange={(v) => setDraft("claude", "bypassArgs", v)} />
+              </Row>
+              <div class="pref-note">
+                <code>{commandPreview(false)}</code>
+                <code class="bypass">{commandPreview(true)}</code>
+                <span>
+                  IDEuh gère lui-même --session-id, --resume et --settings (suivi de l'état des sessions). Les sessions ouvertes
+                  proposent d'être relancées après un changement.{" "}
+                  <button
+                    class="link-btn"
+                    disabled={JSON.stringify(draft.claude.bypassArgs) === JSON.stringify(DEFAULT_BYPASS_ARGS)}
+                    onClick={() => setDraft("claude", "bypassArgs", [...DEFAULT_BYPASS_ARGS])}
+                  >
+                    Options Bypass par défaut
+                  </button>
+                </span>
+              </div>
             </Show>
 
             <Show when={section() === "security"}>
               <Row
                 label="Bypass des permissions"
-                hint="Accès aux fichiers hors du projet, et Claude lancé avec --permission-mode bypassPermissions --allow-dangerously-skip-permissions. Aussi accessible depuis la barre de titre."
+                hint="Accès aux fichiers hors du projet, et Claude lancé avec les options du mode Bypass (section Claude). Aussi accessible depuis la barre de titre."
               >
                 <input type="checkbox" checked={draft.security.bypassPermissions} onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)} />
               </Row>
@@ -173,20 +222,7 @@ function PreferencesDialog() {
 
             <Show when={section() === "files"}>
               <Row label="Exclusions du watcher" hint="hors dépôt Git, un dossier par ligne (dans un dépôt, le .gitignore fait foi)">
-                <textarea
-                  rows="6"
-                  value={draft.files.watchExclude.join("\n")}
-                  onInput={(e) =>
-                    setDraft(
-                      "files",
-                      "watchExclude",
-                      e.currentTarget.value
-                        .split("\n")
-                        .map((l) => l.trim())
-                        .filter(Boolean),
-                    )
-                  }
-                />
+                <LinesField rows={6} value={draft.files.watchExclude} onChange={(v) => setDraft("files", "watchExclude", v)} />
               </Row>
             </Show>
           </div>
