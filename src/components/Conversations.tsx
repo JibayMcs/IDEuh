@@ -13,6 +13,7 @@ import {
   visibleConversations,
 } from "../lib/store";
 import { ActivityDot } from "./ClaudePanel";
+import FileIcon from "./FileIcon";
 
 /** Fichiers modifiés par une conversation, rechargés quand son transcript avance. */
 export function useTouchedFiles(conv: () => Conversation | undefined) {
@@ -57,6 +58,7 @@ function ConversationFiles(props: { conv: Conversation }) {
                 title={`${f.path}\n${t("claude.conversations.diffTitle")}`}
               >
                 <span class={`change-letter git-${kind}`}>{letter}</span>
+                <FileIcon path={rel} />
                 <span class="tree-name">{basename(rel)}</span>
                 <span class="tree-dim">{rel.includes("/") ? dirname(rel) : ""}</span>
               </div>

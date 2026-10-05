@@ -20,6 +20,7 @@ import {
 import { LspBanner, LspStatusChip } from "./LspStatus";
 import { activateFor, consumeUserIntent } from "../lib/lsp/manager";
 import { startTabDrag } from "../lib/drag";
+import FileIcon from "./FileIcon";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -332,6 +333,7 @@ export default function EditorArea() {
                     ✳
                   </span>
                 </Show>
+                <FileIcon path={tab.path} />
                 <span class="tab-name">{basename(tab.path)}</span>
                 <span
                   class="tab-close"

@@ -18,6 +18,7 @@ import {
   trashPath,
 } from "../lib/store";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
+import FileIcon from "./FileIcon";
 
 function DirChildren(props: { path: string; depth: number }) {
   const [entries, setEntries] = createStore<DirEntry[]>([]);
@@ -45,7 +46,7 @@ function DirChildren(props: { path: string; depth: number }) {
       <Show when={state.treeEdit?.kind === "create" && state.treeEdit.dir === props.path}>
         <div class="tree-input-row" style={{ "padding-left": `${pad(props.depth)}px` }}>
           <span class="tree-chevron" />
-          <span class={state.treeEdit?.kind === "create" && state.treeEdit.isDir ? "icon-dir" : "icon-file"} />
+          <FileIcon path="" dir={state.treeEdit?.kind === "create" && state.treeEdit.isDir} />
           <NameInput value="" />
         </div>
       </Show>
@@ -129,7 +130,7 @@ function Node(props: { entry: DirEntry; depth: number }) {
         title={props.entry.path}
       >
         <span class="tree-chevron">{props.entry.isDir ? (expanded() ? "▾" : "▸") : ""}</span>
-        <span class={props.entry.isDir ? "icon-dir" : "icon-file"} />
+        <FileIcon path={props.entry.name} dir={props.entry.isDir} ignored={props.entry.ignored} />
         <Show
           when={state.treeEdit?.kind === "rename" && state.treeEdit.path === props.entry.path}
           fallback={<span class="tree-name">{props.entry.name}</span>}

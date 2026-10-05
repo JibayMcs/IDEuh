@@ -3,6 +3,7 @@ import { basename, dirname } from "../lib/api";
 import { fuzzySearch, type FuzzyMatch } from "../lib/fuzzy";
 import { t } from "../lib/i18n";
 import { openFile, projectFiles, state } from "../lib/store";
+import FileIcon from "./FileIcon";
 
 const [open, setOpen] = createSignal(false);
 export const openQuickOpen = () => setOpen(true);
@@ -93,7 +94,7 @@ function QuickOpenDialog() {
                 onMouseMove={() => setSelected(i())}
                 onClick={() => choose(m)}
               >
-                <span class="icon-file" />
+                <FileIcon path={m.path} />
                 <span class="qo-name">
                   <Highlighted text={basename(m.path)} offset={nameStart} positions={m.positions} />
                 </span>

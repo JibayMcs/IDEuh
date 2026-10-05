@@ -19,8 +19,6 @@
   --accent-hover: #4682fa;
   --close-hover: #4e5157;
   --shadow: #0008;
-  --icon-dir: #8f9cb0;
-  --icon-file: #6f737a;
   --claude: #d97757;
   --warn-bg: #3d3523;
   --warn-border: #5c4e2b;
@@ -52,8 +50,6 @@
   --accent-hover: #2f66d6;
   --close-hover: #dfe1e5;
   --shadow: #0003;
-  --icon-dir: #7f8b9e;
-  --icon-file: #9a9da3;
   --claude: #c15f3c;
   --warn-bg: #fdf3d8;
   --warn-border: #f0d89a;
@@ -472,24 +468,6 @@ body.resizing-v * {
   color: var(--text-dim);
   padding: 4px 12px;
   font-size: 12px;
-}
-.icon-dir,
-.icon-file {
-  width: 14px;
-  height: 12px;
-  flex-shrink: 0;
-  margin-right: 2px;
-  border-radius: 2px;
-}
-.icon-dir {
-  background: var(--icon-dir);
-  clip-path: polygon(0 10%, 40% 10%, 50% 25%, 100% 25%, 100% 100%, 0 100%);
-}
-.icon-file {
-  width: 10px;
-  margin: 0 4px 0 2px;
-  background: var(--icon-file);
-  clip-path: polygon(0 0, 65% 0, 100% 30%, 100% 100%, 0 100%);
 }
 .dirty-dot {
   width: 6px;
@@ -1021,9 +999,6 @@ body.resizing-v * {
 .qo-item b {
   color: var(--accent);
   font-weight: 700;
-}
-.qo-item .icon-file {
-  align-self: center;
 }
 
 /* Activité des sessions Claude (hooks) */
@@ -2494,4 +2469,19 @@ body.dragging * {
 }
 .view-name {
   flex: 1;
+}
+
+/* Icônes de fichiers (JetBrains expUI) */
+.file-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-right: 4px;
+  pointer-events: none;
+}
+.qo-item .file-icon {
+  align-self: center;
+}
+.tab .file-icon {
+  margin-right: 0;
 }

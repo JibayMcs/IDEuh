@@ -4,6 +4,7 @@ import { createBranch, revertCommit } from "../lib/git";
 import { locale, t } from "../lib/i18n";
 import { openCommitDiff, reportError, state, viewVisible } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
+import FileIcon from "./FileIcon";
 
 const PAGE = 300;
 
@@ -209,6 +210,7 @@ function CommitDetails(props: { commit: CommitInfo }) {
             title={f.oldPath ? `${rel(f.oldPath)} → ${f.relPath}` : f.relPath}
           >
             <span class={`change-letter git-${f.kind}`}>{KIND_LETTER[f.kind]}</span>
+            <FileIcon path={f.relPath} />
             <span class="tree-name">{basename(f.relPath)}</span>
             <span class="tree-dim">{f.relPath.includes("/") ? dirname(f.relPath) : ""}</span>
           </div>

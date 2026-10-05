@@ -5,6 +5,7 @@ import { lsp } from "../lib/lsp/manager";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { openAt, state } from "../lib/store";
+import FileIcon from "./FileIcon";
 
 type Severity = 1 | 2 | 3 | 4;
 const SEVERITY_ICON: Record<Severity, string> = { 1: "codicon-error", 2: "codicon-warning", 3: "codicon-info", 4: "codicon-lightbulb" };
@@ -102,6 +103,7 @@ export function ProblemsBody() {
           <>
             <div class="tree-row problems-file" onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })} title={f.path}>
               <span class="tree-chevron">{folded()[f.path] ? "▸" : "▾"}</span>
+              <FileIcon path={f.path} />
               <span class="tree-name">{basename(f.path)}</span>
               <span class="tree-dim">{rel(f.path).includes("/") ? dirname(rel(f.path)) : ""}</span>
               <span class="badge">{f.items.length}</span>

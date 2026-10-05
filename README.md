@@ -52,6 +52,10 @@ Clic droit dans l'explorateur : créer, renommer, supprimer (vers la corbeille),
 
 `~/.config/ideuh/settings.toml`, documenté clé par clé, rechargé à chaud quand on l'édite à la main. Aussi éditable depuis l'écran Préférences (`Ctrl+,`) : thème (sombre, clair, système), polices, shell, rendu WebGL des terminaux, binaire et options de lancement de `claude`, exclusions du watcher.
 
+## Icônes de fichiers
+
+Icônes selon le type de fichier, celles de la nouvelle interface des IDE JetBrains (expUI, licence Apache 2.0, `src/assets/file-icons/`, mises à jour par `scripts/fetch-file-icons.sh`), en variantes claire et sombre selon le thème : arbre, onglets, Ctrl+P, Changes, recherche, historique, problèmes. Dossiers comme dans JetBrains : `src` en bleu (sources), `test`/`tests` en vert, `.github` avec son logo, dossiers ignorés par Git en orange (`dist`, `node_modules`, `target`…). Correspondances dans `src/lib/fileIcons.ts`.
+
 ## Langue
 
 Interface en français ou en anglais : Préférences > Apparence > Langue (`[appearance] language` : `"auto"` = langue du système, `"fr"`, `"en"`), appliquée à chaud. Les messages d'erreur du backend et `settings.toml` restent en français.

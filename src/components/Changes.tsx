@@ -22,6 +22,7 @@ import { mentionInClaude, openDiff, openFile, showView, state } from "../lib/sto
 import { showContextMenu } from "./ContextMenu";
 import { activeConversation, useTouchedFiles } from "./Conversations";
 import { openPreferences } from "./Preferences";
+import FileIcon from "./FileIcon";
 
 const KIND_LETTER: Record<ChangeKind, string> = {
   modified: "M",
@@ -128,6 +129,7 @@ export function Changes() {
                     onChange={(e) => setChecked(c.path, e.currentTarget.checked)}
                   />
                   <span class={`change-letter git-${c.kind}`}>{KIND_LETTER[c.kind]}</span>
+                  <FileIcon path={c.relPath} />
                   <span class="tree-name">{basename(c.relPath)}</span>
                   <span class="tree-dim">{c.relPath.includes("/") ? dirname(c.relPath) : ""}</span>
                 </div>

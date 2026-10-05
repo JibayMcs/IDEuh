@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { basename, dirname } from "../lib/api";
 import { t } from "../lib/i18n";
 import { openAt, selectedText, showView, state } from "../lib/store";
+import FileIcon from "./FileIcon";
 
 interface SearchMatch {
   line: number;
@@ -169,6 +170,7 @@ export function SearchBody() {
             <>
               <div class="tree-row search-file" onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })} title={f.relPath}>
                 <span class="tree-chevron">{folded()[f.path] ? "▸" : "▾"}</span>
+                <FileIcon path={f.relPath} />
                 <span class="tree-name">{basename(f.relPath)}</span>
                 <span class="tree-dim">{f.relPath.includes("/") ? dirname(f.relPath) : ""}</span>
                 <span class="badge">{f.matches.length}</span>
