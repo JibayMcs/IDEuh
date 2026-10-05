@@ -15,6 +15,8 @@ export interface TerminalProps {
   /** Donner le focus au terminal dès qu'il devient visible. */
   autoFocus?: boolean;
   onExit?: (code: number | null) => void;
+  /** Ne lance le process qu'au premier affichage (sessions restaurées en arrière-plan). */
+  lazy?: boolean;
 }
 
 const darkTheme = {
@@ -83,9 +85,11 @@ export default function Terminal(props: TerminalProps) {
   let webgl: WebglAddon | null = null;
   let ptyId: number | null = null;
   let exited = false;
+  let started = false;
   let disposed = false;
 
   async function start() {
+    started = true;
     exited = false;
     try {
       const cmd = await props.command();
@@ -200,7 +204,7 @@ export default function Terminal(props: TerminalProps) {
     const ro = new ResizeObserver(() => fitNow());
     ro.observe(host);
     fitNow();
-    void start();
+    if (!props.lazy || props.visible) void start();
 
     onCleanup(() => {
       disposed = true;
@@ -214,6 +218,7 @@ export default function Terminal(props: TerminalProps) {
     if (props.visible) {
       requestAnimationFrame(() => {
         fitNow();
+        if (!started) void start();
         if (props.autoFocus) term.focus();
       });
     }

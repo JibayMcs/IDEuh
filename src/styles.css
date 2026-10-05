@@ -779,9 +779,6 @@ body.resizing-v * {
   padding: 4px 0 0 8px;
   background: var(--bg);
 }
-.panel.bottom .terminal-host {
-  height: 100%;
-}
 .xterm {
   height: 100%;
 }
@@ -1028,4 +1025,85 @@ body.resizing-v * {
   border-radius: 3px;
   color: #fff;
   background: #c4392c;
+}
+
+.terminal-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.context-menu {
+  position: fixed;
+  min-width: 220px;
+  z-index: 300;
+}
+.menu-item.danger {
+  color: var(--git-untracked);
+}
+.tree-input-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding-right: 8px;
+}
+.tree {
+  min-height: 100%;
+}
+
+/* Recherche rapide de fichiers (Ctrl+P) */
+.quick-open {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, 90vw);
+  z-index: 250;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px var(--shadow);
+  overflow: hidden;
+}
+.qo-input {
+  width: 100%;
+  font: inherit;
+  font-size: calc(var(--ui-font-size) + 1px);
+  color: var(--text);
+  background: var(--bg);
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  padding: 10px 14px;
+  outline: none;
+  user-select: text;
+}
+.qo-list {
+  max-height: 420px;
+  overflow: auto;
+  padding: 4px;
+}
+.qo-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.qo-item.selected {
+  background: var(--bg-active);
+}
+.qo-name {
+  flex-shrink: 0;
+}
+.qo-item b {
+  color: var(--accent);
+  font-weight: 700;
+}
+.qo-item .icon-file {
+  align-self: center;
 }

@@ -73,6 +73,11 @@ export const api = {
   readDir: (path: string) => invoke<DirEntry[]>("read_dir", { path }),
   readFile: (path: string) => invoke<FileContent>("read_file", { path }),
   writeFile: (path: string, content: string) => invoke<void>("write_file", { path, content }),
+  pathsExist: (paths: string[]) => invoke<boolean[]>("paths_exist", { paths }),
+  fsCreate: (dir: string, name: string, isDir: boolean) => invoke<string>("fs_create", { dir, name, isDir }),
+  fsRename: (path: string, newName: string) => invoke<string>("fs_rename", { path, newName }),
+  fsTrash: (path: string) => invoke<void>("fs_trash", { path }),
+  listFiles: (root: string) => invoke<string[]>("list_files", { root }),
 
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
   gitHeadContent: (root: string, path: string) => invoke<FileContent | null>("git_head_content", { root, path }),

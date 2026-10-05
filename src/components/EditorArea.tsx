@@ -239,7 +239,10 @@ export default function EditorArea() {
                 <div><kbd>Alt</kbd>+<kbd>3</kbd> Terminal</div>
                 <div><kbd>Ctrl</kbd>+<kbd>S</kbd> Enregistrer</div>
                 <div><kbd>Ctrl</kbd>+<kbd>W</kbd> Fermer l'onglet</div>
+                <div><kbd>Ctrl</kbd>+<kbd>P</kbd> Rechercher un fichier</div>
                 <div><kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd> Nouvelle conversation</div>
+                <div><kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>T</kbd> Nouveau terminal</div>
+                <div><kbd>Ctrl</kbd>+<kbd>,</kbd> Préférences</div>
               </div>
             </div>
           </Match>

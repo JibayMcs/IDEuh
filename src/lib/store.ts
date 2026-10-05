@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   api,
+  basename,
   dirname,
   type ChangeKind,
   type Conversation,
@@ -19,6 +20,8 @@ export interface Tab {
   kind: "file" | "diff";
   path: string;
 }
+
+export type TreeEdit = { kind: "create"; dir: string; isDir: boolean } | { kind: "rename"; path: string };
 
 export interface Layout {
   left: number;
@@ -51,7 +54,14 @@ interface State {
   /** Conversations dont le terminal Claude est vivant (onglets du panneau droit). */
   claudeTabs: string[];
   activeClaude: string | null;
+  /** Terminaux du panneau bas (identifiants locaux, un PTY chacun). */
+  terminals: number[];
+  activeTerminal: number | null;
   expanded: Record<string, boolean>;
+  /** Fichiers récemment ouverts, du plus récent au plus ancien (Ctrl+P sans requête). */
+  recentFiles: string[];
+  /** Saisie de nom en cours dans l'arbre (création ou renommage). */
+  treeEdit: TreeEdit | null;
   /** Incrémenté quand le contenu d'un dossier change : les nœuds de l'arbre rechargent. */
   dirVersion: Record<string, number>;
   layout: Layout;
@@ -67,7 +77,11 @@ export const [state, setState] = createStore<State>({
   conversations: [],
   claudeTabs: [],
   activeClaude: null,
+  terminals: [],
+  activeTerminal: null,
   expanded: {},
+  treeEdit: null,
+  recentFiles: [],
   dirVersion: {},
   layout: loadLayout(),
   toast: null,
@@ -105,9 +119,83 @@ export function reportError(e: unknown) {
 // Projet
 // ---------------------------------------------------------------------------
 
+/** Ce qu'on retrouve en rouvrant un projet. */
+interface Session {
+  tabs: Tab[];
+  activeTab: string | null;
+  claudeTabs: string[];
+  activeClaude: string | null;
+  terminals: number;
+  expanded: string[];
+  recentFiles?: string[];
+}
+
+const sessionKey = (root: string) => `ideuh.session:${root}`;
+
+function loadSession(root: string): Session | null {
+  try {
+    return JSON.parse(localStorage.getItem(sessionKey(root)) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+function snapshot(): Session {
+  return {
+    tabs: state.tabs.map((t) => ({ ...t })),
+    activeTab: state.activeTab,
+    claudeTabs: [...state.claudeTabs],
+    activeClaude: state.activeClaude,
+    terminals: state.terminals.length,
+    expanded: Object.keys(state.expanded).filter((k) => state.expanded[k]),
+    recentFiles: [...state.recentFiles],
+  };
+}
+
+function saveSession() {
+  if (state.project) localStorage.setItem(sessionKey(state.project.root), JSON.stringify(snapshot()));
+}
+
+let sessionTimer: number | undefined;
+createRoot(() => {
+  // `snapshot()` lit tous les champs concernés : l'effet suit donc chacun d'eux.
+  createEffect(() => {
+    const root = state.project?.root;
+    const session = snapshot();
+    clearTimeout(sessionTimer);
+    if (root) sessionTimer = window.setTimeout(() => localStorage.setItem(sessionKey(root), JSON.stringify(session)), 300);
+  });
+});
+
+/** Réouvre onglets, sessions Claude et terminaux, en ignorant les fichiers disparus. */
+async function restoreSession(root: string) {
+  const session = loadSession(root);
+  if (!session) {
+    addTerminal();
+    return;
+  }
+  const recent = session.recentFiles ?? [];
+  const paths = [...new Set([...session.tabs.map((t) => t.path), ...session.expanded, ...recent])];
+  const exists = await api.pathsExist(paths).catch(() => paths.map(() => false));
+  const alive = new Set(paths.filter((_, i) => exists[i]));
+  if (state.project?.root !== root) return;
+
+  const tabs = session.tabs.filter((t) => alive.has(t.path));
+  setState({
+    tabs,
+    activeTab: tabs.some((t) => t.id === session.activeTab) ? session.activeTab : (tabs[0]?.id ?? null),
+    claudeTabs: session.claudeTabs,
+    activeClaude: session.activeClaude,
+    expanded: Object.fromEntries([root, ...session.expanded.filter((p) => alive.has(p))].map((p) => [p, true])),
+    recentFiles: recent.filter((p) => alive.has(p)),
+  });
+  for (let i = 0; i < Math.max(1, session.terminals); i++) addTerminal();
+}
+
 export async function openProject(path: string) {
   try {
     const project = await api.projectOpen(path);
+    saveSession();
     for (const p of openPaths()) closeDocument(p);
     setState({
       project,
@@ -115,13 +203,17 @@ export async function openProject(path: string) {
       activeTab: null,
       claudeTabs: [],
       activeClaude: null,
+      terminals: [],
+      activeTerminal: null,
+      treeEdit: null,
+      recentFiles: [],
       expanded: { [project.root]: true },
       dirVersion: {},
       conversations: [],
       git: { isRepo: false, branch: null, changes: [] },
     });
     document.title = `${project.name} - IDEuh`;
-    await Promise.all([refreshGit(), refreshConversations()]);
+    await Promise.all([refreshGit(), refreshConversations(), restoreSession(project.root)]);
   } catch (e) {
     reportError(e);
   }
@@ -161,6 +253,7 @@ function scheduleGitRefresh() {
 
 export function openFile(path: string) {
   const id = `file:${path}`;
+  setState("recentFiles", (r) => [path, ...r.filter((p) => p !== path)].slice(0, 30));
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "file", path }]);
   setState("activeTab", id);
 }
@@ -215,6 +308,83 @@ export async function saveActive() {
 
 export function toggleDir(path: string) {
   setState("expanded", path, (v) => !v);
+}
+
+const isUnder = (path: string, base: string) => path === base || path.startsWith(base + "/");
+
+export function startCreate(dir: string, isDir: boolean) {
+  setState("expanded", dir, true);
+  setState("treeEdit", { kind: "create", dir, isDir });
+}
+
+export function startRename(path: string) {
+  setState("treeEdit", { kind: "rename", path });
+}
+
+export function cancelTreeEdit() {
+  setState("treeEdit", null);
+}
+
+/** Valide la saisie de l'arbre : crée le fichier/dossier ou renomme. */
+export async function commitTreeEdit(name: string) {
+  const edit = state.treeEdit;
+  setState("treeEdit", null);
+  name = name.trim();
+  if (!edit || !name) return;
+  try {
+    if (edit.kind === "create") {
+      const path = await api.fsCreate(edit.dir, name, edit.isDir);
+      if (!edit.isDir) openFile(path);
+    } else {
+      if (name === basename(edit.path)) return;
+      // Les modèles Monaco sont liés au chemin : on refuse plutôt que de perdre des modifications.
+      if (openPaths().some((p) => isUnder(p, edit.path) && docState.dirty[p])) {
+        notify("Enregistrez d'abord les fichiers modifiés avant de renommer.");
+        return;
+      }
+      const newPath = await api.fsRename(edit.path, name);
+      remapTabs(edit.path, newPath);
+    }
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Après un renommage : les onglets sous l'ancien chemin pointent vers le nouveau. */
+function remapTabs(oldBase: string, newBase: string) {
+  const remap = (p: string) => (isUnder(p, oldBase) ? newBase + p.slice(oldBase.length) : p);
+  for (const p of openPaths()) if (isUnder(p, oldBase)) closeDocument(p);
+  const active = state.tabs.find((t) => t.id === state.activeTab);
+  const tabs = state.tabs.map((t) => {
+    const path = remap(t.path);
+    return { ...t, path, id: `${t.kind}:${path}` };
+  });
+  setState({
+    tabs,
+    activeTab: active ? `${active.kind}:${remap(active.path)}` : state.activeTab,
+    expanded: Object.fromEntries(Object.entries(state.expanded).map(([k, v]) => [remap(k), v])),
+  });
+}
+
+export async function trashPath(path: string, isDir: boolean) {
+  const dirty = openPaths().filter((p) => isUnder(p, path) && docState.dirty[p]);
+  const ok = await ask(
+    `${path}\n\nL'élément sera placé dans la corbeille.` +
+      (dirty.length ? `\n${dirty.length} fichier(s) ouvert(s) avec des modifications non enregistrées seront fermés.` : ""),
+    { title: isDir ? "Supprimer le dossier ?" : "Supprimer le fichier ?", kind: "warning", okLabel: "Supprimer", cancelLabel: "Annuler" },
+  );
+  if (!ok) return;
+  try {
+    await api.fsTrash(path);
+    const remaining = state.tabs.filter((t) => !isUnder(t.path, path));
+    for (const p of openPaths()) if (isUnder(p, path)) closeDocument(p);
+    setState({
+      tabs: remaining,
+      activeTab: remaining.some((t) => t.id === state.activeTab) ? state.activeTab : (remaining[0]?.id ?? null),
+    });
+  } catch (e) {
+    reportError(e);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +460,41 @@ export function conversationTitle(id: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Liste des fichiers du projet (Ctrl+P)
+// ---------------------------------------------------------------------------
+
+let filesCache: { root: string; files: Promise<string[]> } | null = null;
+
+/** Fichiers du projet en chemins relatifs, mis en cache jusqu'au prochain changement sur disque. */
+export function projectFiles(): Promise<string[]> {
+  const root = state.project?.root;
+  if (!root) return Promise.resolve([]);
+  if (filesCache?.root !== root) {
+    filesCache = { root, files: api.listFiles(root).catch((e) => (reportError(e), [])) };
+  }
+  return filesCache.files;
+}
+
+// ---------------------------------------------------------------------------
+// Terminaux du panneau bas
+// ---------------------------------------------------------------------------
+
+let nextTerminal = 1;
+
+export function addTerminal() {
+  const id = nextTerminal++;
+  setState("terminals", (t) => [...t, id]);
+  setState("activeTerminal", id);
+}
+
+export function closeTerminal(id: number) {
+  const idx = state.terminals.indexOf(id);
+  const remaining = state.terminals.filter((t) => t !== id);
+  setState("terminals", remaining);
+  if (state.activeTerminal === id) setState("activeTerminal", remaining[Math.min(idx, remaining.length - 1)] ?? null);
+}
+
+// ---------------------------------------------------------------------------
 // Mise en page
 // ---------------------------------------------------------------------------
 
@@ -320,6 +525,7 @@ listen<FsChanged>("fs:changed", ({ payload }) => {
     }),
   );
   for (const p of payload.paths) if (open.has(p)) void reloadFromDisk(p);
+  if (payload.paths.length) filesCache = null;
   scheduleGitRefresh();
 });
 

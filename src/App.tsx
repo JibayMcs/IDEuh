@@ -1,5 +1,7 @@
 import { onMount, Show } from "solid-js";
+import ContextMenuHost from "./components/ContextMenu";
 import Preferences from "./components/Preferences";
+import QuickOpen from "./components/QuickOpen";
 import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
 import Workbench from "./components/Workbench";
@@ -21,6 +23,8 @@ export default function App() {
         {(_root) => <Workbench />}
       </Show>
       <Preferences />
+      <ContextMenuHost />
+      <QuickOpen />
       <Show when={state.toast}>
         <div class="toast">{state.toast}</div>
       </Show>

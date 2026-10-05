@@ -100,6 +100,7 @@ export default function ClaudePanel() {
                   cwd={root()}
                   visible={state.activeClaude === id && state.layout.showRight}
                   autoFocus
+                  lazy
                   command={() => launch(id)}
                   onExit={() => void refreshConversations()}
                 />

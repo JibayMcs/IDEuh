@@ -106,6 +106,89 @@ pub async fn write_file(path: String, content: String, app: AppHandle) -> Result
     Ok(())
 }
 
+/// Nom de fichier saisi par l'utilisateur : pas de séparateur ni de `..`,
+/// sinon « renommer » pourrait déplacer le fichier n'importe où.
+fn valid_name(name: &str) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(Error::msg(format!("nom invalide : « {name} »")));
+    }
+    Ok(())
+}
+
+/// Crée un fichier vide ou un dossier `name` dans `dir`. Échoue si le nom est déjà pris.
+#[tauri::command]
+pub fn fs_create(dir: String, name: String, is_dir: bool, app: AppHandle) -> Result<String> {
+    valid_name(&name)?;
+    let target = guard::check(&app, Path::new(&dir).join(&name))?;
+    if target.exists() {
+        return Err(Error::msg(format!("« {name} » existe déjà")));
+    }
+    if is_dir {
+        std::fs::create_dir(&target)?;
+    } else {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
+
+/// Renomme sur place (même dossier). Renvoie le nouveau chemin.
+#[tauri::command]
+pub fn fs_rename(path: String, new_name: String, app: AppHandle) -> Result<String> {
+    valid_name(&new_name)?;
+    let from = guard::check(&app, &path)?;
+    let to = guard::check(&app, from.with_file_name(&new_name))?;
+    if to.exists() {
+        return Err(Error::msg(format!("« {new_name} » existe déjà")));
+    }
+    std::fs::rename(&from, &to)?;
+    Ok(to.to_string_lossy().into_owned())
+}
+
+/// Envoie à la corbeille (récupérable) plutôt que supprimer définitivement.
+#[tauri::command]
+pub async fn fs_trash(path: String, app: AppHandle) -> Result<()> {
+    let path = guard::check(&app, &path)?;
+    tauri::async_runtime::spawn_blocking(move || trash::delete(&path))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+        .map_err(|e| Error::msg(format!("corbeille : {e}")))
+}
+
+/// Au-delà, la liste est tronquée (projets gigantesques) : la recherche reste utilisable.
+const MAX_LISTED_FILES: usize = 100_000;
+
+/// Tous les fichiers du projet (chemins relatifs), en respectant .gitignore et
+/// .ignore comme ripgrep. Sert à la recherche rapide de fichiers (Ctrl+P).
+#[tauri::command]
+pub async fn list_files(root: String, app: AppHandle) -> Result<Vec<String>> {
+    let root = guard::check(&app, &root)?;
+    tauri::async_runtime::spawn_blocking(move || walk_files(&root))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))
+}
+
+fn walk_files(root: &Path) -> Vec<String> {
+    ignore::WalkBuilder::new(root)
+        .hidden(false) // .env, .github… sont utiles ; .git est exclu ci-dessous
+        .filter_entry(|e| e.file_name() != ".git")
+        .build()
+        .filter_map(std::result::Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| e.path().strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned()))
+        .take(MAX_LISTED_FILES)
+        .collect()
+}
+
+/// Existence de plusieurs chemins d'un coup (restauration de session). Un chemin
+/// refusé par le garde-fou compte comme absent.
+#[tauri::command]
+pub fn paths_exist(paths: Vec<String>, app: AppHandle) -> Vec<bool> {
+    paths
+        .iter()
+        .map(|p| guard::check(&app, p).is_ok_and(|p| p.exists()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +209,31 @@ mod tests {
         assert!(list[0].is_dir);
         assert_eq!(list[1].name, "a.txt");
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn walk_respects_gitignore() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-walk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::create_dir_all(tmp.join("target/debug")).unwrap();
+        git2::Repository::init(&tmp).unwrap();
+        std::fs::write(tmp.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(tmp.join("src/main.rs"), "").unwrap();
+        std::fs::write(tmp.join("target/debug/bin"), "").unwrap();
+        std::fs::write(tmp.join(".env"), "").unwrap();
+        let mut files = walk_files(&tmp);
+        files.sort();
+        assert_eq!(files, vec![".env", ".gitignore", "src/main.rs"]);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_names() {
+        for bad in ["", ".", "..", "a/b", "../x"] {
+            assert!(valid_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(valid_name("main.rs").is_ok());
+        assert!(valid_name(".env").is_ok());
     }
 
     #[test]

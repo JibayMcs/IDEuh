@@ -1,15 +1,19 @@
-import { onCleanup, onMount, Show } from "solid-js";
+import { For, onCleanup, onMount, Show } from "solid-js";
 import {
+  addTerminal,
   closeTab,
+  closeTerminal,
   newConversation,
   pickProject,
   resizePanel,
   saveActive,
+  setState,
   state,
   togglePanel,
 } from "../lib/store";
 import ClaudePanel from "./ClaudePanel";
 import { openPreferences } from "./Preferences";
+import { openQuickOpen } from "./QuickOpen";
 import EditorArea from "./EditorArea";
 import ResizeHandle from "./ResizeHandle";
 import Sidebar from "./Sidebar";
@@ -27,6 +31,11 @@ function useShortcuts() {
     else if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.code === "Digit3" || e.code === "F12")) togglePanel("showBottom");
     else if (e.ctrlKey && e.shiftKey && key === "n") void newConversation();
     else if (e.ctrlKey && !e.shiftKey && key === ",") openPreferences();
+    else if (e.ctrlKey && !e.shiftKey && key === "p") openQuickOpen();
+    else if (e.ctrlKey && e.shiftKey && key === "t") {
+      addTerminal();
+      setState("layout", "showBottom", true);
+    }
     else if (inTerminal) handled = false;
     else if (e.ctrlKey && !e.shiftKey && key === "s") void saveActive();
     else if (e.ctrlKey && !e.shiftKey && key === "w") state.activeTab && void closeTab(state.activeTab);
@@ -85,9 +94,49 @@ export default function Workbench() {
         />
         <div class="panel bottom" style={{ height: `${layout().bottom}px`, display: layout().showBottom ? "flex" : "none" }}>
           <div class="panel-header">
-            <span class="panel-title">Terminal</span>
+            <div class="claude-tabs">
+              <For each={state.terminals}>
+                {(id, i) => (
+                  <div
+                    class="claude-tab"
+                    classList={{ active: state.activeTerminal === id }}
+                    onClick={() => setState("activeTerminal", id)}
+                    onMouseDown={(e) => e.button === 1 && closeTerminal(id)}
+                  >
+                    <span class="tab-name">Terminal {i() + 1}</span>
+                    <span
+                      class="tab-close"
+                      title="Fermer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTerminal(id);
+                      }}
+                    />
+                  </div>
+                )}
+              </For>
+            </div>
+            <button class="icon-btn" title="Nouveau terminal (Ctrl+Maj+T)" onClick={addTerminal}>
+              +
+            </button>
           </div>
-          <Terminal cwd={root()} visible={layout().showBottom} autoFocus command={async () => ({})} />
+          <div class="terminal-stack">
+            <For each={state.terminals}>
+              {(id) => (
+                <Terminal
+                  cwd={root()}
+                  visible={layout().showBottom && state.activeTerminal === id}
+                  autoFocus
+                  command={async () => ({})}
+                />
+              )}
+            </For>
+            <Show when={!state.terminals.length}>
+              <div class="claude-empty">
+                <button onClick={addTerminal}>Nouveau terminal</button>
+              </div>
+            </Show>
+          </div>
         </div>
       </div>
     </div>
