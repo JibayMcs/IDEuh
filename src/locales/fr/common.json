@@ -1,0 +1,41 @@
+{
+  "views": {
+    "files": "Fichiers",
+    "changes": "Modifications",
+    "claude": "Claude",
+    "terminal": "Terminal",
+    "problems": "Problèmes",
+    "history": "Historique",
+    "search": "Recherche"
+  },
+  "zones": {
+    "left": "gauche",
+    "bottom": "bas",
+    "right": "droite"
+  },
+  "actions": {
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "save": "Enregistrer",
+    "delete": "Supprimer",
+    "rename": "Renommer",
+    "create": "Créer",
+    "refresh": "Actualiser",
+    "retry": "Réessayer",
+    "open": "Ouvrir",
+    "copyPath": "Copier le chemin",
+    "copyRelativePath": "Copier le chemin relatif"
+  },
+  "time": {
+    "justNow": "à l'instant",
+    "minutesAgo": "il y a {n} min",
+    "hoursAgo": "il y a {n} h",
+    "yesterday": "hier",
+    "daysAgo": "il y a {n} j"
+  },
+  "languages": {
+    "auto": "Automatique (langue du système)",
+    "fr": "Français",
+    "en": "English"
+  }
+}

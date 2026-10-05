@@ -1,0 +1,19 @@
+{
+  "states": {
+    "connected": "connected",
+    "failed": "failed",
+    "needsAuth": "authentication required",
+    "unknown": "unknown state"
+  },
+  "title": "MCP servers",
+  "checkingTitle": "Checking MCP servers…",
+  "errorTitle": "MCP servers: {error}",
+  "summary": "MCP servers: {ok} connected, {ko} failed",
+  "checkedAt": "checked {ago}",
+  "checking": "Checking…",
+  "recheck": "Check again",
+  "launching": "Starting each server to test it (a few seconds)…",
+  "none": "No MCP server configured.",
+  "manage": "Manage in the Claude session",
+  "manageTitle": "Inserts /mcp into the active Claude session (reconnect, authenticate, enable)"
+}

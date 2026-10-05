@@ -1,0 +1,8 @@
+{
+  "tab": "Terminal {n}",
+  "new": "Nouveau terminal",
+  "newTitle": "Nouveau terminal (Ctrl+Maj+T)",
+  "exited": "[processus terminé - Entrée pour relancer]",
+  "exitedCode": "[processus terminé (code {code}) - Entrée pour relancer]",
+  "retry": "[Entrée pour réessayer]"
+}

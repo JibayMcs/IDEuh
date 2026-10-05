@@ -4,6 +4,7 @@ import type { ProjectSymbol } from "../lib/lsp/client";
 import type { CancellationToken } from "../lib/lsp/jsonrpc";
 import { activateFor, lsp, searchSymbols } from "../lib/lsp/manager";
 import { monaco } from "../lib/monaco";
+import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { openAt, state } from "../lib/store";
 
@@ -51,9 +52,9 @@ function SymbolDialog() {
   // des langages des onglets ouverts (mode « à la demande »).
   onMount(() => {
     const languages = new Set(
-      state.tabs.map((t) => monaco.editor.getModel(monaco.Uri.file(t.path))?.getLanguageId()).filter(Boolean),
+      state.tabs.map((tab) => monaco.editor.getModel(monaco.Uri.file(tab.path))?.getLanguageId()).filter(Boolean),
     );
-    languages.forEach((l) => activateFor(l, "recherche de symboles (Ctrl+T)"));
+    languages.forEach((l) => activateFor(l, "symbolSearch"));
   });
 
   function search(q: string) {
@@ -100,17 +101,17 @@ function SymbolDialog() {
   const active = () => Object.values(lsp.status).some((s) => s?.state === "ready" || s?.state === "starting");
 
   const hint = () => {
-    if (settings.analysis.mode === "off") return "Analyse du code désactivée : la recherche de symboles a besoin des serveurs de langage.";
-    if (!active()) return "Aucun serveur de langage actif : ouvrez ou cliquez dans un fichier pour démarrer l'analyse.";
-    if (!query().trim()) return "Tapez le nom d'une classe, méthode ou fonction…";
-    return loading() ? "Recherche…" : "Aucun symbole trouvé.";
+    if (settings.analysis.mode === "off") return t("symbols.hint.off");
+    if (!active()) return t("symbols.hint.noServer");
+    if (!query().trim()) return t("symbols.hint.typeName");
+    return loading() ? t("symbols.hint.searching") : t("symbols.hint.none");
   };
 
   return (
     <div class="quick-open">
       <input
         class="qo-input"
-        placeholder="Rechercher un symbole dans le projet…"
+        placeholder={t("symbols.placeholder")}
         value={query()}
         ref={(el) => requestAnimationFrame(() => el.focus())}
         onInput={(e) => {

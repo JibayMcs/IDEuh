@@ -1,0 +1,32 @@
+{
+  "unsaved": {
+    "title": "Fermer sans enregistrer ?",
+    "message": "{path}\n\nLes modifications non enregistrées seront perdues.",
+    "ok": "Fermer sans enregistrer"
+  },
+  "tab": {
+    "commit": "Changements du commit {rev}",
+    "review": "Modifications de « {title} »"
+  },
+  "conflict": {
+    "message": "Ce fichier a été modifié sur le disque alors que vous avez des modifications non enregistrées.",
+    "reload": "Recharger depuis le disque",
+    "keep": "Garder mes modifications"
+  },
+  "diffUnavailable": "Diff indisponible (fichier binaire ou trop volumineux)",
+  "binary": "Fichier binaire - non affiché",
+  "tooLarge": "Fichier trop volumineux ({size} Mo)",
+  "loading": "Chargement…",
+  "sendToClaude": "Envoyer à Claude",
+  "shortcuts": {
+    "explorer": "Explorateur",
+    "closeTab": "Fermer l'onglet",
+    "findFile": "Rechercher un fichier",
+    "findSymbol": "Rechercher un symbole",
+    "findInFiles": "Rechercher dans les fichiers",
+    "commandPalette": "Palette de commandes",
+    "newConversation": "Nouvelle conversation",
+    "newTerminal": "Nouveau terminal",
+    "preferences": "Préférences"
+  }
+}

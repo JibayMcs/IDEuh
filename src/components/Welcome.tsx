@@ -1,5 +1,6 @@
 import { createResource, For, Show } from "solid-js";
 import { api, basename } from "../lib/api";
+import { t } from "../lib/i18n";
 import { openProject, pickProject } from "../lib/store";
 
 export default function Welcome() {
@@ -8,13 +9,13 @@ export default function Welcome() {
     <div class="welcome">
       <div class="welcome-card">
         <h1>IDEuh</h1>
-        <p class="tagline">Éditeur + Git + terminal + Claude Code</p>
+        <p class="tagline">{t("app.welcome.tagline")}</p>
         <button class="primary" onClick={() => void pickProject()}>
-          Ouvrir un dossier
+          {t("app.welcome.openFolder")}
         </button>
         <Show when={recents()?.length}>
           <div class="welcome-recents">
-            <div class="menu-label">Récents</div>
+            <div class="menu-label">{t("app.welcome.recent")}</div>
             <For each={recents()}>
               {(p) => (
                 <div class="menu-item" onClick={() => void openProject(p)} title={p}>

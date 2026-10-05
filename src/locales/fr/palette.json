@@ -1,0 +1,63 @@
+{
+  "placeholder": "Commande…",
+  "empty": "Aucune commande",
+  "category": {
+    "file": "Fichier",
+    "view": "Affichage",
+    "analysis": "Analyse"
+  },
+  "cmd": {
+    "openFolder": "Ouvrir un dossier…",
+    "findFile": "Rechercher un fichier",
+    "findSymbol": "Rechercher un symbole",
+    "findInFiles": "Rechercher dans les fichiers",
+    "closeTab": "Fermer l'onglet",
+    "closeAllTabs": "Fermer tous les onglets",
+    "newConversation": "Nouvelle conversation",
+    "sendActiveFile": "Envoyer le fichier actif à Claude",
+    "compact": "Compacter la conversation active (/compact)",
+    "recheckMcp": "Revérifier les serveurs MCP",
+    "bypassOn": "Activer le mode Bypass",
+    "bypassOff": "Désactiver le mode Bypass",
+    "commit": "Commit…",
+    "generateMessage": "Générer le message de commit",
+    "commitAndPush": "Commit et push",
+    "branches": "Branches : basculer, créer, fusionner…",
+    "stash": "Stash : mettre de côté les modifications",
+    "showHistory": "Afficher l'historique",
+    "abortMerge": "Abandonner la fusion en cours",
+    "abortRebase": "Abandonner le rebase en cours",
+    "abortCherryPick": "Abandonner le cherry-pick en cours",
+    "abortRevert": "Abandonner le revert en cours",
+    "abortOperation": "Abandonner {operation} en cours",
+    "showView": "Afficher le panneau {view}",
+    "collapseView": "Replier le panneau {view}",
+    "hideView": "Masquer complètement le panneau {view}",
+    "resetLayout": "Réinitialiser la disposition",
+    "toggleLeft": "Afficher / masquer la zone gauche",
+    "toggleBottom": "Afficher / masquer la zone basse",
+    "toggleRight": "Afficher / masquer la zone droite",
+    "theme": "Thème : {theme}",
+    "preferences": "Préférences",
+    "newTerminal": "Nouveau terminal",
+    "startAnalysis": "Démarrer l'analyse ({language})",
+    "sleepAll": "Mettre en veille tous les serveurs de langage",
+    "analysisMode": "Mode d'analyse : {mode}"
+  },
+  "theme": {
+    "dark": "sombre",
+    "light": "clair",
+    "system": "système"
+  },
+  "analysisMode": {
+    "on-demand": "à la demande",
+    "auto": "automatique",
+    "off": "désactivée"
+  },
+  "quickOpen": {
+    "placeholder": "Rechercher un fichier…",
+    "recent": "Fichiers récents",
+    "indexing": "Indexation…",
+    "empty": "Aucun fichier"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "states": {
+    "connected": "connecté",
+    "failed": "échec",
+    "needsAuth": "authentification requise",
+    "unknown": "état inconnu"
+  },
+  "title": "Serveurs MCP",
+  "checkingTitle": "Vérification des serveurs MCP…",
+  "errorTitle": "Serveurs MCP : {error}",
+  "summary": "Serveurs MCP : {ok} connecté(s), {ko} en échec",
+  "checkedAt": "vérifiés {ago}",
+  "checking": "Vérification…",
+  "recheck": "Revérifier",
+  "launching": "Lancement de chaque serveur pour le tester (quelques secondes)…",
+  "none": "Aucun serveur MCP configuré.",
+  "manage": "Gérer dans la session Claude",
+  "manageTitle": "Insère /mcp dans la session Claude active (reconnexion, authentification, activation)"
+}

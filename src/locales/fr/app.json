@@ -1,0 +1,16 @@
+{
+  "keys": {
+    "ctrl": "Ctrl",
+    "shift": "Maj",
+    "alt": "Alt",
+    "enter": "Entrée"
+  },
+  "openFolder": "Ouvrir un dossier",
+  "newConversation": "Nouvelle conversation",
+  "settingsError": "Réglages non appliqués : {error}",
+  "welcome": {
+    "tagline": "Éditeur + Git + terminal + Claude Code",
+    "openFolder": "Ouvrir un dossier",
+    "recent": "Récents"
+  }
+}

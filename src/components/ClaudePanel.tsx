@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { api } from "../lib/api";
 import { claudeStatus, registerClaudeTerminal } from "../lib/claude";
+import { t } from "../lib/i18n";
 import { startTabDrag } from "../lib/drag";
 import { claudeOptions, settings } from "../lib/settings";
 import {
@@ -32,10 +33,10 @@ export function ActivityDot(props: { id: string }) {
           class={`activity activity-${s().activity}`}
           title={
             s().activity === "working"
-              ? "Claude travaille…"
+              ? t("claude.activity.working")
               : s().activity === "waiting"
-                ? (s().message ?? "Claude attend votre réponse")
-                : "Claude attend une nouvelle demande"
+                ? (s().message ?? t("claude.activity.waiting"))
+                : t("claude.activity.idle")
           }
         />
       )}
@@ -76,14 +77,14 @@ export function ClaudeTabs() {
             >
               <ActivityDot id={id} />
               <Show when={sessions[id]?.bypass}>
-                <span class="bypass-badge" title="Session lancée sans demande de permissions">
+                <span class="bypass-badge" title={t("claude.tabs.bypassTitle")}>
                   bypass
                 </span>
               </Show>
               <span class="tab-name">{conversationTitle(id)}</span>
               <span
                 class="tab-close"
-                title="Fermer (la conversation reste reprenable)"
+                title={t("claude.tabs.closeTitle")}
                 onClick={(e) => {
                   e.stopPropagation();
                   closeClaude(id);
@@ -94,7 +95,7 @@ export function ClaudeTabs() {
         </For>
       </div>
       <SlashCommandsButton />
-      <button class="icon-btn" title="Nouvelle conversation (Ctrl+Maj+N)" onClick={() => void newConversation()}>
+      <button class="icon-btn" title={t("claude.newConversationTitle")} onClick={() => void newConversation()}>
         +
       </button>
     </>
@@ -161,11 +162,11 @@ export function ClaudeBody() {
         <div class="banner">
           {bypassOutdated().length
             ? settings.security.bypassPermissions
-              ? "Bypass activé : les sessions ouvertes demandent encore les permissions."
-              : "Bypass désactivé : des sessions ouvertes tournent encore sans restriction."
-            : "Options de lancement de Claude modifiées : les sessions ouvertes utilisent les anciennes."}
+              ? t("claude.banner.bypassOn")
+              : t("claude.banner.bypassOff")
+            : t("claude.banner.optionsChanged")}
           <button onClick={() => relaunch(outdated())}>
-            Relancer {outdated().length > 1 ? `les ${outdated().length} sessions` : "la session"}
+            {t("claude.banner.relaunch", { count: outdated().length })}
           </button>
         </div>
       </Show>
@@ -191,12 +192,12 @@ export function ClaudeBody() {
         <Show when={!state.claudeTabs.length}>
           <div class="claude-empty">
             <div class="claude-logo">✳</div>
-            <p>Aucune session Claude ouverte</p>
+            <p>{t("claude.empty.noSession")}</p>
             <button class="primary" onClick={() => void newConversation()}>
-              Nouvelle conversation
+              {t("claude.newConversation")}
             </button>
             <Show when={latest()}>
-              {(conv) => <button onClick={() => openClaude(conv().id)}>Reprendre « {conv().title} »</button>}
+              {(conv) => <button onClick={() => openClaude(conv().id)}>{t("claude.empty.resume", { title: conv().title })}</button>}
             </Show>
           </div>
         </Show>

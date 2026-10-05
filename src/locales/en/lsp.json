@@ -1,0 +1,83 @@
+{
+  "actions": {
+    "install": "Install",
+    "uninstall": "Uninstall",
+    "notNow": "Not now"
+  },
+  "banner": {
+    "support": "{name} support",
+    "offer": ": {components}, installed inside IDEuh ({size} to download). Nothing is installed on the system.",
+    "npmPackages": " + npm packages"
+  },
+  "log": {
+    "title": "{name} server log",
+    "empty": "(empty)",
+    "starting": "Starting server: {reason}",
+    "unreadable": "unreadable message: {data}"
+  },
+  "reason": {
+    "fileInteraction": "interaction with a file",
+    "autoOpen": "automatic mode, file opened",
+    "userOpen": "{file} opened by the user",
+    "menuStart": "\"Start analysis\" (menu)",
+    "restart": "restart",
+    "symbolSearch": "symbol search (Ctrl+T)",
+    "editorClick": "click in the editor",
+    "editorKey": "typing in the editor",
+    "tabClick": "click on a tab",
+    "commandPalette": "command palette"
+  },
+  "modes": {
+    "onDemand": "On demand",
+    "onDemandHint": "starts on the first click or keystroke in a file",
+    "auto": "Automatic",
+    "autoHint": "starts as soon as a file of the language is opened",
+    "off": "Disabled",
+    "offHint": "no language server"
+  },
+  "chip": {
+    "off": "disabled",
+    "error": "error",
+    "idle": "idle",
+    "systemServer": "{server} (system server)",
+    "analysisOff": "Code analysis disabled",
+    "idleHint": "Analysis idle: click or type in the file to start it"
+  },
+  "menu": {
+    "system": "{server} · system",
+    "managed": "{server} · managed by IDEuh",
+    "analysisOff": "Analysis disabled",
+    "analysisIdle": "Analysis idle",
+    "sleepNow": "Put to sleep now",
+    "start": "Start analysis",
+    "restart": "Restart server",
+    "modeTitle": "Analysis mode (all languages)",
+    "showLog": "Show log",
+    "settings": "Languages and tools…"
+  },
+  "status": {
+    "sleeping": "Idle: click or type in a file to restart analysis",
+    "idleTimeout": "Idle after {minutes} min without activity: click or type in a file to restart",
+    "disabled": "Analysis disabled",
+    "exited": "The server stopped (exit code {code})",
+    "initFailed": "Initialization failed: {error}",
+    "serverStopped": "server stopped",
+    "serverMessage": "{server}: {message}",
+    "percent": "{n}%"
+  },
+  "install": {
+    "preparing": "Preparing…",
+    "downloading": "Downloading {name}… {received} / {total}",
+    "extracting": "Extracting {name}…",
+    "installing": "Installing {name}…",
+    "failed": "Installation failed"
+  },
+  "size": {
+    "gb": "{n} GB",
+    "mb": "{n} MB"
+  },
+  "rename": {
+    "impossible": "Cannot rename here",
+    "nothing": "Nothing to rename here"
+  }
+}

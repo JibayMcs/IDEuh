@@ -1,19 +1,24 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { McpServer } from "../lib/api";
 import { sendToClaude } from "../lib/claude";
+import { t } from "../lib/i18n";
 import { checkMcp, mcp } from "../lib/mcp";
 import { state } from "../lib/store";
 
-const STATE_LABEL: Record<McpServer["state"], string> = {
-  connected: "connecté",
-  failed: "échec",
-  "needs-auth": "authentification requise",
-  unknown: "état inconnu",
+const STATE_KEY: Record<McpServer["state"], string> = {
+  connected: "mcp.states.connected",
+  failed: "mcp.states.failed",
+  "needs-auth": "mcp.states.needsAuth",
+  unknown: "mcp.states.unknown",
 };
 
-const ago = (t: number) => {
-  const s = Math.round((Date.now() - t) / 1000);
-  return s < 60 ? "à l'instant" : s < 3600 ? `il y a ${Math.round(s / 60)} min` : `il y a ${Math.round(s / 3600)} h`;
+const ago = (at: number) => {
+  const s = Math.round((Date.now() - at) / 1000);
+  return s < 60
+    ? t("common.time.justNow")
+    : s < 3600
+      ? t("common.time.minutesAgo", { n: Math.round(s / 60) })
+      : t("common.time.hoursAgo", { n: Math.round(s / 3600) });
 };
 
 /**
@@ -42,10 +47,10 @@ export default function McpStatus() {
         onClick={() => setOpen(!open())}
         title={
           mcp.checking
-            ? "Vérification des serveurs MCP…"
+            ? t("mcp.checkingTitle")
             : mcp.error
-              ? `Serveurs MCP : ${mcp.error}`
-              : `Serveurs MCP : ${ok()} connecté(s), ${ko()} en échec`
+              ? t("mcp.errorTitle", { error: mcp.error })
+              : t("mcp.summary", { ok: ok(), ko: ko() })
         }
       >
         MCP
@@ -64,11 +69,11 @@ export default function McpStatus() {
         <div class="menu mcp-menu">
           <div class="menu-label mcp-head">
             <span>
-              Serveurs MCP
-              <Show when={mcp.checkedAt && !mcp.checking}> · vérifiés {ago(mcp.checkedAt!)}</Show>
+              {t("mcp.title")}
+              <Show when={mcp.checkedAt && !mcp.checking}> · {t("mcp.checkedAt", { ago: ago(mcp.checkedAt!) })}</Show>
             </span>
             <button class="link-btn" disabled={mcp.checking} onClick={recheck}>
-              {mcp.checking ? "Vérification…" : "Revérifier"}
+              {mcp.checking ? t("mcp.checking") : t("mcp.recheck")}
             </button>
           </div>
           <Show when={mcp.error}>
@@ -79,13 +84,13 @@ export default function McpStatus() {
               each={sorted()}
               fallback={
                 <div class="menu-label">
-                  {mcp.checking ? "Lancement de chaque serveur pour le tester (quelques secondes)…" : "Aucun serveur MCP configuré."}
+                  {mcp.checking ? t("mcp.launching") : t("mcp.none")}
                 </div>
               }
             >
               {(s) => (
                 <div class="mcp-item" title={`${s.target}\n${s.detail}`}>
-                  <span class={`mcp-dot state-${s.state}`} title={STATE_LABEL[s.state]} />
+                  <span class={`mcp-dot state-${s.state}`} title={t(STATE_KEY[s.state])} />
                   <span class="mcp-name">{s.name}</span>
                   <span class="tree-dim mcp-target">{s.target}</span>
                   <Show when={s.state !== "connected"}>
@@ -99,13 +104,13 @@ export default function McpStatus() {
             <div class="menu-sep" />
             <div
               class="menu-item"
-              title="Insère /mcp dans la session Claude active (reconnexion, authentification, activation)"
+              title={t("mcp.manageTitle")}
               onClick={() => {
                 setOpen(false);
                 sendToClaude(state.activeClaude!, "/mcp");
               }}
             >
-              Gérer dans la session Claude <kbd>/mcp</kbd>
+              {t("mcp.manage")} <kbd>/mcp</kbd>
             </div>
           </Show>
         </div>

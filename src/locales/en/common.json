@@ -1,0 +1,41 @@
+{
+  "views": {
+    "files": "Files",
+    "changes": "Changes",
+    "claude": "Claude",
+    "terminal": "Terminal",
+    "problems": "Problems",
+    "history": "History",
+    "search": "Search"
+  },
+  "zones": {
+    "left": "left",
+    "bottom": "bottom",
+    "right": "right"
+  },
+  "actions": {
+    "cancel": "Cancel",
+    "close": "Close",
+    "save": "Save",
+    "delete": "Delete",
+    "rename": "Rename",
+    "create": "Create",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "open": "Open",
+    "copyPath": "Copy path",
+    "copyRelativePath": "Copy relative path"
+  },
+  "time": {
+    "justNow": "just now",
+    "minutesAgo": "{n} min ago",
+    "hoursAgo": "{n} h ago",
+    "yesterday": "yesterday",
+    "daysAgo": "{n} d ago"
+  },
+  "languages": {
+    "auto": "Automatic (system language)",
+    "fr": "Français",
+    "en": "English"
+  }
+}

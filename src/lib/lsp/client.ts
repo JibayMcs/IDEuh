@@ -2,6 +2,7 @@
 // serveurs sans dossier de projet (`rootUri: null`), met les URI en minuscules (chemins
 // faux sous Linux) et envoie tous les documents à tous les serveurs.
 import { monaco } from "../monaco";
+import { lang, t } from "../i18n";
 import * as cv from "./convert";
 import { Connection, type CancellationToken } from "./jsonrpc";
 
@@ -126,7 +127,7 @@ export class LanguageClient {
     this.conn.onLog = (line) => this.host.log(line);
     this.conn.onExit = (code) => {
       this.teardown();
-      if (!this.stopping) this.setStatus({ state: "error", message: `Le serveur s'est arrêté (code ${code ?? "?"})`, progress: undefined });
+      if (!this.stopping) this.setStatus({ state: "error", message: t("lsp.status.exited", { code: code ?? "?" }), progress: undefined });
     };
     this.registerServerHandlers();
 
@@ -135,7 +136,8 @@ export class LanguageClient {
       const result = await this.conn.request("initialize", {
         processId: null,
         clientInfo: { name: "IDEuh", version: "0.1" },
-        locale: "fr",
+        // Messages des serveurs (diagnostics…) dans la langue de l'interface, quand ils la gèrent.
+        locale: lang(),
         rootPath: this.host.root,
         rootUri,
         workspaceFolders: [{ uri: rootUri, name: this.host.root.split("/").pop() }],
@@ -145,7 +147,7 @@ export class LanguageClient {
       this.caps = result?.capabilities ?? {};
       this.conn.notify("initialized", {});
     } catch (e) {
-      this.setStatus({ state: "error", message: `Initialisation impossible : ${e}` });
+      this.setStatus({ state: "error", message: t("lsp.status.initFailed", { error: String(e) }) });
       void this.conn.stop();
       return;
     }
@@ -269,7 +271,7 @@ export class LanguageClient {
       if (model) monaco.editor.setModelMarkers(model, this.owner, p.diagnostics.map(cv.toMarker));
     });
     c.onNotification("window/showMessage", (p: { type: number; message: string }) => {
-      if (p.type <= 2) this.host.notify(`${this.def.name} : ${p.message}`);
+      if (p.type <= 2) this.host.notify(t("lsp.status.serverMessage", { server: this.def.name, message: p.message }));
       this.host.log(p.message);
     });
     c.onNotification("window/logMessage", (p: { message: string }) => this.host.log(p.message));
@@ -279,7 +281,7 @@ export class LanguageClient {
       else {
         const prev = this.progress.get(p.token) ?? "";
         const title = v.title ?? prev.split(" · ")[0] ?? "";
-        const pct = typeof v.percentage === "number" ? ` ${v.percentage} %` : "";
+        const pct = typeof v.percentage === "number" ? ` ${t("lsp.status.percent", { n: v.percentage })}` : "";
         this.progress.set(p.token, [title, v.message].filter(Boolean).join(" · ") + pct);
       }
       this.setStatus({ progress: [...this.progress.values()].pop() });
@@ -293,7 +295,7 @@ export class LanguageClient {
     c.onRequest("workspace/workspaceFolders", () => [{ uri: cv.pathToUri(this.host.root), name: this.host.root.split("/").pop() }]);
     c.onRequest("window/workDoneProgress/create", () => null);
     c.onRequest("window/showMessageRequest", (p: { message: string }) => {
-      this.host.notify(`${this.def.name} : ${p.message}`);
+      this.host.notify(t("lsp.status.serverMessage", { server: this.def.name, message: p.message }));
       return null;
     });
     c.onRequest("window/showDocument", (p: { uri: string; selection?: cv.LspRange }) => {
@@ -593,20 +595,20 @@ export class LanguageClient {
           L.registerRenameProvider(lang, {
             provideRenameEdits: async (model, position, newName, token) => {
               const r = await this.req("textDocument/rename", { textDocument: this.doc(model), position: cv.toPosition(position), newName }, token);
-              if (!r) return { edits: [], rejectReason: "Renommage impossible ici" };
+              if (!r) return { edits: [], rejectReason: t("lsp.rename.impossible") };
               return cv.fromWorkspaceEdit(await this.applyOutsideTabs(r));
             },
             resolveRenameLocation:
               typeof caps.renameProvider === "object" && caps.renameProvider.prepareProvider
                 ? async (model, position, token) => {
                     const r = await this.req("textDocument/prepareRename", { textDocument: this.doc(model), position: cv.toPosition(position) }, token);
-                    if (!r) return { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: "Rien à renommer ici" };
+                    if (!r) return { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
                     if ("start" in r) return { range: cv.fromRange(r), text: model.getValueInRange(cv.fromRange(r)) };
                     if (r.range) return { range: cv.fromRange(r.range), text: r.placeholder ?? model.getValueInRange(cv.fromRange(r.range)) };
                     const word = model.getWordAtPosition(position);
                     return word
                       ? { range: new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn), text: word.word }
-                      : { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: "Rien à renommer ici" };
+                      : { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
                   }
                 : undefined,
           }),

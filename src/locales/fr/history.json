@@ -1,0 +1,14 @@
+{
+  "copyHash": "Copier le hash",
+  "copyMessage": "Copier le message",
+  "newBranchHere": "Nouvelle branche ici…",
+  "revert": "Annuler ce commit (revert)…",
+  "filterPlaceholder": "Filtrer : message, auteur, hash, branche…",
+  "loading": "Chargement…",
+  "noMatch": "Aucun commit ne correspond",
+  "noCommits": "Aucun commit",
+  "unpushed": "Pas encore poussé",
+  "branchFormHint": "Entrée : créer et basculer · Échap : annuler",
+  "older": "Commits plus anciens",
+  "noFiles": "Aucun fichier"
+}

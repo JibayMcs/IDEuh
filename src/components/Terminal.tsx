@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "../lib/api";
+import { t } from "../lib/i18n";
 import { effectiveTheme, monoFontStack, settings } from "../lib/settings";
 import { reportError } from "../lib/store";
 
@@ -115,7 +116,8 @@ export default function Terminal(props: TerminalProps) {
             ptyId = null;
             exited = true;
             const code = ev.data.code;
-            term.write(`\r\n\x1b[90m[processus terminé${code != null ? ` (code ${code})` : ""} - Entrée pour relancer]\x1b[0m\r\n`);
+            const message = code != null ? t("terminal.exitedCode", { code }) : t("terminal.exited");
+            term.write(`\r\n\x1b[90m${message}\x1b[0m\r\n`);
             props.onExit?.(code);
           }
         },
@@ -131,7 +133,7 @@ export default function Terminal(props: TerminalProps) {
       syncPtySize();
     } catch (e) {
       exited = true;
-      term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n\x1b[90m[Entrée pour réessayer]\x1b[0m\r\n`);
+      term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n\x1b[90m${t("terminal.retry")}\x1b[0m\r\n`);
       reportError(e);
     }
   }

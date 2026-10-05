@@ -11,6 +11,7 @@ import {
   pushBranch,
   renameBranch,
 } from "../lib/git";
+import { t } from "../lib/i18n";
 import { state } from "../lib/store";
 
 type Form = { kind: "create"; from: string | null } | { kind: "rename"; old: string };
@@ -20,12 +21,12 @@ function Divergence(props: { ahead?: number; behind?: number }) {
   return (
     <>
       <Show when={props.ahead}>
-        <span class="git-ahead" title={`${props.ahead} commit(s) à pousser`}>
+        <span class="git-ahead" title={t("git.branchMenu.ahead", { count: props.ahead ?? 0 })}>
           ↑{props.ahead}
         </span>
       </Show>
       <Show when={props.behind}>
-        <span class="git-behind" title={`${props.behind} commit(s) à récupérer`}>
+        <span class="git-behind" title={t("git.branchMenu.behind", { count: props.behind ?? 0 })}>
           ↓{props.behind}
         </span>
       </Show>
@@ -49,14 +50,16 @@ export default function BranchMenu() {
         classList={{ on: open() }}
         onClick={() => setOpen(!open())}
         title={
-          state.git.upstream ? `Branche courante, suit ${state.git.upstream}` : "Branche courante (pas de branche distante suivie)"
+          state.git.upstream
+            ? t("git.branchMenu.currentTracking", { upstream: state.git.upstream })
+            : t("git.branchMenu.currentNoUpstream")
         }
       >
         <Show when={gitBusy()} fallback={<span class="branch-icon">⎇</span>}>
           <span class="spin" />
         </Show>
         <Show when={state.git.detached} fallback={state.git.branch}>
-          HEAD détachée ({state.git.branch})
+          {t("git.branchMenu.detached", { name: state.git.branch ?? "" })}
         </Show>
         <Divergence ahead={state.git.ahead} behind={state.git.behind} />
       </button>
@@ -122,25 +125,25 @@ function Menu(props: { onClose: () => void }) {
     <div class="branch-actions">
       <Show when={!p.b.current}>
         <button class="link-btn" onClick={act(() => checkout(p.b.name, p.b.remote))}>
-          {p.b.remote ? "Basculer (suivre)" : "Basculer"}
+          {p.b.remote ? t("git.branchMenu.checkoutTrack") : t("git.branchMenu.checkout")}
         </button>
       </Show>
       <button class="link-btn" onClick={() => startForm({ kind: "create", from: p.b.current ? null : p.b.name })}>
-        Nouvelle branche d'ici…
+        {t("git.branchMenu.newBranchFromHere")}
       </button>
       <Show when={!p.b.current && !state.git.detached}>
         <button class="link-btn" onClick={act(() => merge(p.b.name))}>
-          Fusionner dans {current()}
+          {t("git.branchMenu.mergeInto", { name: current() })}
         </button>
       </Show>
       <Show when={!p.b.remote}>
         <button class="link-btn" onClick={() => startForm({ kind: "rename", old: p.b.name })}>
-          Renommer…
+          {t("git.branchMenu.renameEllipsis")}
         </button>
       </Show>
       <Show when={!p.b.remote && !p.b.current}>
         <button class="link-btn danger" onClick={act(() => deleteBranch(p.b.name))}>
-          Supprimer
+          {t("common.actions.delete")}
         </button>
       </Show>
     </div>
@@ -169,32 +172,33 @@ function Menu(props: { onClose: () => void }) {
   return (
     <div class="menu branch-menu" ref={el}>
       <div class="branch-remote-actions">
-        <button disabled={!!gitBusy()} onClick={act(fetchAll)} title="Récupérer l'état de tous les dépôts distants (git fetch --all --prune)">
-          Fetch
+        <button disabled={!!gitBusy()} onClick={act(fetchAll)} title={t("git.branchMenu.fetchTitle")}>
+          {t("git.branchMenu.fetch")}
         </button>
         <button
           disabled={!!gitBusy() || !state.git.upstream}
           onClick={act(pull)}
-          title={state.git.upstream ? `Récupérer et intégrer ${state.git.upstream}` : "Pas de branche distante suivie"}
+          title={state.git.upstream ? t("git.branchMenu.pullTitle", { upstream: state.git.upstream }) : t("git.branchMenu.noUpstream")}
         >
-          Pull{state.git.behind ? ` ↓${state.git.behind}` : ""}
+          {t("git.branchMenu.pull")}
+          {state.git.behind ? ` ↓${state.git.behind}` : ""}
         </button>
         <button
           disabled={!!gitBusy() || !!state.git.detached}
           onClick={act(() => pushBranch(false))}
-          title={state.git.upstream ? `Pousser vers ${state.git.upstream}` : "Publier la branche sur le dépôt distant"}
+          title={state.git.upstream ? t("git.branchMenu.pushTitle", { upstream: state.git.upstream }) : t("git.branchMenu.publishTitle")}
         >
-          {state.git.upstream ? "Push" : "Publier"}
+          {state.git.upstream ? t("git.branchMenu.push") : t("git.branchMenu.publish")}
           {state.git.ahead ? ` ↑${state.git.ahead}` : ""}
         </button>
         <Show when={state.git.ahead && state.git.behind}>
-          <button class="danger-btn" disabled={!!gitBusy()} onClick={act(() => pushBranch(true))} title="Remplacer la branche distante (--force-with-lease)">
-            Forcer le push
+          <button class="danger-btn" disabled={!!gitBusy()} onClick={act(() => pushBranch(true))} title={t("git.branchMenu.forcePushTitle")}>
+            {t("git.branchMenu.forcePush")}
           </button>
         </Show>
         <span class="spacer" />
         <button class="primary" onClick={() => startForm({ kind: "create", from: null })}>
-          + Branche
+          {t("git.branchMenu.newBranch")}
         </button>
       </div>
 
@@ -203,26 +207,26 @@ function Menu(props: { onClose: () => void }) {
           <div class="branch-form">
             <div class="menu-label">
               {f().kind === "create"
-                ? `Nouvelle branche depuis ${(f() as { from: string | null }).from ?? current()}`
-                : `Renommer ${(f() as { old: string }).old}`}
+                ? t("git.branchMenu.newBranchFrom", { name: (f() as { from: string | null }).from ?? current() })
+                : t("git.branchMenu.renameBranch", { name: (f() as { old: string }).old })}
             </div>
             <div class="stash-form">
               <input
                 type="text"
-                placeholder="nom-de-la-branche"
+                placeholder={t("git.branch.namePlaceholder")}
                 value={name()}
                 ref={(i) => requestAnimationFrame(() => i.select())}
                 onInput={(e) => setName(e.currentTarget.value)}
                 onKeyDown={(e) => e.key === "Enter" && void submit()}
               />
               <button class="primary" disabled={!name().trim()} onClick={() => void submit()}>
-                {f().kind === "create" ? "Créer" : "Renommer"}
+                {f().kind === "create" ? t("common.actions.create") : t("common.actions.rename")}
               </button>
             </div>
             <Show when={f().kind === "create"}>
               <label class="stash-option">
                 <input type="checkbox" checked={switchAfter()} onChange={(e) => setSwitchAfter(e.currentTarget.checked)} />
-                Basculer sur la nouvelle branche
+                {t("git.branchMenu.checkoutNew")}
               </label>
             </Show>
           </div>
@@ -233,26 +237,26 @@ function Menu(props: { onClose: () => void }) {
       <div class="stash-form">
         <input
           type="text"
-          placeholder="Filtrer les branches…"
+          placeholder={t("git.branchMenu.filterPlaceholder")}
           value={filter()}
           ref={(i) => requestAnimationFrame(() => !form() && i.focus())}
           onInput={(e) => setFilter(e.currentTarget.value)}
         />
-        <button class="icon-btn" title="Actualiser" onClick={() => void refetch()}>
+        <button class="icon-btn" title={t("common.actions.refresh")} onClick={() => void refetch()}>
           ⟳
         </button>
       </div>
       <div class="branch-list">
-        <div class="menu-label">Locales</div>
-        <For each={visible(false)} fallback={<div class="menu-label tree-dim">Aucune</div>}>
+        <div class="menu-label">{t("git.branchMenu.local")}</div>
+        <For each={visible(false)} fallback={<div class="menu-label tree-dim">{t("git.branchMenu.none")}</div>}>
           {(b) => <Row b={b} />}
         </For>
         <Show when={visible(true).length}>
-          <div class="menu-label">Distantes</div>
+          <div class="menu-label">{t("git.branchMenu.remote")}</div>
           <For each={visible(true)}>{(b) => <Row b={b} />}</For>
         </Show>
       </div>
-      <div class="menu-label tree-dim">Clic : actions · double-clic : basculer</div>
+      <div class="menu-label tree-dim">{t("git.branchMenu.hint")}</div>
     </div>
   );
 }

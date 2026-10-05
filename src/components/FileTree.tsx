@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { api, type DirEntry } from "../lib/api";
 import { docState } from "../lib/documents";
+import { t } from "../lib/i18n";
 import { dirname } from "../lib/api";
 import {
   cancelTreeEdit,
@@ -90,22 +91,25 @@ function NameInput(props: { value: string }) {
 }
 
 function copy(text: string) {
-  navigator.clipboard.writeText(text).then(() => notify("Copié : " + text), () => notify("Copie impossible"));
+  navigator.clipboard.writeText(text).then(
+    () => notify(t("files.copied", { text })),
+    () => notify(t("files.copyFailed")),
+  );
 }
 
 function entryMenu(entry: DirEntry): MenuItem[] {
   const dir = entry.isDir ? entry.path : dirname(entry.path);
   const root = state.project!.root;
   return [
-    { label: "Nouveau fichier", action: () => startCreate(dir, false) },
-    { label: "Nouveau dossier", action: () => startCreate(dir, true) },
+    { label: t("files.menu.newFile"), action: () => startCreate(dir, false) },
+    { label: t("files.menu.newFolder"), action: () => startCreate(dir, true) },
     "separator",
-    { label: "Mentionner dans Claude", action: () => void mentionInClaude(entry.path) },
-    { label: "Renommer…", action: () => startRename(entry.path) },
-    { label: "Copier le chemin", action: () => copy(entry.path) },
-    { label: "Copier le chemin relatif", action: () => copy(entry.path.slice(root.length + 1)) },
+    { label: t("files.menu.mention"), action: () => void mentionInClaude(entry.path) },
+    { label: t("files.menu.rename"), action: () => startRename(entry.path) },
+    { label: t("common.actions.copyPath"), action: () => copy(entry.path) },
+    { label: t("common.actions.copyRelativePath"), action: () => copy(entry.path.slice(root.length + 1)) },
     "separator",
-    { label: "Supprimer", danger: true, action: () => void trashPath(entry.path, entry.isDir) },
+    { label: t("common.actions.delete"), danger: true, action: () => void trashPath(entry.path, entry.isDir) },
   ];
 }
 
@@ -149,8 +153,8 @@ export default function FileTree(props: { root: string }) {
       class="tree"
       onContextMenu={(e) =>
         showContextMenu(e, [
-          { label: "Nouveau fichier", action: () => startCreate(props.root, false) },
-          { label: "Nouveau dossier", action: () => startCreate(props.root, true) },
+          { label: t("files.menu.newFile"), action: () => startCreate(props.root, false) },
+          { label: t("files.menu.newFolder"), action: () => startCreate(props.root, true) },
         ])
       }
     >

@@ -1,0 +1,95 @@
+{
+  "title": "Préférences",
+  "closeHint": "Fermer (Échap)",
+  "openSettingsFile": "Ouvrir settings.toml",
+  "sections": {
+    "appearance": "Apparence",
+    "editor": "Éditeur",
+    "terminal": "Terminal",
+    "claude": "Claude",
+    "security": "Sécurité",
+    "git": "Git",
+    "files": "Fichiers",
+    "languages": "Langages"
+  },
+  "appearance": {
+    "theme": "Thème",
+    "themeDark": "Sombre",
+    "themeLight": "Clair",
+    "themeSystem": "Système",
+    "language": "Langue",
+    "languageHint": "Language",
+    "uiFontSize": "Taille du texte de l'interface"
+  },
+  "editor": {
+    "fontFamily": "Police",
+    "fontSize": "Taille de police",
+    "lineHeight": "Hauteur de ligne",
+    "lineHeightHint": "en pixels",
+    "tabSize": "Taille des tabulations",
+    "tabSizeHint": "par défaut, si le fichier ne l'impose pas",
+    "wordWrap": "Retour à la ligne automatique",
+    "minimap": "Minimap"
+  },
+  "terminal": {
+    "fontSize": "Taille de police",
+    "shell": "Shell",
+    "shellHint": "vide = $SHELL ; s'applique aux nouveaux terminaux",
+    "scrollback": "Historique",
+    "scrollbackHint": "lignes conservées",
+    "webgl": "Rendu WebGL",
+    "webglHint": "à désactiver si l'affichage est cassé"
+  },
+  "claude": {
+    "binary": "Binaire claude",
+    "binaryHint": "vide = détection automatique",
+    "args": "Options de lancement",
+    "argsHint": "ajoutées à chaque session ; une option (et sa valeur) par ligne, ex. --model sonnet",
+    "bypassArgs": "Options du mode Bypass",
+    "bypassArgsHint": "ajoutées en plus quand le switch Bypass de la barre de titre est actif",
+    "note": "IDEuh gère lui-même --session-id, --resume et --settings (suivi de l'état des sessions). Les sessions ouvertes proposent d'être relancées après un changement.",
+    "resetBypass": "Options Bypass par défaut"
+  },
+  "security": {
+    "bypass": "Bypass des permissions",
+    "bypassHint": "Accès aux fichiers hors du projet, et Claude lancé avec les options du mode Bypass (section Claude). Aussi accessible depuis la barre de titre."
+  },
+  "git": {
+    "commitModel": "Modèle pour les messages de commit",
+    "commitModelHint": "alias (haiku, sonnet, opus) ou identifiant complet ; haiku est le plus rapide",
+    "prompt": "Consignes données à Claude",
+    "promptHint": "IDEuh ajoute les derniers commits du dépôt (pour le style) et le diff des fichiers cochés. Génération par claude -p, sans outils ni MCP, sans conversation enregistrée.",
+    "resetPrompt": "Consignes par défaut"
+  },
+  "files": {
+    "watchExclude": "Exclusions du watcher",
+    "watchExcludeHint": "hors dépôt Git, un dossier par ligne (dans un dépôt, le .gitignore fait foi)"
+  },
+  "languages": {
+    "analysis": "Analyse du code",
+    "analysisHint": "Quand les serveurs de langage (diagnostics, complétion, indexation) tournent",
+    "modeOnDemand": "À la demande (au premier clic dans un fichier)",
+    "modeAuto": "Automatique (dès l'ouverture)",
+    "modeOff": "Désactivée",
+    "idleStop": "Mise en veille",
+    "idleStopHint": "Arrêt d'un serveur sans interaction depuis ce délai, en minutes (0 = jamais)",
+    "introStart": "Serveurs de langage et runtimes installés",
+    "introStrong": "dans IDEuh",
+    "introEnd": "({location}), indépendants de ce qui est installé sur le système. Un serveur détecté sur la machine n'est utilisé que si vous l'activez pour ce langage.",
+    "installed": "Installé · {size}",
+    "notInstalled": "Non installé",
+    "failed": "Échec",
+    "managed": "Géré par IDEuh",
+    "runtime": "runtime",
+    "server": "serveur",
+    "toDownload": "{size} à télécharger",
+    "viaNpm": "via npm",
+    "detected": "Détecté sur le système",
+    "noServer": "Aucun serveur trouvé",
+    "useSystem": "Utiliser le serveur du système au lieu de celui d'IDEuh",
+    "serverPath": "Chemin du serveur",
+    "missingTools": "Outils du projet introuvables (à installer par vous, ils dépendent du projet) :",
+    "uninstallTitle": "Désinstaller le support {name} ?",
+    "uninstallMessage": "Le serveur {name} et les runtimes qu'aucun autre langage n'utilise seront supprimés de la boîte à outils d'IDEuh."
+  }
+}

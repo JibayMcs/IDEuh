@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { api, basename, type FileContent } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
+import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
 import {
   activeTab,
@@ -65,8 +66,8 @@ export default function EditorArea() {
     for (const ed of [editor, diff.getModifiedEditor()]) {
       const touch = (what: string) => () =>
         activateFor(ed.getModel()?.uri.scheme === "file" ? ed.getModel()!.getLanguageId() : undefined, what);
-      ed.onMouseDown(touch("clic dans l'éditeur"));
-      ed.onKeyDown(touch("frappe dans l'éditeur"));
+      ed.onMouseDown(touch("editorClick"));
+      ed.onKeyDown(touch("editorKey"));
     }
     // Fichier déjà affiché : on déplace simplement le curseur.
     setRevealHandler((path, range) => {
@@ -183,7 +184,7 @@ export default function EditorArea() {
     if (state.activeTab !== tab.id) return;
     if (!original || !modified) {
       setMode("none");
-      if (placeholder().kind === "none") setPlaceholder({ kind: "message", text: "Diff indisponible (fichier binaire ou trop volumineux)" });
+      if (placeholder().kind === "none") setPlaceholder({ kind: "message", text: t("editor.diffUnavailable") });
       return;
     }
     setMode("diff");
@@ -207,7 +208,7 @@ export default function EditorArea() {
     if (!original || (!deleted && !working)) {
       setMode("none");
       if (placeholder().kind === "none") {
-        setPlaceholder({ kind: "message", text: "Diff indisponible (fichier binaire ou trop volumineux)" });
+        setPlaceholder({ kind: "message", text: t("editor.diffUnavailable") });
       }
       return;
     }
@@ -308,7 +309,7 @@ export default function EditorArea() {
                 }}
                 onClick={() => {
                 setState("activeTab", tab.id);
-                activateFor(languageFor(tab.path), "clic sur un onglet");
+                activateFor(languageFor(tab.path), "tabClick");
               }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -322,12 +323,12 @@ export default function EditorArea() {
                   <span class="tab-diff">±</span>
                 </Show>
                 <Show when={tab.kind === "commit"}>
-                  <span class="tab-commit" title={`Changements du commit ${tab.rev?.slice(0, 7)}`}>
+                  <span class="tab-commit" title={t("editor.tab.commit", { rev: tab.rev?.slice(0, 7) ?? "" })}>
                     {tab.rev?.slice(0, 7)}
                   </span>
                 </Show>
                 <Show when={tab.kind === "review"}>
-                  <span class="tab-review" title={`Modifications de « ${conversationTitle(tab.conv!)} »`}>
+                  <span class="tab-review" title={t("editor.tab.review", { title: conversationTitle(tab.conv!) })}>
                     ✳
                   </span>
                 </Show>
@@ -335,7 +336,7 @@ export default function EditorArea() {
                 <span
                   class="tab-close"
                   classList={{ dirty: !!docState.dirty[tab.path] }}
-                  title="Fermer"
+                  title={t("common.actions.close")}
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(tab.id);
@@ -352,9 +353,9 @@ export default function EditorArea() {
       <Show when={conflictPath()}>
         {(path) => (
           <div class="banner">
-            Ce fichier a été modifié sur le disque alors que vous avez des modifications non enregistrées.
-            <button onClick={() => void discardAndReload(path())}>Recharger depuis le disque</button>
-            <button onClick={() => setDocState("conflict", path(), false)}>Garder mes modifications</button>
+            {t("editor.conflict.message")}
+            <button onClick={() => void discardAndReload(path())}>{t("editor.conflict.reload")}</button>
+            <button onClick={() => setDocState("conflict", path(), false)}>{t("editor.conflict.keep")}</button>
           </div>
         )}
       </Show>
@@ -370,40 +371,40 @@ export default function EditorArea() {
             <div class="editor-placeholder">
               <div class="shortcuts">
                 <div>
-                  <kbd>Alt</kbd>+<kbd>1</kbd> Explorateur
+                  <kbd>{t("app.keys.alt")}</kbd>+<kbd>1</kbd> {t("editor.shortcuts.explorer")}
                 </div>
                 <div>
-                  <kbd>Alt</kbd>+<kbd>2</kbd> Claude
+                  <kbd>{t("app.keys.alt")}</kbd>+<kbd>2</kbd> {t("common.views.claude")}
                 </div>
                 <div>
-                  <kbd>Alt</kbd>+<kbd>3</kbd> Terminal
+                  <kbd>{t("app.keys.alt")}</kbd>+<kbd>3</kbd> {t("common.views.terminal")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>S</kbd> Enregistrer
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>S</kbd> {t("common.actions.save")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>W</kbd> Fermer l'onglet
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>W</kbd> {t("editor.shortcuts.closeTab")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>P</kbd> Rechercher un fichier
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>P</kbd> {t("editor.shortcuts.findFile")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>T</kbd> Rechercher un symbole
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>T</kbd> {t("editor.shortcuts.findSymbol")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>F</kbd> Rechercher dans les fichiers
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>F</kbd> {t("editor.shortcuts.findInFiles")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>P</kbd> Palette de commandes
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>P</kbd> {t("editor.shortcuts.commandPalette")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd> Nouvelle conversation
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>N</kbd> {t("editor.shortcuts.newConversation")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>T</kbd> Nouveau terminal
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>T</kbd> {t("editor.shortcuts.newTerminal")}
                 </div>
                 <div>
-                  <kbd>Ctrl</kbd>+<kbd>,</kbd> Préférences
+                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>,</kbd> {t("editor.shortcuts.preferences")}
                 </div>
               </div>
             </div>
@@ -421,7 +422,7 @@ export default function EditorArea() {
 function addClaudeAction(ed: monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor) {
   ed.addAction({
     id: "ideuh.sendToClaude",
-    label: "Envoyer à Claude",
+    label: t("editor.sendToClaude"),
     keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyK],
     contextMenuGroupId: "navigation",
     contextMenuOrder: 0,
@@ -445,12 +446,14 @@ function addClaudeAction(ed: monaco.editor.IStandaloneCodeEditor | monaco.editor
 function describeStatus(status: ReturnType<() => (typeof docState.status)[string]> | undefined): string {
   switch (status?.kind) {
     case "binary":
-      return "Fichier binaire - non affiché";
+      return t("editor.binary");
     case "tooLarge":
-      return `Fichier trop volumineux (${(status.size / 1024 / 1024).toFixed(1)} Mo)`;
+      return t("editor.tooLarge", {
+        size: (status.size / 1024 / 1024).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+      });
     case "error":
       return status.message;
     default:
-      return "Chargement…";
+      return t("editor.loading");
   }
 }

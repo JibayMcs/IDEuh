@@ -1,0 +1,12 @@
+{
+  "files": {
+    "newFile": "New File",
+    "collapseAll": "Collapse All"
+  },
+  "edge": {
+    "left": "Left",
+    "right": "Right",
+    "bottom": "Bottom"
+  },
+  "sectionToggle": "Click to collapse, drag to move"
+}

@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { t } from "../lib/i18n";
 import { levelOf, limitLabel, refreshUsage, refreshUsageIfOlder, resetsLabel, usage, worstLimit } from "../lib/usage";
 
 function Bar(props: { percent: number; small?: boolean }) {
@@ -9,10 +10,10 @@ function Bar(props: { percent: number; small?: boolean }) {
   );
 }
 
-const ago = (t?: number) => {
-  if (!t) return "";
-  const s = Math.round((Date.now() - t) / 1000);
-  return s < 60 ? "à l'instant" : `il y a ${Math.round(s / 60)} min`;
+const ago = (at?: number) => {
+  if (!at) return "";
+  const s = Math.round((Date.now() - at) / 1000);
+  return s < 60 ? t("common.time.justNow") : t("common.time.minutesAgo", { n: Math.round(s / 60) });
 };
 
 /**
@@ -29,8 +30,9 @@ export default function UsageBadge() {
   const worst = () => worstLimit();
   const title = () =>
     usage.error
-      ? `Quota Claude indisponible : ${usage.error}`
-      : (usage.data?.limits ?? []).map((l) => `${limitLabel(l.label)} : ${l.percent} %`).join("\n") || "Quota Claude";
+      ? t("usage.unavailable", { error: usage.error })
+      : (usage.data?.limits ?? []).map((l) => t("usage.limitLine", { label: limitLabel(l.label), percent: l.percent })).join("\n") ||
+        t("usage.title");
 
   return (
     <div class="usage-wrap" ref={el}>
@@ -45,11 +47,11 @@ export default function UsageBadge() {
         }}
       >
         <span class="usage-logo">✳</span>
-        <Show when={worst()} fallback={<span class="tree-dim">{usage.loading ? "…" : "quota"}</span>}>
+        <Show when={worst()} fallback={<span class="tree-dim">{usage.loading ? "…" : t("usage.short")}</span>}>
           {(w) => (
             <>
               <Bar percent={w().percent} small />
-              <span class={`usage-pct level-${levelOf(w().percent)}`}>{w().percent} %</span>
+              <span class={`usage-pct level-${levelOf(w().percent)}`}>{t("usage.percent", { percent: w().percent })}</span>
             </>
           )}
         </Show>
@@ -58,11 +60,11 @@ export default function UsageBadge() {
         <div class="menu usage-menu">
           <div class="menu-label usage-head">
             <span>
-              Quota Claude
+              {t("usage.title")}
               <Show when={usage.checkedAt && !usage.loading}> · {ago(usage.checkedAt)}</Show>
             </span>
             <button class="link-btn" disabled={usage.loading} onClick={() => void refreshUsage()}>
-              {usage.loading ? "Actualisation…" : "Actualiser"}
+              {usage.loading ? t("usage.refreshing") : t("common.actions.refresh")}
             </button>
           </div>
           <Show when={usage.error}>
@@ -73,12 +75,12 @@ export default function UsageBadge() {
               <div class="usage-limit">
                 <div class="usage-limit-head">
                   <span>{limitLabel(l.label)}</span>
-                  <span class={`usage-pct level-${levelOf(l.percent)}`}>{l.percent} %</span>
+                  <span class={`usage-pct level-${levelOf(l.percent)}`}>{t("usage.percent", { percent: l.percent })}</span>
                 </div>
                 <Bar percent={l.percent} />
                 <Show when={l.resets}>
                   <div class="tree-dim usage-resets" title={l.resets ?? ""}>
-                    Réinitialisation {resetsLabel(l.resets)}
+                    {t("usage.resets", { when: resetsLabel(l.resets) ?? "" })}
                   </div>
                 </Show>
               </div>
@@ -86,11 +88,11 @@ export default function UsageBadge() {
           </For>
           <Show when={usage.data?.details}>
             <details class="usage-details">
-              <summary>Ce qui pèse sur la consommation (sessions de cette machine)</summary>
+              <summary>{t("usage.details")}</summary>
               <pre>{usage.data!.details}</pre>
             </details>
           </Show>
-          <div class="menu-label tree-dim">Source : /usage de Claude Code (sans requête au modèle)</div>
+          <div class="menu-label tree-dim">{t("usage.source")}</div>
         </div>
       </Show>
     </div>

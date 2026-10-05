@@ -4,6 +4,7 @@
 import { createStore } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Usage } from "./api";
+import { locale, t } from "./i18n";
 
 export const [usage, setUsage] = createStore<{
   data?: Usage;
@@ -48,11 +49,12 @@ export function worstLimit() {
   return limits.reduce<(typeof limits)[number] | undefined>((w, l) => (!w || l.percent > w.percent ? l : w), undefined);
 }
 
-/** « Current week (all models) » → « Semaine · tous modèles ». */
+/** « Current week (all models) » → « Semaine · tous modèles » (libellés de Claude, en anglais). */
 export function limitLabel(label: string): string {
-  if (/^current session$/i.test(label)) return "Session en cours (5 h)";
+  if (/^current session$/i.test(label)) return t("usage.limits.session");
   const week = label.match(/^current week(?: \((.+)\))?$/i);
-  if (week) return week[1] && !/all models/i.test(week[1]) ? `Semaine · ${week[1]}` : "Semaine · tous modèles";
+  if (week)
+    return week[1] && !/all models/i.test(week[1]) ? t("usage.limits.weekModel", { model: week[1] }) : t("usage.limits.weekAll");
   return label;
 }
 
@@ -84,11 +86,12 @@ export function resetsLabel(text: string | null): string | undefined {
   const d = parseResets(text);
   if (!d) return text ?? undefined;
   const minutes = Math.max(0, Math.round((d.getTime() - Date.now()) / 60_000));
-  const time = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-  if (minutes < 60) return `dans ${minutes} min (${time})`;
-  if (minutes < 24 * 60) return `dans ${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} (${time})`;
-  const day = d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
-  return `dans ${Math.round(minutes / 1440)} j (${day} ${time})`;
+  const time = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  if (minutes < 60) return t("usage.in.minutes", { n: minutes, time });
+  if (minutes < 24 * 60)
+    return t("usage.in.hours", { h: Math.floor(minutes / 60), m: String(minutes % 60).padStart(2, "0"), time });
+  const day = d.toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "short" });
+  return t("usage.in.days", { n: Math.round(minutes / 1440), day, time });
 }
 
 /** Couleur selon le niveau : vert, orange au-delà de 60 %, rouge au-delà de 85 %. */

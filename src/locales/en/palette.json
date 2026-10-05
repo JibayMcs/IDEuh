@@ -1,0 +1,63 @@
+{
+  "placeholder": "Command…",
+  "empty": "No commands",
+  "category": {
+    "file": "File",
+    "view": "View",
+    "analysis": "Analysis"
+  },
+  "cmd": {
+    "openFolder": "Open Folder…",
+    "findFile": "Go to File",
+    "findSymbol": "Go to Symbol",
+    "findInFiles": "Find in Files",
+    "closeTab": "Close Tab",
+    "closeAllTabs": "Close All Tabs",
+    "newConversation": "New Conversation",
+    "sendActiveFile": "Send Active File to Claude",
+    "compact": "Compact Active Conversation (/compact)",
+    "recheckMcp": "Recheck MCP Servers",
+    "bypassOn": "Enable Bypass Mode",
+    "bypassOff": "Disable Bypass Mode",
+    "commit": "Commit…",
+    "generateMessage": "Generate Commit Message",
+    "commitAndPush": "Commit and Push",
+    "branches": "Branches: switch, create, merge…",
+    "stash": "Stash: shelve changes",
+    "showHistory": "Show History",
+    "abortMerge": "Abort Merge in Progress",
+    "abortRebase": "Abort Rebase in Progress",
+    "abortCherryPick": "Abort Cherry-Pick in Progress",
+    "abortRevert": "Abort Revert in Progress",
+    "abortOperation": "Abort {operation} in Progress",
+    "showView": "Show {view} Panel",
+    "collapseView": "Collapse {view} Panel",
+    "hideView": "Hide {view} Panel Completely",
+    "resetLayout": "Reset Layout",
+    "toggleLeft": "Toggle Left Area",
+    "toggleBottom": "Toggle Bottom Area",
+    "toggleRight": "Toggle Right Area",
+    "theme": "Theme: {theme}",
+    "preferences": "Preferences",
+    "newTerminal": "New Terminal",
+    "startAnalysis": "Start Analysis ({language})",
+    "sleepAll": "Put All Language Servers to Sleep",
+    "analysisMode": "Analysis Mode: {mode}"
+  },
+  "theme": {
+    "dark": "dark",
+    "light": "light",
+    "system": "system"
+  },
+  "analysisMode": {
+    "on-demand": "on demand",
+    "auto": "automatic",
+    "off": "off"
+  },
+  "quickOpen": {
+    "placeholder": "Search files…",
+    "recent": "Recent Files",
+    "indexing": "Indexing…",
+    "empty": "No files"
+  }
+}

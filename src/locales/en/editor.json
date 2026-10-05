@@ -1,0 +1,32 @@
+{
+  "unsaved": {
+    "title": "Close without saving?",
+    "message": "{path}\n\nUnsaved changes will be lost.",
+    "ok": "Close Without Saving"
+  },
+  "tab": {
+    "commit": "Changes in commit {rev}",
+    "review": "Changes from \"{title}\""
+  },
+  "conflict": {
+    "message": "This file was changed on disk while you have unsaved changes.",
+    "reload": "Reload from Disk",
+    "keep": "Keep My Changes"
+  },
+  "diffUnavailable": "Diff unavailable (binary or too large file)",
+  "binary": "Binary file - not shown",
+  "tooLarge": "File too large ({size} MB)",
+  "loading": "Loading…",
+  "sendToClaude": "Send to Claude",
+  "shortcuts": {
+    "explorer": "Explorer",
+    "closeTab": "Close Tab",
+    "findFile": "Go to File",
+    "findSymbol": "Go to Symbol",
+    "findInFiles": "Find in Files",
+    "commandPalette": "Command Palette",
+    "newConversation": "New Conversation",
+    "newTerminal": "New Terminal",
+    "preferences": "Preferences"
+  }
+}

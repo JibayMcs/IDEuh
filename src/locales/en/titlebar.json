@@ -1,0 +1,42 @@
+{
+  "projectMenu": {
+    "openFolder": "Open Folder…",
+    "recent": "Recent"
+  },
+  "bypass": {
+    "confirmMessage": "File commands will no longer be restricted to the project, and new Claude sessions will be started with {args} (no confirmation before running or changing anything).",
+    "noArgs": "(no options: Preferences > Claude)",
+    "confirmTitle": "Enable permission bypass?",
+    "enable": "Enable",
+    "tooltipOn": "Bypass on: no restrictions (click to turn off)",
+    "tooltipOff": "Permissions on: files restricted to the project, Claude asks for confirmation",
+    "labelOn": "Bypass",
+    "labelOff": "Protected"
+  },
+  "window": {
+    "minimize": "Minimize",
+    "restore": "Restore",
+    "maximize": "Maximize"
+  },
+  "zonePanel": {
+    "left": "Left panel",
+    "bottom": "Bottom panel",
+    "right": "Right panel"
+  },
+  "zoneToggle": "{zone}: {views}",
+  "viewMenu": {
+    "button": "View",
+    "tooltip": "Visible panels",
+    "zone": {
+      "left": "Left area",
+      "bottom": "Bottom area",
+      "right": "Right area"
+    },
+    "reset": "Reset Layout",
+    "resetTitle": "Reset layout?",
+    "resetMessage": "Positions, sizes and hidden panels will return to the default layout.",
+    "resetOk": "Reset",
+    "dragHint": "Drag a panel's title bar to move it."
+  },
+  "preferences": "Preferences ({shortcut})"
+}

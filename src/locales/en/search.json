@@ -1,0 +1,19 @@
+{
+  "rerun": "Search again",
+  "toggleFold": "Collapse / expand all",
+  "placeholder": "Search in files (Ctrl+Shift+F)",
+  "matchCase": "Match case",
+  "wholeWord": "Whole word",
+  "regex": "Regular expression",
+  "filterFiles": "Filter by files",
+  "includePlaceholder": "Files to include (e.g. *.ts, src/**)",
+  "excludePlaceholder": "Files to exclude (e.g. *.min.js, tests/**)",
+  "searching": "Searching… ",
+  "results_one": "{count} result",
+  "results_other": "{count} results",
+  "inFiles_one": " in {count} file",
+  "inFiles_other": " in {count} files",
+  "truncated": " (limit reached, refine your search)",
+  "noResults": "No results",
+  "hint": "Text or regular expression; files ignored by Git are excluded."
+}

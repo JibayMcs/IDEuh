@@ -1,0 +1,95 @@
+{
+  "title": "Preferences",
+  "closeHint": "Close (Esc)",
+  "openSettingsFile": "Open settings.toml",
+  "sections": {
+    "appearance": "Appearance",
+    "editor": "Editor",
+    "terminal": "Terminal",
+    "claude": "Claude",
+    "security": "Security",
+    "git": "Git",
+    "files": "Files",
+    "languages": "Languages"
+  },
+  "appearance": {
+    "theme": "Theme",
+    "themeDark": "Dark",
+    "themeLight": "Light",
+    "themeSystem": "System",
+    "language": "Language",
+    "languageHint": "Langue",
+    "uiFontSize": "UI font size"
+  },
+  "editor": {
+    "fontFamily": "Font",
+    "fontSize": "Font size",
+    "lineHeight": "Line height",
+    "lineHeightHint": "in pixels",
+    "tabSize": "Tab size",
+    "tabSizeHint": "default, unless the file sets its own",
+    "wordWrap": "Word wrap",
+    "minimap": "Minimap"
+  },
+  "terminal": {
+    "fontSize": "Font size",
+    "shell": "Shell",
+    "shellHint": "empty = $SHELL; applies to new terminals",
+    "scrollback": "Scrollback",
+    "scrollbackHint": "lines kept",
+    "webgl": "WebGL rendering",
+    "webglHint": "turn off if the display is broken"
+  },
+  "claude": {
+    "binary": "claude binary",
+    "binaryHint": "empty = auto-detect",
+    "args": "Launch options",
+    "argsHint": "added to every session; one option (and its value) per line, e.g. --model sonnet",
+    "bypassArgs": "Bypass mode options",
+    "bypassArgsHint": "added on top when the Bypass switch in the title bar is on",
+    "note": "IDEuh manages --session-id, --resume and --settings itself (session state tracking). Open sessions offer to restart after a change.",
+    "resetBypass": "Restore default Bypass options"
+  },
+  "security": {
+    "bypass": "Bypass permissions",
+    "bypassHint": "Access to files outside the project, and Claude launched with the Bypass mode options (Claude section). Also available from the title bar."
+  },
+  "git": {
+    "commitModel": "Model for commit messages",
+    "commitModelHint": "alias (haiku, sonnet, opus) or full model ID; haiku is the fastest",
+    "prompt": "Instructions for Claude",
+    "promptHint": "IDEuh adds the latest commits of the repository (for style) and the diff of the checked files. Generated with claude -p, without tools or MCP, and no conversation is saved.",
+    "resetPrompt": "Restore default instructions"
+  },
+  "files": {
+    "watchExclude": "Watcher exclusions",
+    "watchExcludeHint": "outside a Git repository, one folder per line (inside a repository, .gitignore applies)"
+  },
+  "languages": {
+    "analysis": "Code analysis",
+    "analysisHint": "When language servers (diagnostics, completion, indexing) run",
+    "modeOnDemand": "On demand (first click in a file)",
+    "modeAuto": "Automatic (as soon as a file opens)",
+    "modeOff": "Disabled",
+    "idleStop": "Sleep after",
+    "idleStopHint": "Stop a server after this many minutes without interaction (0 = never)",
+    "introStart": "Language servers and runtimes installed",
+    "introStrong": "inside IDEuh",
+    "introEnd": "({location}), independent of what is installed on the system. A server detected on the machine is only used if you enable it for that language.",
+    "installed": "Installed · {size}",
+    "notInstalled": "Not installed",
+    "failed": "Failed",
+    "managed": "Managed by IDEuh",
+    "runtime": "runtime",
+    "server": "server",
+    "toDownload": "{size} to download",
+    "viaNpm": "via npm",
+    "detected": "Detected on the system",
+    "noServer": "No server found",
+    "useSystem": "Use the system server instead of the IDEuh one",
+    "serverPath": "Server path",
+    "missingTools": "Project tools not found (install them yourself, they depend on the project):",
+    "uninstallTitle": "Uninstall {name} support?",
+    "uninstallMessage": "The {name} server and any runtimes no other language uses will be removed from the IDEuh toolbox."
+  }
+}

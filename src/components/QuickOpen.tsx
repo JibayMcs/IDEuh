@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 import { basename, dirname } from "../lib/api";
 import { fuzzySearch, type FuzzyMatch } from "../lib/fuzzy";
+import { t } from "../lib/i18n";
 import { openFile, projectFiles, state } from "../lib/store";
 
 const [open, setOpen] = createSignal(false);
@@ -62,7 +63,7 @@ function QuickOpenDialog() {
     <div class="quick-open">
       <input
         class="qo-input"
-        placeholder="Rechercher un fichier…"
+        placeholder={t("palette.quickOpen.placeholder")}
         value={query()}
         ref={(el) => requestAnimationFrame(() => el.focus())}
         onInput={(e) => {
@@ -80,9 +81,9 @@ function QuickOpenDialog() {
       />
       <div class="qo-list" ref={list}>
         <Show when={!query().trim() && results().length}>
-          <div class="menu-label">Fichiers récents</div>
+          <div class="menu-label">{t("palette.quickOpen.recent")}</div>
         </Show>
-        <For each={results()} fallback={<div class="empty-hint">{files.loading ? "Indexation…" : "Aucun fichier"}</div>}>
+        <For each={results()} fallback={<div class="empty-hint">{files.loading ? t("palette.quickOpen.indexing") : t("palette.quickOpen.empty")}</div>}>
           {(m, i) => {
             const nameStart = m.path.lastIndexOf("/") + 1;
             return (

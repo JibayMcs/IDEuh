@@ -1,0 +1,12 @@
+{
+  "filters": {
+    "errors": "Erreurs",
+    "warnings": "Avertissements",
+    "infos": "Informations et suggestions"
+  },
+  "empty": {
+    "off": "Analyse du code désactivée.",
+    "noServer": "Aucun serveur de langage actif : cliquez dans un fichier pour démarrer l'analyse.",
+    "none": "Aucun problème signalé par les serveurs actifs."
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "saveBeforeRename": "Enregistrez d'abord les fichiers modifiés avant de renommer.",
+  "trash": {
+    "titleFile": "Supprimer le fichier ?",
+    "titleDir": "Supprimer le dossier ?",
+    "message": "{path}\n\nL'élément sera placé dans la corbeille.",
+    "dirty_one": "{count} fichier ouvert avec des modifications non enregistrées sera fermé.",
+    "dirty_other": "{count} fichiers ouverts avec des modifications non enregistrées seront fermés."
+  },
+  "copied": "Copié : {text}",
+  "copyFailed": "Copie impossible",
+  "menu": {
+    "newFile": "Nouveau fichier",
+    "newFolder": "Nouveau dossier",
+    "mention": "Mentionner dans Claude",
+    "rename": "Renommer…"
+  }
+}

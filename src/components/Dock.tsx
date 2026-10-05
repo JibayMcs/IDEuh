@@ -7,6 +7,7 @@
 
 import { createContext, For, type JSX, onMount, Show, useContext } from "solid-js";
 import { insertionIndex, startDrag } from "../lib/drag";
+import { t } from "../lib/i18n";
 import {
   moveView,
   setState,
@@ -29,7 +30,6 @@ import { SearchActions, SearchBody } from "./Search";
 import { TerminalBody, TerminalTabs } from "./TerminalPanel";
 
 interface ViewDef {
-  title: string;
   count?: () => number | undefined;
   /** Contenu de la barre à droite du titre : onglets et/ou actions. */
   bar?: () => JSX.Element;
@@ -40,10 +40,10 @@ function FilesActions() {
   const root = () => state.project!.root;
   return (
     <span class="bar-actions">
-      <button class="icon-btn" title="Nouveau fichier" onClick={() => startCreate(root(), false)}>
+      <button class="icon-btn" title={t("layout.files.newFile")} onClick={() => startCreate(root(), false)}>
         +
       </button>
-      <button class="icon-btn" title="Tout replier" onClick={() => setState("expanded", { [root()]: true })}>
+      <button class="icon-btn" title={t("layout.files.collapseAll")} onClick={() => setState("expanded", { [root()]: true })}>
         ⊟
       </button>
     </span>
@@ -51,21 +51,21 @@ function FilesActions() {
 }
 
 const DEFS: Record<ViewId, ViewDef> = {
-  files: { title: "Files", bar: FilesActions, body: () => <FileTree root={state.project!.root} /> },
+  files: { bar: FilesActions, body: () => <FileTree root={state.project!.root} /> },
   changes: {
-    title: "Changes",
     count: () => state.git.changes.length,
     bar: ChangesActions,
     body: () => <Changes />,
   },
-  claude: { title: "Claude", bar: ClaudeTabs, body: () => <ClaudeBody /> },
-  terminal: { title: "Terminal", bar: TerminalTabs, body: () => <TerminalBody /> },
-  problems: { title: "Problèmes", count: problemsBadge, bar: ProblemsActions, body: () => <ProblemsBody /> },
-  history: { title: "Historique", bar: HistoryActions, body: () => <HistoryBody /> },
-  search: { title: "Recherche", bar: SearchActions, body: () => <SearchBody /> },
+  claude: { bar: ClaudeTabs, body: () => <ClaudeBody /> },
+  terminal: { bar: TerminalTabs, body: () => <TerminalBody /> },
+  problems: { count: problemsBadge, bar: ProblemsActions, body: () => <ProblemsBody /> },
+  history: { bar: HistoryActions, body: () => <HistoryBody /> },
+  search: { bar: SearchActions, body: () => <SearchBody /> },
 };
 
-const ZONE_LABEL: Record<ZoneId, string> = { left: "Gauche", right: "Droite", bottom: "Bas" };
+/** Titre d'un panneau, dans la langue courante. */
+const viewTitle = (view: ViewId) => t(`common.views.${view}`);
 
 type Bodies = Record<ViewId, HTMLElement>;
 const BodiesContext = createContext<Bodies>();
@@ -102,7 +102,7 @@ function createEdges(): HTMLElement[] {
       const el = document.createElement("div");
       el.className = `dock-edge dock-edge-${z}`;
       el.dataset.zone = z;
-      el.textContent = ZONE_LABEL[z];
+      el.textContent = t(`layout.edge.${z}`);
       Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
       return document.body.appendChild(el);
     });
@@ -121,7 +121,7 @@ function startViewDrag(e: PointerEvent, view: ViewId) {
   let target: { zone: ZoneId; index: number } | null = null;
   let edges: HTMLElement[] = [];
   startDrag(e, {
-    label: DEFS[view].title,
+    label: viewTitle(view),
     onStart: () => (edges = createEdges()),
     onMove: (x, y) => {
       const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-zone]");
@@ -205,11 +205,11 @@ function Section(props: { view: ViewId; horizontal: boolean }) {
       <div class="bar" onPointerDown={(e) => startViewDrag(e, props.view)}>
         <span
           class="bar-toggle"
-          title="Cliquer pour replier, glisser pour déplacer"
+          title={t("layout.sectionToggle")}
           onClick={() => toggleCollapsed(props.view)}
         >
           <span class="tree-chevron">{collapsed() ? "▸" : "▾"}</span>
-          <span class="bar-title">{def.title}</span>
+          <span class="bar-title">{viewTitle(props.view)}</span>
           <Show when={def.count?.()}>
             <span class="badge">{def.count!()}</span>
           </Show>

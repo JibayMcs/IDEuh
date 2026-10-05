@@ -1,0 +1,42 @@
+{
+  "projectMenu": {
+    "openFolder": "Ouvrir un dossier…",
+    "recent": "Récents"
+  },
+  "bypass": {
+    "confirmMessage": "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude seront lancées avec {args} (aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit).",
+    "noArgs": "(aucune option : Préférences > Claude)",
+    "confirmTitle": "Activer le bypass des permissions ?",
+    "enable": "Activer",
+    "tooltipOn": "Bypass actif : aucune restriction (cliquer pour désactiver)",
+    "tooltipOff": "Permissions actives : fichiers limités au projet, Claude demande confirmation",
+    "labelOn": "Bypass",
+    "labelOff": "Protégé"
+  },
+  "window": {
+    "minimize": "Réduire",
+    "restore": "Restaurer",
+    "maximize": "Agrandir"
+  },
+  "zonePanel": {
+    "left": "Panneau gauche",
+    "bottom": "Panneau bas",
+    "right": "Panneau droit"
+  },
+  "zoneToggle": "{zone} : {views}",
+  "viewMenu": {
+    "button": "Afficher",
+    "tooltip": "Panneaux affichés",
+    "zone": {
+      "left": "Zone gauche",
+      "bottom": "Zone bas",
+      "right": "Zone droite"
+    },
+    "reset": "Réinitialiser la disposition",
+    "resetTitle": "Réinitialiser la disposition ?",
+    "resetMessage": "Positions, tailles et panneaux masqués reviennent à la disposition par défaut.",
+    "resetOk": "Réinitialiser",
+    "dragHint": "Glisser la barre d'un panneau pour le déplacer."
+  },
+  "preferences": "Préférences ({shortcut})"
+}

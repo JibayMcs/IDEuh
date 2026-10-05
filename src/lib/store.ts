@@ -19,6 +19,7 @@ import { checkMcp, resetMcp } from "./mcp";
 import { lspDidSave, lspFilesChanged, markUserIntent, setLspBridge, startLsp } from "./lsp/manager";
 import type { monaco } from "./monaco";
 import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from "./documents";
+import { t } from "./i18n";
 
 export interface Tab {
   id: string;
@@ -218,6 +219,16 @@ export function reportError(e: unknown) {
   notify(String(e));
 }
 
+const KEY_NAMES: Record<string, string> = { ctrl: "ctrl", shift: "shift", alt: "alt", enter: "enter" };
+
+/** Raccourci à afficher (« Ctrl+Shift+F » → « Ctrl+Maj+F » en français). */
+export function shortcutLabel(combo: string): string {
+  return combo
+    .split(/\+(?=.)/)
+    .map((k) => (KEY_NAMES[k.toLowerCase()] ? t(`app.keys.${KEY_NAMES[k.toLowerCase()]}`) : k))
+    .join("+");
+}
+
 // ---------------------------------------------------------------------------
 // Projet
 // ---------------------------------------------------------------------------
@@ -326,7 +337,7 @@ export async function openProject(path: string) {
 }
 
 export async function pickProject() {
-  const dir = await openDialog({ directory: true, multiple: false, title: "Ouvrir un dossier" });
+  const dir = await openDialog({ directory: true, multiple: false, title: t("app.openFolder") });
   if (typeof dir === "string") await openProject(dir);
 }
 
@@ -393,11 +404,11 @@ export async function closeTab(id: string) {
   if (!tab) return;
   const lastView = !state.tabs.some((t) => t.id !== id && t.path === tab.path);
   if (lastView && docState.dirty[tab.path]) {
-    const discard = await ask(`${tab.path}\n\nLes modifications non enregistrées seront perdues.`, {
-      title: "Fermer sans enregistrer ?",
+    const discard = await ask(t("editor.unsaved.message", { path: tab.path }), {
+      title: t("editor.unsaved.title"),
       kind: "warning",
-      okLabel: "Fermer sans enregistrer",
-      cancelLabel: "Annuler",
+      okLabel: t("editor.unsaved.ok"),
+      cancelLabel: t("common.actions.cancel"),
     });
     if (!discard) return;
   }
@@ -464,7 +475,7 @@ export async function commitTreeEdit(name: string) {
       if (name === basename(edit.path)) return;
       // Les modèles Monaco sont liés au chemin : on refuse plutôt que de perdre des modifications.
       if (openPaths().some((p) => isUnder(p, edit.path) && docState.dirty[p])) {
-        notify("Enregistrez d'abord les fichiers modifiés avant de renommer.");
+        notify(t("files.saveBeforeRename"));
         return;
       }
       const newPath = await api.fsRename(edit.path, name);
@@ -494,9 +505,13 @@ function remapTabs(oldBase: string, newBase: string) {
 export async function trashPath(path: string, isDir: boolean) {
   const dirty = openPaths().filter((p) => isUnder(p, path) && docState.dirty[p]);
   const ok = await ask(
-    `${path}\n\nL'élément sera placé dans la corbeille.` +
-      (dirty.length ? `\n${dirty.length} fichier(s) ouvert(s) avec des modifications non enregistrées seront fermés.` : ""),
-    { title: isDir ? "Supprimer le dossier ?" : "Supprimer le fichier ?", kind: "warning", okLabel: "Supprimer", cancelLabel: "Annuler" },
+    t("files.trash.message", { path }) + (dirty.length ? "\n" + t("files.trash.dirty", { count: dirty.length }) : ""),
+    {
+      title: isDir ? t("files.trash.titleDir") : t("files.trash.titleFile"),
+      kind: "warning",
+      okLabel: t("common.actions.delete"),
+      cancelLabel: t("common.actions.cancel"),
+    },
   );
   if (!ok) return;
   try {
@@ -599,7 +614,7 @@ export function visibleConversations(): Conversation[] {
 }
 
 export function conversationTitle(id: string): string {
-  return state.conversations.find((c) => c.id === id)?.title ?? "Nouvelle conversation";
+  return state.conversations.find((c) => c.id === id)?.title ?? t("app.newConversation");
 }
 
 // ---------------------------------------------------------------------------
@@ -794,7 +809,7 @@ setLspBridge({
   notify,
 });
 
-listen<string>("settings:error", ({ payload }) => notify(`Réglages non appliqués : ${payload}`));
+listen<string>("settings:error", ({ payload }) => notify(t("app.settingsError", { error: payload })));
 
 let convTimer: number | undefined;
 listen("conversations:changed", () => {

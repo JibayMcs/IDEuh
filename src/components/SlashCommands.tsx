@@ -2,7 +2,8 @@ import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show
 import { Portal } from "solid-js/web";
 import { api } from "../lib/api";
 import { sendToClaude } from "../lib/claude";
-import { SLASH_COMMANDS, type SlashCommand } from "../lib/slashCommands";
+import { t } from "../lib/i18n";
+import { slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { conversationTitle, state } from "../lib/store";
 
 /** Minuscules sans accents, pour chercher « resume » dans « Résume ». */
@@ -10,7 +11,17 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").to
 
 interface Section {
   title: string;
+  /** Commandes de l'utilisateur, du projet et des plugins. */
+  mine: boolean;
   items: SlashCommand[];
+}
+
+/** Provenance envoyée par le backend (« utilisateur », « projet », « plugin X »), traduite. */
+function sourceLabel(source: string): string {
+  if (source === "utilisateur") return t("slash.sources.user");
+  if (source === "projet") return t("slash.sources.project");
+  const plugin = source.match(/^plugin (.+)$/);
+  return plugin ? t("slash.sources.plugin", { name: plugin[1] }) : source;
 }
 
 function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
@@ -33,12 +44,13 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
       args: c.argumentHint ?? undefined,
       description: c.description,
       kind: c.kind === "skill" ? "skill" : "commande",
-      category: c.source,
+      category: sourceLabel(c.source),
     }));
-    for (const [title, all] of [["Vos commandes et skills", mine] as const, ...groupBy(SLASH_COMMANDS)]) {
+    const groups = [[t("slash.ui.mine"), mine, true] as const, ...groupBy(slashCommands()).map(([title, all]) => [title, all, false] as const)];
+    for (const [title, all, isMine] of groups) {
       // Les commandes dont le nom correspond passent avant celles trouvées par la description.
       const items = all.filter(match).sort((a, b) => (q ? Number(!fold(a.name).startsWith(q)) - Number(!fold(b.name).startsWith(q)) : 0));
-      if (items.length) out.push({ title, items });
+      if (items.length) out.push({ title, mine: isMine, items });
     }
     return out;
   });
@@ -73,7 +85,7 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
     <div class="slash-sheet" ref={el} style={{ top: `${props.anchor.bottom + 2}px`, left: `${left}px`, width: `${width}px` }}>
       <input
         class="qo-input"
-        placeholder="Filtrer les commandes slash…"
+        placeholder={t("slash.ui.filter")}
         value={query()}
         ref={(i) => requestAnimationFrame(() => i.focus())}
         onInput={(e) => {
@@ -90,12 +102,12 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
         }}
       />
       <div class="slash-target">
-        <Show when={target()} fallback="Aucune session Claude ouverte : la liste est consultable, l'insertion est désactivée.">
-          Un clic insère la commande dans « {conversationTitle(target()!)} », sans la valider.
+        <Show when={target()} fallback={t("slash.ui.noTarget")}>
+          {t("slash.ui.target", { title: conversationTitle(target()!) })}
         </Show>
       </div>
       <div class="slash-list" ref={list}>
-        <For each={sections()} fallback={<div class="empty-hint">Aucune commande ne correspond.</div>}>
+        <For each={sections()} fallback={<div class="empty-hint">{t("slash.ui.empty")}</div>}>
           {(section) => (
             <>
               <div class="slash-section">{section.title}</div>
@@ -113,8 +125,8 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
                       <Show when={c.args}>
                         <span class="slash-args">{c.args}</span>
                       </Show>
-                      <Show when={c.kind !== "commande" || section.title.startsWith("Vos")}>
-                        <span class="slash-kind">{section.title.startsWith("Vos") ? c.category : c.kind}</span>
+                      <Show when={c.kind !== "commande" || section.mine}>
+                        <span class="slash-kind">{section.mine ? c.category : c.kind}</span>
                       </Show>
                       <span class="slash-desc" title={c.description}>
                         {c.description}
@@ -127,7 +139,9 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
           )}
         </For>
       </div>
-      <div class="slash-foot tree-dim">Commandes de Claude Code 2.1.289 (code.claude.com/docs/en/commands). Toutes ne sont pas proposées selon l'abonnement.</div>
+      <div class="slash-foot tree-dim">
+        {t("slash.ui.footer", { version: "2.1.289", url: "code.claude.com/docs/en/commands" })}
+      </div>
     </div>
   );
 }
@@ -146,7 +160,7 @@ export default function SlashCommandsButton() {
       <button
         class="icon-btn slash-btn"
         classList={{ on: !!anchor() }}
-        title="Commandes slash de Claude (aide-mémoire)"
+        title={t("slash.ui.button")}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => setAnchor(anchor() ? null : e.currentTarget.getBoundingClientRect())}
       >

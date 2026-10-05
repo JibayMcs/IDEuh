@@ -2,11 +2,13 @@ import { createResource, createSignal, For, onCleanup, onMount, Show } from "sol
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "../lib/api";
+import { t } from "../lib/i18n";
 import { settings, updateSettings } from "../lib/settings";
 import {
   openProject,
   pickProject,
   reportError,
+  shortcutLabel,
   state,
   resetLayout,
   setViewHidden,
@@ -40,11 +42,11 @@ function ProjectMenu(props: { onClose: () => void }) {
           void pickProject();
         }}
       >
-        Ouvrir un dossier… <kbd>Ctrl+O</kbd>
+        {t("titlebar.projectMenu.openFolder")} <kbd>{shortcutLabel("Ctrl+O")}</kbd>
       </div>
       <Show when={others().length}>
         <div class="menu-sep" />
-        <div class="menu-label">Récents</div>
+        <div class="menu-label">{t("titlebar.projectMenu.recent")}</div>
         <For each={others()}>
           {(p) => (
             <div
@@ -71,10 +73,15 @@ function BypassSwitch() {
     const enable = !settings.security.bypassPermissions;
     if (enable) {
       const ok = await ask(
-        "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude " +
-          `seront lancées avec ${settings.claude.bypassArgs.join(" ") || "(aucune option : Préférences > Claude)"} ` +
-          "(aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit).",
-        { title: "Activer le bypass des permissions ?", kind: "warning", okLabel: "Activer", cancelLabel: "Annuler" },
+        t("titlebar.bypass.confirmMessage", {
+          args: settings.claude.bypassArgs.join(" ") || t("titlebar.bypass.noArgs"),
+        }),
+        {
+          title: t("titlebar.bypass.confirmTitle"),
+          kind: "warning",
+          okLabel: t("titlebar.bypass.enable"),
+          cancelLabel: t("common.actions.cancel"),
+        },
       );
       if (!ok) return;
     }
@@ -88,12 +95,12 @@ function BypassSwitch() {
       onClick={() => void toggle()}
       title={
         settings.security.bypassPermissions
-          ? "Bypass actif : aucune restriction (cliquer pour désactiver)"
-          : "Permissions actives : fichiers limités au projet, Claude demande confirmation"
+          ? t("titlebar.bypass.tooltipOn")
+          : t("titlebar.bypass.tooltipOff")
       }
     >
       <span class="bypass-dot" />
-      {settings.security.bypassPermissions ? "Bypass" : "Protégé"}
+      {settings.security.bypassPermissions ? t("titlebar.bypass.labelOn") : t("titlebar.bypass.labelOff")}
     </button>
   );
 }
@@ -108,14 +115,14 @@ function WindowControls() {
 
   return (
     <div class="window-controls">
-      <button class="win-btn" title="Réduire" onClick={() => void appWindow.minimize()}>
+      <button class="win-btn" title={t("titlebar.window.minimize")} onClick={() => void appWindow.minimize()}>
         <svg viewBox="0 0 10 10">
           <path d="M1 5h8" />
         </svg>
       </button>
       <button
         class="win-btn"
-        title={maximized() ? "Restaurer" : "Agrandir"}
+        title={maximized() ? t("titlebar.window.restore") : t("titlebar.window.maximize")}
         onClick={() => void appWindow.toggleMaximize()}
       >
         <Show
@@ -132,7 +139,7 @@ function WindowControls() {
           </svg>
         </Show>
       </button>
-      <button class="win-btn close" title="Fermer" onClick={() => void appWindow.close()}>
+      <button class="win-btn close" title={t("common.actions.close")} onClick={() => void appWindow.close()}>
         <svg viewBox="0 0 10 10">
           <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" />
         </svg>
@@ -141,16 +148,8 @@ function WindowControls() {
   );
 }
 
-const ZONE_NAME: Record<ZoneId, string> = { left: "Panneau gauche", bottom: "Panneau bas", right: "Panneau droit" };
-const VIEW_NAME: Record<ViewId, string> = {
-  files: "Files",
-  changes: "Changes",
-  claude: "Claude",
-  terminal: "Terminal",
-  problems: "Problèmes",
-  history: "Historique",
-  search: "Recherche",
-};
+const zoneName = (zone: ZoneId) => t(`titlebar.zonePanel.${zone}`);
+const viewName = (view: ViewId) => t(`common.views.${view}`);
 const ZONE_FILL: Record<ZoneId, { x: number; y: number; width: number; height: number }> = {
   left: { x: 1.5, y: 2.5, width: 4.5, height: 11 },
   bottom: { x: 1.5, y: 9, width: 13, height: 4.5 },
@@ -167,9 +166,7 @@ function ZoneToggle(props: { zone: ZoneId }) {
         class="toggle"
         classList={{ on: zoneShown(props.zone) }}
         onClick={() => togglePanel(SHOW[props.zone])}
-        title={`${ZONE_NAME[props.zone]} : ${views()
-          .map((v) => VIEW_NAME[v])
-          .join(", ")}`}
+        title={t("titlebar.zoneToggle", { zone: zoneName(props.zone), views: views().map(viewName).join(", ") })}
       >
         <svg viewBox="0 0 16 16">
           <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
@@ -180,8 +177,7 @@ function ZoneToggle(props: { zone: ZoneId }) {
   );
 }
 
-const ZONE_SHORT: Record<ZoneId, string> = { left: "gauche", bottom: "bas", right: "droite" };
-const VIEW_KEY: Partial<Record<ViewId, string>> = { files: "Alt+1", claude: "Alt+2", terminal: "Alt+3", search: "Ctrl+Maj+F" };
+const VIEW_KEY: Partial<Record<ViewId, string>> = { files: "Alt+1", claude: "Alt+2", terminal: "Alt+3", search: "Ctrl+Shift+F" };
 
 /** Menu Afficher : masquer / réafficher chaque panneau, réinitialiser la disposition. */
 function ViewMenu() {
@@ -194,22 +190,22 @@ function ViewMenu() {
 
   return (
     <div class="view-menu-wrap" ref={el}>
-      <button class="titlebar-btn" classList={{ on: open() }} onClick={() => setOpen(!open())} title="Panneaux affichés">
-        Afficher <span class="caret">▾</span>
+      <button class="titlebar-btn" classList={{ on: open() }} onClick={() => setOpen(!open())} title={t("titlebar.viewMenu.tooltip")}>
+        {t("titlebar.viewMenu.button")} <span class="caret">▾</span>
       </button>
       <Show when={open()}>
         <div class="menu view-menu">
           <For each={zones}>
             {(zone) => (
               <Show when={state.layout.zones[zone].length}>
-                <div class="menu-label">Zone {ZONE_SHORT[zone]}</div>
+                <div class="menu-label">{t(`titlebar.viewMenu.zone.${zone}`)}</div>
                 <For each={state.layout.zones[zone]}>
                   {(view) => (
                     <div class="menu-item view-item" onClick={() => setViewHidden(view, !state.layout.hidden[view])}>
                       <span class="view-check">{state.layout.hidden[view] ? "" : "✓"}</span>
-                      <span class="view-name">{VIEW_NAME[view]}</span>
+                      <span class="view-name">{viewName(view)}</span>
                       <Show when={VIEW_KEY[view]}>
-                        <kbd>{VIEW_KEY[view]}</kbd>
+                        <kbd>{shortcutLabel(VIEW_KEY[view]!)}</kbd>
                       </Show>
                     </div>
                   )}
@@ -222,17 +218,17 @@ function ViewMenu() {
             class="menu-item"
             onClick={async () => {
               setOpen(false);
-              const ok = await ask("Positions, tailles et panneaux masqués reviennent à la disposition par défaut.", {
-                title: "Réinitialiser la disposition ?",
-                okLabel: "Réinitialiser",
-                cancelLabel: "Annuler",
+              const ok = await ask(t("titlebar.viewMenu.resetMessage"), {
+                title: t("titlebar.viewMenu.resetTitle"),
+                okLabel: t("titlebar.viewMenu.resetOk"),
+                cancelLabel: t("common.actions.cancel"),
               });
               if (ok) resetLayout();
             }}
           >
-            Réinitialiser la disposition
+            {t("titlebar.viewMenu.reset")}
           </div>
-          <div class="menu-label tree-dim">Glisser la barre d'un panneau pour le déplacer.</div>
+          <div class="menu-label tree-dim">{t("titlebar.viewMenu.dragHint")}</div>
         </div>
       </Show>
     </div>
@@ -283,7 +279,7 @@ export default function TitleBar() {
           <ZoneToggle zone="bottom" />
           <ZoneToggle zone="right" />
         </Show>
-        <button class="toggle" onClick={() => openPreferences()} title="Préférences (Ctrl+,)">
+        <button class="toggle" onClick={() => openPreferences()} title={t("titlebar.preferences", { shortcut: shortcutLabel("Ctrl+,") })}>
           <svg viewBox="0 0 16 16">
             <circle cx="8" cy="8" r="2.2" />
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />

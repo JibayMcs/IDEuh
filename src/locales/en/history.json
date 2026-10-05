@@ -1,0 +1,14 @@
+{
+  "copyHash": "Copy Hash",
+  "copyMessage": "Copy Message",
+  "newBranchHere": "New Branch Here…",
+  "revert": "Revert Commit…",
+  "filterPlaceholder": "Filter: message, author, hash, branch…",
+  "loading": "Loading…",
+  "noMatch": "No matching commits",
+  "noCommits": "No commits",
+  "unpushed": "Not pushed yet",
+  "branchFormHint": "Enter: create and checkout · Esc: cancel",
+  "older": "Older commits",
+  "noFiles": "No files"
+}

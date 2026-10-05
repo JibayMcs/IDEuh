@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { DEFAULT_BYPASS_ARGS, DEFAULT_COMMIT_PROMPT, saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
+import { t } from "../lib/i18n";
 import { openFile, reportError, state } from "../lib/store";
 import LanguagesSection from "./LanguagesSection";
 
@@ -74,91 +75,92 @@ function PreferencesDialog() {
   onMount(() => window.addEventListener("keydown", onKey));
   onCleanup(() => window.removeEventListener("keydown", onKey));
 
-  const sections = [
-    ["appearance", "Apparence"],
-    ["editor", "Éditeur"],
-    ["terminal", "Terminal"],
-    ["claude", "Claude"],
-    ["security", "Sécurité"],
-    ["git", "Git"],
-    ["files", "Fichiers"],
-    ["languages", "Langages"],
-  ] as const;
+  const sections = ["appearance", "editor", "terminal", "claude", "security", "git", "files", "languages"] as const;
 
   return (
     <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
       <div class="modal prefs">
         <header class="modal-header">
-          <span>Préférences</span>
-          <button class="icon-btn" onClick={() => setOpen(false)} title="Fermer (Échap)">
+          <span>{t("prefs.title")}</span>
+          <button class="icon-btn" onClick={() => setOpen(false)} title={t("prefs.closeHint")}>
             ×
           </button>
         </header>
         <div class="prefs-body">
           <nav class="prefs-nav">
             <For each={sections}>
-              {([id, label]) => (
+              {(id) => (
                 <div class="prefs-nav-item" classList={{ active: section() === id }} onClick={() => setSection(id)}>
-                  {label}
+                  {t(`prefs.sections.${id}`)}
                 </div>
               )}
             </For>
           </nav>
           <div class="prefs-content">
             <Show when={section() === "appearance"}>
-              <Row label="Thème">
+              <Row label={t("prefs.appearance.theme")}>
                 <select value={draft.appearance.theme} onChange={(e) => setDraft("appearance", "theme", e.currentTarget.value as Settings["appearance"]["theme"])}>
-                  <option value="dark">Sombre</option>
-                  <option value="light">Clair</option>
-                  <option value="system">Système</option>
+                  <option value="dark">{t("prefs.appearance.themeDark")}</option>
+                  <option value="light">{t("prefs.appearance.themeLight")}</option>
+                  <option value="system">{t("prefs.appearance.themeSystem")}</option>
                 </select>
               </Row>
-              <Row label="Taille du texte de l'interface">
+              <Row label={t("prefs.appearance.language")} hint={t("prefs.appearance.languageHint")}>
+                <select
+                  value={draft.appearance.language}
+                  onChange={(e) => setDraft("appearance", "language", e.currentTarget.value as Settings["appearance"]["language"])}
+                >
+                  <option value="auto">{t("common.languages.auto")}</option>
+                  <option value="fr">{t("common.languages.fr")}</option>
+                  <option value="en">{t("common.languages.en")}</option>
+                </select>
+              </Row>
+              <Row label={t("prefs.appearance.uiFontSize")}>
                 <input type="number" min="10" max="20" value={draft.appearance.uiFontSize} onInput={(e) => setDraft("appearance", "uiFontSize", num(e.currentTarget.value, 13))} />
               </Row>
             </Show>
 
             <Show when={section() === "editor"}>
-              <Row label="Police">
+              <Row label={t("prefs.editor.fontFamily")}>
                 <input type="text" value={draft.editor.fontFamily} onInput={(e) => setDraft("editor", "fontFamily", e.currentTarget.value)} />
               </Row>
-              <Row label="Taille de police">
+              <Row label={t("prefs.editor.fontSize")}>
                 <input type="number" min="8" max="32" value={draft.editor.fontSize} onInput={(e) => setDraft("editor", "fontSize", num(e.currentTarget.value, 13))} />
               </Row>
-              <Row label="Hauteur de ligne" hint="en pixels">
+              <Row label={t("prefs.editor.lineHeight")} hint={t("prefs.editor.lineHeightHint")}>
                 <input type="number" min="10" max="48" value={draft.editor.lineHeight} onInput={(e) => setDraft("editor", "lineHeight", num(e.currentTarget.value, 20))} />
               </Row>
-              <Row label="Taille des tabulations" hint="par défaut, si le fichier ne l'impose pas">
+              <Row label={t("prefs.editor.tabSize")} hint={t("prefs.editor.tabSizeHint")}>
                 <input type="number" min="1" max="8" value={draft.editor.tabSize} onInput={(e) => setDraft("editor", "tabSize", num(e.currentTarget.value, 4))} />
               </Row>
-              <Row label="Retour à la ligne automatique">
+              <Row label={t("prefs.editor.wordWrap")}>
                 <input type="checkbox" checked={draft.editor.wordWrap} onChange={(e) => setDraft("editor", "wordWrap", e.currentTarget.checked)} />
               </Row>
-              <Row label="Minimap">
+              <Row label={t("prefs.editor.minimap")}>
                 <input type="checkbox" checked={draft.editor.minimap} onChange={(e) => setDraft("editor", "minimap", e.currentTarget.checked)} />
               </Row>
             </Show>
 
             <Show when={section() === "terminal"}>
-              <Row label="Taille de police">
+              <Row label={t("prefs.terminal.fontSize")}>
                 <input type="number" min="8" max="32" value={draft.terminal.fontSize} onInput={(e) => setDraft("terminal", "fontSize", num(e.currentTarget.value, 13))} />
               </Row>
-              <Row label="Shell" hint="vide = $SHELL ; s'applique aux nouveaux terminaux">
+              <Row label={t("prefs.terminal.shell")} hint={t("prefs.terminal.shellHint")}>
                 <input type="text" placeholder="/bin/zsh" value={draft.terminal.shell} onInput={(e) => setDraft("terminal", "shell", e.currentTarget.value)} />
               </Row>
-              <Row label="Historique" hint="lignes conservées">
+              <Row label={t("prefs.terminal.scrollback")} hint={t("prefs.terminal.scrollbackHint")}>
                 <input type="number" min="1000" step="1000" value={draft.terminal.scrollback} onInput={(e) => setDraft("terminal", "scrollback", num(e.currentTarget.value, 10000))} />
               </Row>
-              <Row label="Rendu WebGL" hint="à désactiver si l'affichage est cassé">
+              <Row label={t("prefs.terminal.webgl")} hint={t("prefs.terminal.webglHint")}>
                 <input type="checkbox" checked={draft.terminal.webgl} onChange={(e) => setDraft("terminal", "webgl", e.currentTarget.checked)} />
               </Row>
             </Show>
 
             <Show when={section() === "claude"}>
-              <Row label="Binaire claude" hint="vide = détection automatique">
+              <Row label={t("prefs.claude.binary")} hint={t("prefs.claude.binaryHint")}>
                 <input type="text" placeholder="~/.local/bin/claude" value={draft.claude.binary} onInput={(e) => setDraft("claude", "binary", e.currentTarget.value)} />
               </Row>
-              <Row label="Options de lancement" hint="ajoutées à chaque session ; une option (et sa valeur) par ligne, ex. --model sonnet">
+              <Row label={t("prefs.claude.args")} hint={t("prefs.claude.argsHint")}>
                 <LinesField
                   rows={4}
                   placeholder={"--model sonnet\n--effort high"}
@@ -166,21 +168,20 @@ function PreferencesDialog() {
                   onChange={(v) => setDraft("claude", "args", v)}
                 />
               </Row>
-              <Row label="Options du mode Bypass" hint="ajoutées en plus quand le switch Bypass de la barre de titre est actif">
+              <Row label={t("prefs.claude.bypassArgs")} hint={t("prefs.claude.bypassArgsHint")}>
                 <LinesField rows={3} value={draft.claude.bypassArgs} onChange={(v) => setDraft("claude", "bypassArgs", v)} />
               </Row>
               <div class="pref-note">
                 <code>{commandPreview(false)}</code>
                 <code class="bypass">{commandPreview(true)}</code>
                 <span>
-                  IDEuh gère lui-même --session-id, --resume et --settings (suivi de l'état des sessions). Les sessions ouvertes
-                  proposent d'être relancées après un changement.{" "}
+                  {t("prefs.claude.note")}{" "}
                   <button
                     class="link-btn"
                     disabled={JSON.stringify(draft.claude.bypassArgs) === JSON.stringify(DEFAULT_BYPASS_ARGS)}
                     onClick={() => setDraft("claude", "bypassArgs", [...DEFAULT_BYPASS_ARGS])}
                   >
-                    Options Bypass par défaut
+                    {t("prefs.claude.resetBypass")}
                   </button>
                 </span>
               </div>
@@ -188,15 +189,15 @@ function PreferencesDialog() {
 
             <Show when={section() === "security"}>
               <Row
-                label="Bypass des permissions"
-                hint="Accès aux fichiers hors du projet, et Claude lancé avec les options du mode Bypass (section Claude). Aussi accessible depuis la barre de titre."
+                label={t("prefs.security.bypass")}
+                hint={t("prefs.security.bypassHint")}
               >
                 <input type="checkbox" checked={draft.security.bypassPermissions} onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)} />
               </Row>
             </Show>
 
             <Show when={section() === "git"}>
-              <Row label="Modèle pour les messages de commit" hint="alias (haiku, sonnet, opus) ou identifiant complet ; haiku est le plus rapide">
+              <Row label={t("prefs.git.commitModel")} hint={t("prefs.git.commitModelHint")}>
                 <input
                   type="text"
                   list="ideuh-models"
@@ -212,11 +213,8 @@ function PreferencesDialog() {
               </Row>
               <div class="pref-block">
                 <div class="pref-label">
-                  Consignes données à Claude
-                  <span class="pref-hint">
-                    IDEuh ajoute les derniers commits du dépôt (pour le style) et le diff des fichiers cochés. Génération par
-                    claude -p, sans outils ni MCP, sans conversation enregistrée.
-                  </span>
+                  {t("prefs.git.prompt")}
+                  <span class="pref-hint">{t("prefs.git.promptHint")}</span>
                 </div>
                 <textarea
                   class="pref-prompt"
@@ -229,23 +227,23 @@ function PreferencesDialog() {
                   disabled={draft.git.commitPrompt === DEFAULT_COMMIT_PROMPT}
                   onClick={() => setDraft("git", "commitPrompt", DEFAULT_COMMIT_PROMPT)}
                 >
-                  Consignes par défaut
+                  {t("prefs.git.resetPrompt")}
                 </button>
               </div>
             </Show>
 
             <Show when={section() === "languages"}>
-              <Row label="Analyse du code" hint="Quand les serveurs de langage (diagnostics, complétion, indexation) tournent">
+              <Row label={t("prefs.languages.analysis")} hint={t("prefs.languages.analysisHint")}>
                 <select
                   value={draft.analysis.mode}
                   onChange={(e) => setDraft("analysis", "mode", e.currentTarget.value as Settings["analysis"]["mode"])}
                 >
-                  <option value="on-demand">À la demande (au premier clic dans un fichier)</option>
-                  <option value="auto">Automatique (dès l'ouverture)</option>
-                  <option value="off">Désactivée</option>
+                  <option value="on-demand">{t("prefs.languages.modeOnDemand")}</option>
+                  <option value="auto">{t("prefs.languages.modeAuto")}</option>
+                  <option value="off">{t("prefs.languages.modeOff")}</option>
                 </select>
               </Row>
-              <Row label="Mise en veille" hint="Arrêt d'un serveur sans interaction depuis ce délai, en minutes (0 = jamais)">
+              <Row label={t("prefs.languages.idleStop")} hint={t("prefs.languages.idleStopHint")}>
                 <input
                   type="number"
                   min="0"
@@ -261,7 +259,7 @@ function PreferencesDialog() {
             </Show>
 
             <Show when={section() === "files"}>
-              <Row label="Exclusions du watcher" hint="hors dépôt Git, un dossier par ligne (dans un dépôt, le .gitignore fait foi)">
+              <Row label={t("prefs.files.watchExclude")} hint={t("prefs.files.watchExcludeHint")}>
                 <LinesField rows={6} value={draft.files.watchExclude} onChange={(v) => setDraft("files", "watchExclude", v)} />
               </Row>
             </Show>
@@ -277,13 +275,13 @@ function PreferencesDialog() {
                 openFile(settingsPath());
               }}
             >
-              Ouvrir settings.toml
+              {t("prefs.openSettingsFile")}
             </button>
           </Show>
           <span class="spacer" />
-          <button onClick={() => setOpen(false)}>Annuler</button>
+          <button onClick={() => setOpen(false)}>{t("common.actions.cancel")}</button>
           <button class="primary" onClick={() => void save()}>
-            Enregistrer
+            {t("common.actions.save")}
           </button>
         </footer>
       </div>

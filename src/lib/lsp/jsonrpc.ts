@@ -1,6 +1,7 @@
 // JSON-RPC 2.0 sur le relais Tauri (src-tauri/src/lsp.rs) : requêtes avec réponse,
 // notifications, et requêtes venant du serveur.
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { t } from "../i18n";
 
 type LspEvent = { kind: "message"; data: string } | { kind: "log"; data: string } | { kind: "exit"; data: { code: number | null } };
 
@@ -61,7 +62,7 @@ export class Connection {
     if (ev.kind === "log") return this.onLog(ev.data);
     if (ev.kind === "exit") {
       this.closed = true;
-      for (const p of this.pending.values()) p.reject(new Error("serveur arrêté"));
+      for (const p of this.pending.values()) p.reject(new Error(t("lsp.status.serverStopped")));
       this.pending.clear();
       return this.onExit(ev.data.code);
     }
@@ -69,7 +70,7 @@ export class Connection {
     try {
       msg = JSON.parse(ev.data);
     } catch {
-      return this.onLog(`message illisible : ${ev.data.slice(0, 200)}`);
+      return this.onLog(t("lsp.log.unreadable", { data: ev.data.slice(0, 200) }));
     }
     if ("id" in msg && msg.method === undefined) {
       const p = this.pending.get(msg.id);
@@ -102,7 +103,7 @@ export class Connection {
   }
 
   request<T = any>(method: string, params?: unknown, token?: CancellationToken): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("serveur arrêté"));
+    if (this.closed) return Promise.reject(new Error(t("lsp.status.serverStopped")));
     if (token?.isCancellationRequested) return Promise.resolve(null as T);
     const id = this.nextId++;
     const promise = new Promise<T>((resolve, reject) => {

@@ -5,6 +5,7 @@ import { createEffect, createRoot, on } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { api } from "../api";
+import { locale, t } from "../i18n";
 import { openDocument } from "../documents";
 import { monaco } from "../monaco";
 import { settings } from "../settings";
@@ -84,7 +85,11 @@ let root: string | null = null;
 let modelListener: monaco.IDisposable | null = null;
 
 export const formatSize = (bytes: number | null | undefined) =>
-  bytes == null ? "?" : bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} Go` : `${Math.round(bytes / 1024 ** 2)} Mo`;
+  bytes == null
+    ? "?"
+    : bytes >= 1024 ** 3
+      ? t("lsp.size.gb", { n: (bytes / 1024 ** 3).toLocaleString(locale(), { maximumFractionDigits: 1 }) })
+      : t("lsp.size.mb", { n: Math.round(bytes / 1024 ** 2) });
 
 export function languageForMonaco(monacoId: string): LanguageStatus | undefined {
   return lsp.languages.find((l) => l.monaco.includes(monacoId));
@@ -148,9 +153,16 @@ export function isRunning(id: string): boolean {
   return clients.has(id);
 }
 
+/**
+ * Raisons de démarrage connues (clés `lsp.reason.*`), traduites au moment d'écrire le journal.
+ * Tout autre texte passé comme raison est repris tel quel.
+ */
+const REASONS = new Set(["fileInteraction", "autoOpen", "menuStart", "restart", "symbolSearch", "editorClick", "editorKey", "tabClick", "commandPalette"]);
+const reasonText = (reason: string) => (REASONS.has(reason) ? t(`lsp.reason.${reason}`) : reason);
+
 function startClient(l: LanguageStatus, reason: string) {
   if (!root || clients.has(l.id) || settings.analysis.mode === "off") return;
-  log(l.id, `Démarrage du serveur : ${reason}`);
+  log(l.id, t("lsp.log.starting", { reason: reasonText(reason) }));
   lastActivity.set(l.id, Date.now());
   const client = new LanguageClient({ id: l.id, name: l.name, monaco: l.monaco }, hostFor(l.id));
   clients.set(l.id, client);
@@ -170,14 +182,15 @@ async function stopClient(id: string, message: string) {
 function ensureFor(model: monaco.editor.ITextModel) {
   if (model.uri.scheme !== "file" || settings.analysis.mode !== "auto") return;
   const l = languageForMonaco(model.getLanguageId());
-  if (l && canStart(l)) startClient(l, "mode automatique, fichier ouvert");
+  if (l && canStart(l)) startClient(l, "autoOpen");
 }
 
 /**
  * L'utilisateur interagit avec un fichier (clic, frappe) : on démarre l'analyse de son
  * langage si besoin (mode « à la demande ») et on repousse sa mise en veille.
+ * `reason` : identifiant de raison connu (voir REASONS) ou texte déjà traduit, pour le journal.
  */
-export function activateFor(monacoId: string | undefined, reason = "interaction avec un fichier") {
+export function activateFor(monacoId: string | undefined, reason = "fileInteraction") {
   if (!monacoId || settings.analysis.mode === "off") return;
   const l = languageForMonaco(monacoId);
   if (!l) return;
@@ -192,7 +205,7 @@ export function markUserIntent(path: string) {
 
 /** L'éditeur affiche le fichier : si son ouverture venait de l'utilisateur, on active l'analyse. */
 export function consumeUserIntent(path: string, monacoId: string) {
-  if (userIntents.delete(path)) activateFor(monacoId, `ouverture de ${path.split("/").pop()} par l'utilisateur`);
+  if (userIntents.delete(path)) activateFor(monacoId, t("lsp.reason.userOpen", { file: path.split("/").pop() ?? path }));
 }
 
 /** Menu de l'indicateur : démarrer tout de suite, ou mettre en veille. */
@@ -200,12 +213,12 @@ export function startLanguageNow(id: string) {
   const l = lsp.languages.find((x) => x.id === id);
   if (l && canStart(l)) {
     lastActivity.set(id, Date.now());
-    startClient(l, "« Démarrer l'analyse » (menu)");
+    startClient(l, "menuStart");
   }
 }
 
 export function sleepLanguage(id: string) {
-  void stopClient(id, "En veille : cliquez ou tapez dans un fichier pour relancer l'analyse");
+  void stopClient(id, t("lsp.status.sleeping"));
 }
 
 // Mise en veille des serveurs sans interaction depuis `idle_stop_minutes`.
@@ -215,7 +228,7 @@ setInterval(() => {
   const limit = Date.now() - minutes * 60_000;
   for (const id of [...clients.keys()]) {
     if ((lastActivity.get(id) ?? 0) < limit) {
-      void stopClient(id, `En veille après ${minutes} min sans activité : cliquez ou tapez dans un fichier pour relancer`);
+      void stopClient(id, t("lsp.status.idleTimeout", { minutes }));
     }
   }
 }, 30_000);
@@ -255,7 +268,7 @@ export async function restartLanguage(id: string) {
   await refreshToolchain();
   const l = lsp.languages.find((x) => x.id === id);
   if (l && canStart(l) && monaco.editor.getModels().some((m) => m.uri.scheme === "file" && l.monaco.includes(m.getLanguageId()))) {
-    startClient(l, "redémarrage");
+    startClient(l, "restart");
   }
 }
 
@@ -263,7 +276,7 @@ export async function installLanguage(id: string) {
   const l = lsp.languages.find((x) => x.id === id);
   if (!l || lsp.installing[id]) return;
   const names = Object.fromEntries(l.components.map((c) => [c.id, c.name]));
-  setLsp("installing", id, { text: "Préparation…" });
+  setLsp("installing", id, { text: t("lsp.install.preparing") });
   const channel = new Channel<InstallEvent>();
   channel.onmessage = (ev) => {
     const name = names[ev.component] ?? ev.component;
@@ -272,11 +285,11 @@ export async function installLanguage(id: string) {
       setLsp("installing", id, {
         component: ev.component,
         ratio,
-        text: `Téléchargement de ${name}… ${formatSize(ev.received)} / ${formatSize(ev.total)}`,
+        text: t("lsp.install.downloading", { name, received: formatSize(ev.received), total: formatSize(ev.total) }),
       });
-    } else if (ev.phase === "extract") setLsp("installing", id, { component: ev.component, text: `Extraction de ${name}…` });
+    } else if (ev.phase === "extract") setLsp("installing", id, { component: ev.component, text: t("lsp.install.extracting", { name }) });
     else if (ev.phase === "setup") {
-      setLsp("installing", id, { component: ev.component, ratio: undefined, text: `Installation de ${name}…` });
+      setLsp("installing", id, { component: ev.component, ratio: undefined, text: t("lsp.install.installing", { name }) });
       log(id, ev.line);
     }
   };
@@ -285,7 +298,7 @@ export async function installLanguage(id: string) {
     setLsp("installing", id, undefined!);
     await restartLanguage(id);
   } catch (e) {
-    setLsp("installing", id, { text: "Échec de l'installation", error: String(e) });
+    setLsp("installing", id, { text: t("lsp.install.failed"), error: String(e) });
   }
 }
 
@@ -340,7 +353,7 @@ createRoot(() => {
       (mode, before) => {
         if (before === undefined || !root) return;
         if (mode === "off") {
-          for (const id of [...clients.keys()]) void stopClient(id, "Analyse désactivée");
+          for (const id of [...clients.keys()]) void stopClient(id, t("lsp.status.disabled"));
         } else if (mode === "auto") {
           for (const m of monaco.editor.getModels()) ensureFor(m);
         }

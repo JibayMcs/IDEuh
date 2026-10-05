@@ -1,6 +1,7 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { api, basename, dirname, type Conversation, type TouchedFile } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
+import { locale, t } from "../lib/i18n";
 import {
   hideConversation,
   newConversation,
@@ -29,11 +30,11 @@ export const activeConversation = () => state.conversations.find((c) => c.id ===
 
 function relativeTime(iso: string): string {
   const diff = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (diff < 60) return "à l'instant";
-  if (diff < 3600) return `il y a ${Math.floor(diff / 60)} min`;
-  if (diff < 86400) return `il y a ${Math.floor(diff / 3600)} h`;
-  if (diff < 7 * 86400) return `il y a ${Math.floor(diff / 86400)} j`;
-  return new Date(iso).toLocaleDateString();
+  if (diff < 60) return t("common.time.justNow");
+  if (diff < 3600) return t("common.time.minutesAgo", { n: Math.floor(diff / 60) });
+  if (diff < 86400) return t("common.time.hoursAgo", { n: Math.floor(diff / 3600) });
+  if (diff < 7 * 86400) return t("common.time.daysAgo", { n: Math.floor(diff / 86400) });
+  return new Date(iso).toLocaleDateString(locale());
 }
 
 /** Fichiers modifiés par la conversation ; un clic ouvre le diff « avant la conversation ». */
@@ -43,7 +44,7 @@ function ConversationFiles(props: { conv: Conversation }) {
   return (
     <div class="conv-files">
       <Show when={!files.loading || files.latest} fallback={<div class="empty-hint">…</div>}>
-        <For each={files.latest} fallback={<div class="empty-hint">Aucun fichier modifié</div>}>
+        <For each={files.latest} fallback={<div class="empty-hint">{t("claude.conversations.noFiles")}</div>}>
           {(f) => {
             const rel = f.inProject ? f.path.slice(root().length + 1) : f.path;
             const letter = !f.exists ? "D" : f.created ? "A" : "M";
@@ -53,7 +54,7 @@ function ConversationFiles(props: { conv: Conversation }) {
                 class={`tree-row git-${kind}`}
                 classList={{ active: state.activeTab === tabId("review", f.path, props.conv.id) }}
                 onClick={() => openReview(props.conv.id, f.path)}
-                title={`${f.path}\nDiff avant la conversation / maintenant`}
+                title={`${f.path}\n${t("claude.conversations.diffTitle")}`}
               >
                 <span class={`change-letter git-${kind}`}>{letter}</span>
                 <span class="tree-name">{basename(rel)}</span>
@@ -85,11 +86,11 @@ function ConversationRow(props: { conv: Conversation }) {
         classList={{ active: state.activeClaude === props.conv.id, external: !props.conv.tracked }}
         onClick={() => !editing() && openClaude(props.conv.id)}
         onDblClick={() => setEditing(true)}
-        title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n(session lancée hors d'IDEuh)`}
+        title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n${t("claude.conversations.external")}`}
       >
         <span
           class="tree-chevron conv-chevron"
-          title={props.conv.hasTranscript ? "Fichiers modifiés par cette conversation" : undefined}
+          title={props.conv.hasTranscript ? t("claude.conversations.filesTitle") : undefined}
           onClick={(e) => {
             e.stopPropagation();
             if (props.conv.hasTranscript) setShowFiles(!showFiles());
@@ -133,7 +134,7 @@ function ConversationRow(props: { conv: Conversation }) {
         <span class="row-actions">
           <button
             class="icon-btn"
-            title="Renommer"
+            title={t("common.actions.rename")}
             onClick={(e) => {
               e.stopPropagation();
               setEditing(true);
@@ -143,7 +144,7 @@ function ConversationRow(props: { conv: Conversation }) {
           </button>
           <button
             class="icon-btn"
-            title="Masquer (le transcript Claude est conservé)"
+            title={t("claude.conversations.hide")}
             onClick={(e) => {
               e.stopPropagation();
               void hideConversation(props.conv.id);
@@ -165,12 +166,12 @@ export function ConversationsBar(props: { collapsed: boolean; onToggle: () => vo
   return (
     <div class="bar sub-bar" onClick={props.onToggle}>
       <span class="tree-chevron">{props.collapsed ? "▸" : "▾"}</span>
-      <span class="bar-title">Conversations</span>
+      <span class="bar-title">{t("claude.conversations.title")}</span>
       <Show when={visibleConversations().length}>
         <span class="badge">{visibleConversations().length}</span>
       </Show>
       <span class="bar-actions" onClick={(e) => e.stopPropagation()}>
-        <button class="icon-btn" title="Nouvelle conversation (Ctrl+Maj+N)" onClick={() => void newConversation()}>
+        <button class="icon-btn" title={t("claude.newConversationTitle")} onClick={() => void newConversation()}>
           +
         </button>
       </span>
@@ -181,7 +182,7 @@ export function ConversationsBar(props: { collapsed: boolean; onToggle: () => vo
 export function ConversationsList() {
   return (
     <div class="conversations-list">
-      <Show when={visibleConversations().length} fallback={<div class="empty-hint">Aucune conversation</div>}>
+      <Show when={visibleConversations().length} fallback={<div class="empty-hint">{t("claude.conversations.empty")}</div>}>
         <For each={visibleConversations()}>{(c) => <ConversationRow conv={c} />}</For>
       </Show>
     </div>

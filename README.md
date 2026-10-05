@@ -52,6 +52,12 @@ Clic droit dans l'explorateur : créer, renommer, supprimer (vers la corbeille),
 
 `~/.config/ideuh/settings.toml`, documenté clé par clé, rechargé à chaud quand on l'édite à la main. Aussi éditable depuis l'écran Préférences (`Ctrl+,`) : thème (sombre, clair, système), polices, shell, rendu WebGL des terminaux, binaire et options de lancement de `claude`, exclusions du watcher.
 
+## Langue
+
+Interface en français ou en anglais : Préférences > Apparence > Langue (`[appearance] language` : `"auto"` = langue du système, `"fr"`, `"en"`), appliquée à chaud. Les messages d'erreur du backend et `settings.toml` restent en français.
+
+Traductions dans `src/locales/<langue>/<domaine>.json` (clé `domaine.chemin`, ex. `git.commit.button`), lues par `t()` (`src/lib/i18n.ts`) avec paramètres `{nom}` et pluriels (`_one` / `_other`). `npm run i18n:check` vérifie que les deux langues ont les mêmes clés et que toutes les clés utilisées existent.
+
 ## Sécurité et bypass
 
 Par défaut, les commandes fichiers sont limitées au projet ouvert (et au dossier des réglages) ; les sessions Claude demandent les permissions normalement.

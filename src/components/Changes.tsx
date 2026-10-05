@@ -9,7 +9,7 @@ import {
   generating,
   gitBusy,
   isChecked,
-  operationLabel,
+  operationBanner,
   rollback,
   setAmend,
   setChecked,
@@ -17,6 +17,7 @@ import {
   stashAction,
   stashPush,
 } from "../lib/git";
+import { locale, t } from "../lib/i18n";
 import { mentionInClaude, openDiff, openFile, showView, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 import { activeConversation, useTouchedFiles } from "./Conversations";
@@ -31,14 +32,6 @@ const KIND_LETTER: Record<ChangeKind, string> = {
   conflicted: "C",
 };
 
-const KIND_LABEL: Record<ChangeKind, string> = {
-  modified: "modifié",
-  added: "ajouté",
-  deleted: "supprimé",
-  renamed: "renommé",
-  untracked: "nouveau fichier",
-  conflicted: "en conflit",
-};
 
 let messageInput: HTMLTextAreaElement | undefined;
 
@@ -72,32 +65,28 @@ export function Changes() {
 
   const menu = (e: MouseEvent, c: FileChange) =>
     showContextMenu(e, [
-      { label: "Voir le diff", action: () => openDiff(c.path) },
-      ...(c.kind === "deleted" ? [] : [{ label: "Ouvrir le fichier", action: () => openFile(c.path) }]),
-      { label: "Envoyer à Claude", action: () => void mentionInClaude(c.path) },
+      { label: t("git.changes.showDiff"), action: () => openDiff(c.path) },
+      ...(c.kind === "deleted" ? [] : [{ label: t("git.changes.openFile"), action: () => openFile(c.path) }]),
+      { label: t("git.changes.sendToClaude"), action: () => void mentionInClaude(c.path) },
       "separator",
-      { label: "Copier le chemin relatif", action: () => void navigator.clipboard.writeText(c.relPath) },
+      { label: t("common.actions.copyRelativePath"), action: () => void navigator.clipboard.writeText(c.relPath) },
       "separator",
       {
-        label: "Annuler les modifications…",
+        label: t("git.changes.rollback"),
         danger: true,
         action: () => void rollback(c.oldPath ? [c.path, c.oldPath] : [c.path]),
       },
     ]);
 
   return (
-    <Show when={state.git.isRepo} fallback={<div class="empty-hint">Pas un dépôt Git</div>}>
+    <Show when={state.git.isRepo} fallback={<div class="empty-hint">{t("git.notRepo")}</div>}>
       <div class="changes">
         <Show when={state.git.operation}>
           {(op) => (
             <div class="banner changes-banner">
-              <span>
-                {op() === "merge"
-                  ? "Fusion en cours : résolvez les conflits (C), puis committez."
-                  : `${operationLabel(op())[0].toUpperCase()}${operationLabel(op()).slice(1)} en cours.`}
-              </span>
+              <span>{operationBanner(op())}</span>
               <Show when={op() !== "bisect"}>
-                <button onClick={() => void abortOperation()}>Abandonner</button>
+                <button onClick={() => void abortOperation()}>{t("git.abort.button")}</button>
               </Show>
             </div>
           )}
@@ -107,7 +96,7 @@ export function Changes() {
             when={changes().length}
             fallback={
               <div class="empty-hint">
-                {filterByConversation() && activeConversation() ? "Aucune modification de cette conversation" : "Aucune modification"}
+                {filterByConversation() && activeConversation() ? t("git.changes.noChangesInConversation") : t("git.changes.noChanges")}
               </div>
             }
           >
@@ -120,7 +109,7 @@ export function Changes() {
                 onChange={toggleAll}
               />
               <span class="tree-dim">
-                {checkedCount()} / {changes().length} fichier{changes().length > 1 ? "s" : ""} à committer
+                {t("git.changes.filesToCommit", { checked: checkedCount(), count: changes().length })}
               </span>
             </div>
             <For each={changes()}>
@@ -130,7 +119,7 @@ export function Changes() {
                   classList={{ active: state.activeTab === `diff:${c.path}`, unchecked: !isChecked(c.path) }}
                   onClick={() => openDiff(c.path)}
                   onContextMenu={(e) => menu(e, c)}
-                  title={`${c.relPath} : ${KIND_LABEL[c.kind]}${c.staged ? " (indexé)" : ""}`}
+                  title={`${c.relPath} : ${t(`git.kinds.${c.kind}`)}${c.staged ? t("git.kinds.staged") : ""}`}
                 >
                   <input
                     type="checkbox"
@@ -160,7 +149,7 @@ function CommitBox(props: { checked: number }) {
       <textarea
         ref={messageInput}
         class="commit-message"
-        placeholder={generating() ? "Claude rédige le message…" : "Message de commit (Ctrl+Entrée pour committer)"}
+        placeholder={generating() ? t("git.commit.generatingPlaceholder") : t("git.commit.placeholder")}
         value={draft.message}
         disabled={generating()}
         onInput={(e) => setDraft("message", e.currentTarget.value)}
@@ -172,15 +161,15 @@ function CommitBox(props: { checked: number }) {
         }}
       />
       <div class="commit-tools">
-        <label class="commit-amend" title="Modifier le dernier commit (message et/ou fichiers cochés)">
+        <label class="commit-amend" title={t("git.commit.amendTitle")}>
           <input type="checkbox" checked={draft.amend} onChange={(e) => void setAmend(e.currentTarget.checked)} />
-          Amend
+          {t("git.commit.amend")}
         </label>
         <Show
           when={!generating()}
           fallback={
-            <button class="commit-generate" onClick={cancelGeneration} title="Arrêter la génération">
-              <span class="spin" /> Annuler
+            <button class="commit-generate" onClick={cancelGeneration} title={t("git.commit.stopGenerating")}>
+              <span class="spin" /> {t("common.actions.cancel")}
             </button>
           }
         >
@@ -188,23 +177,23 @@ function CommitBox(props: { checked: number }) {
             class="commit-generate"
             disabled={busy()}
             onClick={() => void generateMessage()}
-            title="Rédiger le message avec Claude à partir du diff des fichiers cochés"
+            title={t("git.commit.generateTitle")}
           >
-            ✳ Générer
+            {t("git.commit.generate")}
           </button>
         </Show>
-        <button class="icon-btn" title="Modèle et consignes de génération (Préférences > Git)" onClick={() => openPreferences("git")}>
+        <button class="icon-btn" title={t("git.commit.settingsTitle")} onClick={() => openPreferences("git")}>
           <svg class="cog" viewBox="0 0 16 16">
             <circle cx="8" cy="8" r="2.2" />
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />
           </svg>
         </button>
         <span class="spacer" />
-        <button disabled={!canCommit()} onClick={() => void commit(true)} title="Commit puis push (Ctrl+Maj+Entrée)">
-          Commit et push
+        <button disabled={!canCommit()} onClick={() => void commit(true)} title={t("git.commit.commitAndPushTitle")}>
+          {t("git.commit.commitAndPush")}
         </button>
         <button class="primary" disabled={!canCommit()} onClick={() => void commit(false)}>
-          {draft.amend ? "Amend" : "Commit"}
+          {draft.amend ? t("git.commit.amend") : t("git.commit.commit")}
         </button>
       </div>
       <Show when={gitBusy()}>
@@ -226,8 +215,8 @@ export function ChangesActions() {
         classList={{ on: filterByConversation() }}
         title={
           activeConversation()
-            ? `Ne montrer que les fichiers modifiés par « ${activeConversation()!.title} »`
-            : "Filtrer sur la conversation Claude active (aucune ouverte)"
+            ? t("git.changes.filterConversation", { title: activeConversation()!.title })
+            : t("git.changes.filterNoConversation")
         }
         onClick={() => {
           const v = !filterByConversation();
@@ -249,7 +238,7 @@ function StashButton() {
       <button
         class="icon-btn"
         classList={{ on: open() }}
-        title={`Stash${state.git.stashes ? ` (${state.git.stashes})` : ""} : mettre de côté / réappliquer des modifications`}
+        title={t("git.stash.buttonTitle", { suffix: state.git.stashes ? ` (${state.git.stashes})` : "" })}
         onClick={() => setOpen(!open())}
       >
         <svg class="cog" viewBox="0 0 16 16">
@@ -287,36 +276,36 @@ function StashMenu(props: { onClose: () => void }) {
 
   return (
     <div class="menu stash-menu" ref={el}>
-      <div class="menu-label">Mettre de côté les modifications en cours</div>
+      <div class="menu-label">{t("git.stash.menuTitle")}</div>
       <div class="stash-form">
         <input
           type="text"
-          placeholder="Description (facultatif)"
+          placeholder={t("git.stash.descriptionPlaceholder")}
           value={message()}
           onInput={(e) => setMessage(e.currentTarget.value)}
           onKeyDown={(e) => e.key === "Enter" && void push()}
         />
         <button class="primary" disabled={!state.git.changes.length || !!gitBusy()} onClick={() => void push()}>
-          Stash
+          {t("git.stash.stash")}
         </button>
       </div>
       <label class="stash-option">
         <input type="checkbox" checked={untracked()} onChange={(e) => setUntracked(e.currentTarget.checked)} />
-        Inclure les nouveaux fichiers
+        {t("git.stash.includeUntracked")}
       </label>
       <div class="menu-sep" />
-      <For each={list()} fallback={<div class="menu-label">Aucun stash</div>}>
+      <For each={list()} fallback={<div class="menu-label">{t("git.stash.empty")}</div>}>
         {(s) => (
           <div class="stash-item" title={s.message}>
             <span class="stash-msg">{s.message.replace(/^On [^:]+: /, "")}</span>
-            <span class="tree-dim">{new Date(s.time * 1000).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}</span>
-            <button class="link-btn" title="Appliquer et retirer de la liste" onClick={() => void stashAction(s.index, "pop")}>
-              Réappliquer
+            <span class="tree-dim">{new Date(s.time * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" })}</span>
+            <button class="link-btn" title={t("git.stash.popTitle")} onClick={() => void stashAction(s.index, "pop")}>
+              {t("git.stash.pop")}
             </button>
-            <button class="link-btn" title="Appliquer en gardant le stash" onClick={() => void stashAction(s.index, "apply")}>
-              Appliquer
+            <button class="link-btn" title={t("git.stash.applyTitle")} onClick={() => void stashAction(s.index, "apply")}>
+              {t("git.stash.apply")}
             </button>
-            <button class="link-btn danger" title="Supprimer" onClick={() => void stashAction(s.index, "drop")}>
+            <button class="link-btn danger" title={t("common.actions.delete")} onClick={() => void stashAction(s.index, "drop")}>
               ×
             </button>
           </div>

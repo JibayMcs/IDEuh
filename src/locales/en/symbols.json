@@ -1,0 +1,10 @@
+{
+  "placeholder": "Search for a symbol in the project…",
+  "hint": {
+    "off": "Code analysis is disabled: symbol search needs the language servers.",
+    "noServer": "No active language server: open or click in a file to start analysis.",
+    "typeName": "Type the name of a class, method or function…",
+    "searching": "Searching…",
+    "none": "No symbols found."
+  }
+}

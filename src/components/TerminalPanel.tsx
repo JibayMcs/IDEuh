@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { startTabDrag } from "../lib/drag";
+import { t } from "../lib/i18n";
 import { addTerminal, closeTerminal, moveItem, setState, state, viewVisible } from "../lib/store";
 import Terminal from "./Terminal";
 
@@ -18,17 +19,17 @@ export function TerminalTabs() {
               onPointerDown={(e) => {
                 e.stopPropagation();
                 startTabDrag(e, {
-                  label: `Terminal ${i() + 1}`,
+                  label: t("terminal.tab", { n: i() + 1 }),
                   from: i(),
                   onReorder: (from, to) => setState("terminals", (t) => moveItem(t, from, to)),
                 });
               }}
               onMouseDown={(e) => e.button === 1 && closeTerminal(id)}
             >
-              <span class="tab-name">Terminal {i() + 1}</span>
+              <span class="tab-name">{t("terminal.tab", { n: i() + 1 })}</span>
               <span
                 class="tab-close"
-                title="Fermer"
+                title={t("common.actions.close")}
                 onClick={(e) => {
                   e.stopPropagation();
                   closeTerminal(id);
@@ -38,7 +39,7 @@ export function TerminalTabs() {
           )}
         </For>
       </div>
-      <button class="icon-btn" title="Nouveau terminal (Ctrl+Maj+T)" onClick={addTerminal}>
+      <button class="icon-btn" title={t("terminal.newTitle")} onClick={addTerminal}>
         +
       </button>
     </>
@@ -60,7 +61,7 @@ export function TerminalBody() {
       </For>
       <Show when={!state.terminals.length}>
         <div class="claude-empty">
-          <button onClick={addTerminal}>Nouveau terminal</button>
+          <button onClick={addTerminal}>{t("terminal.new")}</button>
         </div>
       </Show>
     </div>

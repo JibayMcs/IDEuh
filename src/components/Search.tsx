@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
 import { basename, dirname } from "../lib/api";
+import { t } from "../lib/i18n";
 import { openAt, selectedText, showView, state } from "../lib/store";
 
 interface SearchMatch {
@@ -91,12 +92,12 @@ function Toggle(props: { on: boolean; title: string; label: string; onClick: () 
 export function SearchActions() {
   return (
     <span class="bar-actions">
-      <button class="icon-btn" title="Relancer la recherche" onClick={() => run()}>
+      <button class="icon-btn" title={t("search.rerun")} onClick={() => run()}>
         ⟳
       </button>
       <button
         class="icon-btn"
-        title="Tout replier / déplier"
+        title={t("search.toggleFold")}
         onClick={() => {
           const files = result()?.files ?? [];
           const allFolded = files.every((f) => folded()[f.path]);
@@ -124,26 +125,26 @@ export function SearchBody() {
           <input
             ref={input}
             type="text"
-            placeholder="Rechercher dans les fichiers (Ctrl+Maj+F)"
+            placeholder={t("search.placeholder")}
             value={query.query}
             onInput={(e) => set("query", e.currentTarget.value)}
             onKeyDown={(e) => e.key === "Enter" && run()}
           />
-          <Toggle on={query.caseSensitive} title="Respecter la casse" label="Aa" onClick={() => set("caseSensitive", !query.caseSensitive)} />
-          <Toggle on={query.wholeWord} title="Mot entier" label="ab" onClick={() => set("wholeWord", !query.wholeWord)} />
-          <Toggle on={query.regex} title="Expression régulière" label=".*" onClick={() => set("regex", !query.regex)} />
-          <Toggle on={showFilters()} title="Filtrer par fichiers" label="…" onClick={() => setShowFilters(!showFilters())} />
+          <Toggle on={query.caseSensitive} title={t("search.matchCase")} label="Aa" onClick={() => set("caseSensitive", !query.caseSensitive)} />
+          <Toggle on={query.wholeWord} title={t("search.wholeWord")} label="ab" onClick={() => set("wholeWord", !query.wholeWord)} />
+          <Toggle on={query.regex} title={t("search.regex")} label=".*" onClick={() => set("regex", !query.regex)} />
+          <Toggle on={showFilters()} title={t("search.filterFiles")} label="…" onClick={() => setShowFilters(!showFilters())} />
         </div>
         <Show when={showFilters() || query.include || query.exclude}>
           <input
             type="text"
-            placeholder="Fichiers inclus (ex. *.ts, src/**)"
+            placeholder={t("search.includePlaceholder")}
             value={query.include}
             onInput={(e) => set("include", e.currentTarget.value)}
           />
           <input
             type="text"
-            placeholder="Fichiers exclus (ex. *.min.js, tests/**)"
+            placeholder={t("search.excludePlaceholder")}
             value={query.exclude}
             onInput={(e) => set("exclude", e.currentTarget.value)}
           />
@@ -155,9 +156,10 @@ export function SearchBody() {
       <Show when={result()}>
         {(r) => (
           <div class="search-summary tree-dim">
-            {searching() ? "Recherche… " : ""}
-            {r().total} résultat{r().total > 1 ? "s" : ""} dans {r().files.length} fichier{r().files.length > 1 ? "s" : ""}
-            {r().truncated ? " (limite atteinte, précisez la recherche)" : ""}
+            {searching() ? t("search.searching") : ""}
+            {t("search.results", { count: r().total })}
+            {t("search.inFiles", { count: r().files.length })}
+            {r().truncated ? t("search.truncated") : ""}
           </div>
         )}
       </Show>
@@ -199,10 +201,10 @@ export function SearchBody() {
           )}
         </For>
         <Show when={query.query && result() && !result()!.files.length && !searching()}>
-          <div class="empty-hint">Aucun résultat</div>
+          <div class="empty-hint">{t("search.noResults")}</div>
         </Show>
         <Show when={!query.query}>
-          <div class="empty-hint">Texte ou expression régulière ; les fichiers ignorés par Git sont exclus.</div>
+          <div class="empty-hint">{t("search.hint")}</div>
         </Show>
       </div>
     </div>

@@ -7,9 +7,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type ThemeSetting = "dark" | "light" | "system";
+/** « auto » = langue du système. */
+export type LanguageSetting = "auto" | "fr" | "en";
 
 export interface Settings {
-  appearance: { theme: ThemeSetting; uiFontSize: number };
+  appearance: { theme: ThemeSetting; uiFontSize: number; language: LanguageSetting };
   editor: {
     fontFamily: string;
     fontSize: number;
@@ -50,7 +52,7 @@ export const claudeOptions = (bypass = settings.security.bypassPermissions) => [
 export type AnalysisMode = "on-demand" | "auto" | "off";
 
 export const [settings, setSettingsStore] = createStore<Settings>({
-  appearance: { theme: "dark", uiFontSize: 13 },
+  appearance: { theme: "dark", uiFontSize: 13, language: "auto" },
   editor: { fontFamily: "JetBrains Mono Variable", fontSize: 13, lineHeight: 20, tabSize: 4, wordWrap: false, minimap: false },
   terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
   claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS] },

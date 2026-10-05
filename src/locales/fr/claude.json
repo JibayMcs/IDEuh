@@ -1,0 +1,33 @@
+{
+  "activity": {
+    "working": "Claude travaille…",
+    "waiting": "Claude attend votre réponse",
+    "idle": "Claude attend une nouvelle demande"
+  },
+  "tabs": {
+    "bypassTitle": "Session lancée sans demande de permissions",
+    "closeTitle": "Fermer (la conversation reste reprenable)"
+  },
+  "newConversation": "Nouvelle conversation",
+  "newConversationTitle": "Nouvelle conversation (Ctrl+Maj+N)",
+  "banner": {
+    "bypassOn": "Bypass activé : les sessions ouvertes demandent encore les permissions.",
+    "bypassOff": "Bypass désactivé : des sessions ouvertes tournent encore sans restriction.",
+    "optionsChanged": "Options de lancement de Claude modifiées : les sessions ouvertes utilisent les anciennes.",
+    "relaunch_one": "Relancer la session",
+    "relaunch_other": "Relancer les {count} sessions"
+  },
+  "empty": {
+    "noSession": "Aucune session Claude ouverte",
+    "resume": "Reprendre « {title} »"
+  },
+  "conversations": {
+    "title": "Conversations",
+    "empty": "Aucune conversation",
+    "noFiles": "Aucun fichier modifié",
+    "diffTitle": "Diff avant la conversation / maintenant",
+    "external": "(session lancée hors d'IDEuh)",
+    "filesTitle": "Fichiers modifiés par cette conversation",
+    "hide": "Masquer (le transcript Claude est conservé)"
+  }
+}

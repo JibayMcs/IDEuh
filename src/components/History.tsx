@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { api, basename, dirname, type CommitInfo } from "../lib/api";
 import { createBranch, revertCommit } from "../lib/git";
+import { locale, t } from "../lib/i18n";
 import { openCommitDiff, reportError, state, viewVisible } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 
@@ -11,12 +12,12 @@ const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", unt
 /** « il y a 5 min », « hier », puis la date. */
 export function relativeTime(seconds: number): string {
   const diff = Date.now() / 1000 - seconds;
-  if (diff < 60) return "à l'instant";
-  if (diff < 3600) return `il y a ${Math.floor(diff / 60)} min`;
-  if (diff < 86400) return `il y a ${Math.floor(diff / 3600)} h`;
-  if (diff < 2 * 86400) return "hier";
-  if (diff < 7 * 86400) return `il y a ${Math.floor(diff / 86400)} j`;
-  return new Date(seconds * 1000).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+  if (diff < 60) return t("common.time.justNow");
+  if (diff < 3600) return t("common.time.minutesAgo", { n: Math.floor(diff / 60) });
+  if (diff < 86400) return t("common.time.hoursAgo", { n: Math.floor(diff / 3600) });
+  if (diff < 2 * 86400) return t("common.time.yesterday");
+  if (diff < 7 * 86400) return t("common.time.daysAgo", { n: Math.floor(diff / 86400) });
+  return new Date(seconds * 1000).toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
 }
 
 const [filter, setFilter] = createSignal("");
@@ -50,7 +51,7 @@ async function load(more = false) {
 export function HistoryActions() {
   return (
     <span class="bar-actions">
-      <button class="icon-btn" title="Actualiser" onClick={() => void load()}>
+      <button class="icon-btn" title={t("common.actions.refresh")} onClick={() => void load()}>
         ⟳
       </button>
     </span>
@@ -92,26 +93,26 @@ export function HistoryBody() {
 
   const menu = (e: MouseEvent, c: CommitInfo) =>
     showContextMenu(e, [
-      { label: "Copier le hash", action: () => void navigator.clipboard.writeText(c.id) },
-      { label: "Copier le message", action: () => void navigator.clipboard.writeText(c.message) },
+      { label: t("history.copyHash"), action: () => void navigator.clipboard.writeText(c.id) },
+      { label: t("history.copyMessage"), action: () => void navigator.clipboard.writeText(c.message) },
       "separator",
       {
-        label: "Nouvelle branche ici…",
+        label: t("history.newBranchHere"),
         action: () => {
           setBranchName("");
           setBranchFrom(c.id);
         },
       },
-      { label: "Annuler ce commit (revert)…", action: () => void revertCommit(c.id, c.summary) },
+      { label: t("history.revert"), action: () => void revertCommit(c.id, c.summary) },
     ]);
 
   return (
-    <Show when={state.git.isRepo} fallback={<div class="empty-hint">Pas un dépôt Git</div>}>
+    <Show when={state.git.isRepo} fallback={<div class="empty-hint">{t("git.notRepo")}</div>}>
       <div class="history">
         <div class="history-filter">
           <input
             type="text"
-            placeholder="Filtrer : message, auteur, hash, branche…"
+            placeholder={t("history.filterPlaceholder")}
             value={filter()}
             onInput={(e) => setFilter(e.currentTarget.value)}
           />
@@ -119,7 +120,7 @@ export function HistoryBody() {
         <div class="history-list">
           <For
             each={shown()}
-            fallback={<div class="empty-hint">{loading() ? "Chargement…" : state.git.hasCommits ? "Aucun commit ne correspond" : "Aucun commit"}</div>}
+            fallback={<div class="empty-hint">{loading() ? t("history.loading") : state.git.hasCommits ? t("history.noMatch") : t("history.noCommits")}</div>}
           >
             {(c) => (
               <>
@@ -128,9 +129,9 @@ export function HistoryBody() {
                   classList={{ expanded: expanded() === c.id, merge: c.parents.length > 1 }}
                   onClick={() => setExpanded(expanded() === c.id ? null : c.id)}
                   onContextMenu={(e) => menu(e, c)}
-                  title={`${c.short} · ${c.author} <${c.email}>\n${new Date(c.time * 1000).toLocaleString("fr-FR")}\n\n${c.message}`}
+                  title={`${c.short} · ${c.author} <${c.email}>\n${new Date(c.time * 1000).toLocaleString(locale())}\n\n${c.message}`}
                 >
-                  <span class="history-dot" classList={{ unpushed: c.unpushed }} title={c.unpushed ? "Pas encore poussé" : undefined} />
+                  <span class="history-dot" classList={{ unpushed: c.unpushed }} title={c.unpushed ? t("history.unpushed") : undefined} />
                   <span class="history-summary">{c.summary}</span>
                   <For each={c.refs}>
                     {(r) => (
@@ -146,7 +147,7 @@ export function HistoryBody() {
                   <div class="history-branch-form">
                     <input
                       type="text"
-                      placeholder="nom-de-la-branche"
+                      placeholder={t("git.branch.namePlaceholder")}
                       value={branchName()}
                       ref={(i) => requestAnimationFrame(() => i.focus())}
                       onInput={(e) => setBranchName(e.currentTarget.value)}
@@ -158,7 +159,7 @@ export function HistoryBody() {
                         }
                       }}
                     />
-                    <span class="tree-dim">Entrée : créer et basculer · Échap : annuler</span>
+                    <span class="tree-dim">{t("history.branchFormHint")}</span>
                   </div>
                 </Show>
                 <Show when={expanded() === c.id}>
@@ -169,7 +170,7 @@ export function HistoryBody() {
           </For>
           <Show when={!complete() && !filter() && commits().length}>
             <button class="link-btn history-more" disabled={loading()} onClick={() => void load(true)}>
-              {loading() ? "Chargement…" : "Commits plus anciens"}
+              {loading() ? t("history.loading") : t("history.older")}
             </button>
           </Show>
         </div>
@@ -189,17 +190,17 @@ function CommitDetails(props: { commit: CommitInfo }) {
   return (
     <div class="history-details">
       <div class="history-meta">
-        <span class="history-hash" title="Copier le hash" onClick={() => void navigator.clipboard.writeText(props.commit.id)}>
+        <span class="history-hash" title={t("history.copyHash")} onClick={() => void navigator.clipboard.writeText(props.commit.id)}>
           {props.commit.short}
         </span>
         <span>
-          {props.commit.author} · {new Date(props.commit.time * 1000).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })}
+          {props.commit.author} · {new Date(props.commit.time * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })}
         </span>
       </div>
       <Show when={body()}>
         <pre class="history-body">{body()}</pre>
       </Show>
-      <For each={files()} fallback={<div class="tree-dim history-nofile">{files.loading ? "…" : "Aucun fichier"}</div>}>
+      <For each={files()} fallback={<div class="tree-dim history-nofile">{files.loading ? "…" : t("history.noFiles")}</div>}>
         {(f) => (
           <div
             class={`tree-row history-file git-${f.kind}`}

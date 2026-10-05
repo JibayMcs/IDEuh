@@ -1,0 +1,83 @@
+{
+  "actions": {
+    "install": "Installer",
+    "uninstall": "Désinstaller",
+    "notNow": "Pas maintenant"
+  },
+  "banner": {
+    "support": "Support {name}",
+    "offer": " : {components}, installés dans IDEuh ({size} à télécharger). Rien n'est installé sur le système.",
+    "npmPackages": " + paquets npm"
+  },
+  "log": {
+    "title": "Journal du serveur {name}",
+    "empty": "(vide)",
+    "starting": "Démarrage du serveur : {reason}",
+    "unreadable": "message illisible : {data}"
+  },
+  "reason": {
+    "fileInteraction": "interaction avec un fichier",
+    "autoOpen": "mode automatique, fichier ouvert",
+    "userOpen": "ouverture de {file} par l'utilisateur",
+    "menuStart": "« Démarrer l'analyse » (menu)",
+    "restart": "redémarrage",
+    "symbolSearch": "recherche de symboles (Ctrl+T)",
+    "editorClick": "clic dans l'éditeur",
+    "editorKey": "frappe dans l'éditeur",
+    "tabClick": "clic sur un onglet",
+    "commandPalette": "palette de commandes"
+  },
+  "modes": {
+    "onDemand": "À la demande",
+    "onDemandHint": "démarre au premier clic ou à la première frappe dans un fichier",
+    "auto": "Automatique",
+    "autoHint": "démarre dès qu'un fichier du langage est ouvert",
+    "off": "Désactivée",
+    "offHint": "aucun serveur de langage"
+  },
+  "chip": {
+    "off": "désactivée",
+    "error": "erreur",
+    "idle": "en veille",
+    "systemServer": "{server} (serveur du système)",
+    "analysisOff": "Analyse du code désactivée",
+    "idleHint": "Analyse en veille : cliquez ou tapez dans le fichier pour la démarrer"
+  },
+  "menu": {
+    "system": "{server} · système",
+    "managed": "{server} · géré par IDEuh",
+    "analysisOff": "Analyse désactivée",
+    "analysisIdle": "Analyse en veille",
+    "sleepNow": "Mettre en veille maintenant",
+    "start": "Démarrer l'analyse",
+    "restart": "Redémarrer le serveur",
+    "modeTitle": "Mode d'analyse (tous langages)",
+    "showLog": "Afficher le journal",
+    "settings": "Langages et outils…"
+  },
+  "status": {
+    "sleeping": "En veille : cliquez ou tapez dans un fichier pour relancer l'analyse",
+    "idleTimeout": "En veille après {minutes} min sans activité : cliquez ou tapez dans un fichier pour relancer",
+    "disabled": "Analyse désactivée",
+    "exited": "Le serveur s'est arrêté (code {code})",
+    "initFailed": "Initialisation impossible : {error}",
+    "serverStopped": "serveur arrêté",
+    "serverMessage": "{server} : {message}",
+    "percent": "{n} %"
+  },
+  "install": {
+    "preparing": "Préparation…",
+    "downloading": "Téléchargement de {name}… {received} / {total}",
+    "extracting": "Extraction de {name}…",
+    "installing": "Installation de {name}…",
+    "failed": "Échec de l'installation"
+  },
+  "size": {
+    "gb": "{n} Go",
+    "mb": "{n} Mo"
+  },
+  "rename": {
+    "impossible": "Renommage impossible ici",
+    "nothing": "Rien à renommer ici"
+  }
+}

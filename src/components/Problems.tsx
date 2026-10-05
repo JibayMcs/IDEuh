@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { basename, dirname } from "../lib/api";
 import { fromRange, type LspDiagnostic } from "../lib/lsp/convert";
 import { lsp } from "../lib/lsp/manager";
+import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { openAt, state } from "../lib/store";
 
@@ -56,13 +57,13 @@ export function ProblemsActions() {
   const counts = createMemo(problemCounts);
   return (
     <span class="bar-actions problems-filters">
-      <button class="filter-btn" classList={{ on: showErrors() }} onClick={() => setShowErrors(!showErrors())} title="Erreurs">
+      <button class="filter-btn" classList={{ on: showErrors() }} onClick={() => setShowErrors(!showErrors())} title={t("problems.filters.errors")}>
         <span class="codicon codicon-error" /> {counts().errors}
       </button>
-      <button class="filter-btn" classList={{ on: showWarnings() }} onClick={() => setShowWarnings(!showWarnings())} title="Avertissements">
+      <button class="filter-btn" classList={{ on: showWarnings() }} onClick={() => setShowWarnings(!showWarnings())} title={t("problems.filters.warnings")}>
         <span class="codicon codicon-warning" /> {counts().warnings}
       </button>
-      <button class="filter-btn" classList={{ on: showInfos() }} onClick={() => setShowInfos(!showInfos())} title="Informations et suggestions">
+      <button class="filter-btn" classList={{ on: showInfos() }} onClick={() => setShowInfos(!showInfos())} title={t("problems.filters.infos")}>
         <span class="codicon codicon-info" />
       </button>
     </span>
@@ -87,11 +88,11 @@ export function ProblemsBody() {
 
   /** Liste vide : expliquer pourquoi (analyse en veille, désactivée, ou vraiment rien). */
   const emptyText = () => {
-    if (settings.analysis.mode === "off") return "Analyse du code désactivée.";
+    if (settings.analysis.mode === "off") return t("problems.empty.off");
     if (!Object.values(lsp.status).some((s) => s?.state === "ready" || s?.state === "starting")) {
-      return "Aucun serveur de langage actif : cliquez dans un fichier pour démarrer l'analyse.";
+      return t("problems.empty.noServer");
     }
-    return "Aucun problème signalé par les serveurs actifs.";
+    return t("problems.empty.none");
   };
 
   return (

@@ -24,11 +24,23 @@ pub enum Theme {
     System,
 }
 
+/// Langue de l'interface.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    /// Celle du système (français si la locale est française, anglais sinon).
+    #[default]
+    Auto,
+    Fr,
+    En,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Appearance {
     pub theme: Theme,
     pub ui_font_size: u32,
+    pub language: Language,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -235,6 +247,7 @@ impl Default for Appearance {
         Self {
             theme: Theme::Dark,
             ui_font_size: 13,
+            language: Language::Auto,
         }
     }
 }
@@ -371,6 +384,8 @@ pub fn render(s: &Settings) -> String {
 theme = "{theme}"
 # Taille du texte de l'interface, en pixels
 ui_font_size = {ui_font_size}
+# Langue de l'interface : "auto" (celle du système), "fr" ou "en"
+language = "{language}"
 
 [editor]
 font_family = {font_family}
@@ -426,6 +441,11 @@ watch_exclude = [{excludes}]
 # boîte à outils, runtimes compris). Le serveur du système ne sert que sur option.
 {lsp}"#,
         ui_font_size = s.appearance.ui_font_size,
+        language = match s.appearance.language {
+            Language::Auto => "auto",
+            Language::Fr => "fr",
+            Language::En => "en",
+        },
         font_family = q(&s.editor.font_family),
         editor_font_size = s.editor.font_size,
         line_height = s.editor.line_height,
@@ -592,6 +612,7 @@ mod tests {
     fn render_roundtrips() {
         let mut s = Settings::default();
         s.appearance.theme = Theme::Light;
+        s.appearance.language = Language::En;
         s.terminal.shell = "/bin/zsh \"quoted\"".into();
         s.security.bypass_permissions = true;
         s.files.watch_exclude = vec!["a".into(), "b c".into()];
