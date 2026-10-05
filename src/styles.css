@@ -1161,7 +1161,9 @@ body.resizing-v * {
   overflow: auto;
 }
 /* Les lignes (Changes…) ne doivent pas être écrasées : c'est le panneau qui défile. */
-.view-body > *:not(.claude-panel):not(.terminal-stack) {
+/* Les panneaux qui ont leur propre zone défilante (Changes, Historique, Recherche) en sont
+   exclus : sinon ils prennent la hauteur de toute leur liste et leur bas est coupé. */
+.view-body > *:not(.claude-panel):not(.terminal-stack):not(.changes):not(.history):not(.search) {
   flex-shrink: 0;
 }
 /* Claude et les terminaux gèrent leur propre défilement. */
@@ -1761,18 +1763,20 @@ body.dragging * {
 }
 
 /* Changes : fichiers à cocher et zone de commit */
+/* Panneau assez haut : la liste défile, la zone de commit reste en bas. Panneau trop bas :
+   c'est tout le panneau qui défile (liste réduite à 3 lignes + zone de commit). */
 .view-body:has(> .changes) {
-  overflow: hidden;
+  overflow: auto;
 }
 .view-body > .changes {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 230px;
   display: flex;
   flex-direction: column;
 }
 .changes-list {
   flex: 1;
-  min-height: 0;
+  min-height: 72px;
   overflow: auto;
 }
 .changes-head {
@@ -2085,7 +2089,7 @@ body.dragging * {
 }
 .view-body > .history,
 .view-body > .search {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
