@@ -90,7 +90,10 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWa
                     continue;
                 }
                 // Événements dans target/, node_modules/… : bruit pur pendant un build.
-                if repo.as_ref().is_some_and(|r| r.is_path_ignored(rel).unwrap_or(false)) {
+                // `.conversations` est ignoré par Git mais reste affiché dans l'arbre.
+                if !rel.starts_with(".conversations")
+                    && repo.as_ref().is_some_and(|r| r.is_path_ignored(rel).unwrap_or(false))
+                {
                     continue;
                 }
             } else if let Ok(rel) = p.strip_prefix(&repo_root)

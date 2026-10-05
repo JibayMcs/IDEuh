@@ -88,6 +88,7 @@ export default function Terminal(props: TerminalProps) {
   let ptyId: number | null = null;
   let exited = false;
   let started = false;
+  let spawnedAt = 0;
   let disposed = false;
 
   async function start() {
@@ -115,6 +116,7 @@ export default function Terminal(props: TerminalProps) {
         return;
       }
       ptyId = id;
+      spawnedAt = Date.now();
     } catch (e) {
       exited = true;
       term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n\x1b[90m[Entrée pour réessayer]\x1b[0m\r\n`);
@@ -200,6 +202,9 @@ export default function Terminal(props: TerminalProps) {
         }
         return;
       }
+      // Signal de focus envoyé pendant que le programme démarre : le terminal n'est pas encore
+      // en mode brut et le renverrait en écho (« ^[[I » affiché en haut de Claude).
+      if ((data === "\x1b[I" || data === "\x1b[O") && Date.now() - spawnedAt < 1500) return;
       if (ptyId != null) void api.ptyWrite(ptyId, data);
     });
 
