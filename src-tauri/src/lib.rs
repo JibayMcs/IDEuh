@@ -3,12 +3,14 @@ mod conversations;
 mod error;
 mod fs;
 mod git;
+mod git_cli;
 mod guard;
 mod hooks;
 mod lsp;
 mod project;
 mod pty;
 mod review;
+mod search;
 mod settings;
 mod toolchain;
 mod watch;
@@ -66,6 +68,29 @@ pub fn run() {
             fs::list_files,
             git::git_status,
             git::git_head_content,
+            git::git_branches,
+            git::git_log,
+            git::git_commit_files,
+            git::git_file_at,
+            git::git_stash_list,
+            git_cli::git_commit,
+            git_cli::git_last_message,
+            git_cli::git_rollback,
+            git_cli::git_push,
+            git_cli::git_pull,
+            git_cli::git_fetch,
+            git_cli::git_checkout,
+            git_cli::git_branch_create,
+            git_cli::git_branch_rename,
+            git_cli::git_branch_delete,
+            git_cli::git_merge,
+            search::search_text,
+            git_cli::git_revert,
+            git_cli::git_abort,
+            git_cli::git_stash_push,
+            git_cli::git_stash_action,
+            git_cli::git_generate_message,
+            git_cli::git_generate_cancel,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

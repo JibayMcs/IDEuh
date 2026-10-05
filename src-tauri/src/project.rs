@@ -82,7 +82,11 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                 if rel.starts_with(".git") {
                     // Seuls les fichiers qui changent le statut nous intéressent (pas objects/, logs/…).
                     let r = rel.to_string_lossy();
-                    if r == ".git/HEAD" || r == ".git/index" || r.starts_with(".git/refs") {
+                    // Opérations en cours (fusion, rebase…) et refs compactées comprises.
+                    const STATE_FILES: [&str; 7] =
+                        ["HEAD", "index", "packed-refs", "MERGE_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+                    let name = r.trim_start_matches(".git/");
+                    if STATE_FILES.contains(&name) || name.starts_with("refs") || name.starts_with("rebase-") {
                         git = true;
                     }
                     continue;

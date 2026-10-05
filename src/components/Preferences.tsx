@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
-import { DEFAULT_BYPASS_ARGS, saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
+import { DEFAULT_BYPASS_ARGS, DEFAULT_COMMIT_PROMPT, saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
 import { openFile, reportError, state } from "../lib/store";
 import LanguagesSection from "./LanguagesSection";
 
@@ -80,6 +80,7 @@ function PreferencesDialog() {
     ["terminal", "Terminal"],
     ["claude", "Claude"],
     ["security", "Sécurité"],
+    ["git", "Git"],
     ["files", "Fichiers"],
     ["languages", "Langages"],
   ] as const;
@@ -192,6 +193,45 @@ function PreferencesDialog() {
               >
                 <input type="checkbox" checked={draft.security.bypassPermissions} onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)} />
               </Row>
+            </Show>
+
+            <Show when={section() === "git"}>
+              <Row label="Modèle pour les messages de commit" hint="alias (haiku, sonnet, opus) ou identifiant complet ; haiku est le plus rapide">
+                <input
+                  type="text"
+                  list="ideuh-models"
+                  value={draft.git.commitModel}
+                  onInput={(e) => setDraft("git", "commitModel", e.currentTarget.value)}
+                />
+                <datalist id="ideuh-models">
+                  <option value="haiku" />
+                  <option value="sonnet" />
+                  <option value="opus" />
+                  <option value="fable" />
+                </datalist>
+              </Row>
+              <div class="pref-block">
+                <div class="pref-label">
+                  Consignes données à Claude
+                  <span class="pref-hint">
+                    IDEuh ajoute les derniers commits du dépôt (pour le style) et le diff des fichiers cochés. Génération par
+                    claude -p, sans outils ni MCP, sans conversation enregistrée.
+                  </span>
+                </div>
+                <textarea
+                  class="pref-prompt"
+                  rows="8"
+                  value={draft.git.commitPrompt}
+                  onInput={(e) => setDraft("git", "commitPrompt", e.currentTarget.value)}
+                />
+                <button
+                  class="link-btn"
+                  disabled={draft.git.commitPrompt === DEFAULT_COMMIT_PROMPT}
+                  onClick={() => setDraft("git", "commitPrompt", DEFAULT_COMMIT_PROMPT)}
+                >
+                  Consignes par défaut
+                </button>
+              </div>
             </Show>
 
             <Show when={section() === "languages"}>

@@ -13,6 +13,7 @@ import {
   type ViewId,
   type ZoneId,
 } from "../lib/store";
+import BranchMenu from "./BranchMenu";
 import McpStatus from "./McpStatus";
 import { openPreferences } from "./Preferences";
 
@@ -143,6 +144,8 @@ const VIEW_NAME: Record<ViewId, string> = {
   claude: "Claude",
   terminal: "Terminal",
   problems: "Problèmes",
+  history: "Historique",
+  search: "Recherche",
 };
 const ZONE_FILL: Record<ZoneId, { x: number; y: number; width: number; height: number }> = {
   left: { x: 1.5, y: 2.5, width: 4.5, height: 11 },
@@ -198,10 +201,8 @@ export default function TitleBar() {
           <Show when={menu()}>
             <ProjectMenu onClose={() => setMenu(false)} />
           </Show>
-          <Show when={state.git.branch}>
-            <span class="branch" title="Branche courante" data-tauri-drag-region>
-              ⎇ {state.git.branch}
-            </span>
+          <Show when={state.git.isRepo && state.git.branch}>
+            <BranchMenu />
           </Show>
         </Show>
       </div>

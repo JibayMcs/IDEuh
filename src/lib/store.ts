@@ -21,15 +21,19 @@ import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from
 
 export interface Tab {
   id: string;
-  /** file : éditeur ; diff : HEAD / copie de travail ; review : avant la conversation / maintenant. */
-  kind: "file" | "diff" | "review";
+  /** file : éditeur ; diff : HEAD / copie de travail ; review : avant la conversation / maintenant ;
+   *  commit : changements d'un commit (lecture seule). */
+  kind: "file" | "diff" | "review" | "commit";
   path: string;
   /** Conversation Claude dont on revoit les modifications (onglets « review »). */
   conv?: string;
+  /** Commit affiché (onglets « commit ») et ancien chemin d'un fichier renommé. */
+  rev?: string;
+  oldPath?: string;
 }
 
-export function tabId(kind: Tab["kind"], path: string, conv?: string): string {
-  return kind === "review" ? `review:${conv}:${path}` : `${kind}:${path}`;
+export function tabId(kind: Tab["kind"], path: string, extra?: string): string {
+  return kind === "review" || kind === "commit" ? `${kind}:${extra}:${path}` : `${kind}:${path}`;
 }
 
 export type TreeEdit = { kind: "create"; dir: string; isDir: boolean } | { kind: "rename"; path: string };
@@ -37,8 +41,8 @@ export type TreeEdit = { kind: "create"; dir: string; isDir: boolean } | { kind:
 /** Zones d'ancrage des panneaux, autour de l'éditeur. */
 export type ZoneId = "left" | "right" | "bottom";
 /** Panneaux déplaçables d'une zone à l'autre. */
-export type ViewId = "files" | "changes" | "claude" | "terminal" | "problems";
-export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal", "problems"];
+export type ViewId = "files" | "changes" | "claude" | "terminal" | "problems" | "history" | "search";
+export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal", "problems", "history", "search"];
 const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
 
 export interface Layout {
@@ -66,8 +70,8 @@ const defaultLayout = (): Layout => ({
   showLeft: true,
   showRight: true,
   showBottom: true,
-  zones: { left: ["files", "changes"], right: ["claude"], bottom: ["terminal", "problems"] },
-  collapsed: { problems: true },
+  zones: { left: ["files", "changes", "search"], right: ["claude"], bottom: ["terminal", "problems", "history"] },
+  collapsed: { problems: true, history: true, search: true },
   weights: { files: 2, changes: 1 },
   conversationsHeight: 180,
   conversationsCollapsed: false,
@@ -117,6 +121,8 @@ interface State {
   dirVersion: Record<string, number>;
   layout: Layout;
   toast: string | null;
+  /** Les erreurs restent en rouge ; les confirmations (commit, push…) sont neutres. */
+  toastKind: "error" | "info";
 }
 
 export const [state, setState] = createStore<State>({
@@ -136,6 +142,7 @@ export const [state, setState] = createStore<State>({
   dirVersion: {},
   layout: loadLayout(),
   toast: null,
+  toastKind: "error",
 });
 
 export const changeByPath = createRoot(() =>
@@ -155,8 +162,8 @@ createRoot(() => {
 // ---------------------------------------------------------------------------
 
 let toastTimer: number | undefined;
-export function notify(message: string) {
-  setState("toast", message);
+export function notify(message: string, kind: "error" | "info" = "error") {
+  setState({ toast: message, toastKind: kind });
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => setState("toast", null), 5000);
 }
@@ -231,7 +238,8 @@ async function restoreSession(root: string) {
   const alive = new Set(paths.filter((_, i) => exists[i]));
   if (state.project?.root !== root) return;
 
-  const tabs = session.tabs.filter((t) => alive.has(t.path));
+  // Un onglet de commit montre l'historique : le fichier peut avoir disparu depuis.
+  const tabs = session.tabs.filter((t) => t.kind === "commit" || alive.has(t.path));
   setState({
     tabs,
     activeTab: tabs.some((t) => t.id === session.activeTab) ? session.activeTab : (tabs[0]?.id ?? null),
@@ -317,6 +325,14 @@ export function openReview(conv: string, path: string) {
   const id = tabId("review", path, conv);
   markUserIntent(path);
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "review", path, conv }]);
+  setState("activeTab", id);
+}
+
+/** Changements d'un fichier dans un commit (parent / commit, lecture seule). */
+export function openCommitDiff(rev: string, path: string, oldPath?: string | null) {
+  const id = tabId("commit", path, rev);
+  if (!state.tabs.some((t) => t.id === id))
+    setState("tabs", (tabs) => [...tabs, { id, kind: "commit", path, rev, oldPath: oldPath ?? undefined }]);
   setState("activeTab", id);
 }
 
@@ -421,11 +437,11 @@ function remapTabs(oldBase: string, newBase: string) {
   const active = state.tabs.find((t) => t.id === state.activeTab);
   const tabs = state.tabs.map((t) => {
     const path = remap(t.path);
-    return { ...t, path, id: tabId(t.kind, path, t.conv) };
+    return { ...t, path, id: tabId(t.kind, path, t.conv ?? t.rev) };
   });
   setState({
     tabs,
-    activeTab: active ? tabId(active.kind, remap(active.path), active.conv) : state.activeTab,
+    activeTab: active ? tabId(active.kind, remap(active.path), active.conv ?? active.rev) : state.activeTab,
     expanded: Object.fromEntries(Object.entries(state.expanded).map(([k, v]) => [remap(k), v])),
   });
 }
@@ -687,6 +703,15 @@ let revealHandler: ((path: string, range: monaco.IRange) => boolean) | null = nu
 export function setRevealHandler(handler: typeof revealHandler) {
   revealHandler = handler;
 }
+
+let selectionProvider: (() => string) | null = null;
+
+/** L'éditeur indique comment lire sa sélection (Ctrl+Maj+F la reprend comme recherche). */
+export function setSelectionProvider(provider: typeof selectionProvider) {
+  selectionProvider = provider;
+}
+
+export const selectedText = () => selectionProvider?.() ?? "";
 
 /** Position à montrer à l'ouverture d'un fichier (consommée une seule fois). */
 export function takePendingReveal(path: string): monaco.IRange | undefined {

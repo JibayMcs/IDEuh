@@ -2,12 +2,13 @@ import { onMount, Show } from "solid-js";
 import ContextMenuHost from "./components/ContextMenu";
 import Preferences from "./components/Preferences";
 import QuickOpen from "./components/QuickOpen";
+import CommandPalette from "./components/CommandPalette";
 import SymbolSearch from "./components/SymbolSearch";
 import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
 import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
-import { openProject, state } from "./lib/store";
+import { openProject, setState, state } from "./lib/store";
 
 export default function App() {
   onMount(async () => {
@@ -27,8 +28,11 @@ export default function App() {
       <ContextMenuHost />
       <QuickOpen />
       <SymbolSearch />
+      <CommandPalette />
       <Show when={state.toast}>
-        <div class="toast">{state.toast}</div>
+        <div class="toast" classList={{ info: state.toastKind === "info" }} onClick={() => setState("toast", null)}>
+          {state.toast}
+        </div>
       </Show>
     </div>
   );

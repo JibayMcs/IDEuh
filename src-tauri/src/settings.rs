@@ -150,6 +150,31 @@ impl Default for Analysis {
     }
 }
 
+/// Génération des messages de commit par Claude (`claude -p`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Git {
+    /// Alias (`haiku`, `sonnet`, `opus`) ou identifiant complet du modèle.
+    pub commit_model: String,
+    /// Consignes données à Claude ; IDEuh y ajoute les commits récents et le diff.
+    pub commit_prompt: String,
+}
+
+pub const DEFAULT_COMMIT_PROMPT: &str = "Rédige le message de commit Git des modifications ci-dessous.
+- Première ligne : résumé de 72 caractères au plus, sans point final.
+- Si utile, une ligne vide puis une liste à tirets des changements notables (le pourquoi plutôt que le comment).
+- Même langue et même style que les commits récents du dépôt.
+- Réponds uniquement avec le message, sans bloc de code ni commentaire.";
+
+impl Default for Git {
+    fn default() -> Self {
+        Self {
+            commit_model: "sonnet".into(),
+            commit_prompt: DEFAULT_COMMIT_PROMPT.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Files {
@@ -166,6 +191,7 @@ pub struct Settings {
     pub terminal: Terminal,
     pub claude: Claude,
     pub security: Security,
+    pub git: Git,
     pub files: Files,
     /// Analyse du code : quand les serveurs de langage tournent.
     pub analysis: Analysis,
@@ -296,6 +322,15 @@ fn q(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
+/// Chaîne sur plusieurs lignes : littérale `'''…'''` (lisible) quand c'est possible.
+fn q_multiline(s: &str) -> String {
+    if s.contains('\n') && !s.contains("'''") && !s.ends_with('\'') && !s.contains('\r') {
+        format!("'''\n{s}'''")
+    } else {
+        q(s)
+    }
+}
+
 /// Rendu du fichier, documenté clé par clé.
 pub fn render(s: &Settings) -> String {
     let theme = match s.appearance.theme {
@@ -367,6 +402,13 @@ bypass_args = [{bypass_args}]
 # les options claude.bypass_args
 bypass_permissions = {bypass}
 
+[git]
+# Messages de commit générés par Claude (bouton « Générer » du panneau Changes) :
+# modèle (haiku, sonnet, opus ou identifiant complet) et consignes. IDEuh y ajoute
+# les derniers commits du dépôt et le diff des fichiers cochés.
+commit_model = {commit_model}
+commit_prompt = {commit_prompt}
+
 [analysis]
 # Serveurs de langage (diagnostics, complétion, indexation) :
 #   "on-demand" = démarrés seulement quand vous cliquez ou tapez dans un fichier
@@ -398,6 +440,8 @@ watch_exclude = [{excludes}]
         args = list(&s.claude.args),
         bypass_args = list(&s.claude.bypass_args),
         bypass = s.security.bypass_permissions,
+        commit_model = q(&s.git.commit_model),
+        commit_prompt = q_multiline(&s.git.commit_prompt),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",
@@ -524,6 +568,10 @@ mod tests {
         s.analysis.idle_stop_minutes = 0;
         s.lsp.0.get_mut("php").unwrap().system_path = "/opt/intelephense".into();
         assert_eq!(parse(&render(&s)).unwrap(), s);
+        for prompt in ["Une ligne", "Deux\nlignes", "Fin par apostrophe\nl'", "Avec ''' dedans\nici", "\nCommence par un saut"] {
+            s.git.commit_prompt = prompt.into();
+            assert_eq!(parse(&render(&s)).unwrap().git.commit_prompt, prompt, "{prompt:?}");
+        }
     }
 
     #[test]

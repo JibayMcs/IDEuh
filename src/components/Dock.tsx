@@ -22,7 +22,9 @@ import {
 import { Changes, ChangesActions } from "./Changes";
 import { ClaudeBody, ClaudeTabs } from "./ClaudePanel";
 import FileTree from "./FileTree";
+import { HistoryActions, HistoryBody } from "./History";
 import { ProblemsActions, ProblemsBody, problemsBadge } from "./Problems";
+import { SearchActions, SearchBody } from "./Search";
 import { TerminalBody, TerminalTabs } from "./TerminalPanel";
 
 interface ViewDef {
@@ -52,16 +54,14 @@ const DEFS: Record<ViewId, ViewDef> = {
   changes: {
     title: "Changes",
     count: () => state.git.changes.length,
-    bar: () => (
-      <span class="bar-actions">
-        <ChangesActions />
-      </span>
-    ),
+    bar: ChangesActions,
     body: () => <Changes />,
   },
   claude: { title: "Claude", bar: ClaudeTabs, body: () => <ClaudeBody /> },
   terminal: { title: "Terminal", bar: TerminalTabs, body: () => <TerminalBody /> },
   problems: { title: "Problèmes", count: problemsBadge, bar: ProblemsActions, body: () => <ProblemsBody /> },
+  history: { title: "Historique", bar: HistoryActions, body: () => <HistoryBody /> },
+  search: { title: "Recherche", bar: SearchActions, body: () => <SearchBody /> },
 };
 
 const ZONE_LABEL: Record<ZoneId, string> = { left: "Gauche", right: "Droite", bottom: "Bas" };

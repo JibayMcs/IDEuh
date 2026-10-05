@@ -25,12 +25,60 @@ export interface FileChange {
   relPath: string;
   kind: ChangeKind;
   staged: boolean;
+  /** Ancien chemin d'un fichier renommé dans l'index. */
+  oldPath?: string | null;
 }
 
 export interface GitStatus {
   isRepo: boolean;
   branch: string | null;
+  /** HEAD détachée : `branch` est alors un hash court. */
+  detached?: boolean;
   changes: FileChange[];
+  upstream?: string | null;
+  ahead?: number;
+  behind?: number;
+  /** Opération en cours : merge, rebase, cherry-pick, revert, bisect. */
+  operation?: string | null;
+  stashes?: number;
+  hasCommits?: boolean;
+}
+
+export interface BranchInfo {
+  name: string;
+  remote: boolean;
+  current: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  summary: string;
+  time: number;
+}
+
+export interface CommitInfo {
+  id: string;
+  short: string;
+  summary: string;
+  message: string;
+  author: string;
+  email: string;
+  time: number;
+  parents: string[];
+  refs: string[];
+  unpushed: boolean;
+}
+
+export interface CommitFile {
+  path: string;
+  relPath: string;
+  oldPath: string | null;
+  kind: ChangeKind;
+}
+
+export interface StashInfo {
+  index: number;
+  message: string;
+  time: number;
 }
 
 export interface Conversation {
@@ -108,6 +156,33 @@ export const api = {
 
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
   gitHeadContent: (root: string, path: string) => invoke<FileContent | null>("git_head_content", { root, path }),
+  gitBranches: (root: string) => invoke<BranchInfo[]>("git_branches", { root }),
+  gitLog: (root: string, skip: number, limit: number) => invoke<CommitInfo[]>("git_log", { root, skip, limit }),
+  gitCommitFiles: (root: string, id: string) => invoke<CommitFile[]>("git_commit_files", { root, id }),
+  gitFileAt: (root: string, rev: string, path: string) => invoke<FileContent | null>("git_file_at", { root, rev, path }),
+  gitStashList: (root: string) => invoke<StashInfo[]>("git_stash_list", { root }),
+  gitCommit: (root: string, message: string, paths: string[], amend: boolean) =>
+    invoke<string>("git_commit", { root, message, paths, amend }),
+  gitLastMessage: (root: string) => invoke<string>("git_last_message", { root }),
+  gitRollback: (root: string, paths: string[]) => invoke<void>("git_rollback", { root, paths }),
+  gitPush: (root: string, force = false) => invoke<string>("git_push", { root, force }),
+  gitPull: (root: string) => invoke<string>("git_pull", { root }),
+  gitFetch: (root: string) => invoke<void>("git_fetch", { root }),
+  gitCheckout: (root: string, name: string, remote: boolean) => invoke<void>("git_checkout", { root, name, remote }),
+  gitBranchCreate: (root: string, name: string, start: string | null, checkout: boolean) =>
+    invoke<void>("git_branch_create", { root, name, start, checkout }),
+  gitBranchRename: (root: string, old: string, newName: string) => invoke<void>("git_branch_rename", { root, old, new: newName }),
+  gitBranchDelete: (root: string, name: string, force: boolean) => invoke<void>("git_branch_delete", { root, name, force }),
+  gitMerge: (root: string, name: string) => invoke<string>("git_merge", { root, name }),
+  gitRevert: (root: string, id: string) => invoke<string>("git_revert", { root, id }),
+  gitAbort: (root: string, operation: string) => invoke<void>("git_abort", { root, operation }),
+  gitStashPush: (root: string, message: string, includeUntracked: boolean) =>
+    invoke<void>("git_stash_push", { root, message, includeUntracked }),
+  gitStashAction: (root: string, index: number, action: "apply" | "pop" | "drop") =>
+    invoke<void>("git_stash_action", { root, index, action }),
+  gitGenerateMessage: (root: string, paths: string[], amend: boolean) =>
+    invoke<{ message: string; truncated: boolean }>("git_generate_message", { root, paths, amend }),
+  gitGenerateCancel: () => invoke<void>("git_generate_cancel"),
 
   ptySpawn: (req: SpawnRequest, onEvent: (e: PtyEvent) => void) => {
     const channel = new Channel<PtyEvent>();

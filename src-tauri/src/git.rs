@@ -1,6 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use git2::{Repository, Status, StatusOptions};
+use git2::{BranchType, Delta, DiffFindOptions, Oid, Repository, RepositoryState, Sort, Status, StatusOptions};
 use serde::Serialize;
 
 use tauri::AppHandle;
@@ -27,6 +28,8 @@ pub struct FileChange {
     pub rel_path: String,
     pub kind: ChangeKind,
     pub staged: bool,
+    /// Ancien chemin (absolu) d'un fichier renommé dans l'index.
+    pub old_path: Option<String>,
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -34,7 +37,18 @@ pub struct FileChange {
 pub struct GitStatus {
     pub is_repo: bool,
     pub branch: Option<String>,
+    /// HEAD détachée : `branch` contient alors le hash court.
+    pub detached: bool,
     pub changes: Vec<FileChange>,
+    /// Branche distante suivie (`origin/main`) et écart avec elle.
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    /// Opération en cours : `merge`, `rebase`, `cherry-pick`, `revert`…
+    pub operation: Option<String>,
+    pub stashes: usize,
+    /// Le dépôt a au moins un commit.
+    pub has_commits: bool,
 }
 
 #[tauri::command]
@@ -46,7 +60,7 @@ pub async fn git_status(root: String, app: AppHandle) -> Result<GitStatus> {
 }
 
 pub fn status(root: &Path) -> Result<GitStatus> {
-    let Ok(repo) = Repository::open(root) else {
+    let Ok(mut repo) = Repository::open(root) else {
         return Ok(GitStatus::default());
     };
     let workdir = repo.workdir().unwrap_or(root).to_path_buf();
@@ -63,9 +77,14 @@ pub fn status(root: &Path) -> Result<GitStatus> {
         .filter_map(|entry| {
             let rel = String::from_utf8_lossy(entry.path_bytes()).into_owned();
             let s = entry.status();
+            let old_path = entry
+                .head_to_index()
+                .filter(|_| s.is_index_renamed())
+                .and_then(|d| d.old_file().path().map(|p| workdir.join(p).to_string_lossy().into_owned()));
             Some(FileChange {
                 path: workdir.join(&rel).to_string_lossy().into_owned(),
                 rel_path: rel,
+                old_path,
                 kind: classify(s)?,
                 staged: s.intersects(
                     Status::INDEX_NEW
@@ -79,10 +98,45 @@ pub fn status(root: &Path) -> Result<GitStatus> {
         .collect();
     changes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
+    let head = repo.head().ok();
+    let detached = repo.head_detached().unwrap_or(false);
+    let (mut upstream, mut ahead, mut behind) = (None, 0, 0);
+    if let Some(name) = head.as_ref().filter(|h| h.is_branch()).and_then(|h| h.shorthand().ok().map(String::from))
+        && let Ok(up) = repo.find_branch(&name, BranchType::Local).and_then(|b| b.upstream()) {
+            upstream = up.name().ok().flatten().map(String::from);
+            if let (Some(local), Some(remote)) = (head.as_ref().and_then(|h| h.target()), up.get().target()) {
+                (ahead, behind) = repo.graph_ahead_behind(local, remote).unwrap_or((0, 0));
+            }
+        }
+    let operation = match repo.state() {
+        RepositoryState::Clean => None,
+        RepositoryState::Merge => Some("merge"),
+        RepositoryState::Revert | RepositoryState::RevertSequence => Some("revert"),
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => Some("cherry-pick"),
+        RepositoryState::Bisect => Some("bisect"),
+        _ => Some("rebase"),
+    }
+    .map(String::from);
+    let has_commits = head.as_ref().and_then(|h| h.target()).is_some();
+    let branch = branch_name(&repo);
+    drop(head);
+    let mut stashes = 0;
+    let _ = repo.stash_foreach(|_, _, _| {
+        stashes += 1;
+        true
+    });
+
     Ok(GitStatus {
         is_repo: true,
-        branch: branch_name(&repo),
+        branch,
+        detached,
         changes,
+        upstream,
+        ahead,
+        behind,
+        operation,
+        stashes,
+        has_commits,
     })
 }
 
@@ -142,6 +196,254 @@ fn head_content(root: &Path, path: &Path) -> Result<Option<FileContent>> {
     };
     let blob = entry.to_object(&repo)?.peel_to_blob()?;
     Ok(Some(decode_text(blob.content().to_vec())))
+}
+
+
+// ---------------------------------------------------------------------------
+// Branches
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchInfo {
+    /// `main` ou `origin/main`.
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub summary: String,
+    /// Date du dernier commit (secondes Unix).
+    pub time: i64,
+}
+
+#[tauri::command]
+pub async fn git_branches(root: String, app: AppHandle) -> Result<Vec<BranchInfo>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || branches(&root)).await
+}
+
+pub fn branches(root: &Path) -> Result<Vec<BranchInfo>> {
+    let repo = Repository::open(root)?;
+    let mut out = Vec::new();
+    for item in repo.branches(None)? {
+        let (branch, kind) = item?;
+        let Some(name) = branch.name().ok().flatten().map(String::from) else { continue };
+        // `origin/HEAD` n'est qu'un alias.
+        if kind == BranchType::Remote && name.ends_with("/HEAD") {
+            continue;
+        }
+        let commit = branch.get().peel_to_commit().ok();
+        let (mut upstream, mut ahead, mut behind) = (None, 0, 0);
+        if kind == BranchType::Local
+            && let Ok(up) = branch.upstream() {
+                upstream = up.name().ok().flatten().map(String::from);
+                if let (Some(l), Some(r)) = (branch.get().target(), up.get().target()) {
+                    (ahead, behind) = repo.graph_ahead_behind(l, r).unwrap_or((0, 0));
+                }
+            }
+        out.push(BranchInfo {
+            name,
+            remote: kind == BranchType::Remote,
+            current: branch.is_head(),
+            upstream,
+            ahead,
+            behind,
+            summary: commit.as_ref().and_then(|c| c.summary().ok().flatten().map(String::from)).unwrap_or_default(),
+            time: commit.map(|c| c.time().seconds()).unwrap_or(0),
+        });
+    }
+    // Branche courante, puis les plus récentes.
+    out.sort_by(|a, b| b.current.cmp(&a.current).then(b.time.cmp(&a.time)));
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Historique
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitInfo {
+    pub id: String,
+    pub short: String,
+    pub summary: String,
+    pub message: String,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub parents: Vec<String>,
+    /// Branches et tags pointant sur ce commit (`HEAD` compris).
+    pub refs: Vec<String>,
+    /// Pas encore sur la branche distante suivie.
+    pub unpushed: bool,
+}
+
+#[tauri::command]
+pub async fn git_log(root: String, skip: usize, limit: usize, app: AppHandle) -> Result<Vec<CommitInfo>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || log(&root, skip, limit)).await
+}
+
+pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
+    let repo = Repository::open(root)?;
+    let Some(head) = repo.head().ok().and_then(|h| h.target()) else {
+        return Ok(vec![]);
+    };
+    let mut refs: HashMap<Oid, Vec<String>> = HashMap::new();
+    for r in repo.references()?.flatten() {
+        if r.is_remote() && r.name().is_ok_and(|n| n.ends_with("/HEAD")) {
+            continue;
+        }
+        if let (Some(name), Ok(target)) = (r.shorthand().ok().map(String::from), r.peel_to_commit().map(|c| c.id()))
+            && (r.is_branch() || r.is_remote() || r.is_tag()) {
+                refs.entry(target).or_default().push(name);
+            }
+    }
+    // Commits locaux absents de la branche distante suivie.
+    let mut unpushed = HashSet::new();
+    let upstream = repo
+        .head()
+        .ok()
+        .filter(|h| h.is_branch())
+        .and_then(|h| h.shorthand().ok().map(String::from))
+        .and_then(|n| repo.find_branch(&n, BranchType::Local).ok())
+        .and_then(|b| b.upstream().ok())
+        .and_then(|u| u.get().target());
+    if let Some(up) = upstream {
+        let mut walk = repo.revwalk()?;
+        walk.push(head)?;
+        walk.hide(up)?;
+        unpushed.extend(walk.flatten().take(5000));
+    }
+
+    let mut walk = repo.revwalk()?;
+    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+    walk.push(head)?;
+    let mut out = Vec::new();
+    for oid in walk.skip(skip).take(limit) {
+        let c = repo.find_commit(oid?)?;
+        let author = c.author();
+        let mut r = refs.remove(&c.id()).unwrap_or_default();
+        if c.id() == head {
+            r.insert(0, "HEAD".into());
+        }
+        out.push(CommitInfo {
+            id: c.id().to_string(),
+            short: c.id().to_string()[..7].to_string(),
+            summary: c.summary().ok().flatten().unwrap_or_default().to_string(),
+            message: c.message().ok().unwrap_or_default().trim_end().to_string(),
+            author: author.name().ok().unwrap_or_default().to_string(),
+            email: author.email().ok().unwrap_or_default().to_string(),
+            time: c.time().seconds(),
+            parents: c.parent_ids().map(|p| p.to_string()).collect(),
+            refs: r,
+            unpushed: unpushed.contains(&c.id()),
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitFile {
+    pub path: String,
+    pub rel_path: String,
+    pub old_path: Option<String>,
+    pub kind: ChangeKind,
+}
+
+/// Fichiers modifiés par un commit (par rapport à son premier parent).
+#[tauri::command]
+pub async fn git_commit_files(root: String, id: String, app: AppHandle) -> Result<Vec<CommitFile>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || commit_files(&root, &id)).await
+}
+
+pub fn commit_files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
+    let repo = Repository::open(root)?;
+    let workdir = repo.workdir().unwrap_or(root).to_path_buf();
+    let commit = repo.find_commit(Oid::from_str(id)?)?;
+    let parent_tree = commit.parent(0).ok().map(|p| p.tree()).transpose()?;
+    let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&commit.tree()?), None)?;
+    diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+    let abs = |p: &Path| workdir.join(p).to_string_lossy().into_owned();
+    let mut out: Vec<CommitFile> = diff
+        .deltas()
+        .filter_map(|d| {
+            let new = d.new_file().path().or(d.old_file().path())?;
+            let kind = match d.status() {
+                Delta::Added | Delta::Copied => ChangeKind::Added,
+                Delta::Deleted => ChangeKind::Deleted,
+                Delta::Renamed => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            Some(CommitFile {
+                path: abs(new),
+                rel_path: new.to_string_lossy().into_owned(),
+                old_path: (kind == ChangeKind::Renamed).then(|| d.old_file().path().map(abs)).flatten(),
+                kind,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(out)
+}
+
+/// Contenu d'un fichier à une révision (`<hash>`, `<hash>^`…). `None` s'il n'y existe pas.
+#[tauri::command]
+pub async fn git_file_at(root: String, rev: String, path: String, app: AppHandle) -> Result<Option<FileContent>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || file_at(&root, &rev, Path::new(&path))).await
+}
+
+pub fn file_at(root: &Path, rev: &str, path: &Path) -> Result<Option<FileContent>> {
+    let repo = Repository::open(root)?;
+    let workdir = repo.workdir().unwrap_or(root);
+    let rel = path.strip_prefix(workdir).unwrap_or(path);
+    let Ok(tree) = repo.revparse_single(rev).and_then(|o| o.peel_to_tree()) else {
+        return Ok(None);
+    };
+    let Ok(entry) = tree.get_path(rel) else {
+        return Ok(None);
+    };
+    let blob = entry.to_object(&repo)?.peel_to_blob()?;
+    Ok(Some(decode_text(blob.content().to_vec())))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashInfo {
+    pub index: usize,
+    pub message: String,
+    pub time: i64,
+}
+
+#[tauri::command]
+pub async fn git_stash_list(root: String, app: AppHandle) -> Result<Vec<StashInfo>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let mut repo = Repository::open(&root)?;
+        let mut found = Vec::new();
+        repo.stash_foreach(|index, message, oid| {
+            found.push((index, message.to_string(), *oid));
+            true
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|(index, message, oid)| StashInfo {
+                index,
+                message,
+                time: repo.find_commit(oid).map(|c| c.time().seconds()).unwrap_or(0),
+            })
+            .collect())
+    })
+    .await
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| Error::msg(e.to_string()))?
 }
 
 #[cfg(test)]

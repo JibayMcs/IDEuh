@@ -33,6 +33,9 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 | `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Files, Claude, Terminal (où qu'ils soient) |
 | `Ctrl+P` | Rechercher un fichier (sans requête : fichiers récents) |
 | `Ctrl+T` | Rechercher un symbole dans le projet (classe, méthode, fonction) |
+| `Ctrl+Maj+F` | Rechercher dans les fichiers (reprend la sélection de l'éditeur) |
+| `Ctrl+Maj+P` | Palette de commandes (fichiers, Git, panneaux, Claude, analyse…) |
+| `Ctrl+Entrée` / `Ctrl+Maj+Entrée` | Dans le message de commit : Commit / Commit et push |
 | `Ctrl+S` | Enregistrer |
 | `Ctrl+W` | Fermer l'onglet |
 | `Ctrl+O` | Ouvrir un dossier |
@@ -97,7 +100,9 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 
 - **`src-tauri/`** (Rust, Tauri 2) : tout ce qui touche au système.
   - `pty.rs` : pseudo-terminaux (`portable-pty`), sortie streamée via un `Channel` Tauri, décodage UTF-8 en flux.
-  - `git.rs` : statut et contenu HEAD (`git2`), pour la liste des changements et les diffs.
+  - `git.rs` : lecture via `git2` : statut, écart avec la branche suivie, branches, historique, fichiers d'un commit, contenu à une révision, stashs.
+  - `git_cli.rs` : écritures via la commande `git` du système (hooks, signature, identifiants SSH de l'utilisateur) : commit des fichiers cochés, amend, annulation, push / pull / fetch, branches, fusion, revert, stash ; génération du message par `claude -p`.
+  - `search.rs` : recherche de texte dans le projet (walker parallèle de `ignore`, `.gitignore` respecté).
   - `fs.rs` : lecture de dossiers (avec détection des fichiers ignorés), lecture/écriture de fichiers.
   - `project.rs` : ouverture de projet, watchers (`notify`), projets récents.
   - `settings.rs` : réglages TOML, rechargement à chaud.
@@ -112,6 +117,26 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 - **`src/`** (TypeScript, SolidJS) : l'interface. Monaco pour l'éditeur et le diff, xterm.js pour les terminaux.
   - `components/Dock.tsx` : zones et panneaux déplaçables. Le contenu de chaque panneau est créé une seule fois puis déplacé dans le DOM : les sessions Claude et les terminaux survivent aux déplacements.
   - `lib/drag.ts` : glisser-déposer aux événements pointeur (le drag-and-drop HTML5 est peu fiable sous WebKitGTK).
+
+## Git
+
+- **Changes** : chaque fichier modifié a une case à cocher (tout est coché par défaut, y compris ce qui apparaît ensuite) ; seuls les fichiers cochés partent dans le commit (`git commit --only`) : ce qui est indexé ailleurs n'est pas emporté. Clic : diff ; clic droit : ouvrir, envoyer à Claude, copier le chemin, **annuler les modifications** (retour au dernier commit, nouveaux fichiers à la corbeille).
+- **Zone de commit** sous la liste : message (gardé par projet jusqu'au commit), **Amend** (reprend le message du dernier commit), **Commit**, **Commit et push**.
+- **✳ Générer** : Claude rédige le message à partir du diff des fichiers cochés et des derniers commits (pour la langue et le style). Lancé en `claude -p --model <modèle>` sans outils, sans MCP ni réglages utilisateur, et sans transcript (rien n'apparaît dans les conversations). Annulable. La roue dentée ouvre Préférences > Git : modèle (`[git] commit_model`, `sonnet` par défaut, `haiku` plus rapide) et consignes (`commit_prompt`).
+- **Branche** (barre de titre) : nom, ↑ commits à pousser, ↓ commits à récupérer. Le menu propose Fetch, Pull, Push (ou Publier, avec `-u`, pour une branche sans suivi ; « Forcer le push » en `--force-with-lease` si les branches ont divergé), + Branche, et pour chaque branche locale ou distante : basculer (une branche distante crée la branche locale qui la suit), nouvelle branche d'ici, fusionner dans la branche courante, renommer, supprimer (confirmation, puis proposition de forcer si elle n'est pas fusionnée).
+- **Fusion en conflit** : bandeau dans Changes (fichiers C), à terminer par un commit ou à abandonner.
+- **Stash** (bouton de la barre de Changes) : mettre de côté avec une description (nouveaux fichiers inclus au choix), réappliquer, appliquer en gardant le stash, supprimer.
+- **Historique** (panneau, en bas par défaut) : commits de la branche courante avec branches et tags, point plein = pas encore poussé. Filtre par message, auteur, hash ou branche. Clic : message complet et fichiers ; clic sur un fichier : ses changements dans le commit (lecture seule). Clic droit : copier le hash ou le message, nouvelle branche ici, revert.
+- Les opérations réseau ne peuvent pas rester bloquées sur une demande de mot de passe (processus sans terminal, `GIT_TERMINAL_PROMPT=0`) : agent SSH ou `SSH_ASKPASS` nécessaires pour une clé protégée.
+- Un commit fait dans le terminal (ou par Claude) est vu immédiatement : le watcher suit `HEAD`, l'index, les refs et les fichiers d'opération en cours.
+
+## Recherche dans les fichiers
+
+Panneau **Recherche** (`Ctrl+Maj+F`) : texte ou expression régulière, respect de la casse, mot entier, fichiers inclus / exclus (`*.ts, src/**`). Mêmes fichiers que `Ctrl+P` (`.gitignore` respecté, `.git` exclu, binaires et fichiers de plus de 4 Mo ignorés), arrêt à 5 000 résultats. Un clic ouvre le fichier sur l'occurrence.
+
+## Palette de commandes
+
+`Ctrl+Maj+P` : toutes les actions au clavier (fichiers, Git, Claude, panneaux, thème, analyse du code), avec leur raccourci. Les dernières commandes utilisées sont proposées en tête.
 
 ## Conversations Claude
 

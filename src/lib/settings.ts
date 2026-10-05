@@ -24,6 +24,8 @@ export interface Settings {
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   security: { bypassPermissions: boolean };
+  /** Messages de commit générés par Claude : modèle et consignes. */
+  git: { commitModel: string; commitPrompt: string };
   files: { watchExclude: string[] };
   /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
   analysis: { mode: AnalysisMode; idleStopMinutes: number };
@@ -31,6 +33,13 @@ export interface Settings {
 
 /** Options du mode Bypass par défaut (miroir de `DEFAULT_BYPASS_ARGS`). */
 export const DEFAULT_BYPASS_ARGS = ["--permission-mode bypassPermissions", "--allow-dangerously-skip-permissions"];
+
+/** Consignes de génération des messages de commit par défaut (miroir de `DEFAULT_COMMIT_PROMPT`). */
+export const DEFAULT_COMMIT_PROMPT = `Rédige le message de commit Git des modifications ci-dessous.
+- Première ligne : résumé de 72 caractères au plus, sans point final.
+- Si utile, une ligne vide puis une liste à tirets des changements notables (le pourquoi plutôt que le comment).
+- Même langue et même style que les commits récents du dépôt.
+- Réponds uniquement avec le message, sans bloc de code ni commentaire.`;
 
 /** Options ajoutées au lancement de Claude, telles qu'écrites dans les réglages. */
 export const claudeOptions = (bypass = settings.security.bypassPermissions) => [
@@ -47,6 +56,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS] },
   lsp: {},
   security: { bypassPermissions: false },
+  git: { commitModel: "sonnet", commitPrompt: "" },
   files: { watchExclude: [] },
   analysis: { mode: "on-demand", idleStopMinutes: 15 },
 });

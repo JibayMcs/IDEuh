@@ -10,6 +10,7 @@ import {
   mentionInClaude,
   moveItem,
   setRevealHandler,
+  setSelectionProvider,
   setState,
   state,
   takePendingReveal,
@@ -75,6 +76,12 @@ export default function EditorArea() {
       return true;
     });
     onCleanup(() => setRevealHandler(null));
+    setSelectionProvider(() => {
+      const ed = mode() === "diff" ? diff.getModifiedEditor() : mode() === "editor" ? editor : null;
+      const sel = ed?.getSelection();
+      return sel && ed?.getModel() ? ed.getModel()!.getValueInRange(sel) : "";
+    });
+    onCleanup(() => setSelectionProvider(null));
 
     // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
     createEffect(
@@ -124,28 +131,64 @@ export default function EditorArea() {
     editor.revealRangeInCenterIfOutsideViewport(range, monaco.editor.ScrollType.Smooth);
   }
 
-  /** Contenu de référence : HEAD pour un diff Git, état avant la conversation pour une revue. */
+  /** Contenu de référence : HEAD pour un diff Git, état avant la conversation pour une revue,
+   *  parent du commit pour un onglet de commit. */
   async function originalModel(tab: Tab): Promise<monaco.editor.ITextModel | null> {
     const root = state.project!.root;
     const content =
       tab.kind === "review"
         ? await api.conversationBaseline(root, tab.conv!, tab.path)
-        : await api.gitHeadContent(root, tab.path);
-    const text = textOf(content);
+        : tab.kind === "commit"
+          ? await api.gitFileAt(root, `${tab.rev}^`, tab.oldPath ?? tab.path)
+          : await api.gitHeadContent(root, tab.path);
+    const scheme = tab.kind === "review" ? "ideuh-before" : tab.kind === "commit" ? "ideuh-parent" : "ideuh-head";
+    return textModel(originalModels, tab, textOf(content), scheme);
+  }
+
+  /** Modèle (créé une fois par onglet) portant un contenu en lecture seule. */
+  function textModel(
+    map: Map<string, monaco.editor.ITextModel>,
+    tab: Tab,
+    text: string | null,
+    scheme: string,
+  ): monaco.editor.ITextModel | null {
     if (text === null) return null;
-    let model = originalModels.get(tab.id);
+    let model = map.get(tab.id);
     if (!model) {
-      const scheme = tab.kind === "review" ? "ideuh-before" : "ideuh-head";
       model = monaco.editor.createModel(
         text,
         languageFor(tab.path),
-        monaco.Uri.from({ scheme, path: tab.path, query: tab.conv ?? "" }),
+        monaco.Uri.from({ scheme, path: tab.path, query: tab.conv ?? tab.rev ?? "" }),
       );
-      originalModels.set(tab.id, model);
+      map.set(tab.id, model);
     } else if (model.getValue() !== text) {
       model.setValue(text);
     }
     return model;
+  }
+
+  /** Onglet de commit : parent / commit, les deux côtés lus dans Git, en lecture seule. */
+  async function showCommit(tab: Tab) {
+    setPlaceholder({ kind: "none" });
+    const root = state.project!.root;
+    let original: monaco.editor.ITextModel | null = null;
+    let modified: monaco.editor.ITextModel | null = null;
+    try {
+      const [o, m] = await Promise.all([originalModel(tab), api.gitFileAt(root, tab.rev!, tab.path)]);
+      original = o;
+      modified = textModel(emptyModels, tab, textOf(m), "ideuh-rev");
+    } catch (e) {
+      setPlaceholder({ kind: "message", text: String(e) });
+    }
+    if (state.activeTab !== tab.id) return;
+    if (!original || !modified) {
+      setMode("none");
+      if (placeholder().kind === "none") setPlaceholder({ kind: "message", text: "Diff indisponible (fichier binaire ou trop volumineux)" });
+      return;
+    }
+    setMode("diff");
+    diff.setModel({ original, modified });
+    diff.getModifiedEditor().updateOptions({ readOnly: true });
   }
 
   async function showDiff(tab: Tab) {
@@ -202,7 +245,7 @@ export default function EditorArea() {
           setPlaceholder({ kind: "none" });
           return;
         }
-        void (tab.kind === "file" ? showFile(tab) : showDiff(tab));
+        void (tab.kind === "file" ? showFile(tab) : tab.kind === "commit" ? showCommit(tab) : showDiff(tab));
       },
     ),
   );
@@ -278,6 +321,11 @@ export default function EditorArea() {
                 <Show when={tab.kind === "diff"}>
                   <span class="tab-diff">±</span>
                 </Show>
+                <Show when={tab.kind === "commit"}>
+                  <span class="tab-commit" title={`Changements du commit ${tab.rev?.slice(0, 7)}`}>
+                    {tab.rev?.slice(0, 7)}
+                  </span>
+                </Show>
                 <Show when={tab.kind === "review"}>
                   <span class="tab-review" title={`Modifications de « ${conversationTitle(tab.conv!)} »`}>
                     ✳
@@ -341,6 +389,12 @@ export default function EditorArea() {
                 </div>
                 <div>
                   <kbd>Ctrl</kbd>+<kbd>T</kbd> Rechercher un symbole
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>F</kbd> Rechercher dans les fichiers
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>P</kbd> Palette de commandes
                 </div>
                 <div>
                   <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd> Nouvelle conversation
