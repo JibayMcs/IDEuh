@@ -2,20 +2,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify::RecursiveMode;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::conversations;
 use crate::error::{Error, Result};
+use crate::watch::{self, Watcher};
 
 const MAX_RECENTS: usize = 12;
 
 #[derive(Default)]
 pub struct ProjectState {
     /// Les watchers vivent tant que le projet est ouvert ; les remplacer arrête les anciens.
-    watchers: Mutex<Vec<Debouncer<RecommendedWatcher>>>,
+    watchers: Mutex<Vec<Watcher>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -55,15 +55,14 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
     })
 }
 
-fn watch_project(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWatcher>> {
+fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
     let app = app.clone();
     let repo_root = root.to_path_buf();
     // Le dépôt est rouvert dans le thread du watcher (git2::Repository n'est pas Sync).
     let mut repo = None;
     let mut repo_opened = false;
 
-    let mut debouncer = new_debouncer(Duration::from_millis(250), move |res: DebounceEventResult| {
-        let Ok(events) = res else { return };
+    watch::watch(root, RecursiveMode::Recursive, Duration::from_millis(250), move |changed| {
         if !repo_opened {
             repo = git2::Repository::discover(&repo_root).ok();
             repo_opened = true;
@@ -78,8 +77,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWa
 
         let mut git = false;
         let mut paths = Vec::new();
-        for ev in events {
-            let p = ev.path;
+        for p in changed {
             if let Some(rel) = workdir.as_ref().and_then(|wd| p.strip_prefix(wd).ok()) {
                 if rel.starts_with(".git") {
                     // Seuls les fichiers qui changent le statut nous intéressent (pas objects/, logs/…).
@@ -107,34 +105,19 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWa
             let _ = app.emit("fs:changed", FsChanged { paths, git });
         }
     })
-    .map_err(|e| Error::msg(format!("watcher : {e}")))?;
-
-    debouncer
-        .watcher()
-        .watch(root, RecursiveMode::Recursive)
-        .map_err(|e| Error::msg(format!("watcher : {e}")))?;
-    Ok(debouncer)
 }
 
 /// Surveille les transcripts de Claude pour ce projet : les titres (ai-title) arrivent
 /// après le premier prompt, et des sessions peuvent être créées hors de l'IDE.
-fn watch_claude_sessions(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWatcher>> {
+fn watch_claude_sessions(app: &AppHandle, root: &Path) -> Result<Watcher> {
     let dir = conversations::claude_sessions_dir(root).ok_or_else(|| Error::msg("HOME introuvable"))?;
     // Créer le dossier nous-mêmes est sans risque : Claude le créerait de toute façon.
     std::fs::create_dir_all(&dir)?;
     let app = app.clone();
     // Délai long : pendant qu'il répond, Claude écrit en continu dans le transcript.
-    let mut debouncer = new_debouncer(Duration::from_secs(2), move |res: DebounceEventResult| {
-        if res.is_ok() {
-            let _ = app.emit("conversations:changed", ());
-        }
+    watch::watch(&dir, RecursiveMode::NonRecursive, Duration::from_secs(2), move |_| {
+        let _ = app.emit("conversations:changed", ());
     })
-    .map_err(|e| Error::msg(format!("watcher : {e}")))?;
-    debouncer
-        .watcher()
-        .watch(&dir, RecursiveMode::NonRecursive)
-        .map_err(|e| Error::msg(format!("watcher : {e}")))?;
-    Ok(debouncer)
 }
 
 fn recents_file(app: &AppHandle) -> Result<PathBuf> {

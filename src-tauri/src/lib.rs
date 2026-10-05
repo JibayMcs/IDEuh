@@ -4,10 +4,13 @@ mod fs;
 mod git;
 mod guard;
 mod hooks;
+mod lsp;
 mod project;
 mod pty;
 mod review;
 mod settings;
+mod toolchain;
+mod watch;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
@@ -24,6 +27,8 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
         .manage(guard::ProjectRoot::default())
+        .manage(lsp::LspManager::default())
+        .manage(toolchain::Installing::default())
         .manage(conversations::TitleCache::default())
         .setup(|app| {
             let settings = settings::init(app.handle());
@@ -38,6 +43,7 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
                 webview.state::<pty::PtyManager>().kill_all();
+                webview.state::<lsp::LspManager>().kill_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -65,6 +71,13 @@ pub fn run() {
             conversations::conversation_hide,
             review::conversation_files,
             review::conversation_baseline,
+            lsp::lsp_start,
+            lsp::lsp_send,
+            lsp::lsp_stop,
+            toolchain::toolchain_status,
+            toolchain::toolchain_location,
+            toolchain::toolchain_install,
+            toolchain::toolchain_uninstall,
             settings::settings_get,
             settings::settings_save,
         ])
@@ -74,6 +87,7 @@ pub fn run() {
             // Ne laisse aucun shell ni session Claude orphelin derrière nous.
             if let RunEvent::Exit = event {
                 app.state::<pty::PtyManager>().kill_all();
+                app.state::<lsp::LspManager>().kill_all();
                 if let Some(socket) = app.try_state::<hooks::HookSocket>() {
                     let _ = std::fs::remove_file(&socket.0);
                 }

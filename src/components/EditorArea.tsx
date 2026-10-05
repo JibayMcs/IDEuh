@@ -9,10 +9,13 @@ import {
   conversationTitle,
   mentionInClaude,
   moveItem,
+  setRevealHandler,
   setState,
   state,
+  takePendingReveal,
   type Tab,
 } from "../lib/store";
+import { LspBanner, LspStatusChip } from "./LspStatus";
 import { startTabDrag } from "../lib/drag";
 
 function languageFor(path: string): string {
@@ -56,6 +59,14 @@ export default function EditorArea() {
     });
     addClaudeAction(editor);
     addClaudeAction(diff);
+    // Fichier déjà affiché : on déplace simplement le curseur.
+    setRevealHandler((path, range) => {
+      if (mode() !== "editor" || shownPath !== path) return false;
+      revealRange(range);
+      editor.focus();
+      return true;
+    });
+    onCleanup(() => setRevealHandler(null));
 
     // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
     createEffect(
@@ -94,7 +105,14 @@ export default function EditorArea() {
     const vs = getViewState(tab.path);
     if (vs) editor.restoreViewState(vs);
     shownPath = tab.path;
+    const reveal = takePendingReveal(tab.path);
+    if (reveal) revealRange(reveal);
     editor.focus();
+  }
+
+  function revealRange(range: monaco.IRange) {
+    editor.setSelection(range);
+    editor.revealRangeInCenterIfOutsideViewport(range, monaco.editor.ScrollType.Smooth);
   }
 
   /** Contenu de référence : HEAD pour un diff Git, état avant la conversation pour une revue. */
@@ -204,6 +222,12 @@ export default function EditorArea() {
     }
   });
 
+  /** Langage Monaco du fichier actif (pour l'état du serveur de langage). */
+  const activeLanguage = () => {
+    const tab = activeTab();
+    return tab ? languageFor(tab.path) : undefined;
+  };
+
   const conflictPath = () => {
     const tab = activeTab();
     return tab && docState.conflict[tab.path] ? tab.path : null;
@@ -260,7 +284,9 @@ export default function EditorArea() {
             )}
           </For>
         </div>
+        <LspStatusChip language={activeLanguage()} />
       </div>
+      <LspBanner language={activeLanguage()} />
 
       <Show when={conflictPath()}>
         {(path) => (

@@ -54,6 +54,26 @@ Par défaut, les commandes fichiers sont limitées au projet ouvert (et au dossi
 
 Le switch **Protégé / Bypass** de la barre de titre lève toutes les restrictions : accès aux fichiers hors du projet, et nouvelles sessions Claude lancées avec `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`. Les sessions déjà ouvertes affichent un bandeau pour être relancées dans le nouveau mode (même conversation, via `--resume`).
 
+## Serveurs de langage (LSP)
+
+IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris, dans sa boîte à outils : `~/.local/share/ideuh/toolchain/` (un dossier par composant et par version ; le supprimer remet tout à zéro). Rien n'est installé sur le système, et IDEuh n'utilise jamais le `PATH` pour lancer ses serveurs.
+
+| Langage | Serveur | Runtime géré | Téléchargement |
+|---|---|---|---|
+| PHP | Intelephense 1.18.5 | Node.js 24.21.0 | ≈ 58 Mo + paquets npm |
+| C# | csharp-ls 0.28.0 | .NET SDK 10.0.401 | ≈ 262 Mo |
+| Java | Eclipse JDT LS 1.61.0 | Temurin JRE 21 | ≈ 103 Mo |
+| Kotlin | Kotlin LSP (JetBrains) | JBR embarqué | ≈ 371 Mo |
+| Rust | rust-analyzer 2026-10-05 | aucun | ≈ 14 Mo |
+
+- À l'ouverture d'un fichier dont le support n'est pas installé, un bandeau **propose** l'installation (rien n'est téléchargé sans clic). Progression affichée ; empreintes SHA-256/512 vérifiées ; extraction dans un dossier temporaire puis bascule atomique.
+- npm (pour Intelephense) tourne avec le Node géré, un cache et des `npmrc` propres à IDEuh : la configuration npm de l'utilisateur n'est ni lue ni modifiée.
+- **Préférences > Langages** sépare ce qui est *géré par IDEuh* (versions, tailles, installer / désinstaller) de ce qui est *détecté sur le système* (information). Le serveur du système n'est utilisé que si on l'active pour ce langage (`[lsp.<langage>] use_system = true` dans `settings.toml`).
+- La chaîne d'outils **du projet** (cargo, Gradle, SDK Android…) reste celle de l'utilisateur ; IDEuh signale quand elle manque.
+- Fonctions : diagnostics, complétion, survol, aide aux signatures, aller à la définition / déclaration / implémentation (`F12`, `Ctrl+clic`), références, symboles, surlignage, formatage, renommage, correctifs rapides.
+- Indicateur d'état à droite de la barre d'onglets : redémarrer le serveur, afficher son journal.
+- Client LSP propre à IDEuh (`src/lib/lsp/`) : celui fourni avec Monaco 0.57 démarre les serveurs sans dossier de projet et met les URI en minuscules (chemins faux sous Linux).
+
 ## Session
 
 À la réouverture d'un projet, IDEuh restaure les onglets, les conversations Claude ouvertes (lancées seulement au premier affichage), les terminaux et les dossiers dépliés.
@@ -70,6 +90,9 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
   - `conversations.rs` : registre `.conversations/` et lecture des transcripts Claude.
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
   - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
+  - `toolchain.rs` : boîte à outils (catalogue épinglé, téléchargement, vérification, installation).
+  - `lsp.rs` : processus des serveurs de langage (groupe de processus) et relais JSON-RPC.
+  - `watch.rs` : surveillance de fichiers limitée aux vraies modifications (les lectures sont ignorées).
 - **`src/`** (TypeScript, SolidJS) : l'interface. Monaco pour l'éditeur et le diff, xterm.js pour les terminaux.
   - `components/Dock.tsx` : zones et panneaux déplaçables. Le contenu de chaque panneau est créé une seule fois puis déplacé dans le DOM : les sessions Claude et les terminaux survivent aux déplacements.
   - `lib/drag.ts` : glisser-déposer aux événements pointeur (le drag-and-drop HTML5 est peu fiable sous WebKitGTK).
@@ -97,4 +120,5 @@ Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.c
 ## Dépannage
 
 - **Terminal lent ou rendu cassé** : le rendu WebGL de xterm peut poser problème sous WebKitGTK. Désactiver `terminal.webgl` dans les préférences.
+- **Serveur de langage qui se comporte mal** : lancer avec `IDEUH_TRACE_LSP=1` pour afficher les messages échangés ; journal du serveur via l'indicateur d'état.
 - **Comportement étrange d'un programme dans un terminal** : lancer avec `IDEUH_TRACE_PTY=1` pour afficher sur la sortie d'erreur tout ce qu'IDEuh envoie aux process.

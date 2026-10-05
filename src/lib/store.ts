@@ -14,6 +14,8 @@ import {
   type ProjectInfo,
 } from "./api";
 import { sendToClaude } from "./claude";
+import { lspDidSave, lspFilesChanged, setLspBridge, startLsp } from "./lsp/manager";
+import type { monaco } from "./monaco";
 import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from "./documents";
 
 export interface Tab {
@@ -254,7 +256,7 @@ export async function openProject(path: string) {
       git: { isRepo: false, branch: null, changes: [] },
     });
     document.title = `${project.name} - IDEuh`;
-    await Promise.all([refreshGit(), refreshConversations(), restoreSession(project.root)]);
+    await Promise.all([refreshGit(), refreshConversations(), restoreSession(project.root), startLsp(project.root)]);
   } catch (e) {
     reportError(e);
   }
@@ -344,6 +346,7 @@ export async function saveActive() {
   if (!tab) return;
   try {
     await saveDocument(tab.path);
+    lspDidSave(tab.path);
     scheduleGitRefresh();
   } catch (e) {
     reportError(e);
@@ -656,7 +659,39 @@ listen<FsChanged>("fs:changed", ({ payload }) => {
   );
   for (const p of payload.paths) if (open.has(p)) void reloadFromDisk(p);
   if (payload.paths.length) filesCache = null;
+  void lspFilesChanged(payload.paths);
   scheduleGitRefresh();
+});
+
+// ---------------------------------------------------------------------------
+// Navigation (aller à la définition…)
+// ---------------------------------------------------------------------------
+
+const pendingReveal = new Map<string, monaco.IRange>();
+let revealHandler: ((path: string, range: monaco.IRange) => boolean) | null = null;
+
+/** L'éditeur enregistre ici sa façon de montrer une position dans le fichier affiché. */
+export function setRevealHandler(handler: typeof revealHandler) {
+  revealHandler = handler;
+}
+
+/** Position à montrer à l'ouverture d'un fichier (consommée une seule fois). */
+export function takePendingReveal(path: string): monaco.IRange | undefined {
+  const r = pendingReveal.get(path);
+  pendingReveal.delete(path);
+  return r;
+}
+
+/** Ouvre un fichier et y place le curseur. */
+export function openAt(path: string, range?: monaco.IRange) {
+  openFile(path);
+  if (range && !revealHandler?.(path, range)) pendingReveal.set(path, range);
+}
+
+setLspBridge({
+  openAt,
+  isOpenInTab: (path) => state.tabs.some((t) => t.path === path),
+  notify,
 });
 
 listen<string>("settings:error", ({ payload }) => notify(`Réglages non appliqués : ${payload}`));

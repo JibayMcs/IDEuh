@@ -20,6 +20,8 @@ export interface Settings {
   };
   terminal: { fontSize: number; shell: string; webgl: boolean; scrollback: number };
   claude: { binary: string };
+  /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
+  lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   security: { bypassPermissions: boolean };
   files: { watchExclude: string[] };
 }
@@ -29,6 +31,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   editor: { fontFamily: "JetBrains Mono Variable", fontSize: 13, lineHeight: 20, tabSize: 4, wordWrap: false, minimap: false },
   terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
   claude: { binary: "" },
+  lsp: {},
   security: { bypassPermissions: false },
   files: { watchExclude: [] },
 });

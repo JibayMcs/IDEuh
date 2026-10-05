@@ -1263,3 +1263,211 @@ body.dragging * {
 .dock-edge-right {
   writing-mode: vertical-lr;
 }
+
+/* ------------------------------------------------------------------ */
+/* Serveurs de langage                                                 */
+/* ------------------------------------------------------------------ */
+
+.lsp-banner {
+  gap: 12px;
+}
+.lsp-banner > span {
+  flex: 1;
+  min-width: 0;
+}
+.lsp-banner.error {
+  background: var(--error-bg);
+  border-bottom-color: var(--error-border);
+}
+.lsp-error-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.lsp-progress-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.progress {
+  flex: 0 0 220px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.progress-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s;
+}
+.progress-bar.indeterminate {
+  width: 30%;
+  animation: slide 1.2s ease-in-out infinite;
+}
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+.lsp-chip-wrap {
+  position: relative;
+  flex-shrink: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+}
+.lsp-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  padding: 2px 8px;
+  font-size: 12px;
+  background: none;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.lsp-chip:hover {
+  border-color: var(--border-soft);
+}
+.lsp-chip-progress {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.8;
+}
+.lsp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-dim);
+}
+.lsp-chip.state-ready .lsp-dot {
+  background: var(--git-added);
+}
+.lsp-chip.state-starting .lsp-dot {
+  background: #e0a030;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.lsp-chip.state-error .lsp-dot {
+  background: var(--git-conflicted);
+}
+.lsp-menu {
+  left: auto;
+  right: 0;
+  top: calc(var(--bar-h) - 2px);
+  min-width: 240px;
+}
+.lsp-menu-error {
+  color: var(--git-untracked);
+  white-space: normal;
+}
+
+.log-viewer {
+  width: min(900px, 90vw);
+  height: 70vh;
+}
+.log-viewer pre {
+  flex: 1;
+  margin: 0;
+  padding: 10px 14px;
+  overflow: auto;
+  font: 12px/1.45 var(--mono);
+  user-select: text;
+  background: var(--bg);
+  white-space: pre-wrap;
+}
+
+.languages-intro {
+  margin: 4px 0 12px;
+  line-height: 1.5;
+}
+.lang-card {
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.lang-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lang-name {
+  font-weight: 600;
+}
+.lang-state {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.lang-state.ok {
+  color: var(--git-added);
+}
+.lang-installing {
+  font-size: 12px;
+  color: var(--text-dim);
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lang-installing.error {
+  color: var(--git-untracked);
+}
+.lang-block {
+  margin-top: 8px;
+}
+.lang-block-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  margin-bottom: 2px;
+}
+.lang-component {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.lang-check {
+  width: 14px;
+  color: var(--text-dim);
+}
+.lang-check.ok {
+  color: var(--git-added);
+}
+.lang-opt {
+  cursor: pointer;
+}
+.lang-path {
+  width: 100%;
+  margin-top: 4px;
+  font: 12px var(--mono);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 4px 8px;
+  user-select: text;
+}
+.lang-warning {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #e0a030;
+}
+/* Le menu de l'indicateur LSP déborde de la barre de l'éditeur. */
+.editor-bar {
+  overflow: visible;
+  position: relative;
+  z-index: 20;
+}

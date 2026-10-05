@@ -94,11 +94,11 @@ function BypassSwitch() {
 
 function WindowControls() {
   const [maximized, setMaximized] = createSignal(false);
-  onMount(async () => {
-    setMaximized(await appWindow.isMaximized());
-    const unlisten = await appWindow.onResized(async () => setMaximized(await appWindow.isMaximized()));
-    onCleanup(unlisten);
-  });
+  // L'abonnement est asynchrone : on enregistre le nettoyage tout de suite (pas après un await,
+  // où Solid a perdu le contexte du composant).
+  const unlisten = appWindow.onResized(async () => setMaximized(await appWindow.isMaximized()));
+  onCleanup(() => void unlisten.then((f) => f()));
+  onMount(async () => setMaximized(await appWindow.isMaximized()));
 
   return (
     <div class="window-controls">
@@ -212,7 +212,7 @@ export default function TitleBar() {
           <ZoneToggle zone="bottom" />
           <ZoneToggle zone="right" />
         </Show>
-        <button class="toggle" onClick={openPreferences} title="Préférences (Ctrl+,)">
+        <button class="toggle" onClick={() => openPreferences()} title="Préférences (Ctrl+,)">
           <svg viewBox="0 0 16 16">
             <circle cx="8" cy="8" r="2.2" />
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />

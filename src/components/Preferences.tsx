@@ -2,9 +2,14 @@ import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store";
 import { saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
 import { openFile, reportError, state } from "../lib/store";
+import LanguagesSection from "./LanguagesSection";
 
 const [open, setOpen] = createSignal(false);
-export const openPreferences = () => setOpen(true);
+const [initialSection, setInitialSection] = createSignal("appearance");
+export const openPreferences = (section = "appearance") => {
+  setInitialSection(section);
+  setOpen(true);
+};
 export const preferencesOpen = open;
 
 function Row(props: { label: string; hint?: string; children: JSX.Element }) {
@@ -24,7 +29,7 @@ function Row(props: { label: string; hint?: string; children: JSX.Element }) {
 function PreferencesDialog() {
   // Brouillon : rien n'est appliqué avant « Enregistrer ».
   const [draft, setDraft] = createStore<Settings>(JSON.parse(JSON.stringify(settings)));
-  const [section, setSection] = createSignal("appearance");
+  const [section, setSection] = createSignal(initialSection());
 
   const num = (v: string, fallback: number) => {
     const n = parseInt(v, 10);
@@ -53,6 +58,7 @@ function PreferencesDialog() {
     ["claude", "Claude"],
     ["security", "Sécurité"],
     ["files", "Fichiers"],
+    ["languages", "Langages"],
   ] as const;
 
   return (
@@ -137,6 +143,14 @@ function PreferencesDialog() {
               >
                 <input type="checkbox" checked={draft.security.bypassPermissions} onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)} />
               </Row>
+            </Show>
+
+            <Show when={section() === "languages"}>
+              <LanguagesSection
+                useSystem={(id) => !!draft.lsp?.[id]?.useSystem}
+                systemPath={(id) => draft.lsp?.[id]?.systemPath ?? ""}
+                setLsp={(id, v) => setDraft("lsp", id, Object.assign({ useSystem: false, systemPath: "" }, draft.lsp?.[id], v))}
+              />
             </Show>
 
             <Show when={section() === "files"}>

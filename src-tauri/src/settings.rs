@@ -8,12 +8,12 @@ use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
-use notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::{Error, Result};
+use crate::watch::Watcher;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -84,6 +84,39 @@ pub struct Settings {
     pub claude: Claude,
     pub security: Security,
     pub files: Files,
+    /// Serveurs de langage, par langage (`php`, `csharp`…).
+    pub lsp: LspSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LspLanguage {
+    /// Utiliser le serveur installé sur le système plutôt que celui géré par IDEuh.
+    pub use_system: bool,
+    /// Chemin du serveur du système ; vide = recherche dans le PATH.
+    pub system_path: String,
+}
+
+/// Réglages LSP de chaque langage du catalogue (tous présents par défaut).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct LspSettings(pub std::collections::BTreeMap<String, LspLanguage>);
+
+impl Default for LspSettings {
+    fn default() -> Self {
+        Self(
+            crate::toolchain::LANGUAGES
+                .iter()
+                .map(|l| (l.id.to_string(), LspLanguage::default()))
+                .collect(),
+        )
+    }
+}
+
+impl LspSettings {
+    pub fn get(&self, id: &str) -> Option<&LspLanguage> {
+        self.0.get(id)
+    }
 }
 
 impl Default for Appearance {
@@ -192,6 +225,22 @@ pub fn render(s: &Settings) -> String {
         .map(|e| q(e))
         .collect::<Vec<_>>()
         .join(", ");
+    let default_lsp = LspLanguage::default();
+    let lsp = crate::toolchain::LANGUAGES
+        .iter()
+        .map(|l| {
+            let c = s.lsp.get(l.id).unwrap_or(&default_lsp);
+            format!(
+                "[lsp.{}]\n# {} : true = serveur du système ({}) au lieu de celui géré par IDEuh\nuse_system = {}\nsystem_path = {}\n",
+                l.id,
+                l.name,
+                l.system_command,
+                c.use_system,
+                q(&c.system_path)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         r#"# Réglages d'IDEuh. Modifiable à la main : les changements sont pris en compte à l'enregistrement.
 # Aussi éditable depuis l'écran Préférences (Ctrl+,).
@@ -230,7 +279,10 @@ bypass_permissions = {bypass}
 [files]
 # Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
 watch_exclude = [{excludes}]
-"#,
+
+# Serveurs de langage : par défaut, IDEuh utilise ses propres copies (installées dans sa
+# boîte à outils, runtimes compris). Le serveur du système ne sert que sur option.
+{lsp}"#,
         ui_font_size = s.appearance.ui_font_size,
         font_family = q(&s.editor.font_family),
         editor_font_size = s.editor.font_size,
@@ -273,7 +325,7 @@ fn write(s: &Settings) -> Result<()> {
 
 pub struct SettingsState {
     current: RwLock<Settings>,
-    _watcher: Mutex<Option<Debouncer<RecommendedWatcher>>>,
+    _watcher: Mutex<Option<Watcher>>,
 }
 
 impl SettingsState {
@@ -299,12 +351,12 @@ pub fn init(app: &AppHandle) -> SettingsState {
     }
 }
 
-fn watch(app: &AppHandle, path: PathBuf) -> Result<Debouncer<RecommendedWatcher>> {
+fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
     let app = app.clone();
     let file = path.clone();
-    let mut debouncer = new_debouncer(Duration::from_millis(200), move |res: DebounceEventResult| {
-        let Ok(events) = res else { return };
-        if !events.iter().any(|e| e.path == file) {
+    // On surveille le dossier : les éditeurs remplacent souvent le fichier (écriture atomique).
+    crate::watch::watch(path.parent().unwrap(), RecursiveMode::NonRecursive, Duration::from_millis(200), move |paths| {
+        if !paths.contains(&file) {
             return;
         }
         let Ok(text) = std::fs::read_to_string(&file) else { return };
@@ -322,13 +374,6 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Debouncer<RecommendedWatcher>
             }
         }
     })
-    .map_err(|e| Error::msg(format!("watcher : {e}")))?;
-    // On surveille le dossier : les éditeurs remplacent souvent le fichier (écriture atomique).
-    debouncer
-        .watcher()
-        .watch(path.parent().unwrap(), RecursiveMode::NonRecursive)
-        .map_err(|e| Error::msg(format!("watcher : {e}")))?;
-    Ok(debouncer)
 }
 
 #[derive(Serialize)]
@@ -366,6 +411,8 @@ mod tests {
         s.terminal.shell = "/bin/zsh \"quoted\"".into();
         s.security.bypass_permissions = true;
         s.files.watch_exclude = vec!["a".into(), "b c".into()];
+        s.lsp.0.get_mut("rust").unwrap().use_system = true;
+        s.lsp.0.get_mut("php").unwrap().system_path = "/opt/intelephense".into();
         assert_eq!(parse(&render(&s)).unwrap(), s);
     }
 
