@@ -194,6 +194,22 @@ impl Default for Git {
     }
 }
 
+/// Relecture des tâches par un second Claude, en lecture seule.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewMode {
+    /// Jamais.
+    Off,
+    /// À la demande seulement.
+    Manual,
+    /// Après chaque vérification réussie ; la revue informe sans bloquer.
+    #[default]
+    Advisory,
+    /// Après chaque vérification réussie ; les points bloquants ou majeurs repartent à
+    /// l'agent (dans la limite des tentatives) et empêchent l'intégration.
+    Blocking,
+}
+
 /// Tâches parallèles : vérification et réparation, relecture.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -206,6 +222,9 @@ pub struct Tasks {
     pub max_attempts: u32,
     /// Vérifications simultanées (builds et tests sont lourds).
     pub parallel_gates: u32,
+    pub review: ReviewMode,
+    /// Modèle du relecteur.
+    pub review_model: String,
 }
 
 impl Default for Tasks {
@@ -215,6 +234,8 @@ impl Default for Tasks {
             auto_repair: true,
             max_attempts: 3,
             parallel_gates: 2,
+            review: ReviewMode::Advisory,
+            review_model: "sonnet".into(),
         }
     }
 }
@@ -474,6 +495,11 @@ auto_repair = {auto_repair}
 max_attempts = {max_attempts}
 # Vérifications simultanées, toutes tâches confondues
 parallel_gates = {parallel_gates}
+# Relecture par un second Claude en lecture seule, après des vérifications réussies :
+#   "off" = jamais, "manual" = à la demande, "advisory" = automatique, pour information,
+#   "blocking" = automatique, les points bloquants ou majeurs repartent à l'agent
+review = "{review}"
+review_model = {review_model}
 
 [analysis]
 # Serveurs de langage (diagnostics, complétion, indexation) :
@@ -517,6 +543,13 @@ watch_exclude = [{excludes}]
         auto_repair = s.tasks.auto_repair,
         max_attempts = s.tasks.max_attempts,
         parallel_gates = s.tasks.parallel_gates,
+        review = match s.tasks.review {
+            ReviewMode::Off => "off",
+            ReviewMode::Manual => "manual",
+            ReviewMode::Advisory => "advisory",
+            ReviewMode::Blocking => "blocking",
+        },
+        review_model = q(&s.tasks.review_model),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",

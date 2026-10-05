@@ -65,21 +65,21 @@ impl Autonomy {
 }
 
 #[derive(Debug, Clone)]
-struct TaskRow {
-    id: String,
-    slug: String,
-    title: String,
-    prompt: String,
-    base_branch: Option<String>,
-    base_sha: String,
-    model: Option<String>,
-    autonomy: Autonomy,
-    session_id: String,
-    created_at: i64,
+pub(crate) struct TaskRow {
+    pub(crate) id: String,
+    pub(crate) slug: String,
+    pub(crate) title: String,
+    pub(crate) prompt: String,
+    pub(crate) base_branch: Option<String>,
+    pub(crate) base_sha: String,
+    pub(crate) model: Option<String>,
+    pub(crate) autonomy: Autonomy,
+    pub(crate) session_id: String,
+    pub(crate) created_at: i64,
     /// Tentatives de réparation après une vérification en échec.
-    attempts: u32,
+    pub(crate) attempts: u32,
     /// Tentatives épuisées : la suite revient à l'utilisateur.
-    needs_human: bool,
+    pub(crate) needs_human: bool,
 }
 
 /// Dernière vérification d'une tâche.
@@ -125,6 +125,7 @@ pub struct TaskInfo {
     pub attempts: u32,
     pub needs_human: bool,
     pub verification: Option<VerifySummary>,
+    pub review: Option<crate::reviewer::ReviewSummary>,
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +133,7 @@ pub struct TaskInfo {
 // ---------------------------------------------------------------------------
 
 /// Racine du dépôt et chemin du projet dans le dépôt (vide si le projet est la racine).
-fn repo_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn repo_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let repo = Repository::discover(root).map_err(|_| Error::msg("les tâches parallèles demandent un dépôt Git"))?;
     let workdir = repo
         .workdir()
@@ -161,7 +162,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -186,9 +187,18 @@ const MIGRATIONS: [&str; 2] = [
          results TEXT NOT NULL
      );
      CREATE INDEX verifications_task ON verifications (task_id, id);",
+    "CREATE TABLE reviews (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         task_id TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         fingerprint TEXT NOT NULL,
+         model TEXT NOT NULL,
+         review TEXT NOT NULL
+     );
+     CREATE INDEX reviews_task ON reviews (task_id, id);",
 ];
 
-fn open_db(root: &Path) -> Result<Connection> {
+pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
     crate::git::exclude_locally(root, WORKTREES_DIR)?;
     let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
@@ -205,7 +215,7 @@ fn open_db(root: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-fn sql(e: rusqlite::Error) -> Error {
+pub(crate) fn sql(e: rusqlite::Error) -> Error {
     Error::msg(format!("base des tâches : {e}"))
 }
 
@@ -226,7 +236,7 @@ fn read_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
     })
 }
 
-fn find(db: &Connection, id: &str) -> Result<TaskRow> {
+pub(crate) fn find(db: &Connection, id: &str) -> Result<TaskRow> {
     db.query_row(
         "SELECT * FROM tasks WHERE id = ?1 AND removed_at IS NULL",
         [id],
@@ -426,7 +436,7 @@ fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> Vec<String>
     notes
 }
 
-fn find_in_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .map(|d| d.join(program))
@@ -461,7 +471,7 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
     Ok(rows.iter().map(|row| info(&db, root, (&workdir, &sub), row)).collect())
 }
 
-fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow) -> TaskInfo {
+pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow) -> TaskInfo {
     let worktree = root.join(WORKTREES_DIR).join(&row.slug);
     // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
     // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
@@ -490,12 +500,14 @@ fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &Task
         merged = ahead > 0 && head.is_some_and(|h| h == tip || repo.graph_descendant_of(h, tip).unwrap_or(false));
     }
     let started = crate::conversations::transcript_path(&cwd, &row.session_id).is_some_and(|p| p.exists());
+    let print = fingerprint(&worktree);
     let verification = last_verification(db, &row.id).ok().flatten().map(|v| VerifySummary {
         at: v.at,
         passed: v.passed,
         failed: v.results.iter().filter(|r| !r.passed).map(|r| r.name.clone()).collect(),
-        current: fingerprint(&worktree).is_some_and(|f| f == v.fingerprint),
+        current: print.as_ref().is_some_and(|f| *f == v.fingerprint),
     });
+    let review = crate::reviewer::summary(db, &row.id, print.as_deref());
     TaskInfo {
         id: row.id.clone(),
         slug: row.slug.clone(),
@@ -518,6 +530,7 @@ fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &Task
         attempts: row.attempts,
         needs_human: row.needs_human,
         verification,
+        review,
     }
 }
 
@@ -568,14 +581,14 @@ pub fn files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
 // Vérification et réparation
 // ---------------------------------------------------------------------------
 
-struct Verification {
-    at: i64,
-    fingerprint: String,
-    passed: bool,
-    results: Vec<GateResult>,
+pub(crate) struct Verification {
+    pub(crate) at: i64,
+    pub(crate) fingerprint: String,
+    pub(crate) passed: bool,
+    pub(crate) results: Vec<GateResult>,
 }
 
-fn last_verification(db: &Connection, task_id: &str) -> Result<Option<Verification>> {
+pub(crate) fn last_verification(db: &Connection, task_id: &str) -> Result<Option<Verification>> {
     db.query_row(
         "SELECT at, fingerprint, passed, results FROM verifications WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
         [task_id],
@@ -594,7 +607,7 @@ fn last_verification(db: &Connection, task_id: &str) -> Result<Option<Verificati
 
 /// Empreinte de l'état du worktree (HEAD, et chemin, taille et date des fichiers modifiés) :
 /// une vérification automatique est inutile tant qu'elle ne change pas.
-fn fingerprint(worktree: &Path) -> Option<String> {
+pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
     let repo = Repository::open(worktree).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     repo.head()
@@ -755,19 +768,15 @@ pub fn verify(
     if passed {
         (attempts, needs_human) = (0, false);
     } else if opts.repair {
-        if attempts < max_attempts {
-            attempts += 1;
-            let label = format!("tentative {attempts}/{max_attempts}");
-            repair = Some(write_report(&task, &results, &label)?);
-        } else {
-            needs_human = true;
+        match next_attempt(&row, max_attempts) {
+            Some(label) => {
+                attempts += 1;
+                repair = Some(write_report(&task, &results, &label)?);
+            }
+            None => needs_human = true,
         }
     }
-    db.execute(
-        "UPDATE tasks SET attempts = ?1, needs_human = ?2 WHERE id = ?3",
-        params![attempts, needs_human, id],
-    )
-    .map_err(sql)?;
+    set_attempts(&db, id, attempts, needs_human)?;
     Ok(VerifyOutcome {
         skipped: false,
         passed,
@@ -779,6 +788,20 @@ pub fn verify(
     })
 }
 
+/// Tentative de réparation suivante (« tentative 2/3 »), ou `None` si elles sont épuisées.
+pub(crate) fn next_attempt(row: &TaskRow, max: u32) -> Option<String> {
+    (row.attempts < max).then(|| format!("tentative {}/{max}", row.attempts + 1))
+}
+
+pub(crate) fn set_attempts(db: &Connection, id: &str, attempts: u32, needs_human: bool) -> Result<()> {
+    db.execute(
+        "UPDATE tasks SET attempts = ?1, needs_human = ?2 WHERE id = ?3",
+        params![attempts, needs_human, id],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
 /// Environnement des gates : cache de compilation Rust partagé s'il est disponible.
 fn build_env() -> Vec<(String, String)> {
     find_in_path("sccache")
@@ -786,19 +809,24 @@ fn build_env() -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Écrit le rapport dans le worktree (exclu de Git) et renvoie le message pour l'agent.
-fn write_report(task: &TaskInfo, results: &[GateResult], label: &str) -> Result<String> {
+/// Écrit un rapport (`gates`, `review`…) dans le worktree, hors Git, et renvoie son chemin
+/// tel que l'agent le voit (relatif au dossier de sa session quand c'est possible).
+pub(crate) fn save_report(task: &TaskInfo, kind: &str, content: &str) -> Result<PathBuf> {
     let worktree = Path::new(&task.worktree);
     crate::git::exclude_locally(worktree, REPORTS_DIR)?;
     let dir = worktree.join(REPORTS_DIR);
     std::fs::create_dir_all(&dir)?;
-    let file = dir.join(format!("gates-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-    std::fs::write(&file, gates::report(&task.title, results))?;
-    // Chemin relatif au dossier de la session quand c'est possible : plus lisible.
-    let shown = file
+    let file = dir.join(format!("{kind}-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    std::fs::write(&file, content)?;
+    Ok(file
         .strip_prefix(&task.cwd)
         .map(Path::to_path_buf)
-        .unwrap_or(file.clone());
+        .unwrap_or(file.clone()))
+}
+
+/// Écrit le rapport des gates dans le worktree et renvoie le message pour l'agent.
+fn write_report(task: &TaskInfo, results: &[GateResult], label: &str) -> Result<String> {
+    let shown = save_report(task, "gates", &gates::report(&task.title, results))?;
     let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
     Ok(format!(
         "Les vérifications d'IDEuh ont échoué ({label}) : {}. Le rapport complet est dans {}. \

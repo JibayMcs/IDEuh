@@ -45,7 +45,9 @@
     "copyPrompt": "Copier la consigne",
     "verify": "Vérifier",
     "retry": "Relancer une tentative",
-    "requestRepair": "Demander la correction à l'agent"
+    "requestRepair": "Demander la correction à l'agent",
+    "review": "Relire",
+    "sendReview": "Transmettre la revue à l'agent"
   },
   "merge": {
     "title": "Fusionner la tâche",
@@ -88,5 +90,25 @@
     "auto": "Lancées quand l'agent termine son tour ; en cas d'échec, le rapport lui est transmis ({max} tentatives au plus).",
     "manual": "Lancées à la demande (vérification automatique désactivée dans les préférences).",
     "edit": "Modifier .ideuh/gates.toml"
+  },
+  "review": {
+    "approved_one": "« {title} » relue : approuvée ({count} remarque mineure).",
+    "approved_other": "« {title} » relue : approuvée ({count} remarques mineures).",
+    "repairSent_one": "« {title} » : la relecture relève {count} point à corriger, rapport transmis à l'agent.",
+    "repairSent_other": "« {title} » : la relecture relève {count} points à corriger, rapport transmis à l'agent.",
+    "changes_one": "« {title} » : la relecture relève {count} point à corriger.",
+    "changes_other": "« {title} » : la relecture relève {count} points à corriger.",
+    "running": "relecture…",
+    "ok": "relue",
+    "points": "{count} à corriger",
+    "detailsTitle": "Dernière relecture (clic : détails)",
+    "staleTitle": "Le travail a changé depuis cette relecture (clic : détails)",
+    "never": "Pas encore relue.",
+    "by": "Relue par {model}",
+    "severity": {
+      "blocker": "bloquant",
+      "major": "majeur",
+      "minor": "mineur"
+    }
   }
 }

@@ -7,6 +7,7 @@ import { shortcutLabel, state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 import { settings } from "../lib/settings";
 import {
+  cancelReview,
   cancelVerify,
   createTask,
   editGates,
@@ -19,8 +20,12 @@ import {
   removeTask,
   requestRepair,
   retryTask,
+  reviewRun,
+  reviewTask,
+  sendReview,
   verifyTask,
 } from "../lib/tasks";
+import { openAt } from "../lib/tabs";
 import { ActivityDot } from "./ClaudePanel";
 import { showContextMenu } from "./ContextMenu";
 import FileIcon from "./FileIcon";
@@ -333,6 +338,90 @@ function VerifyDetails(props: { task: TaskInfo }) {
   );
 }
 
+/** État de la relecture : en cours, approuvée, points à corriger. */
+function ReviewBadge(props: { task: TaskInfo; onClick: () => void }) {
+  const click = (e: MouseEvent) => {
+    e.stopPropagation();
+    props.onClick();
+  };
+  const r = () => props.task.review;
+  return (
+    <Show
+      when={!reviewRun[props.task.id]}
+      fallback={
+        <span class="task-stat verify-running" onClick={click}>
+          <span class="spin" /> {t("tasks.review.running")}
+        </span>
+      }
+    >
+      <Show when={r()}>
+        {(r) => (
+          <span
+            class="task-stat"
+            classList={{ ok: r().approved, warn: !r().approved, stale: !r().current }}
+            onClick={click}
+            title={r().current ? t("tasks.review.detailsTitle") : t("tasks.review.staleTitle")}
+          >
+            {r().approved
+              ? `◉ ${t("tasks.review.ok")}`
+              : `◉ ${t("tasks.review.points", { count: r().blockers + r().majors })}`}
+          </span>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+/** Dernière revue : résumé et points, chacun ouvrant le fichier à la ligne dans le worktree. */
+function ReviewDetails(props: { task: TaskInfo }) {
+  const [details] = createResource(
+    () => ({ id: props.task.id, at: props.task.review?.at ?? 0 }),
+    ({ id }) => api.taskReviewDetails(state.project!.root, id).catch(() => null),
+  );
+  const open = (file: string, line: number | null) => {
+    const path = file.startsWith("/") ? file : `${props.task.cwd}/${file}`;
+    openAt(path, line ? { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 } : undefined);
+  };
+  return (
+    <div class="verify-details">
+      <Show when={details.latest} fallback={<div class="empty-hint">{t("tasks.review.never")}</div>}>
+        {(d) => (
+          <>
+            <div class="review-summary">{d().review.summary}</div>
+            <For each={d().review.findings}>
+              {(f) => (
+                <div class={`finding finding-${f.severity}`} onClick={() => open(f.file, f.line)} title={f.detail}>
+                  <span class="finding-sev">{t(`tasks.review.severity.${f.severity}`)}</span>
+                  <span class="finding-title">{f.title}</span>
+                  <span class="tree-dim">
+                    {f.file}
+                    {f.line ? `:${f.line}` : ""}
+                  </span>
+                  <div class="finding-detail">{f.detail}</div>
+                </div>
+              )}
+            </For>
+            <div class="tree-dim">{t("tasks.review.by", { model: d().model })}</div>
+          </>
+        )}
+      </Show>
+      <div class="verify-actions">
+        <Show
+          when={!reviewRun[props.task.id]}
+          fallback={<button onClick={() => cancelReview(props.task)}>{t("common.actions.cancel")}</button>}
+        >
+          <button disabled={settings.tasks.review === "off"} onClick={() => void reviewTask(props.task)}>
+            {t("tasks.actions.review")}
+          </button>
+          <Show when={props.task.review && !props.task.review.approved}>
+            <button onClick={() => void sendReview(props.task)}>{t("tasks.actions.sendReview")}</button>
+          </Show>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
 function taskMenu(e: MouseEvent, task: TaskInfo) {
   const failed = task.verification && !task.verification.passed;
   showContextMenu(e, [
@@ -345,6 +434,16 @@ function taskMenu(e: MouseEvent, task: TaskInfo) {
       action: () => void verifyTask(task),
     },
     { label: t("tasks.actions.requestRepair"), disabled: !failed, action: () => void requestRepair(task) },
+    {
+      label: t("tasks.actions.review"),
+      disabled: !task.exists || !!reviewRun[task.id] || settings.tasks.review === "off",
+      action: () => void reviewTask(task),
+    },
+    {
+      label: t("tasks.actions.sendReview"),
+      disabled: !task.review || task.review.approved,
+      action: () => void sendReview(task),
+    },
     { label: t("tasks.gates.edit"), action: () => void editGates() },
     "separator",
     {
@@ -368,6 +467,7 @@ function taskMenu(e: MouseEvent, task: TaskInfo) {
 function TaskCard(props: { task: TaskInfo }) {
   const [showFiles, setShowFiles] = createSignal(false);
   const [showVerify, setShowVerify] = createSignal(false);
+  const [showReview, setShowReview] = createSignal(false);
   const task = () => props.task;
   const isOpen = () => state.claudeTabs.includes(task().sessionId);
   const canMerge = () => task().exists && !task().merged && (task().ahead > 0 || task().uncommitted > 0);
@@ -431,6 +531,7 @@ function TaskCard(props: { task: TaskInfo }) {
               <span class="task-stat">{task().model}</span>
             </Show>
             <VerifyBadge task={task()} onClick={() => setShowVerify(!showVerify())} />
+            <ReviewBadge task={task()} onClick={() => setShowReview(!showReview())} />
           </div>
         </div>
         <span class="row-actions">
@@ -482,6 +583,9 @@ function TaskCard(props: { task: TaskInfo }) {
       </div>
       <Show when={showVerify()}>
         <VerifyDetails task={task()} />
+      </Show>
+      <Show when={showReview()}>
+        <ReviewDetails task={task()} />
       </Show>
       <Show when={showFiles()}>
         <TaskFiles task={task()} />

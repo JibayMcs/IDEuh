@@ -12,6 +12,7 @@ mod process;
 mod project;
 mod pty;
 mod review;
+mod reviewer;
 mod search;
 mod settings;
 mod tasks;
@@ -132,6 +133,10 @@ pub fn run() {
             tasks::task_retry,
             tasks::gates_config,
             tasks::gates_edit,
+            reviewer::task_review,
+            reviewer::task_review_cancel,
+            reviewer::task_review_details,
+            reviewer::task_review_message,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage de l'application")

@@ -203,3 +203,51 @@
   flex-wrap: wrap;
   padding-top: 2px;
 }
+
+/* Relecture */
+.review-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 2px 0 4px;
+  user-select: text;
+}
+.finding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 6px;
+  border-left: 3px solid var(--border-soft);
+  border-radius: 2px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.finding:hover {
+  background: var(--bg-hover);
+}
+.finding-blocker {
+  border-left-color: var(--git-deleted);
+}
+.finding-major {
+  border-left-color: var(--git-modified);
+}
+.finding-sev {
+  font: 600 9px var(--mono);
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.finding-blocker .finding-sev {
+  color: var(--git-deleted);
+}
+.finding-major .finding-sev {
+  color: var(--git-modified);
+}
+.finding-title {
+  font-weight: 600;
+}
+.finding-detail {
+  flex-basis: 100%;
+  color: var(--text-dim);
+  line-height: 1.4;
+  user-select: text;
+}

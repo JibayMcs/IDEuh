@@ -45,7 +45,9 @@
     "copyPrompt": "Copy instructions",
     "verify": "Verify",
     "retry": "Retry",
-    "requestRepair": "Ask the agent to fix it"
+    "requestRepair": "Ask the agent to fix it",
+    "review": "Review",
+    "sendReview": "Send the review to the agent"
   },
   "merge": {
     "title": "Merge task",
@@ -88,5 +90,25 @@
     "auto": "Run when the agent finishes its turn; on failure, the report is sent to it (at most {max} attempts).",
     "manual": "Run on demand (automatic verification disabled in the preferences).",
     "edit": "Edit .ideuh/gates.toml"
+  },
+  "review": {
+    "approved_one": "\"{title}\" reviewed: approved ({count} minor remark).",
+    "approved_other": "\"{title}\" reviewed: approved ({count} minor remarks).",
+    "repairSent_one": "\"{title}\": the review found {count} issue to fix, report sent to the agent.",
+    "repairSent_other": "\"{title}\": the review found {count} issues to fix, report sent to the agent.",
+    "changes_one": "\"{title}\": the review found {count} issue to fix.",
+    "changes_other": "\"{title}\": the review found {count} issues to fix.",
+    "running": "reviewing…",
+    "ok": "reviewed",
+    "points": "{count} to fix",
+    "detailsTitle": "Last review (click: details)",
+    "staleTitle": "The work changed since this review (click: details)",
+    "never": "Not reviewed yet.",
+    "by": "Reviewed by {model}",
+    "severity": {
+      "blocker": "blocker",
+      "major": "major",
+      "minor": "minor"
+    }
   }
 }

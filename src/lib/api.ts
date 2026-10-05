@@ -182,6 +182,41 @@ export interface TaskInfo {
   /** Tentatives épuisées : la suite revient à l'utilisateur. */
   needsHuman: boolean;
   verification: VerifySummary | null;
+  review: ReviewSummary | null;
+}
+
+export interface ReviewSummary {
+  at: number;
+  /** Ni point bloquant ni majeur. */
+  approved: boolean;
+  blockers: number;
+  majors: number;
+  minors: number;
+  current: boolean;
+}
+
+export type Severity = "blocker" | "major" | "minor";
+
+export interface Finding {
+  severity: Severity;
+  file: string;
+  line: number | null;
+  title: string;
+  detail: string;
+}
+
+export interface Review {
+  verdict: "approve" | "changes";
+  summary: string;
+  findings: Finding[];
+}
+
+export interface ReviewOutcome {
+  skipped: boolean;
+  review: Review | null;
+  approved: boolean;
+  repair: string | null;
+  needsHuman: boolean;
 }
 
 export interface VerifySummary {
@@ -323,6 +358,12 @@ export const api = {
     invoke<{ at: number; passed: boolean; results: GateResult[] } | null>("task_verification", { root, id }),
   taskRepairMessage: (root: string, id: string) => invoke<string>("task_repair_message", { root, id }),
   taskRetry: (root: string, id: string) => invoke<void>("task_retry", { root, id }),
+  taskReview: (root: string, id: string, options: { auto: boolean; repair: boolean }) =>
+    invoke<ReviewOutcome>("task_review", { root, id, options }),
+  taskReviewCancel: (id: string) => invoke<void>("task_review_cancel", { id }),
+  taskReviewDetails: (root: string, id: string) =>
+    invoke<{ at: number; model: string; review: Review } | null>("task_review_details", { root, id }),
+  taskReviewMessage: (root: string, id: string) => invoke<string>("task_review_message", { root, id }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
 };

@@ -29,7 +29,15 @@ export interface Settings {
   /** Messages de commit générés par Claude : modèle et consignes. */
   git: { commitModel: string; commitPrompt: string };
   /** Tâches parallèles : vérification automatique et réparation par l'agent. */
-  tasks: { autoVerify: boolean; autoRepair: boolean; maxAttempts: number; parallelGates: number };
+  tasks: {
+    autoVerify: boolean;
+    autoRepair: boolean;
+    maxAttempts: number;
+    parallelGates: number;
+    /** Relecture par un second Claude : jamais, à la demande, informative ou bloquante. */
+    review: ReviewMode;
+    reviewModel: string;
+  };
   files: { watchExclude: string[] };
   /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
   analysis: { mode: AnalysisMode; idleStopMinutes: number };
@@ -52,6 +60,7 @@ export const claudeOptions = (bypass = settings.security.bypassPermissions) => [
 ];
 
 export type AnalysisMode = "on-demand" | "auto" | "off";
+export type ReviewMode = "off" | "manual" | "advisory" | "blocking";
 
 export const [settings, setSettingsStore] = createStore<Settings>({
   appearance: { theme: "dark", uiFontSize: 13, language: "auto" },
@@ -68,7 +77,14 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   lsp: {},
   security: { bypassPermissions: false },
   git: { commitModel: "sonnet", commitPrompt: "" },
-  tasks: { autoVerify: true, autoRepair: true, maxAttempts: 3, parallelGates: 2 },
+  tasks: {
+    autoVerify: true,
+    autoRepair: true,
+    maxAttempts: 3,
+    parallelGates: 2,
+    review: "advisory",
+    reviewModel: "sonnet",
+  },
   files: { watchExclude: [] },
   analysis: { mode: "on-demand", idleStopMinutes: 15 },
 });

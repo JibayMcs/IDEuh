@@ -101,6 +101,16 @@
     "maxAttempts": "Tentatives de réparation",
     "maxAttemptsHint": "Au-delà, la décision vous revient.",
     "parallelGates": "Vérifications simultanées",
-    "parallelGatesHint": "Toutes tâches confondues : builds et tests sont lourds."
+    "parallelGatesHint": "Toutes tâches confondues : builds et tests sont lourds.",
+    "review": "Relecture",
+    "reviewHint": "Un second Claude relit le diff en lecture seule après des vérifications réussies.",
+    "reviewModes": {
+      "off": "Désactivée",
+      "manual": "À la demande",
+      "advisory": "Automatique, pour information",
+      "blocking": "Automatique et bloquante (points renvoyés à l'agent)"
+    },
+    "reviewModel": "Modèle du relecteur",
+    "reviewModelHint": "haiku, sonnet, opus ou identifiant complet."
   }
 }

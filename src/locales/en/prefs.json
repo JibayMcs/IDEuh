@@ -101,6 +101,16 @@
     "maxAttempts": "Repair attempts",
     "maxAttemptsHint": "Beyond that, the decision is yours.",
     "parallelGates": "Simultaneous checks",
-    "parallelGatesHint": "Across all tasks: builds and tests are heavy."
+    "parallelGatesHint": "Across all tasks: builds and tests are heavy.",
+    "review": "Review",
+    "reviewHint": "A second Claude reviews the diff, read-only, after successful checks.",
+    "reviewModes": {
+      "off": "Off",
+      "manual": "On demand",
+      "advisory": "Automatic, informative",
+      "blocking": "Automatic and blocking (issues sent back to the agent)"
+    },
+    "reviewModel": "Reviewer model",
+    "reviewModelHint": "haiku, sonnet, opus or a full model id."
   }
 }

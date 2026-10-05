@@ -212,10 +212,13 @@ export async function verifyTask(task: TaskInfo, opts: { auto?: boolean; repair?
   setGateRun(task.id, "…");
   try {
     const out = await api.taskVerify(root, task.id, { auto: !!opts.auto, repair: !!opts.repair });
+    // Vérification réussie (nouvelle ou inchangée) : relecture si elle est automatique.
+    if (out.passed && opts.auto) void autoReview(task);
     if (out.skipped) return;
     const failed = out.results.filter((r) => !r.passed).map((r) => r.name);
     if (out.passed) {
       notify(t("tasks.verify.passed", { title: task.title, count: out.results.length }), "info");
+      if (!opts.auto) void autoReview(task);
     } else if (out.repair) {
       submitToClaude(task.sessionId, out.repair);
       notify(
@@ -284,3 +287,63 @@ listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
   const task = taskBySession(payload.sessionId);
   if (task?.exists) void verifyTask(task, { auto: true, repair: settings.tasks.autoRepair });
 });
+
+// ---------------------------------------------------------------------------
+// Relecture par un second Claude (lecture seule)
+// ---------------------------------------------------------------------------
+
+/** Relectures en cours, par tâche. */
+export const [reviewRun, setReviewRun] = createStore<Record<string, boolean | undefined>>({});
+
+const reviewAuto = () => settings.tasks.review === "advisory" || settings.tasks.review === "blocking";
+
+/** Après des vérifications réussies : relecture automatique selon les préférences. */
+function autoReview(task: TaskInfo) {
+  if (!reviewAuto()) return;
+  return reviewTask(task, { auto: true, repair: settings.tasks.review === "blocking" && settings.tasks.autoRepair });
+}
+
+/**
+ * Lance la relecture. `auto` : sautée si le worktree n'a pas changé depuis la dernière ;
+ * `repair` : points bloquants ou majeurs transmis à l'agent (dans la limite des tentatives).
+ */
+export async function reviewTask(task: TaskInfo, opts: { auto?: boolean; repair?: boolean } = {}) {
+  const root = state.project?.root;
+  if (!root || reviewRun[task.id]) return;
+  setReviewRun(task.id, true);
+  try {
+    const out = await api.taskReview(root, task.id, { auto: !!opts.auto, repair: !!opts.repair });
+    if (out.skipped || !out.review) return;
+    const points = out.review.findings.filter((f) => f.severity !== "minor").length;
+    if (out.approved) {
+      notify(t("tasks.review.approved", { title: task.title, count: out.review.findings.length }), "info");
+    } else if (out.repair) {
+      submitToClaude(task.sessionId, out.repair);
+      notify(t("tasks.review.repairSent", { title: task.title, count: points }), "info");
+    } else if (out.needsHuman) {
+      notify(t("tasks.verify.needsHuman", { title: task.title, max: settings.tasks.maxAttempts }));
+    } else {
+      notify(t("tasks.review.changes", { title: task.title, count: points }));
+    }
+  } catch (e) {
+    if (String(e) !== "annulé") reportError(e);
+  } finally {
+    setReviewRun(task.id, undefined);
+    await refreshTasks();
+  }
+}
+
+export const cancelReview = (task: TaskInfo) => void api.taskReviewCancel(task.id);
+
+/** Transmet la dernière revue à l'agent (à la demande). */
+export async function sendReview(task: TaskInfo) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const message = await api.taskReviewMessage(root, task.id);
+    openTaskSession(task);
+    submitToClaude(task.sessionId, message);
+  } catch (e) {
+    reportError(e);
+  }
+}

@@ -4,6 +4,7 @@ import {
   DEFAULT_BYPASS_ARGS,
   DEFAULT_COMMIT_PROMPT,
   saveSettings,
+  type ReviewMode,
   type Settings,
   settings,
   settingsPath,
@@ -363,6 +364,27 @@ function PreferencesDialog() {
                   value={draft.tasks.parallelGates}
                   onInput={(e) => setDraft("tasks", "parallelGates", num(e.currentTarget.value, 2))}
                 />
+              </Row>
+              <Row label={t("prefs.tasks.review")} hint={t("prefs.tasks.reviewHint")}>
+                <select
+                  value={draft.tasks.review}
+                  onChange={(e) => setDraft("tasks", "review", e.currentTarget.value as ReviewMode)}
+                >
+                  <For each={["off", "manual", "advisory", "blocking"] as const}>
+                    {(m) => <option value={m}>{t(`prefs.tasks.reviewModes.${m}`)}</option>}
+                  </For>
+                </select>
+              </Row>
+              <Row label={t("prefs.tasks.reviewModel")} hint={t("prefs.tasks.reviewModelHint")}>
+                <input
+                  type="text"
+                  list="ideuh-review-models"
+                  value={draft.tasks.reviewModel}
+                  onInput={(e) => setDraft("tasks", "reviewModel", e.currentTarget.value)}
+                />
+                <datalist id="ideuh-review-models">
+                  <For each={["haiku", "sonnet", "opus", "fable"]}>{(m) => <option value={m} />}</For>
+                </datalist>
               </Row>
               <Show when={state.project}>
                 <div class="pref-block">
