@@ -7,5 +7,10 @@ fn main() {
         ideuh_lib::hook_relay();
         return;
     }
+    // Installation d'un langage en console : `ideuh --install php`.
+    if std::env::args().nth(1).as_deref() == Some("--install") {
+        let lang = std::env::args().nth(2).unwrap_or_default();
+        std::process::exit(ideuh_lib::install_cli(&lang));
+    }
     ideuh_lib::run()
 }

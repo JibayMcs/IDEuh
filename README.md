@@ -70,6 +70,12 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 - npm (pour Intelephense) tourne avec le Node géré, un cache et des `npmrc` propres à IDEuh : la configuration npm de l'utilisateur n'est ni lue ni modifiée.
 - **Préférences > Langages** sépare ce qui est *géré par IDEuh* (versions, tailles, installer / désinstaller) de ce qui est *détecté sur le système* (information). Le serveur du système n'est utilisé que si on l'active pour ce langage (`[lsp.<langage>] use_system = true` dans `settings.toml`).
 - La chaîne d'outils **du projet** (cargo, Gradle, SDK Android…) reste celle de l'utilisateur ; IDEuh signale quand elle manque.
+- Installation aussi possible en console, avec exactement le même code : `ideuh --install <php|csharp|java|kotlin|rust>` (préparer une machine, scripts).
+- Particularités validées :
+  - **C#** : csharp-ls charge la solution (`.sln`/`.slnx`) ou les `.csproj` via le MSBuild du SDK .NET géré ; les messages de Roslyn sont en français.
+  - **Java** : jdtls importe Maven / Gradle ; un dossier de sources nu fonctionne aussi (« projet invisible »). Index par projet dans `toolchain/.state/jdtls/`.
+  - **Kotlin** : le serveur de JetBrains exige un **projet Gradle ou Maven** (il n'analyse pas des fichiers isolés) ; l'import passe par le Gradle du projet (wrapper). Le support des projets Android par ce serveur est encore limité.
+  - **Rust** : diagnostics fournis par `cargo check` (chaîne d'outils du projet, `rust-src` requis pour la bibliothèque standard).
 - Fonctions : diagnostics, complétion, survol, aide aux signatures, aller à la définition / déclaration / implémentation (`F12`, `Ctrl+clic`), références, symboles, surlignage, formatage, renommage, correctifs rapides.
 - Indicateur d'état à droite de la barre d'onglets : redémarrer le serveur, afficher son journal.
 - Client LSP propre à IDEuh (`src/lib/lsp/`) : celui fourni avec Monaco 0.57 démarre les serveurs sans dossier de projet et met les URI en minuscules (chemins faux sous Linux).

@@ -453,6 +453,9 @@ pub fn toolchain_location() -> Result<String> {
 // Installation
 // ---------------------------------------------------------------------------
 
+/// Réception des événements d'installation (canal Tauri, ou sortie console pour `--install`).
+type Emit = std::sync::Arc<dyn Fn(InstallEvent) + Send + Sync>;
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "phase")]
 pub enum InstallEvent {
@@ -489,7 +492,10 @@ pub async fn toolchain_install(
             return Err(Error::msg(format!("{} est déjà en cours d'installation", c.name)));
         }
         let _guard = InstallGuard(&installing, c.id);
-        let events = on_event.clone();
+        let channel = on_event.clone();
+        let events: Emit = std::sync::Arc::new(move |e| {
+            let _ = channel.send(e);
+        });
         tauri::async_runtime::spawn_blocking(move || install_component(c, &events))
             .await
             .map_err(|e| Error::msg(e.to_string()))??;
@@ -502,7 +508,7 @@ fn language_lookup(id: &str) -> Result<&'static Language> {
     language(id)
 }
 
-fn install_component(c: &'static Component, events: &Channel<InstallEvent>) -> Result<()> {
+fn install_component(c: &'static Component, events: &Emit) -> Result<()> {
     let final_dir = install_dir(c)?;
     let partial = final_dir.with_extension("partial");
     if partial.exists() {
@@ -514,7 +520,7 @@ fn install_component(c: &'static Component, events: &Channel<InstallEvent>) -> R
         match c.source {
             Source::Download { url, size, checksum, archive } => {
                 let file = download(c, url, size, checksum, events)?;
-                let _ = events.send(InstallEvent::Extract { component: c.id.into() });
+                events(InstallEvent::Extract { component: c.id.into() });
                 extract(&file, archive, &partial)?;
                 let _ = std::fs::remove_file(&file);
             }
@@ -582,7 +588,7 @@ fn download(
     url: &str,
     expected_size: u64,
     checksum: Checksum,
-    events: &Channel<InstallEvent>,
+    events: &Emit,
 ) -> Result<PathBuf> {
     let dir = toolchain_dir()?.join(".downloads");
     std::fs::create_dir_all(&dir)?;
@@ -616,11 +622,11 @@ fn download(
         received += n as u64;
         if last.elapsed() >= Duration::from_millis(150) {
             last = Instant::now();
-            let _ = events.send(InstallEvent::Download { component: c.id.into(), received, total });
+            events(InstallEvent::Download { component: c.id.into(), received, total });
         }
     }
     out.flush()?;
-    let _ = events.send(InstallEvent::Download { component: c.id.into(), received, total });
+    events(InstallEvent::Download { component: c.id.into(), received, total });
 
     let actual = hasher.hex();
     if !actual.eq_ignore_ascii_case(expected_hex(checksum)) {
@@ -700,7 +706,7 @@ fn extract(archive_path: &Path, archive: Archive, dest: &Path) -> Result<()> {
 
 /// Installe un paquet npm avec le Node *géré*, sans lire ni écrire la configuration npm de
 /// l'utilisateur (cache et npmrc propres à la boîte à outils).
-fn npm_install(c: &Component, package: &str, dest: &Path, events: &Channel<InstallEvent>) -> Result<()> {
+fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Result<()> {
     let node_dir = install_dir(component("node")?)?;
     if !node_dir.join(MARKER).exists() {
         return Err(Error::msg("Node.js géré n'est pas installé"));
@@ -738,7 +744,7 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Channel<Insta
     let err_lines = std::thread::spawn(move || {
         let mut tail = Vec::new();
         for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
-            let _ = ev.send(InstallEvent::Setup { component: id.clone(), line: line.clone() });
+            ev(InstallEvent::Setup { component: id.clone(), line: line.clone() });
             tail.push(line);
             if tail.len() > 20 {
                 tail.remove(0);
@@ -748,7 +754,7 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Channel<Insta
     });
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
-            let _ = events.send(InstallEvent::Setup { component: c.id.into(), line });
+            events(InstallEvent::Setup { component: c.id.into(), line });
         }
     }
     let status = child.wait()?;
@@ -757,6 +763,47 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Channel<Insta
         return Err(Error::msg(format!("npm a échoué ({status}) :\n{}", tail.join("\n"))));
     }
     Ok(())
+}
+
+/// `ideuh --install <langage>` : même installation que le bouton « Installer », en console
+/// (préparer une machine, scripts). Renvoie le code de sortie du processus.
+pub fn install_cli(language: &str) -> i32 {
+    let lang = match self::language(language) {
+        Ok(l) => l,
+        Err(_) => {
+            let ids: Vec<&str> = LANGUAGES.iter().map(|l| l.id).collect();
+            eprintln!("langage inconnu : {language} (disponibles : {})", ids.join(", "));
+            return 2;
+        }
+    };
+    let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
+    let events: Emit = std::sync::Arc::new(move |e| match e {
+        InstallEvent::Download { component, received, total } => {
+            let mut last = last.lock().unwrap();
+            if last.elapsed() >= Duration::from_secs(1) || received >= total {
+                *last = Instant::now();
+                println!("  {component} : {} / {} Mo", received / 1_048_576, total / 1_048_576);
+            }
+        }
+        InstallEvent::Extract { component } => println!("  {component} : extraction…"),
+        InstallEvent::Setup { component, line } => println!("  {component} | {line}"),
+        InstallEvent::Done { component } => println!("  {component} : installé"),
+    });
+    println!("Installation du support {} dans {}", lang.name, toolchain_dir().map(|d| d.display().to_string()).unwrap_or_default());
+    for id in lang.components {
+        let Ok(c) = component(id) else { return 1 };
+        if is_installed(c) {
+            println!("  {} {} : déjà installé", c.name, c.version);
+            continue;
+        }
+        println!("  {} {}…", c.name, c.version);
+        if let Err(e) = install_component(c, &events) {
+            eprintln!("échec : {e}");
+            return 1;
+        }
+        events(InstallEvent::Done { component: c.id.into() });
+    }
+    0
 }
 
 /// Désinstalle un langage : son serveur, et les runtimes qu'aucun autre langage installé n'utilise.

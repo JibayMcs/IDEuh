@@ -20,6 +20,11 @@ pub fn hook_relay() {
     hooks::relay();
 }
 
+/// Point d'entrée de `ideuh --install <langage>` (voir toolchain.rs).
+pub fn install_cli(language: &str) -> i32 {
+    toolchain::install_cli(language)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
