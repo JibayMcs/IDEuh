@@ -9,7 +9,7 @@ import {
   setDocState,
 } from "../lib/documents";
 import { editorOptions, monaco } from "../lib/monaco";
-import { activeTab, changeByPath, closeTab, setState, state, type Tab } from "../lib/store";
+import { activeTab, changeByPath, closeTab, mentionInClaude, setState, state, type Tab } from "../lib/store";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -49,6 +49,9 @@ export default function EditorArea() {
       ignoreTrimWhitespace: false,
       renderOverviewRuler: true,
     });
+    addClaudeAction(editor);
+    addClaudeAction(diff);
+
     // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
     createEffect(
       on(
@@ -250,6 +253,33 @@ export default function EditorArea() {
       </div>
     </div>
   );
+}
+
+/**
+ * « Envoyer à Claude » (clic droit ou Ctrl+Alt+K) : mentionne le fichier et les lignes
+ * sélectionnées dans la session Claude active.
+ */
+function addClaudeAction(ed: monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor) {
+  ed.addAction({
+    id: "ideuh.sendToClaude",
+    label: "Envoyer à Claude",
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyK],
+    contextMenuGroupId: "navigation",
+    contextMenuOrder: 0,
+    run: (e: monaco.editor.ICodeEditor) => {
+      const model = e.getModel();
+      // Côté HEAD ou fichier supprimé du diff : le chemin du modèle reste celui du fichier.
+      if (!model) return;
+      const sel = e.getSelection();
+      let lines: { start: number; end: number } | undefined;
+      if (sel && !sel.isEmpty()) {
+        // Une sélection qui s'arrête en colonne 1 n'inclut pas vraiment sa dernière ligne.
+        const end = sel.endColumn === 1 && sel.endLineNumber > sel.startLineNumber ? sel.endLineNumber - 1 : sel.endLineNumber;
+        lines = { start: sel.startLineNumber, end };
+      }
+      void mentionInClaude(model.uri.path, lines);
+    },
+  });
 }
 
 function describeStatus(status: ReturnType<() => (typeof docState.status)[string]> | undefined): string {

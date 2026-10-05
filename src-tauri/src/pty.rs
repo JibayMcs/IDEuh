@@ -96,6 +96,9 @@ pub fn pty_spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "ideuh");
+    if let Some(socket) = app.try_state::<crate::hooks::HookSocket>() {
+        cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
+    }
 
     let mut child = pair
         .slave

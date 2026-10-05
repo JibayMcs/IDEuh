@@ -3,12 +3,18 @@ mod error;
 mod fs;
 mod git;
 mod guard;
+mod hooks;
 mod project;
 mod pty;
 mod settings;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
+
+/// Point d'entrée de `ideuh --hook` (voir hooks.rs).
+pub fn hook_relay() {
+    hooks::relay();
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -21,6 +27,9 @@ pub fn run() {
         .setup(|app| {
             let settings = settings::init(app.handle());
             app.manage(settings);
+            if let Some(socket) = hooks::start(app.handle()) {
+                app.manage(socket);
+            }
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
@@ -62,6 +71,9 @@ pub fn run() {
             // Ne laisse aucun shell ni session Claude orphelin derrière nous.
             if let RunEvent::Exit = event {
                 app.state::<pty::PtyManager>().kill_all();
+                if let Some(socket) = app.try_state::<hooks::HookSocket>() {
+                    let _ = std::fs::remove_file(&socket.0);
+                }
             }
         });
 }

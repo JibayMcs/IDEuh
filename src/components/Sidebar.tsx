@@ -9,6 +9,8 @@ import {
   state,
   visibleConversations,
 } from "../lib/store";
+import { claudeStatus } from "../lib/claude";
+import { ActivityDot } from "./ClaudePanel";
 import FileTree from "./FileTree";
 
 const KIND_LETTER: Record<ChangeKind, string> = {
@@ -103,9 +105,18 @@ function ConversationRow(props: { conv: Conversation }) {
       onDblClick={() => setEditing(true)}
       title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n(session lancée hors d'IDEuh)`}
     >
-      <span class="conv-dot" classList={{ live: isOpen() }}>
-        ●
-      </span>
+      <Show
+        when={claudeStatus[props.conv.id]}
+        fallback={
+          <span class="conv-dot" classList={{ live: isOpen() }}>
+            ●
+          </span>
+        }
+      >
+        <span class="conv-activity">
+          <ActivityDot id={props.conv.id} />
+        </span>
+      </Show>
       <div class="conv-main">
         <Show when={editing()} fallback={<div class="conv-title">{props.conv.title}</div>}>
           <input

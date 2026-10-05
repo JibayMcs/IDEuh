@@ -17,6 +17,8 @@ export interface TerminalProps {
   onExit?: (code: number | null) => void;
   /** Ne lance le process qu'au premier affichage (sessions restaurées en arrière-plan). */
   lazy?: boolean;
+  /** Donne accès au terminal depuis l'extérieur (null au démontage). */
+  expose?: (handle: { write: (text: string) => void; focus: () => void } | null) => void;
 }
 
 const darkTheme = {
@@ -201,12 +203,20 @@ export default function Terminal(props: TerminalProps) {
       if (ptyId != null) void api.ptyWrite(ptyId, data);
     });
 
+    props.expose?.({
+      write: (text) => {
+        if (ptyId != null) void api.ptyWrite(ptyId, text);
+      },
+      focus: () => term.focus(),
+    });
+
     const ro = new ResizeObserver(() => fitNow());
     ro.observe(host);
     fitNow();
     if (!props.lazy || props.visible) void start();
 
     onCleanup(() => {
+      props.expose?.(null);
       disposed = true;
       ro.disconnect();
       if (ptyId != null) void api.ptyKill(ptyId);

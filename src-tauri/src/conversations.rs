@@ -438,6 +438,10 @@ pub async fn conversation_launch(
             ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"].map(String::from),
         );
     }
+    // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
+    if let Some(hooks) = crate::hooks::settings_json() {
+        args.extend(["--settings".to_string(), hooks]);
+    }
     Ok(LaunchSpec {
         program: resolve_claude(&settings.claude.binary),
         args,

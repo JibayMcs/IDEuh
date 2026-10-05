@@ -13,6 +13,7 @@ import {
   type GitStatus,
   type ProjectInfo,
 } from "./api";
+import { sendToClaude } from "./claude";
 import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from "./documents";
 
 export interface Tab {
@@ -415,16 +416,34 @@ export function closeClaude(id: string) {
   if (state.activeClaude === id) setState("activeClaude", remaining[Math.min(idx, remaining.length - 1)] ?? null);
 }
 
-export async function newConversation() {
+export async function newConversation(): Promise<string | undefined> {
   const root = state.project?.root;
   if (!root) return;
   try {
     const id = await api.conversationCreate(root);
     await refreshConversations();
     openClaude(id);
+    return id;
   } catch (e) {
     reportError(e);
   }
+}
+
+/**
+ * Mentionne un fichier (et éventuellement des lignes) dans la session Claude active,
+ * au format `@chemin#L10-20`. Sans session ouverte, on en crée une.
+ */
+export async function mentionInClaude(path: string, lines?: { start: number; end: number }) {
+  const root = state.project?.root;
+  if (!root) return;
+  const rel = path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+  const range = lines ? (lines.start === lines.end ? `#L${lines.start}` : `#L${lines.start}-${lines.end}`) : "";
+  const text = `@${rel}${range} `;
+  let id = state.activeClaude && state.claudeTabs.includes(state.activeClaude) ? state.activeClaude : undefined;
+  if (!id) id = await newConversation();
+  if (!id) return;
+  openClaude(id);
+  sendToClaude(id, text);
 }
 
 export async function renameConversation(id: string, title: string) {

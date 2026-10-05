@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { api } from "../lib/api";
+import { claudeStatus, registerClaudeTerminal } from "../lib/claude";
 import { settings } from "../lib/settings";
 import {
   closeClaude,
@@ -13,6 +14,27 @@ import {
   visibleConversations,
 } from "../lib/store";
 import Terminal from "./Terminal";
+
+/** Pastille d'activité : tourne quand Claude travaille, orange quand il attend une réponse. */
+export function ActivityDot(props: { id: string }) {
+  const status = () => claudeStatus[props.id];
+  return (
+    <Show when={status()}>
+      {(s) => (
+        <span
+          class={`activity activity-${s().activity}`}
+          title={
+            s().activity === "working"
+              ? "Claude travaille…"
+              : s().activity === "waiting"
+                ? (s().message ?? "Claude attend votre réponse")
+                : "Claude attend une nouvelle demande"
+          }
+        />
+      )}
+    </Show>
+  );
+}
 
 /**
  * Panneau Claude Code : un vrai `claude` interactif dans un PTY par conversation ouverte.
@@ -57,6 +79,7 @@ export default function ClaudePanel() {
                 onMouseDown={(e) => e.button === 1 && closeClaude(id)}
                 title={conversationTitle(id)}
               >
+                <ActivityDot id={id} />
                 <Show when={sessions[id]?.bypass}>
                   <span class="bypass-badge" title="Session lancée sans demande de permissions">
                     bypass
@@ -101,6 +124,7 @@ export default function ClaudePanel() {
                   visible={state.activeClaude === id && state.layout.showRight}
                   autoFocus
                   lazy
+                  expose={(handle) => registerClaudeTerminal(id, handle)}
                   command={() => launch(id)}
                   onExit={() => void refreshConversations()}
                 />
