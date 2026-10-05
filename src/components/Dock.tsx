@@ -10,6 +10,8 @@ import { insertionIndex, startDrag } from "../lib/drag";
 import { t } from "../lib/i18n";
 import {
   moveView,
+  resetLayout,
+  setViewHidden,
   setState,
   setViewWeights,
   startCreate,
@@ -22,6 +24,7 @@ import {
   type ZoneId,
 } from "../lib/store";
 import { Changes, ChangesActions } from "./Changes";
+import { showContextMenu } from "./ContextMenu";
 import { ClaudeBody, ClaudeTabs } from "./ClaudePanel";
 import FileTree from "./FileTree";
 import { HistoryActions, HistoryBody } from "./History";
@@ -187,6 +190,28 @@ function SectionResizer(props: { a: ViewId; b: ViewId; horizontal: boolean }) {
   );
 }
 
+/** Clic droit sur la barre d'un panneau : replier, masquer, changer de zone. */
+function panelMenu(e: MouseEvent, view: ViewId) {
+  const here = (Object.keys(state.layout.zones) as ZoneId[]).find((z) => state.layout.zones[z].includes(view));
+  const zones: ZoneId[] = ["left", "bottom", "right"];
+  showContextMenu(e, [
+    {
+      label: state.layout.collapsed[view] ? t("menu.panel.expand") : t("menu.panel.collapse"),
+      action: () => toggleCollapsed(view),
+    },
+    { label: t("menu.panel.hide"), action: () => setViewHidden(view, true) },
+    "separator",
+    ...zones
+      .filter((z) => z !== here)
+      .map((z) => ({
+        label: t("menu.panel.moveTo", { zone: t(`common.zones.${z}`) }),
+        action: () => moveView(view, z, state.layout.zones[z].length),
+      })),
+    "separator",
+    { label: t("menu.panel.resetLayout"), action: resetLayout },
+  ]);
+}
+
 function Section(props: { view: ViewId; horizontal: boolean }) {
   const bodies = useContext(BodiesContext)!;
   const def = DEFS[props.view];
@@ -202,7 +227,7 @@ function Section(props: { view: ViewId; horizontal: boolean }) {
       classList={{ collapsed: collapsed() }}
       style={{ flex: collapsed() ? undefined : `${state.layout.weights[props.view] ?? 1} 1 0` }}
     >
-      <div class="bar" onPointerDown={(e) => startViewDrag(e, props.view)}>
+      <div class="bar" onPointerDown={(e) => startViewDrag(e, props.view)} onContextMenu={(e) => panelMenu(e, props.view)}>
         <span
           class="bar-toggle"
           title={t("layout.sectionToggle")}

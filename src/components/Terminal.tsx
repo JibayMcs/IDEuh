@@ -6,7 +6,8 @@ import "@xterm/xterm/css/xterm.css";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
 import { effectiveTheme, monoFontStack, settings } from "../lib/settings";
-import { reportError } from "../lib/store";
+import { reportError, shortcutLabel } from "../lib/store";
+import { showContextMenu } from "./ContextMenu";
 
 export interface TerminalProps {
   /** Commande à lancer (rappelée à chaque relance). `program` absent = shell utilisateur. */
@@ -283,5 +284,33 @@ export default function Terminal(props: TerminalProps) {
     }
   });
 
-  return <div class="terminal-host" ref={host} style={{ display: props.visible ? "block" : "none" }} />;
+  /** Clic droit : copier / coller façon terminal (le menu de WebKit est désactivé). */
+  const onContextMenu = (e: MouseEvent) => {
+    if (!term) return;
+    showContextMenu(e, [
+      {
+        label: t("menu.terminal.copy"),
+        hint: shortcutLabel("Ctrl+Shift+C"),
+        disabled: !term.hasSelection(),
+        action: () => void navigator.clipboard.writeText(term.getSelection()),
+      },
+      {
+        label: t("menu.terminal.paste"),
+        hint: shortcutLabel("Ctrl+Shift+V"),
+        action: () => navigator.clipboard.readText().then((text) => term.paste(text), reportError),
+      },
+      "separator",
+      { label: t("menu.terminal.selectAll"), action: () => term.selectAll() },
+      { label: t("menu.terminal.clear"), action: () => term.clear() },
+    ]);
+  };
+
+  return (
+    <div
+      class="terminal-host"
+      ref={host}
+      style={{ display: props.visible ? "block" : "none" }}
+      onContextMenu={onContextMenu}
+    />
+  );
 }

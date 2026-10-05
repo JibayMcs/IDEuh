@@ -1,0 +1,42 @@
+{
+  "text": {
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select All"
+  },
+  "terminal": {
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select All",
+    "clear": "Clear Terminal"
+  },
+  "tabs": {
+    "close": "Close",
+    "closeOthers": "Close Other Tabs",
+    "closeLeft": "Close Tabs to the Left",
+    "closeRight": "Close Tabs to the Right",
+    "closeUnmodified": "Close Unmodified Tabs",
+    "closeAll": "Close All Tabs",
+    "openDiff": "Show Changes (Diff)",
+    "openFile": "Open File",
+    "revealInTree": "Select in Project Tree",
+    "sendToClaude": "Send to Claude"
+  },
+  "claude": {
+    "relaunch": "Relaunch Session",
+    "copyId": "Copy Session ID",
+    "newConversation": "New Conversation",
+    "hide": "Remove from Conversation List"
+  },
+  "terminalTabs": {
+    "new": "New Terminal"
+  },
+  "panel": {
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "hide": "Hide Panel",
+    "moveTo": "Move to the {zone} zone",
+    "resetLayout": "Reset Layout"
+  }
+}

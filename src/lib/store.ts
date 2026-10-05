@@ -438,6 +438,46 @@ export async function closeTab(id: string) {
   if (!remaining.some((t) => t.path === tab.path)) closeDocument(tab.path);
 }
 
+/** Ferme plusieurs onglets, un par un (confirmation pour chaque fichier non enregistré). */
+export async function closeTabs(ids: string[]) {
+  for (const id of ids) await closeTab(id);
+}
+
+/** Onglets à gauche ou à droite d'un onglet, ou tous les autres. */
+export function tabsBeside(id: string, side: "left" | "right" | "others"): string[] {
+  const i = state.tabs.findIndex((t) => t.id === id);
+  if (i < 0) return [];
+  const ids = state.tabs.map((t) => t.id);
+  return side === "left" ? ids.slice(0, i) : side === "right" ? ids.slice(i + 1) : ids.filter((x) => x !== id);
+}
+
+/** Onglets sans modification non enregistrée. */
+export const unmodifiedTabs = () => state.tabs.filter((t) => !docState.dirty[t.path]).map((t) => t.id);
+
+/** Déplie l'arbre jusqu'au fichier, affiche le panneau Fichiers et fait défiler jusqu'à lui. */
+export function revealInTree(path: string) {
+  const root = state.project?.root;
+  if (!root || !path.startsWith(root + "/")) return;
+  const parts = path.slice(root.length + 1).split("/").slice(0, -1);
+  setState(
+    "expanded",
+    produce((e) => {
+      let dir = root;
+      e[root] = true;
+      for (const p of parts) e[(dir = `${dir}/${p}`)] = true;
+    }),
+  );
+  showView("files");
+  // Les dossiers se chargent à l'ouverture : on attend qu'ils soient affichés.
+  let tries = 0;
+  const scroll = () => {
+    const row = document.querySelector(`.tree-row[data-path="${CSS.escape(path)}"]`);
+    if (row) row.scrollIntoView({ block: "center" });
+    else if (tries++ < 20) setTimeout(scroll, 50);
+  };
+  scroll();
+}
+
 export function activeTab(): Tab | undefined {
   return state.tabs.find((t) => t.id === state.activeTab);
 }

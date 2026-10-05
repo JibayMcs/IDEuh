@@ -45,6 +45,8 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 | `Ctrl+Maj+T` | Nouveau terminal |
 | `Ctrl+Maj+C` / `Ctrl+Maj+V` | Copier / coller dans un terminal |
 
+Clic droit : menus propres à IDEuh partout (le menu de WebKit, avec « Inspecter l'élément », est désactivé, même en développement). Onglets de l'éditeur : fermer, fermer les autres / à gauche / à droite / non modifiés / tous, voir le diff ou le fichier, sélectionner dans l'arborescence, envoyer à Claude, copier le chemin. Barres des panneaux : replier, masquer, déplacer vers une autre zone, réinitialiser la disposition. Sessions Claude : fermer (autres, à gauche, à droite), relancer, copier l'identifiant, retirer de la liste. Terminaux : fermer (autres, à gauche, à droite), nouveau terminal ; dans le terminal : copier, coller, tout sélectionner, effacer. Champs de saisie : couper, copier, coller, tout sélectionner.
+
 Les raccourcis `Ctrl+…` sont ignorés quand le focus est dans un terminal (`Ctrl+S`, `Ctrl+W`, `Ctrl+P` y ont déjà un sens).
 Clic droit dans l'explorateur : créer, renommer, supprimer (vers la corbeille), copier le chemin.
 

@@ -7,9 +7,16 @@ import {
   activeTab,
   changeByPath,
   closeTab,
+  closeTabs,
   conversationTitle,
   mentionInClaude,
   moveItem,
+  openDiff,
+  openFile,
+  revealInTree,
+  shortcutLabel,
+  tabsBeside,
+  unmodifiedTabs,
   setRevealHandler,
   setSelectionProvider,
   setState,
@@ -21,6 +28,7 @@ import { LspBanner, LspStatusChip } from "./LspStatus";
 import { activateFor, consumeUserIntent } from "../lib/lsp/manager";
 import { startTabDrag } from "../lib/drag";
 import FileIcon from "./FileIcon";
+import { showContextMenu } from "./ContextMenu";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -334,6 +342,7 @@ export default function EditorArea() {
                     closeTab(tab.id);
                   }
                 }}
+                onContextMenu={(e) => tabMenu(e, tab)}
                 title={tab.path}
               >
                 <Show when={tab.kind === "diff"}>
@@ -431,6 +440,37 @@ export default function EditorArea() {
       </div>
     </div>
   );
+}
+
+/** Clic droit sur un onglet de l'éditeur : fermer (lui, les autres, à gauche, à droite…), chemins, navigation. */
+function tabMenu(e: MouseEvent, tab: Tab) {
+  const root = state.project?.root ?? "";
+  const rel = tab.path.startsWith(root + "/") ? tab.path.slice(root.length + 1) : tab.path;
+  const changed = changeByPath().get(tab.path);
+  const left = tabsBeside(tab.id, "left");
+  const right = tabsBeside(tab.id, "right");
+  const others = tabsBeside(tab.id, "others");
+  showContextMenu(e, [
+    { label: t("menu.tabs.close"), hint: shortcutLabel("Ctrl+W"), action: () => void closeTab(tab.id) },
+    { label: t("menu.tabs.closeOthers"), disabled: !others.length, action: () => void closeTabs(others) },
+    { label: t("menu.tabs.closeLeft"), disabled: !left.length, action: () => void closeTabs(left) },
+    { label: t("menu.tabs.closeRight"), disabled: !right.length, action: () => void closeTabs(right) },
+    { label: t("menu.tabs.closeUnmodified"), disabled: !unmodifiedTabs().length, action: () => void closeTabs(unmodifiedTabs()) },
+    { label: t("menu.tabs.closeAll"), action: () => void closeTabs(state.tabs.map((x) => x.id)) },
+    "separator",
+    ...(tab.kind === "file"
+      ? changed
+        ? [{ label: t("menu.tabs.openDiff"), action: () => openDiff(tab.path) }]
+        : []
+      : changed !== "deleted"
+        ? [{ label: t("menu.tabs.openFile"), action: () => openFile(tab.path) }]
+        : []),
+    { label: t("menu.tabs.revealInTree"), disabled: changed === "deleted", action: () => revealInTree(tab.path) },
+    { label: t("menu.tabs.sendToClaude"), hint: shortcutLabel("Ctrl+Alt+K"), action: () => void mentionInClaude(tab.path) },
+    "separator",
+    { label: t("common.actions.copyPath"), action: () => void navigator.clipboard.writeText(tab.path) },
+    { label: t("common.actions.copyRelativePath"), action: () => void navigator.clipboard.writeText(rel) },
+  ]);
 }
 
 /**

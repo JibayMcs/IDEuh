@@ -8,16 +8,19 @@ import { claudeOptions, settings } from "../lib/settings";
 import {
   closeClaude,
   conversationTitle,
+  hideConversation,
   moveItem,
   newConversation,
   openClaude,
   refreshConversations,
   resizeConversations,
   setState,
+  shortcutLabel,
   state,
   viewVisible,
   visibleConversations,
 } from "../lib/store";
+import { showContextMenu } from "./ContextMenu";
 import { ConversationsBar, ConversationsList } from "./Conversations";
 import ResizeHandle from "./ResizeHandle";
 import SlashCommandsButton from "./SlashCommands";
@@ -52,6 +55,32 @@ const [sessions, setSessions] = createStore<
 >({});
 const optionsKey = () => JSON.stringify(claudeOptions(false));
 
+/** Relance des sessions (même conversation, `--resume`) : leur terminal est remonté. */
+function relaunch(ids: string[]) {
+  for (const id of ids)
+    setSessions(id, (s) => ({ generation: (s?.generation ?? 0) + 1, bypass: undefined, options: undefined }));
+}
+
+/** Clic droit sur un onglet de session Claude. */
+function sessionMenu(e: MouseEvent, id: string) {
+  const tabs = state.claudeTabs;
+  const i = tabs.indexOf(id);
+  const others = tabs.filter((x) => x !== id);
+  const closeAll = (ids: string[]) => ids.forEach(closeClaude);
+  showContextMenu(e, [
+    { label: t("menu.tabs.close"), action: () => closeClaude(id) },
+    { label: t("menu.tabs.closeOthers"), disabled: !others.length, action: () => closeAll(others) },
+    { label: t("menu.tabs.closeLeft"), disabled: i <= 0, action: () => closeAll(tabs.slice(0, i)) },
+    { label: t("menu.tabs.closeRight"), disabled: i >= tabs.length - 1, action: () => closeAll(tabs.slice(i + 1)) },
+    "separator",
+    { label: t("menu.claude.relaunch"), action: () => relaunch([id]) },
+    { label: t("menu.claude.copyId"), action: () => void navigator.clipboard.writeText(id) },
+    { label: t("menu.claude.newConversation"), hint: shortcutLabel("Ctrl+Shift+N"), action: () => void newConversation() },
+    "separator",
+    { label: t("menu.claude.hide"), danger: true, action: () => void hideConversation(id) },
+  ]);
+}
+
 /** Onglets des sessions Claude ouvertes, dans la barre du panneau ; réordonnables au glisser. */
 export function ClaudeTabs() {
   return (
@@ -73,6 +102,7 @@ export function ClaudeTabs() {
                 });
               }}
               onMouseDown={(e) => e.button === 1 && closeClaude(id)}
+              onContextMenu={(e) => sessionMenu(e, id)}
               title={conversationTitle(id)}
             >
               <ActivityDot id={id} />
@@ -131,11 +161,6 @@ export function ClaudeBody() {
       return o !== undefined && o !== optionsKey();
     });
   const outdated = () => [...new Set([...bypassOutdated(), ...optionsOutdated()])];
-
-  const relaunch = (ids: string[]) => {
-    for (const id of ids)
-      setSessions(id, (s) => ({ generation: (s?.generation ?? 0) + 1, bypass: undefined, options: undefined }));
-  };
 
   const latest = () => visibleConversations()[0];
   const collapsed = () => state.layout.conversationsCollapsed;

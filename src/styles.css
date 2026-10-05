@@ -2489,3 +2489,11 @@ body.dragging * {
 .tab .file-icon {
   margin-right: 0;
 }
+
+.menu-item.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.menu-item.disabled:hover {
+  background: none;
+}

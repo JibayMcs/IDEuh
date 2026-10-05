@@ -1,8 +1,31 @@
 import { For, Show } from "solid-js";
 import { startTabDrag } from "../lib/drag";
 import { t } from "../lib/i18n";
-import { addTerminal, closeTerminal, moveItem, setState, state, viewVisible } from "../lib/store";
+import { addTerminal, closeTerminal, moveItem, setState, shortcutLabel, showView, state, viewVisible } from "../lib/store";
+import { showContextMenu } from "./ContextMenu";
 import Terminal from "./Terminal";
+
+/** Clic droit sur un onglet de terminal. */
+function terminalMenu(e: MouseEvent, id: number) {
+  const tabs = state.terminals;
+  const i = tabs.indexOf(id);
+  const closeAll = (ids: number[]) => ids.forEach(closeTerminal);
+  showContextMenu(e, [
+    { label: t("menu.tabs.close"), action: () => closeTerminal(id) },
+    { label: t("menu.tabs.closeOthers"), disabled: tabs.length < 2, action: () => closeAll(tabs.filter((x) => x !== id)) },
+    { label: t("menu.tabs.closeLeft"), disabled: i <= 0, action: () => closeAll(tabs.slice(0, i)) },
+    { label: t("menu.tabs.closeRight"), disabled: i >= tabs.length - 1, action: () => closeAll(tabs.slice(i + 1)) },
+    "separator",
+    {
+      label: t("menu.terminalTabs.new"),
+      hint: shortcutLabel("Ctrl+Shift+T"),
+      action: () => {
+        addTerminal();
+        showView("terminal");
+      },
+    },
+  ]);
+}
 
 /** Onglets des terminaux, dans la barre du panneau ; réordonnables au glisser. */
 export function TerminalTabs() {
@@ -25,6 +48,7 @@ export function TerminalTabs() {
                 });
               }}
               onMouseDown={(e) => e.button === 1 && closeTerminal(id)}
+              onContextMenu={(e) => terminalMenu(e, id)}
             >
               <span class="tab-name">{t("terminal.tab", { n: i() + 1 })}</span>
               <span

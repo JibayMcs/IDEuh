@@ -123,6 +123,7 @@ function Node(props: { entry: DirEntry; depth: number }) {
     <>
       <div
         class="tree-row"
+        data-path={props.entry.path}
         classList={{ active: active(), ignored: props.entry.ignored, [`git-${change()}`]: !!change() }}
         style={{ "padding-left": `${pad(props.depth)}px` }}
         onClick={() => (props.entry.isDir ? toggleDir(props.entry.path) : openFile(props.entry.path))}
