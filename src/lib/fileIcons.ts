@@ -186,7 +186,25 @@ function iconName(name: string, isDir: boolean, ignored: boolean): string {
 
 /** URL de l'icône, variante sombre ou claire selon le thème appliqué (réactif). */
 export function fileIconUrl(name: string, isDir = false, ignored = false): string {
+  return ICONS.get(fileIconKey(name, isDir, ignored))!;
+}
+
+/** Fichier d'icône retenu (`typeScript_dark`…) : variante sombre si elle existe, sinon la claire. */
+export function fileIconKey(name: string, isDir = false, ignored = false): string {
   const icon = iconName(name, isDir, ignored);
   const dark = effectiveTheme() === "dark";
-  return (dark && ICONS.get(`${icon}_dark`)) || ICONS.get(icon) || ICONS.get(dark ? "unknown_dark" : "unknown")!;
+  if (dark && ICONS.has(`${icon}_dark`)) return `${icon}_dark`;
+  if (ICONS.has(icon)) return icon;
+  return dark ? "unknown_dark" : "unknown";
 }
+
+/** Toutes les icônes référencées par les correspondances (pour les tests). */
+export const mappedIcons = () => [
+  ...new Set([
+    ...Object.values(BY_NAME),
+    ...BY_SUFFIX.map(([, i]) => i),
+    ...Object.values(BY_EXT),
+    ...Object.values(FOLDERS),
+  ]),
+];
+export const hasIcon = (key: string) => ICONS.has(key);

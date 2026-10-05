@@ -26,6 +26,16 @@ npm run tauri dev -- -- ~/mon/projet      # ouvre un dossier précis
 npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/target/release/bundle/deb/
 ```
 
+## Vérifications
+
+```bash
+npm run check         # tout : types, traductions, formatage, tests de l'interface, clippy, tests Rust
+npm run format        # formate l'interface (Prettier) et le Rust (rustfmt), lignes de 120
+npm test              # tests de l'interface (Vitest, src/**/*.test.ts ; Tauri simulé : src/test/setup.ts)
+```
+
+La CI GitHub Actions (`.github/workflows/ci.yml`) lance les mêmes vérifications à chaque push sur `master` et à chaque pull request.
+
 ## Raccourcis
 
 | Raccourci                               | Action                                                           |
