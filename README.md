@@ -1,4 +1,4 @@
-# Idéeuh
+# IDEuh
 
 Workbench de développement léger : **éditeur + Git + terminal + Claude Code**, inspiré de l'ergonomie JetBrains sans en avoir le poids.
 
@@ -48,16 +48,16 @@ Les raccourcis `Ctrl+…` sont ignorés quand le focus est dans un terminal (`Ct
 
 ## Conversations Claude
 
-À l'ouverture d'un projet, Idéeuh crée `.conversations/index.json` et l'exclut de Git via `.git/info/exclude` (local, aucun fichier versionné modifié).
+À l'ouverture d'un projet, IDEuh crée `.conversations/index.json` et l'exclut de Git via `.git/info/exclude` (local, aucun fichier versionné modifié).
 
-- **Nouvelle conversation** : Idéeuh génère l'UUID et lance `claude --session-id <uuid>`, ce qui permet de connaître l'identifiant immédiatement.
+- **Nouvelle conversation** : IDEuh génère l'UUID et lance `claude --session-id <uuid>`, ce qui permet de connaître l'identifiant immédiatement.
 - **Reprise** : `claude --resume <uuid>` dès que Claude a écrit un transcript.
-- **Titres** : lus dans les transcripts de Claude (`~/.claude/projects/<chemin-encodé>/<uuid>.jsonl`) : titre `/rename` > titre généré par Claude > premier prompt. Un titre donné dans Idéeuh (double-clic) est prioritaire.
-- Les sessions lancées hors d'Idéeuh (ex. `claude` dans un terminal) apparaissent aussi, en italique.
+- **Titres** : lus dans les transcripts de Claude (`~/.claude/projects/<chemin-encodé>/<uuid>.jsonl`) : titre `/rename` > titre généré par Claude > premier prompt. Un titre donné dans IDEuh (double-clic) est prioritaire.
+- Les sessions lancées hors d'IDEuh (ex. `claude` dans un terminal) apparaissent aussi, en italique.
 - Le stockage interne de Claude n'est jamais modifié, seulement lu.
 
-Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.claude/local`… La variable `IDEEUH_CLAUDE_BIN` permet de forcer un chemin.
+Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.claude/local`… La variable `IDEUH_CLAUDE_BIN` permet de forcer un chemin.
 
 ## Dépannage
 
-- **Terminal lent ou rendu cassé** : le rendu WebGL de xterm peut poser problème sous WebKitGTK. Pour forcer le rendu DOM, exécuter `localStorage.setItem("ideeuh.webgl", "off")` dans la console (clic droit > Inspecter en dev), puis recharger.
+- **Terminal lent ou rendu cassé** : le rendu WebGL de xterm peut poser problème sous WebKitGTK. Pour forcer le rendu DOM, exécuter `localStorage.setItem("ideuh.webgl", "off")` dans la console (clic droit > Inspecter en dev), puis recharger.

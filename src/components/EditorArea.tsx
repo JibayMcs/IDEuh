@@ -84,7 +84,7 @@ export default function EditorArea() {
     if (text === null) return null;
     let model = headModels.get(path);
     if (!model) {
-      model = monaco.editor.createModel(text, languageFor(path), monaco.Uri.from({ scheme: "ideeuh-head", path }));
+      model = monaco.editor.createModel(text, languageFor(path), monaco.Uri.from({ scheme: "ideuh-head", path }));
       headModels.set(path, model);
     } else if (model.getValue() !== text) {
       model.setValue(text);
@@ -108,7 +108,7 @@ export default function EditorArea() {
     if (!modified) {
       modified = emptyModels.get(tab.path);
       if (!modified) {
-        modified = monaco.editor.createModel("", languageFor(tab.path), monaco.Uri.from({ scheme: "ideeuh-empty", path: tab.path }));
+        modified = monaco.editor.createModel("", languageFor(tab.path), monaco.Uri.from({ scheme: "ideuh-empty", path: tab.path }));
         emptyModels.set(tab.path, modified);
       }
     }

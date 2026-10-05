@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn lists_dirs_first() {
-        let tmp = std::env::temp_dir().join(format!("ideeuh-fs-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("ideuh-fs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(tmp.join("zdir")).unwrap();
         std::fs::write(tmp.join("a.txt"), "x").unwrap();
         let list = list_dir(&tmp).unwrap();
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn dir_only_ignore_patterns() {
-        let tmp = std::env::temp_dir().join(format!("ideeuh-ign-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("ideuh-ign-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(tmp.join("build")).unwrap();
         git2::Repository::init(&tmp).unwrap();
         std::fs::write(tmp.join(".gitignore"), "build/\n").unwrap();

@@ -41,10 +41,10 @@ const theme = {
 
 /**
  * Le rendu WebGL est bien plus rapide, mais pas toujours fiable sous WebKitGTK :
- * `localStorage["ideeuh.webgl"] = "off"` force le rendu DOM.
+ * `localStorage["ideuh.webgl"] = "off"` force le rendu DOM.
  */
 function tryWebgl(term: XTerm) {
-  if (localStorage.getItem("ideeuh.webgl") === "off") return;
+  if (localStorage.getItem("ideuh.webgl") === "off") return;
   try {
     const webgl = new WebglAddon();
     webgl.onContextLoss(() => webgl.dispose());

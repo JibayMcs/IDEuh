@@ -29,7 +29,7 @@ export interface Layout {
   showBottom: boolean;
 }
 
-const LAYOUT_KEY = "ideeuh.layout";
+const LAYOUT_KEY = "ideuh.layout";
 const defaultLayout: Layout = { left: 280, right: 520, bottom: 240, showLeft: true, showRight: true, showBottom: true };
 
 function loadLayout(): Layout {
@@ -120,7 +120,7 @@ export async function openProject(path: string) {
       conversations: [],
       git: { isRepo: false, branch: null, changes: [] },
     });
-    document.title = `${project.name} - Idéeuh`;
+    document.title = `${project.name} - IDEuh`;
     await Promise.all([refreshGit(), refreshConversations()]);
   } catch (e) {
     reportError(e);

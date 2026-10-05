@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn status_of_fresh_repo() {
-        let tmp = std::env::temp_dir().join(format!("ideeuh-git-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("ideuh-git-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let repo = Repository::init(&tmp).unwrap();
         std::fs::write(tmp.join("a.txt"), "1").unwrap();

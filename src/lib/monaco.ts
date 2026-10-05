@@ -34,7 +34,7 @@ for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.
   defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
 }
 
-monaco.editor.defineTheme("ideeuh-dark", {
+monaco.editor.defineTheme("ideuh-dark", {
   base: "vs-dark",
   inherit: true,
   rules: [
@@ -62,7 +62,7 @@ monaco.editor.defineTheme("ideeuh-dark", {
 });
 
 export const editorOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
-  theme: "ideeuh-dark",
+  theme: "ideuh-dark",
   automaticLayout: true,
   fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', 'DejaVu Sans Mono', monospace",
   fontSize: 13,

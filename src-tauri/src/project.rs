@@ -154,7 +154,7 @@ pub fn recent_projects(app: AppHandle) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Dossier passé en argument (`ideeuh ~/mon-projet`), s'il existe.
+/// Dossier passé en argument (`ideuh ~/mon-projet`), s'il existe.
 #[tauri::command]
 pub fn startup_project() -> Option<String> {
     std::env::args()

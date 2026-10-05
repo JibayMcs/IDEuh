@@ -89,7 +89,7 @@ pub fn pty_spawn(
     cmd.cwd(PathBuf::from(&req.cwd));
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("TERM_PROGRAM", "ideeuh");
+    cmd.env("TERM_PROGRAM", "ideuh");
 
     let mut child = pair
         .slave

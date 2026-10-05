@@ -7,7 +7,7 @@ export default function Welcome() {
   return (
     <div class="welcome">
       <div class="welcome-card">
-        <h1>Idéeuh</h1>
+        <h1>IDEuh</h1>
         <p class="tagline">Éditeur + Git + terminal + Claude Code</p>
         <button class="primary" onClick={() => void pickProject()}>
           Ouvrir un dossier

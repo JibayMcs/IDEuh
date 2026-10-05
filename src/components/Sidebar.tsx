@@ -28,7 +28,7 @@ function Section(props: {
   actions?: JSX.Element;
   children: JSX.Element;
 }) {
-  const key = `ideeuh.section.${props.id}`;
+  const key = `ideuh.section.${props.id}`;
   const [open, setOpen] = createSignal(localStorage.getItem(key) !== "closed");
   const toggle = () => {
     setOpen(!open());
@@ -101,7 +101,7 @@ function ConversationRow(props: { conv: Conversation }) {
       classList={{ active: state.activeClaude === props.conv.id, external: !props.conv.tracked }}
       onClick={() => !editing() && openClaude(props.conv.id)}
       onDblClick={() => setEditing(true)}
-      title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n(session lancée hors d'Idéeuh)`}
+      title={props.conv.tracked ? props.conv.title : `${props.conv.title}\n(session lancée hors d'IDEuh)`}
     >
       <span class="conv-dot" classList={{ live: isOpen() }}>
         ●

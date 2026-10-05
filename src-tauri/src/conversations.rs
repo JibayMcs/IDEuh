@@ -113,7 +113,7 @@ fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
 /// Trouve le binaire `claude`. Une app lancée depuis le bureau n'hérite pas forcément
 /// du PATH du shell (ex. `~/.local/bin`), d'où les emplacements de repli.
 pub fn resolve_claude() -> String {
-    if let Ok(p) = std::env::var("IDEEUH_CLAUDE_BIN") {
+    if let Ok(p) = std::env::var("IDEUH_CLAUDE_BIN") {
         return p;
     }
     if let Some(paths) = std::env::var_os("PATH") {
@@ -202,7 +202,7 @@ fn exclude_from_git(root: &Path) -> Result<()> {
     if !existing.is_empty() && !existing.ends_with('\n') {
         writeln!(f)?;
     }
-    writeln!(f, "# Ajouté par Idéeuh")?;
+    writeln!(f, "# Ajouté par IDEuh")?;
     writeln!(f, "/{}/", rel.to_string_lossy())?;
     Ok(())
 }
@@ -470,15 +470,15 @@ mod tests {
     #[test]
     fn encodes_like_claude_code() {
         assert_eq!(
-            encode_project_path(Path::new("/home/me/Programming/Rust/Ideeuh")),
-            "-home-me-Programming-Rust-Ideeuh"
+            encode_project_path(Path::new("/home/me/Programming/Rust/IDEuh")),
+            "-home-me-Programming-Rust-IDEuh"
         );
         assert_eq!(encode_project_path(Path::new("/tmp/.mount_x")), "-tmp--mount-x");
     }
 
     #[test]
     fn title_priority() {
-        let tmp = std::env::temp_dir().join(format!("ideeuh-conv-{}.jsonl", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("ideuh-conv-{}.jsonl", uuid::Uuid::new_v4()));
         std::fs::write(
             &tmp,
             concat!(
@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn init_adds_local_exclude_once() {
-        let tmp = std::env::temp_dir().join(format!("ideeuh-excl-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("ideuh-excl-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         git2::Repository::init(&tmp).unwrap();
         init(&tmp).unwrap();
