@@ -1366,9 +1366,20 @@ body.dragging * {
   top: calc(var(--bar-h) - 2px);
   min-width: 240px;
 }
-.lsp-menu-error {
-  color: var(--git-untracked);
+.lsp-menu-note {
   white-space: normal;
+  max-width: 300px;
+}
+.lsp-menu-note.error {
+  color: var(--git-untracked);
+}
+.lsp-mode {
+  justify-content: flex-start;
+  gap: 6px;
+}
+.lsp-check {
+  width: 12px;
+  color: var(--accent);
 }
 
 .log-viewer {

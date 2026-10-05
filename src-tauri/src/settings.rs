@@ -67,6 +67,36 @@ pub struct Security {
     pub bypass_permissions: bool,
 }
 
+/// Quand les serveurs de langage tournent.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnalysisMode {
+    /// Dès qu'un fichier du langage est ouvert (y compris par restauration de session).
+    Auto,
+    /// Seulement quand l'utilisateur interagit avec un fichier (clic, frappe).
+    #[default]
+    OnDemand,
+    /// Jamais.
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Analysis {
+    pub mode: AnalysisMode,
+    /// Arrêt d'un serveur sans interaction depuis ce délai ; 0 = jamais.
+    pub idle_stop_minutes: u32,
+}
+
+impl Default for Analysis {
+    fn default() -> Self {
+        Self {
+            mode: AnalysisMode::OnDemand,
+            idle_stop_minutes: 15,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Files {
@@ -84,6 +114,8 @@ pub struct Settings {
     pub claude: Claude,
     pub security: Security,
     pub files: Files,
+    /// Analyse du code : quand les serveurs de langage tournent.
+    pub analysis: Analysis,
     /// Serveurs de langage, par langage (`php`, `csharp`…).
     pub lsp: LspSettings,
 }
@@ -276,6 +308,15 @@ binary = {binary}
 # --permission-mode bypassPermissions --allow-dangerously-skip-permissions
 bypass_permissions = {bypass}
 
+[analysis]
+# Serveurs de langage (diagnostics, complétion, indexation) :
+#   "on-demand" = démarrés seulement quand vous cliquez ou tapez dans un fichier
+#   "auto"      = démarrés dès qu'un fichier du langage est ouvert
+#   "off"       = jamais
+mode = "{analysis_mode}"
+# Arrêt d'un serveur après ce nombre de minutes sans interaction (0 = jamais)
+idle_stop_minutes = {idle_stop}
+
 [files]
 # Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
 watch_exclude = [{excludes}]
@@ -296,6 +337,12 @@ watch_exclude = [{excludes}]
         scrollback = s.terminal.scrollback,
         binary = q(&s.claude.binary),
         bypass = s.security.bypass_permissions,
+        analysis_mode = match s.analysis.mode {
+            AnalysisMode::Auto => "auto",
+            AnalysisMode::OnDemand => "on-demand",
+            AnalysisMode::Off => "off",
+        },
+        idle_stop = s.analysis.idle_stop_minutes,
     )
 }
 
@@ -412,8 +459,19 @@ mod tests {
         s.security.bypass_permissions = true;
         s.files.watch_exclude = vec!["a".into(), "b c".into()];
         s.lsp.0.get_mut("rust").unwrap().use_system = true;
+        s.analysis.mode = AnalysisMode::Off;
+        s.analysis.idle_stop_minutes = 0;
         s.lsp.0.get_mut("php").unwrap().system_path = "/opt/intelephense".into();
         assert_eq!(parse(&render(&s)).unwrap(), s);
+    }
+
+    #[test]
+    fn default_settings_roundtrip() {
+        let s = Settings::default();
+        assert_eq!(s.analysis.mode, AnalysisMode::OnDemand);
+        assert!(render(&s).contains("mode = \"on-demand\""));
+        assert_eq!(parse(&render(&s)).unwrap(), s);
+        assert_eq!(parse("[analysis]\nmode = \"auto\"\n").unwrap().analysis.mode, AnalysisMode::Auto);
     }
 
     #[test]

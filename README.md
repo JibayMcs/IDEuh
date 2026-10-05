@@ -77,7 +77,12 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
   - **Kotlin** : le serveur de JetBrains exige un **projet Gradle ou Maven** (il n'analyse pas des fichiers isolés) ; l'import passe par le Gradle du projet (wrapper). Le support des projets Android par ce serveur est encore limité.
   - **Rust** : diagnostics fournis par `cargo check` (chaîne d'outils du projet, `rust-src` requis pour la bibliothèque standard).
 - Fonctions : diagnostics, complétion, survol, aide aux signatures, aller à la définition / déclaration / implémentation (`F12`, `Ctrl+clic`), références, symboles, surlignage, formatage, renommage, correctifs rapides.
-- Indicateur d'état à droite de la barre d'onglets : redémarrer le serveur, afficher son journal.
+- **Quand les serveurs tournent** (`[analysis]` dans `settings.toml`, Préférences > Langages, ou le menu de l'indicateur) :
+  - `on-demand` (par défaut) : un serveur ne démarre qu'au premier **geste de l'utilisateur** sur un fichier du langage (clic dans l'explorateur, Ctrl+P, clic sur un onglet, clic ou frappe dans l'éditeur). La restauration des onglets et les fichiers modifiés par Claude ne démarrent rien : pratique pour un développement 100 % Claude.
+  - `auto` : dès qu'un fichier du langage est ouvert.
+  - `off` : aucun serveur.
+  - **Mise en veille** : un serveur sans interaction depuis `idle_stop_minutes` (15 par défaut, 0 = jamais) est arrêté ; le prochain geste le relance. Ses diagnostics disparaissent avec lui.
+- Indicateur d'état à droite de la barre d'onglets (actif, en veille, désactivé) : démarrer, mettre en veille, redémarrer, changer de mode, afficher le journal.
 - Client LSP propre à IDEuh (`src/lib/lsp/`) : celui fourni avec Monaco 0.57 démarre les serveurs sans dossier de projet et met les URI en minuscules (chemins faux sous Linux).
 
 ## Session

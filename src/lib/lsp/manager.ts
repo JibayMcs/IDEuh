@@ -119,25 +119,91 @@ function hostFor(lang: string) {
   };
 }
 
+/** Dernière interaction de l'utilisateur avec un fichier de chaque langage (mise en veille). */
+const lastActivity = new Map<string, number>();
+/** Fichiers ouverts par un geste de l'utilisateur, en attente d'affichage. */
+const userIntents = new Set<string>();
+
+export function isRunning(id: string): boolean {
+  return clients.has(id);
+}
+
 function startClient(l: LanguageStatus) {
-  if (!root || clients.has(l.id)) return;
+  if (!root || clients.has(l.id) || settings.analysis.mode === "off") return;
+  lastActivity.set(l.id, Date.now());
   const client = new LanguageClient({ id: l.id, name: l.name, monaco: l.monaco }, hostFor(l.id));
   clients.set(l.id, client);
   void client.start();
 }
 
-/** Un document s'ouvre : on démarre son serveur, ou on propose de l'installer. */
+/** Arrête un serveur (veille, mode désactivé…) ; ses diagnostics disparaissent avec lui. */
+async function stopClient(id: string, message: string) {
+  const client = clients.get(id);
+  if (!client) return;
+  clients.delete(id);
+  await client.stop();
+  setLsp("status", id, { state: "stopped", message, progress: undefined });
+}
+
+/** Mode automatique : un document s'ouvre (même par restauration), on démarre son serveur. */
 function ensureFor(model: monaco.editor.ITextModel) {
-  if (model.uri.scheme !== "file") return;
+  if (model.uri.scheme !== "file" || settings.analysis.mode !== "auto") return;
   const l = languageForMonaco(model.getLanguageId());
   if (l && canStart(l)) startClient(l);
 }
+
+/**
+ * L'utilisateur interagit avec un fichier (clic, frappe) : on démarre l'analyse de son
+ * langage si besoin (mode « à la demande ») et on repousse sa mise en veille.
+ */
+export function activateFor(monacoId: string | undefined) {
+  if (!monacoId || settings.analysis.mode === "off") return;
+  const l = languageForMonaco(monacoId);
+  if (!l) return;
+  lastActivity.set(l.id, Date.now());
+  if (canStart(l)) startClient(l);
+}
+
+/** Un geste de l'utilisateur ouvre ce fichier (arbre, Ctrl+P, onglet, navigation…). */
+export function markUserIntent(path: string) {
+  userIntents.add(path);
+}
+
+/** L'éditeur affiche le fichier : si son ouverture venait de l'utilisateur, on active l'analyse. */
+export function consumeUserIntent(path: string, monacoId: string) {
+  if (userIntents.delete(path)) activateFor(monacoId);
+}
+
+/** Menu de l'indicateur : démarrer tout de suite, ou mettre en veille. */
+export function startLanguageNow(id: string) {
+  const l = lsp.languages.find((x) => x.id === id);
+  if (l && canStart(l)) {
+    lastActivity.set(id, Date.now());
+    startClient(l);
+  }
+}
+
+export function sleepLanguage(id: string) {
+  void stopClient(id, "En veille : cliquez ou tapez dans un fichier pour relancer l'analyse");
+}
+
+// Mise en veille des serveurs sans interaction depuis `idle_stop_minutes`.
+setInterval(() => {
+  const minutes = settings.analysis.idleStopMinutes;
+  if (!minutes) return;
+  const limit = Date.now() - minutes * 60_000;
+  for (const id of [...clients.keys()]) {
+    if ((lastActivity.get(id) ?? 0) < limit) {
+      void stopClient(id, `En veille après ${minutes} min sans activité : cliquez ou tapez dans un fichier pour relancer`);
+    }
+  }
+}, 30_000);
 
 /** Langage dont l'installation est à proposer pour ce document (bandeau de l'éditeur). */
 export function offerFor(monacoId: string | undefined): LanguageStatus | undefined {
   if (!monacoId) return undefined;
   const l = languageForMonaco(monacoId);
-  if (!l || canStart(l) || lsp.dismissed[l.id]) return undefined;
+  if (!l || canStart(l) || lsp.dismissed[l.id] || settings.analysis.mode === "off") return undefined;
   return l;
 }
 
@@ -230,6 +296,23 @@ export async function lspFilesChanged(paths: string[]) {
   const changes = paths.map((path, i) => ({ path, exists: exists[i] }));
   for (const c of clients.values()) c.filesChanged(changes);
 }
+
+// Changement de mode d'analyse : appliqué tout de suite.
+createRoot(() => {
+  createEffect(
+    on(
+      () => settings.analysis.mode,
+      (mode, before) => {
+        if (before === undefined || !root) return;
+        if (mode === "off") {
+          for (const id of [...clients.keys()]) void stopClient(id, "Analyse désactivée");
+        } else if (mode === "auto") {
+          for (const m of monaco.editor.getModels()) ensureFor(m);
+        }
+      },
+    ),
+  );
+});
 
 // Changement de l'option « serveur du système » : on relance le langage concerné.
 createRoot(() => {

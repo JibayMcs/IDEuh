@@ -24,7 +24,11 @@ export interface Settings {
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   security: { bypassPermissions: boolean };
   files: { watchExclude: string[] };
+  /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
+  analysis: { mode: AnalysisMode; idleStopMinutes: number };
 }
+
+export type AnalysisMode = "on-demand" | "auto" | "off";
 
 export const [settings, setSettingsStore] = createStore<Settings>({
   appearance: { theme: "dark", uiFontSize: 13 },
@@ -34,6 +38,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   lsp: {},
   security: { bypassPermissions: false },
   files: { watchExclude: [] },
+  analysis: { mode: "on-demand", idleStopMinutes: 15 },
 });
 
 export const [settingsPath, setSettingsPath] = createSignal("");

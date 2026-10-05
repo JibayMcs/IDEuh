@@ -14,7 +14,7 @@ import {
   type ProjectInfo,
 } from "./api";
 import { sendToClaude } from "./claude";
-import { lspDidSave, lspFilesChanged, setLspBridge, startLsp } from "./lsp/manager";
+import { lspDidSave, lspFilesChanged, markUserIntent, setLspBridge, startLsp } from "./lsp/manager";
 import type { monaco } from "./monaco";
 import { closeDocument, docState, openPaths, reloadFromDisk, saveDocument } from "./documents";
 
@@ -296,6 +296,7 @@ function scheduleGitRefresh() {
 
 export function openFile(path: string) {
   const id = `file:${path}`;
+  markUserIntent(path);
   setState("recentFiles", (r) => [path, ...r.filter((p) => p !== path)].slice(0, 30));
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "file", path }]);
   setState("activeTab", id);
@@ -304,12 +305,14 @@ export function openFile(path: string) {
 /** Diff « avant la conversation » / état actuel, pour un fichier modifié par Claude. */
 export function openReview(conv: string, path: string) {
   const id = tabId("review", path, conv);
+  markUserIntent(path);
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "review", path, conv }]);
   setState("activeTab", id);
 }
 
 export function openDiff(path: string) {
   const id = `diff:${path}`;
+  markUserIntent(path);
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "diff", path }]);
   setState("activeTab", id);
 }

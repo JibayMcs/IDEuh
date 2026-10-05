@@ -1,4 +1,6 @@
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { settings, updateSettings, type AnalysisMode } from "../lib/settings";
+import { reportError } from "../lib/store";
 import {
   clearInstallError,
   dismissOffer,
@@ -8,6 +10,8 @@ import {
   lsp,
   offerFor,
   restartLanguage,
+  sleepLanguage,
+  startLanguageNow,
 } from "../lib/lsp/manager";
 import { openPreferences } from "./Preferences";
 
@@ -110,6 +114,12 @@ function LogViewer() {
 }
 
 /** Indicateur d'état du serveur du fichier actif, à droite de la barre d'onglets. */
+const MODES: Array<[AnalysisMode, string, string]> = [
+  ["on-demand", "À la demande", "démarre au premier clic ou à la première frappe dans un fichier"],
+  ["auto", "Automatique", "démarre dès qu'un fichier du langage est ouvert"],
+  ["off", "Désactivée", "aucun serveur de langage"],
+];
+
 export function LspStatusChip(props: { language?: string }) {
   const [menu, setMenu] = createSignal(false);
   const lang = () => (props.language ? languageForMonaco(props.language) : undefined);
@@ -117,10 +127,18 @@ export function LspStatusChip(props: { language?: string }) {
     const l = lang();
     return l ? lsp.status[l.id] : undefined;
   };
+  const running = () => status()?.state === "starting" || status()?.state === "ready";
+  const mode = () => settings.analysis.mode;
+  /** Libellé quand aucun serveur ne tourne. */
+  const idleLabel = () => (mode() === "off" ? "désactivée" : status()?.state === "error" ? "erreur" : "en veille");
   let el!: HTMLDivElement;
   const onDoc = (e: MouseEvent) => el && !el.contains(e.target as Node) && setMenu(false);
   onMount(() => document.addEventListener("mousedown", onDoc));
   onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  const act = (f: () => void) => () => {
+    setMenu(false);
+    f();
+  };
 
   return (
     <>
@@ -128,55 +146,76 @@ export function LspStatusChip(props: { language?: string }) {
         <div class="lsp-chip-wrap" ref={el}>
           <button
             class="lsp-chip"
-            classList={{ [`state-${status()?.state ?? "idle"}`]: true }}
+            classList={{ [`state-${running() ? status()!.state : status()?.state === "error" ? "error" : "idle"}`]: true }}
             onClick={() => setMenu(!menu())}
             title={
               status()?.message ??
               status()?.progress ??
-              `${status()?.server ?? lang()!.name}${status()?.managed === false ? " (serveur du système)" : ""}`
+              (running()
+                ? `${status()?.server}${status()?.managed === false ? " (serveur du système)" : ""}`
+                : mode() === "off"
+                  ? "Analyse du code désactivée"
+                  : "Analyse en veille : cliquez ou tapez dans le fichier pour la démarrer")
             }
           >
             <span class="lsp-dot" />
             {lang()!.name}
-            <Show when={status()?.progress}>
+            <Show when={!running()}>
+              <span class="lsp-chip-progress">{idleLabel()}</span>
+            </Show>
+            <Show when={running() && status()?.progress}>
               <span class="lsp-chip-progress">{status()!.progress}</span>
             </Show>
           </button>
           <Show when={menu()}>
             <div class="menu lsp-menu">
               <div class="menu-label">
-                {status()?.server ?? "Serveur arrêté"}
-                {status()?.managed === false ? " · système" : status()?.managed ? " · géré par IDEuh" : ""}
+                {running()
+                  ? `${status()?.server}${status()?.managed === false ? " · système" : " · géré par IDEuh"}`
+                  : mode() === "off"
+                    ? "Analyse désactivée"
+                    : "Analyse en veille"}
               </div>
               <Show when={status()?.message}>
-                <div class="menu-label lsp-menu-error">{status()!.message}</div>
+                <div class="menu-label lsp-menu-note" classList={{ error: status()?.state === "error" }}>
+                  {status()!.message}
+                </div>
               </Show>
               <div class="menu-sep" />
-              <div
-                class="menu-item"
-                onClick={() => {
-                  setMenu(false);
-                  void restartLanguage(lang()!.id);
-                }}
-              >
-                Redémarrer le serveur
-              </div>
-              <div
-                class="menu-item"
-                onClick={() => {
-                  setMenu(false);
-                  setLogsFor(lang()!.id);
-                }}
-              >
+              <Show when={running()}>
+                <div class="menu-item" onClick={act(() => sleepLanguage(lang()!.id))}>
+                  Mettre en veille maintenant
+                </div>
+              </Show>
+              <Show when={!running() && mode() !== "off"}>
+                <div class="menu-item" onClick={act(() => startLanguageNow(lang()!.id))}>
+                  Démarrer l'analyse
+                </div>
+              </Show>
+              <Show when={running() || status()?.state === "error"}>
+                <div class="menu-item" onClick={act(() => void restartLanguage(lang()!.id))}>
+                  Redémarrer le serveur
+                </div>
+              </Show>
+              <div class="menu-sep" />
+              <div class="menu-label">Mode d'analyse (tous langages)</div>
+              <For each={MODES}>
+                {([m, label, hint]) => (
+                  <div
+                    class="menu-item lsp-mode"
+                    title={hint}
+                    onClick={act(() => void updateSettings((s) => (s.analysis.mode = m)).catch(reportError))}
+                  >
+                    <span class="lsp-check">{mode() === m ? "✓" : ""}</span>
+                    <span>{label}</span>
+                  </div>
+                )}
+              </For>
+              <div class="menu-sep" />
+              <div class="menu-item" onClick={act(() => setLogsFor(lang()!.id))}>
                 Afficher le journal
               </div>
-              <div
-                class="menu-item"
-                onClick={() => {
-                  setMenu(false);
-                  openPreferences("languages");
-                }}
-              >
+              <div class="menu-item" onClick={act(() => openPreferences("languages"))}>
                 Langages et outils…
               </div>
             </div>

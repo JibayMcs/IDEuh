@@ -146,6 +146,24 @@ function PreferencesDialog() {
             </Show>
 
             <Show when={section() === "languages"}>
+              <Row label="Analyse du code" hint="Quand les serveurs de langage (diagnostics, complétion, indexation) tournent">
+                <select
+                  value={draft.analysis.mode}
+                  onChange={(e) => setDraft("analysis", "mode", e.currentTarget.value as Settings["analysis"]["mode"])}
+                >
+                  <option value="on-demand">À la demande (au premier clic dans un fichier)</option>
+                  <option value="auto">Automatique (dès l'ouverture)</option>
+                  <option value="off">Désactivée</option>
+                </select>
+              </Row>
+              <Row label="Mise en veille" hint="Arrêt d'un serveur sans interaction depuis ce délai, en minutes (0 = jamais)">
+                <input
+                  type="number"
+                  min="0"
+                  value={draft.analysis.idleStopMinutes}
+                  onInput={(e) => setDraft("analysis", "idleStopMinutes", Math.max(0, parseInt(e.currentTarget.value, 10) || 0))}
+                />
+              </Row>
               <LanguagesSection
                 useSystem={(id) => !!draft.lsp?.[id]?.useSystem}
                 systemPath={(id) => draft.lsp?.[id]?.systemPath ?? ""}

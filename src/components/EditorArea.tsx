@@ -16,6 +16,7 @@ import {
   type Tab,
 } from "../lib/store";
 import { LspBanner, LspStatusChip } from "./LspStatus";
+import { activateFor, consumeUserIntent } from "../lib/lsp/manager";
 import { startTabDrag } from "../lib/drag";
 
 function languageFor(path: string): string {
@@ -59,6 +60,12 @@ export default function EditorArea() {
     });
     addClaudeAction(editor);
     addClaudeAction(diff);
+    // Analyse « à la demande » : un clic ou une frappe dans un fichier l'active (et la garde éveillée).
+    for (const ed of [editor, diff.getModifiedEditor()]) {
+      const touch = () => activateFor(ed.getModel()?.uri.scheme === "file" ? ed.getModel()!.getLanguageId() : undefined);
+      ed.onMouseDown(touch);
+      ed.onKeyDown(touch);
+    }
     // Fichier déjà affiché : on déplace simplement le curseur.
     setRevealHandler((path, range) => {
       if (mode() !== "editor" || shownPath !== path) return false;
@@ -105,6 +112,7 @@ export default function EditorArea() {
     const vs = getViewState(tab.path);
     if (vs) editor.restoreViewState(vs);
     shownPath = tab.path;
+    consumeUserIntent(tab.path, model.getLanguageId());
     const reveal = takePendingReveal(tab.path);
     if (reveal) revealRange(reveal);
     editor.focus();
@@ -173,6 +181,7 @@ export default function EditorArea() {
     }
     setPlaceholder({ kind: "none" });
     setMode("diff");
+    consumeUserIntent(tab.path, modified.getLanguageId());
     diff.setModel({ original, modified });
     diff.getModifiedEditor().updateOptions({ readOnly: deleted });
     diff.getModifiedEditor().focus();
@@ -253,7 +262,10 @@ export default function EditorArea() {
                   active: state.activeTab === tab.id,
                   [`git-${changeByPath().get(tab.path)}`]: !!changeByPath().get(tab.path),
                 }}
-                onClick={() => setState("activeTab", tab.id)}
+                onClick={() => {
+                setState("activeTab", tab.id);
+                activateFor(languageFor(tab.path));
+              }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
