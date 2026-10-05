@@ -20,7 +20,7 @@ Prérequis Linux : `webkit2gtk-4.1`, `libsoup-3.0` (voir [prérequis Tauri](http
 npm install
 npm run tauri dev                         # rouvre le dernier projet
 npm run tauri dev -- -- ~/mon/projet      # ouvre un dossier précis
-npm run tauri build                       # paquets .deb / .AppImage
+npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/target/release/bundle/deb/
 ```
 
 ## Raccourcis

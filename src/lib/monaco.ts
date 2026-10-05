@@ -36,6 +36,9 @@ for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.
   defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
 }
 
+// tsconfig, settings VS Code, etc. sont du JSON avec commentaires : pas d'erreur pour ça.
+monaco.json.jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: true, trailingCommas: "ignore" });
+
 monaco.editor.defineTheme("ideuh-dark", {
   base: "vs-dark",
   inherit: true,
