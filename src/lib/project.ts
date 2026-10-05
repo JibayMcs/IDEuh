@@ -104,6 +104,7 @@ export async function openProject(path: string) {
       terminals: [],
       terminalInfo: {},
       focusTask: null,
+      run: null,
       activeTerminal: null,
       treeEdit: null,
       recentFiles: [],

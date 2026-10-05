@@ -47,7 +47,11 @@
     "retry": "Retry",
     "requestRepair": "Ask the agent to fix it",
     "review": "Review",
-    "sendReview": "Send the review to the agent"
+    "sendReview": "Send the review to the agent",
+    "enqueue": "Add to the integration queue",
+    "dequeue": "Remove from the queue",
+    "askIntegrate": "Ask the agent to integrate the run",
+    "mergeDirect": "Merge directly into {branch}"
   },
   "merge": {
     "title": "Merge task",
@@ -109,6 +113,38 @@
       "blocker": "blocker",
       "major": "major",
       "minor": "minor"
+    }
+  },
+  "run": {
+    "title": "Integration queue",
+    "bar": "{branch} → {target}",
+    "counts": "{integrated} integrated, {queued} queued, {problems} to rework",
+    "stop": "Stop",
+    "resume": "Resume",
+    "review": "Review and merge",
+    "confirmWorking": "Claude is still working on \"{title}\". Queue it now? Its work in progress will be committed as is.",
+    "merged": "Run merged: {summary}",
+    "abandon": "Abandon the run",
+    "abandonConfirm": "Abandon {branch}? The branch and its worktree are deleted; the tasks stay intact.",
+    "reviewTitle": "Run {number}: {branch} → {target}",
+    "integrated": "Integrated ({count})",
+    "notIntegrated": "Not integrated ({count})",
+    "nothing": "No task integrated yet.",
+    "files": "Changed files ({count})",
+    "noFiles": "No changed files.",
+    "gatesPassed_one": "✓ {count} gate",
+    "gatesPassed_other": "✓ {count} gates",
+    "cleanup": "Delete the integrated tasks (worktree and branch)",
+    "switchFirst": "Switch to {target} first",
+    "merge": "Merge into {target}",
+    "status": {
+      "queued": "queued",
+      "merging": "merging…",
+      "verifying": "verifying…",
+      "integrated": "integrated",
+      "conflict": "conflict",
+      "failed": "failed",
+      "blocked": "blocking review"
     }
   }
 }

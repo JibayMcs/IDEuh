@@ -7,9 +7,15 @@ import { shortcutLabel, state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 import { settings } from "../lib/settings";
 import {
+  askToIntegrate,
   cancelReview,
+  cancelRun,
   cancelVerify,
   createTask,
+  dequeueTask,
+  enqueueTask,
+  resumeRun,
+  runItemOf,
   editGates,
   gateRun,
   lastAutonomy,
@@ -27,6 +33,7 @@ import {
 } from "../lib/tasks";
 import { openAt } from "../lib/tabs";
 import { ActivityDot } from "./ClaudePanel";
+import { openRunReview, STATUS_ICON } from "./RunReview";
 import { showContextMenu } from "./ContextMenu";
 import FileIcon from "./FileIcon";
 
@@ -422,6 +429,70 @@ function ReviewDetails(props: { task: TaskInfo }) {
   );
 }
 
+/** Peut entrer dans la file d'intégration : du travail, et pas déjà en file ni intégrée. */
+const canEnqueue = (task: TaskInfo) =>
+  task.exists &&
+  !task.merged &&
+  (task.ahead > 0 || task.uncommitted > 0) &&
+  !["queued", "merging", "verifying", "integrated"].includes(runItemOf(task.id)?.status ?? "");
+
+/** Place de la tâche dans la file d'intégration du run. */
+function RunBadge(props: { task: TaskInfo }) {
+  const item = () => runItemOf(props.task.id);
+  return (
+    <Show when={item()}>
+      {(i) => (
+        <span
+          class="task-stat run-badge"
+          classList={{
+            ok: i().status === "integrated",
+            warn: ["failed", "conflict", "blocked"].includes(i().status),
+          }}
+          title={i().message ?? t(`tasks.run.status.${i().status}`)}
+        >
+          {STATUS_ICON[i().status]} {t(`tasks.run.status.${i().status}`)}
+        </span>
+      )}
+    </Show>
+  );
+}
+
+/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. */
+function RunBar() {
+  const run = () => state.run!;
+  const count = (...s: string[]) => run().items.filter((i) => s.includes(i.status)).length;
+  return (
+    <div class="run-bar">
+      <div class="run-bar-head">
+        <Show when={run().processing}>
+          <span class="spin" />
+        </Show>
+        <span class="run-bar-title" title={run().worktree}>
+          {t("tasks.run.bar", { branch: run().branch, target: run().target })}
+        </span>
+        <span class="tree-dim">
+          {t("tasks.run.counts", {
+            integrated: count("integrated"),
+            queued: count("queued", "merging", "verifying"),
+            problems: count("failed", "conflict", "blocked"),
+          })}
+        </span>
+      </div>
+      <div class="run-bar-actions">
+        <Show when={run().processing}>
+          <button onClick={cancelRun}>{t("tasks.run.stop")}</button>
+        </Show>
+        <Show when={!run().processing && count("queued")}>
+          <button onClick={resumeRun}>{t("tasks.run.resume")}</button>
+        </Show>
+        <button class="primary" disabled={!count("integrated")} onClick={openRunReview}>
+          {t("tasks.run.review")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function taskMenu(e: MouseEvent, task: TaskInfo) {
   const failed = task.verification && !task.verification.passed;
   showContextMenu(e, [
@@ -447,7 +518,22 @@ function taskMenu(e: MouseEvent, task: TaskInfo) {
     { label: t("tasks.gates.edit"), action: () => void editGates() },
     "separator",
     {
-      label: t("tasks.actions.merge"),
+      label: t("tasks.actions.enqueue"),
+      disabled: !canEnqueue(task),
+      action: () => void enqueueTask(task),
+    },
+    {
+      label: t("tasks.actions.dequeue"),
+      disabled: !["queued", "failed", "conflict", "blocked"].includes(runItemOf(task.id)?.status ?? ""),
+      action: () => void dequeueTask(task),
+    },
+    {
+      label: t("tasks.actions.askIntegrate"),
+      disabled: !["failed", "conflict"].includes(runItemOf(task.id)?.status ?? ""),
+      action: () => void askToIntegrate(task),
+    },
+    {
+      label: t("tasks.actions.mergeDirect", { branch: state.git.branch ?? "HEAD" }),
       disabled: !task.exists || (task.ahead === 0 && task.uncommitted === 0) || task.merged,
       action: () => void mergeTask(task),
     },
@@ -470,7 +556,6 @@ function TaskCard(props: { task: TaskInfo }) {
   const [showReview, setShowReview] = createSignal(false);
   const task = () => props.task;
   const isOpen = () => state.claudeTabs.includes(task().sessionId);
-  const canMerge = () => task().exists && !task().merged && (task().ahead > 0 || task().uncommitted > 0);
 
   return (
     <>
@@ -532,6 +617,7 @@ function TaskCard(props: { task: TaskInfo }) {
             </Show>
             <VerifyBadge task={task()} onClick={() => setShowVerify(!showVerify())} />
             <ReviewBadge task={task()} onClick={() => setShowReview(!showReview())} />
+            <RunBadge task={task()} />
           </div>
         </div>
         <span class="row-actions">
@@ -560,11 +646,11 @@ function TaskCard(props: { task: TaskInfo }) {
           </button>
           <button
             class="icon-btn"
-            title={t("tasks.actions.merge")}
-            disabled={!canMerge()}
+            title={t("tasks.actions.enqueue")}
+            disabled={!canEnqueue(task())}
             onClick={(e) => {
               e.stopPropagation();
-              void mergeTask(task());
+              void enqueueTask(task());
             }}
           >
             ⤵
@@ -602,6 +688,9 @@ export function TasksBody() {
       <Show when={repo()} fallback={<div class="empty-hint">{t("tasks.noRepo")}</div>}>
         <Show when={formOpen()}>
           <TaskForm />
+        </Show>
+        <Show when={state.run}>
+          <RunBar />
         </Show>
         <div class="conversations-list">
           <For

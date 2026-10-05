@@ -185,6 +185,31 @@ export interface TaskInfo {
   review: ReviewSummary | null;
 }
 
+export type RunItemStatus = "queued" | "merging" | "verifying" | "integrated" | "conflict" | "failed" | "blocked";
+
+export interface RunItem {
+  taskId: string;
+  title: string;
+  status: RunItemStatus;
+  message: string | null;
+  results: GateResult[] | null;
+  sha: string | null;
+}
+
+/** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
+export interface RunInfo {
+  number: number;
+  branch: string;
+  /** Branche de l'utilisateur où le run sera fusionné. */
+  target: string;
+  worktree: string;
+  cwd: string;
+  baseSha: string;
+  createdAt: number;
+  items: RunItem[];
+  processing: boolean;
+}
+
 export interface ReviewSummary {
   at: number;
   /** Ni point bloquant ni majeur. */
@@ -364,6 +389,15 @@ export const api = {
   taskReviewDetails: (root: string, id: string) =>
     invoke<{ at: number; model: string; review: Review } | null>("task_review_details", { root, id }),
   taskReviewMessage: (root: string, id: string) => invoke<string>("task_review_message", { root, id }),
+  taskEnqueue: (root: string, id: string) => invoke<void>("task_enqueue", { root, id }),
+  taskDequeue: (root: string, id: string) => invoke<void>("task_dequeue", { root, id }),
+  runStatus: (root: string) => invoke<RunInfo | null>("run_status", { root }),
+  runFiles: (root: string) => invoke<CommitFile[]>("run_files", { root }),
+  runMerge: (root: string, cleanup: boolean) => invoke<string>("run_merge", { root, cleanup }),
+  runAbandon: (root: string) => invoke<void>("run_abandon", { root }),
+  runResume: (root: string) => invoke<void>("run_resume", { root }),
+  runCancel: (root: string) => invoke<void>("run_cancel", { root }),
+  runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
 };

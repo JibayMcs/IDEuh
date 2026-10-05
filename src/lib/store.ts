@@ -4,7 +4,7 @@
 // conversations.ts (Claude), project.ts (projet, session, Git, terminaux).
 import { createMemo, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
-import type { ChangeKind, Conversation, GitStatus, ProjectInfo, TaskInfo } from "./api";
+import type { ChangeKind, Conversation, GitStatus, ProjectInfo, RunInfo, TaskInfo } from "./api";
 import { t } from "./i18n";
 import { loadLayout, type Layout } from "./layoutModel";
 
@@ -23,6 +23,8 @@ export interface Tab {
   rev?: string;
   /** Tâche parallèle dont on revoit un fichier (onglets « task »). */
   task?: string;
+  /** Worktree dont `rev` est lue (onglets « task » d'un run d'intégration). */
+  wt?: string;
   oldPath?: string;
 }
 
@@ -51,6 +53,8 @@ interface State {
   tasks: TaskInfo[];
   /** Tâche suivie : Git (branche, Modifications, commit, historique) porte sur son worktree. */
   focusTask: string | null;
+  /** Run d'intégration ouvert (branche `ideuh/run-N` et sa file). */
+  run: RunInfo | null;
   activeTerminal: number | null;
   expanded: Record<string, boolean>;
   /** Fichiers récemment ouverts, du plus récent au plus ancien (Ctrl+P sans requête). */
@@ -78,6 +82,7 @@ export const [state, setState] = createStore<State>({
   terminalInfo: {},
   tasks: [],
   focusTask: null,
+  run: null,
   activeTerminal: null,
   expanded: {},
   treeEdit: null,

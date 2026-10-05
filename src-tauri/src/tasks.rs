@@ -162,7 +162,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -196,6 +196,27 @@ const MIGRATIONS: [&str; 3] = [
          review TEXT NOT NULL
      );
      CREATE INDEX reviews_task ON reviews (task_id, id);",
+    "CREATE TABLE runs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         number INTEGER NOT NULL,
+         branch TEXT NOT NULL,
+         target TEXT NOT NULL,
+         base_sha TEXT NOT NULL,
+         status TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         closed_at INTEGER
+     );
+     CREATE TABLE run_items (
+         run_id INTEGER NOT NULL,
+         task_id TEXT NOT NULL,
+         position INTEGER NOT NULL,
+         status TEXT NOT NULL,
+         message TEXT,
+         results TEXT,
+         sha TEXT,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (run_id, task_id)
+     );",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
@@ -405,7 +426,7 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
 /// Dépendances partagées quand c'est sûr : `node_modules` du projet repris (liens physiques,
 /// sans copie de données) tant que le fichier de verrou est identique ; sinon l'agent devra
 /// installer. Le cache de compilation Rust est partagé via sccache s'il est installé.
-fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> Vec<String> {
+pub(crate) fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> Vec<String> {
     let mut notes = Vec::new();
     // Le projet peut être un sous-dossier du dépôt : même chemin relatif dans le worktree.
     let target = worktree.join(sub);
@@ -545,9 +566,13 @@ pub async fn task_files(root: String, id: String, app: AppHandle) -> Result<Vec<
 pub fn files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
     let db = open_db(root)?;
     let row = find(&db, id)?;
-    let worktree = root.join(WORKTREES_DIR).join(&row.slug);
-    let wt = Repository::open(&worktree)?;
-    let base = wt.find_commit(Oid::from_str(&row.base_sha)?)?.tree()?;
+    changed_files(&root.join(WORKTREES_DIR).join(&row.slug), &row.base_sha)
+}
+
+/// Fichiers d'un worktree modifiés depuis une révision (commits et travail en cours).
+pub(crate) fn changed_files(worktree: &Path, base_sha: &str) -> Result<Vec<CommitFile>> {
+    let wt = Repository::open(worktree)?;
+    let base = wt.find_commit(Oid::from_str(base_sha)?)?.tree()?;
     let mut opts = DiffOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true);
     let mut diff = wt.diff_tree_to_workdir_with_index(Some(&base), Some(&mut opts))?;
@@ -640,7 +665,7 @@ pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
 /// Vérifications en cours, annulables par tâche.
 static RUNNING: LazyLock<Mutex<HashMap<String, Arc<Cancel>>>> = LazyLock::new(Default::default);
 /// Vérifications simultanées, toutes tâches confondues.
-static SLOTS: Slots = Slots::new();
+pub(crate) static SLOTS: Slots = Slots::new();
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -803,7 +828,7 @@ pub(crate) fn set_attempts(db: &Connection, id: &str, attempts: u32, needs_human
 }
 
 /// Environnement des gates : cache de compilation Rust partagé s'il est disponible.
-fn build_env() -> Vec<(String, String)> {
+pub(crate) fn build_env() -> Vec<(String, String)> {
     find_in_path("sccache")
         .map(|p| vec![("RUSTC_WRAPPER".to_string(), p.to_string_lossy().into_owned())])
         .unwrap_or_default()

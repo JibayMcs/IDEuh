@@ -17,6 +17,7 @@ import { monaco } from "../lib/monaco";
 import { settings, updateSettings, type AnalysisMode, type ThemeSetting } from "../lib/settings";
 import { mentionInClaude, newConversation } from "../lib/conversations";
 import { openTaskForm } from "./TasksPanel";
+import { openRunReview } from "./RunReview";
 import {
   resetLayout,
   setViewHidden,
@@ -132,6 +133,12 @@ function commands(): Command[] {
         showView("tasks");
         openTaskForm();
       },
+    },
+    {
+      category: cat.claude,
+      title: t("palette.cmd.reviewRun"),
+      when: () => !!state.run,
+      run: openRunReview,
     },
     {
       category: cat.claude,

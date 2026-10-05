@@ -46,7 +46,7 @@ export const defaultLayout = (): Layout => ({
   },
   hidden: {},
   collapsed: { problems: true, history: true, search: true },
-  weights: { files: 2, changes: 1, tasks: 1, claude: 3 },
+  weights: { files: 2, changes: 1, tasks: 2, claude: 3 },
   conversationsHeight: 180,
   conversationsCollapsed: false,
 });

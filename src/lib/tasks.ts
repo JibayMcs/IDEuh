@@ -7,7 +7,7 @@ import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type Autonomy, type NewTask, type TaskInfo } from "./api";
+import { api, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
 import { claudeStatus, submitToClaude } from "./claude";
 import { closeClaude, openClaude } from "./conversations";
 import { t } from "./i18n";
@@ -22,9 +22,11 @@ let loaded: Promise<void> | null = null;
 export async function refreshTasks() {
   const root = state.project?.root;
   if (!root) return;
-  const run = api.taskList(root).then(
-    (list) => {
-      if (state.project?.root === root) setState("tasks", reconcile(list, { key: "id" }));
+  const run = Promise.all([api.taskList(root), api.runStatus(root)]).then(
+    ([list, info]) => {
+      if (state.project?.root !== root) return;
+      setState("tasks", reconcile(list, { key: "id" }));
+      setState("run", info ? reconcile(info, { key: "taskId" }) : null);
     },
     (e) => reportError(e),
   );
@@ -39,7 +41,7 @@ export function tasksLoaded(): Promise<void> {
 
 export function resetTasks() {
   loaded = null;
-  setState("tasks", []);
+  setState({ tasks: [], run: null });
 }
 
 let timer: number | undefined;
@@ -158,6 +160,16 @@ export async function mergeTask(task: TaskInfo) {
   await Promise.all([refreshGit(), refreshTasks()]);
 }
 
+/** Ferme ce qui montre la tâche (session, terminaux, onglets) avant la suppression de son worktree. */
+function closeTaskViews(task: TaskInfo) {
+  if (state.focusTask === task.id) focusTask(null);
+  closeClaude(task.sessionId);
+  for (const id of state.terminals.filter((id) => state.terminalInfo[id]?.cwd === task.cwd)) closeTerminal(id);
+  setState("tabs", (tabs) => tabs.filter((x) => x.task !== task.id));
+  if (state.activeTab && !state.tabs.some((x) => x.id === state.activeTab))
+    setState("activeTab", state.tabs[0]?.id ?? null);
+}
+
 /** Supprime la tâche : session, terminaux et onglets fermés, puis worktree et branche. */
 export async function removeTask(task: TaskInfo) {
   const root = state.project?.root;
@@ -175,12 +187,7 @@ export async function removeTask(task: TaskInfo) {
     },
   );
   if (!ok) return;
-  if (state.focusTask === task.id) focusTask(null);
-  closeClaude(task.sessionId);
-  for (const id of state.terminals.filter((id) => state.terminalInfo[id]?.cwd === task.cwd)) closeTerminal(id);
-  setState("tabs", (tabs) => tabs.filter((x) => x.task !== task.id));
-  if (state.activeTab && !state.tabs.some((x) => x.id === state.activeTab))
-    setState("activeTab", state.tabs[0]?.id ?? null);
+  closeTaskViews(task);
   try {
     // Laisse Claude et les shells se terminer avant de retirer leur dossier.
     await new Promise((r) => setTimeout(r, 300));
@@ -346,4 +353,105 @@ export async function sendReview(task: TaskInfo) {
   } catch (e) {
     reportError(e);
   }
+}
+
+// ---------------------------------------------------------------------------
+// File d'intégration (branche ideuh/run-N) et fusion du run
+// ---------------------------------------------------------------------------
+
+listen("tasks:queue", () => scheduleTasksRefresh(150));
+
+/** Place de la tâche dans le run ouvert, s'il y en a une. */
+export const runItemOf = (taskId: string): RunItem | undefined => state.run?.items.find((i) => i.taskId === taskId);
+
+/** Met la tâche dans la file : fusion dans `ideuh/run-N`, gates sur l'état intégré. */
+export async function enqueueTask(task: TaskInfo) {
+  const root = state.project?.root;
+  if (!root) return;
+  if (claudeStatus[task.sessionId]?.activity === "working") {
+    const ok = await ask(t("tasks.run.confirmWorking", { title: task.title }), {
+      title: t("tasks.run.title"),
+      kind: "warning",
+      okLabel: t("tasks.actions.enqueue"),
+      cancelLabel: t("common.actions.cancel"),
+    });
+    if (!ok) return;
+  }
+  try {
+    await api.taskEnqueue(root, task.id);
+  } catch (e) {
+    reportError(e);
+  }
+  await refreshTasks();
+}
+
+export async function dequeueTask(task: TaskInfo) {
+  const root = state.project?.root;
+  if (root) await api.taskDequeue(root, task.id).catch(reportError);
+  await refreshTasks();
+}
+
+/** Conflit ou échec dans la file : l'agent intègre le run dans sa branche et corrige. */
+export async function askToIntegrate(task: TaskInfo) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const message = await api.runItemMessage(root, task.id);
+    openTaskSession(task);
+    submitToClaude(task.sessionId, message);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+export const cancelRun = () => state.project && void api.runCancel(state.project.root).catch(reportError);
+export const resumeRun = () => state.project && void api.runResume(state.project.root).catch(reportError);
+
+/** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. */
+export async function mergeRun(cleanup: boolean): Promise<boolean> {
+  const root = state.project?.root;
+  if (!root) return false;
+  try {
+    if (cleanup)
+      for (const task of state.tasks.filter((x) => runItemOf(x.id)?.status === "integrated")) closeTaskViews(task);
+    // Onglets ouverts sur le worktree du run, qui disparaît.
+    setState("tabs", (tabs) => tabs.filter((x) => !x.wt));
+    const summary = await api.runMerge(root, cleanup);
+    notify(t("tasks.run.merged", { summary }), "info");
+    return true;
+  } catch (e) {
+    reportError(e);
+    return false;
+  } finally {
+    await Promise.all([refreshGit(), refreshTasks()]);
+  }
+}
+
+export async function abandonRun() {
+  const root = state.project?.root;
+  const run = state.run;
+  if (!root || !run) return;
+  const ok = await ask(t("tasks.run.abandonConfirm", { branch: run.branch }), {
+    title: t("tasks.run.title"),
+    kind: "warning",
+    okLabel: t("tasks.run.abandon"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (!ok) return;
+  await api.runAbandon(root).catch(reportError);
+  await refreshTasks();
+}
+
+/** Diff d'un fichier du run : base du run / worktree du run. */
+export function openRunDiff(path: string, oldPath?: string | null) {
+  const run = state.run;
+  if (!run) return;
+  revealEditor();
+  const id = tabId("task", path);
+  if (!state.tabs.some((x) => x.id === id))
+    setState("tabs", (tabs) => [
+      ...tabs,
+      { id, kind: "task", path, wt: run.worktree, rev: run.baseSha, oldPath: oldPath ?? undefined },
+    ]);
+  setState("activeTab", id);
 }

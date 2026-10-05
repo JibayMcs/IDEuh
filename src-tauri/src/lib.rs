@@ -7,6 +7,7 @@ mod git;
 mod git_cli;
 mod guard;
 mod hooks;
+mod integration;
 mod lsp;
 mod process;
 mod project;
@@ -133,6 +134,15 @@ pub fn run() {
             tasks::task_retry,
             tasks::gates_config,
             tasks::gates_edit,
+            integration::task_enqueue,
+            integration::task_dequeue,
+            integration::run_status,
+            integration::run_files,
+            integration::run_merge,
+            integration::run_abandon,
+            integration::run_resume,
+            integration::run_cancel,
+            integration::run_item_message,
             reviewer::task_review,
             reviewer::task_review_cancel,
             reviewer::task_review_details,

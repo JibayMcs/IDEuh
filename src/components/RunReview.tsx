@@ -1,0 +1,161 @@
+import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { api, basename, dirname, type RunItem } from "../lib/api";
+import { t } from "../lib/i18n";
+import { reportError, state } from "../lib/store";
+import { abandonRun, focusTask, mergeRun, openRunDiff } from "../lib/tasks";
+import FileIcon from "./FileIcon";
+
+const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
+
+const [open, setOpen] = createSignal(false);
+/** Ouvre l'écran de relecture du run (diff global, rapports, fusion). */
+export const openRunReview = () => {
+  // La fusion se fait dans le projet : Git revient sur sa branche.
+  focusTask(null);
+  setOpen(true);
+};
+
+export const STATUS_ICON: Record<RunItem["status"], string> = {
+  queued: "…",
+  merging: "⟳",
+  verifying: "⟳",
+  integrated: "✓",
+  conflict: "⚠",
+  failed: "✗",
+  blocked: "◉",
+};
+
+/** Relecture finale du run : tâches intégrées et leurs rapports, fichiers modifiés, fusion. */
+function RunReviewDialog() {
+  const run = () => state.run!;
+  const [files] = createResource(
+    () => [state.project?.root, run().items.filter((i) => i.status === "integrated").length] as const,
+    ([root]) => (root ? api.runFiles(root).catch((e) => (reportError(e), [])) : Promise.resolve([])),
+  );
+  const [cleanup, setCleanup] = createSignal(true);
+  const [busy, setBusy] = createSignal(false);
+  const integrated = () => run().items.filter((i) => i.status === "integrated");
+  const others = () => run().items.filter((i) => i.status !== "integrated");
+  const onTarget = () => state.git.branch === run().target;
+  const rel = (p: string) => (p.startsWith(run().worktree + "/") ? p.slice(run().worktree.length + 1) : p);
+
+  const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+  onMount(() => window.addEventListener("keydown", onKey));
+  onCleanup(() => window.removeEventListener("keydown", onKey));
+
+  const merge = async () => {
+    setBusy(true);
+    const ok = await mergeRun(cleanup());
+    setBusy(false);
+    if (ok) setOpen(false);
+  };
+
+  const Item = (p: { item: RunItem }) => {
+    const task = () => state.tasks.find((x) => x.id === p.item.taskId);
+    return (
+      <div class={`run-item run-${p.item.status}`}>
+        <span class="run-icon">{STATUS_ICON[p.item.status]}</span>
+        <span class="run-title">{p.item.title}</span>
+        <span class="tree-dim">{t(`tasks.run.status.${p.item.status}`)}</span>
+        <Show when={task()?.review}>
+          {(r) => (
+            <span class="task-stat" classList={{ ok: r().approved, warn: !r().approved }}>
+              ◉ {r().approved ? t("tasks.review.ok") : t("tasks.review.points", { count: r().blockers + r().majors })}
+            </span>
+          )}
+        </Show>
+        <Show when={p.item.results?.length}>
+          <span class="task-stat ok">{t("tasks.run.gatesPassed", { count: p.item.results!.length })}</span>
+        </Show>
+        <Show when={p.item.message}>
+          <div class="run-message">{p.item.message}</div>
+        </Show>
+      </div>
+    );
+  };
+
+  return (
+    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
+      <div class="modal run-review">
+        <header class="modal-header">
+          <span>
+            {t("tasks.run.reviewTitle", { number: run().number, branch: run().branch, target: run().target })}
+          </span>
+          <button class="icon-btn" onClick={() => setOpen(false)}>
+            ×
+          </button>
+        </header>
+        <div class="run-review-body">
+          <section>
+            <div class="menu-label">{t("tasks.run.integrated", { count: integrated().length })}</div>
+            <For each={integrated()} fallback={<div class="empty-hint">{t("tasks.run.nothing")}</div>}>
+              {(item) => <Item item={item} />}
+            </For>
+            <Show when={others().length}>
+              <div class="menu-label">{t("tasks.run.notIntegrated", { count: others().length })}</div>
+              <For each={others()}>{(item) => <Item item={item} />}</For>
+            </Show>
+          </section>
+          <section>
+            <div class="menu-label">{t("tasks.run.files", { count: files()?.length ?? 0 })}</div>
+            <div class="run-files">
+              <For
+                each={files()}
+                fallback={<div class="empty-hint">{files.loading ? "…" : t("tasks.run.noFiles")}</div>}
+              >
+                {(f) => (
+                  <div
+                    class={`tree-row git-${f.kind}`}
+                    onClick={() => {
+                      openRunDiff(f.path, f.oldPath);
+                      setOpen(false);
+                    }}
+                    title={rel(f.path)}
+                  >
+                    <span class={`change-letter git-${f.kind}`}>{KIND_LETTER[f.kind]}</span>
+                    <FileIcon path={f.relPath} />
+                    <span class="tree-name">{basename(f.relPath)}</span>
+                    <span class="tree-dim">{f.relPath.includes("/") ? dirname(f.relPath) : ""}</span>
+                  </div>
+                )}
+              </For>
+            </div>
+          </section>
+        </div>
+        <footer class="modal-footer">
+          <button
+            class="danger-btn"
+            disabled={busy()}
+            onClick={() => void abandonRun().then(() => setOpen(!!state.run))}
+          >
+            {t("tasks.run.abandon")}
+          </button>
+          <label class="stash-option">
+            <input type="checkbox" checked={cleanup()} onChange={(e) => setCleanup(e.currentTarget.checked)} />
+            {t("tasks.run.cleanup")}
+          </label>
+          <span class="spacer" />
+          <Show when={!onTarget()}>
+            <span class="tree-dim">{t("tasks.run.switchFirst", { target: run().target })}</span>
+          </Show>
+          <button onClick={() => setOpen(false)}>{t("common.actions.close")}</button>
+          <button
+            class="primary"
+            disabled={busy() || run().processing || !integrated().length || !onTarget()}
+            onClick={() => void merge()}
+          >
+            {busy() ? "…" : t("tasks.run.merge", { target: run().target })}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+export default function RunReview() {
+  return (
+    <Show when={open() && state.run}>
+      <RunReviewDialog />
+    </Show>
+  );
+}

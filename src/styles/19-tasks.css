@@ -251,3 +251,83 @@
   line-height: 1.4;
   user-select: text;
 }
+
+/* File d'intégration (run) */
+.run-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 12px;
+}
+.run-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.run-bar-title {
+  font: 600 12px var(--mono);
+  white-space: nowrap;
+}
+.run-bar-actions {
+  display: flex;
+  gap: 6px;
+}
+.run-review {
+  width: min(880px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.run-review-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 8px 12px;
+}
+.run-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+.run-icon {
+  width: 14px;
+  text-align: center;
+}
+.run-integrated .run-icon {
+  color: var(--git-added);
+}
+.run-conflict .run-icon,
+.run-failed .run-icon,
+.run-blocked .run-icon {
+  color: var(--git-deleted);
+}
+.run-title {
+  font-weight: 600;
+}
+.run-message {
+  flex-basis: 100%;
+  padding-left: 20px;
+  font: 11px/1.4 var(--mono);
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 120px;
+  overflow: auto;
+}
+.run-files {
+  max-height: 60vh;
+  overflow: auto;
+}

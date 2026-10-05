@@ -44,7 +44,8 @@
     "sleepAll": "Mettre en veille tous les serveurs de langage",
     "analysisMode": "Mode d'analyse : {mode}",
     "toggleEditor": "Afficher / masquer l'éditeur",
-    "newTask": "Nouvelle tâche parallèle"
+    "newTask": "Nouvelle tâche parallèle",
+    "reviewRun": "Relire et fusionner le run d'intégration"
   },
   "theme": {
     "dark": "sombre",

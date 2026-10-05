@@ -47,7 +47,11 @@
     "retry": "Relancer une tentative",
     "requestRepair": "Demander la correction à l'agent",
     "review": "Relire",
-    "sendReview": "Transmettre la revue à l'agent"
+    "sendReview": "Transmettre la revue à l'agent",
+    "enqueue": "Mettre dans la file d'intégration",
+    "dequeue": "Retirer de la file",
+    "askIntegrate": "Demander à l'agent d'intégrer le run",
+    "mergeDirect": "Fusionner directement dans {branch}"
   },
   "merge": {
     "title": "Fusionner la tâche",
@@ -109,6 +113,38 @@
       "blocker": "bloquant",
       "major": "majeur",
       "minor": "mineur"
+    }
+  },
+  "run": {
+    "title": "File d'intégration",
+    "bar": "{branch} → {target}",
+    "counts": "{integrated} intégrée(s), {queued} en file, {problems} à reprendre",
+    "stop": "Arrêter",
+    "resume": "Reprendre",
+    "review": "Relire et fusionner",
+    "confirmWorking": "Claude travaille encore sur « {title} ». La mettre dans la file maintenant ? Son travail en cours sera commité tel quel.",
+    "merged": "Run fusionné : {summary}",
+    "abandon": "Abandonner le run",
+    "abandonConfirm": "Abandonner {branch} ? La branche et son worktree sont supprimés ; les tâches restent intactes.",
+    "reviewTitle": "Run {number} : {branch} → {target}",
+    "integrated": "Intégrées ({count})",
+    "notIntegrated": "Pas intégrées ({count})",
+    "nothing": "Aucune tâche intégrée pour l'instant.",
+    "files": "Fichiers modifiés ({count})",
+    "noFiles": "Aucun fichier modifié.",
+    "gatesPassed_one": "✓ {count} gate",
+    "gatesPassed_other": "✓ {count} gates",
+    "cleanup": "Supprimer les tâches intégrées (worktree et branche)",
+    "switchFirst": "Basculez d'abord sur {target}",
+    "merge": "Fusionner dans {target}",
+    "status": {
+      "queued": "en file",
+      "merging": "fusion…",
+      "verifying": "vérification…",
+      "integrated": "intégrée",
+      "conflict": "conflit",
+      "failed": "échec",
+      "blocked": "relecture bloquante"
     }
   }
 }

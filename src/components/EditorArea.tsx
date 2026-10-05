@@ -157,6 +157,7 @@ export default function EditorArea() {
   async function originalModel(tab: Tab): Promise<monaco.editor.ITextModel | null> {
     const root = state.project!.root;
     const worktree = () => {
+      if (tab.wt) return tab.wt;
       const task = taskById(tab.task!);
       if (!task) throw new Error(t("editor.taskGone"));
       return task.worktree;
@@ -363,7 +364,12 @@ export default function EditorArea() {
                   </span>
                 </Show>
                 <Show when={tab.kind === "task"}>
-                  <span class="tab-review" title={t("editor.tab.task", { title: taskById(tab.task!)?.title ?? "" })}>
+                  <span
+                    class="tab-review"
+                    title={t("editor.tab.task", {
+                      title: (tab.task && taskById(tab.task)?.title) || (state.run?.branch ?? ""),
+                    })}
+                  >
                     ⑂
                   </span>
                 </Show>
