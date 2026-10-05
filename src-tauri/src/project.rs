@@ -31,6 +31,8 @@ pub struct FsChanged {
     pub paths: Vec<String>,
     /// HEAD, index ou refs ont bougé : le statut Git doit être recalculé.
     pub git: bool,
+    /// Le travail d'une tâche parallèle a bougé (fichiers ou Git de son worktree).
+    pub tasks: bool,
 }
 
 #[tauri::command]
@@ -80,6 +82,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
             };
 
             let mut git = false;
+            let mut tasks = false;
             let mut paths = Vec::new();
             for p in changed {
                 if let Some(rel) = workdir.as_ref().and_then(|wd| p.strip_prefix(wd).ok()) {
@@ -97,9 +100,18 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                             "REVERT_HEAD",
                         ];
                         let name = r.trim_start_matches(".git/");
+                        if name.starts_with("worktrees/") || name.starts_with("refs/heads/agent/") {
+                            tasks = true;
+                        }
                         if STATE_FILES.contains(&name) || name.starts_with("refs") || name.starts_with("rebase-") {
                             git = true;
                         }
+                        continue;
+                    }
+                    if p.strip_prefix(&repo_root)
+                        .is_ok_and(|r| r.starts_with(crate::tasks::WORKTREES_DIR))
+                    {
+                        tasks = true;
                         continue;
                     }
                     // Événements dans target/, node_modules/… : bruit pur pendant un build.
@@ -118,8 +130,8 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                 }
                 paths.push(p.to_string_lossy().into_owned());
             }
-            if git || !paths.is_empty() {
-                let _ = app.emit("fs:changed", FsChanged { paths, git });
+            if git || tasks || !paths.is_empty() {
+                let _ = app.emit("fs:changed", FsChanged { paths, git, tasks });
             }
         },
     )

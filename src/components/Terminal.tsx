@@ -10,8 +10,9 @@ import { reportError, shortcutLabel } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 
 export interface TerminalProps {
-  /** Commande à lancer (rappelée à chaque relance). `program` absent = shell utilisateur. */
-  command: () => Promise<{ program?: string; args?: string[] }>;
+  /** Commande à lancer (rappelée à chaque relance). `program` absent = shell utilisateur ;
+   *  `cwd` remplace celui des propriétés (session d'une tâche, dans son worktree). */
+  command: () => Promise<{ program?: string; args?: string[]; cwd?: string; env?: [string, string][] }>;
   cwd: string;
   visible: boolean;
   /** Donner le focus au terminal dès qu'il devient visible. */
@@ -109,7 +110,14 @@ export default function Terminal(props: TerminalProps) {
       fitNow();
       const size = `${term.cols}x${term.rows}`;
       const id = await api.ptySpawn(
-        { program: cmd.program, args: cmd.args ?? [], cwd: props.cwd, cols: term.cols, rows: term.rows },
+        {
+          program: cmd.program,
+          args: cmd.args ?? [],
+          cwd: cmd.cwd ?? props.cwd,
+          env: cmd.env,
+          cols: term.cols,
+          rows: term.rows,
+        },
         (ev) => {
           if (ev.event === "output") {
             term.write(ev.data);

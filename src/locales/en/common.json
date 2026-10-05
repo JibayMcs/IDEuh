@@ -6,7 +6,8 @@
     "terminal": "Terminal",
     "problems": "Problems",
     "history": "History",
-    "search": "Search"
+    "search": "Search",
+    "tasks": "Tasks"
   },
   "zones": {
     "left": "left",

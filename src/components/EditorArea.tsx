@@ -4,6 +4,7 @@ import { discardAndReload, docState, getViewState, openDocument, saveViewState, 
 import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
 import { conversationTitle, mentionInClaude } from "../lib/conversations";
+import { taskById } from "../lib/tasks";
 import { changeByPath, moveItem, setState, shortcutLabel, state, type Tab } from "../lib/store";
 import {
   activeTab,
@@ -152,16 +153,29 @@ export default function EditorArea() {
   }
 
   /** Contenu de référence : HEAD pour un diff Git, état avant la conversation pour une revue,
-   *  parent du commit pour un onglet de commit. */
+   *  parent du commit pour un onglet de commit, base de la tâche pour un onglet de tâche. */
   async function originalModel(tab: Tab): Promise<monaco.editor.ITextModel | null> {
     const root = state.project!.root;
+    const worktree = () => {
+      const task = taskById(tab.task!);
+      if (!task) throw new Error(t("editor.taskGone"));
+      return task.worktree;
+    };
     const content =
       tab.kind === "review"
         ? await api.conversationBaseline(root, tab.conv!, tab.path)
         : tab.kind === "commit"
           ? await api.gitFileAt(root, `${tab.rev}^`, tab.oldPath ?? tab.path)
-          : await api.gitHeadContent(root, tab.path);
-    const scheme = tab.kind === "review" ? "ideuh-before" : tab.kind === "commit" ? "ideuh-parent" : "ideuh-head";
+          : tab.kind === "task"
+            ? await api.gitFileAt(worktree(), tab.rev!, tab.oldPath ?? tab.path)
+            : await api.gitHeadContent(root, tab.path);
+    const scheme = {
+      review: "ideuh-before",
+      commit: "ideuh-parent",
+      task: "ideuh-base",
+      diff: "ideuh-head",
+      file: "ideuh-head",
+    }[tab.kind];
     return textModel(originalModels, tab, textOf(content), scheme);
   }
 
@@ -222,8 +236,10 @@ export default function EditorArea() {
       deletedInGit ? Promise.resolve(undefined) : openDocument(tab.path),
     ]);
     if (state.activeTab !== tab.id) return;
-    // Revue : un fichier supprimé depuis s'affiche contre un côté « modifié » vide.
-    const deleted = deletedInGit || (tab.kind === "review" && !working && docState.status[tab.path]?.kind === "error");
+    // Revue ou tâche : un fichier supprimé depuis s'affiche contre un côté « modifié » vide.
+    const deleted =
+      deletedInGit ||
+      ((tab.kind === "review" || tab.kind === "task") && !working && docState.status[tab.path]?.kind === "error");
     if (!original || (!deleted && !working)) {
       setMode("none");
       if (placeholder().kind === "none") {
@@ -347,6 +363,11 @@ export default function EditorArea() {
                     {tab.rev?.slice(0, 7)}
                   </span>
                 </Show>
+                <Show when={tab.kind === "task"}>
+                  <span class="tab-review" title={t("editor.tab.task", { title: taskById(tab.task!)?.title ?? "" })}>
+                    ⑂
+                  </span>
+                </Show>
                 <Show when={tab.kind === "review"}>
                   <span class="tab-review" title={t("editor.tab.review", { title: conversationTitle(tab.conv!) })}>
                     ✳
@@ -467,7 +488,11 @@ function tabMenu(e: MouseEvent, tab: Tab) {
       : changed !== "deleted"
         ? [{ label: t("menu.tabs.openFile"), action: () => openFile(tab.path) }]
         : []),
-    { label: t("menu.tabs.revealInTree"), disabled: changed === "deleted", action: () => revealInTree(tab.path) },
+    {
+      label: t("menu.tabs.revealInTree"),
+      disabled: changed === "deleted" || tab.kind === "task",
+      action: () => revealInTree(tab.path),
+    },
     {
       label: t("menu.tabs.sendToClaude"),
       hint: shortcutLabel("Ctrl+Alt+K"),

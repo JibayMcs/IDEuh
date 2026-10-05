@@ -15,6 +15,7 @@ import {
   visibleConversations,
 } from "../lib/conversations";
 import { resizeConversations, viewVisible } from "../lib/layout";
+import { refreshTasks, taskBySession, tasksLoaded } from "../lib/tasks";
 import { moveItem, setState, shortcutLabel, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 import { ConversationsBar, ConversationsList } from "./Conversations";
@@ -76,8 +77,12 @@ function sessionMenu(e: MouseEvent, id: string) {
       hint: shortcutLabel("Ctrl+Shift+N"),
       action: () => void newConversation(),
     },
-    "separator",
-    { label: t("menu.claude.hide"), danger: true, action: () => void hideConversation(id) },
+    ...(taskBySession(id)
+      ? []
+      : [
+          "separator" as const,
+          { label: t("menu.claude.hide"), danger: true, action: () => void hideConversation(id) },
+        ]),
   ]);
 }
 
@@ -141,17 +146,21 @@ export function ClaudeBody() {
   const root = () => state.project!.root;
 
   const launch = async (id: string) => {
-    const spec = await api.conversationLaunch(root(), id);
+    // Session d'une tâche parallèle : lancée dans son worktree, avec son autonomie.
+    await tasksLoaded();
+    const task = taskBySession(id);
+    const spec = task ? await api.taskLaunch(root(), task.id) : await api.conversationLaunch(root(), id);
     setSessions(id, (s) => ({ generation: s?.generation ?? 0, bypass: spec.bypass, options: optionsKey() }));
-    void refreshConversations();
+    void (task ? refreshTasks() : refreshConversations());
     return spec;
   };
 
-  /** Sessions lancées dans un autre mode que celui demandé par le switch Bypass. */
+  /** Sessions lancées dans un autre mode que celui demandé par le switch Bypass (les tâches
+   *  ont leur propre autonomie, choisie à leur création). */
   const bypassOutdated = () =>
     state.claudeTabs.filter((id) => {
       const b = sessions[id]?.bypass;
-      return b !== undefined && b !== settings.security.bypassPermissions;
+      return b !== undefined && b !== settings.security.bypassPermissions && !taskBySession(id);
     });
   /** Sessions lancées avec d'autres options (Préférences > Claude). Les options du mode
    *  Bypass n'interviennent que via le switch, déjà couvert au-dessus. */
@@ -208,7 +217,7 @@ export function ClaudeBody() {
                   lazy
                   expose={(handle) => registerClaudeTerminal(id, handle)}
                   command={() => launch(id)}
-                  onExit={() => void refreshConversations()}
+                  onExit={() => void (taskBySession(id) ? refreshTasks() : refreshConversations())}
                 />
               )}
             </Show>

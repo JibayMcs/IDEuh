@@ -46,6 +46,10 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
         if name == ".git" {
             continue;
         }
+        // Worktrees des tâches parallèles : des copies du projet, suivies dans le panneau Tâches.
+        if name == crate::tasks::WORKTREES_DIR {
+            continue;
+        }
         let path = entry.path();
         // `file_type` ne suit pas les liens symboliques : on veut savoir si la cible est un dossier.
         let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);

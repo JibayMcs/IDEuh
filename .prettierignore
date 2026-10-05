@@ -6,3 +6,5 @@ package-lock.json
 graphify-out
 .conversations
 .idea
+.agent-worktrees
+.ideuh

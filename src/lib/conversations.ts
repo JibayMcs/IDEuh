@@ -91,6 +91,8 @@ export function visibleConversations(): Conversation[] {
 }
 
 export function conversationTitle(id: string): string {
+  const task = state.tasks.find((x) => x.sessionId === id);
+  if (task) return `⑂ ${task.title}`;
   return state.conversations.find((c) => c.id === id)?.title ?? t("app.newConversation");
 }
 

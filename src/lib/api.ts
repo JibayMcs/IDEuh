@@ -140,6 +140,8 @@ export interface SpawnRequest {
   program?: string;
   args?: string[];
   cwd: string;
+  /** Variables ajoutées à l'environnement du processus. */
+  env?: [string, string][];
   cols: number;
   rows: number;
 }
@@ -147,6 +149,47 @@ export interface SpawnRequest {
 export interface FsChanged {
   paths: string[];
   git: boolean;
+  /** Le travail d'une tâche parallèle a bougé (fichiers ou Git de son worktree). */
+  tasks: boolean;
+}
+
+/** Autonomie d'une tâche : auto + bac à sable, modifications seules, ou bypass. */
+export type Autonomy = "auto" | "edits" | "bypass";
+
+/** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (src-tauri/src/tasks.rs). */
+export interface TaskInfo {
+  id: string;
+  slug: string;
+  title: string;
+  prompt: string;
+  branch: string;
+  /** Dossier de travail de la session (le worktree, ou le sous-dossier du projet dedans). */
+  cwd: string;
+  worktree: string;
+  baseBranch: string | null;
+  baseSha: string;
+  model: string | null;
+  autonomy: Autonomy;
+  sessionId: string;
+  createdAt: number;
+  exists: boolean;
+  uncommitted: number;
+  ahead: number;
+  merged: boolean;
+  started: boolean;
+}
+
+export interface NewTask {
+  title: string;
+  prompt: string;
+  base: string | null;
+  model: string | null;
+  autonomy: Autonomy;
+}
+
+export interface TaskLaunch extends LaunchSpec {
+  cwd: string;
+  env: [string, string][];
 }
 
 export const api = {
@@ -217,6 +260,14 @@ export const api = {
   conversationFiles: (root: string, id: string) => invoke<TouchedFile[]>("conversation_files", { root, id }),
   conversationBaseline: (root: string, id: string, path: string) =>
     invoke<FileContent | null>("conversation_baseline", { root, id, path }),
+
+  taskList: (root: string) => invoke<TaskInfo[]>("task_list", { root }),
+  taskCreate: (root: string, task: NewTask) =>
+    invoke<{ task: TaskInfo; notes: string[] }>("task_create", { root, task }),
+  taskFiles: (root: string, id: string) => invoke<CommitFile[]>("task_files", { root, id }),
+  taskLaunch: (root: string, id: string) => invoke<TaskLaunch>("task_launch", { root, id }),
+  taskMerge: (root: string, id: string) => invoke<string>("task_merge", { root, id }),
+  taskRemove: (root: string, id: string, force: boolean) => invoke<void>("task_remove", { root, id, force }),
 };
 
 export function basename(path: string): string {

@@ -6,7 +6,8 @@
   },
   "tab": {
     "commit": "Changements du commit {rev}",
-    "review": "Modifications de « {title} »"
+    "review": "Modifications de « {title} »",
+    "task": "Fichier de la tâche « {title} » (base / worktree)"
   },
   "conflict": {
     "message": "Ce fichier a été modifié sur le disque alors que vous avez des modifications non enregistrées.",
@@ -28,5 +29,6 @@
     "newConversation": "Nouvelle conversation",
     "newTerminal": "Nouveau terminal",
     "preferences": "Préférences"
-  }
+  },
+  "taskGone": "Tâche introuvable (supprimée ?)"
 }

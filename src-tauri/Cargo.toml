@@ -38,6 +38,7 @@ libc = "0.2.190"
 notify-debouncer-full = "0.7.0"
 shell-words = "1"
 regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [profile.release]
 codegen-units = 1

@@ -1,0 +1,330 @@
+import { createResource, createSignal, For, Show } from "solid-js";
+import { api, basename, dirname, type Autonomy, type BranchInfo, type TaskInfo } from "../lib/api";
+import { claudeStatus } from "../lib/claude";
+import { t } from "../lib/i18n";
+import { shortcutLabel, state } from "../lib/store";
+import {
+  createTask,
+  lastAutonomy,
+  mergeTask,
+  openTaskDiff,
+  openTaskSession,
+  openTaskTerminal,
+  removeTask,
+} from "../lib/tasks";
+import { ActivityDot } from "./ClaudePanel";
+import { showContextMenu } from "./ContextMenu";
+import FileIcon from "./FileIcon";
+
+const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
+const AUTONOMIES: Autonomy[] = ["auto", "edits", "bypass"];
+const MODELS = ["opus", "sonnet", "haiku", "fable"];
+
+const [formOpen, setFormOpen] = createSignal(false);
+export const openTaskForm = () => setFormOpen(true);
+
+/** Barre du panneau Tâches. */
+export function TasksActions() {
+  return (
+    <span class="bar-actions">
+      <button
+        class="icon-btn"
+        classList={{ on: formOpen() }}
+        title={t("tasks.new")}
+        onClick={() => setFormOpen(!formOpen())}
+      >
+        +
+      </button>
+    </span>
+  );
+}
+
+/** Nouvelle tâche : titre, consigne, base, modèle et autonomie (choisis à chaque fois). */
+function TaskForm() {
+  const [title, setTitle] = createSignal("");
+  const [prompt, setPrompt] = createSignal("");
+  const [base, setBase] = createSignal("");
+  const [model, setModel] = createSignal("");
+  const [autonomy, setAutonomy] = createSignal<Autonomy>(lastAutonomy());
+  const [busy, setBusy] = createSignal(false);
+  const [branches] = createResource(
+    () => state.project?.root,
+    (root) => api.gitBranches(root).catch((): BranchInfo[] => []),
+  );
+
+  const submit = async () => {
+    if (!title().trim() || busy()) return;
+    setBusy(true);
+    const ok = await createTask({
+      title: title().trim(),
+      prompt: prompt().trim(),
+      base: base() || null,
+      model: model().trim() || null,
+      autonomy: autonomy(),
+    });
+    setBusy(false);
+    if (ok) setFormOpen(false);
+  };
+  const keys = (e: KeyboardEvent) => {
+    if (e.key === "Enter" && e.ctrlKey) {
+      e.preventDefault();
+      void submit();
+    } else if (e.key === "Escape") setFormOpen(false);
+  };
+
+  return (
+    <div class="task-form" onKeyDown={keys}>
+      <input
+        class="task-input"
+        placeholder={t("tasks.form.title")}
+        value={title()}
+        ref={(el) => requestAnimationFrame(() => el.focus())}
+        onInput={(e) => setTitle(e.currentTarget.value)}
+      />
+      <textarea
+        class="commit-message task-prompt"
+        placeholder={t("tasks.form.prompt")}
+        value={prompt()}
+        onInput={(e) => setPrompt(e.currentTarget.value)}
+      />
+      <div class="task-form-row">
+        <label class="task-field" title={t("tasks.form.baseHint")}>
+          <span>{t("tasks.form.base")}</span>
+          <select value={base()} onChange={(e) => setBase(e.currentTarget.value)}>
+            <option value="">{t("tasks.form.baseCurrent", { branch: state.git.branch ?? "HEAD" })}</option>
+            <For each={(branches() ?? []).filter((b) => !b.remote && !b.current)}>
+              {(b) => <option value={b.name}>{b.name}</option>}
+            </For>
+          </select>
+        </label>
+        <label class="task-field" title={t("tasks.form.modelHint")}>
+          <span>{t("tasks.form.model")}</span>
+          <input
+            list="task-models"
+            placeholder={t("tasks.form.modelDefault")}
+            value={model()}
+            onInput={(e) => setModel(e.currentTarget.value)}
+          />
+          <datalist id="task-models">
+            <For each={MODELS}>{(m) => <option value={m} />}</For>
+          </datalist>
+        </label>
+      </div>
+      <div class="task-autonomy" role="radiogroup">
+        <For each={AUTONOMIES}>
+          {(a) => (
+            <button
+              classList={{ on: autonomy() === a, danger: a === "bypass" }}
+              role="radio"
+              aria-checked={autonomy() === a}
+              title={t(`tasks.autonomy.${a}Hint`)}
+              onClick={() => setAutonomy(a)}
+            >
+              {t(`tasks.autonomy.${a}`)}
+            </button>
+          )}
+        </For>
+      </div>
+      <div class="tree-dim task-autonomy-hint">{t(`tasks.autonomy.${autonomy()}Hint`)}</div>
+      <div class="task-form-actions">
+        <button onClick={() => setFormOpen(false)}>{t("common.actions.cancel")}</button>
+        <button
+          class="primary"
+          disabled={!title().trim() || busy()}
+          title={shortcutLabel("Ctrl+Enter")}
+          onClick={() => void submit()}
+        >
+          {busy() ? t("tasks.form.creating") : t("tasks.form.create")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Fichiers modifiés par la tâche depuis sa base ; un clic ouvre le diff. */
+function TaskFiles(props: { task: TaskInfo }) {
+  const [files] = createResource(
+    // Rechargés quand le travail de la tâche avance.
+    () => ({ id: props.task.id, v: `${props.task.uncommitted}:${props.task.ahead}:${state.gitRevision}` }),
+    ({ id }) => api.taskFiles(state.project!.root, id).catch(() => []),
+  );
+  return (
+    <div class="conv-files">
+      <For each={files.latest} fallback={<div class="empty-hint">{files.loading ? "…" : t("tasks.card.noFiles")}</div>}>
+        {(f) => (
+          <div
+            class={`tree-row git-${f.kind}`}
+            classList={{ active: state.activeTab === `task:${f.path}` }}
+            onClick={() => openTaskDiff(props.task, f.path, f.oldPath)}
+            title={f.relPath}
+          >
+            <span class={`change-letter git-${f.kind}`}>{KIND_LETTER[f.kind]}</span>
+            <FileIcon path={f.relPath} />
+            <span class="tree-name">{basename(f.relPath)}</span>
+            <span class="tree-dim">{f.relPath.includes("/") ? dirname(f.relPath) : ""}</span>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
+function taskMenu(e: MouseEvent, task: TaskInfo) {
+  showContextMenu(e, [
+    { label: t("tasks.actions.session"), disabled: !task.exists, action: () => openTaskSession(task) },
+    { label: t("tasks.actions.terminal"), disabled: !task.exists, action: () => openTaskTerminal(task) },
+    "separator",
+    {
+      label: t("tasks.actions.merge"),
+      disabled: !task.exists || (task.ahead === 0 && task.uncommitted === 0) || task.merged,
+      action: () => void mergeTask(task),
+    },
+    "separator",
+    { label: t("tasks.actions.copyBranch"), action: () => void navigator.clipboard.writeText(task.branch) },
+    { label: t("common.actions.copyPath"), action: () => void navigator.clipboard.writeText(task.cwd) },
+    {
+      label: t("tasks.actions.copyPrompt"),
+      disabled: !task.prompt,
+      action: () => void navigator.clipboard.writeText(task.prompt),
+    },
+    "separator",
+    { label: t("tasks.actions.remove"), danger: true, action: () => void removeTask(task) },
+  ]);
+}
+
+function TaskCard(props: { task: TaskInfo }) {
+  const [showFiles, setShowFiles] = createSignal(false);
+  const task = () => props.task;
+  const isOpen = () => state.claudeTabs.includes(task().sessionId);
+  const canMerge = () => task().exists && !task().merged && (task().ahead > 0 || task().uncommitted > 0);
+
+  return (
+    <>
+      <div
+        class="conv-row task-row"
+        classList={{ active: state.activeClaude === task().sessionId, gone: !task().exists }}
+        onClick={() => task().exists && openTaskSession(task())}
+        onContextMenu={(e) => taskMenu(e, task())}
+        title={task().prompt || task().title}
+      >
+        <span
+          class="tree-chevron conv-chevron"
+          title={t("tasks.card.filesTitle")}
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowFiles(!showFiles());
+          }}
+        >
+          {showFiles() ? "▾" : "▸"}
+        </span>
+        <Show
+          when={claudeStatus[task().sessionId]}
+          fallback={
+            <span class="conv-dot" classList={{ live: isOpen() }}>
+              ●
+            </span>
+          }
+        >
+          <span class="conv-activity">
+            <ActivityDot id={task().sessionId} />
+          </span>
+        </Show>
+        <div class="conv-main">
+          <div class="conv-title">
+            {task().title}
+            <span class={`task-autonomy-badge ${task().autonomy}`}>{t(`tasks.autonomy.${task().autonomy}Short`)}</span>
+          </div>
+          <div class="conv-meta">
+            <span
+              class="conv-branch"
+              title={t("tasks.card.base", { base: task().baseBranch ?? task().baseSha.slice(0, 7) })}
+            >
+              ⑂ {task().branch}
+            </span>
+            <Show when={!task().exists}>
+              <span class="task-stat warn">{t("tasks.card.gone")}</span>
+            </Show>
+            <Show when={task().merged}>
+              <span class="task-stat ok">{t("tasks.card.merged")}</span>
+            </Show>
+            <Show when={!task().merged && task().ahead}>
+              <span class="task-stat">{t("tasks.card.commits", { count: task().ahead })}</span>
+            </Show>
+            <Show when={task().uncommitted}>
+              <span class="task-stat">{t("tasks.card.uncommitted", { count: task().uncommitted })}</span>
+            </Show>
+            <Show when={task().model}>
+              <span class="task-stat">{task().model}</span>
+            </Show>
+          </div>
+        </div>
+        <span class="row-actions">
+          <button
+            class="icon-btn"
+            title={t("tasks.actions.terminal")}
+            disabled={!task().exists}
+            onClick={(e) => {
+              e.stopPropagation();
+              openTaskTerminal(task());
+            }}
+          >
+            ›_
+          </button>
+          <button
+            class="icon-btn"
+            title={t("tasks.actions.merge")}
+            disabled={!canMerge()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void mergeTask(task());
+            }}
+          >
+            ⤵
+          </button>
+          <button
+            class="icon-btn"
+            title={t("tasks.actions.remove")}
+            onClick={(e) => {
+              e.stopPropagation();
+              void removeTask(task());
+            }}
+          >
+            ×
+          </button>
+        </span>
+      </div>
+      <Show when={showFiles()}>
+        <TaskFiles task={task()} />
+      </Show>
+    </>
+  );
+}
+
+/** Panneau Tâches : agents Claude en parallèle, chacun dans sa branche et son worktree. */
+export function TasksBody() {
+  const repo = () => state.git.isRepo;
+  return (
+    <div class="tasks-panel">
+      <Show when={repo()} fallback={<div class="empty-hint">{t("tasks.noRepo")}</div>}>
+        <Show when={formOpen()}>
+          <TaskForm />
+        </Show>
+        <div class="conversations-list">
+          <For
+            each={state.tasks}
+            fallback={
+              <Show when={!formOpen()}>
+                <div class="claude-empty tasks-empty">
+                  <p class="tree-dim">{t("tasks.empty")}</p>
+                  <button onClick={openTaskForm}>{t("tasks.new")}</button>
+                </div>
+              </Show>
+            }
+          >
+            {(task) => <TaskCard task={task} />}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}

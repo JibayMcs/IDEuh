@@ -6,7 +6,8 @@
   },
   "tab": {
     "commit": "Changes in commit {rev}",
-    "review": "Changes from \"{title}\""
+    "review": "Changes from \"{title}\"",
+    "task": "File of task \"{title}\" (base / worktree)"
   },
   "conflict": {
     "message": "This file was changed on disk while you have unsaved changes.",
@@ -28,5 +29,6 @@
     "newConversation": "New Conversation",
     "newTerminal": "New Terminal",
     "preferences": "Preferences"
-  }
+  },
+  "taskGone": "Task not found (deleted?)"
 }

@@ -18,7 +18,7 @@ use crate::guard;
 use crate::process::{Cancel, Run, without_parent_session};
 use crate::settings::SettingsState;
 
-const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Réseau (push, pull, fetch) : assez long pour un gros dépôt, pas infini.
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(600);
 const GENERATE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -28,7 +28,7 @@ const MAX_DIFF: usize = 60_000;
 /// Génération du message de commit en cours (bouton « Annuler »).
 static GENERATION: Cancel = Cancel::new();
 
-fn git_cmd(root: &Path) -> Command {
+pub(crate) fn git_cmd(root: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -40,7 +40,7 @@ fn git_cmd(root: &Path) -> Command {
     cmd
 }
 
-fn git(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut cmd = git_cmd(root);
     cmd.args(args);
     Ok(Run::new(&format!("git {}", args.first().unwrap_or(&"")), timeout)

@@ -88,13 +88,18 @@ fn shell_quote(s: &str) -> String {
 
 /// JSON à passer à `claude --settings` pour brancher nos hooks.
 pub fn settings_json() -> Option<String> {
+    settings_value().map(|v| v.to_string())
+}
+
+/// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
+pub fn settings_value() -> Option<serde_json::Value> {
     let exe = std::env::current_exe().ok()?;
     let command = format!("{} --hook", shell_quote(&exe.to_string_lossy()));
     let hook =
         serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
     let hooks: serde_json::Map<String, serde_json::Value> =
         EVENTS.iter().map(|e| (e.to_string(), hook.clone())).collect();
-    Some(serde_json::json!({ "hooks": hooks }).to_string())
+    Some(serde_json::json!({ "hooks": hooks }))
 }
 
 /// Extrait l'essentiel de l'entrée d'un hook (qui peut être volumineuse : prompt, sortie d'outil…).

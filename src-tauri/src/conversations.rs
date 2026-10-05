@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -201,31 +201,7 @@ pub fn init(root: &Path) -> Result<()> {
 }
 
 fn exclude_from_git(root: &Path) -> Result<()> {
-    let Ok(repo) = git2::Repository::discover(root) else {
-        return Ok(());
-    };
-    let Some(workdir) = repo.workdir() else {
-        return Ok(());
-    };
-    let rel = root
-        .canonicalize()?
-        .strip_prefix(workdir.canonicalize()?)
-        .map(|p| p.join(DIR))
-        .unwrap_or_else(|_| PathBuf::from(DIR));
-    if repo.is_path_ignored(&rel).unwrap_or(false) {
-        return Ok(());
-    }
-
-    let exclude = repo.commondir().join("info").join("exclude");
-    std::fs::create_dir_all(exclude.parent().unwrap())?;
-    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&exclude)?;
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        writeln!(f)?;
-    }
-    writeln!(f, "# Ajouté par IDEuh")?;
-    writeln!(f, "/{}/", rel.to_string_lossy())?;
-    Ok(())
+    crate::git::exclude_locally(root, DIR)
 }
 
 // ---------------------------------------------------------------------------
@@ -510,6 +486,7 @@ pub async fn conversation_hide(root: String, id: String, app: AppHandle) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn encodes_like_claude_code() {

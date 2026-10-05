@@ -4,8 +4,10 @@
 /** Zones d'ancrage des panneaux, autour de l'éditeur. */
 export type ZoneId = "left" | "right" | "bottom";
 /** Panneaux déplaçables d'une zone à l'autre. */
-export type ViewId = "files" | "changes" | "claude" | "terminal" | "problems" | "history" | "search";
-export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal", "problems", "history", "search"];
+export type ViewId = "files" | "changes" | "claude" | "tasks" | "terminal" | "problems" | "history" | "search";
+export const VIEWS: ViewId[] = ["files", "changes", "claude", "tasks", "terminal", "problems", "history", "search"];
+/** Zone d'arrivée des panneaux ajoutés depuis l'enregistrement d'une disposition (en bas sinon). */
+const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right" };
 export const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
 export interface Layout {
   left: number;
@@ -37,10 +39,14 @@ export const defaultLayout = (): Layout => ({
   showRight: true,
   showBottom: true,
   showCenter: true,
-  zones: { left: ["files", "changes", "search"], right: ["claude"], bottom: ["terminal", "problems", "history"] },
+  zones: {
+    left: ["files", "changes", "search"],
+    right: ["tasks", "claude"],
+    bottom: ["terminal", "problems", "history"],
+  },
   hidden: {},
   collapsed: { problems: true, history: true, search: true },
-  weights: { files: 2, changes: 1 },
+  weights: { files: 2, changes: 1, tasks: 1, claude: 3 },
   conversationsHeight: 180,
   conversationsCollapsed: false,
 });
@@ -55,10 +61,14 @@ export function normalizeLayout(saved: unknown): Layout {
     // Mise en page corrompue (panneau inconnu ou en double) : on repart de zéro.
     const placed = Object.values(layout.zones ?? {}).flat();
     if (placed.some((v) => !VIEWS.includes(v)) || new Set(placed).size !== placed.length) return base;
-    // Panneaux ajoutés depuis : placés en bas et repliés, sans toucher au reste.
+    // Panneaux ajoutés depuis : en tête de leur zone attitrée, sinon à la fin de la zone
+    // basse, et repliés, sans toucher au reste.
     for (const v of VIEWS) {
       if (!placed.includes(v)) {
-        layout.zones = { ...layout.zones, bottom: [...layout.zones.bottom, v] };
+        const zone = NEW_VIEW_ZONE[v];
+        layout.zones = zone
+          ? { ...layout.zones, [zone]: [v, ...layout.zones[zone]] }
+          : { ...layout.zones, bottom: [...layout.zones.bottom, v] };
         layout.collapsed = { ...layout.collapsed, [v]: true };
       }
     }

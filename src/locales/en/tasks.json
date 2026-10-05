@@ -1,0 +1,58 @@
+{
+  "new": "New task",
+  "empty": "No tasks. Each task runs a Claude in its own branch and worktree: several can work at the same time without getting in each other's way.",
+  "noRepo": "Parallel tasks require a Git repository.",
+  "form": {
+    "title": "Task title",
+    "prompt": "Instructions for Claude (first message of the session)",
+    "base": "Base",
+    "baseHint": "Branch the task starts from",
+    "baseCurrent": "{branch} (current)",
+    "model": "Model",
+    "modelHint": "Session model (empty = Claude's default)",
+    "modelDefault": "default",
+    "create": "Create and launch",
+    "creating": "Creating…"
+  },
+  "autonomy": {
+    "auto": "Auto + sandbox",
+    "autoShort": "auto",
+    "autoHint": "Claude works on its own, its commands run in the Claude Code sandbox (writes limited to the worktree).",
+    "edits": "Edits only",
+    "editsShort": "edits",
+    "editsHint": "File edits are accepted, every command asks for your approval.",
+    "bypass": "Bypass",
+    "bypassShort": "bypass",
+    "bypassHint": "No restrictions (Bypass mode options from the preferences). For trusted projects only."
+  },
+  "card": {
+    "filesTitle": "Files changed by the task",
+    "noFiles": "No changed files",
+    "base": "Started from {base}",
+    "gone": "worktree missing",
+    "merged": "merged",
+    "commits_one": "{count} commit",
+    "commits_other": "{count} commits",
+    "uncommitted_one": "{count} uncommitted file",
+    "uncommitted_other": "{count} uncommitted files"
+  },
+  "actions": {
+    "session": "Open Claude session",
+    "terminal": "Terminal in the worktree",
+    "merge": "Merge",
+    "remove": "Delete task",
+    "copyBranch": "Copy branch name",
+    "copyPrompt": "Copy instructions"
+  },
+  "merge": {
+    "title": "Merge task",
+    "confirm": "Merge \"{title}\" ({branch}) into {target}?\n\nThe task's uncommitted work is committed to its branch first.",
+    "confirmWorking": "Claude is still working on \"{title}\". Merge {branch} into {target} anyway?\n\nThe task's uncommitted work is committed to its branch first.",
+    "done": "Task merged: {summary}"
+  },
+  "remove": {
+    "title": "Delete task",
+    "confirm": "Delete \"{title}\"? Its worktree and the branch {branch} (already merged or empty) are deleted.",
+    "confirmUnmerged": "\"{title}\" contains unmerged work ({commits} commit(s), {files} uncommitted file(s)). Delete it permanently?"
+  }
+}

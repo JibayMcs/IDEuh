@@ -33,6 +33,12 @@ function terminalMenu(e: MouseEvent, id: number) {
   ]);
 }
 
+/** Nom de l'onglet : numéro, ou titre de la tâche pour un terminal dans son worktree. */
+const terminalLabel = (id: number, i: number) => {
+  const info = state.terminalInfo[id];
+  return info ? `⑂ ${info.title}` : t("terminal.tab", { n: i + 1 });
+};
+
 /** Onglets des terminaux, dans la barre du panneau ; réordonnables au glisser. */
 export function TerminalTabs() {
   return (
@@ -48,15 +54,16 @@ export function TerminalTabs() {
               onPointerDown={(e) => {
                 e.stopPropagation();
                 startTabDrag(e, {
-                  label: t("terminal.tab", { n: i() + 1 }),
+                  label: terminalLabel(id, i()),
                   from: i(),
                   onReorder: (from, to) => setState("terminals", (t) => moveItem(t, from, to)),
                 });
               }}
               onMouseDown={(e) => e.button === 1 && closeTerminal(id)}
               onContextMenu={(e) => terminalMenu(e, id)}
+              title={state.terminalInfo[id]?.cwd}
             >
-              <span class="tab-name">{t("terminal.tab", { n: i() + 1 })}</span>
+              <span class="tab-name">{terminalLabel(id, i())}</span>
               <span
                 class="tab-close"
                 title={t("common.actions.close")}
@@ -69,7 +76,7 @@ export function TerminalTabs() {
           )}
         </For>
       </div>
-      <button class="icon-btn" title={t("terminal.newTitle")} onClick={addTerminal}>
+      <button class="icon-btn" title={t("terminal.newTitle")} onClick={() => addTerminal()}>
         +
       </button>
     </>
@@ -82,7 +89,7 @@ export function TerminalBody() {
       <For each={state.terminals}>
         {(id) => (
           <Terminal
-            cwd={state.project!.root}
+            cwd={state.terminalInfo[id]?.cwd ?? state.project!.root}
             visible={viewVisible("terminal") && state.activeTerminal === id}
             autoFocus
             command={async () => ({})}
@@ -91,7 +98,7 @@ export function TerminalBody() {
       </For>
       <Show when={!state.terminals.length}>
         <div class="claude-empty">
-          <button onClick={addTerminal}>{t("terminal.new")}</button>
+          <button onClick={() => addTerminal()}>{t("terminal.new")}</button>
         </div>
       </Show>
     </div>

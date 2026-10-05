@@ -18,12 +18,15 @@ describe("normalizeLayout", () => {
     expect(normalizeLayout(inconnu)).toEqual(defaultLayout());
   });
 
-  it("ajoute en bas, repliés, les panneaux apparus depuis l'enregistrement", () => {
+  it("ajoute, repliés, les panneaux apparus depuis l'enregistrement", () => {
     const ancien = { ...defaultLayout(), zones: { left: ["files"], right: ["claude"], bottom: ["terminal"] } };
     const layout = normalizeLayout(ancien);
     const placed = Object.values(layout.zones).flat();
     expect([...placed].sort()).toEqual([...VIEWS].sort());
     expect(layout.zones.left).toEqual(["files"]);
     expect(layout.collapsed.changes).toBe(true);
+    // Tâches : en tête de la zone droite, au-dessus de Claude.
+    expect(layout.zones.right).toEqual(["tasks", "claude"]);
+    expect(layout.zones.bottom[0]).toBe("terminal");
   });
 });

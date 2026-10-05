@@ -4,7 +4,7 @@
 // conversations.ts (Claude), project.ts (projet, session, Git, terminaux).
 import { createMemo, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
-import type { ChangeKind, Conversation, GitStatus, ProjectInfo } from "./api";
+import type { ChangeKind, Conversation, GitStatus, ProjectInfo, TaskInfo } from "./api";
 import { t } from "./i18n";
 import { loadLayout, type Layout } from "./layoutModel";
 
@@ -13,13 +13,16 @@ export { VIEWS, type Layout, type ViewId, type ZoneId } from "./layoutModel";
 export interface Tab {
   id: string;
   /** file : éditeur ; diff : HEAD / copie de travail ; review : avant la conversation / maintenant ;
-   *  commit : changements d'un commit (lecture seule). */
-  kind: "file" | "diff" | "review" | "commit";
+   *  commit : changements d'un commit (lecture seule) ; task : base de la tâche / son worktree. */
+  kind: "file" | "diff" | "review" | "commit" | "task";
   path: string;
   /** Conversation Claude dont on revoit les modifications (onglets « review »). */
   conv?: string;
-  /** Commit affiché (onglets « commit ») et ancien chemin d'un fichier renommé. */
+  /** Commit affiché (onglets « commit »), base d'une tâche (onglets « task »), et ancien
+   *  chemin d'un fichier renommé. */
   rev?: string;
+  /** Tâche parallèle dont on revoit un fichier (onglets « task »). */
+  task?: string;
   oldPath?: string;
 }
 
@@ -42,6 +45,10 @@ interface State {
   activeClaude: string | null;
   /** Terminaux du panneau bas (identifiants locaux, un PTY chacun). */
   terminals: number[];
+  /** Terminaux ouverts ailleurs qu'à la racine du projet (worktree d'une tâche). */
+  terminalInfo: Record<number, { cwd: string; title: string }>;
+  /** Tâches parallèles du projet (panneau Tâches). */
+  tasks: TaskInfo[];
   activeTerminal: number | null;
   expanded: Record<string, boolean>;
   /** Fichiers récemment ouverts, du plus récent au plus ancien (Ctrl+P sans requête). */
@@ -66,6 +73,8 @@ export const [state, setState] = createStore<State>({
   claudeTabs: [],
   activeClaude: null,
   terminals: [],
+  terminalInfo: {},
+  tasks: [],
   activeTerminal: null,
   expanded: {},
   treeEdit: null,

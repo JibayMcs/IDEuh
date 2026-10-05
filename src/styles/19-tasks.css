@@ -1,0 +1,128 @@
+/* Panneau Tâches : agents Claude en parallèle (branche + worktree chacun) */
+.tasks-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.tasks-panel > .conversations-list {
+  flex: 1;
+}
+.tasks-empty p {
+  max-width: 340px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.task-form {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.task-form input,
+.task-form select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 4px 8px;
+  min-width: 0;
+  user-select: text;
+}
+.task-form input:focus,
+.task-form select:focus,
+.task-form textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.task-form .task-prompt {
+  height: 96px;
+}
+.task-form-row {
+  display: flex;
+  gap: 8px;
+}
+.task-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.task-autonomy {
+  display: flex;
+}
+.task-autonomy button {
+  flex: 1;
+  border-radius: 0;
+  font-size: 11px;
+  padding: 4px 6px;
+}
+.task-autonomy button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+.task-autonomy button:last-child {
+  border-radius: 0 4px 4px 0;
+}
+.task-autonomy button + button {
+  border-left: none;
+}
+.task-autonomy button.on {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.task-autonomy button.on.danger {
+  background: #c4392c;
+  border-color: #c4392c;
+}
+.task-autonomy-hint {
+  font-size: 11px;
+  line-height: 1.4;
+}
+.task-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.task-row.gone .conv-title {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.task-autonomy-badge {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font: 600 9px var(--mono);
+  text-transform: uppercase;
+  color: var(--text-dim);
+  border: 1px solid var(--border-soft);
+  vertical-align: 1px;
+}
+.task-autonomy-badge.bypass {
+  color: #fff;
+  background: #c4392c;
+  border-color: #c4392c;
+}
+.task-stat {
+  white-space: nowrap;
+}
+.task-stat.ok {
+  color: var(--git-added);
+}
+.task-stat.warn {
+  color: var(--git-deleted);
+}
+.task-row .row-actions .icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

@@ -12,6 +12,7 @@ import { invalidateProjectFiles } from "./explorer";
 import { t } from "./i18n";
 import { lspFilesChanged, startLsp } from "./lsp/manager";
 import { checkMcp, resetMcp } from "./mcp";
+import { refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
 import { notify, reportError, setState, state, type Tab } from "./store";
 
 /** Ce qu'on retrouve en rouvrant un projet. */
@@ -101,6 +102,7 @@ export async function openProject(path: string) {
       claudeTabs: [],
       activeClaude: null,
       terminals: [],
+      terminalInfo: {},
       activeTerminal: null,
       treeEdit: null,
       recentFiles: [],
@@ -111,8 +113,15 @@ export async function openProject(path: string) {
     });
     document.title = `${project.name} - IDEuh`;
     resetMcp();
+    resetTasks();
     void checkMcp(project.root);
-    await Promise.all([refreshGit(), refreshConversations(), restoreSession(project.root), startLsp(project.root)]);
+    await Promise.all([
+      refreshGit(),
+      refreshConversations(),
+      refreshTasks(),
+      restoreSession(project.root),
+      startLsp(project.root),
+    ]);
   } catch (e) {
     reportError(e);
   }
@@ -152,8 +161,10 @@ export function scheduleGitRefresh() {
 
 let nextTerminal = 1;
 
-export function addTerminal() {
+/** Nouveau terminal, à la racine du projet ou ailleurs (worktree d'une tâche). */
+export function addTerminal(info?: { cwd: string; title: string }) {
   const id = nextTerminal++;
+  if (info) setState("terminalInfo", id, info);
   setState("terminals", (t) => [...t, id]);
   setState("activeTerminal", id);
 }
@@ -162,6 +173,7 @@ export function closeTerminal(id: number) {
   const idx = state.terminals.indexOf(id);
   const remaining = state.terminals.filter((t) => t !== id);
   setState("terminals", remaining);
+  setState("terminalInfo", id, undefined!);
   if (state.activeTerminal === id) setState("activeTerminal", remaining[Math.min(idx, remaining.length - 1)] ?? null);
 }
 
@@ -185,6 +197,8 @@ listen<FsChanged>("fs:changed", ({ payload }) => {
   if (payload.paths.length) invalidateProjectFiles();
   void lspFilesChanged(payload.paths);
   scheduleGitRefresh();
+  // Commit ou fusion (refs) et travail des agents : avancement des tâches.
+  if (payload.tasks || payload.git) scheduleTasksRefresh();
 });
 
 listen<string>("settings:error", ({ payload }) => notify(t("app.settingsError", { error: payload })));

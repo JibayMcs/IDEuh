@@ -13,6 +13,7 @@ mod pty;
 mod review;
 mod search;
 mod settings;
+mod tasks;
 mod toolchain;
 mod watch;
 
@@ -117,6 +118,12 @@ pub fn run() {
             settings::settings_save,
             settings::layout_load,
             settings::layout_save,
+            tasks::task_list,
+            tasks::task_create,
+            tasks::task_files,
+            tasks::task_launch,
+            tasks::task_merge,
+            tasks::task_remove,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage de l'application")

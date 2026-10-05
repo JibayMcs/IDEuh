@@ -26,6 +26,7 @@ import FileTree from "./FileTree";
 import { HistoryActions, HistoryBody } from "./History";
 import { ProblemsActions, ProblemsBody, problemsBadge } from "./Problems";
 import { SearchActions, SearchBody } from "./Search";
+import { TasksActions, TasksBody } from "./TasksPanel";
 import { TerminalBody, TerminalTabs } from "./TerminalPanel";
 
 interface ViewDef {
@@ -61,6 +62,7 @@ const DEFS: Record<ViewId, ViewDef> = {
     body: () => <Changes />,
   },
   claude: { bar: ClaudeTabs, body: () => <ClaudeBody /> },
+  tasks: { count: () => state.tasks.length || undefined, bar: TasksActions, body: () => <TasksBody /> },
   terminal: { bar: TerminalTabs, body: () => <TerminalBody /> },
   problems: { count: problemsBadge, bar: ProblemsActions, body: () => <ProblemsBody /> },
   history: { bar: HistoryActions, body: () => <HistoryBody /> },

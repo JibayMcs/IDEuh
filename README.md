@@ -150,6 +150,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `settings.rs` : réglages TOML, rechargement à chaud.
   - `guard.rs` : garde-fou des chemins (projet ouvert uniquement, sauf bypass).
   - `conversations.rs` : registre `.conversations/` et lecture des transcripts Claude.
+  - `tasks.rs` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
   - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
   - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
@@ -206,6 +207,20 @@ Panneau **Recherche** (`Ctrl+Maj+F`) : texte ou expression régulière, respect 
 - Les variables d'environnement qui identifient un Claude parent (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`…) sont retirées des terminaux : sans ça, un IDEuh lancé depuis une session Claude ouvrirait des sessions qui n'enregistrent pas leur transcript.
 
 Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.claude/local`… La variable `IDEUH_CLAUDE_BIN` permet de forcer un chemin.
+
+## Tâches parallèles
+
+Premier palier de l'orchestrateur : plusieurs Claude travaillent en même temps sur le même projet, chacun dans sa branche et son dossier de travail, sans se marcher dessus (index Git, fichiers générés, verrous de dépendances).
+
+- **Nouvelle tâche** (panneau **Tâches**, au-dessus de Claude, ou palette de commandes) : titre, consigne (premier message de la session), branche de départ (la courante par défaut), modèle (vide = celui par défaut) et autonomie, choisie à chaque tâche :
+  - **Auto + bac à sable** : `--permission-mode auto` et bac à sable de Claude Code (`sandbox.enabled`, commandes autorisées tant qu'elles restent dedans) ;
+  - **Modifications seules** : `--permission-mode acceptEdits`, chaque commande demande votre accord ;
+  - **Bypass** : les options `bypass_args` des préférences.
+- **Création** : branche `agent/<slug>` et worktree `.agent-worktrees/<slug>/` dans le projet (`git worktree add`), exclus de Git localement (`.git/info/exclude`), masqués dans l'explorateur, la recherche et Ctrl+P. Le `node_modules` du projet est repris par liens physiques (sans copie) tant que le fichier de verrou est identique ; le cache de compilation Rust est partagé via `sccache` s'il est installé.
+- **Session** : un onglet du panneau Claude (`⑂ titre`), lancé dans le worktree, repris (`--resume`) aux ouvertures suivantes. Claude sait qu'il travaille sur une branche dédiée et doit y committer.
+- **Suivi** : pastille d'activité, commits d'avance, fichiers non commités, fusionnée ou non. Chevron ▸ : fichiers modifiés depuis la base, un clic ouvre le diff « base / worktree » (modifiable). Terminal dans le worktree (bouton `›_`).
+- **Fusion** : le travail non commité est commité sur la branche de la tâche, puis `git merge --no-ff` dans la branche courante du projet. En cas de conflit, la fusion reste en cours dans Changes, comme une fusion manuelle.
+- **Suppression** : worktree et branche supprimés ; confirmation renforcée s'il reste du travail non fusionné.
 
 ## Dépannage
 

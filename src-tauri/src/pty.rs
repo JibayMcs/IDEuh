@@ -30,6 +30,9 @@ pub struct SpawnRequest {
     pub cwd: String,
     pub cols: u16,
     pub rows: u16,
+    /// Variables d'environnement en plus (ex. cache de compilation d'une tâche).
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
 }
 
 struct PtySession {
@@ -99,6 +102,9 @@ pub fn pty_spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "ideuh");
+    for (key, value) in &req.env {
+        cmd.env(key, value);
+    }
     if let Some(socket) = app.try_state::<crate::hooks::HookSocket>() {
         cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
     }
