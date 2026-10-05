@@ -4,13 +4,16 @@ Workbench de développement léger : **éditeur + Git + terminal + Claude Code**
 
 ```
 ┌──────────────┬───────────────────────────┬──────────────────┐
-│ Changes      │                           │  Claude Code     │
-│ Files        │   Éditeur / Diff (Monaco) │  (vrai `claude`  │
-│ Conversations│                           │   dans un PTY)   │
+│ Files        │                           │ Claude  [onglets]│
+│              │   Éditeur / Diff (Monaco) │ ▾ Conversations  │
+│──────────────│                           │ (vrai `claude`   │
+│ Changes      │                           │   dans un PTY)   │
 ├──────────────┴───────────────────────────┴──────────────────┤
-│ Terminal (shell utilisateur dans un PTY)                     │
+│ Terminal  [onglets]                                          │
 └──────────────────────────────────────────────────────────────┘
 ```
+
+Disposition par défaut : chaque panneau (Files, Changes, Claude, Terminal) se **déplace en glissant sa barre** vers la zone gauche, droite ou basse, à la position voulue, et se **replie** d'un clic sur son titre. Les onglets (éditeur, sessions Claude, terminaux) se réordonnent au glisser. Toutes les barres ont la même hauteur.
 
 ## Lancer
 
@@ -27,7 +30,7 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 
 | Raccourci | Action |
 |---|---|
-| `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Explorateur / Claude / Terminal |
+| `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Files, Claude, Terminal (où qu'ils soient) |
 | `Ctrl+P` | Rechercher un fichier (sans requête : fichiers récents) |
 | `Ctrl+S` | Enregistrer |
 | `Ctrl+W` | Fermer l'onglet |
@@ -68,6 +71,8 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
   - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
 - **`src/`** (TypeScript, SolidJS) : l'interface. Monaco pour l'éditeur et le diff, xterm.js pour les terminaux.
+  - `components/Dock.tsx` : zones et panneaux déplaçables. Le contenu de chaque panneau est créé une seule fois puis déplacé dans le DOM : les sessions Claude et les terminaux survivent aux déplacements.
+  - `lib/drag.ts` : glisser-déposer aux événements pointeur (le drag-and-drop HTML5 est peu fiable sous WebKitGTK).
 
 ## Conversations Claude
 
@@ -83,6 +88,7 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
 
 - **État des sessions** : les sessions lancées par IDEuh reçoivent, via `--settings`, des hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SessionEnd`) qui exécutent `ideuh --hook`. Ce relais transmet l'événement à l'application par un socket Unix local (`$XDG_RUNTIME_DIR/ideuh-<pid>.sock`). Pastille sur les onglets et dans la liste : rouage = travaille, orange = attend une réponse, vert = au repos. La fenêtre est signalée quand Claude attend alors qu'elle est en arrière-plan. Ces hooks s'ajoutent à ceux de l'utilisateur, qui restent actifs.
 - **Envoyer à Claude** (clic droit ou `Ctrl+Alt+K` dans l'éditeur, clic droit dans l'explorateur) : insère `@fichier#L10-20` dans la session active, ou en crée une et l'envoie dès qu'elle est prête.
+- **Conversations** : liste repliable en haut du panneau Claude.
 - **Fichiers modifiés par une conversation** : chevron ▸ devant chaque conversation. Un clic ouvre le diff « avant la conversation / maintenant », reconstitué à partir des sauvegardes de Claude (`~/.claude/file-history/`). Le bouton ✳ de « Changes » filtre la liste sur la conversation active.
 - Les variables d'environnement qui identifient un Claude parent (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`…) sont retirées des terminaux : sans ça, un IDEuh lancé depuis une session Claude ouvrirait des sessions qui n'enregistrent pas leur transcript.
 

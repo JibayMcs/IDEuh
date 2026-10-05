@@ -1,15 +1,19 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { api, basename, type FileContent } from "../lib/api";
-import {
-  discardAndReload,
-  docState,
-  getViewState,
-  openDocument,
-  saveViewState,
-  setDocState,
-} from "../lib/documents";
+import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
 import { editorOptions, monaco } from "../lib/monaco";
-import { activeTab, changeByPath, closeTab, conversationTitle, mentionInClaude, setState, state, type Tab } from "../lib/store";
+import {
+  activeTab,
+  changeByPath,
+  closeTab,
+  conversationTitle,
+  mentionInClaude,
+  moveItem,
+  setState,
+  state,
+  type Tab,
+} from "../lib/store";
+import { startTabDrag } from "../lib/drag";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -97,13 +101,19 @@ export default function EditorArea() {
   async function originalModel(tab: Tab): Promise<monaco.editor.ITextModel | null> {
     const root = state.project!.root;
     const content =
-      tab.kind === "review" ? await api.conversationBaseline(root, tab.conv!, tab.path) : await api.gitHeadContent(root, tab.path);
+      tab.kind === "review"
+        ? await api.conversationBaseline(root, tab.conv!, tab.path)
+        : await api.gitHeadContent(root, tab.path);
     const text = textOf(content);
     if (text === null) return null;
     let model = originalModels.get(tab.id);
     if (!model) {
       const scheme = tab.kind === "review" ? "ideuh-before" : "ideuh-head";
-      model = monaco.editor.createModel(text, languageFor(tab.path), monaco.Uri.from({ scheme, path: tab.path, query: tab.conv ?? "" }));
+      model = monaco.editor.createModel(
+        text,
+        languageFor(tab.path),
+        monaco.Uri.from({ scheme, path: tab.path, query: tab.conv ?? "" }),
+      );
       originalModels.set(tab.id, model);
     } else if (model.getValue() !== text) {
       model.setValue(text);
@@ -135,7 +145,11 @@ export default function EditorArea() {
     if (!modified) {
       modified = emptyModels.get(tab.id);
       if (!modified) {
-        modified = monaco.editor.createModel("", languageFor(tab.path), monaco.Uri.from({ scheme: "ideuh-empty", path: tab.path, query: tab.id }));
+        modified = monaco.editor.createModel(
+          "",
+          languageFor(tab.path),
+          monaco.Uri.from({ scheme: "ideuh-empty", path: tab.path, query: tab.id }),
+        );
         emptyModels.set(tab.id, modified);
       }
     }
@@ -197,42 +211,55 @@ export default function EditorArea() {
 
   return (
     <div class="editor-area">
-      <div class="tabs">
-        <For each={state.tabs}>
-          {(tab) => (
-            <div
-              class="tab"
-              classList={{ active: state.activeTab === tab.id, [`git-${changeByPath().get(tab.path)}`]: !!changeByPath().get(tab.path) }}
-              onClick={() => setState("activeTab", tab.id)}
-              onMouseDown={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  closeTab(tab.id);
+      <div class="bar editor-bar">
+        <div class="tab-strip">
+          <For each={state.tabs}>
+            {(tab, i) => (
+              <div
+                data-tab
+                onPointerDown={(e) =>
+                  startTabDrag(e, {
+                    label: basename(tab.path),
+                    from: i(),
+                    onReorder: (from, to) => setState("tabs", (t) => moveItem(t, from, to)),
+                  })
                 }
-              }}
-              title={tab.path}
-            >
-              <Show when={tab.kind === "diff"}>
-                <span class="tab-diff">±</span>
-              </Show>
-              <Show when={tab.kind === "review"}>
-                <span class="tab-review" title={`Modifications de « ${conversationTitle(tab.conv!)} »`}>
-                  ✳
-                </span>
-              </Show>
-              <span class="tab-name">{basename(tab.path)}</span>
-              <span
-                class="tab-close"
-                classList={{ dirty: !!docState.dirty[tab.path] }}
-                title="Fermer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(tab.id);
+                class="tab"
+                classList={{
+                  active: state.activeTab === tab.id,
+                  [`git-${changeByPath().get(tab.path)}`]: !!changeByPath().get(tab.path),
                 }}
-              />
-            </div>
-          )}
-        </For>
+                onClick={() => setState("activeTab", tab.id)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeTab(tab.id);
+                  }
+                }}
+                title={tab.path}
+              >
+                <Show when={tab.kind === "diff"}>
+                  <span class="tab-diff">±</span>
+                </Show>
+                <Show when={tab.kind === "review"}>
+                  <span class="tab-review" title={`Modifications de « ${conversationTitle(tab.conv!)} »`}>
+                    ✳
+                  </span>
+                </Show>
+                <span class="tab-name">{basename(tab.path)}</span>
+                <span
+                  class="tab-close"
+                  classList={{ dirty: !!docState.dirty[tab.path] }}
+                  title="Fermer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(tab.id);
+                  }}
+                />
+              </div>
+            )}
+          </For>
+        </div>
       </div>
 
       <Show when={conflictPath()}>
@@ -255,15 +282,33 @@ export default function EditorArea() {
           <Match when={mode() === "none" && !state.tabs.length}>
             <div class="editor-placeholder">
               <div class="shortcuts">
-                <div><kbd>Alt</kbd>+<kbd>1</kbd> Explorateur</div>
-                <div><kbd>Alt</kbd>+<kbd>2</kbd> Claude</div>
-                <div><kbd>Alt</kbd>+<kbd>3</kbd> Terminal</div>
-                <div><kbd>Ctrl</kbd>+<kbd>S</kbd> Enregistrer</div>
-                <div><kbd>Ctrl</kbd>+<kbd>W</kbd> Fermer l'onglet</div>
-                <div><kbd>Ctrl</kbd>+<kbd>P</kbd> Rechercher un fichier</div>
-                <div><kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd> Nouvelle conversation</div>
-                <div><kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>T</kbd> Nouveau terminal</div>
-                <div><kbd>Ctrl</kbd>+<kbd>,</kbd> Préférences</div>
+                <div>
+                  <kbd>Alt</kbd>+<kbd>1</kbd> Explorateur
+                </div>
+                <div>
+                  <kbd>Alt</kbd>+<kbd>2</kbd> Claude
+                </div>
+                <div>
+                  <kbd>Alt</kbd>+<kbd>3</kbd> Terminal
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>S</kbd> Enregistrer
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>W</kbd> Fermer l'onglet
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>P</kbd> Rechercher un fichier
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd> Nouvelle conversation
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>T</kbd> Nouveau terminal
+                </div>
+                <div>
+                  <kbd>Ctrl</kbd>+<kbd>,</kbd> Préférences
+                </div>
               </div>
             </div>
           </Match>
@@ -292,7 +337,8 @@ function addClaudeAction(ed: monaco.editor.IStandaloneCodeEditor | monaco.editor
       let lines: { start: number; end: number } | undefined;
       if (sel && !sel.isEmpty()) {
         // Une sélection qui s'arrête en colonne 1 n'inclut pas vraiment sa dernière ligne.
-        const end = sel.endColumn === 1 && sel.endLineNumber > sel.startLineNumber ? sel.endLineNumber - 1 : sel.endLineNumber;
+        const end =
+          sel.endColumn === 1 && sel.endLineNumber > sel.startLineNumber ? sel.endLineNumber - 1 : sel.endLineNumber;
         lines = { start: sel.startLineNumber, end };
       }
       void mentionInClaude(model.uri.path, lines);

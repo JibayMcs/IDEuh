@@ -31,6 +31,13 @@ export function tabId(kind: Tab["kind"], path: string, conv?: string): string {
 
 export type TreeEdit = { kind: "create"; dir: string; isDir: boolean } | { kind: "rename"; path: string };
 
+/** Zones d'ancrage des panneaux, autour de l'éditeur. */
+export type ZoneId = "left" | "right" | "bottom";
+/** Panneaux déplaçables d'une zone à l'autre. */
+export type ViewId = "files" | "changes" | "claude" | "terminal";
+export const VIEWS: ViewId[] = ["files", "changes", "claude", "terminal"];
+const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
+
 export interface Layout {
   left: number;
   right: number;
@@ -38,16 +45,42 @@ export interface Layout {
   showLeft: boolean;
   showRight: boolean;
   showBottom: boolean;
+  /** Panneaux de chaque zone, dans l'ordre d'affichage. */
+  zones: Record<ZoneId, ViewId[]>;
+  collapsed: Partial<Record<ViewId, boolean>>;
+  /** Part de l'espace de la zone occupée par chaque panneau déplié. */
+  weights: Partial<Record<ViewId, number>>;
+  /** Liste des conversations, en haut du panneau Claude. */
+  conversationsHeight: number;
+  conversationsCollapsed: boolean;
 }
 
 const LAYOUT_KEY = "ideuh.layout";
-const defaultLayout: Layout = { left: 280, right: 520, bottom: 240, showLeft: true, showRight: true, showBottom: true };
+const defaultLayout = (): Layout => ({
+  left: 280,
+  right: 520,
+  bottom: 240,
+  showLeft: true,
+  showRight: true,
+  showBottom: true,
+  zones: { left: ["files", "changes"], right: ["claude"], bottom: ["terminal"] },
+  collapsed: {},
+  weights: { files: 2, changes: 1 },
+  conversationsHeight: 180,
+  conversationsCollapsed: false,
+});
 
 function loadLayout(): Layout {
+  const base = defaultLayout();
   try {
-    return { ...defaultLayout, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}") };
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}");
+    const layout: Layout = { ...base, ...saved };
+    // Chaque panneau doit apparaître exactement une fois (mise en page ancienne ou corrompue).
+    const placed = Object.values(layout.zones ?? {}).flat();
+    if (placed.length !== VIEWS.length || VIEWS.some((v) => !placed.includes(v))) layout.zones = base.zones;
+    return layout;
   } catch {
-    return defaultLayout;
+    return base;
   }
 }
 
@@ -420,7 +453,7 @@ export async function refreshConversations() {
 export function openClaude(id: string) {
   if (!state.claudeTabs.includes(id)) setState("claudeTabs", (t) => [...t, id]);
   setState("activeClaude", id);
-  setState("layout", "showRight", true);
+  showView("claude");
 }
 
 export function closeClaude(id: string) {
@@ -533,6 +566,70 @@ export function closeTerminal(id: number) {
 
 export function togglePanel(panel: "showLeft" | "showRight" | "showBottom") {
   setState("layout", panel, (v) => !v);
+}
+
+export function zoneOf(view: ViewId): ZoneId {
+  return (Object.keys(state.layout.zones) as ZoneId[]).find((z) => state.layout.zones[z].includes(view)) ?? "left";
+}
+
+export function zoneShown(zone: ZoneId): boolean {
+  return state.layout[SHOW_KEY[zone]] && state.layout.zones[zone].length > 0;
+}
+
+/** Le contenu du panneau est à l'écran (zone affichée, panneau déplié). */
+export function viewVisible(view: ViewId): boolean {
+  return zoneShown(zoneOf(view)) && !state.layout.collapsed[view];
+}
+
+export function showView(view: ViewId) {
+  setState("layout", SHOW_KEY[zoneOf(view)], true);
+  setState("layout", "collapsed", view, false);
+}
+
+/** Alt+1/2/3 : affiche le panneau, ou le replie (et masque la zone s'il était le seul déplié). */
+export function toggleView(view: ViewId) {
+  if (!viewVisible(view)) return showView(view);
+  const zone = zoneOf(view);
+  const othersOpen = state.layout.zones[zone].some((v) => v !== view && !state.layout.collapsed[v]);
+  if (othersOpen) setState("layout", "collapsed", view, true);
+  else setState("layout", SHOW_KEY[zone], false);
+}
+
+export function toggleCollapsed(view: ViewId) {
+  setState("layout", "collapsed", view, (c) => !c);
+}
+
+/** Déplace un panneau dans une zone, à la position `index` (calculée avant retrait). */
+export function moveView(view: ViewId, zone: ZoneId, index: number) {
+  const from = zoneOf(view);
+  const oldIndex = state.layout.zones[from].indexOf(view);
+  if (from === zone && (index === oldIndex || index === oldIndex + 1)) return;
+  setState(
+    "layout",
+    "zones",
+    produce((zones) => {
+      zones[from] = zones[from].filter((v) => v !== view);
+      const at = from === zone && oldIndex < index ? index - 1 : index;
+      zones[zone].splice(Math.max(0, Math.min(at, zones[zone].length)), 0, view);
+    }),
+  );
+  showView(view);
+}
+
+export function resizeConversations(height: number) {
+  setState("layout", "conversationsHeight", Math.round(Math.min(800, Math.max(60, height))));
+}
+
+export function setViewWeights(weights: Partial<Record<ViewId, number>>) {
+  setState("layout", "weights", (w) => ({ ...w, ...weights }));
+}
+
+/** Déplace l'élément `from` d'une liste à la position d'insertion `to` (calculée avant retrait). */
+export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
+  const out = [...list];
+  const [item] = out.splice(from, 1);
+  out.splice(from < to ? to - 1 : to, 0, item);
+  return out;
 }
 
 export function resizePanel(panel: "left" | "right" | "bottom", size: number) {

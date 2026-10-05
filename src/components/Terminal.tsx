@@ -1,4 +1,4 @@
-import { createEffect, on, onCleanup, onMount } from "solid-js";
+import { createEffect, createSignal, getOwner, on, onCleanup, onMount, runWithOwner } from "solid-js";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -90,6 +90,9 @@ export default function Terminal(props: TerminalProps) {
   let started = false;
   let spawnedAt = 0;
   let disposed = false;
+  /** Terminal ouvert (l'hôte doit être dans le document pour mesurer la police). */
+  const [ready, setReady] = createSignal(false);
+  let teardown: (() => void) | undefined;
 
   async function start() {
     started = true;
@@ -132,9 +135,34 @@ export default function Terminal(props: TerminalProps) {
     if (ptyId != null && before !== `${term.cols}x${term.rows}`) {
       void api.ptyResize(ptyId, term.cols, term.rows);
     }
+    // Le rendu WebGL vide son canevas au redimensionnement (ou quand le panneau change de
+    // zone) et n'attend que la prochaine sortie pour redessiner : on force le rendu.
+    // Après le redimensionnement du canevas, qui a lieu à l'image suivante.
+    requestAnimationFrame(() => requestAnimationFrame(() => !disposed && term.refresh(0, term.rows - 1)));
   }
 
+  /**
+   * Le contenu d'un panneau peut être créé avant d'être inséré dans la page (panneaux
+   * déplaçables, zone masquée) : xterm ne sait pas mesurer ses caractères hors du document,
+   * on attend donc que l'hôte y soit.
+   */
   onMount(() => {
+    const owner = getOwner();
+    let raf = 0;
+    const tryInit = () => {
+      if (disposed) return;
+      if (host.isConnected) runWithOwner(owner, init);
+      else raf = requestAnimationFrame(tryInit);
+    };
+    tryInit();
+    onCleanup(() => {
+      cancelAnimationFrame(raf);
+      disposed = true;
+      teardown?.();
+    });
+  });
+
+  function init() {
     term = new XTerm({
       theme: effectiveTheme() === "light" ? lightTheme : darkTheme,
       fontFamily: monoFontStack(),
@@ -220,17 +248,17 @@ export default function Terminal(props: TerminalProps) {
     fitNow();
     if (!props.lazy || props.visible) void start();
 
-    onCleanup(() => {
+    teardown = () => {
       props.expose?.(null);
-      disposed = true;
       ro.disconnect();
       if (ptyId != null) void api.ptyKill(ptyId);
       term.dispose();
-    });
-  });
+    };
+    setReady(true);
+  }
 
   createEffect(() => {
-    if (props.visible) {
+    if (props.visible && ready()) {
       requestAnimationFrame(() => {
         fitNow();
         if (!started) void start();

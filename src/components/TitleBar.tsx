@@ -3,7 +3,16 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "../lib/api";
 import { settings, updateSettings } from "../lib/settings";
-import { openProject, pickProject, reportError, state, togglePanel } from "../lib/store";
+import {
+  openProject,
+  pickProject,
+  reportError,
+  state,
+  togglePanel,
+  zoneShown,
+  type ViewId,
+  type ZoneId,
+} from "../lib/store";
 import { openPreferences } from "./Preferences";
 
 const appWindow = getCurrentWindow();
@@ -98,7 +107,11 @@ function WindowControls() {
           <path d="M1 5h8" />
         </svg>
       </button>
-      <button class="win-btn" title={maximized() ? "Restaurer" : "Agrandir"} onClick={() => void appWindow.toggleMaximize()}>
+      <button
+        class="win-btn"
+        title={maximized() ? "Restaurer" : "Agrandir"}
+        onClick={() => void appWindow.toggleMaximize()}
+      >
         <Show
           when={maximized()}
           fallback={
@@ -119,6 +132,42 @@ function WindowControls() {
         </svg>
       </button>
     </div>
+  );
+}
+
+const ZONE_NAME: Record<ZoneId, string> = { left: "Panneau gauche", bottom: "Panneau bas", right: "Panneau droit" };
+const VIEW_NAME: Record<ViewId, string> = {
+  files: "Files",
+  changes: "Changes",
+  claude: "Claude",
+  terminal: "Terminal",
+};
+const ZONE_FILL: Record<ZoneId, { x: number; y: number; width: number; height: number }> = {
+  left: { x: 1.5, y: 2.5, width: 4.5, height: 11 },
+  bottom: { x: 1.5, y: 9, width: 13, height: 4.5 },
+  right: { x: 10, y: 2.5, width: 4.5, height: 11 },
+};
+const SHOW = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
+
+/** Affiche / masque une zone ; l'infobulle rappelle les panneaux qu'elle contient. */
+function ZoneToggle(props: { zone: ZoneId }) {
+  const views = () => state.layout.zones[props.zone];
+  return (
+    <Show when={views().length}>
+      <button
+        class="toggle"
+        classList={{ on: zoneShown(props.zone) }}
+        onClick={() => togglePanel(SHOW[props.zone])}
+        title={`${ZONE_NAME[props.zone]} : ${views()
+          .map((v) => VIEW_NAME[v])
+          .join(", ")}`}
+      >
+        <svg viewBox="0 0 16 16">
+          <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+          <rect class="fill" {...ZONE_FILL[props.zone]} rx="1" />
+        </svg>
+      </button>
+    </Show>
   );
 }
 
@@ -159,24 +208,9 @@ export default function TitleBar() {
         <BypassSwitch />
         <Show when={state.project}>
           <span class="titlebar-sep" />
-          <button class="toggle" classList={{ on: state.layout.showLeft }} onClick={() => togglePanel("showLeft")} title="Explorateur (Alt+1)">
-            <svg viewBox="0 0 16 16">
-              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
-              <rect class="fill" x="1.5" y="2.5" width="4.5" height="11" rx="1" />
-            </svg>
-          </button>
-          <button class="toggle" classList={{ on: state.layout.showBottom }} onClick={() => togglePanel("showBottom")} title="Terminal (Alt+3)">
-            <svg viewBox="0 0 16 16">
-              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
-              <rect class="fill" x="1.5" y="9" width="13" height="4.5" rx="1" />
-            </svg>
-          </button>
-          <button class="toggle" classList={{ on: state.layout.showRight }} onClick={() => togglePanel("showRight")} title="Claude (Alt+2)">
-            <svg viewBox="0 0 16 16">
-              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
-              <rect class="fill" x="10" y="2.5" width="4.5" height="11" rx="1" />
-            </svg>
-          </button>
+          <ZoneToggle zone="left" />
+          <ZoneToggle zone="bottom" />
+          <ZoneToggle zone="right" />
         </Show>
         <button class="toggle" onClick={openPreferences} title="Préférences (Ctrl+,)">
           <svg viewBox="0 0 16 16">
