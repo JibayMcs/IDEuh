@@ -85,6 +85,22 @@ export default function EditorArea() {
     });
     onCleanup(() => setSelectionProvider(null));
 
+    // Éditeur réaffiché (fichier ouvert alors qu'il était masqué) : on lui rend le focus.
+    createEffect(
+      on(
+        () => state.layout.showCenter,
+        (shown) => {
+          if (!shown) return;
+          requestAnimationFrame(() => {
+            const ed = mode() === "diff" ? diff.getModifiedEditor() : mode() === "editor" ? editor : null;
+            ed?.layout();
+            ed?.focus();
+          });
+        },
+        { defer: true },
+      ),
+    );
+
     // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
     createEffect(
       on(

@@ -54,6 +54,8 @@ export interface Layout {
   showLeft: boolean;
   showRight: boolean;
   showBottom: boolean;
+  /** Zone centrale (éditeur) affichée ; masquée, les panneaux latéraux prennent sa place. */
+  showCenter: boolean;
   /** Panneaux de chaque zone, dans l'ordre d'affichage. */
   zones: Record<ZoneId, ViewId[]>;
   /** Panneaux masqués (menu Afficher) : ils gardent leur place dans `zones` pour y revenir. */
@@ -74,6 +76,7 @@ const defaultLayout = (): Layout => ({
   showLeft: true,
   showRight: true,
   showBottom: true,
+  showCenter: true,
   zones: { left: ["files", "changes", "search"], right: ["claude"], bottom: ["terminal", "problems", "history"] },
   hidden: {},
   collapsed: { problems: true, history: true, search: true },
@@ -368,7 +371,17 @@ function scheduleGitRefresh() {
 // Onglets
 // ---------------------------------------------------------------------------
 
+/** Un fichier ouvert par l'utilisateur réaffiche l'éditeur s'il était masqué (il prend alors le focus). */
+function revealEditor() {
+  if (!state.layout.showCenter) setState("layout", "showCenter", true);
+}
+
+export function toggleEditor() {
+  setState("layout", "showCenter", (v) => !v);
+}
+
 export function openFile(path: string) {
+  revealEditor();
   const id = `file:${path}`;
   markUserIntent(path);
   setState("recentFiles", (r) => [path, ...r.filter((p) => p !== path)].slice(0, 30));
@@ -378,6 +391,7 @@ export function openFile(path: string) {
 
 /** Diff « avant la conversation » / état actuel, pour un fichier modifié par Claude. */
 export function openReview(conv: string, path: string) {
+  revealEditor();
   const id = tabId("review", path, conv);
   markUserIntent(path);
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "review", path, conv }]);
@@ -386,6 +400,7 @@ export function openReview(conv: string, path: string) {
 
 /** Changements d'un fichier dans un commit (parent / commit, lecture seule). */
 export function openCommitDiff(rev: string, path: string, oldPath?: string | null) {
+  revealEditor();
   const id = tabId("commit", path, rev);
   if (!state.tabs.some((t) => t.id === id))
     setState("tabs", (tabs) => [...tabs, { id, kind: "commit", path, rev, oldPath: oldPath ?? undefined }]);
@@ -393,6 +408,7 @@ export function openCommitDiff(rev: string, path: string, oldPath?: string | nul
 }
 
 export function openDiff(path: string) {
+  revealEditor();
   const id = `diff:${path}`;
   markUserIntent(path);
   if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "diff", path }]);

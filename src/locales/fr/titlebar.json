@@ -36,7 +36,10 @@
     "resetTitle": "Réinitialiser la disposition ?",
     "resetMessage": "Positions, tailles et panneaux masqués reviennent à la disposition par défaut.",
     "resetOk": "Réinitialiser",
-    "dragHint": "Glisser la barre d'un panneau pour le déplacer."
+    "dragHint": "Glisser la barre d'un panneau pour le déplacer.",
+    "editor": "Éditeur",
+    "center": "Zone centrale"
   },
-  "preferences": "Préférences ({shortcut})"
+  "preferences": "Préférences ({shortcut})",
+  "editorToggle": "Éditeur : afficher / masquer (réaffiché à l'ouverture d'un fichier)"
 }

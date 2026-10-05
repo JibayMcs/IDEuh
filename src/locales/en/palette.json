@@ -42,7 +42,8 @@
     "newTerminal": "New Terminal",
     "startAnalysis": "Start Analysis ({language})",
     "sleepAll": "Put All Language Servers to Sleep",
-    "analysisMode": "Analysis Mode: {mode}"
+    "analysisMode": "Analysis Mode: {mode}",
+    "toggleEditor": "Show / hide the editor"
   },
   "theme": {
     "dark": "dark",

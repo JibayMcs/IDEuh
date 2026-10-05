@@ -106,6 +106,8 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 
 Menu **Afficher** (à droite du sélecteur de projet) : masquer complètement un panneau (Files, Changes, Claude, Terminal, Problèmes, Historique, Recherche) ou le réafficher à sa place, et réinitialiser la disposition. Un panneau masqué continue de tourner (sessions Claude, terminaux). Les panneaux se déplacent en glissant leur barre.
 
+L'éditeur (zone centrale) peut aussi être masqué : bouton de la barre de titre entre « gauche » et « bas », menu Afficher ou palette. Les panneaux latéraux prennent alors sa place (celui de droite d'abord), ou la zone basse s'il n'y en a pas. Les onglets restent ouverts ; ouvrir soi-même un fichier (arbre, Ctrl+P, recherche, Changes, historique, aller à la définition…) réaffiche l'éditeur et lui donne le focus, contrairement à la restauration de session ou aux modifications de Claude.
+
 Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.config/ideuh/layout.json` (à côté de `settings.toml`) : la même disposition pour la version de développement et la version installée.
 
 ## Session

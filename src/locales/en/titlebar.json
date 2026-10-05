@@ -36,7 +36,10 @@
     "resetTitle": "Reset layout?",
     "resetMessage": "Positions, sizes and hidden panels will return to the default layout.",
     "resetOk": "Reset",
-    "dragHint": "Drag a panel's title bar to move it."
+    "dragHint": "Drag a panel's title bar to move it.",
+    "editor": "Editor",
+    "center": "Center"
   },
-  "preferences": "Preferences ({shortcut})"
+  "preferences": "Preferences ({shortcut})",
+  "editorToggle": "Editor: show / hide (shown again when you open a file)"
 }

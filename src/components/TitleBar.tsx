@@ -12,6 +12,7 @@ import {
   state,
   resetLayout,
   setViewHidden,
+  toggleEditor,
   togglePanel,
   visibleViews,
   zoneShown,
@@ -195,6 +196,11 @@ function ViewMenu() {
       </button>
       <Show when={open()}>
         <div class="menu view-menu">
+          <div class="menu-label">{t("titlebar.viewMenu.center")}</div>
+          <div class="menu-item view-item" onClick={toggleEditor}>
+            <span class="view-check">{state.layout.showCenter ? "✓" : ""}</span>
+            <span class="view-name">{t("titlebar.viewMenu.editor")}</span>
+          </div>
           <For each={zones}>
             {(zone) => (
               <Show when={state.layout.zones[zone].length}>
@@ -276,6 +282,12 @@ export default function TitleBar() {
         <Show when={state.project}>
           <span class="titlebar-sep" />
           <ZoneToggle zone="left" />
+          <button class="toggle" classList={{ on: state.layout.showCenter }} onClick={toggleEditor} title={t("titlebar.editorToggle")}>
+            <svg viewBox="0 0 16 16">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+              <rect class="fill" x="5" y="2.5" width="6" height="11" rx="0.5" />
+            </svg>
+          </button>
           <ZoneToggle zone="bottom" />
           <ZoneToggle zone="right" />
         </Show>

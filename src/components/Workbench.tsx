@@ -60,49 +60,45 @@ export default function Workbench() {
   const layout = () => state.layout;
   // Contenu des panneaux créé une seule fois : il est ensuite déplacé d'une zone à l'autre.
   const bodies = createViewBodies();
+  // Éditeur masqué : le panneau de droite (sinon celui de gauche) prend la largeur libérée ;
+  // sans panneau latéral, c'est la zone basse qui prend toute la hauteur.
+  const fill = () => (layout().showCenter ? null : zoneShown("right") ? "right" : zoneShown("left") ? "left" : null);
+  const topShown = () => layout().showCenter || zoneShown("left") || zoneShown("right");
 
   return (
     <DockProvider bodies={bodies}>
       <div class="workbench">
         <div class="workbench-main">
-          <div class="workbench-top">
+          <div class="workbench-top" style={{ display: topShown() ? undefined : "none" }}>
             <Show when={zoneShown("left")}>
-              <div class="panel left" style={{ width: `${layout().left}px` }}>
+              <div class="panel left" style={fill() === "left" ? { flex: "1 1 0" } : { width: `${layout().left}px` }}>
                 <Zone zone="left" />
               </div>
-              <ResizeHandle
-                direction="horizontal"
-                sign={1}
-                size={() => layout().left}
-                onResize={(s) => resizePanel("left", s)}
-              />
+              <Show when={fill() !== "left"}>
+                <ResizeHandle direction="horizontal" sign={1} size={() => layout().left} onResize={(s) => resizePanel("left", s)} />
+              </Show>
             </Show>
 
-            <div class="panel center">
+            {/* Masqué plutôt que démonté : onglets, modèles et état de Monaco sont conservés. */}
+            <div class="panel center" style={{ display: layout().showCenter ? undefined : "none" }}>
               <EditorArea />
             </div>
 
             <Show when={zoneShown("right")}>
-              <ResizeHandle
-                direction="horizontal"
-                sign={-1}
-                size={() => layout().right}
-                onResize={(s) => resizePanel("right", s)}
-              />
-              <div class="panel right" style={{ width: `${layout().right}px` }}>
+              <Show when={layout().showCenter}>
+                <ResizeHandle direction="horizontal" sign={-1} size={() => layout().right} onResize={(s) => resizePanel("right", s)} />
+              </Show>
+              <div class="panel right" style={fill() === "right" ? { flex: "1 1 0" } : { width: `${layout().right}px` }}>
                 <Zone zone="right" />
               </div>
             </Show>
           </div>
 
           <Show when={zoneShown("bottom")}>
-            <ResizeHandle
-              direction="vertical"
-              sign={-1}
-              size={() => layout().bottom}
-              onResize={(s) => resizePanel("bottom", s)}
-            />
-            <div class="panel bottom" style={{ height: `${layout().bottom}px` }}>
+            <Show when={topShown()}>
+              <ResizeHandle direction="vertical" sign={-1} size={() => layout().bottom} onResize={(s) => resizePanel("bottom", s)} />
+            </Show>
+            <div class="panel bottom" style={topShown() ? { height: `${layout().bottom}px` } : { flex: "1 1 0" }}>
               <Zone zone="bottom" />
             </div>
           </Show>
