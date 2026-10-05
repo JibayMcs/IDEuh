@@ -1,0 +1,82 @@
+# Release : un tag vX.Y.Z construit l'AppImage et la publie dans les Releases du dépôt.
+# Lancé à la main (onglet Actions), il construit seulement l'AppImage, en artefact du run.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    # Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne, elle tourne donc aussi sur
+    # les distributions plus récentes (l'inverse n'est pas vrai).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version de l'application ($VERSION) : npm run release <version>"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - name: Dépendances système (WebKitGTK, outils AppImage)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev libdbus-1-dev \
+            pkg-config build-essential file libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release
+
+      - name: Construction de l'AppImage
+        env:
+          # linuxdeploy ne sait pas toujours « stripper » les bibliothèques récentes.
+          NO_STRIP: "true"
+          # Pas de FUSE dans les runners : les outils AppImage s'extraient pour s'exécuter.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npx tauri build --bundles appimage
+
+      - name: Fichiers de la release
+        id: files
+        run: |
+          SRC=$(ls src-tauri/target/release/bundle/appimage/*.AppImage)
+          mkdir -p release
+          OUT="release/IDEuh-${{ steps.version.outputs.version }}-x86_64.AppImage"
+          cp "$SRC" "$OUT"
+          chmod +x "$OUT"
+          (cd release && sha256sum "$(basename "$OUT")" > SHA256SUMS)
+          ls -la release
+          cat release/SHA256SUMS
+
+      - name: Artefact (lancement manuel)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: IDEuh-${{ steps.version.outputs.version }}-AppImage
+          path: release/
+
+      - name: Publication de la release (tag)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "IDEuh ${{ steps.version.outputs.version }}" \
+            --generate-notes
