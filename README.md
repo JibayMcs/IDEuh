@@ -84,19 +84,21 @@ Le switch **Protégé / Bypass** de la barre de titre lève toutes les restricti
 
 IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris, dans sa boîte à outils : `~/.local/share/ideuh/toolchain/` (un dossier par composant et par version ; le supprimer remet tout à zéro). Rien n'est installé sur le système, et IDEuh n'utilise jamais le `PATH` pour lancer ses serveurs.
 
-| Langage | Serveur                  | Runtime géré      | Téléchargement        |
-| ------- | ------------------------ | ----------------- | --------------------- |
-| PHP     | Intelephense 1.18.5      | Node.js 24.21.0   | ≈ 58 Mo + paquets npm |
-| C#      | csharp-ls 0.28.0         | .NET SDK 10.0.401 | ≈ 262 Mo              |
-| Java    | Eclipse JDT LS 1.61.0    | Temurin JRE 21    | ≈ 103 Mo              |
-| Kotlin  | Kotlin LSP (JetBrains)   | JBR embarqué      | ≈ 371 Mo              |
-| Rust    | rust-analyzer 2026-10-05 | aucun             | ≈ 14 Mo               |
+| Langage                 | Serveur                        | Runtime géré          | Téléchargement        |
+| ----------------------- | ------------------------------ | --------------------- | --------------------- |
+| PHP                     | Intelephense 1.18.5            | Node.js 24.21.0       | ≈ 58 Mo + paquets npm |
+| C#                      | csharp-ls 0.28.0               | .NET SDK 10.0.401     | ≈ 262 Mo              |
+| Java                    | Eclipse JDT LS 1.61.0          | Temurin JRE 21        | ≈ 103 Mo              |
+| Kotlin                  | Kotlin LSP (JetBrains)         | JBR embarqué          | ≈ 371 Mo              |
+| Rust                    | rust-analyzer 2026-10-05       | aucun                 | ≈ 14 Mo               |
+| TypeScript / JavaScript | TypeScript 7.0.2 (`tsc --lsp`) | aucun (binaire natif) | ≈ 10 Mo               |
 
 - À l'ouverture d'un fichier dont le support n'est pas installé, un bandeau **propose** l'installation (rien n'est téléchargé sans clic). Progression affichée ; empreintes SHA-256/512 vérifiées ; extraction dans un dossier temporaire puis bascule atomique.
 - npm (pour Intelephense) tourne avec le Node géré, un cache et des `npmrc` propres à IDEuh : la configuration npm de l'utilisateur n'est ni lue ni modifiée.
 - **Préférences > Langages** sépare ce qui est _géré par IDEuh_ (versions, tailles, installer / désinstaller) de ce qui est _détecté sur le système_ (information). Le serveur du système n'est utilisé que si on l'active pour ce langage (`[lsp.<langage>] use_system = true` dans `settings.toml`).
 - La chaîne d'outils **du projet** (cargo, Gradle, SDK Android…) reste celle de l'utilisateur ; IDEuh signale quand elle manque.
-- Installation aussi possible en console, avec exactement le même code : `ideuh --install <php|csharp|java|kotlin|rust>` (préparer une machine, scripts).
+- Installation aussi possible en console, avec exactement le même code : `ideuh --install <php|csharp|java|kotlin|rust|typescript>` (préparer une machine, scripts).
+- **TypeScript et JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`…) : serveur intégré au compilateur natif TypeScript 7 (Go), sans Node ni dépendance ; contexte du projet complet (`tsconfig.json`, `node_modules`). Diagnostics en mode « pull » (LSP 3.17), redemandés pour tous les fichiers ouverts à chaque modification. Le service TypeScript intégré à Monaco est désactivé : sans serveur, ces fichiers gardent la coloration seulement.
 - Particularités validées :
   - **C#** : csharp-ls charge la solution (`.sln`/`.slnx`) ou les `.csproj` via le MSBuild du SDK .NET géré ; les messages de Roslyn sont en français.
   - **Java** : jdtls importe Maven / Gradle ; un dossier de sources nu fonctionne aussi (« projet invisible »). Index par projet dans `toolchain/.state/jdtls/`.
@@ -197,6 +199,7 @@ Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.c
 
 ## Dépannage
 
+- **Fenêtre entièrement blanche en développement** (`ERROR: WebKit encountered an internal error … internallyFailedLoadTimerFired` dans la console) : le processus réseau de WebKitGTK a été tué et la page rechargée sans succès. Cause connue et corrigée : le worker TypeScript de Monaco, servi par Vite sous forme de 62 Mo de JavaScript à l'ouverture d'un fichier `.ts`. Si cela revenait, chercher un autre module énorme servi en dev (`curl -s -o /dev/null -w '%{size_download}' http://localhost:1420/<module>`). Une erreur de rendu, elle, affiche maintenant un écran d'erreur avec un bouton « Recharger » au lieu d'une page blanche.
 - **Terminal lent ou rendu cassé** : le rendu WebGL de xterm peut poser problème sous WebKitGTK. Désactiver `terminal.webgl` dans les préférences.
 - **Serveur de langage qui se comporte mal** : lancer avec `IDEUH_TRACE_LSP=1` pour afficher les messages échangés ; journal du serveur via l'indicateur d'état.
 - **Comportement étrange d'un programme dans un terminal** : lancer avec `IDEUH_TRACE_PTY=1` pour afficher sur la sortie d'erreur tout ce qu'IDEuh envoie aux process.

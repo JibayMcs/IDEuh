@@ -179,7 +179,24 @@ const RUST_ANALYZER: Component = Component {
     },
 };
 
-const COMPONENTS: [Component; 8] = [
+/// TypeScript 7 (compilateur natif en Go) : son serveur de langage est intégré
+/// (`tsc --lsp --stdio`). Binaire autonome : ni Node ni dépendance.
+const TYPESCRIPT: Component = Component {
+    id: "typescript",
+    name: "TypeScript",
+    version: "7.0.2",
+    kind: Kind::Server,
+    source: Source::Download {
+        url: "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz",
+        size: 9_669_334,
+        checksum: Checksum::Sha512(
+            "11875fd9c360eeb8025899f109d27e177577f4ef2285bdfb78702ed4b2bca00162ce04d06cf38aef31c75db3edf2b5f6e023aa3835de237b087f47c25c6ec7fc",
+        ),
+        archive: Archive::TarGz { strip: 1 },
+    },
+};
+
+const COMPONENTS: [Component; 9] = [
     NODE,
     INTELEPHENSE,
     DOTNET_SDK,
@@ -188,6 +205,7 @@ const COMPONENTS: [Component; 8] = [
     JDTLS,
     KOTLIN_LSP,
     RUST_ANALYZER,
+    TYPESCRIPT,
 ];
 
 fn component(id: &str) -> Result<&'static Component> {
@@ -217,7 +235,7 @@ pub struct Language {
     pub project_tools: &'static [ProjectTool],
 }
 
-pub const LANGUAGES: [Language; 5] = [
+pub const LANGUAGES: [Language; 6] = [
     Language {
         id: "php",
         name: "PHP",
@@ -266,6 +284,16 @@ pub const LANGUAGES: [Language; 5] = [
                 purpose: "bibliothèque standard (rust-src)",
             },
         ],
+    },
+    Language {
+        id: "typescript",
+        name: "TypeScript / JavaScript",
+        monaco: &["typescript", "javascript"],
+        components: &["typescript"],
+        // TypeScript 7 installé globalement (npm i -g typescript) ; les versions 6 et
+        // antérieures n'ont pas de serveur de langage intégré.
+        system_command: "tsc",
+        project_tools: &[],
     },
 ];
 

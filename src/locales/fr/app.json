@@ -12,5 +12,9 @@
     "tagline": "Éditeur + Git + terminal + Claude Code",
     "openFolder": "Ouvrir un dossier",
     "recent": "Récents"
+  },
+  "crash": {
+    "title": "Erreur inattendue dans l'interface",
+    "reload": "Recharger l'interface"
   }
 }

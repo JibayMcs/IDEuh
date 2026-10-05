@@ -6,7 +6,6 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import JsonWorker from "monaco-editor/language/json/json.worker.js?worker";
 import CssWorker from "monaco-editor/language/css/css.worker.js?worker";
 import HtmlWorker from "monaco-editor/language/html/html.worker.js?worker";
-import TsWorker from "monaco-editor/language/typescript/ts.worker.js?worker";
 
 self.MonacoEnvironment = {
   getWorker(_id: string, label: string) {
@@ -21,19 +20,43 @@ self.MonacoEnvironment = {
       case "handlebars":
       case "razor":
         return new HtmlWorker();
-      case "typescript":
-      case "javascript":
-        return new TsWorker();
       default:
         return new EditorWorker();
     }
   },
 };
 
-// Sans projet TS chargé (pas de LSP en V0.1), la validation sémantique ne produit que
-// des faux positifs (imports introuvables…). On garde la syntaxe seulement.
+/*
+ * Service TypeScript intégré à Monaco désactivé : TypeScript et JavaScript sont servis par le
+ * serveur de langage TypeScript 7 (géré par IDEuh, comme les autres langages). Son worker
+ * embarque tout le compilateur : en développement, Vite le sert sous forme de 62 Mo de
+ * JavaScript, que le processus réseau de WebKitGTK ne supporte pas (il est tué, la page est
+ * rechargée et reste blanche). Sans serveur actif, restent la coloration et l'éditeur.
+ */
+const off = Object.fromEntries(
+  [
+    "completionItems",
+    "hovers",
+    "documentSymbols",
+    "definitions",
+    "references",
+    "documentHighlights",
+    "rename",
+    "diagnostics",
+    "documentRangeFormattingEdits",
+    "signatureHelp",
+    "onTypeFormattingEdits",
+    "codeActions",
+    "inlayHints",
+  ].map((feature) => [feature, false]),
+);
 for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) {
-  defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+  defaults.setModeConfiguration(off);
+  defaults.setDiagnosticsOptions({
+    noSemanticValidation: true,
+    noSyntaxValidation: true,
+    noSuggestionDiagnostics: true,
+  });
 }
 
 // tsconfig, settings VS Code, etc. sont du JSON avec commentaires : pas d'erreur pour ça.

@@ -5,6 +5,10 @@ import "./styles/index.css";
 import App from "./App";
 import { loadSettings } from "./lib/settings";
 
+// Erreurs non rattrapées : visibles dans le terminal de `tauri dev` (Vite relaie la console).
+window.addEventListener("error", (e) => console.error("[ideuh] erreur non gérée", e.error ?? e.message));
+window.addEventListener("unhandledrejection", (e) => console.error("[ideuh] promesse rejetée", e.reason));
+
 // Réglages avant le premier rendu (thème, polices), et police chargée avant xterm
 // qui ne mesure les glyphes qu'une fois, à l'ouverture.
 await Promise.all([

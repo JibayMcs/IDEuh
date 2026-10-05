@@ -95,6 +95,9 @@ export class LanguageClient {
   private disposables: monaco.IDisposable[] = [];
   private opened = new Map<string, { model: monaco.editor.ITextModel; subs: monaco.IDisposable[] }>();
   private diagnostics = new Map<string, cv.LspDiagnostic[]>();
+  /** Diagnostics « pull » (LSP 3.17) : dernier résultat par document, et relance différée. */
+  private resultIds = new Map<string, string>();
+  private pullTimer: number | undefined;
   private watchers: RegExp[] = [];
   private progress = new Map<string | number, string>();
   private readonly owner: string;
@@ -167,6 +170,8 @@ export class LanguageClient {
   }
 
   private teardown() {
+    clearTimeout(this.pullTimer);
+    this.resultIds.clear();
     this.diagnostics.clear();
     this.host.clearDiagnostics();
     for (const d of this.disposables) d.dispose();
@@ -193,8 +198,14 @@ export class LanguageClient {
     const uri = cv.pathToUri(path);
     if (this.opened.has(uri)) return;
     this.conn.notify("textDocument/didOpen", {
-      textDocument: { uri, languageId: this.def.id, version: model.getVersionId(), text: model.getValue() },
+      textDocument: {
+        uri,
+        languageId: documentLanguageId(this.def, path),
+        version: model.getVersionId(),
+        text: model.getValue(),
+      },
     });
+    this.pullSoon();
     const subs = [
       model.onDidChangeContent((e) => {
         const kind = this.syncKind();
@@ -207,16 +218,51 @@ export class LanguageClient {
           textDocument: { uri, version: model.getVersionId() },
           contentChanges,
         });
+        this.pullSoon();
       }),
       model.onWillDispose(() => {
         subs.forEach((s) => s.dispose());
         this.opened.delete(uri);
+        this.resultIds.delete(uri);
         this.conn.notify("textDocument/didClose", { textDocument: { uri } });
       }),
     ];
     this.opened.set(uri, { model, subs });
     const known = this.diagnostics.get(path);
     if (known) monaco.editor.setModelMarkers(model, this.owner, known.map(cv.toMarker));
+  }
+
+  private applyDiagnostics(uri: string, diagnostics: cv.LspDiagnostic[]) {
+    const path = cv.uriToPath(uri);
+    this.diagnostics.set(path, diagnostics);
+    this.host.diagnostics(path, diagnostics);
+    const model = monaco.editor.getModel(monaco.Uri.file(path));
+    if (model) monaco.editor.setModelMarkers(model, this.owner, diagnostics.map(cv.toMarker));
+  }
+
+  /**
+   * Diagnostics « pull » (LSP 3.17, ex. TypeScript 7) : le client les demande. Après une
+   * ouverture ou une frappe, on redemande ceux de tous les documents ouverts : une erreur
+   * peut dépendre d'un autre fichier (`interFileDependencies`).
+   */
+  private pullSoon(delay = 250) {
+    if (!this.caps.diagnosticProvider) return;
+    clearTimeout(this.pullTimer);
+    this.pullTimer = window.setTimeout(() => {
+      for (const uri of this.opened.keys()) void this.pull(uri);
+    }, delay);
+  }
+
+  private async pull(uri: string) {
+    const provider = this.caps.diagnosticProvider;
+    const r: { kind: "full" | "unchanged"; items?: cv.LspDiagnostic[]; resultId?: string } | null = await this.req(
+      "textDocument/diagnostic",
+      { textDocument: { uri }, identifier: provider?.identifier, previousResultId: this.resultIds.get(uri) },
+    );
+    // Document fermé entre-temps, serveur arrêté, ou réponse « rien de neuf ».
+    if (!r || !this.opened.has(uri)) return;
+    if (r.resultId) this.resultIds.set(uri, r.resultId);
+    if (r.kind === "full") this.applyDiagnostics(uri, r.items ?? []);
   }
 
   /** Recherche de symboles dans tout le projet (`workspace/symbol`). */
@@ -248,6 +294,7 @@ export class LanguageClient {
       textDocument: { uri },
       text: typeof save === "object" && save.includeText ? doc.model.getValue() : undefined,
     });
+    this.pullSoon(0);
   }
 
   /** Fichiers modifiés sur disque hors de l'éditeur (Claude, git…) : on prévient le serveur. */
@@ -269,12 +316,13 @@ export class LanguageClient {
 
   private registerServerHandlers() {
     const c = this.conn;
-    c.onNotification("textDocument/publishDiagnostics", (p: { uri: string; diagnostics: cv.LspDiagnostic[] }) => {
-      const path = cv.uriToPath(p.uri);
-      this.diagnostics.set(path, p.diagnostics);
-      this.host.diagnostics(path, p.diagnostics);
-      const model = monaco.editor.getModel(monaco.Uri.file(path));
-      if (model) monaco.editor.setModelMarkers(model, this.owner, p.diagnostics.map(cv.toMarker));
+    c.onNotification("textDocument/publishDiagnostics", (p: { uri: string; diagnostics: cv.LspDiagnostic[] }) =>
+      this.applyDiagnostics(p.uri, p.diagnostics),
+    );
+    // Diagnostics « pull » : le serveur signale qu'ils ont changé (projet rechargé…).
+    c.onRequest("workspace/diagnostic/refresh", () => {
+      this.pullSoon(0);
+      return null;
     });
     c.onNotification("window/showMessage", (p: { type: number; message: string }) => {
       if (p.type <= 2) this.host.notify(t("lsp.status.serverMessage", { server: this.def.name, message: p.message }));
@@ -805,6 +853,7 @@ const CLIENT_CAPABILITIES = {
     didChangeWatchedFiles: { dynamicRegistration: true, relativePatternSupport: false },
     executeCommand: { dynamicRegistration: false },
     symbol: { dynamicRegistration: false },
+    diagnostics: { refreshSupport: true },
   },
   textDocument: {
     synchronization: { dynamicRegistration: false, didSave: true, willSave: false, willSaveWaitUntil: false },
@@ -864,5 +913,19 @@ const CLIENT_CAPABILITIES = {
       },
     },
     publishDiagnostics: { relatedInformation: false, tagSupport: { valueSet: [1, 2] }, versionSupport: false },
+    diagnostic: { dynamicRegistration: false, relatedDocumentSupport: false },
   },
 };
+
+/**
+ * Identifiant de langage LSP d'un document : celui du serveur, sauf pour TypeScript et
+ * JavaScript, où il dit au serveur si le fichier contient du JSX (sinon `.tsx` est en erreur).
+ */
+export function documentLanguageId(def: LanguageDef, path: string): string {
+  if (def.id !== "typescript") return def.id;
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  if (ext === "tsx") return "typescriptreact";
+  if (ext === "jsx") return "javascriptreact";
+  if (ext === "js" || ext === "mjs" || ext === "cjs") return "javascript";
+  return "typescript";
+}

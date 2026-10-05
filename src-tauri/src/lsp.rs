@@ -166,6 +166,14 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
                 }),
             }
         }
+        "typescript" => Launch {
+            program: toolchain::installed_path("typescript", "lib/tsc")?,
+            args: vec![os("--lsp"), os("--stdio")],
+            env: vec![("PATH", path(&[]))],
+            server: "TypeScript 7".into(),
+            managed: true,
+            init: serde_json::Value::Null,
+        },
         "csharp" => {
             let dotnet = toolchain::installed_path("dotnet-sdk", "")?;
             Launch {
@@ -231,6 +239,7 @@ fn system_launch(lang: &Language, root: &Path, configured: &str) -> Result<Launc
     };
     let args = match lang.id {
         "php" | "kotlin" => vec![os("--stdio")],
+        "typescript" => vec![os("--lsp"), os("--stdio")],
         "java" => vec![os("-data"), project_state("jdtls-system", root)?.into()],
         _ => vec![],
     };

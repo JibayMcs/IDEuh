@@ -1,4 +1,4 @@
-import { onMount, Show } from "solid-js";
+import { ErrorBoundary, onMount, Show } from "solid-js";
 import ContextMenuHost from "./components/ContextMenu";
 import Preferences from "./components/Preferences";
 import QuickOpen from "./components/QuickOpen";
@@ -10,6 +10,7 @@ import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
 import { initLayout } from "./lib/layout";
 import { openProject } from "./lib/project";
+import { t } from "./lib/i18n";
 import { setState, state } from "./lib/store";
 
 export default function App() {
@@ -24,10 +25,13 @@ export default function App() {
   return (
     <div class="app">
       <TitleBar />
-      {/* `keyed` : changer de projet remonte tout l'espace de travail (terminaux relancés dans le bon dossier). */}
-      <Show when={state.project?.root} keyed fallback={<Welcome />}>
-        {(_root) => <Workbench />}
-      </Show>
+      {/* Une erreur de rendu ne doit pas effacer toute l'interface (écran blanc) : on l'affiche. */}
+      <ErrorBoundary fallback={(err) => <Crash error={err} />}>
+        {/* `keyed` : changer de projet remonte tout l'espace de travail (terminaux relancés dans le bon dossier). */}
+        <Show when={state.project?.root} keyed fallback={<Welcome />}>
+          {(_root) => <Workbench />}
+        </Show>
+      </ErrorBoundary>
       <Preferences />
       <ContextMenuHost />
       <QuickOpen />
@@ -38,6 +42,21 @@ export default function App() {
           {state.toast}
         </div>
       </Show>
+    </div>
+  );
+}
+
+/** Erreur inattendue dans l'espace de travail : message, pile et rechargement. */
+function Crash(props: { error: unknown }) {
+  const err = props.error instanceof Error ? props.error : new Error(String(props.error));
+  console.error("[ideuh] erreur de rendu", err);
+  return (
+    <div class="crash">
+      <h2>{t("app.crash.title")}</h2>
+      <pre>{`${err.message}\n\n${err.stack ?? ""}`}</pre>
+      <button class="primary" onClick={() => location.reload()}>
+        {t("app.crash.reload")}
+      </button>
     </div>
   );
 }

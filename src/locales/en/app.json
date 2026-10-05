@@ -12,5 +12,9 @@
     "tagline": "Editor + Git + terminal + Claude Code",
     "openFolder": "Open Folder",
     "recent": "Recent"
+  },
+  "crash": {
+    "title": "Unexpected interface error",
+    "reload": "Reload interface"
   }
 }
