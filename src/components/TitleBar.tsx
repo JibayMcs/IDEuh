@@ -15,6 +15,7 @@ import {
 } from "../lib/store";
 import BranchMenu from "./BranchMenu";
 import McpStatus from "./McpStatus";
+import UsageBadge from "./UsageBadge";
 import { openPreferences } from "./Preferences";
 
 const appWindow = getCurrentWindow();
@@ -208,6 +209,7 @@ export default function TitleBar() {
       </div>
 
       <div class="titlebar-right" data-tauri-drag-region>
+        <UsageBadge />
         <Show when={state.project}>
           <McpStatus />
         </Show>

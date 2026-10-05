@@ -90,6 +90,10 @@ export default function Terminal(props: TerminalProps) {
   let started = false;
   let spawnedAt = 0;
   let disposed = false;
+  /** Taille connue du PTY : xterm peut changer de taille pendant le lancement (attente du
+   *  backend), et un programme plein écran comme Claude qui se croit dans une autre taille
+   *  redessine au mauvais endroit (lignes dupliquées, texte mélangé à chaque frappe). */
+  let ptySize = "";
   /** Terminal ouvert (l'hôte doit être dans le document pour mesurer la police). */
   const [ready, setReady] = createSignal(false);
   let teardown: (() => void) | undefined;
@@ -100,6 +104,8 @@ export default function Terminal(props: TerminalProps) {
     try {
       const cmd = await props.command();
       if (disposed) return;
+      fitNow();
+      const size = `${term.cols}x${term.rows}`;
       const id = await api.ptySpawn(
         { program: cmd.program, args: cmd.args ?? [], cwd: props.cwd, cols: term.cols, rows: term.rows },
         (ev) => {
@@ -120,6 +126,9 @@ export default function Terminal(props: TerminalProps) {
       }
       ptyId = id;
       spawnedAt = Date.now();
+      ptySize = size;
+      // Redimensionné pendant le lancement : on rattrape tout de suite.
+      syncPtySize();
     } catch (e) {
       exited = true;
       term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n\x1b[90m[Entrée pour réessayer]\x1b[0m\r\n`);
@@ -127,14 +136,19 @@ export default function Terminal(props: TerminalProps) {
     }
   }
 
+  function syncPtySize() {
+    const size = `${term.cols}x${term.rows}`;
+    if (ptyId != null && size !== ptySize) {
+      ptySize = size;
+      void api.ptyResize(ptyId, term.cols, term.rows);
+    }
+  }
+
   function fitNow() {
     // Un panneau masqué (display: none) a une taille nulle : rien à ajuster.
     if (!host.offsetWidth || !host.offsetHeight) return;
-    const before = `${term.cols}x${term.rows}`;
     fit.fit();
-    if (ptyId != null && before !== `${term.cols}x${term.rows}`) {
-      void api.ptyResize(ptyId, term.cols, term.rows);
-    }
+    syncPtySize();
     // Le rendu WebGL vide son canevas au redimensionnement (ou quand le panneau change de
     // zone) et n'attend que la prochaine sortie pour redessiner : on force le rendu.
     // Après le redimensionnement du canevas, qui a lieu à l'image suivante.

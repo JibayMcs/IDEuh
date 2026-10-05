@@ -125,6 +125,18 @@ export interface CustomCommand {
   kind: "skill" | "command";
 }
 
+export interface UsageLimit {
+  label: string;
+  percent: number;
+  resets: string | null;
+}
+
+export interface Usage {
+  plan: string;
+  limits: UsageLimit[];
+  details: string;
+}
+
 export type PtyEvent = { event: "output"; data: string } | { event: "exit"; data: { code: number | null } };
 
 export interface SpawnRequest {
@@ -196,6 +208,7 @@ export const api = {
   conversationsList: (root: string) => invoke<Conversation[]>("conversations_list", { root }),
   conversationCreate: (root: string, title?: string) => invoke<string>("conversation_create", { root, title }),
   conversationLaunch: (root: string, id: string) => invoke<LaunchSpec>("conversation_launch", { root, id }),
+  claudeUsage: () => invoke<Usage>("claude_usage"),
   mcpList: (root: string) => invoke<McpServer[]>("mcp_list", { root }),
   customCommands: (root: string) => invoke<CustomCommand[]>("claude_custom_commands", { root }),
   conversationRename: (root: string, id: string, title: string) =>

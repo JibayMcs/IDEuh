@@ -85,7 +85,7 @@ fn claude_command(binary: &str, root: &Path) -> Command {
     cmd
 }
 
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String> {
+fn run_with_timeout(mut cmd: Command, timeout: Duration, what: &str) -> Result<String> {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -105,7 +105,7 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String> {
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::msg("claude mcp list : pas de réponse au bout de 60 s"));
+            return Err(Error::msg(format!("{what} : pas de réponse au bout de {} s", timeout.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -115,7 +115,7 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String> {
         if let Some(mut e) = child.stderr.take() {
             let _ = e.read_to_string(&mut err);
         }
-        return Err(Error::msg(format!("claude mcp list : {}", err.trim())));
+        return Err(Error::msg(format!("{what} : {}", err.trim())));
     }
     Ok(out)
 }
@@ -132,7 +132,90 @@ pub async fn mcp_list(
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = claude_command(&binary, &root);
         cmd.args(["mcp", "list"]);
-        run_with_timeout(cmd, MCP_LIST_TIMEOUT).map(|out| parse_mcp_list(&out))
+        run_with_timeout(cmd, MCP_LIST_TIMEOUT, "claude mcp list").map(|out| parse_mcp_list(&out))
+    })
+    .await
+    .map_err(|e| Error::msg(e.to_string()))?
+}
+
+// ---------------------------------------------------------------------------
+// Quota de l'abonnement (`/usage`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLimit {
+    /// Libellé de Claude : « Current session », « Current week (all models) »…
+    pub label: String,
+    pub percent: u32,
+    /// Échéance telle qu'écrite par Claude (« Oct 5, 1:49pm (Europe/Paris) »).
+    pub resets: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Première ligne (abonnement ou clé d'API).
+    pub plan: String,
+    pub limits: Vec<UsageLimit>,
+    /// Le reste du texte (« What's contributing to your limits usage? »…).
+    pub details: String,
+}
+
+/// `Current session: 48% used · resets Oct 5, 1:49pm (Europe/Paris)`.
+fn parse_usage_line(line: &str) -> Option<UsageLimit> {
+    let (label, rest) = line.split_once(": ")?;
+    let (percent, rest) = rest.split_once("% used")?;
+    let percent = percent.trim().parse::<f32>().ok()?.round() as u32;
+    let resets = rest
+        .split_once("resets ")
+        .map(|(_, r)| r.trim().to_string())
+        .filter(|r| !r.is_empty());
+    Some(UsageLimit {
+        label: label.trim().to_string(),
+        percent,
+        resets,
+    })
+}
+
+pub fn parse_usage(text: &str) -> Usage {
+    let mut usage = Usage::default();
+    let mut details = Vec::new();
+    for line in text.lines() {
+        if let Some(limit) = parse_usage_line(line) {
+            usage.limits.push(limit);
+        } else if usage.plan.is_empty() && !line.trim().is_empty() && usage.limits.is_empty() {
+            usage.plan = line.trim().to_string();
+        } else if !usage.limits.is_empty() {
+            details.push(line);
+        }
+    }
+    usage.details = details.join("\n").trim().to_string();
+    usage
+}
+
+/// Quota de l'abonnement, comme `/usage` dans Claude : `claude -p "/usage"` exécute la
+/// commande localement (aucune requête au modèle, aucun coût) en ≈ 1 s, sans transcript.
+#[tauri::command]
+pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -> Result<Usage> {
+    let binary = settings.get().claude.binary;
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let mut cmd = claude_command(&binary, &home);
+        cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
+            .args(["--strict-mcp-config", "--setting-sources", ""]);
+        let out = run_with_timeout(cmd, Duration::from_secs(30), "claude /usage")?;
+        let json: serde_json::Value = serde_json::from_str(out.trim())
+            .map_err(|_| Error::msg(format!("claude /usage : réponse inattendue : {}", out.chars().take(200).collect::<String>())))?;
+        let text = json.get("result").and_then(|r| r.as_str()).unwrap_or_default();
+        if json.get("is_error").and_then(|e| e.as_bool()) == Some(true) {
+            return Err(Error::msg(format!("claude /usage : {text}")));
+        }
+        let usage = parse_usage(text);
+        if usage.limits.is_empty() {
+            return Err(Error::msg(format!("claude /usage : aucune limite trouvée ({})", text.lines().next().unwrap_or(""))));
+        }
+        Ok(usage)
     })
     .await
     .map_err(|e| Error::msg(e.to_string()))?
@@ -322,6 +405,25 @@ mod tests {
         assert!(list[2].detail.starts_with("Failed to connect — CONNECTION_CLOSED"));
         assert_eq!(list[3].state, McpState::NeedsAuth);
         assert_eq!(list[3].target, "https://oi.example/api/mcp (HTTP)");
+    }
+
+    #[test]
+    fn parses_usage() {
+        let text = "You are currently using your subscription to power your Claude Code usage\n\n\
+            Current session: 48% used · resets Oct 5, 1:49pm (Europe/Paris)\n\
+            Current week (all models): 28% used · resets Oct 5, 1:59pm (Europe/Paris)\n\
+            Current week (Fable): 43.6% used\n\n\
+            What's contributing to your limits usage?\n  93% of your usage was at >150k context\n";
+        let u = parse_usage(text);
+        assert!(u.plan.starts_with("You are currently using your subscription"));
+        assert_eq!(u.limits.len(), 3);
+        assert_eq!(u.limits[0].label, "Current session");
+        assert_eq!(u.limits[0].percent, 48);
+        assert_eq!(u.limits[0].resets.as_deref(), Some("Oct 5, 1:49pm (Europe/Paris)"));
+        assert_eq!(u.limits[2].percent, 44);
+        assert_eq!(u.limits[2].resets, None);
+        assert!(u.details.starts_with("What's contributing"));
+        assert!(u.details.contains(">150k context"));
     }
 
     #[test]
