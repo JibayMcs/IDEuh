@@ -194,6 +194,31 @@ impl Default for Git {
     }
 }
 
+/// Tâches parallèles : vérification et réparation, relecture.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tasks {
+    /// Lancer les gates quand l'agent d'une tâche termine son tour.
+    pub auto_verify: bool,
+    /// En cas d'échec, transmettre le rapport à l'agent pour qu'il corrige.
+    pub auto_repair: bool,
+    /// Tentatives de réparation automatiques avant de rendre la main.
+    pub max_attempts: u32,
+    /// Vérifications simultanées (builds et tests sont lourds).
+    pub parallel_gates: u32,
+}
+
+impl Default for Tasks {
+    fn default() -> Self {
+        Self {
+            auto_verify: true,
+            auto_repair: true,
+            max_attempts: 3,
+            parallel_gates: 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Files {
@@ -211,6 +236,7 @@ pub struct Settings {
     pub claude: Claude,
     pub security: Security,
     pub git: Git,
+    pub tasks: Tasks,
     pub files: Files,
     /// Analyse du code : quand les serveurs de langage tournent.
     pub analysis: Analysis,
@@ -439,6 +465,16 @@ bypass_permissions = {bypass}
 commit_model = {commit_model}
 commit_prompt = {commit_prompt}
 
+[tasks]
+# Tâches parallèles : vérifications (gates de .ideuh/gates.toml) lancées quand l'agent
+# termine son tour, et rapport transmis à l'agent en cas d'échec, au plus max_attempts
+# fois avant de vous rendre la main.
+auto_verify = {auto_verify}
+auto_repair = {auto_repair}
+max_attempts = {max_attempts}
+# Vérifications simultanées, toutes tâches confondues
+parallel_gates = {parallel_gates}
+
 [analysis]
 # Serveurs de langage (diagnostics, complétion, indexation) :
 #   "on-demand" = démarrés seulement quand vous cliquez ou tapez dans un fichier
@@ -477,6 +513,10 @@ watch_exclude = [{excludes}]
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),
+        auto_verify = s.tasks.auto_verify,
+        auto_repair = s.tasks.auto_repair,
+        max_attempts = s.tasks.max_attempts,
+        parallel_gates = s.tasks.parallel_gates,
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",

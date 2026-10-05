@@ -86,6 +86,14 @@ pub struct Output {
     pub stderr: String,
 }
 
+/// Processus terminé, avec ou sans succès (voir [`Run::finish`]).
+pub struct Finished {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
 /// Options d'un lancement : `what` nomme la commande dans les messages d'erreur.
 pub struct Run<'a> {
     pub what: &'a str,
@@ -118,7 +126,33 @@ impl<'a> Run<'a> {
     /// (`setsid`) : ssh, git ou claude ne peuvent pas rester bloqués à demander un mot de
     /// passe. Au-delà du délai, tout son groupe est tué. Une sortie en erreur donne les
     /// dernières lignes de stderr (ou de stdout), celles qui portent l'essentiel.
-    pub fn exec(self, mut cmd: Command) -> Result<Output> {
+    pub fn exec(self, cmd: Command) -> Result<Output> {
+        let what = self.what;
+        let f = self.finish(cmd)?;
+        if f.success {
+            return Ok(Output {
+                stdout: f.stdout,
+                stderr: f.stderr,
+            });
+        }
+        let text = if f.stderr.trim().is_empty() {
+            &f.stdout
+        } else {
+            &f.stderr
+        };
+        let lines: Vec<&str> = text.trim().lines().collect();
+        let tail = lines[lines.len().saturating_sub(12)..].join("\n");
+        let status = f.code.map_or("interrompu".to_string(), |c| format!("code {c}"));
+        Err(Error::msg(format!(
+            "{what} : {}",
+            if tail.is_empty() { status } else { tail }
+        )))
+    }
+
+    /// Comme [`Run::exec`], mais une sortie en erreur n'en est pas une : le code et toute la
+    /// sortie sont rendus (vérifications des tâches). Délai dépassé et annulation restent
+    /// des erreurs.
+    pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         cmd.stdin(if self.stdin.is_some() {
             Stdio::piped()
@@ -177,27 +211,15 @@ impl<'a> Run<'a> {
         };
         let cancelled = self.cancel.is_some_and(Cancel::finished);
         let status = status?;
-        let output = Output {
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
-        };
-        if status.success() {
-            return Ok(output);
-        }
-        if cancelled {
+        if cancelled && !status.success() {
             return Err(Error::msg("annulé"));
         }
-        let text = if output.stderr.trim().is_empty() {
-            &output.stdout
-        } else {
-            &output.stderr
-        };
-        let lines: Vec<&str> = text.trim().lines().collect();
-        let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-        Err(Error::msg(format!(
-            "{what} : {}",
-            if tail.is_empty() { status.to_string() } else { tail }
-        )))
+        Ok(Finished {
+            success: status.success(),
+            code: status.code(),
+            stdout: out.join().unwrap_or_default(),
+            stderr: err.join().unwrap_or_default(),
+        })
     }
 }
 
@@ -229,6 +251,16 @@ mod tests {
             .to_string();
         assert!(err.starts_with("essai : "), "{err}");
         assert!(err.ends_with("erreur finale"), "{err}");
+    }
+
+    #[test]
+    fn finish_keeps_failures() {
+        let f = Run::new("essai", Duration::from_secs(5))
+            .finish(sh("echo sortie; echo erreur >&2; exit 3"))
+            .unwrap();
+        assert!(!f.success);
+        assert_eq!(f.code, Some(3));
+        assert_eq!((f.stdout.as_str(), f.stderr.as_str()), ("sortie\n", "erreur\n"));
     }
 
     #[test]

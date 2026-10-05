@@ -1,16 +1,21 @@
 /* @refresh reload */
 // Tâches parallèles (palier 1 de l'orchestrateur) : chacune a sa branche `agent/<slug>`, son
 // worktree dans `.agent-worktrees/` et sa session Claude, ouverte dans le panneau Claude.
+// Palier 2 : vérification par les gates quand l'agent termine son tour, et réparation (le
+// rapport lui est transmis, quelques tentatives, puis la main revient à l'utilisateur).
 import { createRoot, createEffect, on } from "solid-js";
-import { reconcile } from "solid-js/store";
+import { createStore, reconcile } from "solid-js/store";
+import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type Autonomy, type NewTask, type TaskInfo } from "./api";
-import { claudeStatus } from "./claude";
+import { claudeStatus, submitToClaude } from "./claude";
 import { closeClaude, openClaude } from "./conversations";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
 import { addTerminal, closeTerminal, refreshGit } from "./project";
+import { settings } from "./settings";
 import { notify, reportError, setState, state, tabId } from "./store";
+import { openFile } from "./tabs";
 
 let loaded: Promise<void> | null = null;
 
@@ -185,3 +190,97 @@ export async function removeTask(task: TaskInfo) {
   }
   await refreshTasks();
 }
+
+// ---------------------------------------------------------------------------
+// Vérification (gates) et réparation
+// ---------------------------------------------------------------------------
+
+/** Vérifications en cours : gate qui tourne, par tâche. */
+export const [gateRun, setGateRun] = createStore<Record<string, string | undefined>>({});
+
+listen<{ taskId: string; gate: string | null }>("tasks:gate", ({ payload }) =>
+  setGateRun(payload.taskId, payload.gate ?? undefined),
+);
+
+/**
+ * Lance les gates dans le worktree de la tâche. `auto` : déclenchée par la fin d'un tour de
+ * l'agent (sautée si rien n'a changé) ; `repair` : en cas d'échec, le rapport part à l'agent.
+ */
+export async function verifyTask(task: TaskInfo, opts: { auto?: boolean; repair?: boolean } = {}) {
+  const root = state.project?.root;
+  if (!root || gateRun[task.id] !== undefined) return;
+  setGateRun(task.id, "…");
+  try {
+    const out = await api.taskVerify(root, task.id, { auto: !!opts.auto, repair: !!opts.repair });
+    if (out.skipped) return;
+    const failed = out.results.filter((r) => !r.passed).map((r) => r.name);
+    if (out.passed) {
+      notify(t("tasks.verify.passed", { title: task.title, count: out.results.length }), "info");
+    } else if (out.repair) {
+      submitToClaude(task.sessionId, out.repair);
+      notify(
+        t("tasks.verify.repairSent", {
+          title: task.title,
+          gates: failed.join(", "),
+          attempt: out.attempts,
+          max: out.maxAttempts,
+        }),
+        "info",
+      );
+    } else if (out.needsHuman) {
+      notify(t("tasks.verify.needsHuman", { title: task.title, max: out.maxAttempts }));
+    } else {
+      notify(t("tasks.verify.failed", { title: task.title, gates: failed.join(", ") }));
+    }
+  } catch (e) {
+    if (String(e) !== "annulé") reportError(e);
+  } finally {
+    setGateRun(task.id, undefined);
+    await refreshTasks();
+  }
+}
+
+export const cancelVerify = (task: TaskInfo) => void api.taskVerifyCancel(task.id);
+
+/** Transmet le rapport de la dernière vérification en échec à l'agent (à la demande). */
+export async function requestRepair(task: TaskInfo) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const message = await api.taskRepairMessage(root, task.id);
+    openTaskSession(task);
+    submitToClaude(task.sessionId, message);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Décision humaine : tentatives remises à zéro, nouvelle vérification avec réparation. */
+export async function retryTask(task: TaskInfo) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    await api.taskRetry(root, task.id);
+    await verifyTask(task, { repair: true });
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Ouvre `.ideuh/gates.toml`, créé d'après la détection s'il n'existait pas. */
+export async function editGates() {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    openFile(await api.gatesEdit(root));
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+// L'agent d'une tâche a fini son tour : vérification automatique (et réparation au besoin).
+listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
+  if (payload.event !== "Stop" || !settings.tasks.autoVerify) return;
+  const task = taskBySession(payload.sessionId);
+  if (task?.exists) void verifyTask(task, { auto: true, repair: settings.tasks.autoRepair });
+});

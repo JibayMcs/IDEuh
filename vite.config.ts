@@ -18,6 +18,9 @@ export default defineConfig(() => ({
     chunkSizeWarningLimit: 8000, // Monaco pèse plusieurs Mo, c'est attendu.
   },
   worker: { format: "es" as const },
+  // Seule page de l'application : sans ça, Vite explore aussi les autres .html du dépôt
+  // (graphify-out/graph.html…) pour pré-optimiser leurs dépendances.
+  optimizeDeps: { entries: ["index.html"] },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

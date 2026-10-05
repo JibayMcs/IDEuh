@@ -10,7 +10,8 @@
     "security": "Security",
     "git": "Git",
     "files": "Files",
-    "languages": "Languages"
+    "languages": "Languages",
+    "tasks": "Tasks"
   },
   "appearance": {
     "theme": "Theme",
@@ -91,5 +92,15 @@
     "missingTools": "Project tools not found (install them yourself, they depend on the project):",
     "uninstallTitle": "Uninstall {name} support?",
     "uninstallMessage": "The {name} server and any runtimes no other language uses will be removed from the IDEuh toolbox."
+  },
+  "tasks": {
+    "autoVerify": "Verify automatically",
+    "autoVerifyHint": "Run the gates when a task's agent finishes its turn (nothing reruns if the work hasn't changed).",
+    "autoRepair": "Repair by the agent",
+    "autoRepairHint": "On failure, send the report to the agent so it fixes the problem.",
+    "maxAttempts": "Repair attempts",
+    "maxAttemptsHint": "Beyond that, the decision is yours.",
+    "parallelGates": "Simultaneous checks",
+    "parallelGatesHint": "Across all tasks: builds and tests are heavy."
   }
 }

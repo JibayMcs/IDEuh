@@ -177,6 +177,54 @@ export interface TaskInfo {
   ahead: number;
   merged: boolean;
   started: boolean;
+  /** Tentatives de réparation après une vérification en échec. */
+  attempts: number;
+  /** Tentatives épuisées : la suite revient à l'utilisateur. */
+  needsHuman: boolean;
+  verification: VerifySummary | null;
+}
+
+export interface VerifySummary {
+  at: number;
+  passed: boolean;
+  failed: string[];
+  /** Le worktree n'a pas bougé depuis la vérification. */
+  current: boolean;
+}
+
+export interface Gate {
+  name: string;
+  command: string;
+  dir: string;
+  timeout: number;
+  enabled: boolean;
+}
+
+export interface GatesConfig {
+  gates: Gate[];
+  path: string;
+  /** `.ideuh/gates.toml` existe ; sinon gates détectées. */
+  fromFile: boolean;
+}
+
+export interface GateResult {
+  name: string;
+  command: string;
+  passed: boolean;
+  code: number | null;
+  durationMs: number;
+  output: string;
+}
+
+export interface VerifyOutcome {
+  skipped: boolean;
+  passed: boolean;
+  results: GateResult[];
+  attempts: number;
+  maxAttempts: number;
+  /** Message pour l'agent (rapport écrit dans son worktree). */
+  repair: string | null;
+  needsHuman: boolean;
 }
 
 export interface NewTask {
@@ -268,6 +316,15 @@ export const api = {
   taskLaunch: (root: string, id: string) => invoke<TaskLaunch>("task_launch", { root, id }),
   taskMerge: (root: string, id: string) => invoke<string>("task_merge", { root, id }),
   taskRemove: (root: string, id: string, force: boolean) => invoke<void>("task_remove", { root, id, force }),
+  taskVerify: (root: string, id: string, options: { auto: boolean; repair: boolean }) =>
+    invoke<VerifyOutcome>("task_verify", { root, id, options }),
+  taskVerifyCancel: (id: string) => invoke<void>("task_verify_cancel", { id }),
+  taskVerification: (root: string, id: string) =>
+    invoke<{ at: number; passed: boolean; results: GateResult[] } | null>("task_verification", { root, id }),
+  taskRepairMessage: (root: string, id: string) => invoke<string>("task_repair_message", { root, id }),
+  taskRetry: (root: string, id: string) => invoke<void>("task_retry", { root, id }),
+  gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
+  gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
 };
 
 export function basename(path: string): string {

@@ -2,6 +2,7 @@ mod claude_cli;
 mod conversations;
 mod error;
 mod fs;
+mod gates;
 mod git;
 mod git_cli;
 mod guard;
@@ -124,6 +125,13 @@ pub fn run() {
             tasks::task_launch,
             tasks::task_merge,
             tasks::task_remove,
+            tasks::task_verify,
+            tasks::task_verify_cancel,
+            tasks::task_verification,
+            tasks::task_repair_message,
+            tasks::task_retry,
+            tasks::gates_config,
+            tasks::gates_edit,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage de l'application")

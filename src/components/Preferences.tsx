@@ -11,6 +11,7 @@ import {
 import { t } from "../lib/i18n";
 import { reportError, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
+import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
 
 const [open, setOpen] = createSignal(false);
@@ -89,7 +90,17 @@ function PreferencesDialog() {
   onMount(() => window.addEventListener("keydown", onKey));
   onCleanup(() => window.removeEventListener("keydown", onKey));
 
-  const sections = ["appearance", "editor", "terminal", "claude", "security", "git", "files", "languages"] as const;
+  const sections = [
+    "appearance",
+    "editor",
+    "terminal",
+    "claude",
+    "security",
+    "git",
+    "tasks",
+    "files",
+    "languages",
+  ] as const;
 
   return (
     <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
@@ -318,6 +329,54 @@ function PreferencesDialog() {
                   {t("prefs.git.resetPrompt")}
                 </button>
               </div>
+            </Show>
+
+            <Show when={section() === "tasks"}>
+              <Row label={t("prefs.tasks.autoVerify")} hint={t("prefs.tasks.autoVerifyHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.autoVerify}
+                  onChange={(e) => setDraft("tasks", "autoVerify", e.currentTarget.checked)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.autoRepair")} hint={t("prefs.tasks.autoRepairHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.autoRepair}
+                  onChange={(e) => setDraft("tasks", "autoRepair", e.currentTarget.checked)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.maxAttempts")} hint={t("prefs.tasks.maxAttemptsHint")}>
+                <input
+                  type="number"
+                  min="1"
+                  max="10"
+                  value={draft.tasks.maxAttempts}
+                  onInput={(e) => setDraft("tasks", "maxAttempts", num(e.currentTarget.value, 3))}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.parallelGates")} hint={t("prefs.tasks.parallelGatesHint")}>
+                <input
+                  type="number"
+                  min="1"
+                  max="8"
+                  value={draft.tasks.parallelGates}
+                  onInput={(e) => setDraft("tasks", "parallelGates", num(e.currentTarget.value, 2))}
+                />
+              </Row>
+              <Show when={state.project}>
+                <div class="pref-block">
+                  <button
+                    class="link-btn"
+                    onClick={() => {
+                      setOpen(false);
+                      void editGates();
+                    }}
+                  >
+                    {t("tasks.gates.edit")}
+                  </button>
+                </div>
+              </Show>
             </Show>
 
             <Show when={section() === "languages"}>

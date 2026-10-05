@@ -28,6 +28,8 @@ export interface Settings {
   security: { bypassPermissions: boolean };
   /** Messages de commit générés par Claude : modèle et consignes. */
   git: { commitModel: string; commitPrompt: string };
+  /** Tâches parallèles : vérification automatique et réparation par l'agent. */
+  tasks: { autoVerify: boolean; autoRepair: boolean; maxAttempts: number; parallelGates: number };
   files: { watchExclude: string[] };
   /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
   analysis: { mode: AnalysisMode; idleStopMinutes: number };
@@ -66,6 +68,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   lsp: {},
   security: { bypassPermissions: false },
   git: { commitModel: "sonnet", commitPrompt: "" },
+  tasks: { autoVerify: true, autoRepair: true, maxAttempts: 3, parallelGates: 2 },
   files: { watchExclude: [] },
   analysis: { mode: "on-demand", idleStopMinutes: 15 },
 });

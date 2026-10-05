@@ -151,6 +151,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `guard.rs` : garde-fou des chemins (projet ouvert uniquement, sauf bypass).
   - `conversations.rs` : registre `.conversations/` et lecture des transcripts Claude.
   - `tasks.rs` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
+  - `gates.rs` : vérifications des tâches (détection, `.ideuh/gates.toml`, exécution bornée et annulable, rapport).
   - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
   - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
@@ -221,6 +222,9 @@ Premier palier de l'orchestrateur : plusieurs Claude travaillent en même temps 
 - **Suivi** : pastille d'activité, commits d'avance, fichiers non commités, fusionnée ou non. Chevron ▸ : fichiers modifiés depuis la base, un clic ouvre le diff « base / worktree » (modifiable). Terminal dans le worktree (bouton `›_`).
 - **Fusion** : le travail non commité est commité sur la branche de la tâche, puis `git merge --no-ff` dans la branche courante du projet. En cas de conflit, la fusion reste en cours dans Changes, comme une fusion manuelle.
 - **Suppression** : worktree et branche supprimés ; confirmation renforcée s'il reste du travail non fusionné.
+- **Suivre une tâche** (clic sur la tâche, son onglet Claude ou sa branche dans le menu des branches) : la branche de la barre de titre, Modifications, commit, stash et historique portent sur son worktree ; un bandeau ramène au projet. Git refuse d'extraire dans le projet une branche déjà extraite dans un worktree : on suit la tâche au lieu de basculer.
+- **Vérifications (gates)** : commandes déterministes lancées par IDEuh dans le worktree (`sh -c`, `CI=1`, délai par gate, sorties capturées). Détectées d'après le projet (script `check` de package.json, sinon `typecheck`, `lint`, `test` ; `cargo check` et `cargo test` ; `composer test` ou PHPUnit ; Gradle, Maven, Go, pytest), ajustables dans `.ideuh/gates.toml` (bouton ✓ de la barre Tâches, versionnable : le reste de `.ideuh/` est ignoré par son propre `.gitignore`).
+- **Réparation** : quand l'agent termine son tour, les gates tournent (sauf si le worktree n'a pas changé depuis la dernière vérification) ; en cas d'échec, le rapport est écrit dans le worktree (`.ideuh-reports/`, hors Git) et un message le signale à l'agent, qui corrige. Après 3 tentatives (`[tasks] max_attempts`), la main revient à l'utilisateur (⚑) : relancer, corriger soi-même ou abandonner. Réglages dans Préférences > Tâches (`[tasks]` : `auto_verify`, `auto_repair`, `max_attempts`, `parallel_gates`).
 
 ## Dépannage
 

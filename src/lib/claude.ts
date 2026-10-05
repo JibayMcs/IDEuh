@@ -23,6 +23,8 @@ interface ClaudeTerminal {
 const terminals = new Map<string, ClaudeTerminal>();
 /** Texte à envoyer dès que la session sera prête (conversation tout juste créée). */
 const pending = new Map<string, string>();
+/** Messages à soumettre (Entrée) dès que la session sera prête. */
+const pendingSubmit = new Map<string, string[]>();
 
 export function registerClaudeTerminal(id: string, terminal: ClaudeTerminal | null) {
   if (terminal) {
@@ -54,6 +56,22 @@ export function sendToClaude(id: string, text: string) {
   }
 }
 
+/**
+ * Envoie un message à la session et le valide, sans lui donner le focus (réparation
+ * automatique d'une tâche). Le texte doit tenir sur une ligne : un saut de ligne validerait
+ * avant la fin. Entrée part un peu après le texte, sinon Claude la prendrait pour une
+ * partie d'un collage.
+ */
+export function submitToClaude(id: string, text: string) {
+  const term = terminals.get(id);
+  if (!term || claudeStatus[id] === undefined) {
+    pendingSubmit.set(id, [...(pendingSubmit.get(id) ?? []), text]);
+    return;
+  }
+  term.write(text.replace(/\s*\n\s*/g, " "));
+  setTimeout(() => terminals.get(id)?.write("\r"), 250);
+}
+
 const activityFor: Record<string, ClaudeActivity | undefined> = {
   SessionStart: "idle",
   UserPromptSubmit: "working",
@@ -80,6 +98,11 @@ listen<{ sessionId: string; event: string; message?: string }>("claude:hook", as
     pending.delete(id);
     // Laisse l'interface de Claude finir de s'afficher avant de taper.
     setTimeout(() => sendToClaude(id, text), 400);
+  }
+  if (event === "SessionStart" && pendingSubmit.has(id)) {
+    const messages = pendingSubmit.get(id)!;
+    pendingSubmit.delete(id);
+    setTimeout(() => messages.forEach((m) => submitToClaude(id, m)), 400);
   }
 
   // Claude a besoin de nous (ou a fini) alors que la fenêtre est en arrière-plan : on la signale.

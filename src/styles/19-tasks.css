@@ -126,3 +126,80 @@
   opacity: 0.35;
   cursor: default;
 }
+
+/* Vérification (gates) */
+.gates-menu {
+  position: fixed;
+  max-height: 60vh;
+  overflow: auto;
+}
+.gate-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 8px;
+  min-width: 0;
+}
+.gate-line.disabled {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.gate-line code {
+  font: 11px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gate-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.task-stat[title] {
+  cursor: pointer;
+}
+.task-stat.stale {
+  opacity: 0.6;
+}
+.verify-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.verify-details {
+  padding: 4px 8px 8px 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gate-result summary {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  cursor: pointer;
+  font-size: 12px;
+}
+.gate-result summary.ok > span:first-child {
+  color: var(--git-added);
+}
+.gate-result summary.warn > span:first-child {
+  color: var(--git-deleted);
+}
+.gate-output {
+  margin: 4px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px 8px;
+  font: 11px/1.4 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  user-select: text;
+}
+.verify-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}

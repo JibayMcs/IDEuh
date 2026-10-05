@@ -1,16 +1,25 @@
 import { createResource, createSignal, For, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import { api, basename, dirname, type Autonomy, type BranchInfo, type TaskInfo } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
 import { t } from "../lib/i18n";
 import { shortcutLabel, state } from "../lib/store";
+import { dismissOnOutside } from "../lib/popover";
+import { settings } from "../lib/settings";
 import {
+  cancelVerify,
   createTask,
+  editGates,
+  gateRun,
   lastAutonomy,
   mergeTask,
   openTaskDiff,
   openTaskSession,
   openTaskTerminal,
   removeTask,
+  requestRepair,
+  retryTask,
+  verifyTask,
 } from "../lib/tasks";
 import { ActivityDot } from "./ClaudePanel";
 import { showContextMenu } from "./ContextMenu";
@@ -23,10 +32,81 @@ const MODELS = ["opus", "sonnet", "haiku", "fable"];
 const [formOpen, setFormOpen] = createSignal(false);
 export const openTaskForm = () => setFormOpen(true);
 
+/** Gates du projet (celles de `.ideuh/gates.toml`, ou détectées), sous le bouton de la barre. */
+function GatesMenu(props: { anchor: DOMRect; onClose: () => void }) {
+  const [config] = createResource(
+    () => state.project?.root,
+    (root) => api.gatesConfig(root),
+  );
+  let el!: HTMLDivElement;
+  dismissOnOutside(props.onClose, () => [el, ".gates-btn"]);
+  const width = 360;
+  const left = Math.max(8, Math.min(props.anchor.right - width, window.innerWidth - width - 8));
+  return (
+    <div
+      class="menu gates-menu"
+      ref={el}
+      style={{ top: `${props.anchor.bottom + 2}px`, left: `${left}px`, width: `${width}px` }}
+    >
+      <div class="menu-label">{config()?.fromFile ? t("tasks.gates.fromFile") : t("tasks.gates.detected")}</div>
+      <Show when={config.error}>
+        <div class="menu-label usage-error">{String(config.error)}</div>
+      </Show>
+      <For
+        each={config()?.gates}
+        fallback={<div class="menu-label tree-dim">{config.loading ? "…" : t("tasks.gates.none")}</div>}
+      >
+        {(g) => (
+          <div
+            class="gate-line"
+            classList={{ disabled: !g.enabled }}
+            title={g.dir ? `${g.dir} : ${g.command}` : g.command}
+          >
+            <span class="gate-name">{g.name}</span>
+            <code class="tree-dim">{g.command}</code>
+          </div>
+        )}
+      </For>
+      <div class="menu-sep" />
+      <div class="menu-label tree-dim">
+        {settings.tasks.autoVerify
+          ? t("tasks.gates.auto", { max: settings.tasks.maxAttempts })
+          : t("tasks.gates.manual")}
+      </div>
+      <div
+        class="menu-item"
+        onClick={() => {
+          props.onClose();
+          void editGates();
+        }}
+      >
+        {t("tasks.gates.edit")}
+      </div>
+    </div>
+  );
+}
+
 /** Barre du panneau Tâches. */
 export function TasksActions() {
+  const [gates, setGates] = createSignal<DOMRect | null>(null);
   return (
     <span class="bar-actions">
+      <button
+        class="icon-btn gates-btn"
+        classList={{ on: !!gates() }}
+        title={t("tasks.gates.title")}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => setGates(gates() ? null : e.currentTarget.getBoundingClientRect())}
+      >
+        ✓
+      </button>
+      <Show when={gates()}>
+        {(a) => (
+          <Portal>
+            <GatesMenu anchor={a()} onClose={() => setGates(null)} />
+          </Portal>
+        )}
+      </Show>
       <button
         class="icon-btn"
         classList={{ on: formOpen() }}
@@ -169,10 +249,103 @@ function TaskFiles(props: { task: TaskInfo }) {
   );
 }
 
+/** État de vérification d'une tâche : gate en cours, réussite, échecs, décision humaine. */
+function VerifyBadge(props: { task: TaskInfo; onClick: () => void }) {
+  const running = () => gateRun[props.task.id];
+  const v = () => props.task.verification;
+  const click = (e: MouseEvent) => {
+    e.stopPropagation();
+    props.onClick();
+  };
+  return (
+    <Show
+      when={!running()}
+      fallback={
+        <span class="task-stat verify-running" onClick={click} title={t("tasks.verify.runningTitle")}>
+          <span class="spin" /> {running() === "…" ? t("tasks.verify.waiting") : running()}
+        </span>
+      }
+    >
+      <Show when={props.task.needsHuman}>
+        <span class="task-stat warn" onClick={click} title={t("tasks.verify.needsHumanTitle")}>
+          ⚑ {t("tasks.verify.human")}
+        </span>
+      </Show>
+      <Show when={!props.task.needsHuman && v()}>
+        {(v) => (
+          <span
+            class="task-stat"
+            classList={{ ok: v().passed, warn: !v().passed, stale: !v().current }}
+            onClick={click}
+            title={v().current ? t("tasks.verify.detailsTitle") : t("tasks.verify.staleTitle")}
+          >
+            {v().passed
+              ? `✓ ${t("tasks.verify.ok")}`
+              : `✗ ${v().failed.join(", ")}${props.task.attempts ? ` (${props.task.attempts}/${settings.tasks.maxAttempts})` : ""}`}
+          </span>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+/** Résultat de chaque gate de la dernière vérification, sorties des échecs dépliables. */
+function VerifyDetails(props: { task: TaskInfo }) {
+  const [details] = createResource(
+    () => ({ id: props.task.id, at: props.task.verification?.at ?? 0 }),
+    ({ id }) => api.taskVerification(state.project!.root, id).catch(() => null),
+  );
+  const seconds = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+  return (
+    <div class="verify-details">
+      <For each={details.latest?.results} fallback={<div class="empty-hint">{t("tasks.verify.never")}</div>}>
+        {(r) => (
+          <details class="gate-result" open={!r.passed}>
+            <summary classList={{ ok: r.passed, warn: !r.passed }}>
+              <span>{r.passed ? "✓" : "✗"}</span>
+              <span class="gate-name">{r.name}</span>
+              <span class="tree-dim">{seconds(r.durationMs)}</span>
+              <Show when={!r.passed && r.code !== null}>
+                <span class="tree-dim">{t("tasks.verify.code", { code: r.code ?? "" })}</span>
+              </Show>
+            </summary>
+            <pre class="gate-output">{r.output || t("tasks.verify.noOutput")}</pre>
+          </details>
+        )}
+      </For>
+      <div class="verify-actions">
+        <Show
+          when={gateRun[props.task.id] === undefined}
+          fallback={<button onClick={() => cancelVerify(props.task)}>{t("common.actions.cancel")}</button>}
+        >
+          <button onClick={() => void verifyTask(props.task)}>{t("tasks.actions.verify")}</button>
+          <Show when={props.task.needsHuman}>
+            <button class="primary" onClick={() => void retryTask(props.task)}>
+              {t("tasks.actions.retry")}
+            </button>
+          </Show>
+          <Show when={!props.task.needsHuman && props.task.verification && !props.task.verification.passed}>
+            <button onClick={() => void requestRepair(props.task)}>{t("tasks.actions.requestRepair")}</button>
+          </Show>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
 function taskMenu(e: MouseEvent, task: TaskInfo) {
+  const failed = task.verification && !task.verification.passed;
   showContextMenu(e, [
     { label: t("tasks.actions.session"), disabled: !task.exists, action: () => openTaskSession(task) },
     { label: t("tasks.actions.terminal"), disabled: !task.exists, action: () => openTaskTerminal(task) },
+    "separator",
+    {
+      label: t("tasks.actions.verify"),
+      disabled: !task.exists || gateRun[task.id] !== undefined,
+      action: () => void verifyTask(task),
+    },
+    { label: t("tasks.actions.requestRepair"), disabled: !failed, action: () => void requestRepair(task) },
+    { label: t("tasks.gates.edit"), action: () => void editGates() },
     "separator",
     {
       label: t("tasks.actions.merge"),
@@ -194,6 +367,7 @@ function taskMenu(e: MouseEvent, task: TaskInfo) {
 
 function TaskCard(props: { task: TaskInfo }) {
   const [showFiles, setShowFiles] = createSignal(false);
+  const [showVerify, setShowVerify] = createSignal(false);
   const task = () => props.task;
   const isOpen = () => state.claudeTabs.includes(task().sessionId);
   const canMerge = () => task().exists && !task().merged && (task().ahead > 0 || task().uncommitted > 0);
@@ -256,9 +430,22 @@ function TaskCard(props: { task: TaskInfo }) {
             <Show when={task().model}>
               <span class="task-stat">{task().model}</span>
             </Show>
+            <VerifyBadge task={task()} onClick={() => setShowVerify(!showVerify())} />
           </div>
         </div>
         <span class="row-actions">
+          <button
+            class="icon-btn"
+            title={t("tasks.actions.verify")}
+            disabled={!task().exists || gateRun[task().id] !== undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowVerify(true);
+              void verifyTask(task());
+            }}
+          >
+            ✓
+          </button>
           <button
             class="icon-btn"
             title={t("tasks.actions.terminal")}
@@ -293,6 +480,9 @@ function TaskCard(props: { task: TaskInfo }) {
           </button>
         </span>
       </div>
+      <Show when={showVerify()}>
+        <VerifyDetails task={task()} />
+      </Show>
       <Show when={showFiles()}>
         <TaskFiles task={task()} />
       </Show>
