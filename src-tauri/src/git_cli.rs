@@ -5,19 +5,17 @@
 //! Génération des messages de commit : `claude -p`, sans outils, sans MCP ni réglages
 //! utilisateur, et sans transcript (n'apparaît pas dans les conversations).
 
-use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use git2::{BranchType, Repository};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::process::{Cancel, Run, without_parent_session};
 use crate::settings::SettingsState;
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -27,81 +25,8 @@ const GENERATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Au-delà, le diff envoyé à Claude est tronqué.
 const MAX_DIFF: usize = 60_000;
 
-struct Output {
-    stdout: String,
-    stderr: String,
-}
-
-/// Lance un processus sans terminal de contrôle (`setsid`) : ssh ou git ne peuvent pas
-/// rester bloqués à demander un mot de passe ; sans agent SSH ni `SSH_ASKPASS`, ils
-/// échouent avec un message clair.
-fn run(mut cmd: Command, stdin: Option<&[u8]>, timeout: Duration, what: &str) -> Result<Output> {
-    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: setsid est sûr entre fork et exec (aucune allocation).
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
-    let pid = child.id();
-    if let Some(input) = stdin {
-        let mut pipe = child.stdin.take().unwrap();
-        let input = input.to_vec();
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        });
-    }
-    let read = |mut r: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = r.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    };
-    let out = read(Box::new(child.stdout.take().unwrap()));
-    let err = read(Box::new(child.stderr.take().unwrap()));
-    RUNNING.lock().unwrap().push(pid);
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() > deadline => {
-                // Tout le groupe (ssh lancé par git, etc.).
-                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
-                let _ = child.wait();
-                break Err(Error::msg(format!("{what} : pas de réponse au bout de {} s", timeout.as_secs())));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => break Err(e.into()),
-        }
-    };
-    RUNNING.lock().unwrap().retain(|p| *p != pid);
-    let status = status?;
-    let output = Output {
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
-    };
-    if status.success() {
-        Ok(output)
-    } else if CANCELLED.lock().unwrap().remove(&pid) {
-        Err(Error::msg("annulé"))
-    } else {
-        let text = if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr };
-        // Les dernières lignes portent l'essentiel (« error: … », « hint: … »).
-        let lines: Vec<&str> = text.trim().lines().collect();
-        let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-        Err(Error::msg(format!("{what} : {}", if tail.is_empty() { status.to_string() } else { tail })))
-    }
-}
-
-/// Processus en cours (pour l'annulation de la génération).
-static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-static CANCELLED: Mutex<std::collections::BTreeSet<u32>> = Mutex::new(std::collections::BTreeSet::new());
-static GENERATING: Mutex<Option<u32>> = Mutex::new(None);
+/// Génération du message de commit en cours (bouton « Annuler »).
+static GENERATION: Cancel = Cancel::new();
 
 fn git_cmd(root: &Path) -> Command {
     let mut cmd = Command::new("git");
@@ -111,16 +36,14 @@ fn git_cmd(root: &Path) -> Command {
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
-    for var in crate::pty::PARENT_SESSION_VARS {
-        cmd.env_remove(var);
-    }
+    without_parent_session(&mut cmd);
     cmd
 }
 
 fn git(root: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut cmd = git_cmd(root);
     cmd.args(args);
-    Ok(run(cmd, None, timeout, &format!("git {}", args.first().unwrap_or(&"")))?.stdout)
+    Ok(Run::new(&format!("git {}", args.first().unwrap_or(&"")), timeout).exec(cmd)?.stdout)
 }
 
 /// Commande avec une liste de chemins passée sur l'entrée standard (pas de limite de longueur).
@@ -132,7 +55,7 @@ fn git_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<String> {
         input.extend_from_slice(p.as_bytes());
         input.push(0);
     }
-    Ok(run(cmd, Some(&input), LOCAL_TIMEOUT, &format!("git {}", args[0]))?.stdout)
+    Ok(Run::new(&format!("git {}", args[0]), LOCAL_TIMEOUT).stdin(&input).exec(cmd)?.stdout)
 }
 
 fn workdir(root: &Path) -> Result<PathBuf> {
@@ -151,10 +74,6 @@ fn relative(workdir: &Path, paths: &[String]) -> Result<Vec<String>> {
                 .map_err(|_| Error::msg(format!("{p} : hors du dépôt")))
         })
         .collect()
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| Error::msg(e.to_string()))?
 }
 
 // ---------------------------------------------------------------------------
@@ -281,16 +200,9 @@ pub fn push(root: &Path, force: bool) -> Result<String> {
         remote = default_remote(&repo, &branch)?;
         args.extend(["-u", &remote, &branch]);
     }
-    let out = run(
-        {
-            let mut c = git_cmd(&workdir);
-            c.args(&args);
-            c
-        },
-        None,
-        NETWORK_TIMEOUT,
-        "git push",
-    )?;
+    let mut cmd = git_cmd(&workdir);
+    cmd.args(&args);
+    let out = Run::new("git push", NETWORK_TIMEOUT).exec(cmd)?;
     Ok(format!("{}{}", out.stdout, out.stderr).trim().to_string())
 }
 
@@ -319,7 +231,7 @@ pub async fn git_pull(root: String, app: AppHandle) -> Result<String> {
         let workdir = workdir(&root)?;
         let mut c = git_cmd(&workdir);
         c.arg("pull");
-        let out = run(c, None, NETWORK_TIMEOUT, "git pull")?;
+        let out = Run::new("git pull", NETWORK_TIMEOUT).exec(c)?;
         Ok(format!("{}{}", out.stdout, out.stderr).trim().to_string())
     })
     .await
@@ -501,38 +413,18 @@ pub async fn git_generate_message(
             prompt += "\n(diff tronqué : seul le début est montré, le résumé --stat couvre tout)";
         }
 
-        let mut cmd = Command::new(crate::conversations::resolve_claude(&settings.claude.binary));
-        cmd.current_dir(&workdir)
-            .args(["-p", "--model", settings.git.commit_model.trim()])
+        let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, &workdir);
+        cmd.args(["-p", "--model", settings.git.commit_model.trim()])
             .args(["--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
-            .args(["--output-format", "text"])
-            .env("NO_COLOR", "1");
-        for var in crate::pty::PARENT_SESSION_VARS {
-            cmd.env_remove(var);
-        }
-        let message = generate(cmd, &prompt)?;
+            .args(["--output-format", "text"]);
+        let out = Run::new("claude", GENERATE_TIMEOUT)
+            .stdin(prompt.as_bytes())
+            .cancel(&GENERATION)
+            .exec(cmd)?;
+        let message = clean_message(&out.stdout);
         Ok(Generated { message, truncated })
     })
     .await
-}
-
-fn generate(cmd: Command, prompt: &str) -> Result<String> {
-    // Le pid est connu dès le lancement : on le retient pour pouvoir annuler.
-    let before: Vec<u32> = RUNNING.lock().unwrap().clone();
-    let handle = std::thread::spawn({
-        let prompt = prompt.as_bytes().to_vec();
-        move || run(cmd, Some(&prompt), GENERATE_TIMEOUT, "claude")
-    });
-    for _ in 0..100 {
-        if let Some(pid) = RUNNING.lock().unwrap().iter().find(|p| !before.contains(p)) {
-            *GENERATING.lock().unwrap() = Some(*pid);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let result = handle.join().map_err(|_| Error::msg("claude : erreur interne"))?;
-    *GENERATING.lock().unwrap() = None;
-    Ok(clean_message(&result?.stdout))
 }
 
 /// Retire un éventuel bloc de code autour du message.
@@ -548,10 +440,7 @@ fn clean_message(text: &str) -> String {
 
 #[tauri::command]
 pub fn git_generate_cancel() {
-    if let Some(pid) = GENERATING.lock().unwrap().take() {
-        CANCELLED.lock().unwrap().insert(pid);
-        unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
-    }
+    GENERATION.cancel();
 }
 
 /// Diff des fichiers cochés par rapport à HEAD (ou au parent de HEAD pour un amend),

@@ -7,6 +7,7 @@ mod git_cli;
 mod guard;
 mod hooks;
 mod lsp;
+mod process;
 mod project;
 mod pty;
 mod review;

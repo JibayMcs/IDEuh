@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use tauri::AppHandle;
 
-use crate::error::{Error, Result};
+use crate::error::{Result, blocking};
 use crate::guard;
 use crate::fs::{FileContent, decode_text};
 
@@ -54,9 +54,7 @@ pub struct GitStatus {
 #[tauri::command]
 pub async fn git_status(root: String, app: AppHandle) -> Result<GitStatus> {
     let root = guard::check(&app, &root)?;
-    tauri::async_runtime::spawn_blocking(move || status(&root))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))?
+    blocking(move || status(&root)).await
 }
 
 pub fn status(root: &Path) -> Result<GitStatus> {
@@ -179,9 +177,7 @@ fn branch_name(repo: &Repository) -> Option<String> {
 pub async fn git_head_content(root: String, path: String, app: AppHandle) -> Result<Option<FileContent>> {
     let root = guard::check(&app, &root)?;
     let path = guard::check(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || head_content(&root, &path))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))?
+    blocking(move || head_content(&root, &path)).await
 }
 
 fn head_content(root: &Path, path: &Path) -> Result<Option<FileContent>> {
@@ -442,9 +438,6 @@ pub async fn git_stash_list(root: String, app: AppHandle) -> Result<Vec<StashInf
     .await
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| Error::msg(e.to_string()))?
-}
 
 #[cfg(test)]
 mod tests {

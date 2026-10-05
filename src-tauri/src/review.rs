@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::conversations::{claude_home, transcript_path};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
 use crate::guard;
 
@@ -124,9 +124,7 @@ pub async fn conversation_files(root: String, id: String, app: AppHandle) -> Res
     let Some(transcript) = transcript_path(&root, &id).filter(|p| p.exists()) else {
         return Ok(vec![]);
     };
-    let files = tauri::async_runtime::spawn_blocking(move || tracked_files(&transcript))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))??;
+    let files = blocking(move || tracked_files(&transcript)).await?;
     Ok(files
         .into_iter()
         .map(|t| TouchedFile {
@@ -147,9 +145,7 @@ pub async fn conversation_baseline(root: String, id: String, path: String, app: 
         return Ok(None);
     };
     let path = PathBuf::from(path);
-    let tracked = tauri::async_runtime::spawn_blocking(move || tracked_files(&transcript))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))??;
+    let tracked = blocking(move || tracked_files(&transcript)).await?;
     let Some(t) = tracked.into_iter().find(|t| t.path == path) else {
         return Ok(None);
     };

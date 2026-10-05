@@ -65,28 +65,6 @@ impl PtyManager {
     }
 }
 
-/// Variables qui identifient un processus Claude parent. Si IDEuh est lancé depuis une
-/// session Claude (ex. `npm run tauri dev` exécuté par Claude), ses terminaux en hériteraient :
-/// un `claude` lancé dedans se croirait alors sous-session et n'enregistrerait pas son
-/// transcript. Les réglages (ANTHROPIC_*, CLAUDE_CODE_EFFORT_LEVEL…) sont conservés.
-pub(crate) const PARENT_SESSION_VARS: [&str; 15] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CLAUDE_CODE_SSE_PORT",
-    "CLAUDE_SESSION_ID",
-    "CLAUDE_PID",
-    "CLAUDE_AGENT_SDK_VERSION",
-    "CLAUDE_PERMISSION_DIR",
-    "CLAUDE_PERMISSION_SAFETY_NET_MS",
-    "CLAUDE_USE_STDIN",
-];
-
 fn default_shell(configured: &str) -> String {
     if !configured.trim().is_empty() {
         return configured.trim().to_string();
@@ -115,7 +93,7 @@ pub fn pty_spawn(
     let mut cmd = CommandBuilder::new(req.program.unwrap_or_else(|| default_shell(&shell)));
     cmd.args(&req.args);
     cmd.cwd(guard::check(&app, &req.cwd)?);
-    for var in PARENT_SESSION_VARS {
+    for var in crate::process::PARENT_SESSION_VARS {
         cmd.env_remove(var);
     }
     cmd.env("TERM", "xterm-256color");

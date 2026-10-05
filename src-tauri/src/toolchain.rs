@@ -21,7 +21,7 @@ use sha2::Digest;
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 
 // ---------------------------------------------------------------------------
 // Catalogue
@@ -496,9 +496,7 @@ pub async fn toolchain_install(
         let events: Emit = std::sync::Arc::new(move |e| {
             let _ = channel.send(e);
         });
-        tauri::async_runtime::spawn_blocking(move || install_component(c, &events))
-            .await
-            .map_err(|e| Error::msg(e.to_string()))??;
+        blocking(move || install_component(c, &events)).await?;
         let _ = on_event.send(InstallEvent::Done { component: c.id.into() });
     }
     Ok(())

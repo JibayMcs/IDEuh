@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use tauri::AppHandle;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 use crate::guard;
 
 /// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur.
@@ -32,9 +32,7 @@ pub enum FileContent {
 #[tauri::command]
 pub async fn read_dir(path: String, app: AppHandle) -> Result<Vec<DirEntry>> {
     let path = guard::check(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || list_dir(&path))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))?
+    blocking(move || list_dir(&path)).await
 }
 
 fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
@@ -148,10 +146,7 @@ pub fn fs_rename(path: String, new_name: String, app: AppHandle) -> Result<Strin
 #[tauri::command]
 pub async fn fs_trash(path: String, app: AppHandle) -> Result<()> {
     let path = guard::check(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || trash::delete(&path))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))?
-        .map_err(|e| Error::msg(format!("corbeille : {e}")))
+    blocking(move || trash::delete(&path).map_err(|e| Error::msg(format!("corbeille : {e}")))).await
 }
 
 /// Au-delà, la liste est tronquée (projets gigantesques) : la recherche reste utilisable.
@@ -162,9 +157,7 @@ const MAX_LISTED_FILES: usize = 100_000;
 #[tauri::command]
 pub async fn list_files(root: String, app: AppHandle) -> Result<Vec<String>> {
     let root = guard::check(&app, &root)?;
-    tauri::async_runtime::spawn_blocking(move || walk_files(&root))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))
+    blocking(move || Ok(walk_files(&root))).await
 }
 
 fn walk_files(root: &Path) -> Vec<String> {

@@ -2,16 +2,16 @@
 //! (`claude mcp list`) et commandes slash propres à l'utilisateur, au projet et aux plugins.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::process::{Run, without_parent_session};
 
 // ---------------------------------------------------------------------------
 // Serveurs MCP
@@ -75,49 +75,12 @@ pub fn parse_mcp_list(output: &str) -> Vec<McpServer> {
     output.lines().filter_map(parse_mcp_line).collect()
 }
 
-/// Lance `claude` hors session (variables d'une session Claude parente retirées).
-fn claude_command(binary: &str, root: &Path) -> Command {
+/// `claude` lancé hors session (variables d'une session Claude parente retirées).
+pub fn claude_command(binary: &str, root: &Path) -> Command {
     let mut cmd = Command::new(crate::conversations::resolve_claude(binary));
-    cmd.current_dir(root).env("NO_COLOR", "1").stdin(Stdio::null());
-    for var in crate::pty::PARENT_SESSION_VARS {
-        cmd.env_remove(var);
-    }
+    cmd.current_dir(root).env("NO_COLOR", "1");
+    without_parent_session(&mut cmd);
     cmd
-}
-
-fn run_with_timeout(mut cmd: Command, timeout: Duration, what: &str) -> Result<String> {
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| Error::msg(format!("lancement de claude impossible : {e}")))?;
-    let mut stdout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = stdout.read_to_string(&mut out);
-        out
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::msg(format!("{what} : pas de réponse au bout de {} s", timeout.as_secs())));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    let out = reader.join().unwrap_or_default();
-    if !status.success() {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
-        }
-        return Err(Error::msg(format!("{what} : {}", err.trim())));
-    }
-    Ok(out)
 }
 
 /// État des serveurs MCP vus par Claude depuis le projet (≈ 4 s : chaque serveur est lancé).
@@ -129,13 +92,12 @@ pub async fn mcp_list(
 ) -> Result<Vec<McpServer>> {
     let root = guard::check(&app, &root)?;
     let binary = settings.get().claude.binary;
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking(move || {
         let mut cmd = claude_command(&binary, &root);
         cmd.args(["mcp", "list"]);
-        run_with_timeout(cmd, MCP_LIST_TIMEOUT, "claude mcp list").map(|out| parse_mcp_list(&out))
+        Run::new("claude mcp list", MCP_LIST_TIMEOUT).exec(cmd).map(|out| parse_mcp_list(&out.stdout))
     })
     .await
-    .map_err(|e| Error::msg(e.to_string()))?
 }
 
 // ---------------------------------------------------------------------------
@@ -199,12 +161,12 @@ pub fn parse_usage(text: &str) -> Usage {
 #[tauri::command]
 pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -> Result<Usage> {
     let binary = settings.get().claude.binary;
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking(move || {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let mut cmd = claude_command(&binary, &home);
         cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
             .args(["--strict-mcp-config", "--setting-sources", ""]);
-        let out = run_with_timeout(cmd, Duration::from_secs(30), "claude /usage")?;
+        let out = Run::new("claude /usage", Duration::from_secs(30)).exec(cmd)?.stdout;
         let json: serde_json::Value = serde_json::from_str(out.trim())
             .map_err(|_| Error::msg(format!("claude /usage : réponse inattendue : {}", out.chars().take(200).collect::<String>())))?;
         let text = json.get("result").and_then(|r| r.as_str()).unwrap_or_default();
@@ -218,7 +180,6 @@ pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -
         Ok(usage)
     })
     .await
-    .map_err(|e| Error::msg(e.to_string()))?
 }
 
 // ---------------------------------------------------------------------------
@@ -377,9 +338,7 @@ pub fn custom_commands(root: &Path, claude_dir: Option<&Path>) -> Vec<CustomComm
 pub async fn claude_custom_commands(root: String, app: AppHandle) -> Result<Vec<CustomCommand>> {
     let root = guard::check(&app, &root)?;
     let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
-    tauri::async_runtime::spawn_blocking(move || custom_commands(&root, claude_dir.as_deref()))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))
+    blocking(move || Ok(custom_commands(&root, claude_dir.as_deref()))).await
 }
 
 #[cfg(test)]

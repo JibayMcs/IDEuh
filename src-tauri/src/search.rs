@@ -10,7 +10,7 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 use crate::guard;
 
 const MAX_MATCHES: usize = 5_000;
@@ -70,9 +70,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub async fn search_text(root: String, query: SearchQuery, app: AppHandle) -> Result<SearchResult> {
     let root = guard::check(&app, &root)?;
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    tauri::async_runtime::spawn_blocking(move || search(&root, &query, generation))
-        .await
-        .map_err(|e| Error::msg(e.to_string()))?
+    blocking(move || search(&root, &query, generation)).await
 }
 
 pub fn build_regex(q: &SearchQuery) -> Result<Regex> {
