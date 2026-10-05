@@ -1,6 +1,7 @@
 /* @refresh reload */
 // Tâches parallèles (palier 1 de l'orchestrateur) : chacune a sa branche `agent/<slug>`, son
 // worktree dans `.agent-worktrees/` et sa session Claude, ouverte dans le panneau Claude.
+import { createRoot, createEffect, on } from "solid-js";
 import { reconcile } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type Autonomy, type NewTask, type TaskInfo } from "./api";
@@ -69,9 +70,41 @@ export async function createTask(task: NewTask): Promise<boolean> {
   }
 }
 
+/** Ouvre la session de la tâche et la suit : Git (branche, Modifications) porte sur son worktree. */
 export function openTaskSession(task: TaskInfo) {
   openClaude(task.sessionId);
+  focusTask(task, true);
 }
+
+/**
+ * Suit une tâche (ou revient au projet avec `null`) : la branche de la barre de titre, les
+ * Modifications, le commit et l'historique portent sur son worktree. La branche de la tâche
+ * ne peut pas être extraite dans le projet lui-même : Git refuse une branche déjà extraite
+ * dans un autre worktree.
+ */
+export function focusTask(task: TaskInfo | null, reveal = false) {
+  const id = task?.exists ? task.id : null;
+  if (state.focusTask !== id) {
+    setState("focusTask", id);
+    void refreshGit();
+  }
+  if (id && reveal) showView("changes");
+}
+
+// La tâche suivie accompagne l'onglet Claude actif : une conversation ordinaire ramène au projet.
+createRoot(() =>
+  createEffect(
+    on(
+      () => state.activeClaude,
+      (id) => {
+        if (!id) return;
+        const task = taskBySession(id);
+        focusTask(task ?? null);
+      },
+      { defer: true },
+    ),
+  ),
+);
 
 /** Terminal du panneau bas ouvert dans le worktree de la tâche. */
 export function openTaskTerminal(task: TaskInfo) {
@@ -137,6 +170,7 @@ export async function removeTask(task: TaskInfo) {
     },
   );
   if (!ok) return;
+  if (state.focusTask === task.id) focusTask(null);
   closeClaude(task.sessionId);
   for (const id of state.terminals.filter((id) => state.terminalInfo[id]?.cwd === task.cwd)) closeTerminal(id);
   setState("tabs", (tabs) => tabs.filter((x) => x.task !== task.id));

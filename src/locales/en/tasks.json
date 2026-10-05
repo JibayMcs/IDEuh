@@ -54,5 +54,10 @@
     "title": "Delete task",
     "confirm": "Delete \"{title}\"? Its worktree and the branch {branch} (already merged or empty) are deleted.",
     "confirmUnmerged": "\"{title}\" contains unmerged work ({commits} commit(s), {files} uncommitted file(s)). Delete it permanently?"
+  },
+  "focus": {
+    "banner": "Task \"{title}\" ({branch}): Git works on its worktree.",
+    "back": "Back to the project",
+    "follow": "Follow task"
   }
 }

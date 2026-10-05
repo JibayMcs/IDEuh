@@ -5,7 +5,7 @@ import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
 import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
-import { changeByPath, moveItem, setState, shortcutLabel, state, type Tab } from "../lib/store";
+import { changeByPath, gitRootFor, moveItem, setState, shortcutLabel, state, type Tab } from "../lib/store";
 import {
   activeTab,
   closeTab,
@@ -165,10 +165,10 @@ export default function EditorArea() {
       tab.kind === "review"
         ? await api.conversationBaseline(root, tab.conv!, tab.path)
         : tab.kind === "commit"
-          ? await api.gitFileAt(root, `${tab.rev}^`, tab.oldPath ?? tab.path)
+          ? await api.gitFileAt(gitRootFor(tab.path)!, `${tab.rev}^`, tab.oldPath ?? tab.path)
           : tab.kind === "task"
             ? await api.gitFileAt(worktree(), tab.rev!, tab.oldPath ?? tab.path)
-            : await api.gitHeadContent(root, tab.path);
+            : await api.gitHeadContent(gitRootFor(tab.path)!, tab.path);
     const scheme = {
       review: "ideuh-before",
       commit: "ideuh-parent",
@@ -204,11 +204,10 @@ export default function EditorArea() {
   /** Onglet de commit : parent / commit, les deux côtés lus dans Git, en lecture seule. */
   async function showCommit(tab: Tab) {
     setPlaceholder({ kind: "none" });
-    const root = state.project!.root;
     let original: monaco.editor.ITextModel | null = null;
     let modified: monaco.editor.ITextModel | null = null;
     try {
-      const [o, m] = await Promise.all([originalModel(tab), api.gitFileAt(root, tab.rev!, tab.path)]);
+      const [o, m] = await Promise.all([originalModel(tab), api.gitFileAt(gitRootFor(tab.path)!, tab.rev!, tab.path)]);
       original = o;
       modified = textModel(emptyModels, tab, textOf(m), "ideuh-rev");
     } catch (e) {

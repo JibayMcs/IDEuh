@@ -7,7 +7,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "./api";
 import { t } from "./i18n";
 import { refreshGit } from "./project";
-import { notify, reportError, state } from "./store";
+import { gitRoot, notify, reportError, state } from "./store";
 
 // ---------------------------------------------------------------------------
 // Opération en cours
@@ -18,7 +18,7 @@ export const [gitBusy, setGitBusy] = createSignal<string | null>(null);
 
 /** Lance une opération Git : indicateur, rafraîchissement, message de réussite ou d'erreur. */
 async function op<T>(label: string, run: (root: string) => Promise<T>, done?: (result: T) => string | undefined) {
-  const root = state.project?.root;
+  const root = gitRoot();
   if (!root) return;
   if (gitBusy()) {
     notify(t("git.busyOperation", { op: gitBusy() ?? "" }));
@@ -55,7 +55,7 @@ const draftKey = (root: string) => `ideuh.commit:${root}`;
 createRoot(() => {
   let loadedFor: string | undefined;
   createEffect(() => {
-    const root = state.project?.root;
+    const root = gitRoot();
     if (root === loadedFor) return;
     loadedFor = root;
     let saved: Partial<Draft> = {};
@@ -67,7 +67,7 @@ createRoot(() => {
     setDraft({ message: saved.message ?? "", amend: false, excluded: saved.excluded ?? {} });
   });
   createEffect(() => {
-    const root = state.project?.root;
+    const root = gitRoot();
     const data = JSON.stringify({ message: draft.message, excluded: { ...draft.excluded } });
     if (root && root === loadedFor) localStorage.setItem(draftKey(root), data);
   });
@@ -88,7 +88,7 @@ let lastMessage = "";
 /** Amend : reprend le message du dernier commit si le champ est vide. */
 export async function setAmend(on: boolean) {
   setDraft("amend", on);
-  const root = state.project?.root;
+  const root = gitRoot();
   if (!root) return;
   if (on && !draft.message.trim()) {
     try {
@@ -133,7 +133,7 @@ export async function commit(push = false) {
 export const [generating, setGenerating] = createSignal(false);
 
 export async function generateMessage() {
-  const root = state.project?.root;
+  const root = gitRoot();
   if (!root || generating()) return;
   const paths = checkedPaths();
   if (!paths.length && !draft.amend) return notify(t("git.generate.noFiles"));
@@ -245,7 +245,7 @@ export async function deleteBranch(name: string) {
     cancelLabel: t("common.actions.cancel"),
   });
   if (!ok) return;
-  const root = state.project?.root;
+  const root = gitRoot();
   if (!root) return;
   try {
     await api.gitBranchDelete(root, name, false);

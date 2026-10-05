@@ -20,7 +20,8 @@ import {
 import { locale, t } from "../lib/i18n";
 import { mentionInClaude } from "../lib/conversations";
 import { showView } from "../lib/layout";
-import { state } from "../lib/store";
+import { focusedTask, gitRoot, state } from "../lib/store";
+import { focusTask } from "../lib/tasks";
 import { openDiff, openFile } from "../lib/tabs";
 import { showContextMenu } from "./ContextMenu";
 import { activeConversation, useTouchedFiles } from "./Conversations";
@@ -85,6 +86,14 @@ export function Changes() {
   return (
     <Show when={state.git.isRepo} fallback={<div class="empty-hint">{t("git.notRepo")}</div>}>
       <div class="changes">
+        <Show when={focusedTask()}>
+          {(task) => (
+            <div class="banner changes-banner task-focus-banner" title={task().cwd}>
+              <span>{t("tasks.focus.banner", { title: task().title, branch: task().branch })}</span>
+              <button onClick={() => focusTask(null)}>{t("tasks.focus.back")}</button>
+            </div>
+          )}
+        </Show>
         <Show when={state.git.operation}>
           {(op) => (
             <div class="banner changes-banner">
@@ -264,7 +273,7 @@ function StashButton() {
 
 function StashMenu(props: { onClose: () => void }) {
   const [list, { refetch }] = createResource(
-    () => [state.project?.root, state.gitRevision] as const,
+    () => [gitRoot(), state.gitRevision] as const,
     ([root]) => (root ? api.gitStashList(root) : Promise.resolve([])),
   );
   const [message, setMessage] = createSignal("");

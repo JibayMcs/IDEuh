@@ -398,7 +398,13 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
 
 fn info(root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow) -> TaskInfo {
     let worktree = root.join(WORKTREES_DIR).join(&row.slug);
-    let cwd = worktree.join(sub);
+    // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
+    // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
+    let cwd = if sub.as_os_str().is_empty() {
+        worktree.clone()
+    } else {
+        worktree.join(sub)
+    };
     let branch = format!("{BRANCH_PREFIX}{}", row.slug);
     let (mut uncommitted, mut ahead, mut merged) = (0, 0, false);
     if let Ok(wt) = Repository::open(&worktree) {
@@ -746,6 +752,10 @@ mod tests {
         let settings = crate::settings::Settings::default();
         let l = launch(&root, &t.id, &settings).unwrap();
         assert_eq!(l.cwd, t.cwd);
+        assert_eq!(
+            t.cwd, t.worktree,
+            "pas de / final : le transcript ne serait pas retrouvé"
+        );
         assert_eq!(l.args[..2], ["--session-id".to_string(), t.session_id.clone()]);
         let joined = l.args.join(" ");
         assert!(joined.contains("--model sonnet"), "{joined}");

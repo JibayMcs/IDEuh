@@ -13,7 +13,7 @@ import { t } from "./i18n";
 import { lspFilesChanged, startLsp } from "./lsp/manager";
 import { checkMcp, resetMcp } from "./mcp";
 import { refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
-import { notify, reportError, setState, state, type Tab } from "./store";
+import { gitRoot, notify, reportError, setState, state, type Tab } from "./store";
 
 /** Ce qu'on retrouve en rouvrant un projet. */
 interface Session {
@@ -103,6 +103,7 @@ export async function openProject(path: string) {
       activeClaude: null,
       terminals: [],
       terminalInfo: {},
+      focusTask: null,
       activeTerminal: null,
       treeEdit: null,
       recentFiles: [],
@@ -137,11 +138,11 @@ export async function pickProject() {
 // ---------------------------------------------------------------------------
 
 export async function refreshGit() {
-  const root = state.project?.root;
+  const root = gitRoot();
   if (!root) return;
   try {
     const git = await api.gitStatus(root);
-    if (state.project?.root !== root) return;
+    if (gitRoot() !== root) return;
     setState("git", reconcile(git, { key: "path" }));
     setState("gitRevision", (v) => v + 1);
   } catch (e) {

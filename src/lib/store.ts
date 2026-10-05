@@ -49,6 +49,8 @@ interface State {
   terminalInfo: Record<number, { cwd: string; title: string }>;
   /** Tâches parallèles du projet (panneau Tâches). */
   tasks: TaskInfo[];
+  /** Tâche suivie : Git (branche, Modifications, commit, historique) porte sur son worktree. */
+  focusTask: string | null;
   activeTerminal: number | null;
   expanded: Record<string, boolean>;
   /** Fichiers récemment ouverts, du plus récent au plus ancien (Ctrl+P sans requête). */
@@ -75,6 +77,7 @@ export const [state, setState] = createStore<State>({
   terminals: [],
   terminalInfo: {},
   tasks: [],
+  focusTask: null,
   activeTerminal: null,
   expanded: {},
   treeEdit: null,
@@ -84,6 +87,22 @@ export const [state, setState] = createStore<State>({
   toast: null,
   toastKind: "error",
 });
+
+/** Tâche suivie, si son worktree existe encore. */
+export function focusedTask(): TaskInfo | undefined {
+  const task = state.focusTask ? state.tasks.find((x) => x.id === state.focusTask) : undefined;
+  return task?.exists ? task : undefined;
+}
+
+/** Racine des opérations Git de l'interface : le worktree de la tâche suivie, sinon le projet. */
+export function gitRoot(): string | undefined {
+  return focusedTask()?.cwd ?? state.project?.root;
+}
+
+/** Racine Git d'un fichier : le worktree de la tâche qui le contient, sinon le projet. */
+export function gitRootFor(path: string): string | undefined {
+  return state.tasks.find((x) => path.startsWith(x.worktree + "/"))?.cwd ?? state.project?.root;
+}
 
 export const changeByPath = createRoot(() =>
   createMemo(() => {

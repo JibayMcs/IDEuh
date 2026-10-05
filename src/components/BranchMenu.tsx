@@ -12,7 +12,8 @@ import {
   renameBranch,
 } from "../lib/git";
 import { t } from "../lib/i18n";
-import { state } from "../lib/store";
+import { focusedTask, gitRoot, state } from "../lib/store";
+import { focusTask } from "../lib/tasks";
 import { dismissOnOutside } from "../lib/popover";
 
 type Form = { kind: "create"; from: string | null } | { kind: "rename"; old: string };
@@ -56,7 +57,7 @@ export default function BranchMenu() {
             : t("git.branchMenu.currentNoUpstream")
         }
       >
-        <Show when={gitBusy()} fallback={<span class="branch-icon">⎇</span>}>
+        <Show when={gitBusy()} fallback={<span class="branch-icon">{focusedTask() ? "⑂" : "⎇"}</span>}>
           <span class="spin" />
         </Show>
         <Show when={state.git.detached} fallback={state.git.branch}>
@@ -73,7 +74,7 @@ export default function BranchMenu() {
 
 function Menu(props: { onClose: () => void }) {
   const [branches, { refetch }] = createResource(
-    () => [state.project?.root, state.gitRevision] as const,
+    () => [gitRoot(), state.gitRevision] as const,
     ([root]) => (root ? api.gitBranches(root) : Promise.resolve([])),
   );
   const [filter, setFilter] = createSignal("");
@@ -118,12 +119,28 @@ function Menu(props: { onClose: () => void }) {
     else if (n !== f.old) await renameBranch(f.old, n);
   };
 
+  /** Tâche dont c'est la branche : elle est extraite dans son worktree, on la suit au lieu de basculer. */
+  const taskOf = (b: BranchInfo) => (b.remote ? undefined : state.tasks.find((x) => x.branch === b.name));
+  /** Basculer / suivre : la branche d'une tâche se suit ; en suivant une tâche, on ne bascule pas son worktree. */
+  const openAction = (b: BranchInfo) => {
+    const task = taskOf(b);
+    if (task) return () => focusTask(task, true);
+    if (focusedTask()) return null;
+    return () => checkout(b.name, b.remote);
+  };
+
   const Actions = (p: { b: BranchInfo }) => (
     <div class="branch-actions">
-      <Show when={!p.b.current}>
-        <button class="link-btn" onClick={act(() => checkout(p.b.name, p.b.remote))}>
-          {p.b.remote ? t("git.branchMenu.checkoutTrack") : t("git.branchMenu.checkout")}
-        </button>
+      <Show when={!p.b.current && openAction(p.b)}>
+        {(go) => (
+          <button class="link-btn" onClick={act(go())}>
+            {taskOf(p.b)
+              ? t("tasks.focus.follow")
+              : p.b.remote
+                ? t("git.branchMenu.checkoutTrack")
+                : t("git.branchMenu.checkout")}
+          </button>
+        )}
       </Show>
       <button class="link-btn" onClick={() => startForm({ kind: "create", from: p.b.current ? null : p.b.name })}>
         {t("git.branchMenu.newBranchFromHere")}
@@ -152,11 +169,17 @@ function Menu(props: { onClose: () => void }) {
         class="branch-row"
         classList={{ current: p.b.current, expanded: expanded() === p.b.name }}
         onClick={() => setExpanded(expanded() === p.b.name ? null : p.b.name)}
-        onDblClick={() => !p.b.current && act(() => checkout(p.b.name, p.b.remote))()}
+        onDblClick={() => {
+          const go = !p.b.current && openAction(p.b);
+          if (go) act(go)();
+        }}
         title={`${p.b.name}${p.b.upstream ? ` → ${p.b.upstream}` : ""}\n${p.b.summary}`}
       >
         <span class="branch-mark">{p.b.current ? "●" : ""}</span>
-        <span class="branch-name">{p.b.name}</span>
+        <span class="branch-name">
+          <Show when={taskOf(p.b)}>⑂ </Show>
+          {p.b.name}
+        </span>
         <Divergence ahead={p.b.ahead} behind={p.b.behind} />
         <span class="tree-dim branch-summary">{p.b.summary}</span>
       </div>
@@ -168,6 +191,14 @@ function Menu(props: { onClose: () => void }) {
 
   return (
     <div class="menu branch-menu" ref={el}>
+      <Show when={focusedTask()}>
+        {(task) => (
+          <div class="banner task-focus-banner">
+            <span>{t("tasks.focus.banner", { title: task().title, branch: task().branch })}</span>
+            <button onClick={act(() => focusTask(null))}>{t("tasks.focus.back")}</button>
+          </div>
+        )}
+      </Show>
       <div class="branch-remote-actions">
         <button disabled={!!gitBusy()} onClick={act(fetchAll)} title={t("git.branchMenu.fetchTitle")}>
           {t("git.branchMenu.fetch")}

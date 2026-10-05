@@ -3,7 +3,7 @@ import { api, basename, dirname, type CommitInfo } from "../lib/api";
 import { createBranch, revertCommit } from "../lib/git";
 import { locale, t } from "../lib/i18n";
 import { viewVisible } from "../lib/layout";
-import { reportError, state } from "../lib/store";
+import { gitRoot, reportError, state } from "../lib/store";
 import { openCommitDiff } from "../lib/tabs";
 import { showContextMenu } from "./ContextMenu";
 import FileIcon from "./FileIcon";
@@ -29,7 +29,7 @@ const [complete, setComplete] = createSignal(false);
 const [loading, setLoading] = createSignal(false);
 
 async function load(more = false) {
-  const root = state.project?.root;
+  const root = gitRoot();
   if (!root || !state.git.isRepo) {
     setCommits([]);
     return;
@@ -40,7 +40,7 @@ async function load(more = false) {
     // Rechargement : on garde au moins ce qui était déjà affiché.
     const limit = more ? PAGE : Math.max(PAGE, commits().length);
     const page = await api.gitLog(root, skip, limit);
-    if (state.project?.root !== root) return;
+    if (gitRoot() !== root) return;
     setCommits(more ? [...commits(), ...page] : page);
     setComplete(page.length < limit);
   } catch (e) {
@@ -73,7 +73,7 @@ export function HistoryBody() {
   // Rechargé après chaque changement Git, seulement quand le panneau est visible.
   createEffect(
     on(
-      () => [state.project?.root, state.gitRevision, viewVisible("history")] as const,
+      () => [gitRoot(), state.gitRevision, viewVisible("history")] as const,
       ([root, , visible], prev) => {
         if (!visible) return;
         if (prev && prev[0] !== root) setExpanded(null);
@@ -196,10 +196,10 @@ export function HistoryBody() {
 
 function CommitDetails(props: { commit: CommitInfo }) {
   const [files] = createResource(
-    () => [state.project?.root, props.commit.id] as const,
+    () => [gitRoot(), props.commit.id] as const,
     ([root, id]) => (root ? api.gitCommitFiles(root, id) : Promise.resolve([])),
   );
-  const root = () => state.project!.root;
+  const root = () => gitRoot()!;
   const rel = (p: string) => (p.startsWith(root() + "/") ? p.slice(root().length + 1) : p);
   const body = () => props.commit.message.split("\n").slice(1).join("\n").trim();
   return (

@@ -54,5 +54,10 @@
     "title": "Supprimer la tâche",
     "confirm": "Supprimer « {title} » ? Son worktree et la branche {branch} (déjà fusionnée ou vide) sont supprimés.",
     "confirmUnmerged": "« {title} » contient du travail non fusionné ({commits} commit(s), {files} fichier(s) non commité(s)). Le supprimer définitivement ?"
+  },
+  "focus": {
+    "banner": "Tâche « {title} » ({branch}) : Git porte sur son worktree.",
+    "back": "Revenir au projet",
+    "follow": "Suivre la tâche"
   }
 }
