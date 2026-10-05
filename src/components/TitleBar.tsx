@@ -23,15 +23,14 @@ import BranchMenu from "./BranchMenu";
 import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
 import { openPreferences } from "./Preferences";
+import { dismissOnOutside } from "../lib/popover";
 
 const appWindow = getCurrentWindow();
 
 function ProjectMenu(props: { onClose: () => void }) {
   const [recents] = createResource(api.recentProjects);
   let el!: HTMLDivElement;
-  const onDoc = (e: MouseEvent) => !el.contains(e.target as Node) && props.onClose();
-  onMount(() => setTimeout(() => document.addEventListener("mousedown", onDoc)));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(props.onClose, () => [el, ".project-btn"]);
   const others = () => recents()?.filter((p) => p !== state.project?.root) ?? [];
 
   return (
@@ -184,9 +183,7 @@ const VIEW_KEY: Partial<Record<ViewId, string>> = { files: "Alt+1", claude: "Alt
 function ViewMenu() {
   const [open, setOpen] = createSignal(false);
   let el!: HTMLDivElement;
-  const onDoc = (e: MouseEvent) => el && !el.contains(e.target as Node) && setOpen(false);
-  onMount(() => document.addEventListener("mousedown", onDoc));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(() => setOpen(false), () => [el]);
   const zones: ZoneId[] = ["left", "bottom", "right"];
 
   return (

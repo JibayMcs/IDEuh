@@ -11,7 +11,6 @@ export const openPreferences = (section = "appearance") => {
   setInitialSection(section);
   setOpen(true);
 };
-export const preferencesOpen = open;
 
 function Row(props: { label: string; hint?: string; children: JSX.Element }) {
   return (

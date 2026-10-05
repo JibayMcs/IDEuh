@@ -13,6 +13,7 @@ import {
 } from "../lib/git";
 import { t } from "../lib/i18n";
 import { state } from "../lib/store";
+import { dismissOnOutside } from "../lib/popover";
 
 type Form = { kind: "create"; from: string | null } | { kind: "rename"; old: string };
 
@@ -82,21 +83,15 @@ function Menu(props: { onClose: () => void }) {
   const [switchAfter, setSwitchAfter] = createSignal(true);
   let el!: HTMLDivElement;
 
-  const onDoc = (e: MouseEvent) =>
-    el && !el.contains(e.target as Node) && !(e.target as HTMLElement).closest(".branch-wrap") && props.onClose();
+  // Échap ferme d'abord le formulaire (nom de branche), puis le menu.
+  dismissOnOutside(props.onClose, () => [el, ".branch-wrap"], { escape: false });
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     if (form()) setForm(null);
     else props.onClose();
   };
-  onMount(() => {
-    document.addEventListener("mousedown", onDoc);
-    window.addEventListener("keydown", onKey);
-  });
-  onCleanup(() => {
-    document.removeEventListener("mousedown", onDoc);
-    window.removeEventListener("keydown", onKey);
-  });
+  onMount(() => window.addEventListener("keydown", onKey));
+  onCleanup(() => window.removeEventListener("keydown", onKey));
 
   const visible = (remote: boolean) =>
     (branches() ?? []).filter((b) => b.remote === remote && b.name.toLowerCase().includes(filter().trim().toLowerCase()));

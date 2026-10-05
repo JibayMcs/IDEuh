@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { sendToClaude } from "../lib/claude";
 import { abortOperation, commit, fetchAll, generateMessage, operationLabel, pull, pushBranch, stashPush } from "../lib/git";
 import { activateFor, languageForMonaco, lsp, sleepLanguage } from "../lib/lsp/manager";
@@ -33,6 +33,7 @@ import { openPreferences } from "./Preferences";
 import { openQuickOpen } from "./QuickOpen";
 import { focusSearch } from "./Search";
 import { openSymbolSearch } from "./SymbolSearch";
+import { dismissOnOutside } from "../lib/popover";
 
 interface Command {
   category: string;
@@ -254,9 +255,7 @@ function Palette() {
     requestAnimationFrame(() => list.querySelector(".qo-item.selected")?.scrollIntoView({ block: "nearest" }));
   };
 
-  const onDown = (e: MouseEvent) => !(e.target as HTMLElement).closest(".command-palette") && setOpen(false);
-  onMount(() => document.addEventListener("mousedown", onDown));
-  onCleanup(() => document.removeEventListener("mousedown", onDown));
+  dismissOnOutside(() => setOpen(false), () => [".command-palette"], { escape: false });
 
   return (
     <div class="quick-open command-palette">

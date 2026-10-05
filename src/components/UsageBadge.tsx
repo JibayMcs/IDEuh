@@ -1,6 +1,7 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import { levelOf, limitLabel, refreshUsage, refreshUsageIfOlder, resetsLabel, usage, worstLimit } from "../lib/usage";
+import { dismissOnOutside } from "../lib/popover";
 
 function Bar(props: { percent: number; small?: boolean }) {
   return (
@@ -23,9 +24,7 @@ const ago = (at?: number) => {
 export default function UsageBadge() {
   const [open, setOpen] = createSignal(false);
   let el!: HTMLDivElement;
-  const onDoc = (e: MouseEvent) => el && !el.contains(e.target as Node) && setOpen(false);
-  onMount(() => document.addEventListener("mousedown", onDoc));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(() => setOpen(false), () => [el]);
 
   const worst = () => worstLimit();
   const title = () =>

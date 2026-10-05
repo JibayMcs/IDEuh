@@ -7,6 +7,7 @@ import { monaco } from "../lib/monaco";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { openAt, state } from "../lib/store";
+import { dismissOnOutside } from "../lib/popover";
 
 const [open, setOpen] = createSignal(false);
 export const openSymbolSearch = () => setOpen(true);
@@ -89,10 +90,8 @@ function SymbolDialog() {
     list.querySelector(".qo-item.selected")?.scrollIntoView({ block: "nearest" });
   };
 
-  const onDown = (e: MouseEvent) => !(e.target as HTMLElement).closest(".quick-open") && setOpen(false);
-  onMount(() => document.addEventListener("mousedown", onDown));
+  dismissOnOutside(() => setOpen(false), () => [".quick-open"], { escape: false });
   onCleanup(() => {
-    document.removeEventListener("mousedown", onDown);
     clearTimeout(timer);
     current?.cancel();
   });

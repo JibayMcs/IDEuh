@@ -1,10 +1,11 @@
-import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { api } from "../lib/api";
 import { sendToClaude } from "../lib/claude";
 import { t } from "../lib/i18n";
 import { slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { conversationTitle, state } from "../lib/store";
+import { dismissOnOutside } from "../lib/popover";
 
 /** Minuscules sans accents, pour chercher « resume » dans « Résume ». */
 const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
@@ -72,10 +73,7 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
   };
 
   // Le bouton gère lui-même la fermeture (sinon il rouvrirait aussitôt).
-  const onDoc = (e: MouseEvent) =>
-    !el.contains(e.target as Node) && !(e.target as HTMLElement).closest?.(".slash-btn") && props.onClose();
-  onMount(() => setTimeout(() => document.addEventListener("mousedown", onDoc)));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(props.onClose, () => [el, ".slash-btn"], { escape: false });
 
   // Sous le bouton, aligné à droite, sans sortir de la fenêtre.
   const width = Math.min(520, window.innerWidth - 16);

@@ -213,4 +213,3 @@ export function slashCommands(): SlashCommand[] {
   );
 }
 
-export const DOC_URL = "https://code.claude.com/docs/en/commands";

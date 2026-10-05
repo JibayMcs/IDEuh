@@ -1,9 +1,10 @@
-import { createMemo, createResource, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, Index, Show } from "solid-js";
 import { basename, dirname } from "../lib/api";
 import { fuzzySearch, type FuzzyMatch } from "../lib/fuzzy";
 import { t } from "../lib/i18n";
 import { openFile, projectFiles, state } from "../lib/store";
 import FileIcon from "./FileIcon";
+import { dismissOnOutside } from "../lib/popover";
 
 const [open, setOpen] = createSignal(false);
 export const openQuickOpen = () => setOpen(true);
@@ -56,9 +57,7 @@ function QuickOpenDialog() {
     list.querySelector(".qo-item.selected")?.scrollIntoView({ block: "nearest" });
   };
 
-  const onDown = (e: MouseEvent) => !(e.target as HTMLElement).closest(".quick-open") && setOpen(false);
-  onMount(() => document.addEventListener("mousedown", onDown));
-  onCleanup(() => document.removeEventListener("mousedown", onDown));
+  dismissOnOutside(() => setOpen(false), () => [".quick-open"], { escape: false });
 
   return (
     <div class="quick-open">

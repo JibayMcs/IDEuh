@@ -1,9 +1,10 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { McpServer } from "../lib/api";
 import { sendToClaude } from "../lib/claude";
 import { t } from "../lib/i18n";
 import { checkMcp, mcp } from "../lib/mcp";
 import { state } from "../lib/store";
+import { dismissOnOutside } from "../lib/popover";
 
 const STATE_KEY: Record<McpServer["state"], string> = {
   connected: "mcp.states.connected",
@@ -30,9 +31,7 @@ export default function McpStatus() {
   const ok = () => mcp.servers.filter((s) => s.state === "connected").length;
   const ko = () => mcp.servers.length - ok();
   let el!: HTMLDivElement;
-  const onDoc = (e: MouseEvent) => el && !el.contains(e.target as Node) && setOpen(false);
-  onMount(() => document.addEventListener("mousedown", onDoc));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(() => setOpen(false), () => [el]);
 
   const recheck = () => state.project && void checkMcp(state.project.root);
   // Trié : les serveurs en échec d'abord, ce sont eux qu'on vient voir.

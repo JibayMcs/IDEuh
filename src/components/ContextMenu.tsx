@@ -1,6 +1,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import { reportError } from "../lib/store";
+import { dismissOnOutside } from "../lib/popover";
 
 export type MenuItem =
   | { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void }
@@ -18,23 +19,16 @@ export function showContextMenu(e: MouseEvent, items: MenuItem[]) {
 function Menu(props: { x: number; y: number; items: MenuItem[] }) {
   let el!: HTMLDivElement;
   const close = () => setMenu(null);
-  const onDown = (e: MouseEvent) => !el.contains(e.target as Node) && close();
-  const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+  dismissOnOutside(close, () => [el]);
 
   onMount(() => {
     // Recalage si le menu déborde de la fenêtre.
     const r = el.getBoundingClientRect();
     if (r.right > window.innerWidth) el.style.left = `${Math.max(0, window.innerWidth - r.width - 4)}px`;
     if (r.bottom > window.innerHeight) el.style.top = `${Math.max(0, window.innerHeight - r.height - 4)}px`;
-    document.addEventListener("mousedown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", close);
   });
-  onCleanup(() => {
-    document.removeEventListener("mousedown", onDown, true);
-    window.removeEventListener("keydown", onKey, true);
-    window.removeEventListener("blur", close);
-  });
+  onCleanup(() => window.removeEventListener("blur", close));
 
   return (
     <div class="menu context-menu" ref={el} style={{ left: `${props.x}px`, top: `${props.y}px` }}>

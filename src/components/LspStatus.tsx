@@ -15,6 +15,7 @@ import {
   startLanguageNow,
 } from "../lib/lsp/manager";
 import { openPreferences } from "./Preferences";
+import { dismissOnOutside } from "../lib/popover";
 
 /** Taille totale à télécharger pour un langage (composants non installés). */
 function pendingDownload(id: string): string {
@@ -140,9 +141,7 @@ export function LspStatusChip(props: { language?: string }) {
   /** Libellé quand aucun serveur ne tourne. */
   const idleLabel = () => (mode() === "off" ? t("lsp.chip.off") : status()?.state === "error" ? t("lsp.chip.error") : t("lsp.chip.idle"));
   let el!: HTMLDivElement;
-  const onDoc = (e: MouseEvent) => el && !el.contains(e.target as Node) && setMenu(false);
-  onMount(() => document.addEventListener("mousedown", onDoc));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(() => setMenu(false), () => [el]);
   const act = (f: () => void) => () => {
     setMenu(false);
     f();

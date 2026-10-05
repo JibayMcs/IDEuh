@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { api, basename, dirname, type ChangeKind, type FileChange } from "../lib/api";
 import {
   abortOperation,
@@ -23,6 +23,7 @@ import { showContextMenu } from "./ContextMenu";
 import { activeConversation, useTouchedFiles } from "./Conversations";
 import { openPreferences } from "./Preferences";
 import FileIcon from "./FileIcon";
+import { dismissOnOutside } from "../lib/popover";
 
 const KIND_LETTER: Record<ChangeKind, string> = {
   modified: "M",
@@ -265,10 +266,7 @@ function StashMenu(props: { onClose: () => void }) {
   const [message, setMessage] = createSignal("");
   const [untracked, setUntracked] = createSignal(true);
   let el!: HTMLDivElement;
-  const onDoc = (e: MouseEvent) =>
-    el && !el.contains(e.target as Node) && !(e.target as HTMLElement).closest(".stash-wrap") && props.onClose();
-  onMount(() => document.addEventListener("mousedown", onDoc));
-  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  dismissOnOutside(props.onClose, () => [el, ".stash-wrap"]);
 
   const push = async () => {
     await stashPush(message(), untracked());

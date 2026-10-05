@@ -149,10 +149,6 @@ const lastActivity = new Map<string, number>();
 /** Fichiers ouverts par un geste de l'utilisateur, en attente d'affichage. */
 const userIntents = new Set<string>();
 
-export function isRunning(id: string): boolean {
-  return clients.has(id);
-}
-
 /**
  * Raisons de démarrage connues (clés `lsp.reason.*`), traduites au moment d'écrire le journal.
  * Tout autre texte passé comme raison est repris tel quel.
@@ -327,10 +323,6 @@ export async function searchSymbols(query: string, token?: CancellationToken): P
   return results.flat();
 }
 
-/** Nombre de serveurs actifs (pour expliquer un résultat vide). */
-export function runningCount(): number {
-  return [...clients.values()].filter((c) => c.running).length;
-}
 
 /** Après un enregistrement depuis l'éditeur. */
 export function lspDidSave(path: string) {
