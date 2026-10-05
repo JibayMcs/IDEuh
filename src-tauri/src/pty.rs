@@ -1,0 +1,231 @@
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use tauri::ipc::Channel;
+
+use crate::error::{Error, Result};
+
+/// Message poussé vers le frontend pour un PTY donné.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+pub enum PtyEvent {
+    Output(String),
+    Exit { code: Option<u32> },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnRequest {
+    /// Programme à lancer ; `None` = shell de l'utilisateur.
+    pub program: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+struct PtySession {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+#[derive(Default)]
+pub struct PtyManager {
+    next_id: AtomicU32,
+    // Un verrou par session : une écriture bloquante sur un PTY ne gèle pas les autres.
+    sessions: Mutex<HashMap<u32, Arc<Mutex<PtySession>>>>,
+}
+
+impl PtyManager {
+    pub fn kill_all(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        for (_, s) in sessions.drain() {
+            let _ = s.lock().unwrap().killer.kill();
+        }
+    }
+
+    fn with_session<T>(&self, id: u32, f: impl FnOnce(&mut PtySession) -> Result<T>) -> Result<T> {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::msg(format!("PTY {id} introuvable")))?;
+        f(&mut session.lock().unwrap())
+    }
+}
+
+fn default_shell() -> String {
+    std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
+}
+
+#[tauri::command]
+pub fn pty_spawn(
+    req: SpawnRequest,
+    on_event: Channel<PtyEvent>,
+    app: AppHandle,
+    state: State<'_, PtyManager>,
+) -> Result<u32> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: req.rows.max(1),
+            cols: req.cols.max(1),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| Error::msg(e.to_string()))?;
+
+    let mut cmd = CommandBuilder::new(req.program.unwrap_or_else(default_shell));
+    cmd.args(&req.args);
+    cmd.cwd(PathBuf::from(&req.cwd));
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "ideeuh");
+
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| Error::msg(format!("lancement impossible : {e}")))?;
+    // Le slave doit être fermé côté parent, sinon on ne reçoit jamais EOF à la fin du process.
+    drop(pair.slave);
+
+    let mut reader = pair.master.try_clone_reader().map_err(|e| Error::msg(e.to_string()))?;
+    let writer = pair.master.take_writer().map_err(|e| Error::msg(e.to_string()))?;
+    let killer = child.clone_killer();
+
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    state.sessions.lock().unwrap().insert(
+        id,
+        Arc::new(Mutex::new(PtySession {
+            master: pair.master,
+            writer,
+            killer,
+        })),
+    );
+
+    std::thread::Builder::new()
+        .name(format!("pty-{id}"))
+        .spawn(move || {
+            let mut buf = [0u8; 64 * 1024];
+            let mut decoder = Utf8Stream::default();
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let text = decoder.push(&buf[..n]);
+                        if !text.is_empty() && on_event.send(PtyEvent::Output(text)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let code = child.wait().ok().map(|s| s.exit_code());
+            app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
+            let _ = on_event.send(PtyEvent::Exit { code });
+        })?;
+
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn pty_write(id: u32, data: String, state: State<'_, PtyManager>) -> Result<()> {
+    state.with_session(id, |s| {
+        s.writer.write_all(data.as_bytes())?;
+        s.writer.flush()?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn pty_resize(id: u32, cols: u16, rows: u16, state: State<'_, PtyManager>) -> Result<()> {
+    state.with_session(id, |s| {
+        s.master
+            .resize(PtySize {
+                rows: rows.max(1),
+                cols: cols.max(1),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| Error::msg(e.to_string()))
+    })
+}
+
+#[tauri::command]
+pub fn pty_kill(id: u32, state: State<'_, PtyManager>) -> Result<()> {
+    let session = state.sessions.lock().unwrap().remove(&id);
+    if let Some(s) = session {
+        let _ = s.lock().unwrap().killer.kill();
+    }
+    Ok(())
+}
+
+/// Décodeur UTF-8 en flux : une lecture peut couper un caractère multi-octets en deux,
+/// on garde la fin incomplète pour la lecture suivante.
+#[derive(Default)]
+struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::with_capacity(self.pending.len());
+        let mut rest: &[u8] = &self.pending;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    rest = &[];
+                    break;
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    out.push_str(std::str::from_utf8(&rest[..valid]).unwrap());
+                    match e.error_len() {
+                        // Séquence invalide : on la remplace et on continue.
+                        Some(len) => {
+                            out.push(char::REPLACEMENT_CHARACTER);
+                            rest = &rest[valid + len..];
+                        }
+                        // Séquence tronquée en fin de buffer : on attend la suite.
+                        None => {
+                            rest = &rest[valid..];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.pending = rest.to_vec();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Utf8Stream;
+
+    #[test]
+    fn keeps_split_multibyte_chars() {
+        let mut d = Utf8Stream::default();
+        let bytes = "é€".as_bytes();
+        assert_eq!(d.push(&bytes[..1]), "");
+        assert_eq!(d.push(&bytes[1..3]), "é");
+        assert_eq!(d.push(&bytes[3..]), "€");
+    }
+
+    #[test]
+    fn replaces_invalid_bytes() {
+        let mut d = Utf8Stream::default();
+        assert_eq!(d.push(&[b'a', 0xff, b'b']), "a\u{fffd}b");
+    }
+}

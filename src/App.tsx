@@ -1,0 +1,25 @@
+import { onMount, Show } from "solid-js";
+import Welcome from "./components/Welcome";
+import Workbench from "./components/Workbench";
+import { api } from "./lib/api";
+import { openProject, state } from "./lib/store";
+
+export default function App() {
+  onMount(async () => {
+    // Dossier passé en argument, sinon on rouvre le dernier projet (comme JetBrains).
+    const startup = (await api.startupProject()) ?? (await api.recentProjects())[0];
+    if (startup) await openProject(startup);
+  });
+
+  return (
+    <>
+      {/* `keyed` : changer de projet remonte tout l'espace de travail (terminaux relancés dans le bon dossier). */}
+      <Show when={state.project?.root} keyed fallback={<Welcome />}>
+        {(_root) => <Workbench />}
+      </Show>
+      <Show when={state.toast}>
+        <div class="toast">{state.toast}</div>
+      </Show>
+    </>
+  );
+}

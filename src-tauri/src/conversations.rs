@@ -1,0 +1,516 @@
+//! Registre des conversations Claude Code propre à l'IDE.
+//!
+//! On ne touche pas au stockage interne de Claude (`~/.claude/projects/<chemin encodé>/<id>.jsonl`) :
+//! on le lit seulement pour retrouver les sessions et leur titre. Notre `.conversations/index.json`
+//! ajoute ce que Claude ne sait pas (titre choisi, branche de création, masquage…).
+//!
+//! Astuce clé : on génère nous-mêmes l'UUID et on lance `claude --session-id <uuid>`,
+//! ce qui nous donne l'identifiant tout de suite, sans devoir le deviner après coup.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::error::{Error, Result};
+
+const DIR: &str = ".conversations";
+const INDEX: &str = "index.json";
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexEntry {
+    pub id: String,
+    /// Titre choisi par l'utilisateur ; sinon on affiche celui déduit du transcript Claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct Index {
+    #[serde(default = "index_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub sessions: Vec<IndexEntry>,
+}
+
+fn index_version() -> u32 {
+    1
+}
+
+/// Vue fusionnée (index + transcript Claude) envoyée au frontend.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    pub branch: Option<String>,
+    pub last_activity: DateTime<Utc>,
+    /// Claude a déjà écrit un transcript → on peut faire `--resume`.
+    pub has_transcript: bool,
+    /// Présente dans notre index (sinon : session lancée hors de l'IDE).
+    pub tracked: bool,
+    /// Créée mais jamais utilisée (ni prompt, ni titre) : l'UI ne l'affiche que si son onglet est ouvert.
+    pub empty: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Titre extrait d'un transcript, avec la (mtime, taille) du fichier au moment de la lecture.
+type CachedTitle = (SystemTime, u64, Option<String>);
+
+/// Cache des titres extraits des transcripts, invalidé quand le fichier change.
+#[derive(Default)]
+pub struct TitleCache(Mutex<HashMap<PathBuf, CachedTitle>>);
+
+// ---------------------------------------------------------------------------
+// Chemins
+// ---------------------------------------------------------------------------
+
+fn index_path(root: &Path) -> PathBuf {
+    root.join(DIR).join(INDEX)
+}
+
+/// Claude Code range les sessions dans `~/.claude/projects/` en remplaçant
+/// tout caractère non alphanumérique du chemin du projet par `-`.
+pub fn encode_project_path(root: &Path) -> String {
+    root.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+pub fn claude_sessions_dir(root: &Path) -> Option<PathBuf> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
+    Some(base.join("projects").join(encode_project_path(root)))
+}
+
+fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
+    claude_sessions_dir(root).map(|d| d.join(format!("{id}.jsonl")))
+}
+
+/// Trouve le binaire `claude`. Une app lancée depuis le bureau n'hérite pas forcément
+/// du PATH du shell (ex. `~/.local/bin`), d'où les emplacements de repli.
+pub fn resolve_claude() -> String {
+    if let Ok(p) = std::env::var("IDEEUH_CLAUDE_BIN") {
+        return p;
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("claude");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [".local/bin/claude", ".claude/local/claude", ".npm-global/bin/claude", ".bun/bin/claude"] {
+            let candidate = home.join(rel);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "claude".into()
+}
+
+// ---------------------------------------------------------------------------
+// Index
+// ---------------------------------------------------------------------------
+
+fn load_index(root: &Path) -> Result<Index> {
+    match std::fs::read_to_string(index_path(root)) {
+        Ok(s) => Ok(serde_json::from_str(&s)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index {
+            version: 1,
+            sessions: vec![],
+        }),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn save_index(root: &Path, index: &Index) -> Result<()> {
+    std::fs::create_dir_all(root.join(DIR))?;
+    // Écriture atomique : un crash pendant la sauvegarde ne doit pas corrompre l'index.
+    let tmp = root.join(DIR).join(".index.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(index)?)?;
+    std::fs::rename(tmp, index_path(root))?;
+    Ok(())
+}
+
+/// Sérialise les lecture-modification-écriture de l'index entre commandes concurrentes.
+static INDEX_LOCK: Mutex<()> = Mutex::new(());
+
+fn update_index(root: &Path, f: impl FnOnce(&mut Index) -> Result<()>) -> Result<()> {
+    let _guard = INDEX_LOCK.lock().unwrap();
+    let mut index = load_index(root)?;
+    f(&mut index)?;
+    save_index(root, &index)
+}
+
+/// Prépare `.conversations/` à l'ouverture d'un projet et l'exclut de Git
+/// via `.git/info/exclude` (local, ne modifie aucun fichier versionné).
+pub fn init(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(root.join(DIR))?;
+    if !index_path(root).exists() {
+        save_index(root, &Index { version: 1, sessions: vec![] })?;
+    }
+    exclude_from_git(root)
+}
+
+fn exclude_from_git(root: &Path) -> Result<()> {
+    let Ok(repo) = git2::Repository::discover(root) else {
+        return Ok(());
+    };
+    let Some(workdir) = repo.workdir() else {
+        return Ok(());
+    };
+    let rel = root
+        .canonicalize()?
+        .strip_prefix(workdir.canonicalize()?)
+        .map(|p| p.join(DIR))
+        .unwrap_or_else(|_| PathBuf::from(DIR));
+    if repo.is_path_ignored(&rel).unwrap_or(false) {
+        return Ok(());
+    }
+
+    let exclude = repo.commondir().join("info").join("exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap())?;
+    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&exclude)?;
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        writeln!(f)?;
+    }
+    writeln!(f, "# Ajouté par Idéeuh")?;
+    writeln!(f, "/{}/", rel.to_string_lossy())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Lecture des transcripts Claude
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
+    #[serde(rename = "aiTitle")]
+    ai_title: Option<String>,
+    summary: Option<String>,
+    #[serde(rename = "lastPrompt")]
+    last_prompt: Option<String>,
+}
+
+/// Déduit un titre lisible d'un transcript, par ordre de préférence :
+/// titre personnalisé (`/rename`) > titre généré par Claude > résumé > premier prompt.
+fn transcript_title(path: &Path) -> Option<String> {
+    let reader = BufReader::new(File::open(path).ok()?);
+    let (mut custom, mut ai, mut summary, mut prompt) = (None, None, None, None);
+    for line in reader.lines().map_while(std::result::Result::ok) {
+        // Filtre bon marché avant de parser : la plupart des lignes sont des messages volumineux.
+        let interesting = line.contains("custom-title")
+            || line.contains("ai-title")
+            || line.contains("\"summary\"")
+            || (prompt.is_none() && line.contains("last-prompt"));
+        if !interesting {
+            continue;
+        }
+        let Ok(l) = serde_json::from_str::<Line>(&line) else {
+            continue;
+        };
+        match l.kind.as_deref() {
+            Some("custom-title") => custom = l.custom_title.or(custom),
+            Some("ai-title") => ai = l.ai_title.or(ai),
+            Some("summary") => summary = l.summary.or(summary),
+            Some("last-prompt") if prompt.is_none() => prompt = l.last_prompt,
+            _ => {}
+        }
+    }
+    custom
+        .or(ai)
+        .or(summary)
+        .or(prompt.map(|p| truncate(p.lines().next().unwrap_or_default(), 60)))
+        .filter(|t| !t.trim().is_empty())
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>().trim_end())
+    }
+}
+
+impl TitleCache {
+    fn title(&self, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+        let mtime = meta.modified().ok()?;
+        let len = meta.len();
+        if let Some((m, l, t)) = self.0.lock().unwrap().get(path)
+            && *m == mtime
+            && *l == len
+        {
+            return t.clone();
+        }
+        let title = transcript_title(path);
+        self.0
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf(), (mtime, len, title.clone()));
+        title
+    }
+}
+
+fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
+    let index = load_index(root)?;
+    let sessions_dir = claude_sessions_dir(root);
+
+    // Transcripts présents sur disque : id -> métadonnées.
+    let mut transcripts: HashMap<String, (PathBuf, std::fs::Metadata)> = HashMap::new();
+    if let Some(dir) = &sessions_dir
+        && let Ok(rd) = std::fs::read_dir(dir)
+    {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "jsonl")
+                && let (Some(stem), Ok(meta)) = (p.file_stem(), e.metadata())
+            {
+                transcripts.insert(stem.to_string_lossy().into_owned(), (p, meta));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for entry in &index.sessions {
+        seen.insert(entry.id.clone());
+        if entry.hidden {
+            continue;
+        }
+        let transcript = transcripts.get(&entry.id);
+        let derived = transcript.and_then(|(p, m)| cache.title(p, m));
+        let modified = transcript.and_then(|(_, m)| m.modified().ok()).map(DateTime::<Utc>::from);
+        out.push(Conversation {
+            id: entry.id.clone(),
+            title: entry
+                .title
+                .clone()
+                .or(derived)
+                .unwrap_or_else(|| "Nouvelle conversation".into()),
+            created_at: entry.created_at,
+            branch: entry.branch.clone(),
+            last_activity: [Some(entry.created_at), entry.last_opened, modified]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap(),
+            has_transcript: transcript.is_some(),
+            tracked: true,
+            empty: transcript.is_none() && entry.title.is_none(),
+        });
+    }
+
+    // Sessions lancées hors de l'IDE (ex. `claude` dans un terminal) : on les montre aussi.
+    for (id, (path, meta)) in &transcripts {
+        if seen.contains(id) {
+            continue;
+        }
+        let Some(title) = cache.title(path, meta) else {
+            // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
+            continue;
+        };
+        let modified = meta.modified().map(DateTime::<Utc>::from).unwrap_or_else(|_| Utc::now());
+        let created = meta.created().map(DateTime::<Utc>::from).unwrap_or(modified);
+        out.push(Conversation {
+            id: id.clone(),
+            title,
+            created_at: created,
+            branch: None,
+            last_activity: modified,
+            has_transcript: true,
+            tracked: false,
+            empty: false,
+        });
+    }
+
+    out.sort_by_key(|c| std::cmp::Reverse(c.last_activity));
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Commandes
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn conversations_list(root: String, cache: State<'_, TitleCache>) -> Result<Vec<Conversation>> {
+    list(Path::new(&root), &cache)
+}
+
+#[tauri::command]
+pub async fn conversation_create(root: String, title: Option<String>) -> Result<String> {
+    let root = PathBuf::from(root);
+    let id = uuid::Uuid::new_v4().to_string();
+    let branch = crate::git::status(&root).ok().and_then(|s| s.branch);
+    let entry = IndexEntry {
+        id: id.clone(),
+        title: title.filter(|t| !t.trim().is_empty()),
+        created_at: Utc::now(),
+        branch,
+        last_opened: None,
+        hidden: false,
+    };
+    update_index(&root, |idx| {
+        idx.sessions.push(entry);
+        Ok(())
+    })?;
+    Ok(id)
+}
+
+/// Prépare la commande Claude pour une conversation et note son ouverture.
+/// `--resume` si Claude a déjà un transcript, sinon `--session-id` pour démarrer
+/// une session neuve avec l'identifiant qu'on a choisi.
+#[tauri::command]
+pub async fn conversation_launch(root: String, id: String) -> Result<LaunchSpec> {
+    let root = PathBuf::from(root);
+    uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
+    let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());
+
+    update_index(&root, |idx| {
+        let now = Utc::now();
+        match idx.sessions.iter_mut().find(|s| s.id == id) {
+            Some(s) => {
+                s.last_opened = Some(now);
+                s.hidden = false;
+            }
+            // Session externe ouverte depuis l'IDE : on l'adopte dans l'index.
+            None => idx.sessions.push(IndexEntry {
+                id: id.clone(),
+                title: None,
+                created_at: now,
+                branch: None,
+                last_opened: Some(now),
+                hidden: false,
+            }),
+        }
+        Ok(())
+    })?;
+
+    let flag = if has_transcript { "--resume" } else { "--session-id" };
+    Ok(LaunchSpec {
+        program: resolve_claude(),
+        args: vec![flag.into(), id],
+    })
+}
+
+#[tauri::command]
+pub async fn conversation_rename(root: String, id: String, title: String) -> Result<()> {
+    let title = title.trim().to_string();
+    update_index(Path::new(&root), |idx| {
+        match idx.sessions.iter_mut().find(|s| s.id == id) {
+            Some(s) => s.title = (!title.is_empty()).then_some(title),
+            None => idx.sessions.push(IndexEntry {
+                id,
+                title: (!title.is_empty()).then_some(title),
+                created_at: Utc::now(),
+                branch: None,
+                last_opened: None,
+                hidden: false,
+            }),
+        }
+        Ok(())
+    })
+}
+
+/// Masque une conversation de la liste. Le transcript Claude n'est pas supprimé.
+#[tauri::command]
+pub async fn conversation_hide(root: String, id: String) -> Result<()> {
+    update_index(Path::new(&root), |idx| {
+        match idx.sessions.iter_mut().find(|s| s.id == id) {
+            Some(s) => s.hidden = true,
+            None => idx.sessions.push(IndexEntry {
+                id,
+                title: None,
+                created_at: Utc::now(),
+                branch: None,
+                last_opened: None,
+                hidden: true,
+            }),
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_like_claude_code() {
+        assert_eq!(
+            encode_project_path(Path::new("/home/me/Programming/Rust/Ideeuh")),
+            "-home-me-Programming-Rust-Ideeuh"
+        );
+        assert_eq!(encode_project_path(Path::new("/tmp/.mount_x")), "-tmp--mount-x");
+    }
+
+    #[test]
+    fn title_priority() {
+        let tmp = std::env::temp_dir().join(format!("ideeuh-conv-{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &tmp,
+            concat!(
+                r#"{"type":"last-prompt","lastPrompt":"Premier prompt\nsuite"}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":"ignore"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(transcript_title(&tmp).as_deref(), Some("Premier prompt"));
+
+        let mut f = std::fs::OpenOptions::new().append(true).open(&tmp).unwrap();
+        writeln!(f, r#"{{"type":"ai-title","aiTitle":"Titre IA"}}"#).unwrap();
+        assert_eq!(transcript_title(&tmp).as_deref(), Some("Titre IA"));
+        writeln!(f, r#"{{"type":"custom-title","customTitle":"Mon titre"}}"#).unwrap();
+        assert_eq!(transcript_title(&tmp).as_deref(), Some("Mon titre"));
+        std::fs::remove_file(tmp).unwrap();
+    }
+
+    #[test]
+    fn init_adds_local_exclude_once() {
+        let tmp = std::env::temp_dir().join(format!("ideeuh-excl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        git2::Repository::init(&tmp).unwrap();
+        init(&tmp).unwrap();
+        init(&tmp).unwrap();
+        let exclude = std::fs::read_to_string(tmp.join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/.conversations/").count(), 1);
+        // Le dossier ne doit plus apparaître dans les changements Git.
+        let st = crate::git::status(&tmp).unwrap();
+        assert!(st.changes.is_empty());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+}

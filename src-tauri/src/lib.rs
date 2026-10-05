@@ -1,0 +1,52 @@
+mod conversations;
+mod error;
+mod fs;
+mod git;
+mod project;
+mod pty;
+
+use tauri::webview::PageLoadEvent;
+use tauri::{Manager, RunEvent};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(pty::PtyManager::default())
+        .manage(project::ProjectState::default())
+        .manage(conversations::TitleCache::default())
+        // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
+        // on les tue pour ne pas laisser de shells ni de sessions Claude orphelins.
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                webview.state::<pty::PtyManager>().kill_all();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            project::project_open,
+            project::recent_projects,
+            project::startup_project,
+            fs::read_dir,
+            fs::read_file,
+            fs::write_file,
+            git::git_status,
+            git::git_head_content,
+            pty::pty_spawn,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_kill,
+            conversations::conversations_list,
+            conversations::conversation_create,
+            conversations::conversation_launch,
+            conversations::conversation_rename,
+            conversations::conversation_hide,
+        ])
+        .build(tauri::generate_context!())
+        .expect("erreur au démarrage de l'application")
+        .run(|app, event| {
+            // Ne laisse aucun shell ni session Claude orphelin derrière nous.
+            if let RunEvent::Exit = event {
+                app.state::<pty::PtyManager>().kill_all();
+            }
+        });
+}
