@@ -67,7 +67,7 @@ jobs:
 
       - name: Artefact (lancement manuel)
         if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: IDEuh-${{ steps.version.outputs.version }}-AppImage
           path: release/
