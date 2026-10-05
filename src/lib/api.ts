@@ -47,6 +47,7 @@ export interface Conversation {
 export interface LaunchSpec {
   program: string;
   args: string[];
+  bypass: boolean;
 }
 
 export type PtyEvent = { event: "output"; data: string } | { event: "exit"; data: { code: number | null } };

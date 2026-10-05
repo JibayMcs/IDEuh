@@ -1,9 +1,10 @@
-import { createEffect, onCleanup, onMount } from "solid-js";
+import { createEffect, on, onCleanup, onMount } from "solid-js";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "../lib/api";
+import { effectiveTheme, monoFontStack, settings } from "../lib/settings";
 import { reportError } from "../lib/store";
 
 export interface TerminalProps {
@@ -16,7 +17,7 @@ export interface TerminalProps {
   onExit?: (code: number | null) => void;
 }
 
-const theme = {
+const darkTheme = {
   background: "#1e1f22",
   foreground: "#bcbec4",
   cursor: "#ced0d6",
@@ -39,18 +40,39 @@ const theme = {
   brightWhite: "#ffffff",
 };
 
-/**
- * Le rendu WebGL est bien plus rapide, mais pas toujours fiable sous WebKitGTK :
- * `localStorage["ideuh.webgl"] = "off"` force le rendu DOM.
- */
-function tryWebgl(term: XTerm) {
-  if (localStorage.getItem("ideuh.webgl") === "off") return;
+const lightTheme = {
+  background: "#ffffff",
+  foreground: "#1e1f22",
+  cursor: "#1e1f22",
+  selectionBackground: "#a6d2ff",
+  black: "#000000",
+  red: "#c4392c",
+  green: "#3c8b3f",
+  yellow: "#a67f00",
+  blue: "#0a65d0",
+  magenta: "#9b3fb5",
+  cyan: "#00838f",
+  white: "#8c8c8c",
+  brightBlack: "#6c707e",
+  brightRed: "#e0503f",
+  brightGreen: "#4caf50",
+  brightYellow: "#c79a00",
+  brightBlue: "#3574f0",
+  brightMagenta: "#b05cc9",
+  brightCyan: "#0097a7",
+  brightWhite: "#1e1f22",
+};
+
+/** Le rendu WebGL est bien plus rapide, mais pas toujours fiable sous WebKitGTK (réglage `terminal.webgl`). */
+function loadWebgl(term: XTerm): WebglAddon | null {
   try {
     const webgl = new WebglAddon();
     webgl.onContextLoss(() => webgl.dispose());
     term.loadAddon(webgl);
+    return webgl;
   } catch (e) {
     console.warn("WebGL indisponible, rendu DOM", e);
+    return null;
   }
 }
 
@@ -58,6 +80,7 @@ export default function Terminal(props: TerminalProps) {
   let host!: HTMLDivElement;
   let term: XTerm;
   let fit: FitAddon;
+  let webgl: WebglAddon | null = null;
   let ptyId: number | null = null;
   let exited = false;
   let disposed = false;
@@ -105,18 +128,48 @@ export default function Terminal(props: TerminalProps) {
 
   onMount(() => {
     term = new XTerm({
-      theme,
-      fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', 'DejaVu Sans Mono', monospace",
-      fontSize: 13,
+      theme: effectiveTheme() === "light" ? lightTheme : darkTheme,
+      fontFamily: monoFontStack(),
+      fontSize: settings.terminal.fontSize,
       lineHeight: 1.15,
       cursorBlink: true,
-      scrollback: 10000,
+      scrollback: settings.terminal.scrollback,
       allowProposedApi: true,
     });
     fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    tryWebgl(term);
+    if (settings.terminal.webgl) webgl = loadWebgl(term);
+
+    // Réglages appliqués à chaud.
+    createEffect(
+      on(
+        () => [effectiveTheme(), monoFontStack(), settings.terminal.fontSize, settings.terminal.scrollback] as const,
+        ([theme, fontFamily, fontSize, scrollback]) => {
+          term.options.theme = theme === "light" ? lightTheme : darkTheme;
+          term.options.fontFamily = fontFamily;
+          term.options.fontSize = fontSize;
+          term.options.scrollback = scrollback;
+          fitNow();
+          // Le rendu WebGL ne repeint qu'à la prochaine sortie : on force pour le changement de thème.
+          term.refresh(0, term.rows - 1);
+        },
+        { defer: true },
+      ),
+    );
+    createEffect(
+      on(
+        () => settings.terminal.webgl,
+        (enabled) => {
+          if (enabled && !webgl) webgl = loadWebgl(term);
+          if (!enabled && webgl) {
+            webgl.dispose();
+            webgl = null;
+          }
+        },
+        { defer: true },
+      ),
+    );
 
     // Copier/coller façon terminal Linux : Ctrl+Maj+C / Ctrl+Maj+V.
     term.attachCustomKeyEventHandler((ev) => {

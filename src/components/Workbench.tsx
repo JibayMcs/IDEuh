@@ -9,11 +9,11 @@ import {
   togglePanel,
 } from "../lib/store";
 import ClaudePanel from "./ClaudePanel";
+import { openPreferences } from "./Preferences";
 import EditorArea from "./EditorArea";
 import ResizeHandle from "./ResizeHandle";
 import Sidebar from "./Sidebar";
 import Terminal from "./Terminal";
-import TopBar from "./TopBar";
 
 /** Raccourcis globaux. Les combinaisons Ctrl ne s'appliquent pas dans un terminal (Ctrl+S, Ctrl+W… y ont un sens). */
 function useShortcuts() {
@@ -26,6 +26,7 @@ function useShortcuts() {
     else if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "Digit2") togglePanel("showRight");
     else if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.code === "Digit3" || e.code === "F12")) togglePanel("showBottom");
     else if (e.ctrlKey && e.shiftKey && key === "n") void newConversation();
+    else if (e.ctrlKey && !e.shiftKey && key === ",") openPreferences();
     else if (inTerminal) handled = false;
     else if (e.ctrlKey && !e.shiftKey && key === "s") void saveActive();
     else if (e.ctrlKey && !e.shiftKey && key === "w") state.activeTab && void closeTab(state.activeTab);
@@ -49,7 +50,6 @@ export default function Workbench() {
 
   return (
     <div class="workbench">
-      <TopBar />
       <div class="workbench-main">
         <div class="workbench-top">
           <Show when={layout().showLeft}>

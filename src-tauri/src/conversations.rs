@@ -16,9 +16,10 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result};
+use crate::guard;
 
 const DIR: &str = ".conversations";
 const INDEX: &str = "index.json";
@@ -73,6 +74,8 @@ pub struct Conversation {
 pub struct LaunchSpec {
     pub program: String,
     pub args: Vec<String>,
+    /// Session lancée sans aucune demande de permission (switch « bypass » actif).
+    pub bypass: bool,
 }
 
 /// Titre extrait d'un transcript, avec la (mtime, taille) du fichier au moment de la lecture.
@@ -112,7 +115,10 @@ fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
 
 /// Trouve le binaire `claude`. Une app lancée depuis le bureau n'hérite pas forcément
 /// du PATH du shell (ex. `~/.local/bin`), d'où les emplacements de repli.
-pub fn resolve_claude() -> String {
+pub fn resolve_claude(configured: &str) -> String {
+    if !configured.trim().is_empty() {
+        return configured.trim().to_string();
+    }
     if let Ok(p) = std::env::var("IDEUH_CLAUDE_BIN") {
         return p;
     }
@@ -365,13 +371,13 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn conversations_list(root: String, cache: State<'_, TitleCache>) -> Result<Vec<Conversation>> {
-    list(Path::new(&root), &cache)
+pub async fn conversations_list(root: String, app: AppHandle, cache: State<'_, TitleCache>) -> Result<Vec<Conversation>> {
+    list(&guard::check(&app, &root)?, &cache)
 }
 
 #[tauri::command]
-pub async fn conversation_create(root: String, title: Option<String>) -> Result<String> {
-    let root = PathBuf::from(root);
+pub async fn conversation_create(root: String, title: Option<String>, app: AppHandle) -> Result<String> {
+    let root = guard::check(&app, &root)?;
     let id = uuid::Uuid::new_v4().to_string();
     let branch = crate::git::status(&root).ok().and_then(|s| s.branch);
     let entry = IndexEntry {
@@ -393,8 +399,13 @@ pub async fn conversation_create(root: String, title: Option<String>) -> Result<
 /// `--resume` si Claude a déjà un transcript, sinon `--session-id` pour démarrer
 /// une session neuve avec l'identifiant qu'on a choisi.
 #[tauri::command]
-pub async fn conversation_launch(root: String, id: String) -> Result<LaunchSpec> {
-    let root = PathBuf::from(root);
+pub async fn conversation_launch(
+    root: String,
+    id: String,
+    app: AppHandle,
+    settings: State<'_, crate::settings::SettingsState>,
+) -> Result<LaunchSpec> {
+    let root = guard::check(&app, &root)?;
     uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
     let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());
 
@@ -418,17 +429,26 @@ pub async fn conversation_launch(root: String, id: String) -> Result<LaunchSpec>
         Ok(())
     })?;
 
+    let settings = settings.get();
     let flag = if has_transcript { "--resume" } else { "--session-id" };
+    let mut args = vec![flag.into(), id];
+    let bypass = settings.security.bypass_permissions;
+    if bypass {
+        args.extend(
+            ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"].map(String::from),
+        );
+    }
     Ok(LaunchSpec {
-        program: resolve_claude(),
-        args: vec![flag.into(), id],
+        program: resolve_claude(&settings.claude.binary),
+        args,
+        bypass,
     })
 }
 
 #[tauri::command]
-pub async fn conversation_rename(root: String, id: String, title: String) -> Result<()> {
+pub async fn conversation_rename(root: String, id: String, title: String, app: AppHandle) -> Result<()> {
     let title = title.trim().to_string();
-    update_index(Path::new(&root), |idx| {
+    update_index(&guard::check(&app, &root)?, |idx| {
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => s.title = (!title.is_empty()).then_some(title),
             None => idx.sessions.push(IndexEntry {
@@ -446,8 +466,8 @@ pub async fn conversation_rename(root: String, id: String, title: String) -> Res
 
 /// Masque une conversation de la liste. Le transcript Claude n'est pas supprimé.
 #[tauri::command]
-pub async fn conversation_hide(root: String, id: String) -> Result<()> {
-    update_index(Path::new(&root), |idx| {
+pub async fn conversation_hide(root: String, id: String, app: AppHandle) -> Result<()> {
+    update_index(&guard::check(&app, &root)?, |idx| {
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => s.hidden = true,
             None => idx.sessions.push(IndexEntry {

@@ -3,7 +3,10 @@ use std::path::Path;
 use git2::{Repository, Status, StatusOptions};
 use serde::Serialize;
 
+use tauri::AppHandle;
+
 use crate::error::{Error, Result};
+use crate::guard;
 use crate::fs::{FileContent, decode_text};
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +38,9 @@ pub struct GitStatus {
 }
 
 #[tauri::command]
-pub async fn git_status(root: String) -> Result<GitStatus> {
-    tauri::async_runtime::spawn_blocking(move || status(Path::new(&root)))
+pub async fn git_status(root: String, app: AppHandle) -> Result<GitStatus> {
+    let root = guard::check(&app, &root)?;
+    tauri::async_runtime::spawn_blocking(move || status(&root))
         .await
         .map_err(|e| Error::msg(e.to_string()))?
 }
@@ -118,8 +122,10 @@ fn branch_name(repo: &Repository) -> Option<String> {
 /// Contenu du fichier dans HEAD, utilisé comme côté « original » du diff.
 /// `None` si le fichier n'existe pas dans HEAD (nouveau fichier, dépôt vide…).
 #[tauri::command]
-pub async fn git_head_content(root: String, path: String) -> Result<Option<FileContent>> {
-    tauri::async_runtime::spawn_blocking(move || head_content(Path::new(&root), Path::new(&path)))
+pub async fn git_head_content(root: String, path: String, app: AppHandle) -> Result<Option<FileContent>> {
+    let root = guard::check(&app, &root)?;
+    let path = guard::check(&app, &path)?;
+    tauri::async_runtime::spawn_blocking(move || head_content(&root, &path))
         .await
         .map_err(|e| Error::msg(e.to_string()))?
 }

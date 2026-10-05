@@ -1,0 +1,83 @@
+/* @refresh reload */
+// Réglages (miroir de src-tauri/src/settings.rs). Le fichier TOML est la source de vérité :
+// on le relit à chaque événement `settings:changed` émis par le backend.
+import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type ThemeSetting = "dark" | "light" | "system";
+
+export interface Settings {
+  appearance: { theme: ThemeSetting; uiFontSize: number };
+  editor: {
+    fontFamily: string;
+    fontSize: number;
+    lineHeight: number;
+    tabSize: number;
+    wordWrap: boolean;
+    minimap: boolean;
+  };
+  terminal: { fontSize: number; shell: string; webgl: boolean; scrollback: number };
+  claude: { binary: string };
+  security: { bypassPermissions: boolean };
+  files: { watchExclude: string[] };
+}
+
+export const [settings, setSettingsStore] = createStore<Settings>({
+  appearance: { theme: "dark", uiFontSize: 13 },
+  editor: { fontFamily: "JetBrains Mono Variable", fontSize: 13, lineHeight: 20, tabSize: 4, wordWrap: false, minimap: false },
+  terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
+  claude: { binary: "" },
+  security: { bypassPermissions: false },
+  files: { watchExclude: [] },
+});
+
+export const [settingsPath, setSettingsPath] = createSignal("");
+
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+const [systemPrefersDark, setSystemPrefersDark] = createSignal(systemDark.matches);
+systemDark.addEventListener("change", (e) => setSystemPrefersDark(e.matches));
+
+/** Thème réellement appliqué (« system » résolu). */
+export const effectiveTheme = createRoot(() =>
+  createMemo<"dark" | "light">(() => {
+    const t = settings.appearance.theme;
+    if (t === "system") return systemPrefersDark() ? "dark" : "light";
+    return t;
+  }),
+);
+
+/** Pile de polices de l'éditeur et des terminaux, avec repli si la police choisie manque. */
+export function monoFontStack(): string {
+  const preferred = settings.editor.fontFamily.trim();
+  const fallback = "'JetBrains Mono Variable', 'JetBrains Mono', 'DejaVu Sans Mono', monospace";
+  return preferred ? `'${preferred.replace(/'/g, "")}', ${fallback}` : fallback;
+}
+
+export async function loadSettings() {
+  const { settings: s, path } = await invoke<{ settings: Settings; path: string }>("settings_get");
+  setSettingsStore(reconcile(s));
+  setSettingsPath(path);
+}
+
+export async function saveSettings(s: Settings) {
+  await invoke("settings_save", { settings: s });
+}
+
+/** Modifie un réglage et l'enregistre immédiatement. */
+export async function updateSettings(mutate: (s: Settings) => void) {
+  const copy: Settings = JSON.parse(JSON.stringify(settings));
+  mutate(copy);
+  await saveSettings(copy);
+}
+
+listen<Settings>("settings:changed", ({ payload }) => setSettingsStore(reconcile(payload)));
+
+// Thème et taille de l'interface appliqués au document.
+createRoot(() => {
+  createEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme();
+    document.documentElement.style.setProperty("--ui-font-size", `${settings.appearance.uiFontSize}px`);
+  });
+});

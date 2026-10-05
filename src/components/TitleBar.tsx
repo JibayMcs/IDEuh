@@ -1,0 +1,192 @@
+import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { api, basename } from "../lib/api";
+import { settings, updateSettings } from "../lib/settings";
+import { openProject, pickProject, reportError, state, togglePanel } from "../lib/store";
+import { openPreferences } from "./Preferences";
+
+const appWindow = getCurrentWindow();
+
+function ProjectMenu(props: { onClose: () => void }) {
+  const [recents] = createResource(api.recentProjects);
+  let el!: HTMLDivElement;
+  const onDoc = (e: MouseEvent) => !el.contains(e.target as Node) && props.onClose();
+  onMount(() => setTimeout(() => document.addEventListener("mousedown", onDoc)));
+  onCleanup(() => document.removeEventListener("mousedown", onDoc));
+  const others = () => recents()?.filter((p) => p !== state.project?.root) ?? [];
+
+  return (
+    <div class="menu" ref={el}>
+      <div
+        class="menu-item"
+        onClick={() => {
+          props.onClose();
+          void pickProject();
+        }}
+      >
+        Ouvrir un dossier… <kbd>Ctrl+O</kbd>
+      </div>
+      <Show when={others().length}>
+        <div class="menu-sep" />
+        <div class="menu-label">Récents</div>
+        <For each={others()}>
+          {(p) => (
+            <div
+              class="menu-item"
+              title={p}
+              onClick={() => {
+                props.onClose();
+                void openProject(p);
+              }}
+            >
+              <span>{basename(p)}</span>
+              <span class="tree-dim">{p}</span>
+            </div>
+          )}
+        </For>
+      </Show>
+    </div>
+  );
+}
+
+/** Interrupteur « bypass des permissions », volontairement très visible quand il est actif. */
+function BypassSwitch() {
+  async function toggle() {
+    const enable = !settings.security.bypassPermissions;
+    if (enable) {
+      const ok = await ask(
+        "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude " +
+          "seront lancées avec --permission-mode bypassPermissions --allow-dangerously-skip-permissions " +
+          "(aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit).",
+        { title: "Activer le bypass des permissions ?", kind: "warning", okLabel: "Activer", cancelLabel: "Annuler" },
+      );
+      if (!ok) return;
+    }
+    updateSettings((s) => (s.security.bypassPermissions = enable)).catch(reportError);
+  }
+
+  return (
+    <button
+      class="bypass-switch"
+      classList={{ on: settings.security.bypassPermissions }}
+      onClick={() => void toggle()}
+      title={
+        settings.security.bypassPermissions
+          ? "Bypass actif : aucune restriction (cliquer pour désactiver)"
+          : "Permissions actives : fichiers limités au projet, Claude demande confirmation"
+      }
+    >
+      <span class="bypass-dot" />
+      {settings.security.bypassPermissions ? "Bypass" : "Protégé"}
+    </button>
+  );
+}
+
+function WindowControls() {
+  const [maximized, setMaximized] = createSignal(false);
+  onMount(async () => {
+    setMaximized(await appWindow.isMaximized());
+    const unlisten = await appWindow.onResized(async () => setMaximized(await appWindow.isMaximized()));
+    onCleanup(unlisten);
+  });
+
+  return (
+    <div class="window-controls">
+      <button class="win-btn" title="Réduire" onClick={() => void appWindow.minimize()}>
+        <svg viewBox="0 0 10 10">
+          <path d="M1 5h8" />
+        </svg>
+      </button>
+      <button class="win-btn" title={maximized() ? "Restaurer" : "Agrandir"} onClick={() => void appWindow.toggleMaximize()}>
+        <Show
+          when={maximized()}
+          fallback={
+            <svg viewBox="0 0 10 10">
+              <rect x="1.5" y="1.5" width="7" height="7" />
+            </svg>
+          }
+        >
+          <svg viewBox="0 0 10 10">
+            <rect x="1.5" y="3" width="5.5" height="5.5" />
+            <path d="M3 3V1.5h5.5V7H7" />
+          </svg>
+        </Show>
+      </button>
+      <button class="win-btn close" title="Fermer" onClick={() => void appWindow.close()}>
+        <svg viewBox="0 0 10 10">
+          <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Barre de titre personnalisée (fenêtre sans décorations). Les zones marquées
+ * `data-tauri-drag-region` déplacent la fenêtre ; double-clic = agrandir/restaurer.
+ */
+export default function TitleBar() {
+  const [menu, setMenu] = createSignal(false);
+  return (
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="titlebar-left" data-tauri-drag-region>
+        <Show
+          when={state.project}
+          fallback={
+            <span class="app-name" data-tauri-drag-region>
+              IDEuh
+            </span>
+          }
+        >
+          <button class="project-btn" onClick={() => setMenu(!menu())} title={state.project?.root}>
+            <span class="project-badge">{state.project?.name.slice(0, 2).toUpperCase()}</span>
+            {state.project?.name}
+            <span class="caret">▾</span>
+          </button>
+          <Show when={menu()}>
+            <ProjectMenu onClose={() => setMenu(false)} />
+          </Show>
+          <Show when={state.git.branch}>
+            <span class="branch" title="Branche courante" data-tauri-drag-region>
+              ⎇ {state.git.branch}
+            </span>
+          </Show>
+        </Show>
+      </div>
+
+      <div class="titlebar-right" data-tauri-drag-region>
+        <BypassSwitch />
+        <Show when={state.project}>
+          <span class="titlebar-sep" />
+          <button class="toggle" classList={{ on: state.layout.showLeft }} onClick={() => togglePanel("showLeft")} title="Explorateur (Alt+1)">
+            <svg viewBox="0 0 16 16">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+              <rect class="fill" x="1.5" y="2.5" width="4.5" height="11" rx="1" />
+            </svg>
+          </button>
+          <button class="toggle" classList={{ on: state.layout.showBottom }} onClick={() => togglePanel("showBottom")} title="Terminal (Alt+3)">
+            <svg viewBox="0 0 16 16">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+              <rect class="fill" x="1.5" y="9" width="13" height="4.5" rx="1" />
+            </svg>
+          </button>
+          <button class="toggle" classList={{ on: state.layout.showRight }} onClick={() => togglePanel("showRight")} title="Claude (Alt+2)">
+            <svg viewBox="0 0 16 16">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+              <rect class="fill" x="10" y="2.5" width="4.5" height="11" rx="1" />
+            </svg>
+          </button>
+        </Show>
+        <button class="toggle" onClick={openPreferences} title="Préférences (Ctrl+,)">
+          <svg viewBox="0 0 16 16">
+            <circle cx="8" cy="8" r="2.2" />
+            <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />
+          </svg>
+        </button>
+        <span class="titlebar-sep" />
+        <WindowControls />
+      </div>
+    </header>
+  );
+}

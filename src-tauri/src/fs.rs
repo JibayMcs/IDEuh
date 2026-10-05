@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 
+use tauri::AppHandle;
+
 use crate::error::{Error, Result};
+use crate::guard;
 
 /// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur.
 const MAX_EDITABLE_SIZE: u64 = 10 * 1024 * 1024;
@@ -27,8 +30,9 @@ pub enum FileContent {
 
 /// Liste un dossier : dossiers d'abord, puis tri alphabétique insensible à la casse.
 #[tauri::command]
-pub async fn read_dir(path: String) -> Result<Vec<DirEntry>> {
-    tauri::async_runtime::spawn_blocking(move || list_dir(Path::new(&path)))
+pub async fn read_dir(path: String, app: AppHandle) -> Result<Vec<DirEntry>> {
+    let path = guard::check(&app, &path)?;
+    tauri::async_runtime::spawn_blocking(move || list_dir(&path))
         .await
         .map_err(|e| Error::msg(e.to_string()))?
 }
@@ -73,8 +77,8 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
 }
 
 #[tauri::command]
-pub async fn read_file(path: String) -> Result<FileContent> {
-    let path = PathBuf::from(path);
+pub async fn read_file(path: String, app: AppHandle) -> Result<FileContent> {
+    let path = guard::check(&app, &path)?;
     let size = std::fs::metadata(&path)?.len();
     if size > MAX_EDITABLE_SIZE {
         return Ok(FileContent::TooLarge { size });
@@ -97,8 +101,8 @@ pub fn decode_text(bytes: Vec<u8>) -> FileContent {
 }
 
 #[tauri::command]
-pub async fn write_file(path: String, content: String) -> Result<()> {
-    std::fs::write(path, content)?;
+pub async fn write_file(path: String, content: String, app: AppHandle) -> Result<()> {
+    std::fs::write(guard::check(&app, &path)?, content)?;
     Ok(())
 }
 

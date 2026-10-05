@@ -40,6 +40,7 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
         return Err(Error::msg(format!("{} n'est pas un dossier", root.display())));
     }
 
+    app.state::<crate::guard::ProjectRoot>().set(root.clone());
     conversations::init(&root)?;
     let watchers = vec![watch_project(&app, &root)?, watch_claude_sessions(&app, &root)?];
     *state.watchers.lock().unwrap() = watchers;
@@ -68,6 +69,12 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWa
             repo_opened = true;
         }
         let workdir = repo.as_ref().and_then(|r| r.workdir().map(Path::to_path_buf));
+        // Hors dépôt Git, pas de .gitignore : on se rabat sur la liste des réglages.
+        let excludes = if repo.is_none() {
+            app.state::<crate::settings::SettingsState>().get().files.watch_exclude
+        } else {
+            Vec::new()
+        };
 
         let mut git = false;
         let mut paths = Vec::new();
@@ -86,6 +93,10 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Debouncer<RecommendedWa
                 if repo.as_ref().is_some_and(|r| r.is_path_ignored(rel).unwrap_or(false)) {
                     continue;
                 }
+            } else if let Ok(rel) = p.strip_prefix(&repo_root)
+                && rel.components().any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str()))
+            {
+                continue;
             }
             paths.push(p.to_string_lossy().into_owned());
         }

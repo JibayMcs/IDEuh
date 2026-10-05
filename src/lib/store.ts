@@ -323,6 +323,8 @@ listen<FsChanged>("fs:changed", ({ payload }) => {
   scheduleGitRefresh();
 });
 
+listen<string>("settings:error", ({ payload }) => notify(`Réglages non appliqués : ${payload}`));
+
 let convTimer: number | undefined;
 listen("conversations:changed", () => {
   clearTimeout(convTimer);

@@ -4,6 +4,7 @@
 import { createStore } from "solid-js/store";
 import { api, type FileContent } from "./api";
 import { monaco } from "./monaco";
+import { settings } from "./settings";
 
 interface Doc {
   model: monaco.editor.ITextModel;
@@ -57,6 +58,7 @@ export async function openDocument(path: string): Promise<monaco.editor.ITextMod
     if (raced) return raced.model;
 
     const model = monaco.editor.createModel(content.content, undefined, monaco.Uri.file(path));
+    model.updateOptions({ tabSize: settings.editor.tabSize });
     docs.set(path, { model, savedVersion: model.getAlternativeVersionId(), viewState: null });
     model.onDidChangeContent(() => refreshDirty(path));
     return model;

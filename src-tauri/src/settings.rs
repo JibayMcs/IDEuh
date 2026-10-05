@@ -1,0 +1,385 @@
+//! Réglages utilisateur : `~/.config/ideuh/settings.toml`.
+//!
+//! Le fichier est la source de vérité : l'écran de préférences l'écrit, et une édition
+//! à la main est rechargée à chaud (watcher). On le régénère toujours avec un commentaire
+//! par clé, pour qu'il reste lisible et documenté.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, RwLock};
+use std::time::Duration;
+
+use notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Appearance {
+    pub theme: Theme,
+    pub ui_font_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Editor {
+    pub font_family: String,
+    pub font_size: u32,
+    pub line_height: u32,
+    pub tab_size: u32,
+    pub word_wrap: bool,
+    pub minimap: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Terminal {
+    pub font_size: u32,
+    /// Vide = `$SHELL`.
+    pub shell: String,
+    pub webgl: bool,
+    pub scrollback: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Claude {
+    /// Vide = détection automatique (PATH, ~/.local/bin…).
+    pub binary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Security {
+    /// Lève toutes les restrictions : accès fichiers hors projet et Claude lancé
+    /// avec `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`.
+    pub bypass_permissions: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Files {
+    /// Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
+    /// (dans un dépôt, le .gitignore fait foi).
+    pub watch_exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub editor: Editor,
+    pub terminal: Terminal,
+    pub claude: Claude,
+    pub security: Security,
+    pub files: Files,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Dark,
+            ui_font_size: 13,
+        }
+    }
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            font_family: "JetBrains Mono Variable".into(),
+            font_size: 13,
+            line_height: 20,
+            tab_size: 4,
+            word_wrap: false,
+            minimap: false,
+        }
+    }
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            font_size: 13,
+            shell: String::new(),
+            webgl: true,
+            scrollback: 10_000,
+        }
+    }
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            watch_exclude: ["node_modules", "target", "dist", "build", "vendor", ".venv", "__pycache__"]
+                .map(String::from)
+                .to_vec(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fichier TOML
+// ---------------------------------------------------------------------------
+
+pub fn settings_path() -> Result<PathBuf> {
+    let dir = dirs::config_dir().ok_or_else(|| Error::msg("dossier de configuration introuvable"))?;
+    Ok(dir.join("ideuh").join("settings.toml"))
+}
+
+/// Le TOML utilise des clés snake_case (convention TOML), le frontend du camelCase :
+/// on passe par une représentation intermédiaire pour ne pas dupliquer les structures.
+fn parse(text: &str) -> Result<Settings> {
+    let value: toml::Value = toml::from_str(text).map_err(|e| Error::msg(format!("settings.toml : {e}")))?;
+    let json = serde_json::to_value(value)?;
+    Ok(serde_json::from_value(camel_keys(json))?)
+}
+
+fn camel_keys(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (snake_to_camel(&k), camel_keys(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn snake_to_camel(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut upper = false;
+    for c in s.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn q(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
+/// Rendu du fichier, documenté clé par clé.
+pub fn render(s: &Settings) -> String {
+    let theme = match s.appearance.theme {
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::System => "system",
+    };
+    let excludes = s
+        .files
+        .watch_exclude
+        .iter()
+        .map(|e| q(e))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"# Réglages d'IDEuh. Modifiable à la main : les changements sont pris en compte à l'enregistrement.
+# Aussi éditable depuis l'écran Préférences (Ctrl+,).
+
+[appearance]
+# "dark", "light" ou "system" (suit le thème du système)
+theme = "{theme}"
+# Taille du texte de l'interface, en pixels
+ui_font_size = {ui_font_size}
+
+[editor]
+font_family = {font_family}
+font_size = {editor_font_size}
+line_height = {line_height}
+tab_size = {tab_size}
+word_wrap = {word_wrap}
+minimap = {minimap}
+
+[terminal]
+font_size = {term_font_size}
+# Shell des terminaux ; vide = $SHELL
+shell = {shell}
+# Rendu WebGL (plus rapide) ; à désactiver si l'affichage est cassé sous WebKitGTK
+webgl = {webgl}
+scrollback = {scrollback}
+
+[claude]
+# Chemin du binaire claude ; vide = détection automatique
+binary = {binary}
+
+[security]
+# true = aucune restriction : accès aux fichiers hors du projet, et Claude lancé avec
+# --permission-mode bypassPermissions --allow-dangerously-skip-permissions
+bypass_permissions = {bypass}
+
+[files]
+# Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
+watch_exclude = [{excludes}]
+"#,
+        ui_font_size = s.appearance.ui_font_size,
+        font_family = q(&s.editor.font_family),
+        editor_font_size = s.editor.font_size,
+        line_height = s.editor.line_height,
+        tab_size = s.editor.tab_size,
+        word_wrap = s.editor.word_wrap,
+        minimap = s.editor.minimap,
+        term_font_size = s.terminal.font_size,
+        shell = q(&s.terminal.shell),
+        webgl = s.terminal.webgl,
+        scrollback = s.terminal.scrollback,
+        binary = q(&s.claude.binary),
+        bypass = s.security.bypass_permissions,
+    )
+}
+
+fn load_or_create() -> Result<Settings> {
+    let path = settings_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let s = Settings::default();
+            write(&s)?;
+            Ok(s)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write(s: &Settings) -> Result<()> {
+    let path = settings_path()?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(path, render(s))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// État partagé
+// ---------------------------------------------------------------------------
+
+pub struct SettingsState {
+    current: RwLock<Settings>,
+    _watcher: Mutex<Option<Debouncer<RecommendedWatcher>>>,
+}
+
+impl SettingsState {
+    pub fn get(&self) -> Settings {
+        self.current.read().unwrap().clone()
+    }
+}
+
+/// Charge les réglages et surveille le fichier. Un fichier invalide n'empêche pas
+/// le démarrage : on garde les valeurs par défaut et on signale l'erreur au frontend.
+pub fn init(app: &AppHandle) -> SettingsState {
+    let (settings, error) = match load_or_create() {
+        Ok(s) => (s, None),
+        Err(e) => (Settings::default(), Some(e.to_string())),
+    };
+    if let Some(e) = error {
+        eprintln!("{e}");
+    }
+    let watcher = settings_path().ok().and_then(|path| watch(app, path).ok());
+    SettingsState {
+        current: RwLock::new(settings),
+        _watcher: Mutex::new(watcher),
+    }
+}
+
+fn watch(app: &AppHandle, path: PathBuf) -> Result<Debouncer<RecommendedWatcher>> {
+    let app = app.clone();
+    let file = path.clone();
+    let mut debouncer = new_debouncer(Duration::from_millis(200), move |res: DebounceEventResult| {
+        let Ok(events) = res else { return };
+        if !events.iter().any(|e| e.path == file) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else { return };
+        match parse(&text) {
+            Ok(new) => {
+                let state = app.state::<SettingsState>();
+                let changed = *state.current.read().unwrap() != new;
+                if changed {
+                    *state.current.write().unwrap() = new.clone();
+                    let _ = app.emit("settings:changed", new);
+                }
+            }
+            Err(e) => {
+                let _ = app.emit("settings:error", e.to_string());
+            }
+        }
+    })
+    .map_err(|e| Error::msg(format!("watcher : {e}")))?;
+    // On surveille le dossier : les éditeurs remplacent souvent le fichier (écriture atomique).
+    debouncer
+        .watcher()
+        .watch(path.parent().unwrap(), RecursiveMode::NonRecursive)
+        .map_err(|e| Error::msg(format!("watcher : {e}")))?;
+    Ok(debouncer)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPayload {
+    settings: Settings,
+    path: String,
+}
+
+#[tauri::command]
+pub fn settings_get(state: State<'_, SettingsState>) -> Result<SettingsPayload> {
+    Ok(SettingsPayload {
+        settings: state.get(),
+        path: settings_path()?.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
+    write(&settings)?;
+    *state.current.write().unwrap() = settings.clone();
+    // Le watcher verra le même contenu et n'émettra rien : on prévient nous-mêmes.
+    let _ = app.emit("settings:changed", settings);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_roundtrips() {
+        let mut s = Settings::default();
+        s.appearance.theme = Theme::Light;
+        s.terminal.shell = "/bin/zsh \"quoted\"".into();
+        s.security.bypass_permissions = true;
+        s.files.watch_exclude = vec!["a".into(), "b c".into()];
+        assert_eq!(parse(&render(&s)).unwrap(), s);
+    }
+
+    #[test]
+    fn partial_file_uses_defaults() {
+        let s = parse("[editor]\nfont_size = 16\n").unwrap();
+        assert_eq!(s.editor.font_size, 16);
+        assert_eq!(s.editor.line_height, Editor::default().line_height);
+        assert_eq!(s.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn invalid_file_is_an_error() {
+        assert!(parse("[editor\nfont_size = ").is_err());
+        assert!(parse("[editor]\nfont_size = \"gros\"").is_err());
+    }
+}

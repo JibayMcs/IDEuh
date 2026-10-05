@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -10,6 +9,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri::ipc::Channel;
 
 use crate::error::{Error, Result};
+use crate::guard;
+use crate::settings::SettingsState;
 
 /// Message poussé vers le frontend pour un PTY donné.
 #[derive(Clone, Serialize)]
@@ -64,7 +65,10 @@ impl PtyManager {
     }
 }
 
-fn default_shell() -> String {
+fn default_shell(configured: &str) -> String {
+    if !configured.trim().is_empty() {
+        return configured.trim().to_string();
+    }
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
 }
 
@@ -74,6 +78,7 @@ pub fn pty_spawn(
     on_event: Channel<PtyEvent>,
     app: AppHandle,
     state: State<'_, PtyManager>,
+    settings: State<'_, SettingsState>,
 ) -> Result<u32> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -84,9 +89,10 @@ pub fn pty_spawn(
         })
         .map_err(|e| Error::msg(e.to_string()))?;
 
-    let mut cmd = CommandBuilder::new(req.program.unwrap_or_else(default_shell));
+    let shell = settings.get().terminal.shell;
+    let mut cmd = CommandBuilder::new(req.program.unwrap_or_else(|| default_shell(&shell)));
     cmd.args(&req.args);
-    cmd.cwd(PathBuf::from(&req.cwd));
+    cmd.cwd(guard::check(&app, &req.cwd)?);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "ideuh");
@@ -138,6 +144,10 @@ pub fn pty_spawn(
 
 #[tauri::command]
 pub fn pty_write(id: u32, data: String, state: State<'_, PtyManager>) -> Result<()> {
+    // Diagnostic : `IDEUH_TRACE_PTY=1` affiche tout ce que le frontend envoie aux process.
+    if std::env::var_os("IDEUH_TRACE_PTY").is_some() {
+        eprintln!("[pty {id}] <- {data:?}");
+    }
     state.with_session(id, |s| {
         s.writer.write_all(data.as_bytes())?;
         s.writer.flush()?;

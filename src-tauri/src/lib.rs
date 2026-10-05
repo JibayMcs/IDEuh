@@ -2,8 +2,10 @@ mod conversations;
 mod error;
 mod fs;
 mod git;
+mod guard;
 mod project;
 mod pty;
+mod settings;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
@@ -14,7 +16,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
+        .manage(guard::ProjectRoot::default())
         .manage(conversations::TitleCache::default())
+        .setup(|app| {
+            let settings = settings::init(app.handle());
+            app.manage(settings);
+            Ok(())
+        })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
         // on les tue pour ne pas laisser de shells ni de sessions Claude orphelins.
         .on_page_load(|webview, payload| {
@@ -40,6 +48,8 @@ pub fn run() {
             conversations::conversation_launch,
             conversations::conversation_rename,
             conversations::conversation_hide,
+            settings::settings_get,
+            settings::settings_save,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage de l'application")

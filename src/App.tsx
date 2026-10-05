@@ -1,4 +1,6 @@
 import { onMount, Show } from "solid-js";
+import Preferences from "./components/Preferences";
+import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
 import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
@@ -12,14 +14,16 @@ export default function App() {
   });
 
   return (
-    <>
+    <div class="app">
+      <TitleBar />
       {/* `keyed` : changer de projet remonte tout l'espace de travail (terminaux relancés dans le bon dossier). */}
       <Show when={state.project?.root} keyed fallback={<Welcome />}>
         {(_root) => <Workbench />}
       </Show>
+      <Preferences />
       <Show when={state.toast}>
         <div class="toast">{state.toast}</div>
       </Show>
-    </>
+    </div>
   );
 }

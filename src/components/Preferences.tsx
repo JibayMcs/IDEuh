@@ -1,0 +1,192 @@
+import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createStore } from "solid-js/store";
+import { saveSettings, type Settings, settings, settingsPath } from "../lib/settings";
+import { openFile, reportError, state } from "../lib/store";
+
+const [open, setOpen] = createSignal(false);
+export const openPreferences = () => setOpen(true);
+export const preferencesOpen = open;
+
+function Row(props: { label: string; hint?: string; children: JSX.Element }) {
+  return (
+    <label class="pref-row">
+      <span class="pref-label">
+        {props.label}
+        <Show when={props.hint}>
+          <span class="pref-hint">{props.hint}</span>
+        </Show>
+      </span>
+      {props.children}
+    </label>
+  );
+}
+
+function PreferencesDialog() {
+  // Brouillon : rien n'est appliqué avant « Enregistrer ».
+  const [draft, setDraft] = createStore<Settings>(JSON.parse(JSON.stringify(settings)));
+  const [section, setSection] = createSignal("appearance");
+
+  const num = (v: string, fallback: number) => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+
+  async function save() {
+    try {
+      await saveSettings(JSON.parse(JSON.stringify(draft)));
+      setOpen(false);
+    } catch (e) {
+      reportError(e);
+    }
+  }
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") setOpen(false);
+  };
+  onMount(() => window.addEventListener("keydown", onKey));
+  onCleanup(() => window.removeEventListener("keydown", onKey));
+
+  const sections = [
+    ["appearance", "Apparence"],
+    ["editor", "Éditeur"],
+    ["terminal", "Terminal"],
+    ["claude", "Claude"],
+    ["security", "Sécurité"],
+    ["files", "Fichiers"],
+  ] as const;
+
+  return (
+    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
+      <div class="modal prefs">
+        <header class="modal-header">
+          <span>Préférences</span>
+          <button class="icon-btn" onClick={() => setOpen(false)} title="Fermer (Échap)">
+            ×
+          </button>
+        </header>
+        <div class="prefs-body">
+          <nav class="prefs-nav">
+            <For each={sections}>
+              {([id, label]) => (
+                <div class="prefs-nav-item" classList={{ active: section() === id }} onClick={() => setSection(id)}>
+                  {label}
+                </div>
+              )}
+            </For>
+          </nav>
+          <div class="prefs-content">
+            <Show when={section() === "appearance"}>
+              <Row label="Thème">
+                <select value={draft.appearance.theme} onChange={(e) => setDraft("appearance", "theme", e.currentTarget.value as Settings["appearance"]["theme"])}>
+                  <option value="dark">Sombre</option>
+                  <option value="light">Clair</option>
+                  <option value="system">Système</option>
+                </select>
+              </Row>
+              <Row label="Taille du texte de l'interface">
+                <input type="number" min="10" max="20" value={draft.appearance.uiFontSize} onInput={(e) => setDraft("appearance", "uiFontSize", num(e.currentTarget.value, 13))} />
+              </Row>
+            </Show>
+
+            <Show when={section() === "editor"}>
+              <Row label="Police">
+                <input type="text" value={draft.editor.fontFamily} onInput={(e) => setDraft("editor", "fontFamily", e.currentTarget.value)} />
+              </Row>
+              <Row label="Taille de police">
+                <input type="number" min="8" max="32" value={draft.editor.fontSize} onInput={(e) => setDraft("editor", "fontSize", num(e.currentTarget.value, 13))} />
+              </Row>
+              <Row label="Hauteur de ligne" hint="en pixels">
+                <input type="number" min="10" max="48" value={draft.editor.lineHeight} onInput={(e) => setDraft("editor", "lineHeight", num(e.currentTarget.value, 20))} />
+              </Row>
+              <Row label="Taille des tabulations" hint="par défaut, si le fichier ne l'impose pas">
+                <input type="number" min="1" max="8" value={draft.editor.tabSize} onInput={(e) => setDraft("editor", "tabSize", num(e.currentTarget.value, 4))} />
+              </Row>
+              <Row label="Retour à la ligne automatique">
+                <input type="checkbox" checked={draft.editor.wordWrap} onChange={(e) => setDraft("editor", "wordWrap", e.currentTarget.checked)} />
+              </Row>
+              <Row label="Minimap">
+                <input type="checkbox" checked={draft.editor.minimap} onChange={(e) => setDraft("editor", "minimap", e.currentTarget.checked)} />
+              </Row>
+            </Show>
+
+            <Show when={section() === "terminal"}>
+              <Row label="Taille de police">
+                <input type="number" min="8" max="32" value={draft.terminal.fontSize} onInput={(e) => setDraft("terminal", "fontSize", num(e.currentTarget.value, 13))} />
+              </Row>
+              <Row label="Shell" hint="vide = $SHELL ; s'applique aux nouveaux terminaux">
+                <input type="text" placeholder="/bin/zsh" value={draft.terminal.shell} onInput={(e) => setDraft("terminal", "shell", e.currentTarget.value)} />
+              </Row>
+              <Row label="Historique" hint="lignes conservées">
+                <input type="number" min="1000" step="1000" value={draft.terminal.scrollback} onInput={(e) => setDraft("terminal", "scrollback", num(e.currentTarget.value, 10000))} />
+              </Row>
+              <Row label="Rendu WebGL" hint="à désactiver si l'affichage est cassé">
+                <input type="checkbox" checked={draft.terminal.webgl} onChange={(e) => setDraft("terminal", "webgl", e.currentTarget.checked)} />
+              </Row>
+            </Show>
+
+            <Show when={section() === "claude"}>
+              <Row label="Binaire claude" hint="vide = détection automatique">
+                <input type="text" placeholder="~/.local/bin/claude" value={draft.claude.binary} onInput={(e) => setDraft("claude", "binary", e.currentTarget.value)} />
+              </Row>
+            </Show>
+
+            <Show when={section() === "security"}>
+              <Row
+                label="Bypass des permissions"
+                hint="Accès aux fichiers hors du projet, et Claude lancé avec --permission-mode bypassPermissions --allow-dangerously-skip-permissions. Aussi accessible depuis la barre de titre."
+              >
+                <input type="checkbox" checked={draft.security.bypassPermissions} onChange={(e) => setDraft("security", "bypassPermissions", e.currentTarget.checked)} />
+              </Row>
+            </Show>
+
+            <Show when={section() === "files"}>
+              <Row label="Exclusions du watcher" hint="hors dépôt Git, un dossier par ligne (dans un dépôt, le .gitignore fait foi)">
+                <textarea
+                  rows="6"
+                  value={draft.files.watchExclude.join("\n")}
+                  onInput={(e) =>
+                    setDraft(
+                      "files",
+                      "watchExclude",
+                      e.currentTarget.value
+                        .split("\n")
+                        .map((l) => l.trim())
+                        .filter(Boolean),
+                    )
+                  }
+                />
+              </Row>
+            </Show>
+          </div>
+        </div>
+        <footer class="modal-footer">
+          <Show when={state.project}>
+            <button
+              class="link-btn"
+              title={settingsPath()}
+              onClick={() => {
+                setOpen(false);
+                openFile(settingsPath());
+              }}
+            >
+              Ouvrir settings.toml
+            </button>
+          </Show>
+          <span class="spacer" />
+          <button onClick={() => setOpen(false)}>Annuler</button>
+          <button class="primary" onClick={() => void save()}>
+            Enregistrer
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+export default function Preferences() {
+  return (
+    <Show when={open()}>
+      <PreferencesDialog />
+    </Show>
+  );
+}

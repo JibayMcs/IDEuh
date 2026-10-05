@@ -1,5 +1,7 @@
 /* @refresh reload */
 import * as monaco from "monaco-editor";
+import { createEffect, createRoot } from "solid-js";
+import { effectiveTheme, monoFontStack, settings } from "./settings";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import JsonWorker from "monaco-editor/language/json/json.worker.js?worker";
 import CssWorker from "monaco-editor/language/css/css.worker.js?worker";
@@ -61,18 +63,54 @@ monaco.editor.defineTheme("ideuh-dark", {
   },
 });
 
-export const editorOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
-  theme: "ideuh-dark",
-  automaticLayout: true,
-  fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', 'DejaVu Sans Mono', monospace",
-  fontSize: 13,
-  lineHeight: 20,
-  minimap: { enabled: false },
-  scrollBeyondLastLine: false,
-  smoothScrolling: true,
-  renderWhitespace: "selection",
-  bracketPairColorization: { enabled: true },
-  stickyScroll: { enabled: true },
-};
+monaco.editor.defineTheme("ideuh-light", {
+  base: "vs",
+  inherit: true,
+  rules: [
+    { token: "comment", foreground: "8c8c8c", fontStyle: "italic" },
+    { token: "keyword", foreground: "0033b3" },
+    { token: "string", foreground: "067d17" },
+    { token: "number", foreground: "1750eb" },
+    { token: "type", foreground: "008080" },
+  ],
+  colors: {
+    "editor.background": "#ffffff",
+    "editor.lineHighlightBackground": "#f5f8fe",
+    "editorLineNumber.foreground": "#aeb3c2",
+    "editorLineNumber.activeForeground": "#767a8a",
+    "editor.selectionBackground": "#a6d2ff",
+    "diffEditor.insertedTextBackground": "#c9eac966",
+    "diffEditor.removedTextBackground": "#fad5d566",
+    "diffEditor.insertedLineBackground": "#e8f5e866",
+    "diffEditor.removedLineBackground": "#fdeeee66",
+  },
+});
+
+/** Options des éditeurs, dérivées des réglages (relues à chaque changement). */
+export function editorOptions(): monaco.editor.IStandaloneEditorConstructionOptions {
+  return {
+    theme: effectiveTheme() === "light" ? "ideuh-light" : "ideuh-dark",
+    automaticLayout: true,
+    fontFamily: monoFontStack(),
+    fontSize: settings.editor.fontSize,
+    lineHeight: settings.editor.lineHeight,
+    minimap: { enabled: settings.editor.minimap },
+    wordWrap: settings.editor.wordWrap ? "on" : "off",
+    scrollBeyondLastLine: false,
+    smoothScrolling: true,
+    renderWhitespace: "selection",
+    bracketPairColorization: { enabled: true },
+    stickyScroll: { enabled: true },
+  };
+}
+
+// Le thème Monaco est global ; la taille de tabulation est une option de modèle.
+createRoot(() => {
+  createEffect(() => monaco.editor.setTheme(effectiveTheme() === "light" ? "ideuh-light" : "ideuh-dark"));
+  createEffect(() => {
+    const tabSize = settings.editor.tabSize;
+    for (const model of monaco.editor.getModels()) model.updateOptions({ tabSize });
+  });
+});
 
 export { monaco };

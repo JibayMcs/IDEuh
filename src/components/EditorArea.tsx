@@ -41,14 +41,25 @@ export default function EditorArea() {
   const [placeholder, setPlaceholder] = createSignal<Placeholder>({ kind: "none" });
 
   onMount(() => {
-    editor = monaco.editor.create(editorHost, { ...editorOptions, model: null });
+    editor = monaco.editor.create(editorHost, { ...editorOptions(), model: null });
     diff = monaco.editor.createDiffEditor(diffHost, {
-      ...editorOptions,
+      ...editorOptions(),
       originalEditable: false,
       renderSideBySide: true,
       ignoreTrimWhitespace: false,
       renderOverviewRuler: true,
     });
+    // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
+    createEffect(
+      on(
+        () => editorOptions(),
+        (opts) => {
+          editor.updateOptions(opts);
+          diff.updateOptions(opts);
+        },
+        { defer: true },
+      ),
+    );
     onCleanup(() => {
       editor.dispose();
       diff.dispose();
