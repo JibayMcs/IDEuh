@@ -1,5 +1,6 @@
 /* @refresh reload */
 // Onglets de l'éditeur (fichiers, diffs, revues, commits) et navigation vers une position.
+import { emitPluginEvent } from "./plugins/host";
 import { produce } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { closeDocument, docState, saveDocument } from "./documents";
@@ -132,6 +133,7 @@ export async function saveActive() {
   try {
     await saveDocument(tab.path);
     lspDidSave(tab.path);
+    emitPluginEvent("fileSaved", tab.path);
     scheduleGitRefresh();
   } catch (e) {
     reportError(e);

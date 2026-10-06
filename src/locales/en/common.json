@@ -8,7 +8,8 @@
     "history": "History",
     "search": "Search",
     "tasks": "Tasks",
-    "debug": "Debug"
+    "debug": "Debug",
+    "extensions": "Extensions"
   },
   "zones": {
     "left": "left",

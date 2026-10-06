@@ -307,6 +307,15 @@ pub struct Settings {
     pub lsp: LspSettings,
     /// Raccourcis personnalisés : identifiant de commande → combinaison (`""` = désactivé).
     pub keys: std::collections::BTreeMap<String, String>,
+    pub plugins: Plugins,
+}
+
+/// Extensions (`~/.config/ideuh/plugins/`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Plugins {
+    /// Extensions désactivées (noms de dossier).
+    pub disabled: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -584,6 +593,10 @@ idle_stop_minutes = {idle_stop}
 # Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
 watch_exclude = [{excludes}]
 
+[plugins]
+# Extensions de ~/.config/ideuh/plugins/ (Préférences > Extensions) : celles à ne pas charger
+disabled = [{plugins_disabled}]
+
 [keys]
 # Raccourcis personnalisés, modifiables dans Préférences > Raccourcis (liste des commandes) :
 # identifiant de commande = combinaison(s) séparées par des espaces, ex. "file.save" = "Ctrl+S" ;
@@ -634,6 +647,7 @@ watch_exclude = [{excludes}]
         shared_build_dir = s.tasks.shared_build_dir,
         build_dir_max_gb = s.tasks.build_dir_max_gb,
         codex_binary = q(&s.tasks.codex_binary),
+        plugins_disabled = list(&s.plugins.disabled),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",
@@ -801,6 +815,7 @@ mod tests {
         s.lsp.0.get_mut("php").unwrap().system_path = "/opt/intelephense".into();
         s.keys.insert("file.save".into(), "Ctrl+Alt+S".into());
         s.keys.insert("palette".into(), String::new());
+        s.plugins.disabled = vec!["exemple".into()];
         assert_eq!(parse(&render(&s)).unwrap(), s);
         for prompt in [
             "Une ligne",

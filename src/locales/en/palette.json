@@ -4,7 +4,8 @@
   "category": {
     "file": "File",
     "view": "View",
-    "analysis": "Analysis"
+    "analysis": "Analysis",
+    "plugins": "Extensions"
   },
   "cmd": {
     "openFolder": "Open Folder…",

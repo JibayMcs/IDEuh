@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { pluginCommands, runPluginCommand } from "../lib/plugins/host";
 import { sendToClaude } from "../lib/claude";
 import {
   abortOperation,
@@ -290,6 +291,8 @@ function commands(): Command[] {
       run: () => updateSettings((s) => (s.analysis.mode = mode)).catch(reportError),
     })),
   ];
+  for (const c of pluginCommands)
+    list.push({ category: t("palette.category.plugins"), title: c.title, run: () => runPluginCommand(c) });
   return list.filter((c) => !c.when || c.when());
 }
 

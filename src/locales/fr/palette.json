@@ -4,7 +4,8 @@
   "category": {
     "file": "Fichier",
     "view": "Affichage",
-    "analysis": "Analyse"
+    "analysis": "Analyse",
+    "plugins": "Extensions"
   },
   "cmd": {
     "openFolder": "Ouvrir un dossier…",

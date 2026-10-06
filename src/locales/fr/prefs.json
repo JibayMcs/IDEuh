@@ -13,7 +13,8 @@
     "languages": "Langages",
     "tasks": "Tâches",
     "notifications": "Notifications",
-    "keys": "Raccourcis"
+    "keys": "Raccourcis",
+    "plugins": "Extensions"
   },
   "appearance": {
     "theme": "Thème",
@@ -160,5 +161,10 @@
       "project.open": "Ouvrir un dossier",
       "orchestrator.open": "Orchestrer (graphe de tâches)"
     }
+  },
+  "plugins": {
+    "intro": "Une extension est un dossier de {dir} contenant plugin.json (nom, permissions, panneau) et main.js ; le script appelle l'objet global ideuh. Rechargez après une modification.",
+    "security": "Chaque extension s'exécute isolée (iframe sans accès à Tauri ni au reste de l'interface) et n'agit que par l'API ideuh, selon ses permissions : editor, fs (lecture des fichiers du projet), terminal, events.",
+    "permissions": "permissions : {list}"
   }
 }

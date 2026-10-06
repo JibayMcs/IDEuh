@@ -25,8 +25,8 @@ describe("normalizeLayout", () => {
     expect([...placed].sort()).toEqual([...VIEWS].sort());
     expect(layout.zones.left).toEqual(["files"]);
     expect(layout.collapsed.changes).toBe(true);
-    // Tâches : en tête de la zone droite, au-dessus de Claude.
-    expect(layout.zones.right).toEqual(["tasks", "claude"]);
+    // Tâches : en tête de la zone droite, au-dessus de Claude ; Extensions à la fin.
+    expect(layout.zones.right).toEqual(["tasks", "claude", "extensions"]);
     expect(layout.zones.bottom[0]).toBe("terminal");
   });
 });

@@ -1,0 +1,7 @@
+{
+  "reload": "Reload extensions",
+  "manage": "Manage extensions",
+  "none": "No extension installed. An extension is a folder in ~/.config/ideuh/plugins with plugin.json and main.js.",
+  "noPanel": "Active extensions have no panel (they add commands to the palette).",
+  "createSample": "Create the sample extension"
+}

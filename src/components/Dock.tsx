@@ -5,6 +5,7 @@
 // dans le DOM d'une zone à l'autre : les sessions Claude et les terminaux survivent donc au
 // déplacement et au masquage.
 
+import { ExtensionsActions, ExtensionsBody } from "./ExtensionsPanel";
 import { DebugActions, DebugBody } from "./DebugPanel";
 import { createContext, For, type JSX, onMount, Show, useContext } from "solid-js";
 import { insertionIndex, startDrag } from "../lib/drag";
@@ -69,6 +70,7 @@ const DEFS: Record<ViewId, ViewDef> = {
   history: { bar: HistoryActions, body: () => <HistoryBody /> },
   search: { bar: SearchActions, body: () => <SearchBody /> },
   debug: { bar: DebugActions, body: () => <DebugBody /> },
+  extensions: { bar: ExtensionsActions, body: () => <ExtensionsBody /> },
 };
 
 /** Titre d'un panneau, dans la langue courante. */

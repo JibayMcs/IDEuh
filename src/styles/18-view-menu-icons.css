@@ -74,3 +74,31 @@
   color: var(--git-untracked);
   user-select: text;
 }
+
+/* Extensions */
+.extensions {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.extension-frame {
+  display: none;
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: var(--bg-panel);
+}
+.extension-frame.visible {
+  display: block;
+}
+.extensions-error {
+  margin: 4px 8px;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.extensions-tabs {
+  flex: 0 0 auto;
+  height: var(--bar-h);
+  border-bottom: 1px solid var(--border-soft);
+}

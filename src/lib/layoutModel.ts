@@ -5,7 +5,7 @@
 export type ZoneId = "left" | "right" | "bottom";
 /** Panneaux déplaçables d'une zone à l'autre. */
 export type ViewId =
-  "files" | "changes" | "claude" | "tasks" | "terminal" | "problems" | "history" | "search" | "debug";
+  "files" | "changes" | "claude" | "tasks" | "terminal" | "problems" | "history" | "search" | "debug" | "extensions";
 export const VIEWS: ViewId[] = [
   "files",
   "changes",
@@ -16,9 +16,12 @@ export const VIEWS: ViewId[] = [
   "history",
   "search",
   "debug",
+  "extensions",
 ];
 /** Zone d'arrivée des panneaux ajoutés depuis l'enregistrement d'une disposition (en bas sinon). */
-const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right" };
+const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right", extensions: "right" };
+/** Parmi eux, ceux qui se placent en tête de leur zone (les autres à la fin). */
+const NEW_VIEW_FIRST: ViewId[] = ["tasks"];
 export const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
 export interface Layout {
   left: number;
@@ -52,11 +55,11 @@ export const defaultLayout = (): Layout => ({
   showCenter: true,
   zones: {
     left: ["files", "changes", "search"],
-    right: ["tasks", "claude"],
+    right: ["tasks", "claude", "extensions"],
     bottom: ["terminal", "debug", "problems", "history"],
   },
   hidden: {},
-  collapsed: { problems: true, history: true, search: true, debug: true },
+  collapsed: { problems: true, history: true, search: true, debug: true, extensions: true },
   weights: { files: 2, changes: 1, tasks: 2, claude: 3 },
   conversationsHeight: 180,
   conversationsOpen: false,
@@ -77,9 +80,11 @@ export function normalizeLayout(saved: unknown): Layout {
     for (const v of VIEWS) {
       if (!placed.includes(v)) {
         const zone = NEW_VIEW_ZONE[v];
-        layout.zones = zone
-          ? { ...layout.zones, [zone]: [v, ...layout.zones[zone]] }
-          : { ...layout.zones, bottom: [...layout.zones.bottom, v] };
+        layout.zones = !zone
+          ? { ...layout.zones, bottom: [...layout.zones.bottom, v] }
+          : NEW_VIEW_FIRST.includes(v)
+            ? { ...layout.zones, [zone]: [v, ...layout.zones[zone]] }
+            : { ...layout.zones, [zone]: [...layout.zones[zone], v] };
         layout.collapsed = { ...layout.collapsed, [v]: true };
       }
     }

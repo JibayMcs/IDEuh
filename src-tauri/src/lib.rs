@@ -13,6 +13,7 @@ mod hooks;
 mod integration;
 mod lsp;
 mod orchestrator;
+mod plugins;
 mod process;
 mod project;
 mod pty;
@@ -104,6 +105,10 @@ pub fn run() {
             git_cli::git_merge,
             search::search_text,
             run::run_configs,
+            plugins::plugins_list,
+            plugins::plugin_code,
+            plugins::plugins_location,
+            plugins::plugin_create_sample,
             dap::dap_start,
             dap::dap_connect,
             dap::dap_send,

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import {
   DEFAULT_BYPASS_ARGS,
@@ -10,6 +10,8 @@ import {
   settingsPath,
 } from "../lib/settings";
 import { CLAUDE_MODELS } from "../lib/api";
+import { invoke } from "@tauri-apps/api/core";
+import { loadPlugins, pluginErrors, plugins } from "../lib/plugins/host";
 import {
   capturingKeys,
   comboOf,
@@ -70,6 +72,60 @@ function LinesField(props: { rows: number; placeholder?: string; value: string[]
       placeholder={props.placeholder}
       onInput={(e) => props.onChange(toLines(e.currentTarget.value))}
     />
+  );
+}
+
+/** Extensions installées : activer / désactiver, permissions, erreurs ; exemple et dossier. */
+function PluginsSection(props: { disabled: string[]; onChange: (disabled: string[]) => void }) {
+  const [location] = createResource(() => invoke<string>("plugins_location"));
+  void loadPlugins();
+  const toggle = (id: string, on: boolean) =>
+    props.onChange(on ? props.disabled.filter((d) => d !== id) : [...props.disabled, id]);
+  return (
+    <div class="plugins-section">
+      <p class="pref-hint">{t("prefs.plugins.intro", { dir: location() ?? "…" })}</p>
+      <p class="pref-hint">{t("prefs.plugins.security")}</p>
+      <For each={plugins()} fallback={<p class="tree-dim">{t("plugins.none")}</p>}>
+        {(p) => (
+          <div class="pref-row">
+            <span class="pref-label">
+              {p.manifest?.name ?? p.id}
+              <Show when={p.manifest?.version}>
+                <span class="tree-dim"> {p.manifest!.version}</span>
+              </Show>
+              <span class="pref-hint">
+                {p.error ?? p.manifest?.description}
+                <Show when={p.manifest?.permissions.length}>
+                  {" · "}
+                  {t("prefs.plugins.permissions", { list: p.manifest!.permissions.join(", ") })}
+                </Show>
+              </span>
+              <Show when={pluginErrors[p.id]}>
+                <span class="pref-hint keys-clash">{pluginErrors[p.id]}</span>
+              </Show>
+            </span>
+            <input
+              type="checkbox"
+              disabled={!p.manifest}
+              checked={!props.disabled.includes(p.id)}
+              onChange={(e) => toggle(p.id, e.currentTarget.checked)}
+            />
+          </div>
+        )}
+      </For>
+      <div class="pref-block">
+        <button
+          onClick={() =>
+            void invoke("plugin_create_sample")
+              .then(() => loadPlugins())
+              .catch(reportError)
+          }
+        >
+          {t("plugins.createSample")}
+        </button>{" "}
+        <button onClick={() => void loadPlugins()}>{t("plugins.reload")}</button>
+      </div>
+    </div>
   );
 }
 
@@ -192,6 +248,7 @@ function PreferencesDialog() {
     "notifications",
     "files",
     "keys",
+    "plugins",
     "languages",
   ] as const;
 
@@ -429,6 +486,13 @@ function PreferencesDialog() {
                   {t("prefs.git.resetPrompt")}
                 </button>
               </div>
+            </Show>
+
+            <Show when={section() === "plugins"}>
+              <PluginsSection
+                disabled={draft.plugins.disabled}
+                onChange={(disabled) => setDraft("plugins", "disabled", disabled)}
+              />
             </Show>
 
             <Show when={section() === "keys"}>
