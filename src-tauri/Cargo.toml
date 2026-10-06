@@ -42,6 +42,15 @@ shell-words = "1"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
+# Développement : informations de débogage réduites (sans elles pour les dépendances, lignes
+# seulement pour IDEuh, assez pour des traces lisibles). Le dossier target/ passe d'environ
+# 25 Go à quelques Go, et l'édition de liens est plus rapide.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true
