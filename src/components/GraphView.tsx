@@ -1,7 +1,7 @@
-import { createEffect, createMemo, createResource, createSignal, For, on, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, type Autonomy, type GraphNode } from "../lib/api";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../lib/graphLayout";
-import { t } from "../lib/i18n";
+import { locale, t } from "../lib/i18n";
 import {
   cancelGraph,
   deleteGraph,
@@ -15,8 +15,9 @@ import {
   runGraph,
   setGraphConfig,
 } from "../lib/orchestrator";
-import { state } from "../lib/store";
+import { notify, state } from "../lib/store";
 import { focusTask, openTaskSession } from "../lib/tasks";
+import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
 
 const KIND_ICON = { agent: "✳", shell: "›_", human: "⚑" } as const;
@@ -189,7 +190,20 @@ function NodeDetails(props: { graph: number; node: GraphNode; onClose: () => voi
         <div class="graph-detail-label">{t("orchestrator.detail.command")}</div>
         <pre class="gate-output">{n().command}</pre>
       </Show>
-      <div class="graph-detail-label">{t("orchestrator.detail.goal")}</div>
+      <div class="graph-detail-label">
+        {t("orchestrator.detail.goal")}
+        <button
+          class="small"
+          onClick={() =>
+            navigator.clipboard.writeText(n().goal).then(
+              () => notify(t("orchestrator.detail.goalCopied"), "info"),
+              (e) => notify(String(e)),
+            )
+          }
+        >
+          {t("orchestrator.detail.copyGoal")}
+        </button>
+      </div>
       <div class="graph-detail-goal">{n().goal}</div>
       <NodeLog graph={props.graph} node={n()} />
       <List title={t("orchestrator.detail.acceptance")} items={n().acceptance} />
@@ -329,6 +343,9 @@ export default function GraphView(props: { id: number }) {
   const [selected, setSelected] = createSignal<string | null>(null);
   const [feedback, setFeedback] = createSignal<string | null>(null);
   onMount(() => !data() && void loadGraph(props.id));
+  const [clock, setClock] = createSignal(Date.now());
+  const tick = setInterval(() => setClock(Date.now()), 30_000);
+  onCleanup(() => clearInterval(tick));
   const g = () => data()!.graph;
   const config = () => g().config;
   const update = (patch: Partial<ReturnType<typeof config>>) => setGraphConfig(props.id, { ...config(), ...patch });
@@ -342,6 +359,9 @@ export default function GraphView(props: { id: number }) {
           <div class="graph-title-row">
             <strong class="graph-title">{g().title}</strong>
             <span class={`graph-status status-${g().status}`}>{t(`orchestrator.status.${g().status}`)}</span>
+            <span class="tree-dim" title={new Date(g().createdAt * 1000).toLocaleString(locale())}>
+              {t("orchestrator.createdAgo", { ago: relativeTime(g().createdAt, clock()) })}
+            </span>
             <span class="spacer" />
             <Show when={draft()}>
               <button disabled={!!planning()} onClick={() => setFeedback(feedback() === null ? "" : null)}>
