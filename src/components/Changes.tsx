@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { api, basename, dirname, type ChangeKind, type FileChange } from "../lib/api";
 import {
+  markResolved,
+  takeSide,
   abortOperation,
   cancelGeneration,
   commit,
@@ -22,7 +24,7 @@ import { mentionInClaude } from "../lib/conversations";
 import { showView } from "../lib/layout";
 import { focusedTask, gitRoot, state } from "../lib/store";
 import { focusTask } from "../lib/tasks";
-import { openDiff, openFile } from "../lib/tabs";
+import { openDiff, openFile, openMerge } from "../lib/tabs";
 import { showContextMenu } from "./ContextMenu";
 import { activeConversation, useTouchedFiles } from "./Conversations";
 import { openPreferences } from "./Preferences";
@@ -70,6 +72,15 @@ export function Changes() {
 
   const menu = (e: MouseEvent, c: FileChange) =>
     showContextMenu(e, [
+      ...(c.kind === "conflicted"
+        ? [
+            { label: t("conflicts.open"), action: () => openMerge(c.path) },
+            { label: t("conflicts.takeAll.ours"), action: () => void takeSide(c.path, "ours") },
+            { label: t("conflicts.takeAll.theirs"), action: () => void takeSide(c.path, "theirs") },
+            { label: t("conflicts.markResolved"), action: () => void markResolved(c.path) },
+            "separator" as const,
+          ]
+        : []),
       { label: t("git.changes.showDiff"), action: () => openDiff(c.path) },
       ...(c.kind === "deleted" ? [] : [{ label: t("git.changes.openFile"), action: () => openFile(c.path) }]),
       { label: t("git.changes.sendToClaude"), action: () => void mentionInClaude(c.path) },
@@ -132,7 +143,7 @@ export function Changes() {
                 <div
                   class={`tree-row change-row git-${c.kind}`}
                   classList={{ active: state.activeTab === `diff:${c.path}`, unchecked: !isChecked(c.path) }}
-                  onClick={() => openDiff(c.path)}
+                  onClick={() => (c.kind === "conflicted" ? openMerge(c.path) : openDiff(c.path))}
                   onContextMenu={(e) => menu(e, c)}
                   title={`${c.relPath} : ${t(`git.kinds.${c.kind}`)}${c.staged ? t("git.kinds.staged") : ""}`}
                 >

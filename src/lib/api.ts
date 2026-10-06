@@ -52,6 +52,13 @@ export interface BranchInfo {
   time: number;
 }
 
+/** Versions d'un fichier en conflit : ancêtre commun, la nôtre (HEAD), la leur (entrante). */
+export interface ConflictSides {
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+}
+
 /** Bloc modifié d'un fichier (`git diff -U0`) : lignes de HEAD remplacées par celles du disque. */
 export interface Hunk {
   oldStart: number;
@@ -484,6 +491,10 @@ export const api = {
     partial: { path: string; excluded: Hunk[] }[] = [],
   ) => invoke<string>("git_commit", { root, message, paths, amend, partial }),
   gitHunks: (root: string, path: string) => invoke<Hunk[]>("git_hunks", { root, path }),
+  gitConflictSides: (root: string, path: string) => invoke<ConflictSides>("git_conflict_sides", { root, path }),
+  gitTakeSide: (root: string, path: string, side: "ours" | "theirs") =>
+    invoke<void>("git_take_side", { root, path, side }),
+  gitMarkResolved: (root: string, path: string) => invoke<void>("git_mark_resolved", { root, path }),
   gitRevertHunk: (root: string, path: string, hunk: Hunk) => invoke<void>("git_revert_hunk", { root, path, hunk }),
   gitLastMessage: (root: string) => invoke<string>("git_last_message", { root }),
   gitRollback: (root: string, paths: string[]) => invoke<void>("git_rollback", { root, paths }),

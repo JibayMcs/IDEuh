@@ -1,0 +1,25 @@
+{
+  "title": "Conflit de fusion",
+  "ours": "Version actuelle (HEAD)",
+  "theirs": "Version entrante",
+  "result": "Résultat (modifiable)",
+  "remaining_one": "{count} conflit à résoudre",
+  "remaining_other": "{count} conflits à résoudre",
+  "markResolved": "Marquer comme résolu",
+  "resolved": "{name} : conflit résolu.",
+  "noSides": "Ce fichier n'est plus en conflit : résolu (il reste à committer la fusion) ou fusion abandonnée.",
+  "open": "Résoudre le conflit…",
+  "accept": {
+    "ours": "Garder l'actuelle",
+    "theirs": "Garder l'entrante",
+    "both": "Garder les deux"
+  },
+  "takeAll": {
+    "ours": "Tout prendre de l'actuelle",
+    "theirs": "Tout prendre de l'entrante"
+  },
+  "takeAllConfirm": {
+    "ours": "Remplacer {name} par la version actuelle (HEAD) et marquer le conflit résolu ?",
+    "theirs": "Remplacer {name} par la version entrante et marquer le conflit résolu ?"
+  }
+}

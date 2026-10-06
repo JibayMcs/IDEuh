@@ -675,6 +675,77 @@ pub async fn git_tag_push(root: String, name: String, app: AppHandle) -> Result<
     .await
 }
 
+// ---------------------------------------------------------------------------
+// Conflits
+// ---------------------------------------------------------------------------
+
+/// Les trois versions d'un fichier en conflit (index Git : 1 = ancêtre commun, 2 = la nôtre,
+/// 3 = la leur) ; absente si le fichier n'existe pas de ce côté.
+#[derive(Debug, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictSides {
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+}
+
+pub fn conflict_sides(workdir: &Path, rel: &str) -> ConflictSides {
+    let stage = |n: u8| git(workdir, &["show", &format!(":{n}:{rel}")], LOCAL_TIMEOUT).ok();
+    ConflictSides {
+        base: stage(1),
+        ours: stage(2),
+        theirs: stage(3),
+    }
+}
+
+#[tauri::command]
+pub async fn git_conflict_sides(root: String, path: String, app: AppHandle) -> Result<ConflictSides> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        let rel = relative(&workdir, std::slice::from_ref(&path))?.remove(0);
+        Ok(conflict_sides(&workdir, &rel))
+    })
+    .await
+}
+
+/// Résout un conflit en prenant tout un côté (`ours` ou `theirs`), puis le marque résolu.
+#[tauri::command]
+pub async fn git_take_side(root: String, path: String, side: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    let flag = match side.as_str() {
+        "ours" => "--ours",
+        "theirs" => "--theirs",
+        other => return Err(Error::msg(format!("côté inconnu : {other}"))),
+    };
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        let rel = relative(&workdir, std::slice::from_ref(&path))?;
+        git_paths(&workdir, &["checkout", flag], &rel)?;
+        git_paths(&workdir, &["add"], &rel).map(|_| ())
+    })
+    .await
+}
+
+/// Marque un fichier comme résolu (`git add`) : refusé s'il reste des marqueurs de conflit.
+#[tauri::command]
+pub async fn git_mark_resolved(root: String, path: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        let rel = relative(&workdir, std::slice::from_ref(&path))?;
+        let text = std::fs::read_to_string(workdir.join(&rel[0])).unwrap_or_default();
+        if text
+            .lines()
+            .any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>"))
+        {
+            return Err(Error::msg("il reste des marqueurs de conflit dans le fichier"));
+        }
+        git_paths(&workdir, &["add"], &rel).map(|_| ())
+    })
+    .await
+}
+
 /// Abandonne la fusion, le rebase, le cherry-pick ou le revert en cours.
 #[tauri::command]
 pub async fn git_abort(root: String, operation: String, app: AppHandle) -> Result<()> {
@@ -1019,6 +1090,28 @@ mod tests {
         let del = [parse_hunk_header("@@ -2,2 +1,0 @@").unwrap()];
         assert_eq!(compose("a\nb\nc\nd\n", "a\nd\n", &del, |_| true), "a\nd\n");
         assert_eq!(compose("a\nb\nc\nd\n", "a\nd\n", &del, |_| false), "a\nb\nc\nd\n");
+    }
+
+    #[test]
+    fn conflict_sides_and_resolution() {
+        let (tmp, _repo) = repo();
+        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        std::fs::write(tmp.join("a.txt"), "base\n").unwrap();
+        commit(&tmp, "init", &[p("a.txt")], false).unwrap();
+        let main = git(&tmp, &["rev-parse", "--abbrev-ref", "HEAD"], LOCAL_TIMEOUT).unwrap();
+        git(&tmp, &["checkout", "-qb", "autre"], LOCAL_TIMEOUT).unwrap();
+        std::fs::write(tmp.join("a.txt"), "leur\n").unwrap();
+        commit(&tmp, "leur", &[p("a.txt")], false).unwrap();
+        git(&tmp, &["checkout", "-q", main.trim()], LOCAL_TIMEOUT).unwrap();
+        std::fs::write(tmp.join("a.txt"), "nôtre\n").unwrap();
+        commit(&tmp, "nôtre", &[p("a.txt")], false).unwrap();
+        assert!(git(&tmp, &["merge", "autre"], LOCAL_TIMEOUT).is_err());
+        let sides = conflict_sides(&tmp, "a.txt");
+        assert_eq!(sides.base.as_deref(), Some("base\n"));
+        assert_eq!(sides.ours.as_deref(), Some("nôtre\n"));
+        assert_eq!(sides.theirs.as_deref(), Some("leur\n"));
+        assert!(std::fs::read_to_string(tmp.join("a.txt")).unwrap().contains("<<<<<<<"));
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

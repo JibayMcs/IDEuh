@@ -1,0 +1,25 @@
+{
+  "title": "Merge conflict",
+  "ours": "Current version (HEAD)",
+  "theirs": "Incoming version",
+  "result": "Result (editable)",
+  "remaining_one": "{count} conflict to resolve",
+  "remaining_other": "{count} conflicts to resolve",
+  "markResolved": "Mark as resolved",
+  "resolved": "{name}: conflict resolved.",
+  "noSides": "This file is no longer in conflict: resolved (the merge still needs a commit) or the merge was aborted.",
+  "open": "Resolve conflict…",
+  "accept": {
+    "ours": "Keep current",
+    "theirs": "Keep incoming",
+    "both": "Keep both"
+  },
+  "takeAll": {
+    "ours": "Take all from current",
+    "theirs": "Take all from incoming"
+  },
+  "takeAllConfirm": {
+    "ours": "Replace {name} with the current version (HEAD) and mark the conflict resolved?",
+    "theirs": "Replace {name} with the incoming version and mark the conflict resolved?"
+  }
+}

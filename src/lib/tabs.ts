@@ -46,6 +46,14 @@ export function openDiff(path: string) {
   setState("activeTab", id);
 }
 
+/** Résolution d'un conflit à trois volets (version actuelle / résultat / version entrante). */
+export function openMerge(path: string) {
+  revealEditor();
+  const id = `merge:${path}`;
+  if (!state.tabs.some((t) => t.id === id)) setState("tabs", (tabs) => [...tabs, { id, kind: "merge", path }]);
+  setState("activeTab", id);
+}
+
 export async function closeTab(id: string) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return;

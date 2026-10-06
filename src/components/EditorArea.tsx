@@ -1,4 +1,6 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { installConflictSupport } from "../lib/conflictEditor";
+import MergeView from "./MergeView";
 import { showFileHistory } from "./History";
 import { hunkExcluded, revertHunk, toggleHunk } from "../lib/git";
 import { BLAME_WIDTH, blameDecorations, blamed, loadBlame, setBlamed, toggleBlame } from "../lib/blame";
@@ -84,7 +86,7 @@ export default function EditorArea() {
   const originalModels = new Map<string, monaco.editor.ITextModel>();
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
-  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "none">("none");
+  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "merge" | "none">("none");
   /** Fichier de l'éditeur simple, suivi pour les annotations (blame). */
   const [shown, setShown] = createSignal<string | null>(null);
   /** Fichier du diff de travail (HEAD / disque) : ses blocs se choisissent pour le commit. */
@@ -96,6 +98,7 @@ export default function EditorArea() {
 
   onMount(() => {
     editor = monaco.editor.create(editorHost, { ...editorOptions(), model: null });
+    installConflictSupport();
     diff = monaco.editor.createDiffEditor(diffHost, {
       ...editorOptions(),
       glyphMargin: true,
@@ -305,6 +308,7 @@ export default function EditorArea() {
       diff: "ideuh-head",
       file: "ideuh-head",
       graph: "ideuh-head",
+      merge: "ideuh-head",
     }[tab.kind];
     return textModel(originalModels, tab, textOf(content), scheme);
   }
@@ -412,9 +416,9 @@ export default function EditorArea() {
           setPlaceholder({ kind: "none" });
           return;
         }
-        if (tab.kind === "graph") {
+        if (tab.kind === "graph" || tab.kind === "merge") {
           setPlaceholder({ kind: "none" });
-          setMode("graph");
+          setMode(tab.kind);
           return;
         }
         void (tab.kind === "file" ? showFile(tab) : tab.kind === "commit" ? showCommit(tab) : showDiff(tab));
@@ -499,6 +503,11 @@ export default function EditorArea() {
                     {tab.rev?.slice(0, 7)}
                   </span>
                 </Show>
+                <Show when={tab.kind === "merge"}>
+                  <span class="tab-review" title={t("conflicts.title")}>
+                    ⇄
+                  </span>
+                </Show>
                 <Show when={tab.kind === "task"}>
                   <span
                     class="tab-review"
@@ -560,6 +569,9 @@ export default function EditorArea() {
         <div class="monaco-host" ref={diffHost} style={{ display: mode() === "diff" ? "block" : "none" }} />
         <Show when={mode() === "graph" && activeTab()?.kind === "graph" ? activeTab() : undefined} keyed>
           {(tab) => <GraphView id={graphIdOf(tab.path)} />}
+        </Show>
+        <Show when={mode() === "merge" && activeTab()?.kind === "merge" ? activeTab() : undefined} keyed>
+          {(tab) => <MergeView path={tab.path} />}
         </Show>
         <Switch>
           <Match when={placeholder().kind === "message"}>

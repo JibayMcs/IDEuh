@@ -104,6 +104,16 @@ button.primary {
 button.primary:hover {
   background: var(--accent-hover);
 }
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button:disabled:hover {
+  background: var(--bg-hover);
+}
+button.primary:disabled:hover {
+  background: var(--accent);
+}
 
 kbd {
   font-family: var(--mono);

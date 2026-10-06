@@ -328,6 +328,33 @@ export async function revertCommit(id: string, summary: string) {
   if (state.git.operation === "revert") notify(t("git.conflictsToResolve", { view: t("common.views.changes") }));
 }
 
+/** Conflit : tout un côté pour le fichier, qui est alors marqué résolu. */
+export async function takeSide(path: string, side: "ours" | "theirs") {
+  if (docState.dirty[path]) return notify(t("git.hunks.saveFirst"));
+  const ok = await ask(t(`conflicts.takeAllConfirm.${side}`, { name: basename(path) }), {
+    title: t("conflicts.title"),
+    kind: "warning",
+    okLabel: t(`conflicts.takeAll.${side}`),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (ok)
+    await op(
+      t("git.busy.applying"),
+      (root) => api.gitTakeSide(root, path, side),
+      () => t("conflicts.resolved", { name: basename(path) }),
+    );
+}
+
+/** Conflit résolu à la main (plus aucun marqueur) : `git add`. */
+export async function markResolved(path: string) {
+  if (docState.dirty[path]) return notify(t("git.hunks.saveFirst"));
+  await op(
+    t("git.busy.applying"),
+    (root) => api.gitMarkResolved(root, path),
+    () => t("conflicts.resolved", { name: basename(path) }),
+  );
+}
+
 /** Applique un commit d'une autre branche sur la branche courante. */
 export async function cherryPick(id: string, summary: string) {
   const ok = await ask(t("git.cherryPick.message", { summary, branch: state.git.branch ?? "HEAD" }), {
