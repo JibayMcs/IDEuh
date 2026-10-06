@@ -1,0 +1,34 @@
+# Vérifications des tâches parallèles d'IDEuh, lancées dans le worktree de chaque tâche,
+# dans l'ordre. Une gate échoue si sa commande sort avec un code non nul.
+#
+# Plus léger que `npm run check` (qui reste la référence, en CI) : une seule compilation
+# Rust (profil de test, avec le cache sccache partagé entre worktrees), sans clippy ni
+# vérification du formatage.
+
+[[gate]]
+name = "types"
+command = "npx tsc --noEmit"
+dir = ""
+timeout = 300
+enabled = true
+
+[[gate]]
+name = "traductions"
+command = "npm run --silent i18n:check"
+dir = ""
+timeout = 120
+enabled = true
+
+[[gate]]
+name = "tests interface"
+command = "npx vitest run"
+dir = ""
+timeout = 300
+enabled = true
+
+[[gate]]
+name = "tests Rust"
+command = "cargo test --lib --quiet"
+dir = "src-tauri"
+timeout = 1800
+enabled = true

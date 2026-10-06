@@ -498,12 +498,19 @@ pub(crate) fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> 
     notes
 }
 
+/// Outil du PATH, ou des dossiers d'outils de l'utilisateur : une application lancée depuis
+/// le bureau n'hérite pas forcément de `~/.cargo/bin` ni de `~/.local/bin`.
 pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|d| d.join(program))
-            .find(|p| p.is_file())
-    })
+    let user_dirs = dirs::home_dir()
+        .map(|h| vec![h.join(".cargo/bin"), h.join(".local/bin")])
+        .unwrap_or_default();
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .chain(user_dirs)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
 }
 
 // ---------------------------------------------------------------------------
