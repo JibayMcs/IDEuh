@@ -16,6 +16,7 @@ mod project;
 mod pty;
 mod review;
 mod reviewer;
+mod run;
 mod scheduler;
 mod search;
 mod settings;
@@ -98,6 +99,8 @@ pub fn run() {
             git_cli::git_branch_delete,
             git_cli::git_merge,
             search::search_text,
+            run::run_configs,
+            run::run_configs_save,
             search::replace_text,
             git_cli::git_revert,
             git_cli::git_cherry_pick,

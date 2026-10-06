@@ -165,8 +165,28 @@ export interface SpawnRequest {
   cwd: string;
   /** Variables ajoutées à l'environnement du processus. */
   env?: [string, string][];
+  /** Ligne de commande lancée par le shell interactif de l'utilisateur (configurations d'exécution). */
+  shellCommand?: string;
   cols: number;
   rows: number;
+}
+
+/** Configuration d'exécution : détectée dans le projet, ou enregistrée dans `.ideuh/run.toml`. */
+export interface RunConfig {
+  id: string;
+  name: string;
+  command: string;
+  /** Dossier relatif au projet (vide = racine). */
+  cwd: string;
+  env: Record<string, string>;
+  /** `npm`, `cargo`, `make`, `composer`, `go`, `python` ou `saved`. */
+  kind: string;
+}
+
+export interface RunConfigs {
+  saved: RunConfig[];
+  detected: RunConfig[];
+  error: string | null;
 }
 
 export interface FsChanged {
@@ -478,6 +498,8 @@ export const api = {
   gitLog: (root: string, skip: number, limit: number, path: string | null = null, rev: string | null = null) =>
     invoke<CommitInfo[]>("git_log", { root, skip, limit, path, rev }),
   gitCommitFiles: (root: string, id: string) => invoke<CommitFile[]>("git_commit_files", { root, id }),
+  runConfigs: (root: string) => invoke<RunConfigs>("run_configs", { root }),
+  runConfigsSave: (root: string, configs: RunConfig[]) => invoke<void>("run_configs_save", { root, configs }),
   gitBlame: (root: string, path: string) => invoke<Blame>("git_blame", { root, path }),
   gitFileAt: (root: string, rev: string, path: string) =>
     invoke<FileContent | null>("git_file_at", { root, rev, path }),

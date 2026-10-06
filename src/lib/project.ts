@@ -169,7 +169,7 @@ export function scheduleGitRefresh() {
 let nextTerminal = 1;
 
 /** Nouveau terminal, à la racine du projet ou ailleurs (worktree d'une tâche). */
-export function addTerminal(info?: { cwd: string; title: string }) {
+export function addTerminal(info?: (typeof state.terminalInfo)[number]) {
   const id = nextTerminal++;
   if (info) setState("terminalInfo", id, info);
   setState("terminals", (t) => [...t, id]);

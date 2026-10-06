@@ -1,0 +1,30 @@
+{
+  "choose": "Configurations",
+  "none": "No program detected",
+  "edit": "Edit configurations…",
+  "run": "Run {name}",
+  "restart": "Restart {name}",
+  "stop": "Stop",
+  "dialogTitle": "Run configurations",
+  "add": "New configuration",
+  "copyDetected": "Copy a detected program…",
+  "newName": "New configuration",
+  "emptyHint": "No saved configuration: create one, or copy a detected program to adjust it.",
+  "fileHint": "Saved in .ideuh/run.toml (can be committed).",
+  "fields": {
+    "name": "Name",
+    "command": "Command (run by your shell)",
+    "cwd": "Folder",
+    "cwdPlaceholder": "relative to the project, empty = root",
+    "env": "Environment variables (one per line: NAME=value)"
+  },
+  "kinds": {
+    "saved": "Saved",
+    "npm": "Scripts (package.json)",
+    "cargo": "Cargo",
+    "make": "Make",
+    "composer": "Composer",
+    "go": "Go",
+    "python": "Python"
+  }
+}

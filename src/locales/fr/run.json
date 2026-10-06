@@ -1,0 +1,30 @@
+{
+  "choose": "Configurations",
+  "none": "Aucun programme détecté",
+  "edit": "Modifier les configurations…",
+  "run": "Lancer {name}",
+  "restart": "Relancer {name}",
+  "stop": "Arrêter",
+  "dialogTitle": "Configurations d'exécution",
+  "add": "Nouvelle configuration",
+  "copyDetected": "Copier un programme détecté…",
+  "newName": "Nouvelle configuration",
+  "emptyHint": "Aucune configuration enregistrée : créez-en une ou copiez un programme détecté pour l'ajuster.",
+  "fileHint": "Enregistrées dans .ideuh/run.toml (versionnable).",
+  "fields": {
+    "name": "Nom",
+    "command": "Commande (lancée par votre shell)",
+    "cwd": "Dossier",
+    "cwdPlaceholder": "relatif au projet, vide = racine",
+    "env": "Variables d'environnement (une par ligne : NOM=valeur)"
+  },
+  "kinds": {
+    "saved": "Enregistrées",
+    "npm": "Scripts (package.json)",
+    "cargo": "Cargo",
+    "make": "Make",
+    "composer": "Composer",
+    "go": "Go",
+    "python": "Python"
+  }
+}

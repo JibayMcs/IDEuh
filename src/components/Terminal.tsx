@@ -12,7 +12,13 @@ import { showContextMenu } from "./ContextMenu";
 export interface TerminalProps {
   /** Commande à lancer (rappelée à chaque relance). `program` absent = shell utilisateur ;
    *  `cwd` remplace celui des propriétés (session d'une tâche, dans son worktree). */
-  command: () => Promise<{ program?: string; args?: string[]; cwd?: string; env?: [string, string][] }>;
+  command: () => Promise<{
+    program?: string;
+    args?: string[];
+    cwd?: string;
+    env?: [string, string][];
+    shellCommand?: string;
+  }>;
   cwd: string;
   visible: boolean;
   /** Donner le focus au terminal dès qu'il devient visible. */
@@ -21,7 +27,9 @@ export interface TerminalProps {
   /** Ne lance le process qu'au premier affichage (sessions restaurées en arrière-plan). */
   lazy?: boolean;
   /** Donne accès au terminal depuis l'extérieur (null au démontage). */
-  expose?: (handle: { write: (text: string) => void; focus: () => void } | null) => void;
+  expose?: (handle: { write: (text: string) => void; focus: () => void; kill: () => void } | null) => void;
+  /** Processus lancé (aussi à chaque relance par Entrée). */
+  onStart?: () => void;
 }
 
 const darkTheme = {
@@ -115,6 +123,7 @@ export default function Terminal(props: TerminalProps) {
           args: cmd.args ?? [],
           cwd: cmd.cwd ?? props.cwd,
           env: cmd.env,
+          shellCommand: cmd.shellCommand,
           cols: term.cols,
           rows: term.rows,
         },
@@ -137,6 +146,7 @@ export default function Terminal(props: TerminalProps) {
       }
       ptyId = id;
       spawnedAt = Date.now();
+      props.onStart?.();
       ptySize = size;
       // Redimensionné pendant le lancement : on rattrape tout de suite.
       syncPtySize();
@@ -266,6 +276,9 @@ export default function Terminal(props: TerminalProps) {
         if (ptyId != null) void api.ptyWrite(ptyId, text);
       },
       focus: () => term.focus(),
+      kill: () => {
+        if (ptyId != null) void api.ptyKill(ptyId);
+      },
     });
 
     const ro = new ResizeObserver(() => fitNow());

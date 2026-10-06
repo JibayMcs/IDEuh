@@ -33,6 +33,10 @@ pub struct SpawnRequest {
     /// Variables d'environnement en plus (ex. cache de compilation d'une tâche).
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// Ligne de commande lancée par le shell de l'utilisateur en mode interactif (son PATH,
+    /// nvm… compris) : configurations d'exécution.
+    #[serde(default)]
+    pub shell_command: Option<String>,
 }
 
 struct PtySession {
@@ -93,8 +97,18 @@ pub fn pty_spawn(
         .map_err(|e| Error::msg(e.to_string()))?;
 
     let shell = settings.get().terminal.shell;
-    let mut cmd = CommandBuilder::new(req.program.unwrap_or_else(|| default_shell(&shell)));
-    cmd.args(&req.args);
+    let mut cmd = match &req.shell_command {
+        Some(line) => {
+            let mut cmd = CommandBuilder::new(default_shell(&shell));
+            cmd.args(["-ic", line]);
+            cmd
+        }
+        None => {
+            let mut cmd = CommandBuilder::new(req.program.clone().unwrap_or_else(|| default_shell(&shell)));
+            cmd.args(&req.args);
+            cmd
+        }
+    };
     cmd.cwd(guard::check(&app, &req.cwd)?);
     for var in crate::process::PARENT_SESSION_VARS {
         cmd.env_remove(var);

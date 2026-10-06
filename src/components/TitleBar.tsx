@@ -9,6 +9,7 @@ import { resetLayout, setViewHidden, toggleEditor, togglePanel, visibleViews, zo
 import { openProject, pickProject } from "../lib/project";
 import { reportError, shortcutLabel, state, type ViewId, type ZoneId } from "../lib/store";
 import BranchMenu from "./BranchMenu";
+import RunToolbar from "./RunToolbar";
 import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
 import { openPreferences } from "./Preferences";
@@ -273,6 +274,13 @@ export default function TitleBar() {
       </div>
 
       <div class="titlebar-right" data-tauri-drag-region>
+        <Show when={state.project} keyed>
+          {(p) => (
+            <Show when={p.root} keyed>
+              <RunToolbar />
+            </Show>
+          )}
+        </Show>
         <UsageBadge />
         <Show when={state.project}>
           <McpStatus />

@@ -217,3 +217,103 @@
   font-size: 11px;
   color: var(--text-dim);
 }
+
+/* Barre d'exécution (configurations, lancer, arrêter) */
+.run-toolbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 6px;
+}
+.run-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px 8px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+}
+.run-select:hover,
+.run-select.on {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.run-select-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-menu {
+  left: auto;
+  right: 0;
+  max-height: 70vh;
+  overflow: auto;
+}
+.run-menu .menu-item.active {
+  background: var(--bg-active);
+}
+.run-error {
+  color: var(--danger);
+}
+.toggle.run-btn svg .fill {
+  fill: var(--git-added);
+  stroke: none;
+}
+.toggle.stop-btn svg .fill {
+  fill: var(--danger);
+  stroke: none;
+}
+.run-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--git-added);
+}
+.run-dialog {
+  width: 760px;
+  max-width: 92vw;
+}
+.run-dialog-body {
+  display: flex;
+  gap: 12px;
+  min-height: 300px;
+  padding: 12px;
+}
+.run-dialog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 240px;
+  flex-shrink: 0;
+}
+.run-dialog-list .menu-item.active {
+  background: var(--bg-active);
+}
+.run-dialog-form {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.run-dialog-empty {
+  flex: 1;
+  padding: 12px;
+}
+.run-dialog-form input,
+.run-dialog-form textarea,
+.run-dialog-list select {
+  font: inherit;
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+}
+.run-dialog-form .mono {
+  font-family: var(--mono);
+}

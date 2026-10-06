@@ -50,7 +50,12 @@ interface State {
   /** Terminaux du panneau bas (identifiants locaux, un PTY chacun). */
   terminals: number[];
   /** Terminaux ouverts ailleurs qu'à la racine du projet (worktree d'une tâche). */
-  terminalInfo: Record<number, { cwd: string; title: string }>;
+  /** Terminal ouvert ailleurs qu'à la racine (tâche), ou lancé par une configuration
+   *  d'exécution (`run` : son identifiant ; `shellCommand` : sa ligne de commande). */
+  terminalInfo: Record<
+    number,
+    { cwd: string; title: string; run?: string; shellCommand?: string; env?: [string, string][] }
+  >;
   /** Tâches parallèles du projet (panneau Tâches). */
   tasks: TaskInfo[];
   /** Tâche suivie : Git (branche, Modifications, commit, historique) porte sur son worktree. */

@@ -7,6 +7,7 @@ import { addTerminal, closeTerminal } from "../lib/project";
 import { moveItem, setState, shortcutLabel, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 import Terminal from "./Terminal";
+import { markRunning, running, trackRun } from "../lib/run";
 
 /** Clic droit sur un onglet de terminal. */
 function terminalMenu(e: MouseEvent, id: number) {
@@ -37,6 +38,7 @@ function terminalMenu(e: MouseEvent, id: number) {
 /** Nom de l'onglet : numéro, ou titre de la tâche pour un terminal dans son worktree. */
 const terminalLabel = (id: number, i: number) => {
   const info = state.terminalInfo[id];
+  if (info?.run) return `${running[info.run] ? "▶" : "■"} ${info.title}`;
   return info ? `⑂ ${info.title}` : t("terminal.tab", { n: i + 1 });
 };
 
@@ -93,7 +95,13 @@ export function TerminalBody() {
             cwd={state.terminalInfo[id]?.cwd ?? state.project!.root}
             visible={viewVisible("terminal") && state.activeTerminal === id}
             autoFocus
-            command={async () => ({})}
+            command={async () => {
+              const info = state.terminalInfo[id];
+              return info?.shellCommand ? { shellCommand: info.shellCommand, env: info.env } : {};
+            }}
+            expose={(handle) => trackRun(id, handle)}
+            onStart={() => markRunning(id, true)}
+            onExit={() => markRunning(id, false)}
           />
         )}
       </For>
