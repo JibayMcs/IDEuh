@@ -17,6 +17,7 @@ export type CommandId =
   | "app.preferences"
   | "file.quickOpen"
   | "symbol.search"
+  | "symbol.file"
   | "search.files"
   | "palette"
   | "terminal.new"
@@ -40,6 +41,8 @@ export const KEY_COMMANDS: KeyCommand[] = [
   { id: "app.preferences", defaults: ["Ctrl+,"], terminal: true },
   { id: "file.quickOpen", defaults: ["Ctrl+P"], terminal: true },
   { id: "symbol.search", defaults: ["Ctrl+T"], terminal: false },
+  // Ctrl+Maj+O (celui de VS Code) est pris par « Orchestrer » : Ctrl+F12, comme JetBrains.
+  { id: "symbol.file", defaults: ["Ctrl+F12"], terminal: false },
   { id: "search.files", defaults: ["Ctrl+Shift+F"], terminal: true },
   { id: "palette", defaults: ["Ctrl+Shift+P"], terminal: true },
   { id: "terminal.new", defaults: ["Ctrl+Shift+T"], terminal: true },

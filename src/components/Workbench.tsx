@@ -13,6 +13,7 @@ import { openPreferences } from "./Preferences";
 import { openQuickOpen } from "./QuickOpen";
 import { focusSearch } from "./Search";
 import { openSymbolSearch } from "./SymbolSearch";
+import { openFileOutline } from "../lib/symbolIndex";
 import ResizeHandle from "./ResizeHandle";
 
 /** Action de chaque commande à raccourci (combinaisons : lib/keymap.ts et réglages). */
@@ -24,6 +25,7 @@ const ACTIONS: Record<CommandId, () => void> = {
   "app.preferences": () => openPreferences(),
   "file.quickOpen": () => openQuickOpen(),
   "symbol.search": () => openSymbolSearch(),
+  "symbol.file": () => openFileOutline(),
   "search.files": () => focusSearch(),
   palette: () => openCommandPalette(),
   "terminal.new": () => {

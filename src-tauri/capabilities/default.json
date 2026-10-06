@@ -17,6 +17,7 @@
     "core:window:allow-request-user-attention",
     "core:window:allow-is-focused",
     "dialog:allow-open",
-    "dialog:allow-ask"
+    "dialog:allow-ask",
+    "notification:allow-is-permission-granted"
   ]
 }

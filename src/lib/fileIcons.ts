@@ -29,6 +29,7 @@ const BY_NAME: Record<string, string> = {
   license: "text",
   "license.md": "text",
   ".env": "properties",
+  "project.godot": "godot",
 };
 
 /** Suffixes composés, testés avant l'extension simple. */
@@ -102,6 +103,11 @@ const BY_EXT: Record<string, string> = {
   kts: "kotlin",
   cs: "Csharp",
   csx: "Csharp",
+  gd: "godot",
+  tscn: "godot",
+  tres: "godot",
+  gdshader: "godot",
+  gdextension: "godot",
   csproj: "xml",
   sln: "config",
   c: "c",

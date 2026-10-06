@@ -15,6 +15,8 @@ describe("icônes de fichiers", () => {
     expect(icon(".env.local")).toBe("properties");
     expect(icon("README")).toBe("text");
     expect(icon("archive.inconnue")).toBe("unknown");
+    expect(icon("joueur.gd")).toBe("godot");
+    expect(icon("project.godot")).toBe("godot");
   });
 
   it("dossiers comme dans JetBrains", () => {

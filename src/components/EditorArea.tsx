@@ -70,6 +70,7 @@ const WELCOME_KEYS: [CommandId, string][] = [
   ["tab.close", "editor.shortcuts.closeTab"],
   ["file.quickOpen", "editor.shortcuts.findFile"],
   ["symbol.search", "editor.shortcuts.findSymbol"],
+  ["symbol.file", "prefs.keys.cmd.symbol.file"],
   ["search.files", "editor.shortcuts.findInFiles"],
   ["palette", "editor.shortcuts.commandPalette"],
   ["claude.new", "editor.shortcuts.newConversation"],

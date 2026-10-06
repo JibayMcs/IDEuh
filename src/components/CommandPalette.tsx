@@ -40,6 +40,7 @@ import { openPreferences } from "./Preferences";
 import { openQuickOpen } from "./QuickOpen";
 import { focusSearch } from "./Search";
 import { openSymbolSearch } from "./SymbolSearch";
+import { openFileOutline } from "../lib/symbolIndex";
 import { undoLastRefactor } from "../lib/refactor/apply";
 import { dismissOnOutside } from "../lib/popover";
 
@@ -98,6 +99,13 @@ function commands(): Command[] {
       shortcut: keyOf("symbol.search"),
       when: project,
       run: openSymbolSearch,
+    },
+    {
+      category: cat.file,
+      title: t("prefs.keys.cmd.symbol.file"),
+      shortcut: keyOf("symbol.file"),
+      when: () => !!state.activeTab,
+      run: openFileOutline,
     },
     {
       category: cat.file,

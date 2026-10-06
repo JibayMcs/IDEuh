@@ -157,6 +157,7 @@
       "app.preferences": "Preferences",
       "file.quickOpen": "Find a file",
       "symbol.search": "Find a symbol",
+      "symbol.file": "Go to symbol in file",
       "search.files": "Search in files",
       "palette": "Command palette",
       "terminal.new": "New terminal",

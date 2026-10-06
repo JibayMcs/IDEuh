@@ -32,7 +32,7 @@ export async function refreshIndexStatus() {
 
 const rangeOf = (s: { line: number; col: number; endCol: number }) => new monaco.Range(s.line, s.col, s.line, s.endCol);
 
-/** Langages Monaco servis par l'index (GDScript n'existe pas dans Monaco : déclaré ici). */
+/** Langages Monaco servis par l'index (GDScript : lib/languages/gdscript.ts). */
 const LANGUAGES = [
   "rust",
   "typescript",
@@ -66,8 +66,6 @@ let registered = false;
 export function registerIndexProviders() {
   if (registered) return;
   registered = true;
-  if (!monaco.languages.getLanguages().some((l) => l.id === "gdscript"))
-    monaco.languages.register({ id: "gdscript", extensions: [".gd"], aliases: ["GDScript"] });
   for (const lang of LANGUAGES) {
     monaco.languages.registerDefinitionProvider(lang, {
       provideDefinition: async (model, position) => {
@@ -93,4 +91,14 @@ export function registerIndexProviders() {
       },
     });
   }
+}
+
+/** Plan du fichier ouvert (liste des symboles, saisie pour filtrer) : éditeur actif. */
+export function openFileOutline() {
+  const editors = monaco.editor.getEditors();
+  const editor =
+    editors.find((e) => e.hasWidgetFocus()) ?? editors.find((e) => e.getModel() && e.getDomNode()?.offsetParent);
+  if (!editor) return;
+  editor.focus();
+  editor.trigger("ideuh", "editor.action.quickOutline", null);
 }
