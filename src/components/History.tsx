@@ -5,23 +5,13 @@ import { locale, t } from "../lib/i18n";
 import { viewVisible } from "../lib/layout";
 import { gitRoot, reportError, state } from "../lib/store";
 import { openCommitDiff } from "../lib/tabs";
+import { relativeTime } from "../lib/time";
 import { showContextMenu } from "./ContextMenu";
 import FileIcon from "./FileIcon";
 
 const PAGE = 300;
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
-
-/** « il y a 5 min », « hier », puis la date. */
-export function relativeTime(seconds: number): string {
-  const diff = Date.now() / 1000 - seconds;
-  if (diff < 60) return t("common.time.justNow");
-  if (diff < 3600) return t("common.time.minutesAgo", { n: Math.floor(diff / 60) });
-  if (diff < 86400) return t("common.time.hoursAgo", { n: Math.floor(diff / 3600) });
-  if (diff < 2 * 86400) return t("common.time.yesterday");
-  if (diff < 7 * 86400) return t("common.time.daysAgo", { n: Math.floor(diff / 86400) });
-  return new Date(seconds * 1000).toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
-}
 
 const [filter, setFilter] = createSignal("");
 const [commits, setCommits] = createSignal<CommitInfo[]>([]);

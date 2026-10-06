@@ -1,5 +1,6 @@
 {
   "title": "Orchestrator",
+  "createdAgo": "created {ago}",
   "open": "Orchestrate",
   "dialogTitle": "Orchestrate: goals",
   "intro": "Describe what you want. The Planner explores the repository read-only, then proposes a task graph that you review and tune before anything runs.",
@@ -59,6 +60,8 @@
   },
   "detail": {
     "goal": "Instructions",
+    "copyGoal": "Copy instructions",
+    "goalCopied": "Instructions copied",
     "acceptance": "Acceptance criteria",
     "checks": "Own checks",
     "depends": "Depends on",
