@@ -1,0 +1,357 @@
+//! Palier 2 : vérification d'une tâche par les gates (gates.rs) dans son worktree, rapports,
+//! et boucle de réparation (rapport transmis à l'agent, tentatives limitées, puis décision
+//! humaine).
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use git2::{Repository, StatusOptions};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State};
+
+use super::*;
+use crate::error::{Error, Result, blocking};
+use crate::gates::{self, GateResult, Slots};
+use crate::guard;
+use crate::process::Cancel;
+use crate::settings::SettingsState;
+
+pub(crate) struct Verification {
+    pub(crate) at: i64,
+    pub(crate) fingerprint: String,
+    pub(crate) passed: bool,
+    pub(crate) results: Vec<GateResult>,
+}
+
+pub(crate) fn last_verification(db: &Connection, task_id: &str) -> Result<Option<Verification>> {
+    db.query_row(
+        "SELECT at, fingerprint, passed, results FROM verifications WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
+        [task_id],
+        |r| {
+            Ok(Verification {
+                at: r.get(0)?,
+                fingerprint: r.get(1)?,
+                passed: r.get(2)?,
+                results: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+            })
+        },
+    )
+    .optional()
+    .map_err(sql)
+}
+
+/// Empreinte de l'état du worktree (HEAD, et chemin, taille et date des fichiers modifiés) :
+/// une vérification automatique est inutile tant qu'elle ne change pas.
+pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
+    let repo = Repository::open(worktree).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    repo.head()
+        .ok()
+        .and_then(|h| h.target())
+        .map(|o| o.to_string())
+        .hash(&mut hasher);
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(true);
+    let mut entries: Vec<(String, u64, u128)> = repo
+        .statuses(Some(&mut opts))
+        .ok()?
+        .iter()
+        .filter_map(|e| {
+            let path = e.path().ok()?.to_string();
+            let meta = std::fs::metadata(worktree.join(&path)).ok();
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            Some((path, meta.map_or(0, |m| m.len()), modified))
+        })
+        .collect();
+    entries.sort();
+    entries.hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
+}
+
+/// Vérifications en cours, annulables par tâche.
+static RUNNING: LazyLock<Mutex<HashMap<String, Arc<Cancel>>>> = LazyLock::new(Default::default);
+/// Vérifications simultanées, toutes tâches confondues.
+pub(crate) static SLOTS: Slots = Slots::new();
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyOptions {
+    /// Lancée automatiquement (fin de tour de l'agent) : ignorée si rien n'a changé.
+    pub auto: bool,
+    /// En cas d'échec, préparer le rapport pour l'agent (dans la limite des tentatives).
+    pub repair: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyOutcome {
+    /// Rien n'a changé depuis la dernière vérification : résultat repris tel quel.
+    pub skipped: bool,
+    pub passed: bool,
+    pub results: Vec<GateResult>,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    /// Message pour l'agent : corriger d'après le rapport écrit dans son worktree.
+    pub repair: Option<String>,
+    pub needs_human: bool,
+}
+
+/// Progression envoyée à l'interface : gate qui démarre, `None` à la fin.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GateProgress {
+    task_id: String,
+    gate: Option<String>,
+}
+
+#[tauri::command]
+pub async fn task_verify(
+    root: String,
+    id: String,
+    options: VerifyOptions,
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+) -> Result<VerifyOutcome> {
+    let root = guard::check(&app, &root)?;
+    let cfg = settings.get().tasks;
+    blocking(move || {
+        let emit = |gate: Option<&str>| {
+            let _ = app.emit(
+                "tasks:gate",
+                GateProgress {
+                    task_id: id.clone(),
+                    gate: gate.map(String::from),
+                },
+            );
+        };
+        let out = verify(&root, &id, &options, &cfg, |g| emit(Some(g)));
+        emit(None);
+        out
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn task_verify_cancel(id: String) {
+    if let Some(cancel) = RUNNING.lock().unwrap().get(&id) {
+        cancel.cancel();
+    }
+}
+
+pub fn verify(
+    root: &Path,
+    id: &str,
+    opts: &VerifyOptions,
+    cfg: &crate::settings::Tasks,
+    progress: impl FnMut(&str),
+) -> Result<VerifyOutcome> {
+    verify_with(root, id, opts, cfg, &[], progress)
+}
+
+/// Comme [`verify`], avec des vérifications propres à la tâche après celles du projet
+/// (commandes prévues par le Planner).
+pub fn verify_with(
+    root: &Path,
+    id: &str,
+    opts: &VerifyOptions,
+    cfg: &crate::settings::Tasks,
+    extra: &[gates::Gate],
+    progress: impl FnMut(&str),
+) -> Result<VerifyOutcome> {
+    let (workdir, sub) = repo_paths(root)?;
+    let db = open_db(root)?;
+    let row = find(&db, id)?;
+    let task = info(&db, root, (&workdir, &sub), &row);
+    if !task.exists {
+        return Err(Error::msg(format!(
+            "le worktree de la tâche « {} » n'existe plus",
+            row.title
+        )));
+    }
+    let worktree = PathBuf::from(&task.worktree);
+    let print = fingerprint(&worktree).unwrap_or_default();
+    let max_attempts = cfg.max_attempts;
+    if opts.auto
+        && let Some(last) = last_verification(&db, id)?
+        && last.fingerprint == print
+    {
+        return Ok(VerifyOutcome {
+            skipped: true,
+            passed: last.passed,
+            results: last.results,
+            attempts: row.attempts,
+            max_attempts,
+            repair: None,
+            needs_human: row.needs_human,
+        });
+    }
+
+    let mut all = gates::load(root)?.gates;
+    all.extend_from_slice(extra);
+    let cancel = Arc::new(Cancel::new());
+    RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
+    let results = {
+        let _slot = SLOTS.acquire(cfg.parallel_gates as usize);
+        gates::run_all(Path::new(&task.cwd), &all, &build_env(), &cancel, progress)
+    };
+    RUNNING.lock().unwrap().remove(id);
+    let results = results?;
+    let passed = results.iter().all(|r| r.passed);
+    db.execute(
+        "INSERT INTO verifications (task_id, at, fingerprint, passed, results) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id,
+            chrono::Utc::now().timestamp(),
+            print,
+            passed,
+            serde_json::to_string(&results)?
+        ],
+    )
+    .map_err(sql)?;
+
+    let (mut attempts, mut needs_human, mut repair) = (row.attempts, row.needs_human, None);
+    if passed {
+        (attempts, needs_human) = (0, false);
+    } else if opts.repair {
+        match next_attempt(&row, max_attempts) {
+            Some(label) => {
+                attempts += 1;
+                repair = Some(write_report(&task, &results, &label)?);
+            }
+            None => needs_human = true,
+        }
+    }
+    set_attempts(&db, id, attempts, needs_human)?;
+    Ok(VerifyOutcome {
+        skipped: false,
+        passed,
+        results,
+        attempts,
+        max_attempts,
+        repair,
+        needs_human,
+    })
+}
+
+/// Tentative de réparation suivante (« tentative 2/3 »), ou `None` si elles sont épuisées.
+pub(crate) fn next_attempt(row: &TaskRow, max: u32) -> Option<String> {
+    (row.attempts < max).then(|| format!("tentative {}/{max}", row.attempts + 1))
+}
+
+pub(crate) fn set_attempts(db: &Connection, id: &str, attempts: u32, needs_human: bool) -> Result<()> {
+    db.execute(
+        "UPDATE tasks SET attempts = ?1, needs_human = ?2 WHERE id = ?3",
+        params![attempts, needs_human, id],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Environnement des gates : cache de compilation Rust partagé s'il est disponible.
+pub(crate) fn build_env() -> Vec<(String, String)> {
+    find_in_path("sccache")
+        .map(|p| vec![("RUSTC_WRAPPER".to_string(), p.to_string_lossy().into_owned())])
+        .unwrap_or_default()
+}
+
+/// Écrit un rapport (`gates`, `review`…) dans le worktree, hors Git, et renvoie son chemin
+/// tel que l'agent le voit (relatif au dossier de sa session quand c'est possible).
+pub(crate) fn save_report(task: &TaskInfo, kind: &str, content: &str) -> Result<PathBuf> {
+    let worktree = Path::new(&task.worktree);
+    crate::git::exclude_locally(worktree, REPORTS_DIR)?;
+    let dir = worktree.join(REPORTS_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{kind}-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    std::fs::write(&file, content)?;
+    Ok(file
+        .strip_prefix(&task.cwd)
+        .map(Path::to_path_buf)
+        .unwrap_or(file.clone()))
+}
+
+/// Écrit le rapport des gates dans le worktree et renvoie le message pour l'agent.
+fn write_report(task: &TaskInfo, results: &[GateResult], label: &str) -> Result<String> {
+    let shown = save_report(task, "gates", &gates::report(&task.title, results))?;
+    let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
+    Ok(format!(
+        "Les vérifications d'IDEuh ont échoué ({label}) : {}. Le rapport complet est dans {}. \
+         Corrige la cause sans désactiver ni contourner les vérifications, relance les commandes \
+         en échec pour confirmer, puis committe.",
+        failed.join(", "),
+        shown.display()
+    ))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationDetails {
+    pub at: i64,
+    pub passed: bool,
+    pub results: Vec<GateResult>,
+}
+
+/// Résultats complets de la dernière vérification (sorties comprises).
+#[tauri::command]
+pub async fn task_verification(root: String, id: String, app: AppHandle) -> Result<Option<VerificationDetails>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let db = open_db(&root)?;
+        Ok(last_verification(&db, &id)?.map(|v| VerificationDetails {
+            at: v.at,
+            passed: v.passed,
+            results: v.results,
+        }))
+    })
+    .await
+}
+
+/// Rapport de la dernière vérification en échec, transmis à la demande de l'utilisateur
+/// (hors du compte des tentatives automatiques).
+#[tauri::command]
+pub async fn task_repair_message(root: String, id: String, app: AppHandle) -> Result<String> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let (workdir, sub) = repo_paths(&root)?;
+        let db = open_db(&root)?;
+        let row = find(&db, &id)?;
+        let task = info(&db, &root, (&workdir, &sub), &row);
+        let last = last_verification(&db, &id)?
+            .filter(|v| !v.passed)
+            .ok_or_else(|| Error::msg("aucune vérification en échec"))?;
+        write_report(&task, &last.results, "à la demande")
+    })
+    .await
+}
+
+/// Remet à zéro les tentatives : la réparation automatique reprend.
+#[tauri::command]
+pub async fn task_retry(root: String, id: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        open_db(&root)?
+            .execute("UPDATE tasks SET attempts = 0, needs_human = 0 WHERE id = ?1", [&id])
+            .map_err(sql)?;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn gates_config(root: String, app: AppHandle) -> Result<gates::GatesConfig> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || gates::load(&root)).await
+}
+
+/// Crée `.ideuh/gates.toml` d'après la détection s'il n'existe pas, et renvoie son chemin.
+#[tauri::command]
+pub async fn gates_edit(root: String, app: AppHandle) -> Result<String> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || gates::ensure_file(&root).map(|p| p.to_string_lossy().into_owned())).await
+}

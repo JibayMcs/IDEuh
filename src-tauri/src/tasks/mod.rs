@@ -1,0 +1,667 @@
+//! Tâches parallèles (palier 1 de l'orchestrateur) : une tâche réunit une branche
+//! `agent/<slug>`, un worktree `.agent-worktrees/<slug>`, une session Claude et son environnement.
+//! Plusieurs Claude travaillent ainsi en même temps sans jamais partager de dossier de
+//! travail (index Git, fichiers générés, verrous de dépendances…).
+//!
+//! Palier 2 : vérification par les gates (gates.rs) dans le worktree, et boucle de
+//! réparation (rapport transmis à l'agent, tentatives limitées, puis décision humaine).
+//!
+//! État persisté dans `.ideuh/ideuh.db` (SQLite). `.agent-worktrees/` est exclu de Git ;
+//! `.ideuh/` porte son propre `.gitignore` qui ne garde que `gates.toml` (versionnable).
+//!
+//! Ce module : modèle, base de données, liste et état des tâches. Création, fusion et
+//! suppression dans worktree.rs, vérification dans verify.rs, session Claude dans session.rs.
+
+use std::path::{Path, PathBuf};
+
+use git2::{BranchType, Delta, DiffOptions, Oid, Repository, StatusOptions};
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+
+use crate::error::{Error, Result, blocking};
+use crate::git::{ChangeKind, CommitFile};
+use crate::guard;
+
+/// Dossier des worktrees des agents, à la racine du projet.
+pub const WORKTREES_DIR: &str = ".agent-worktrees";
+/// Dossier d'état d'IDEuh dans le projet (base SQLite, gates…).
+pub const STATE_DIR: &str = ".ideuh";
+const BRANCH_PREFIX: &str = "agent/";
+/// Rapports de vérification lus par l'agent, dans son worktree (exclus de Git).
+const REPORTS_DIR: &str = ".ideuh-reports";
+
+/// Niveau d'autonomie de la session Claude d'une tâche.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Autonomy {
+    /// `--permission-mode auto` + bac à sable de Claude Code (fichiers limités au worktree).
+    Auto,
+    /// `--permission-mode acceptEdits` : les commandes restent soumises à accord.
+    Edits,
+    /// Options du mode Bypass des réglages : aucune restriction.
+    Bypass,
+}
+
+impl Autonomy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Autonomy::Auto => "auto",
+            Autonomy::Edits => "edits",
+            Autonomy::Bypass => "bypass",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        match s {
+            "edits" => Autonomy::Edits,
+            "bypass" => Autonomy::Bypass,
+            _ => Autonomy::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TaskRow {
+    pub(crate) id: String,
+    pub(crate) slug: String,
+    pub(crate) title: String,
+    pub(crate) prompt: String,
+    pub(crate) base_branch: Option<String>,
+    pub(crate) base_sha: String,
+    pub(crate) model: Option<String>,
+    pub(crate) autonomy: Autonomy,
+    pub(crate) session_id: String,
+    pub(crate) created_at: i64,
+    /// Tentatives de réparation après une vérification en échec.
+    pub(crate) attempts: u32,
+    /// Tentatives épuisées : la suite revient à l'utilisateur.
+    pub(crate) needs_human: bool,
+}
+
+/// Dernière vérification d'une tâche.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifySummary {
+    pub at: i64,
+    pub passed: bool,
+    /// Gates en échec.
+    pub failed: Vec<String>,
+    /// Le worktree n'a pas bougé depuis : le résultat vaut toujours.
+    pub current: bool,
+}
+
+/// Tâche et son état Git du moment, pour l'interface.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskInfo {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub prompt: String,
+    pub branch: String,
+    /// Dossier de travail de la session (le worktree, ou le sous-dossier du projet dedans).
+    pub cwd: String,
+    pub worktree: String,
+    pub base_branch: Option<String>,
+    pub base_sha: String,
+    pub model: Option<String>,
+    pub autonomy: Autonomy,
+    pub session_id: String,
+    pub created_at: i64,
+    /// Le worktree existe toujours sur le disque.
+    pub exists: bool,
+    /// Fichiers modifiés et non commités dans le worktree.
+    pub uncommitted: usize,
+    /// Commits de la branche depuis la base.
+    pub ahead: usize,
+    /// La branche est entièrement intégrée à la branche courante du projet.
+    pub merged: bool,
+    /// Claude a déjà enregistré un transcript (la session sera reprise).
+    pub started: bool,
+    pub attempts: u32,
+    pub needs_human: bool,
+    pub verification: Option<VerifySummary>,
+    pub review: Option<crate::reviewer::ReviewSummary>,
+    /// Graphe de l'orchestrateur qui pilote la tâche, et son nœud (état compris).
+    pub graph: Option<GraphLink>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphLink {
+    pub graph_id: i64,
+    pub node_id: String,
+    pub state: crate::orchestrator::NodeState,
+}
+
+pub(crate) mod session;
+pub(crate) mod verify;
+pub(crate) mod worktree;
+
+pub(crate) use session::*;
+pub(crate) use verify::*;
+pub(crate) use worktree::*;
+
+// ---------------------------------------------------------------------------
+// Base de données
+// ---------------------------------------------------------------------------
+
+/// Racine du dépôt et chemin du projet dans le dépôt (vide si le projet est la racine).
+pub(crate) fn repo_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let repo = Repository::discover(root).map_err(|_| Error::msg("les tâches parallèles demandent un dépôt Git"))?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| Error::msg("dépôt sans copie de travail"))?
+        .canonicalize()?;
+    let sub = root
+        .canonicalize()?
+        .strip_prefix(&workdir)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    Ok((workdir, sub))
+}
+
+/// Crée `.ideuh/` avec son `.gitignore` : tout y est local sauf `gates.toml`.
+pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
+    let dir = root.join(STATE_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let ignore = dir.join(".gitignore");
+    match std::fs::read_to_string(&ignore) {
+        Err(_) => std::fs::write(
+            &ignore,
+            "# État local d'IDEuh (base des tâches, journaux) : seuls gates.toml et les modèles de\n\
+             # graphes (templates/) sont versionnés.\n*\n!gates.toml\n!templates/\n!templates/*.json\n",
+        )?,
+        // Fichier d'une version précédente : les modèles de graphes deviennent versionnables.
+        Ok(text) if !text.contains("templates") => {
+            std::fs::write(&ignore, format!("{}!templates/\n!templates/*.json\n", text))?
+        }
+        Ok(_) => {}
+    }
+    Ok(dir)
+}
+
+/// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
+const MIGRATIONS: [&str; 6] = [
+    "CREATE TABLE IF NOT EXISTS tasks (
+             id TEXT PRIMARY KEY,
+             slug TEXT NOT NULL UNIQUE,
+             title TEXT NOT NULL,
+             prompt TEXT NOT NULL,
+             base_branch TEXT,
+             base_sha TEXT NOT NULL,
+             model TEXT,
+             autonomy TEXT NOT NULL,
+             session_id TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             removed_at INTEGER
+     );",
+    "ALTER TABLE tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE tasks ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE verifications (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         task_id TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         fingerprint TEXT NOT NULL,
+         passed INTEGER NOT NULL,
+         results TEXT NOT NULL
+     );
+     CREATE INDEX verifications_task ON verifications (task_id, id);",
+    "CREATE TABLE reviews (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         task_id TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         fingerprint TEXT NOT NULL,
+         model TEXT NOT NULL,
+         review TEXT NOT NULL
+     );
+     CREATE INDEX reviews_task ON reviews (task_id, id);",
+    "CREATE TABLE runs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         number INTEGER NOT NULL,
+         branch TEXT NOT NULL,
+         target TEXT NOT NULL,
+         base_sha TEXT NOT NULL,
+         status TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         closed_at INTEGER
+     );
+     CREATE TABLE run_items (
+         run_id INTEGER NOT NULL,
+         task_id TEXT NOT NULL,
+         position INTEGER NOT NULL,
+         status TEXT NOT NULL,
+         message TEXT,
+         results TEXT,
+         sha TEXT,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (run_id, task_id)
+     );",
+    "CREATE TABLE graphs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         title TEXT NOT NULL,
+         objective TEXT NOT NULL,
+         summary TEXT NOT NULL,
+         status TEXT NOT NULL,
+         config TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         message TEXT
+     );
+     CREATE TABLE graph_nodes (
+         graph_id INTEGER NOT NULL,
+         node_id TEXT NOT NULL,
+         position INTEGER NOT NULL,
+         spec TEXT NOT NULL,
+         model TEXT,
+         state TEXT NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         message TEXT,
+         task_id TEXT,
+         PRIMARY KEY (graph_id, node_id)
+     );
+     CREATE TABLE graph_events (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         graph_id INTEGER NOT NULL,
+         node_id TEXT,
+         at INTEGER NOT NULL,
+         kind TEXT NOT NULL,
+         text TEXT NOT NULL
+     );
+     CREATE INDEX graph_events_graph ON graph_events (graph_id, id);",
+    "ALTER TABLE graph_nodes ADD COLUMN output TEXT;
+     ALTER TABLE graph_nodes ADD COLUMN x REAL;
+     ALTER TABLE graph_nodes ADD COLUMN y REAL;",
+];
+
+pub(crate) fn open_db(root: &Path) -> Result<Connection> {
+    let dir = ensure_state_dir(root)?;
+    crate::git::exclude_locally(root, WORKTREES_DIR)?;
+    let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
+        .map_err(sql)?;
+    let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(sql)?;
+    for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+        let tx = db.transaction().map_err(sql)?;
+        tx.execute_batch(step).map_err(sql)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+    }
+    Ok(db)
+}
+
+pub(crate) fn sql(e: rusqlite::Error) -> Error {
+    Error::msg(format!("base des tâches : {e}"))
+}
+
+fn read_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
+    Ok(TaskRow {
+        id: r.get("id")?,
+        slug: r.get("slug")?,
+        title: r.get("title")?,
+        prompt: r.get("prompt")?,
+        base_branch: r.get("base_branch")?,
+        base_sha: r.get("base_sha")?,
+        model: r.get("model")?,
+        autonomy: Autonomy::parse(&r.get::<_, String>("autonomy")?),
+        session_id: r.get("session_id")?,
+        created_at: r.get("created_at")?,
+        attempts: r.get("attempts")?,
+        needs_human: r.get("needs_human")?,
+    })
+}
+
+pub(crate) fn find(db: &Connection, id: &str) -> Result<TaskRow> {
+    db.query_row(
+        "SELECT * FROM tasks WHERE id = ?1 AND removed_at IS NULL",
+        [id],
+        read_row,
+    )
+    .optional()
+    .map_err(sql)?
+    .ok_or_else(|| Error::msg("tâche introuvable"))
+}
+
+// ---------------------------------------------------------------------------
+// Liste et état
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn task_list(root: String, app: AppHandle) -> Result<Vec<TaskInfo>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || list(&root)).await
+}
+
+pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
+    // Pas encore de base (ni de tâche) : rien à créer pour une simple lecture.
+    if !root.join(STATE_DIR).join("ideuh.db").exists() {
+        return Ok(vec![]);
+    }
+    let (workdir, sub) = repo_paths(root)?;
+    let db = open_db(root)?;
+    let mut stmt = db
+        .prepare("SELECT * FROM tasks WHERE removed_at IS NULL ORDER BY created_at")
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map([], read_row)
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(sql)?;
+    Ok(rows.iter().map(|row| info(&db, root, (&workdir, &sub), row)).collect())
+}
+
+pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow) -> TaskInfo {
+    let worktree = root.join(WORKTREES_DIR).join(&row.slug);
+    // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
+    // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
+    let cwd = if sub.as_os_str().is_empty() {
+        worktree.clone()
+    } else {
+        worktree.join(sub)
+    };
+    let branch = format!("{BRANCH_PREFIX}{}", row.slug);
+    let (mut uncommitted, mut ahead, mut merged) = (0, 0, false);
+    if let Ok(wt) = Repository::open(&worktree) {
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(false)
+            .include_ignored(false);
+        uncommitted = wt.statuses(Some(&mut opts)).map(|s| s.len()).unwrap_or(0);
+    }
+    if let (Ok(repo), Ok(base)) = (Repository::open(workdir), Oid::from_str(&row.base_sha))
+        && let Some(tip) = repo
+            .find_branch(&branch, BranchType::Local)
+            .ok()
+            .and_then(|b| b.get().target())
+    {
+        ahead = repo.graph_ahead_behind(tip, base).map(|(a, _)| a).unwrap_or(0);
+        let head = repo.head().ok().and_then(|h| h.target());
+        merged = ahead > 0 && head.is_some_and(|h| h == tip || repo.graph_descendant_of(h, tip).unwrap_or(false));
+    }
+    let started = crate::conversations::transcript_path(&cwd, &row.session_id).is_some_and(|p| p.exists());
+    let print = fingerprint(&worktree);
+    let verification = last_verification(db, &row.id).ok().flatten().map(|v| VerifySummary {
+        at: v.at,
+        passed: v.passed,
+        failed: v.results.iter().filter(|r| !r.passed).map(|r| r.name.clone()).collect(),
+        current: print.as_ref().is_some_and(|f| *f == v.fingerprint),
+    });
+    let review = crate::reviewer::summary(db, &row.id, print.as_deref());
+    let graph = db
+        .query_row(
+            "SELECT graph_id, node_id, state FROM graph_nodes WHERE task_id = ?1",
+            [&row.id],
+            |r| {
+                Ok(GraphLink {
+                    graph_id: r.get(0)?,
+                    node_id: r.get(1)?,
+                    state: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    TaskInfo {
+        id: row.id.clone(),
+        slug: row.slug.clone(),
+        title: row.title.clone(),
+        prompt: row.prompt.clone(),
+        branch,
+        cwd: cwd.to_string_lossy().into_owned(),
+        worktree: worktree.to_string_lossy().into_owned(),
+        base_branch: row.base_branch.clone(),
+        base_sha: row.base_sha.clone(),
+        model: row.model.clone(),
+        autonomy: row.autonomy,
+        session_id: row.session_id.clone(),
+        created_at: row.created_at,
+        exists: worktree.is_dir(),
+        uncommitted,
+        ahead,
+        merged,
+        started,
+        attempts: row.attempts,
+        needs_human: row.needs_human,
+        verification,
+        review,
+        graph,
+    }
+}
+
+/// Fichiers modifiés par la tâche depuis sa base : commits de la branche et travail en
+/// cours (non commité, nouveaux fichiers compris).
+#[tauri::command]
+pub async fn task_files(root: String, id: String, app: AppHandle) -> Result<Vec<CommitFile>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || files(&root, &id)).await
+}
+
+pub fn files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
+    let db = open_db(root)?;
+    let row = find(&db, id)?;
+    changed_files(&root.join(WORKTREES_DIR).join(&row.slug), &row.base_sha)
+}
+
+/// Fichiers d'un worktree modifiés depuis une révision (commits et travail en cours).
+pub(crate) fn changed_files(worktree: &Path, base_sha: &str) -> Result<Vec<CommitFile>> {
+    let wt = Repository::open(worktree)?;
+    let base = wt.find_commit(Oid::from_str(base_sha)?)?.tree()?;
+    let mut opts = DiffOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(true);
+    let mut diff = wt.diff_tree_to_workdir_with_index(Some(&base), Some(&mut opts))?;
+    diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
+    let abs = |p: &Path| worktree.join(p).to_string_lossy().into_owned();
+    let mut out: Vec<CommitFile> = diff
+        .deltas()
+        .filter_map(|d| {
+            let path = d.new_file().path().or(d.old_file().path())?;
+            let kind = match d.status() {
+                Delta::Added | Delta::Untracked | Delta::Copied => ChangeKind::Added,
+                Delta::Deleted => ChangeKind::Deleted,
+                Delta::Renamed => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            Some(CommitFile {
+                path: abs(path),
+                rel_path: path.to_string_lossy().into_owned(),
+                old_path: (kind == ChangeKind::Renamed)
+                    .then(|| d.old_file().path().map(abs))
+                    .flatten(),
+                kind,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gates;
+    use crate::git_cli::{LOCAL_TIMEOUT, git};
+
+    fn repo() -> PathBuf {
+        let tmp = std::env::temp_dir().join(format!("ideuh-tasks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let repo = Repository::init(&tmp).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "Test").unwrap();
+        cfg.set_str("user.email", "t@t").unwrap();
+        cfg.set_bool("commit.gpgsign", false).unwrap();
+        std::fs::write(tmp.join("a.txt"), "a\n").unwrap();
+        std::fs::write(tmp.join("package-lock.json"), "{}").unwrap();
+        std::fs::create_dir_all(tmp.join("node_modules/dep")).unwrap();
+        std::fs::write(tmp.join("node_modules/dep/index.js"), "x").unwrap();
+        std::fs::write(tmp.join(".gitignore"), "node_modules/\n").unwrap();
+        git(&tmp, &["add", "-A"], LOCAL_TIMEOUT).unwrap();
+        git(&tmp, &["commit", "-qm", "init"], LOCAL_TIMEOUT).unwrap();
+        tmp
+    }
+
+    fn new(title: &str) -> NewTask {
+        NewTask {
+            title: title.into(),
+            prompt: "Fais quelque chose".into(),
+            base: None,
+            model: None,
+            autonomy: Autonomy::Auto,
+        }
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(
+            slugify("Corriger le défilement de l'éditeur !"),
+            "corriger-le-defilement-de-l-editeur"
+        );
+        assert_eq!(slugify("  ***  "), "tache");
+        assert!(slugify(&"x".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn task_lifecycle() {
+        let root = repo();
+        let created = create(&root, new("Recherche globale")).unwrap();
+        let t = created.task;
+        assert_eq!(t.slug, "recherche-globale");
+        assert_eq!(t.branch, "agent/recherche-globale");
+        assert!(Path::new(&t.worktree).join("a.txt").exists());
+        // Dépendances partagées (verrou identique), sans être vues comme des modifications.
+        assert!(Path::new(&t.worktree).join("node_modules/dep/index.js").exists());
+        assert!(created.notes.iter().any(|n| n.contains("partagé")));
+        assert_eq!((t.uncommitted, t.ahead, t.merged), (0, 0, false));
+
+        // Le projet principal ne voit ni le worktree ni l'état d'IDEuh.
+        let st = crate::git::status(&root).unwrap();
+        assert!(
+            st.changes.is_empty(),
+            "{:?}",
+            st.changes.iter().map(|c| &c.rel_path).collect::<Vec<_>>()
+        );
+
+        // Même titre : nouveau slug.
+        let second = create(&root, new("Recherche globale")).unwrap().task;
+        assert_eq!(second.slug, "recherche-globale-2");
+
+        // Travail dans le worktree : visible, puis fusionné (commit automatique du reste).
+        std::fs::write(Path::new(&t.worktree).join("a.txt"), "a\nb\n").unwrap();
+        std::fs::write(Path::new(&t.worktree).join("neuf.txt"), "n\n").unwrap();
+        let files = files(&root, &t.id).unwrap();
+        let names: Vec<_> = files.iter().map(|f| (f.rel_path.as_str(), f.kind)).collect();
+        assert_eq!(
+            names,
+            [("a.txt", ChangeKind::Modified), ("neuf.txt", ChangeKind::Added)]
+        );
+        assert_eq!(list(&root).unwrap()[0].uncommitted, 2);
+
+        // Une tâche non fusionnée ne se supprime pas sans forcer.
+        assert!(remove(&root, &t.id, false).is_err());
+        let summary = merge(&root, &t.id).unwrap();
+        assert!(summary.contains("Tâche : Recherche globale"), "{summary}");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\nb\n");
+        let after = list(&root).unwrap().into_iter().find(|x| x.id == t.id).unwrap();
+        assert!(after.merged && after.uncommitted == 0, "{after:?}");
+
+        // Fusionnée : suppression sans forcer ; worktree et branche disparaissent.
+        remove(&root, &t.id, false).unwrap();
+        assert!(!Path::new(&t.worktree).exists());
+        let repo = Repository::open(&root).unwrap();
+        assert!(repo.find_branch("agent/recherche-globale", BranchType::Local).is_err());
+        assert_eq!(list(&root).unwrap().len(), 1);
+        remove(&root, &second.id, true).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn verify_and_repair() {
+        let root = repo();
+        std::fs::create_dir_all(root.join(STATE_DIR)).unwrap();
+        // Gate qui échoue tant que l'agent n'a pas créé `ok.txt`.
+        std::fs::write(
+            gates::gates_path(&root),
+            "[[gate]]\nname = \"présence\"\ncommand = \"echo vérifie; test -f ok.txt\"\n",
+        )
+        .unwrap();
+        let t = create(&root, new("Réparer")).unwrap().task;
+        let cfg = crate::settings::Tasks::default();
+        let repair = VerifyOptions {
+            auto: true,
+            repair: true,
+        };
+        let mut seen = Vec::new();
+        let out = verify(&root, &t.id, &repair, &cfg, |g| seen.push(g.to_string())).unwrap();
+        assert_eq!(seen, ["présence"]);
+        assert!(!out.passed && !out.skipped && out.attempts == 1);
+        let msg = out.repair.unwrap();
+        assert!(
+            msg.contains("tentative 1/3") && msg.contains(".ideuh-reports/gates-"),
+            "{msg}"
+        );
+        // Le rapport est dans le worktree mais hors de Git.
+        let listed = list(&root).unwrap();
+        let info = listed.iter().find(|x| x.id == t.id).unwrap();
+        assert_eq!(info.uncommitted, 0);
+        let v = info.verification.as_ref().unwrap();
+        assert!(!v.passed && v.current && v.failed == ["présence"]);
+
+        // Rien n'a changé : la vérification automatique est sautée.
+        let again = verify(&root, &t.id, &repair, &cfg, |_| {}).unwrap();
+        assert!(again.skipped && again.attempts == 1);
+
+        // L'agent corrige : vérification réussie, tentatives remises à zéro.
+        std::fs::write(Path::new(&t.worktree).join("ok.txt"), "").unwrap();
+        let fixed = verify(&root, &t.id, &repair, &cfg, |_| {}).unwrap();
+        assert!(fixed.passed && fixed.attempts == 0 && fixed.repair.is_none());
+
+        // Tentatives épuisées : la main revient à l'utilisateur.
+        std::fs::remove_file(Path::new(&t.worktree).join("ok.txt")).unwrap();
+        let cfg1 = crate::settings::Tasks { max_attempts: 1, ..cfg };
+        let first = verify(&root, &t.id, &repair, &cfg1, |_| {}).unwrap();
+        assert!(first.repair.is_some() && !first.needs_human);
+        std::fs::write(Path::new(&t.worktree).join("autre.txt"), "").unwrap();
+        let second = verify(&root, &t.id, &repair, &cfg1, |_| {}).unwrap();
+        assert!(second.repair.is_none() && second.needs_human);
+
+        remove(&root, &t.id, true).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn launch_command() {
+        let root = repo();
+        let t = create(
+            &root,
+            NewTask {
+                model: Some("sonnet".into()),
+                ..new("Clavier")
+            },
+        )
+        .unwrap()
+        .task;
+        let mut settings = crate::settings::Settings::default();
+        // Binaire existant : la CI n'a pas Claude Code.
+        settings.claude.binary = "/bin/sh".into();
+        let l = launch(&root, &t.id, &settings).unwrap();
+        assert_eq!(l.program, "/bin/sh");
+        settings.claude.binary = "/nulle/part/claude".into();
+        let err = launch(&root, &t.id, &settings).unwrap_err().to_string();
+        assert!(err.contains("claude introuvable"), "{err}");
+        settings.claude.binary = "/bin/sh".into();
+        let l = launch(&root, &t.id, &settings).unwrap();
+        assert_eq!(l.cwd, t.cwd);
+        assert_eq!(
+            t.cwd, t.worktree,
+            "pas de / final : le transcript ne serait pas retrouvé"
+        );
+        assert_eq!(l.args[..2], ["--session-id".to_string(), t.session_id.clone()]);
+        let joined = l.args.join(" ");
+        assert!(joined.contains("--model sonnet"), "{joined}");
+        assert!(joined.contains("--permission-mode auto"), "{joined}");
+        assert!(joined.contains("\"sandbox\""), "{joined}");
+        assert_eq!(l.args.last().unwrap(), "Fais quelque chose");
+        assert!(!l.bypass);
+        remove(&root, &t.id, true).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
