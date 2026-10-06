@@ -1,6 +1,7 @@
 //! Configurations d'exécution, à la manière des « Run configurations » de JetBrains :
 //! programmes détectés dans le projet (scripts npm / pnpm / yarn / bun, binaires et exemples
-//! Cargo, cibles Make, scripts Composer, Go, Python) et configurations enregistrées dans
+//! Cargo, jeux Godot, projets .NET, cibles Make, scripts Composer, Go, Python, scripts shell)
+//! et configurations enregistrées dans
 //! `.ideuh/run.toml` (versionnable). Chacune se lance dans un onglet du terminal.
 
 use std::collections::BTreeMap;
@@ -28,7 +29,8 @@ pub struct RunConfig {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// Origine : `npm`, `cargo`, `make`, `composer`, `go`, `python`, ou `saved`.
+    /// Origine : `npm`, `cargo`, `godot`, `dotnet`, `make`, `composer`, `go`, `python`,
+    /// `script`, ou `saved`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
 }
@@ -277,12 +279,156 @@ fn detect_other(root: &Path, dir: &Path, out: &mut Vec<RunConfig>) {
     }
 }
 
+/// Fichiers du dossier ayant cette extension, triés.
+fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == ext))
+        .collect();
+    files.sort();
+    files
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Projet compilé par Godot (le jeu lui-même) : lancé par Godot, pas par `dotnet run`.
+fn is_godot_csproj(text: &str) -> bool {
+    text.contains("Godot.NET.Sdk")
+}
+
+/// Jeu Godot (`project.godot`) : lancé sans l'éditeur, après `dotnet build` s'il est en C#
+/// (Godot hors éditeur ne compile pas le C#).
+fn detect_godot(root: &Path, dir: &Path, out: &mut Vec<RunConfig>) {
+    let Ok(text) = std::fs::read_to_string(dir.join("project.godot")) else {
+        return;
+    };
+    let name = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("config/name="))
+        .map(|n| n.trim().trim_matches('"').to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "jeu".into());
+    let godot = ["godot", "godot4", "godot-mono"]
+        .into_iter()
+        .find(|g| crate::toolchain::find_system(g).is_some())
+        .unwrap_or("godot");
+    let build = files_with_ext(dir, "sln")
+        .first()
+        .or(files_with_ext(dir, "csproj").first())
+        .map(|p| format!("dotnet build {} -v quiet --nologo && ", file_name(p)))
+        .unwrap_or_default();
+    out.push(config(
+        "godot",
+        root,
+        dir,
+        format!("Godot : {name}"),
+        format!("{build}{godot} --path ."),
+    ));
+}
+
+/// Projets d'une solution (`Project("{…}") = "Nom", "chemin\\Nom.csproj", "{…}"`).
+fn sln_projects(sln: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(sln) else {
+        return vec![];
+    };
+    let base = sln.parent().unwrap_or(Path::new(""));
+    text.lines()
+        .filter(|l| l.starts_with("Project("))
+        .filter_map(|l| l.split('"').nth(5))
+        .filter(|p| p.ends_with(".csproj") || p.ends_with(".fsproj"))
+        .map(|p| base.join(p.replace('\\', "/")))
+        .collect()
+}
+
+/// Projets .NET : `dotnet run` pour chaque exécutable, `dotnet test` s'il y a des tests.
+fn detect_dotnet(root: &Path, dir: &Path, seen: &mut std::collections::HashSet<PathBuf>, out: &mut Vec<RunConfig>) {
+    let slns = files_with_ext(dir, "sln");
+    let projects: Vec<PathBuf> = if slns.is_empty() {
+        [files_with_ext(dir, "csproj"), files_with_ext(dir, "fsproj")].concat()
+    } else {
+        slns.iter().flat_map(|s| sln_projects(s)).collect()
+    };
+    let mut tests = false;
+    for project in projects {
+        let Ok(canonical) = project.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(canonical) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&project) else {
+            continue;
+        };
+        if text.contains("Microsoft.NET.Test.Sdk") || text.contains("<IsTestProject>true") {
+            tests = true;
+        } else if !is_godot_csproj(&text) && (text.contains(">Exe<") || text.contains(">WinExe<")) {
+            let name = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let path = project
+                .strip_prefix(dir)
+                .unwrap_or(&project)
+                .to_string_lossy()
+                .into_owned();
+            out.push(config(
+                "dotnet",
+                root,
+                dir,
+                format!("dotnet run {name}"),
+                format!("dotnet run --project {path}"),
+            ));
+        }
+    }
+    if tests {
+        let target = slns.first().map(|s| format!(" {}", file_name(s))).unwrap_or_default();
+        out.push(config(
+            "dotnet",
+            root,
+            dir,
+            "dotnet test".into(),
+            format!("dotnet test{target}"),
+        ));
+    }
+}
+
+/// Scripts shell exécutables (`run.sh`, `build/run.sh`…), lancés depuis la racine.
+fn detect_scripts(root: &Path, dir: &Path, out: &mut Vec<RunConfig>) {
+    use std::os::unix::fs::PermissionsExt;
+    for script in files_with_ext(dir, "sh") {
+        let executable = script.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+        if !executable {
+            continue;
+        }
+        let path = rel(root, &script);
+        let command = if path.contains('/') {
+            path.clone()
+        } else {
+            format!("./{path}")
+        };
+        out.push(RunConfig {
+            id: format!("script::{path}"),
+            name: path,
+            command,
+            cwd: String::new(),
+            env: BTreeMap::new(),
+            kind: "script".into(),
+        });
+    }
+}
+
 /// Programmes détectés dans le projet.
 pub fn detect(root: &Path) -> Vec<RunConfig> {
     let mut out = Vec::new();
+    let mut dotnet_seen = std::collections::HashSet::new();
     for dir in candidate_dirs(root) {
         detect_npm(root, &dir, &mut out);
         detect_cargo(root, &dir, &mut out);
+        detect_godot(root, &dir, &mut out);
+        detect_dotnet(root, &dir, &mut dotnet_seen, &mut out);
+        detect_scripts(root, &dir, &mut out);
         detect_make(root, &dir, &mut out);
         detect_composer(root, &dir, &mut out);
         detect_other(root, &dir, &mut out);
@@ -350,6 +496,39 @@ mod tests {
         )
         .unwrap();
         std::fs::write(root.join("main.py"), "").unwrap();
+        // Jeu Godot en C# : solution avec le jeu, une bibliothèque, un outil et des tests.
+        std::fs::write(root.join("project.godot"), "[application]\nconfig/name=\"Aera\"\n").unwrap();
+        std::fs::write(
+            root.join("Jeu.sln"),
+            "Project(\"{FAE}\") = \"Jeu\", \"Jeu.csproj\", \"{1}\"\nEndProject\n\
+             Project(\"{FAE}\") = \"Outil\", \"src\\Outil\\Outil.csproj\", \"{2}\"\nEndProject\n\
+             Project(\"{FAE}\") = \"Tests\", \"tests\\Tests\\Tests.csproj\", \"{3}\"\nEndProject\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Jeu.csproj"),
+            r#"<Project Sdk="Godot.NET.Sdk/4.7.2"></Project>"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("src/Outil")).unwrap();
+        std::fs::create_dir_all(root.join("tests/Tests")).unwrap();
+        std::fs::write(
+            root.join("src/Outil/Outil.csproj"),
+            "<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tests/Tests/Tests.csproj"),
+            r#"<Project><PackageReference Include="Microsoft.NET.Test.Sdk" /></Project>"#,
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(root.join("build")).unwrap();
+            std::fs::write(root.join("build/run.sh"), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(root.join("build/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(root.join("build/lib.sh"), "").unwrap();
+        }
         let found: Vec<(String, String, String)> =
             detect(&root).into_iter().map(|c| (c.name, c.command, c.cwd)).collect();
         let has = |name: &str, command: &str, cwd: &str| {
@@ -364,6 +543,19 @@ mod tests {
         has("make deps", "make deps", "");
         has("composer serve (web)", "composer run-script serve", "web");
         has("python main.py", "python3 main.py", "");
+        let godot = found.iter().find(|f| f.0 == "Godot : Aera").expect("jeu Godot");
+        assert!(godot.1.starts_with("dotnet build Jeu.sln -v quiet --nologo && godot"));
+        assert!(godot.1.ends_with(" --path ."));
+        has("dotnet run Outil", "dotnet run --project src/Outil/Outil.csproj", "");
+        has("dotnet test", "dotnet test Jeu.sln", "");
+        has("build/run.sh", "build/run.sh", "");
+        assert!(
+            !found
+                .iter()
+                .any(|f| f.0.contains("lib.sh") || f.0.contains("dotnet run Jeu"))
+        );
+        // Les projets de la solution ne sont pas redétectés depuis leur dossier.
+        assert_eq!(found.iter().filter(|f| f.0.starts_with("dotnet")).count(), 2);
         assert!(!found.iter().any(|f| f.0.contains("no") || f.0.contains("post-")));
         std::fs::remove_dir_all(root).unwrap();
     }

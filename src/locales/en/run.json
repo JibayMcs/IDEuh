@@ -22,9 +22,12 @@
     "saved": "Saved",
     "npm": "Scripts (package.json)",
     "cargo": "Cargo",
+    "godot": "Godot",
+    "dotnet": ".NET",
     "make": "Make",
     "composer": "Composer",
     "go": "Go",
-    "python": "Python"
+    "python": "Python",
+    "script": "Shell scripts"
   }
 }

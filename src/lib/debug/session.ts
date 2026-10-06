@@ -13,7 +13,7 @@ import { notify, reportError, state } from "../store";
 import { openAt } from "../tabs";
 import { breakpoints, onBreakpointsChange } from "./breakpoints";
 import { DapConnection } from "./connection";
-import { adapterFor, cargoPlan, launchArgs, type Adapter } from "./launch";
+import { adapterFor, cargoPlan, dotnetPlan, launchArgs, pickAssembly, type Adapter } from "./launch";
 
 export type DebugStatus = "idle" | "starting" | "running" | "stopped";
 
@@ -152,6 +152,8 @@ export async function startDebug(config: RunConfig) {
       setDebug("phase", t("debug.phase.build"));
       print("info", `$ cargo ${plan.build.join(" ")}`);
       program = await invoke<string>("debug_cargo_build", { root, cwd: config.cwd, args: plan.build });
+    } else if (adapter === "netcoredbg") {
+      program = await dotnetProgram(root, config);
     } else {
       node = await invoke("debug_node_env");
     }
@@ -159,12 +161,29 @@ export async function startDebug(config: RunConfig) {
     const parent = await DapConnection.start(root, adapter);
     connections = [parent];
     const args = launchArgs(config, adapter, { cwd, program, nodeBin: node?.nodeBin, path: node?.path });
-    await initialize(parent, adapter === "codelldb" ? "lldb" : "pwa-node", args, adapter === "codelldb");
+    await initialize(parent, ADAPTER_IDS[adapter], args, adapter !== "js-debug");
   } catch (e) {
     print("error", String(e));
     reportError(e);
     await stopDebug();
   }
+}
+
+const ADAPTER_IDS: Record<Adapter, string> = { codelldb: "lldb", "js-debug": "pwa-node", netcoredbg: "coreclr" };
+
+/** .NET : compile (`dotnet build`), puis renvoie l'hôte (Godot) ou l'assemblage à lancer. */
+async function dotnetProgram(root: string, config: RunConfig): Promise<string> {
+  const plan = dotnetPlan(config.command)!;
+  let outputs: { project: string; path: string }[] = [];
+  if (plan.build) {
+    setDebug("phase", t("debug.phase.build"));
+    print("info", `$ dotnet ${plan.build.join(" ")}`);
+    outputs = await invoke("debug_dotnet_build", { root, cwd: config.cwd, args: plan.build });
+  }
+  if (plan.host) return invoke<string>("debug_find_program", { root, cwd: config.cwd, name: plan.host });
+  const assembly = pickAssembly(outputs, plan.project ?? "");
+  if (!assembly) throw new Error(t("debug.noAssembly"));
+  return assembly;
 }
 
 /** Initialise une connexion puis la lance ; `isTarget` : elle porte le programme. */
@@ -248,10 +267,15 @@ async function onStopped(threadId: number | null, reason: string) {
   if (thread === null) return;
   setDebug("threadId", thread);
   const trace = await target.request("stackTrace", { threadId: thread, startFrame: 0, levels: 50 }).catch(() => null);
-  const frames: Frame[] = (trace?.stackFrames ?? []).map((f: any) => ({
+  const raw: any[] = trace?.stackFrames ?? [];
+  // Sources absentes (bibliothèques compilées ailleurs) : cadres externes, non ouvrables.
+  const paths = [...new Set(raw.map((f) => f.source?.path).filter(Boolean))] as string[];
+  const exist = await invoke<boolean[]>("debug_paths_exist", { paths }).catch(() => paths.map(() => true));
+  const present = new Set(paths.filter((_, i) => exist[i]));
+  const frames: Frame[] = raw.map((f) => ({
     id: f.id,
     name: f.name,
-    path: f.source?.path ?? null,
+    path: present.has(f.source?.path) ? f.source.path : null,
     line: f.line,
     column: f.column,
   }));

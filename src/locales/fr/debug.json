@@ -1,7 +1,7 @@
 {
   "start": "Déboguer {name}",
-  "unsupportedConfig": "Débogage : configurations cargo run / cargo test (Rust) et scripts npm, pnpm, yarn, bun, node (JavaScript / TypeScript)",
-  "unsupported": "Cette configuration ne se débogue pas (pour l'instant : cargo run / cargo test, et scripts JavaScript).",
+  "unsupportedConfig": "Débogage : cargo run / cargo test (Rust), jeux Godot en C# et dotnet run (.NET), scripts npm, pnpm, yarn, bun, node (JavaScript / TypeScript)",
+  "unsupported": "Cette configuration ne se débogue pas (pour l'instant : cargo run / cargo test, jeux Godot en C#, dotnet run, et scripts JavaScript).",
   "install": {
     "title": "Débogueur",
     "message": "Le débogueur {name} n'est pas installé : télécharger et installer ({size} Mo) dans la boîte à outils d'IDEuh ?",
@@ -40,5 +40,6 @@
   "stopped": "Arrêt ({reason})",
   "exited": "Programme terminé (code {code})",
   "ended": "Session de débogage terminée.",
-  "variables": "Variables"
+  "variables": "Variables",
+  "noAssembly": "Aucun assemblage produit par dotnet build"
 }

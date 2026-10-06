@@ -1,7 +1,7 @@
 {
   "start": "Debug {name}",
-  "unsupportedConfig": "Debugging: cargo run / cargo test configurations (Rust) and npm, pnpm, yarn, bun, node scripts (JavaScript / TypeScript)",
-  "unsupported": "This configuration can't be debugged (for now: cargo run / cargo test, and JavaScript scripts).",
+  "unsupportedConfig": "Debugging: cargo run / cargo test (Rust), C# Godot games and dotnet run (.NET), npm, pnpm, yarn, bun, node scripts (JavaScript / TypeScript)",
+  "unsupported": "This configuration can't be debugged (for now: cargo run / cargo test, C# Godot games, dotnet run, and JavaScript scripts).",
   "install": {
     "title": "Debugger",
     "message": "The {name} debugger isn't installed: download and install it ({size} MB) into IDEuh's toolbox?",
@@ -40,5 +40,6 @@
   "stopped": "Paused ({reason})",
   "exited": "Program exited (code {code})",
   "ended": "Debug session ended.",
-  "variables": "Variables"
+  "variables": "Variables",
+  "noAssembly": "No assembly produced by dotnet build"
 }

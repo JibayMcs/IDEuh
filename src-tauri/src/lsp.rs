@@ -147,6 +147,34 @@ fn jdtls_args(jdtls: &Path, data: &Path) -> Result<Vec<OsString>> {
     Ok(args)
 }
 
+/// Environnement du SDK .NET géré (csharp-ls et ses restaurations).
+fn dotnet_env(dotnet: &Path) -> Vec<(&'static str, OsString)> {
+    vec![
+        ("PATH", toolchain::server_path_env(&[dotnet.to_path_buf()])),
+        ("DOTNET_ROOT", dotnet.into()),
+        ("DOTNET_MULTILEVEL_LOOKUP", os("0")),
+        ("DOTNET_CLI_TELEMETRY_OPTOUT", os("1")),
+        ("DOTNET_NOLOGO", os("1")),
+        ("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", os("1")),
+    ]
+}
+
+/// C# : targeting packs des frameworks plus anciens que le SDK géré (voir dotnet.rs).
+/// Un échec (hors ligne…) n'empêche pas le serveur de démarrer.
+async fn prepare_csharp(root: &Path) {
+    let Ok(dotnet) = toolchain::installed_path("dotnet-sdk", "") else {
+        return;
+    };
+    let root = root.to_path_buf();
+    let result = crate::error::blocking(move || {
+        crate::dotnet::ensure_targeting_packs(&root, &dotnet.join("dotnet"), &dotnet_env(&dotnet))
+    })
+    .await;
+    if let Err(e) = result {
+        eprintln!("[lsp] csharp : {e}");
+    }
+}
+
 fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
     let path = |extra: &[PathBuf]| toolchain::server_path_env(extra);
     let launch = match lang.id {
@@ -180,14 +208,7 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
             Launch {
                 program: dotnet.join("dotnet"),
                 args: vec![toolchain::installed_path("csharp-ls", "CSharpLanguageServer.dll")?.into()],
-                env: vec![
-                    ("PATH", path(std::slice::from_ref(&dotnet))),
-                    ("DOTNET_ROOT", dotnet.into()),
-                    ("DOTNET_MULTILEVEL_LOOKUP", os("0")),
-                    ("DOTNET_CLI_TELEMETRY_OPTOUT", os("1")),
-                    ("DOTNET_NOLOGO", os("1")),
-                    ("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", os("1")),
-                ],
+                env: dotnet_env(&dotnet),
                 server: "csharp-ls".into(),
                 managed: true,
                 init: serde_json::Value::Null,
@@ -255,7 +276,7 @@ fn system_launch(lang: &Language, root: &Path, configured: &str) -> Result<Launc
 }
 
 #[tauri::command]
-pub fn lsp_start(
+pub async fn lsp_start(
     root: String,
     language: String,
     on_event: Channel<LspEvent>,
@@ -266,6 +287,9 @@ pub fn lsp_start(
     let root = guard::check(&app, &root)?;
     let lang = toolchain::language(&language)?;
     let conf = settings.get().lsp.get(lang.id).cloned().unwrap_or_default();
+    if lang.id == "csharp" && !conf.use_system {
+        prepare_csharp(&root).await;
+    }
     let launch = if conf.use_system {
         system_launch(lang, &root, &conf.system_path)?
     } else {

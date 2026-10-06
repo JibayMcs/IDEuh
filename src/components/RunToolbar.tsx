@@ -18,7 +18,7 @@ import {
 } from "../lib/run";
 import { reportError } from "../lib/store";
 
-const KIND_ORDER = ["saved", "npm", "cargo", "make", "composer", "go", "python"];
+const KIND_ORDER = ["saved", "npm", "cargo", "godot", "dotnet", "make", "composer", "go", "python", "script"];
 
 /** Menu des configurations : enregistrées, puis détectées par origine. */
 function ConfigMenu(props: { onClose: () => void }) {

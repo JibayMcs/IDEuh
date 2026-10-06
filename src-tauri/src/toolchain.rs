@@ -225,7 +225,22 @@ const JS_DEBUG: Component = Component {
     },
 };
 
-const COMPONENTS: [Component; 11] = [
+/// Adaptateur DAP .NET (C#, F#), y compris le C# des jeux Godot. 3.1.3 plutôt que 3.2 : la
+/// 3.2 exige la glibc 2.38 (absente des Ubuntu 22.04).
+const NETCOREDBG: Component = Component {
+    id: "netcoredbg",
+    name: "netcoredbg",
+    version: "3.1.3-1062",
+    kind: Kind::Debugger,
+    source: Source::Download {
+        url: "https://github.com/Samsung/netcoredbg/releases/download/3.1.3-1062/netcoredbg-linux-amd64.tar.gz",
+        size: 3_496_193,
+        checksum: Checksum::Sha256("3814341c028c81ff7eea03ac316ad92e9ad7d705d2a00e3e3df269cdc241c763"),
+        archive: Archive::TarGz { strip: 1 },
+    },
+};
+
+const COMPONENTS: [Component; 12] = [
     NODE,
     INTELEPHENSE,
     DOTNET_SDK,
@@ -237,6 +252,7 @@ const COMPONENTS: [Component; 11] = [
     TYPESCRIPT,
     CODELLDB,
     JS_DEBUG,
+    NETCOREDBG,
 ];
 
 /// Débogueurs (adaptateurs DAP) et leurs composants, comme les langages pour les serveurs.
@@ -247,7 +263,7 @@ pub struct Debugger {
     pub components: &'static [&'static str],
 }
 
-pub const DEBUGGERS: [Debugger; 2] = [
+pub const DEBUGGERS: [Debugger; 3] = [
     Debugger {
         id: "codelldb",
         name: "Rust, C, C++ (CodeLLDB)",
@@ -257,6 +273,11 @@ pub const DEBUGGERS: [Debugger; 2] = [
         id: "js-debug",
         name: "JavaScript / TypeScript (js-debug)",
         components: &["node", "js-debug"],
+    },
+    Debugger {
+        id: "netcoredbg",
+        name: "C# / .NET, Godot (netcoredbg)",
+        components: &["netcoredbg"],
     },
 ];
 
@@ -434,6 +455,11 @@ const MARKER: &str = ".ideuh-installed";
 
 fn is_installed(c: &Component) -> bool {
     install_dir(c).is_ok_and(|d| d.join(MARKER).exists())
+}
+
+/// Version (du catalogue) d'un composant.
+pub fn component_version(id: &str) -> Option<&'static str> {
+    component(id).ok().map(|c| c.version)
 }
 
 /// Chemin dans l'installation d'un composant, s'il est installé.

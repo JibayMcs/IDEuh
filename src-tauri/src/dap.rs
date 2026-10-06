@@ -5,12 +5,13 @@
 //! - CodeLLDB (Rust, C, C++) : processus dialoguant sur stdin / stdout.
 //! - js-debug (JavaScript / TypeScript) : serveur TCP local ; chaque session enfant
 //!   (`startDebugging`) ouvre une nouvelle connexion au même serveur.
+//! - netcoredbg (C# / .NET, y compris les jeux Godot en C#) : stdin / stdout.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -149,27 +150,16 @@ pub fn dap_start(
         "codelldb" => {
             let program = toolchain::installed_path("codelldb", "adapter/codelldb")?;
             let liblldb = toolchain::installed_path("codelldb", "lldb/lib/liblldb.so")?;
-            let mut child = Command::new(program)
-                .arg("--liblldb")
-                .arg(liblldb)
-                .current_dir(&root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(0)
-                .spawn()
-                .map_err(|e| Error::msg(format!("lancement de CodeLLDB impossible : {e}")))?;
-            let stdin = child.stdin.take().unwrap();
-            let stdout = child.stdout.take().unwrap();
-            forward_logs(child.stderr.take().unwrap(), on_event.clone())?;
-            let id = state.insert(Session {
-                writer: Box::new(stdin),
-                pgid: Some(child.id() as i32),
-                port: None,
-                stream: None,
-            });
-            pump(id, app, stdout, on_event, Some(child))?;
-            Ok(id)
+            let mut cmd = Command::new(program);
+            cmd.arg("--liblldb").arg(liblldb);
+            spawn_stdio(cmd, "CodeLLDB", &root, on_event, app, &state)
+        }
+        "netcoredbg" => {
+            let mut cmd = Command::new(toolchain::installed_path("netcoredbg", "netcoredbg")?);
+            // PATH complet : le programme débogué (`dotnet x.dll`, Godot) en hérite.
+            cmd.arg("--interpreter=vscode")
+                .env("PATH", toolchain::server_path_env(&[]));
+            spawn_stdio(cmd, "netcoredbg", &root, on_event, app, &state)
         }
         "js-debug" => {
             let node = toolchain::installed_path("node", "bin/node")?;
@@ -207,6 +197,37 @@ pub fn dap_start(
         }
         other => Err(Error::msg(format!("débogueur inconnu : {other}"))),
     }
+}
+
+/// Adaptateur dialoguant sur stdin / stdout, dans son propre groupe de processus (le
+/// programme débogué, son enfant, s'arrête avec lui).
+fn spawn_stdio(
+    mut cmd: Command,
+    name: &str,
+    root: &Path,
+    on_event: Channel<DapEvent>,
+    app: AppHandle,
+    state: &DapManager,
+) -> Result<u32> {
+    let mut child = cmd
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| Error::msg(format!("lancement de {name} impossible : {e}")))?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    forward_logs(child.stderr.take().unwrap(), on_event.clone())?;
+    let id = state.insert(Session {
+        writer: Box::new(stdin),
+        pgid: Some(child.id() as i32),
+        port: None,
+        stream: None,
+    });
+    pump(id, app, stdout, on_event, Some(child))?;
+    Ok(id)
 }
 
 /// Session enfant (js-debug `startDebugging`) : nouvelle connexion au serveur du parent.
@@ -321,6 +342,93 @@ pub async fn debug_cargo_build(root: String, cwd: String, args: Vec<String>, app
     .await
 }
 
+// ---------------------------------------------------------------------------
+// Programmes .NET et Godot à déboguer
+// ---------------------------------------------------------------------------
+
+/// Assemblages produits par `dotnet build` : lignes `  Projet -> /chemin/Projet.dll`.
+fn dotnet_outputs(output: &str) -> Vec<DotnetOutput> {
+    output
+        .lines()
+        .filter_map(|l| l.trim().split_once(" -> "))
+        .filter(|(project, path)| !project.contains(' ') && path.ends_with(".dll"))
+        .map(|(project, path)| DotnetOutput {
+            project: project.into(),
+            path: path.trim().into(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DotnetOutput {
+    pub project: String,
+    pub path: String,
+}
+
+/// Compile avec `dotnet build <args>` avant le débogage ; renvoie les assemblages produits.
+#[tauri::command]
+pub async fn debug_dotnet_build(
+    root: String,
+    cwd: String,
+    args: Vec<String>,
+    app: AppHandle,
+) -> Result<Vec<DotnetOutput>> {
+    let root = guard::check(&app, &root)?;
+    let cwd = guard::check(&app, root.join(&cwd))?;
+    if args.first().map(String::as_str) != Some("build") {
+        return Err(Error::msg("commande dotnet invalide"));
+    }
+    blocking(move || {
+        let dotnet = toolchain::find_system("dotnet").unwrap_or_else(|| PathBuf::from("dotnet"));
+        let mut cmd = Command::new(dotnet);
+        cmd.current_dir(&cwd)
+            .args(&args)
+            .arg("--nologo")
+            // Sortie en anglais : les lignes `Projet -> chemin` sont lues plus bas.
+            .env("DOTNET_CLI_UI_LANGUAGE", "en")
+            .env("PATH", toolchain::server_path_env(&[]));
+        let out = crate::process::Run::new("dotnet build", Duration::from_secs(1800)).finish(cmd)?;
+        if !out.success {
+            // MSBuild écrit ses erreurs sur la sortie standard.
+            let errors: Vec<&str> = out
+                .stdout
+                .lines()
+                .chain(out.stderr.lines())
+                .filter(|l| l.contains(": error "))
+                .take(15)
+                .collect();
+            return Err(Error::msg(format!("compilation en échec :\n{}", errors.join("\n"))));
+        }
+        Ok(dotnet_outputs(&out.stdout))
+    })
+    .await
+}
+
+/// Chemin absolu d'un programme à lancer sous le débogueur (`godot`…) : relatif au dossier
+/// de la configuration, ou cherché dans le PATH et les dossiers d'outils de l'utilisateur
+/// (un alias du shell n'existe pas hors du terminal).
+#[tauri::command]
+pub fn debug_find_program(root: String, cwd: String, name: String, app: AppHandle) -> Result<String> {
+    let root = guard::check(&app, &root)?;
+    let found = if name.contains('/') {
+        guard::check(&app, root.join(&cwd).join(&name))
+            .ok()
+            .filter(|p| p.is_file())
+    } else {
+        toolchain::find_system(&name)
+    };
+    found
+        .map(|p| p.to_string_lossy().into_owned())
+        .ok_or_else(|| Error::msg(format!("{name} introuvable (ni dans le PATH ni dans ~/.local/bin)")))
+}
+
+/// Fichiers sources de la pile d'appels présents sur le disque (ceux d'une bibliothèque
+/// compilée ailleurs, comme le glue C# de Godot, n'y sont pas).
+#[tauri::command]
+pub fn debug_paths_exist(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|p| Path::new(p).is_file()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +440,27 @@ mod tests {
 {"reason":"compiler-artifact","target":{"kind":["bin"]},"executable":"/p/target/debug/outil"}
 {"reason":"build-finished","success":true}"#;
         assert_eq!(cargo_executables(out), [PathBuf::from("/p/target/debug/outil")]);
+    }
+
+    #[test]
+    fn finds_dotnet_outputs() {
+        let out = "  Determining projects to restore...
+  Aera.Domain -> /p/src/Aera.Domain/bin/Debug/net8.0/Aera.Domain.dll
+  Aera -> /p/.godot/mono/temp/bin/Debug/Aera.dll
+  outil -> /p/outil/bin/Debug/net8.0/outil
+Build succeeded.";
+        assert_eq!(
+            dotnet_outputs(out),
+            [
+                DotnetOutput {
+                    project: "Aera.Domain".into(),
+                    path: "/p/src/Aera.Domain/bin/Debug/net8.0/Aera.Domain.dll".into()
+                },
+                DotnetOutput {
+                    project: "Aera".into(),
+                    path: "/p/.godot/mono/temp/bin/Debug/Aera.dll".into()
+                },
+            ]
+        );
     }
 }

@@ -34,7 +34,9 @@ export async function refreshRunConfigs() {
   try {
     const list = await api.runConfigs(root);
     if (state.project?.root !== root) return;
-    setRunConfigs(list);
+    // `env` est omis quand il est vide.
+    const withEnv = (c: RunConfig) => ({ ...c, env: c.env ?? {} });
+    setRunConfigs({ ...list, saved: list.saved.map(withEnv), detected: list.detected.map(withEnv) });
     if (loadedFor !== root) {
       loadedFor = root;
       setSelectedId(localStorage.getItem(selectedKey(root)));

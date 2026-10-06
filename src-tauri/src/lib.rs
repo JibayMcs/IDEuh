@@ -2,6 +2,7 @@ mod alerts;
 mod claude_cli;
 mod conversations;
 mod dap;
+mod dotnet;
 mod error;
 mod framed;
 mod fs;
@@ -115,6 +116,9 @@ pub fn run() {
             dap::dap_stop,
             dap::debug_cargo_build,
             dap::debug_node_env,
+            dap::debug_dotnet_build,
+            dap::debug_find_program,
+            dap::debug_paths_exist,
             toolchain::debugger_status,
             toolchain::debugger_install,
             run::run_configs_save,
