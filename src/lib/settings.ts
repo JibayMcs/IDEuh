@@ -51,7 +51,7 @@ export interface Settings {
   notifications: { desktop: boolean; onDone: boolean; onError: boolean; onAction: boolean; onlyUnfocused: boolean };
   files: { watchExclude: string[] };
   /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
-  analysis: { mode: AnalysisMode; idleStopMinutes: number };
+  analysis: { mode: AnalysisMode; idleStopMinutes: number; index: boolean; indexMaxFiles: number };
 }
 
 /** Options du mode Bypass par défaut (miroir de `DEFAULT_BYPASS_ARGS`). */
@@ -103,7 +103,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   },
   notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
   files: { watchExclude: [] },
-  analysis: { mode: "on-demand", idleStopMinutes: 15 },
+  analysis: { mode: "on-demand", idleStopMinutes: 15, index: true, indexMaxFiles: 20000 },
 });
 
 export const [settingsPath, setSettingsPath] = createSignal("");

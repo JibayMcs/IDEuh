@@ -7,6 +7,8 @@
   },
   "index": {
     "ready": "Index : {symbols} symboles dans {files} fichiers",
-    "indexing": "Indexation du projet : {done} / {total} fichiers…"
+    "indexing": "Indexation du projet : {done} / {total} fichiers…",
+    "disabled": "Index de projet désactivé (Préférences > Langages) : seuls les serveurs de langage répondent.",
+    "truncated": "limité aux {max} premiers fichiers"
   }
 }

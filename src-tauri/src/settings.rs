@@ -162,6 +162,10 @@ pub struct Analysis {
     pub mode: AnalysisMode,
     /// Arrêt d'un serveur sans interaction depuis ce délai ; 0 = jamais.
     pub idle_stop_minutes: u32,
+    /// Index de projet (src-tauri/src/index/) ; false = désactivé.
+    pub index: bool,
+    /// Au-delà, seuls les premiers fichiers sont indexés (garde-fou mémoire).
+    pub index_max_files: u32,
 }
 
 impl Default for Analysis {
@@ -169,6 +173,8 @@ impl Default for Analysis {
         Self {
             mode: AnalysisMode::OnDemand,
             idle_stop_minutes: 15,
+            index: true,
+            index_max_files: 20_000,
         }
     }
 }
@@ -588,6 +594,11 @@ only_unfocused = {notif_unfocused}
 mode = "{analysis_mode}"
 # Arrêt d'un serveur après ce nombre de minutes sans interaction (0 = jamais)
 idle_stop_minutes = {idle_stop}
+# Index de projet d'IDEuh (recherche de symboles, relais des serveurs) : construit à
+# l'ouverture, puis tenu à jour fichier par fichier. false = désactivé.
+index = {index}
+# Au-delà de ce nombre de fichiers, seuls les premiers sont indexés
+index_max_files = {index_max}
 
 [files]
 # Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
@@ -654,6 +665,8 @@ disabled = [{plugins_disabled}]
             AnalysisMode::Off => "off",
         },
         idle_stop = s.analysis.idle_stop_minutes,
+        index = s.analysis.index,
+        index_max = s.analysis.index_max_files,
     )
 }
 
@@ -727,9 +740,10 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
             match parse(&text) {
                 Ok(new) => {
                     let state = app.state::<SettingsState>();
-                    let changed = *state.current.read().unwrap() != new;
-                    if changed {
+                    let old = state.get();
+                    if old != new {
                         *state.current.write().unwrap() = new.clone();
+                        crate::index::settings_changed(&app, &old, &new);
                         let _ = app.emit("settings:changed", new);
                     }
                 }
@@ -759,7 +773,9 @@ pub fn settings_get(state: State<'_, SettingsState>) -> Result<SettingsPayload> 
 #[tauri::command]
 pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
     write(&settings)?;
+    let old = state.get();
     *state.current.write().unwrap() = settings.clone();
+    crate::index::settings_changed(&app, &old, &settings);
     // Le watcher verra le même contenu et n'émettra rien : on prévient nous-mêmes.
     let _ = app.emit("settings:changed", settings);
     Ok(())

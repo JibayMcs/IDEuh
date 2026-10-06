@@ -630,6 +630,25 @@ function PreferencesDialog() {
                   }
                 />
               </Row>
+              <Row label={t("prefs.languages.index")} hint={t("prefs.languages.indexHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.analysis.index}
+                  onChange={(e) => setDraft("analysis", "index", e.currentTarget.checked)}
+                />
+              </Row>
+              <Row label={t("prefs.languages.indexMax")} hint={t("prefs.languages.indexMaxHint")}>
+                <input
+                  type="number"
+                  min="100"
+                  step="1000"
+                  disabled={!draft.analysis.index}
+                  value={draft.analysis.indexMaxFiles}
+                  onInput={(e) =>
+                    setDraft("analysis", "indexMaxFiles", Math.max(100, parseInt(e.currentTarget.value, 10) || 100))
+                  }
+                />
+              </Row>
               <LanguagesSection
                 useSystem={(id) => !!draft.lsp?.[id]?.useSystem}
                 systemPath={(id) => draft.lsp?.[id]?.systemPath ?? ""}

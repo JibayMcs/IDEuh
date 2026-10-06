@@ -12,6 +12,9 @@ import { state } from "./store";
 import { symbolKind } from "./symbols";
 
 export const [indexStatus, setIndexStatus] = createStore<IndexStatus>({
+  disabled: false,
+  truncated: false,
+  maxFiles: 0,
   indexing: false,
   done: 0,
   total: 0,

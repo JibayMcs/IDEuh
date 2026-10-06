@@ -203,7 +203,8 @@ export default function Terminal(props: TerminalProps) {
       fontFamily: monoFontStack(),
       fontSize: settings.terminal.fontSize,
       lineHeight: 1.15,
-      cursorBlink: true,
+      // Le clignotement repeint en continu : seulement quand IDEuh a le focus.
+      cursorBlink: document.hasFocus(),
       scrollback: settings.terminal.scrollback,
       allowProposedApi: true,
     });
@@ -211,6 +212,15 @@ export default function Terminal(props: TerminalProps) {
     term.loadAddon(fit);
     term.open(host);
     if (settings.terminal.webgl) webgl = loadWebgl(term);
+
+    const blink = (on: boolean) => () => (term.options.cursorBlink = on);
+    const [onFocus, onBlur] = [blink(true), blink(false)];
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    onCleanup(() => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    });
 
     // Réglages appliqués à chaud.
     createEffect(

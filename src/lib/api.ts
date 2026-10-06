@@ -512,6 +512,11 @@ export interface IndexHit extends IndexSymbol {
 }
 
 export interface IndexStatus {
+  /** Index désactivé dans les réglages. */
+  disabled: boolean;
+  /** Plus de fichiers que `maxFiles` : seuls les premiers sont indexés. */
+  truncated: boolean;
+  maxFiles: number;
   indexing: boolean;
   done: number;
   total: number;

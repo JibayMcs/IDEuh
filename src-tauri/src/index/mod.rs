@@ -30,8 +30,6 @@ pub use parse::Symbol;
 const VERSION: u32 = 1;
 /// Fichiers plus gros ignorés (sources générées, minifiées…).
 const MAX_FILE: u64 = 1024 * 1024;
-/// Garde-fou pour les très gros dépôts.
-const MAX_FILES: usize = 60_000;
 /// Délai minimal entre deux instantanés après des mises à jour.
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 
@@ -59,6 +57,9 @@ pub struct ProjectIndex {
     /// Projet fermé (un autre l'a remplacé) : les travaux en cours s'arrêtent.
     closed: AtomicBool,
     last_save: Mutex<Instant>,
+    /// Garde-fou mémoire (`[analysis] index_max_files`), et s'il a été atteint.
+    max_files: usize,
+    truncated: AtomicBool,
 }
 
 #[derive(Default)]
@@ -78,6 +79,11 @@ impl IndexState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
+    /// Index désactivé dans les réglages.
+    pub disabled: bool,
+    /// Plus de fichiers que `max_files` : seuls les premiers sont indexés.
+    pub truncated: bool,
+    pub max_files: usize,
     pub indexing: bool,
     pub done: usize,
     pub total: usize,
@@ -120,8 +126,8 @@ fn stamp(meta: &std::fs::Metadata) -> (u64, u64) {
 }
 
 /// Fichiers indexables du projet : ceux que Git ne masque pas, hors dossiers cachés, des
-/// agents et des dépendances.
-fn walk(root: &Path) -> Vec<PathBuf> {
+/// agents et des dépendances ; au plus `max` (et s'il y en avait davantage).
+fn walk(root: &Path, max: usize) -> (Vec<PathBuf>, bool) {
     let mut out = Vec::new();
     let walker = ignore::WalkBuilder::new(root)
         .filter_entry(|e| {
@@ -130,14 +136,14 @@ fn walk(root: &Path) -> Vec<PathBuf> {
         })
         .build();
     for entry in walker.flatten() {
-        if out.len() >= MAX_FILES {
-            break;
-        }
         if entry.file_type().is_some_and(|t| t.is_file()) && languages::for_path(entry.path()).is_some() {
+            if out.len() >= max {
+                return (out, true);
+            }
             out.push(entry.into_path());
         }
     }
-    out
+    (out, false)
 }
 
 impl ProjectIndex {
@@ -150,6 +156,9 @@ impl ProjectIndex {
     fn status(&self) -> IndexStatus {
         let files = self.files.read().unwrap();
         IndexStatus {
+            disabled: false,
+            truncated: self.truncated.load(Ordering::Relaxed),
+            max_files: self.max_files,
             indexing: self.indexing.load(Ordering::Relaxed),
             done: self.done.load(Ordering::Relaxed),
             total: self.total.load(Ordering::Relaxed),
@@ -236,7 +245,9 @@ impl ProjectIndex {
         let mut known = load_snapshot(&self.root);
         let mut stale = Vec::new();
         let mut present = HashMap::new();
-        for path in walk(&self.root) {
+        let (paths, truncated) = walk(&self.root, self.max_files);
+        self.truncated.store(truncated, Ordering::Relaxed);
+        for path in paths {
             let (Some(rel), Ok(meta)) = (self.rel(&path), std::fs::metadata(&path)) else {
                 continue;
             };
@@ -290,13 +301,18 @@ impl ProjectIndex {
             match std::fs::metadata(path) {
                 Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE => {
                     let (mtime, size) = stamp(&meta);
-                    let same = self
-                        .files
-                        .read()
-                        .unwrap()
-                        .get(&rel)
-                        .is_some_and(|e| e.mtime == mtime && e.size == size);
-                    if !same {
+                    let (known, same, full) = {
+                        let files = self.files.read().unwrap();
+                        let entry = files.get(&rel);
+                        (
+                            entry.is_some(),
+                            entry.is_some_and(|e| e.mtime == mtime && e.size == size),
+                            files.len() >= self.max_files,
+                        )
+                    };
+                    if !known && full {
+                        self.truncated.store(true, Ordering::Relaxed);
+                    } else if !same {
                         stale.push((path.clone(), mtime, size));
                     }
                 }
@@ -325,28 +341,61 @@ fn emit_status(app: &AppHandle, index: &ProjectIndex) {
     let _ = app.emit("index:status", index.status());
 }
 
-/// Ouverture d'un projet : son index remplace le précédent et se construit en arrière-plan.
+fn disabled_status() -> IndexStatus {
+    IndexStatus {
+        disabled: true,
+        truncated: false,
+        max_files: 0,
+        indexing: false,
+        done: 0,
+        total: 0,
+        files: 0,
+        symbols: 0,
+    }
+}
+
+/// Ouverture d'un projet (ou changement des réglages) : son index remplace le précédent et
+/// se construit en arrière-plan ; rien si l'index est désactivé.
 pub fn open(app: &AppHandle, root: &Path) {
-    let index = Arc::new(ProjectIndex {
-        root: root.to_path_buf(),
-        files: RwLock::new(HashMap::new()),
-        indexing: AtomicBool::new(true),
-        done: AtomicUsize::new(0),
-        total: AtomicUsize::new(0),
-        closed: AtomicBool::new(false),
-        last_save: Mutex::new(Instant::now()),
+    let analysis = app.state::<crate::settings::SettingsState>().get().analysis;
+    let index = analysis.index.then(|| {
+        Arc::new(ProjectIndex {
+            root: root.to_path_buf(),
+            files: RwLock::new(HashMap::new()),
+            indexing: AtomicBool::new(true),
+            done: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+            last_save: Mutex::new(Instant::now()),
+            max_files: analysis.index_max_files.max(1) as usize,
+            truncated: AtomicBool::new(false),
+        })
     });
-    let previous = app.state::<IndexState>().0.lock().unwrap().replace(index.clone());
+    let previous = std::mem::replace(&mut *app.state::<IndexState>().0.lock().unwrap(), index.clone());
     if let Some(previous) = previous {
         previous.closed.store(true, Ordering::Relaxed);
         if !previous.indexing.load(Ordering::Relaxed) {
             std::thread::spawn(move || previous.save());
         }
     }
+    let Some(index) = index else {
+        let _ = app.emit("index:status", disabled_status());
+        return;
+    };
     let app = app.clone();
     let _ = std::thread::Builder::new()
         .name("index".into())
         .spawn(move || index.build(&app));
+}
+
+/// Réglages modifiés : l'index est relancé, ou arrêté, s'il le faut.
+pub fn settings_changed(app: &AppHandle, old: &crate::settings::Settings, new: &crate::settings::Settings) {
+    let (a, b) = (&old.analysis, &new.analysis);
+    if (a.index, a.index_max_files) != (b.index, b.index_max_files)
+        && let Some(root) = app.state::<guard::ProjectRoot>().get()
+    {
+        open(app, &root);
+    }
 }
 
 /// Fichiers changés selon le watcher du projet (hors .git, worktrees et fichiers ignorés).
@@ -393,6 +442,9 @@ pub struct SymbolHit {
 #[tauri::command]
 pub fn index_status(root: String, app: AppHandle, state: State<'_, IndexState>) -> Result<IndexStatus> {
     let root = guard::check(&app, &root)?;
+    if !app.state::<crate::settings::SettingsState>().get().analysis.index {
+        return Ok(disabled_status());
+    }
     Ok(state.current(&root)?.status())
 }
 
@@ -461,9 +513,12 @@ mod tests {
             total: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             last_save: Mutex::new(Instant::now()),
+            max_files: 60_000,
+            truncated: AtomicBool::new(false),
         };
         let start = Instant::now();
-        let paths: Vec<_> = walk(&root)
+        let paths: Vec<_> = walk(&root, 60_000)
+            .0
             .into_iter()
             .filter_map(|p| std::fs::metadata(&p).ok().map(|m| (p, stamp(&m))))
             .filter(|(_, (_, size))| *size <= MAX_FILE)
@@ -523,7 +578,11 @@ mod tests {
             std::fs::write(root.join(file), "fn f() {}").unwrap();
         }
         std::fs::write(root.join(crate::tasks::WORKTREES_DIR).join("w.rs"), "").unwrap();
-        let mut found: Vec<String> = walk(&root)
+        assert_eq!(walk(&root, 1).0.len(), 1);
+        assert!(walk(&root, 1).1, "plafond atteint");
+        assert!(!walk(&root, 2).1);
+        let mut found: Vec<String> = walk(&root, 100)
+            .0
             .into_iter()
             .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned())
             .collect();

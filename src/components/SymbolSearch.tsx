@@ -93,13 +93,19 @@ function SymbolDialog() {
     setLoading(true);
     timer = window.setTimeout(async () => {
       const token = (current = cancellable());
-      const [servers, indexed] = await Promise.all([
-        searchSymbols(q.trim(), token),
-        api.indexSearch(root, q.trim(), 200).catch(() => [] as IndexHit[]),
-      ]);
+      // L'index répond en quelques ms : affiché tout de suite. Les serveurs (parfois en
+      // pleine indexation) complètent quand ils répondent, sans déplacer la sélection.
+      const servers = searchSymbols(q.trim(), token);
+      const indexed = (await api.indexSearch(root, q.trim(), 200).catch(() => [] as IndexHit[])).map(fromIndex);
       if (token.isCancellationRequested) return;
-      setResults(mergeSymbols(indexed.map(fromIndex), servers).slice(0, 200));
-      setSelected(0);
+      if (indexed.length) {
+        setResults(indexed);
+        setSelected(0);
+      }
+      const merged = mergeSymbols(indexed, await servers).slice(0, 200);
+      if (token.isCancellationRequested) return;
+      setResults(merged);
+      if (!indexed.length) setSelected(0);
       setLoading(false);
     }, 150);
   }
@@ -132,13 +138,18 @@ function SymbolDialog() {
     if (!query().trim()) return t("symbols.hint.typeName");
     return loading() ? t("symbols.hint.searching") : t("symbols.hint.none");
   };
-  const status = () =>
-    indexStatus.indexing
+  const status = () => {
+    if (indexStatus.disabled) return t("symbols.index.disabled");
+    const base = indexStatus.indexing
       ? t("symbols.index.indexing", { done: indexStatus.done, total: indexStatus.total })
       : t("symbols.index.ready", {
           symbols: indexStatus.symbols.toLocaleString(),
           files: indexStatus.files.toLocaleString(),
         });
+    return indexStatus.truncated
+      ? `${base} · ${t("symbols.index.truncated", { max: indexStatus.maxFiles.toLocaleString() })}`
+      : base;
+  };
 
   return (
     <div class="quick-open">
