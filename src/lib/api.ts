@@ -158,6 +158,11 @@ export type Autonomy = "auto" | "edits" | "bypass";
 export const AUTONOMIES: Autonomy[] = ["auto", "edits", "bypass"];
 /** Modèles Claude proposés (le champ accepte aussi un identifiant complet). */
 export const CLAUDE_MODELS = ["opus", "sonnet", "haiku", "fable"];
+/** Outil des agents : Claude Code, Codex CLI, ou modèle local (Ollama, piloté par Codex). */
+export type Executor = "claude" | "codex" | "local";
+export const EXECUTORS: Executor[] = ["claude", "codex", "local"];
+/** Modèles proposés par exécuteur (Codex et Ollama : ceux du compte ou de la machine, libres). */
+export const modelSuggestions = (executor: Executor) => (executor === "claude" ? CLAUDE_MODELS : []);
 
 /** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (src-tauri/src/tasks/). */
 export interface TaskInfo {
@@ -188,6 +193,7 @@ export interface TaskInfo {
   review: ReviewSummary | null;
   /** Graphe de l'orchestrateur qui pilote la tâche (son agent tourne sans interface). */
   graph: { graphId: number; nodeId: string; state: NodeState } | null;
+  executor: Executor;
 }
 
 export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "review" | "explore" | "notify";
@@ -227,6 +233,8 @@ export const ACTIVE_STATES: NodeState[] = ["running", "verifying", "repairing", 
 
 export interface GraphNode extends PlannedTask {
   model: string | null;
+  /** Exécuteur propre au nœud (sinon celui du graphe). */
+  executor: Executor | null;
   state: NodeState;
   attempts: number;
   message: string | null;
@@ -245,6 +253,7 @@ export interface GraphConfig {
   autonomy: Autonomy;
   /** Pause automatique à ce pourcentage d'une limite du quota (0 = jamais). */
   pauseAt: number;
+  executor: Executor;
 }
 
 export interface Graph {

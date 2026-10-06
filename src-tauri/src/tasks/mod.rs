@@ -22,6 +22,7 @@ use tauri::AppHandle;
 use crate::error::{Error, Result, blocking};
 use crate::git::{ChangeKind, CommitFile};
 use crate::guard;
+use crate::orchestrator::Executor;
 
 /// Dossier des worktrees des agents, à la racine du projet.
 pub const WORKTREES_DIR: &str = ".agent-worktrees";
@@ -76,6 +77,10 @@ pub(crate) struct TaskRow {
     pub(crate) attempts: u32,
     /// Tentatives épuisées : la suite revient à l'utilisateur.
     pub(crate) needs_human: bool,
+    /// Outil de l'agent (une tâche de graphe peut tourner sous Codex ou un modèle local).
+    pub(crate) executor: Executor,
+    /// Session de cet outil quand ce n'est pas Claude (fil de Codex), pour la reprendre.
+    pub(crate) executor_session: Option<String>,
 }
 
 /// Dernière vérification d'une tâche.
@@ -124,6 +129,7 @@ pub struct TaskInfo {
     pub review: Option<crate::reviewer::ReviewSummary>,
     /// Graphe de l'orchestrateur qui pilote la tâche, et son nœud (état compris).
     pub graph: Option<GraphLink>,
+    pub executor: Executor,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,7 +190,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -292,6 +298,9 @@ const MIGRATIONS: [&str; 7] = [
      );
      CREATE INDEX turns_graph ON turns (graph_id, node_id);
      CREATE INDEX turns_task ON turns (task_id);",
+    "ALTER TABLE graph_nodes ADD COLUMN executor TEXT;
+     ALTER TABLE tasks ADD COLUMN executor TEXT NOT NULL DEFAULT 'claude';
+     ALTER TABLE tasks ADD COLUMN executor_session TEXT;",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
@@ -329,6 +338,8 @@ fn read_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         created_at: r.get("created_at")?,
         attempts: r.get("attempts")?,
         needs_human: r.get("needs_human")?,
+        executor: r.get("executor")?,
+        executor_session: r.get("executor_session")?,
     })
 }
 
@@ -451,6 +462,7 @@ fn task_info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: 
         verification,
         review,
         graph,
+        executor: row.executor,
     }
 }
 
@@ -532,6 +544,7 @@ mod tests {
             base: None,
             model: None,
             autonomy: Autonomy::Auto,
+            executor: None,
         }
     }
 

@@ -265,6 +265,7 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
 }
 
 mod agent;
+mod executors;
 mod nodes;
 
 use nodes::{node_of, run_node};
@@ -687,6 +688,7 @@ mod tests {
                 risk: Risk::Low,
             },
             model: None,
+            executor: None,
             state: NodeState::Ready,
             attempts: 0,
             message: None,
@@ -894,6 +896,128 @@ mod tests {
             .query_row("SELECT pid FROM graph_nodes WHERE graph_id = ?1", [id], |r| r.get(0))
             .unwrap();
         assert_eq!(pid, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Bout en bout avec de vrais agents (Codex CLI connecté) : `cargo test end_to_end -- --ignored`.
+    #[test]
+    #[ignore]
+    fn codex_agents_end_to_end() {
+        agents_end_to_end(crate::orchestrator::Executor::Codex, "");
+    }
+
+    /// Même parcours sous Claude (modèle haiku, peu coûteux).
+    #[test]
+    #[ignore]
+    fn claude_agents_end_to_end() {
+        agents_end_to_end(crate::orchestrator::Executor::Claude, "haiku");
+    }
+
+    fn agents_end_to_end(executor: crate::orchestrator::Executor, model: &str) {
+        use crate::orchestrator::{Executor, PlannedTask};
+        let root = std::env::temp_dir().join(format!("ideuh-codex-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(root.join("m.py"), "def add(a, b):\n    return a - b\n").unwrap();
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            "[[gate]]\nname = \"add\"\ncommand = \"python3 -c 'import m; assert m.add(2, 3) == 5'\"\n",
+        )
+        .unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let task = |id: &str, goal: &str| PlannedTask {
+            id: id.into(),
+            title: format!("Nœud {id}"),
+            goal: goal.into(),
+            kind: NodeKind::Agent,
+            command: None,
+            depends: vec![],
+            paths: vec!["m.py".into()],
+            locks: vec![],
+            acceptance: vec![],
+            checks: vec![],
+            risk: crate::orchestrator::Risk::Low,
+        };
+        let db = open_db(&root).unwrap();
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            executor,
+            agent_model: model.into(),
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        let nodes = [
+            (
+                task("fix", "Corrige la fonction add de m.py : elle doit renvoyer a + b."),
+                None,
+            ),
+            (task("local", "Ne fais rien."), Some(Executor::Local)),
+        ];
+        for (i, (n, executor)) in nodes.iter().enumerate() {
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, executor) VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+                params![id, n.id, i as i64, serde_json::to_string(n).unwrap(), executor],
+            )
+            .unwrap();
+        }
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        start(None, &root, id, &settings).unwrap();
+        let state = |node: &str| -> (NodeState, Option<String>) {
+            open_db(&root)
+                .unwrap()
+                .query_row(
+                    "SELECT state, message FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                    params![id, node],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let t0 = Instant::now();
+        while !matches!(state("fix").0, NodeState::Merged | NodeState::Blocked)
+            && t0.elapsed() < Duration::from_secs(600)
+        {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let (fix, message) = state("fix");
+        assert_eq!(fix, NodeState::Merged, "{message:?}");
+        // Modèle local sans Ollama : arrêt propre, message clair.
+        let (local, message) = state("local");
+        assert_eq!(local, NodeState::Blocked);
+        assert!(message.unwrap_or_default().contains("Ollama"));
+        // Session de Codex retenue, tour noté avec ses jetons (et son coût), correctif intégré.
+        let db = open_db(&root).unwrap();
+        if executor == Executor::Codex {
+            let session: Option<String> = db
+                .query_row("SELECT executor_session FROM tasks WHERE executor = 'codex'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(session.is_some());
+        }
+        let stats = crate::turns::graph_stats(&root, id).unwrap();
+        let fix_stats = stats.nodes.iter().find(|n| n.node_id == "fix").unwrap();
+        assert!(fix_stats.calls >= 1 && fix_stats.input_tokens > 0, "{stats:?}");
+        // Claude donne aussi son coût équivalent API.
+        assert_eq!(fix_stats.cost_usd > 0.0, executor == Executor::Claude, "{stats:?}");
+        let (_, cwd) = crate::integration::open_or_create(&root).unwrap();
+        assert!(std::fs::read_to_string(cwd.join("m.py")).unwrap().contains("a + b"));
+        let log = agent::node_log(&root, id, "fix", 100).unwrap();
+        assert!(log.iter().any(|e| e.kind == "result"), "{log:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

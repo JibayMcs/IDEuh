@@ -234,6 +234,8 @@ pub struct Tasks {
     pub shared_build_dir: bool,
     /// Taille au-delà de laquelle ce dossier est vidé (Gio, 0 = jamais).
     pub build_dir_max_gb: u32,
+    /// Chemin de Codex CLI, pour les agents sous Codex ou un modèle local ; vide = détection.
+    pub codex_binary: String,
 }
 
 impl Default for Tasks {
@@ -247,6 +249,7 @@ impl Default for Tasks {
             review_model: "sonnet".into(),
             shared_build_dir: true,
             build_dir_max_gb: 20,
+            codex_binary: String::new(),
         }
     }
 }
@@ -547,6 +550,9 @@ review_model = {review_model}
 # target/ par worktree, vidé à l'ouverture du projet au-delà de build_dir_max_gb Gio (0 = jamais)
 shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
+# Agents des graphes sous Codex ou un modèle local (Ollama) : chemin de Codex CLI, vide =
+# détection automatique
+codex_binary = {codex_binary}
 
 [notifications]
 # Alertes de bureau : graphe terminé (on_done), échec (on_error), action attendue de votre
@@ -615,6 +621,7 @@ watch_exclude = [{excludes}]
         review_model = q(&s.tasks.review_model),
         shared_build_dir = s.tasks.shared_build_dir,
         build_dir_max_gb = s.tasks.build_dir_max_gb,
+        codex_binary = q(&s.tasks.codex_binary),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",

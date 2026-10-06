@@ -252,6 +252,9 @@ function TaskCard(props: { task: TaskInfo }) {
             <Show when={task().uncommitted}>
               <span class="task-stat">{t("tasks.card.uncommitted", { count: task().uncommitted })}</span>
             </Show>
+            <Show when={task().executor !== "claude"}>
+              <span class="task-stat">{t(`orchestrator.executor.${task().executor}`)}</span>
+            </Show>
             <Show when={task().model}>
               <span class="task-stat">{task().model}</span>
             </Show>

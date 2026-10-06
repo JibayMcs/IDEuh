@@ -208,5 +208,14 @@
     "interrupted_one": "{count} interrupted",
     "interrupted_other": "{count} interrupted",
     "none": "No agent calls yet."
+  },
+  "executor": {
+    "label": "Executor",
+    "hint": "Tool running the agents: Claude Code, Codex CLI (OpenAI models), or a local model served by Ollama and driven by Codex. Explorations, reviews and the Planner stay on Claude.",
+    "claude": "Claude",
+    "codex": "Codex",
+    "local": "Local model",
+    "inherit": "Graph's ({name})",
+    "defaultModel": "executor default"
   }
 }

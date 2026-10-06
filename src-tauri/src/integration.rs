@@ -818,6 +818,7 @@ mod tests {
                 base: None,
                 model: None,
                 autonomy: Autonomy::Auto,
+                executor: None,
             },
         )
         .unwrap()

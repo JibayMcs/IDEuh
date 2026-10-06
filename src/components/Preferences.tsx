@@ -412,6 +412,15 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("tasks", "buildDirMaxGb", num(e.currentTarget.value, 20))}
                 />
               </Row>
+              <Row label={t("prefs.tasks.codexBinary")} hint={t("prefs.tasks.codexBinaryHint")}>
+                <input
+                  type="text"
+                  class="mono"
+                  value={draft.tasks.codexBinary}
+                  placeholder={t("prefs.tasks.codexBinaryAuto")}
+                  onInput={(e) => setDraft("tasks", "codexBinary", e.currentTarget.value)}
+                />
+              </Row>
               <Show when={state.project}>
                 <div class="pref-block">
                   <button

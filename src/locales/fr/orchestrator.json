@@ -208,5 +208,14 @@
     "interrupted_one": "{count} interrompu",
     "interrupted_other": "{count} interrompus",
     "none": "Aucun appel aux agents pour l'instant."
+  },
+  "executor": {
+    "label": "Exécuteur",
+    "hint": "Outil qui fait tourner les agents : Claude Code, Codex CLI (modèles d'OpenAI), ou un modèle local servi par Ollama et piloté par Codex. Explorations, relectures et Planner restent sous Claude.",
+    "claude": "Claude",
+    "codex": "Codex",
+    "local": "Modèle local",
+    "inherit": "Celui du graphe ({name})",
+    "defaultModel": "défaut de l'exécuteur"
   }
 }

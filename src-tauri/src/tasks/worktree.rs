@@ -80,6 +80,9 @@ pub struct NewTask {
     pub base: Option<String>,
     pub model: Option<String>,
     pub autonomy: Autonomy,
+    /// Outil de l'agent (Claude par défaut ; les graphes peuvent choisir Codex ou un modèle local).
+    #[serde(default)]
+    pub executor: Option<Executor>,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,10 +148,13 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
         created_at: chrono::Utc::now().timestamp(),
         attempts: 0,
         needs_human: false,
+        executor: new.executor.unwrap_or(Executor::Claude),
+        executor_session: None,
     };
     db.execute(
-        "INSERT INTO tasks (id, slug, title, prompt, base_branch, base_sha, model, autonomy, session_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO tasks (id, slug, title, prompt, base_branch, base_sha, model, autonomy, session_id, created_at,
+                            executor)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.id,
             row.slug,
@@ -159,7 +165,8 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
             row.model,
             row.autonomy.as_str(),
             row.session_id,
-            row.created_at
+            row.created_at,
+            row.executor
         ],
     )
     .map_err(sql)?;

@@ -52,7 +52,8 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         .ok_or_else(|| Error::msg("graphe introuvable"))?;
     let mut stmt = db
         .prepare(
-            "SELECT spec, model, state, attempts, message, task_id, output, x, y FROM graph_nodes WHERE graph_id = ?1 ORDER BY position",
+            "SELECT spec, model, state, attempts, message, task_id, output, x, y, executor FROM graph_nodes
+             WHERE graph_id = ?1 ORDER BY position",
         )
         .map_err(sql)?;
     let nodes = stmt
@@ -67,24 +68,28 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, Option<f64>>(7)?,
                 r.get::<_, Option<f64>>(8)?,
+                r.get::<_, Option<Executor>>(9)?,
             ))
         })
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?
         .into_iter()
-        .filter_map(|(spec, model, state, attempts, message, task_id, output, x, y)| {
-            Some(GraphNode {
-                task: serde_json::from_str(&spec).ok()?,
-                model,
-                state,
-                attempts,
-                message,
-                task_id,
-                output,
-                x,
-                y,
-            })
-        })
+        .filter_map(
+            |(spec, model, state, attempts, message, task_id, output, x, y, executor)| {
+                Some(GraphNode {
+                    task: serde_json::from_str(&spec).ok()?,
+                    model,
+                    executor,
+                    state,
+                    attempts,
+                    message,
+                    task_id,
+                    output,
+                    x,
+                    y,
+                })
+            },
+        )
         .collect();
     Ok(Graph {
         id,
@@ -226,6 +231,8 @@ pub struct NodeEdit {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub executor: Option<Executor>,
+    #[serde(default)]
     pub x: Option<f64>,
     #[serde(default)]
     pub y: Option<f64>,
@@ -272,15 +279,25 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
             }
             Some(_) => {
                 tx.execute(
-                    "UPDATE graph_nodes SET position = ?1, spec = ?2, model = ?3, x = ?4, y = ?5 WHERE graph_id = ?6 AND node_id = ?7",
-                    params![i as i64, serde_json::to_string(&e.task)?, model, e.x, e.y, id, e.task.id],
+                    "UPDATE graph_nodes SET position = ?1, spec = ?2, model = ?3, x = ?4, y = ?5, executor = ?6
+                     WHERE graph_id = ?7 AND node_id = ?8",
+                    params![
+                        i as i64,
+                        serde_json::to_string(&e.task)?,
+                        model,
+                        e.x,
+                        e.y,
+                        e.executor,
+                        id,
+                        e.task.id
+                    ],
                 )
                 .map_err(sql)?;
             }
             None => {
                 tx.execute(
-                    "INSERT INTO graph_nodes (graph_id, node_id, position, spec, model, state, x, y)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7)",
+                    "INSERT INTO graph_nodes (graph_id, node_id, position, spec, model, state, x, y, executor)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8)",
                     params![
                         id,
                         e.task.id,
@@ -288,7 +305,8 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
                         serde_json::to_string(&e.task)?,
                         model,
                         e.x,
-                        e.y
+                        e.y,
+                        e.executor
                     ],
                 )
                 .map_err(sql)?;
@@ -451,6 +469,7 @@ mod tests {
         let edit = |t: PlannedTask, x: Option<f64>| NodeEdit {
             task: t,
             model: Some(" ".into()),
+            executor: None,
             x,
             y: Some(10.0),
         };

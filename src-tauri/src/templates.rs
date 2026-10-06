@@ -409,6 +409,7 @@ pub fn graph_from(root: &Path, id: &str, scope: Scope, objective: &str) -> Resul
         .map(|n| crate::orchestrator::NodeEdit {
             task: n.task,
             model: n.model,
+            executor: None,
             x: n.x,
             y: n.y,
         })

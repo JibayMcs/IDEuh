@@ -36,6 +36,7 @@ const task = (id: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
   verification: null,
   review: null,
   graph: null,
+  executor: "claude",
   ...extra,
 });
 

@@ -40,6 +40,8 @@ export interface Settings {
     /** Builds Rust des tâches dans `.agent-worktrees/.target`, vidé au-delà de `buildDirMaxGb`. */
     sharedBuildDir: boolean;
     buildDirMaxGb: number;
+    /** Chemin de Codex CLI (agents sous Codex ou modèle local) ; vide = détection. */
+    codexBinary: string;
   };
   /** Alertes de bureau : terminé, échec, action attendue ; seulement sans le focus. */
   notifications: { desktop: boolean; onDone: boolean; onError: boolean; onAction: boolean; onlyUnfocused: boolean };
@@ -91,6 +93,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     reviewModel: "sonnet",
     sharedBuildDir: true,
     buildDirMaxGb: 20,
+    codexBinary: "",
   },
   notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
   files: { watchExclude: [] },

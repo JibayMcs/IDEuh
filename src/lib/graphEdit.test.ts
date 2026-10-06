@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { GraphConfig } from "./api";
 import {
   addLink,
+  agentExecutor,
+  agentModel,
   blankNode,
   duplicateNode,
   formatLocks,
@@ -50,5 +53,24 @@ describe("édition du graphe", () => {
   it("repère les nœuds cités par les problèmes", () => {
     const errors = ["t2 dépend d'une tâche inconnue « t9 »", "dépendances circulaires : a → c → a", "t10 : titre vide"];
     expect([...invalidNodes(errors, ["t1", "t2", "a", "c", "t10"])].sort()).toEqual(["a", "c", "t10", "t2"]);
+  });
+});
+
+describe("agent d'un nœud", () => {
+  const config: GraphConfig = {
+    plannerModel: "opus",
+    agentModel: "sonnet",
+    parallelism: 2,
+    autonomy: "auto",
+    pauseAt: 90,
+    executor: "claude",
+  };
+
+  it("hérite du graphe, sauf alias de Claude pour un autre exécuteur", () => {
+    expect(agentModel({ model: null, executor: null }, config)).toBe("sonnet");
+    expect(agentExecutor({ executor: "codex" }, config)).toBe("codex");
+    expect(agentModel({ model: null, executor: "codex" }, config)).toBeNull();
+    expect(agentModel({ model: "gpt-5-codex", executor: "codex" }, config)).toBe("gpt-5-codex");
+    expect(agentModel({ model: " ", executor: "local" }, { ...config, executor: "local" })).toBeNull();
   });
 });

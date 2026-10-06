@@ -118,7 +118,10 @@
     "sharedBuildDir": "Dossier de build Rust partagé",
     "sharedBuildDirHint": "Les tâches compilent dans .agent-worktrees/.target au lieu d'un target/ par worktree (plusieurs Go chacun) ; les builds simultanés s'attendent.",
     "buildDirMaxGb": "Taille maximale (Gio)",
-    "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais)."
+    "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
+    "codexBinary": "Codex CLI",
+    "codexBinaryHint": "Pour les agents de graphe sous Codex ou un modèle local (Ollama).",
+    "codexBinaryAuto": "détection automatique"
   },
   "notifications": {
     "desktop": "Alertes de bureau",

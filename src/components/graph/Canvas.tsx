@@ -1,9 +1,17 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { ACTIVE_STATES, type Graph, type GraphNode } from "../../lib/api";
+import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
+import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { KIND_ICON } from "./kinds";
+
+/** Exécuteur et modèle d'un agent, tels qu'ils seront lancés (« Codex · gpt-5-codex »). */
+export function agentLabel(node: GraphNode, config: GraphConfig) {
+  const executor = agentExecutor(node, config);
+  const model = agentModel(node, config) ?? t("orchestrator.executor.defaultModel");
+  return executor === "claude" ? model : `${t(`orchestrator.executor.${executor}`)} · ${model}`;
+}
 
 /** Carte d'un nœud de tâche. */
 function NodeCard(props: {
@@ -13,7 +21,7 @@ function NodeCard(props: {
   invalid: boolean;
   locked: boolean;
   editing: boolean;
-  defaultModel: string;
+  config: GraphConfig;
   onPointerDown: (e: PointerEvent) => void;
   onLinkStart: (e: PointerEvent) => void;
 }) {
@@ -41,7 +49,7 @@ function NodeCard(props: {
       <div class="graph-node-foot">
         <span>{t(`orchestrator.kind.${n().kind}`)}</span>
         <Show when={n().kind === "agent"}>
-          <span>{n().model ?? props.defaultModel}</span>
+          <span>{agentLabel(n(), props.config)}</span>
         </Show>
         <Show when={n().kind === "shell"}>
           <code>{n().command}</code>
@@ -102,7 +110,7 @@ export default function Canvas(props: {
   invalid: Set<string>;
   selected: string | null;
   onSelect: (id: string | null) => void;
-  defaultModel: string;
+  config: GraphConfig;
   objective: string;
   onLink: (from: string, to: string) => void;
   onUnlink: (from: string, to: string) => void;
@@ -343,7 +351,7 @@ export default function Canvas(props: {
                     invalid={props.invalid.has(node().id)}
                     locked={!nodeEditable(props.status, node().state)}
                     editing={props.editing}
-                    defaultModel={props.defaultModel}
+                    config={props.config}
                     onPointerDown={(e) => onNodeDown(node().id, e)}
                     onLinkStart={(e) => onLinkStart(node().id, e)}
                   />

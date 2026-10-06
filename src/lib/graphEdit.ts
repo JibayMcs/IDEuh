@@ -1,8 +1,26 @@
 // Édition d'un graphe de tâches, sans effet de bord : chaque fonction rend une nouvelle liste
 // de nœuds. Un lien « A → B » signifie que B dépend de A.
-import type { GraphNode, NodeKind, PlannedTask } from "./api";
+import { CLAUDE_MODELS, type Executor, type GraphConfig, type GraphNode, type NodeKind, type PlannedTask } from "./api";
 
-export type EditNode = PlannedTask & { model: string | null; x: number | null; y: number | null };
+export type EditNode = PlannedTask & {
+  model: string | null;
+  executor: Executor | null;
+  x: number | null;
+  y: number | null;
+};
+
+/** Exécuteur de l'agent d'un nœud. */
+export const agentExecutor = (node: { executor: Executor | null }, config: GraphConfig): Executor =>
+  node.executor ?? config.executor;
+
+/** Modèle de l'agent d'un nœud, selon la même règle que le backend : `null` = modèle par défaut
+ *  de l'exécuteur (un alias de Claude ne veut rien dire pour Codex ou un modèle local). */
+export function agentModel(node: { model: string | null; executor: Executor | null }, config: GraphConfig) {
+  const model = (node.model ?? config.agentModel).trim();
+  if (!model) return null;
+  if (agentExecutor(node, config) !== "claude" && CLAUDE_MODELS.includes(model)) return null;
+  return model;
+}
 
 /** Identifiant libre le plus court : n1, n2… */
 export function newNodeId(nodes: { id: string }[]): string {
@@ -27,6 +45,7 @@ export function blankNode(kind: NodeKind, id: string, title: string, at?: { x: n
     checks: [],
     risk: "low",
     model: null,
+    executor: null,
     x: at?.x ?? null,
     y: at?.y ?? null,
   };
@@ -119,6 +138,7 @@ export function editable(nodes: GraphNode[]): EditNode[] {
     checks: [...n.checks],
     risk: n.risk,
     model: n.model,
+    executor: n.executor,
     x: n.x,
     y: n.y,
   }));

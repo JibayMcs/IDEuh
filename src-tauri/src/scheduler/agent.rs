@@ -1,16 +1,15 @@
-//! Nœud agent : tâche parallèle, tours de Claude sans interface (`claude -p --output-format
-//! stream-json`), gates, relecture, file d'intégration et réparations ; journal des tours.
+//! Nœud agent : tâche parallèle, tours d'agent sans interface (Claude, Codex ou modèle local,
+//! voir executors.rs), gates, relecture, file d'intégration et réparations ; journal des tours.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::Stdio;
 use std::sync::atomic::AtomicU32;
 
-use tauri::Manager;
-
+use super::executors::{self, Event};
 use super::nodes::explorations;
 use super::*;
 use crate::gates::Gate;
+use crate::orchestrator::Executor;
 use crate::settings::ReviewMode;
 use crate::tasks::{NewTask, TaskInfo, find, info, repo_paths};
 use crate::turns::{Outcome, Turn, TurnKind, Usage};
@@ -56,7 +55,7 @@ fn task_of(ctx: &Ctx, task_id: &str) -> Result<(crate::tasks::TaskRow, TaskInfo)
 }
 
 pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
-    let model = node.model.clone().unwrap_or_else(|| graph.config.agent_model.clone());
+    let model = node.agent_model(&graph.config);
     // Tâche du nœud : créée au premier lancement, depuis l'état intégré de ses dépendances.
     let task_id = match &node.task_id {
         Some(t) if task_of(ctx, t).is_ok_and(|(_, i)| i.exists) => t.clone(),
@@ -68,8 +67,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     title: node.title.clone(),
                     prompt: first_prompt(graph, node),
                     base: Some(branch),
-                    model: Some(model.clone()),
+                    model,
                     autonomy: graph.config.autonomy,
+                    executor: Some(node.executor_in(&graph.config)),
                 },
             )?;
             ctx.db()?
@@ -82,8 +82,8 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         }
     };
 
-    let (_, task) = task_of(ctx, &task_id)?;
-    if !task.started {
+    let (row, task) = task_of(ctx, &task_id)?;
+    if !agent_started(&row, &task) {
         ctx.set(&node.id, NodeState::Running, None)?;
         agent_turn(ctx, &node.id, &task_id, &first_prompt(graph, node), TurnKind::Agent)?;
     } else if crate::turns::last_agent_interrupted(&ctx.db()?, ctx.graph, &node.id)? {
@@ -219,40 +219,6 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
     agent_turn(ctx, node, task_id, message, TurnKind::Repair).map(|_| ())
 }
 
-/// Résumé lisible d'un appel d'outil (`Edit src/a.ts`, `Bash npm test`…).
-fn describe_tool(item: &serde_json::Value) -> Option<String> {
-    let name = item["name"].as_str()?;
-    let input = &item["input"];
-    let detail = [
-        "file_path",
-        "notebook_path",
-        "command",
-        "pattern",
-        "path",
-        "url",
-        "description",
-    ]
-    .iter()
-    .find_map(|k| input[*k].as_str())
-    .map(|d| {
-        let d = d.lines().next().unwrap_or("");
-        let base = if d.starts_with('/') {
-            Path::new(d)
-                .file_name()
-                .map(|f| f.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        } else {
-            d.to_string()
-        };
-        base.chars().take(80).collect::<String>()
-    })
-    .unwrap_or_default();
-    Some(format!("{name} {detail}").trim().to_string())
-}
-
-/// Tour d'agent sans interface : `claude -p` dans le worktree de la tâche, suivi en direct
-/// (`stream-json`), journal dans `.ideuh/logs/`. La session (`--session-id` puis `--resume`)
-/// peut ensuite être reprise dans un onglet Claude.
 /// Consigne de reprise d'un tour interrompu.
 const RESUME_PROMPT: &str = "Ton tour précédent a été interrompu (IDEuh a été fermé pendant que tu \
 travaillais). Vérifie l'état du worktree, puis termine le travail demandé.";
@@ -261,31 +227,8 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
     ctx.wait_running()?;
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
-    let (options, _) = crate::tasks::agent_options(&row, &task, &ctx.settings, &system_extra(&graph), true)?;
-    crate::conversations::claude_program(&ctx.settings.claude.binary)?;
-    let mut cmd = crate::claude_cli::claude_command(&ctx.settings.claude.binary, Path::new(&task.cwd));
-    cmd.arg("-p");
-    if task.started {
-        cmd.args(["--resume", &row.session_id]);
-    } else {
-        cmd.args(["--session-id", &row.session_id]);
-    }
-    cmd.args(options)
-        .args(["--output-format", "stream-json", "--verbose"])
-        .arg(prompt)
-        .env(
-            crate::hooks::DENY_ENV,
-            serde_json::to_string(&denied_paths(&graph, node))?,
-        )
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in crate::tasks::build_env(&ctx.root, &ctx.settings.tasks) {
-        cmd.env(k, v);
-    }
-    if let Some(socket) = ctx.app.as_ref().and_then(|a| a.try_state::<crate::hooks::HookSocket>()) {
-        cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
-    }
+    let started = agent_started(&row, &task);
+    let mut cmd = executors::command(ctx, &graph, node, &row, &task, prompt, started, &system_extra(&graph))?;
     // SAFETY: setsid entre fork et exec, sans allocation ; le groupe sera tué d'un coup.
     unsafe {
         cmd.pre_exec(|| {
@@ -295,7 +238,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| Error::msg(format!("claude : lancement impossible ({e})")))?;
+        .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
     let pid = child.id();
     ctx.runner.pids.lock().unwrap().insert(node.to_string(), pid);
     // Groupe de l'agent noté en base : après un plantage d'IDEuh, la reprise l'arrête.
@@ -305,10 +248,13 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         params![pid, ctx.graph, node],
     )
     .map_err(sql)?;
-    let mut turn = Turn::claude(row.model.as_deref().unwrap_or(""))
-        .graph(ctx.graph, Some(node))
-        .task(task_id);
-    turn.model = row.model.clone();
+    let turn = Turn {
+        executor: row.executor.as_str().to_string(),
+        model: row.model.clone(),
+        ..Default::default()
+    }
+    .graph(ctx.graph, Some(node))
+    .task(task_id);
     let turn_id = crate::turns::begin(&db, kind, &turn)?;
 
     // Veille : annulation du graphe ou délai dépassé.
@@ -344,6 +290,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         .append(true)
         .open(log_dir.join(format!("graph-{}-{node}.jsonl", ctx.graph)))
         .ok();
+    let mut parser = executors::Parser::default();
     let mut result: Option<(bool, String)> = None;
     let mut usage = Usage::default();
     for line in BufReader::new(child.stdout.take().unwrap())
@@ -356,31 +303,21 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        match v["type"].as_str() {
-            Some("assistant") => {
-                for item in v["message"]["content"].as_array().into_iter().flatten() {
-                    match item["type"].as_str() {
-                        Some("tool_use") => {
-                            if let Some(text) = describe_tool(item) {
-                                ctx.activity(node, text);
-                            }
-                        }
-                        Some("text") => {
-                            let text = item["text"].as_str().unwrap_or("").trim();
-                            if !text.is_empty() {
-                                ctx.activity(node, text.lines().next().unwrap_or("").chars().take(120).collect());
-                            }
-                        }
-                        _ => {}
-                    }
+        for event in parser.feed(&v) {
+            match event {
+                Event::Activity(text) => ctx.activity(node, text),
+                Event::Session(id) => {
+                    db.execute(
+                        "UPDATE tasks SET executor_session = ?1 WHERE id = ?2",
+                        params![id, task_id],
+                    )
+                    .map_err(sql)?;
+                }
+                Event::Done { ok, text, usage: u } => {
+                    result = Some((!ok, text));
+                    usage = u;
                 }
             }
-            Some("result") => {
-                let is_error = v["is_error"].as_bool().unwrap_or(false);
-                result = Some((is_error, v["result"].as_str().unwrap_or("").to_string()));
-                usage = Usage::from_claude(&v);
-            }
-            _ => {}
         }
     }
     let status = child.wait()?;
@@ -412,10 +349,20 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         None => {
             let tail: Vec<&str> = stderr.trim().lines().rev().take(8).collect();
             Err(Error::msg(format!(
-                "agent : arrêt inattendu ({status}) {}",
+                "agent : arrêt inattendu ({status}) {}{}",
+                parser.last_error.map(|e| format!("{e}\n")).unwrap_or_default(),
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             )))
         }
+    }
+}
+
+/// L'agent de la tâche a déjà une session à reprendre (Claude : un transcript ; autre
+/// exécuteur : l'identifiant de son fil).
+fn agent_started(row: &crate::tasks::TaskRow, task: &TaskInfo) -> bool {
+    match row.executor {
+        Executor::Claude => task.started,
+        _ => row.executor_session.is_some(),
     }
 }
 
@@ -481,55 +428,11 @@ pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(vec![]);
     };
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        match v["type"].as_str() {
-            Some("assistant") => {
-                for item in v["message"]["content"].as_array().into_iter().flatten() {
-                    match item["type"].as_str() {
-                        Some("tool_use") => {
-                            if let Some(t) = describe_tool(item) {
-                                out.push(LogEntry {
-                                    kind: "tool".into(),
-                                    text: t,
-                                });
-                            }
-                        }
-                        Some("text") => {
-                            let t = item["text"].as_str().unwrap_or("").trim();
-                            if !t.is_empty() {
-                                out.push(LogEntry {
-                                    kind: "text".into(),
-                                    text: t.chars().take(600).collect(),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Some("result") => out.push(LogEntry {
-                kind: if v["is_error"].as_bool() == Some(true) {
-                    "error"
-                } else {
-                    "result"
-                }
-                .into(),
-                text: format!(
-                    "Fin du tour : {} échange(s){}",
-                    v["num_turns"].as_u64().unwrap_or(0),
-                    v["total_cost_usd"]
-                        .as_f64()
-                        .map(|c| format!(", {c:.2} $ (équivalent API)"))
-                        .unwrap_or_default()
-                ),
-            }),
-            _ => {}
-        }
-    }
+    let out: Vec<LogEntry> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .flat_map(|v| executors::log_entries(&v))
+        .collect();
     let skip = out.len().saturating_sub(limit);
     Ok(out.into_iter().skip(skip).collect())
 }
@@ -561,6 +464,7 @@ mod tests {
                 risk: Risk::Low,
             },
             model: None,
+            executor: None,
             state: NodeState::Ready,
             attempts: 0,
             message: None,
@@ -619,13 +523,5 @@ mod tests {
         assert_eq!(left, ["graph-1-t1.jsonl", "notes.txt"]);
         assert_eq!(log_graph("graph-12-a-b.jsonl"), Some(12));
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn describes_tools() {
-        let edit = serde_json::json!({"name": "Edit", "input": {"file_path": "/wt/src/math.ts"}});
-        assert_eq!(describe_tool(&edit).unwrap(), "Edit math.ts");
-        let bash = serde_json::json!({"name": "Bash", "input": {"command": "npm test\nsuite"}});
-        assert_eq!(describe_tool(&bash).unwrap(), "Bash npm test");
     }
 }

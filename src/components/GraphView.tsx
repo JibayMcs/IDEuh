@@ -1,5 +1,13 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { ACTIVE_STATES, AUTONOMIES, CLAUDE_MODELS, type NodeKind, type TemplateScope } from "../lib/api";
+import {
+  ACTIVE_STATES,
+  AUTONOMIES,
+  EXECUTORS,
+  modelSuggestions,
+  type Executor,
+  type NodeKind,
+  type TemplateScope,
+} from "../lib/api";
 import { NODE_H, NODE_W } from "../lib/graphLayout";
 import { locale, t } from "../lib/i18n";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -310,16 +318,27 @@ export default function GraphView(props: { id: number }) {
             </div>
           </Show>
           <div class="graph-config">
+            <label class="task-field" title={t("orchestrator.executor.hint")}>
+              <span>{t("orchestrator.executor.label")}</span>
+              <select
+                value={config().executor}
+                disabled={!draft()}
+                onChange={(e) => update({ executor: e.currentTarget.value as Executor })}
+              >
+                <For each={EXECUTORS}>{(x) => <option value={x}>{t(`orchestrator.executor.${x}`)}</option>}</For>
+              </select>
+            </label>
             <label class="task-field" title={t("orchestrator.config.agentModelHint")}>
               <span>{t("orchestrator.config.agentModel")}</span>
               <input
                 list="graph-models"
                 value={config().agentModel}
+                placeholder={t("orchestrator.executor.defaultModel")}
                 disabled={!draft()}
                 onInput={(e) => update({ agentModel: e.currentTarget.value })}
               />
               <datalist id="graph-models">
-                <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
+                <For each={modelSuggestions(config().executor)}>{(m) => <option value={m} />}</For>
               </datalist>
             </label>
             <label class="task-field" title={t("orchestrator.config.parallelismHint")}>
@@ -378,7 +397,7 @@ export default function GraphView(props: { id: number }) {
             invalid={invalid()}
             selected={selected()}
             onSelect={setSelected}
-            defaultModel={config().agentModel}
+            config={config()}
             objective={g().objective}
             onLink={link}
             onUnlink={unlink}
@@ -394,7 +413,7 @@ export default function GraphView(props: { id: number }) {
                 <GraphNodeForm
                   graph={props.id}
                   node={n()}
-                  defaultModel={config().agentModel}
+                  config={config()}
                   onDuplicate={() => duplicate(n().id)}
                   onDelete={() => void deleteNode(n().id)}
                   onClose={() => setSelected(null)}

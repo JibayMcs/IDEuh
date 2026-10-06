@@ -55,8 +55,9 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     };
     let (options, bypass) = agent_options(&row, &task, settings, "", false)?;
     args.extend(options);
-    // Première ouverture : la consigne part comme premier message de la session.
-    if !task.started && !row.prompt.is_empty() {
+    // Première ouverture : la consigne part comme premier message de la session. Une tâche
+    // menée par un autre exécuteur (Codex…) a déjà son agent : on la reprend à la main.
+    if !task.started && !row.prompt.is_empty() && row.executor == Executor::Claude {
         args.push(row.prompt.clone());
     }
     let env = build_env(root, &settings.tasks);
@@ -106,12 +107,20 @@ pub(crate) fn agent_options(
         }
     }
     args.extend(["--settings".to_string(), extra.to_string()]);
+    let system = agent_system_prompt(row, task, shared.as_deref(), extra_prompt);
+    args.extend(["--append-system-prompt".to_string(), system]);
+    Ok((args, bypass))
+}
+
+/// Consigne système de l'agent d'une tâche (worktree, branche, dossier de build partagé),
+/// complétée par `extra_prompt` (agent de graphe : pas de commit, pas de questions…).
+pub(crate) fn agent_system_prompt(row: &TaskRow, task: &TaskInfo, shared: Option<&Path>, extra_prompt: &str) -> String {
     let mut system = format!(
         "Tu travailles sur la tâche IDEuh « {} », dans un worktree Git dédié ({}) sur la branche {}. \
          Ne modifie rien en dehors de ce dossier.",
         row.title, task.worktree, task.branch
     );
-    if let Some(dir) = &shared {
+    if let Some(dir) = shared {
         system += &format!(
             " Les builds Rust de toutes les tâches partagent le dossier {} (CARGO_TARGET_DIR) : \
              les binaires compilés sont là, pas dans target/.",
@@ -124,6 +133,5 @@ pub(crate) fn agent_options(
     } else {
         system = format!("{system}\n\n{extra_prompt}");
     }
-    args.extend(["--append-system-prompt".to_string(), system]);
-    Ok((args, bypass))
+    system
 }

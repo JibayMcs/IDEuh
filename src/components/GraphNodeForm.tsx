@@ -1,6 +1,13 @@
 import { createEffect, For, Show } from "solid-js";
-import { CLAUDE_MODELS, type GraphNode, type NodeKind } from "../lib/api";
-import { formatLocks, parseLocks, removeLink, type EditNode } from "../lib/graphEdit";
+import {
+  EXECUTORS,
+  modelSuggestions,
+  type Executor,
+  type GraphConfig,
+  type GraphNode,
+  type NodeKind,
+} from "../lib/api";
+import { agentExecutor, agentModel, formatLocks, parseLocks, removeLink, type EditNode } from "../lib/graphEdit";
 import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
 
@@ -45,7 +52,7 @@ function LinesInput(props: {
 export default function GraphNodeForm(props: {
   graph: number;
   node: GraphNode;
-  defaultModel: string;
+  config: GraphConfig;
   onDuplicate: () => void;
   onDelete: () => void;
   onClose: () => void;
@@ -104,17 +111,40 @@ export default function GraphNodeForm(props: {
           />
         </label>
       </Show>
+      <Show when={has("agent")}>
+        <label class="graph-form-field" title={t("orchestrator.executor.hint")}>
+          <span>{t("orchestrator.executor.label")}</span>
+          <select
+            value={n().executor ?? ""}
+            onChange={(e) => set({ executor: (e.currentTarget.value || null) as Executor | null })}
+          >
+            <option value="">
+              {t("orchestrator.executor.inherit", { name: t(`orchestrator.executor.${props.config.executor}`) })}
+            </option>
+            <For each={EXECUTORS}>{(x) => <option value={x}>{t(`orchestrator.executor.${x}`)}</option>}</For>
+          </select>
+        </label>
+      </Show>
       <Show when={has("agent", "explore", "review")}>
         <label class="graph-form-field">
           <span>{t("orchestrator.form.model")}</span>
           <input
             list="graph-form-models"
             value={n().model ?? ""}
-            placeholder={has("review") ? t("orchestrator.form.reviewModel") : props.defaultModel}
+            placeholder={
+              has("review")
+                ? t("orchestrator.form.reviewModel")
+                : has("agent")
+                  ? (agentModel({ model: null, executor: n().executor }, props.config) ??
+                    t("orchestrator.executor.defaultModel"))
+                  : props.config.agentModel
+            }
             onInput={(e) => set({ model: e.currentTarget.value.trim() || null })}
           />
           <datalist id="graph-form-models">
-            <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
+            <For each={modelSuggestions(has("agent") ? agentExecutor(n(), props.config) : "claude")}>
+              {(m) => <option value={m} />}
+            </For>
           </datalist>
         </label>
       </Show>
