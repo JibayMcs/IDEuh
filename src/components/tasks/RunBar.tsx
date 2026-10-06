@@ -1,0 +1,78 @@
+import { For, Show } from "solid-js";
+import { t } from "../../lib/i18n";
+import { state } from "../../lib/store";
+import { cancelRun, resumeRun } from "../../lib/tasks";
+import { deleteGraph, graphTabId, openGraph, planning } from "../../lib/orchestrator";
+import { openRunReview } from "../RunReview";
+import { showContextMenu } from "../ContextMenu";
+
+/** Graphes de l'orchestrateur : un clic ouvre le graphe dans l'éditeur. */
+export function GraphList() {
+  return (
+    <div class="graph-list">
+      <Show when={planning()}>
+        <div class="graph-list-row tree-dim">
+          <span class="spin" /> {t("orchestrator.planningShort")}
+        </div>
+      </Show>
+      <For each={state.graphs.filter((g) => g.status !== "cancelled")}>
+        {(g) => (
+          <div
+            class="graph-list-row"
+            classList={{ active: state.activeTab === graphTabId(g.id) }}
+            onClick={() => openGraph(g.id)}
+            onContextMenu={(e) =>
+              showContextMenu(e, [
+                { label: t("common.actions.open"), action: () => openGraph(g.id) },
+                { label: t("common.actions.delete"), danger: true, action: () => void deleteGraph(g.id) },
+              ])
+            }
+          >
+            <span class="tab-graph">◇</span>
+            <span class="graph-list-title">{g.title}</span>
+            <span class={`graph-status status-${g.status}`}>{t(`orchestrator.status.${g.status}`)}</span>
+            <span class="tree-dim">
+              {g.merged}/{g.nodes}
+            </span>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. */
+export function RunBar() {
+  const run = () => state.run!;
+  const count = (...s: string[]) => run().items.filter((i) => s.includes(i.status)).length;
+  return (
+    <div class="run-bar">
+      <div class="run-bar-head">
+        <Show when={run().processing}>
+          <span class="spin" />
+        </Show>
+        <span class="run-bar-title" title={run().worktree}>
+          {t("tasks.run.bar", { branch: run().branch, target: run().target })}
+        </span>
+        <span class="tree-dim">
+          {t("tasks.run.counts", {
+            integrated: count("integrated"),
+            queued: count("queued", "merging", "verifying"),
+            problems: count("failed", "conflict", "blocked"),
+          })}
+        </span>
+      </div>
+      <div class="run-bar-actions">
+        <Show when={run().processing}>
+          <button onClick={cancelRun}>{t("tasks.run.stop")}</button>
+        </Show>
+        <Show when={!run().processing && count("queued")}>
+          <button onClick={resumeRun}>{t("tasks.run.resume")}</button>
+        </Show>
+        <button class="primary" disabled={!count("integrated")} onClick={openRunReview}>
+          {t("tasks.run.review")}
+        </button>
+      </div>
+    </div>
+  );
+}

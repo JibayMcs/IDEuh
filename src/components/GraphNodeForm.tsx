@@ -1,11 +1,10 @@
 import { createEffect, For, Show } from "solid-js";
-import type { GraphNode, NodeKind } from "../lib/api";
+import { CLAUDE_MODELS, type GraphNode, type NodeKind } from "../lib/api";
 import { formatLocks, parseLocks, removeLink, type EditNode } from "../lib/graphEdit";
 import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
 
 export const NODE_KINDS: NodeKind[] = ["agent", "explore", "shell", "check", "review", "approval", "human", "notify"];
-const MODELS = ["opus", "sonnet", "haiku", "fable"];
 
 /** Une valeur par ligne, lignes vides ignorées. */
 const toLines = (v: string) =>
@@ -115,7 +114,7 @@ export default function GraphNodeForm(props: {
             onInput={(e) => set({ model: e.currentTarget.value.trim() || null })}
           />
           <datalist id="graph-form-models">
-            <For each={MODELS}>{(m) => <option value={m} />}</For>
+            <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
           </datalist>
         </label>
       </Show>

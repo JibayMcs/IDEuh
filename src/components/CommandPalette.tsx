@@ -16,7 +16,7 @@ import { t } from "../lib/i18n";
 import { monaco } from "../lib/monaco";
 import { settings, updateSettings, type AnalysisMode, type ThemeSetting } from "../lib/settings";
 import { mentionInClaude, newConversation } from "../lib/conversations";
-import { openTaskForm } from "./TasksPanel";
+import { openTaskForm } from "./tasks/TaskForm";
 import { openRunReview } from "./RunReview";
 import { openOrchestrate } from "../lib/orchestrator";
 import {

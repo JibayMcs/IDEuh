@@ -155,8 +155,11 @@ export interface FsChanged {
 
 /** Autonomie d'une tâche : auto + bac à sable, modifications seules, ou bypass. */
 export type Autonomy = "auto" | "edits" | "bypass";
+export const AUTONOMIES: Autonomy[] = ["auto", "edits", "bypass"];
+/** Modèles Claude proposés (le champ accepte aussi un identifiant complet). */
+export const CLAUDE_MODELS = ["opus", "sonnet", "haiku", "fable"];
 
-/** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (src-tauri/src/tasks.rs). */
+/** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (src-tauri/src/tasks/). */
 export interface TaskInfo {
   id: string;
   slug: string;
@@ -218,6 +221,9 @@ export type NodeState =
   | "failed"
   | "blocked"
   | "skipped";
+
+/** États où un fil de l'ordonnanceur travaille sur le nœud. */
+export const ACTIVE_STATES: NodeState[] = ["running", "verifying", "repairing", "reviewing", "queued", "integrating"];
 
 export interface GraphNode extends PlannedTask {
   model: string | null;

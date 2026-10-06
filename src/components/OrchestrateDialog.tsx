@@ -1,3 +1,4 @@
+import { CLAUDE_MODELS } from "../lib/api";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import {
@@ -13,9 +14,8 @@ import {
   planning,
 } from "../lib/orchestrator";
 import { shortcutLabel, state } from "../lib/store";
-import { KIND_ICON } from "./GraphView";
+import { KIND_ICON } from "./graph/kinds";
 
-const MODELS = ["opus", "sonnet", "haiku", "fable"];
 const PLANNER_KEY = "ideuh.plannerModel";
 
 /** Saisie des objectifs : le Planner en tire un graphe de tâches, à relire avant exécution. */
@@ -70,7 +70,7 @@ function Dialog() {
               <span>{t("orchestrator.planner")}</span>
               <input list="planner-models" value={model()} onInput={(e) => setModel(e.currentTarget.value)} />
               <datalist id="planner-models">
-                <For each={MODELS}>{(m) => <option value={m} />}</For>
+                <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
               </datalist>
             </label>
             <label class="task-field">
