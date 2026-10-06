@@ -1,11 +1,15 @@
 /* @refresh reload */
 // Arbre des fichiers : dossiers dépliés, création, renommage, corbeille ; liste pour Ctrl+P.
+import { createSignal } from "solid-js";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "./api";
 import { closeDocument, docState, openPaths } from "./documents";
 import { t } from "./i18n";
 import { notify, reportError, setState, state, tabId } from "./store";
 import { openFile } from "./tabs";
+
+/** Ligne courante de l'arbre des fichiers (clic, flèches) : cible de F2, Suppr et Entrée. */
+export const [treeCursor, setCursor] = createSignal<string | null>(null);
 
 export function toggleDir(path: string) {
   setState("expanded", path, (v) => !v);

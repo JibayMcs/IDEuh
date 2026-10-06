@@ -14,5 +14,8 @@
     "newFolder": "New Folder",
     "mention": "Mention in Claude",
     "rename": "Rename…"
+  },
+  "keys": {
+    "delete": "Del"
   }
 }

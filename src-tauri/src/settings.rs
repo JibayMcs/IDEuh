@@ -305,6 +305,8 @@ pub struct Settings {
     pub analysis: Analysis,
     /// Serveurs de langage, par langage (`php`, `csharp`…).
     pub lsp: LspSettings,
+    /// Raccourcis personnalisés : identifiant de commande → combinaison (`""` = désactivé).
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -463,6 +465,11 @@ pub fn render(s: &Settings) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let list = |v: &[String]| v.iter().map(|e| q(e)).collect::<Vec<_>>().join(", ");
+    let keys: String = s
+        .keys
+        .iter()
+        .map(|(command, combo)| format!("{} = {}\n", q(command), q(combo)))
+        .collect();
     let default_lsp = LspLanguage::default();
     let lsp = crate::toolchain::LANGUAGES
         .iter()
@@ -577,6 +584,11 @@ idle_stop_minutes = {idle_stop}
 # Dossiers ignorés par le watcher quand le projet n'est pas un dépôt Git
 watch_exclude = [{excludes}]
 
+[keys]
+# Raccourcis personnalisés, modifiables dans Préférences > Raccourcis (liste des commandes) :
+# identifiant de commande = combinaison(s) séparées par des espaces, ex. "file.save" = "Ctrl+S" ;
+# "" désactive.
+{keys}
 # Serveurs de langage : par défaut, IDEuh utilise ses propres copies (installées dans sa
 # boîte à outils, runtimes compris). Le serveur du système ne sert que sur option.
 {lsp}"#,
@@ -787,6 +799,8 @@ mod tests {
         s.analysis.mode = AnalysisMode::Off;
         s.analysis.idle_stop_minutes = 0;
         s.lsp.0.get_mut("php").unwrap().system_path = "/opt/intelephense".into();
+        s.keys.insert("file.save".into(), "Ctrl+Alt+S".into());
+        s.keys.insert("palette".into(), String::new());
         assert_eq!(parse(&render(&s)).unwrap(), s);
         for prompt in [
             "Une ligne",

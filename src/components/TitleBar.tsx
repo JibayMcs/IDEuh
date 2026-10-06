@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { keyOf, type CommandId } from "../lib/keymap";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, basename } from "../lib/api";
@@ -30,7 +31,7 @@ function ProjectMenu(props: { onClose: () => void }) {
           void pickProject();
         }}
       >
-        {t("titlebar.projectMenu.openFolder")} <kbd>{shortcutLabel("Ctrl+O")}</kbd>
+        {t("titlebar.projectMenu.openFolder")} <kbd>{shortcutLabel(keyOf("project.open"))}</kbd>
       </div>
       <Show when={others().length}>
         <div class="menu-sep" />
@@ -161,11 +162,15 @@ function ZoneToggle(props: { zone: ZoneId }) {
   );
 }
 
-const VIEW_KEY: Partial<Record<ViewId, string>> = {
-  files: "Alt+1",
-  claude: "Alt+2",
-  terminal: "Alt+3",
-  search: "Ctrl+Shift+F",
+const VIEW_COMMAND: Partial<Record<ViewId, CommandId>> = {
+  files: "view.files",
+  claude: "view.claude",
+  terminal: "view.terminal",
+  search: "search.files",
+};
+const viewKey = (v: ViewId) => {
+  const id = VIEW_COMMAND[v];
+  return id ? keyOf(id) : undefined;
 };
 
 /** Menu Afficher : masquer / réafficher chaque panneau, réinitialiser la disposition. */
@@ -204,8 +209,8 @@ function ViewMenu() {
                     <div class="menu-item view-item" onClick={() => setViewHidden(view, !state.layout.hidden[view])}>
                       <span class="view-check">{state.layout.hidden[view] ? "" : "✓"}</span>
                       <span class="view-name">{viewName(view)}</span>
-                      <Show when={VIEW_KEY[view]}>
-                        <kbd>{shortcutLabel(VIEW_KEY[view]!)}</kbd>
+                      <Show when={viewKey(view)}>
+                        <kbd>{shortcutLabel(viewKey(view)!)}</kbd>
                       </Show>
                     </div>
                   )}
@@ -293,7 +298,7 @@ export default function TitleBar() {
         <button
           class="toggle"
           onClick={() => openPreferences()}
-          title={t("titlebar.preferences", { shortcut: shortcutLabel("Ctrl+,") })}
+          title={t("titlebar.preferences", { shortcut: shortcutLabel(keyOf("app.preferences")) })}
         >
           <svg viewBox="0 0 16 16">
             <circle cx="8" cy="8" r="2.2" />

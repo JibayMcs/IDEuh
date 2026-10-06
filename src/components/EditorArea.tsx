@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { keyOf, type CommandId } from "../lib/keymap";
 import { api, basename, type FileContent } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
 import { locale, t } from "../lib/i18n";
@@ -41,6 +42,22 @@ function textOf(content: FileContent | null): string | null {
 }
 
 type Placeholder = { kind: "none" } | { kind: "message"; text: string };
+
+/** Raccourcis rappelés quand aucun onglet n'est ouvert. */
+const WELCOME_KEYS: [CommandId, string][] = [
+  ["view.files", "editor.shortcuts.explorer"],
+  ["view.claude", "common.views.claude"],
+  ["view.terminal", "common.views.terminal"],
+  ["file.save", "common.actions.save"],
+  ["tab.close", "editor.shortcuts.closeTab"],
+  ["file.quickOpen", "editor.shortcuts.findFile"],
+  ["symbol.search", "editor.shortcuts.findSymbol"],
+  ["search.files", "editor.shortcuts.findInFiles"],
+  ["palette", "editor.shortcuts.commandPalette"],
+  ["claude.new", "editor.shortcuts.newConversation"],
+  ["terminal.new", "editor.shortcuts.newTerminal"],
+  ["app.preferences", "editor.shortcuts.preferences"],
+];
 
 export default function EditorArea() {
   let editorHost!: HTMLDivElement;
@@ -440,46 +457,23 @@ export default function EditorArea() {
           <Match when={mode() === "none" && !state.tabs.length}>
             <div class="editor-placeholder">
               <div class="shortcuts">
-                <div>
-                  <kbd>{t("app.keys.alt")}</kbd>+<kbd>1</kbd> {t("editor.shortcuts.explorer")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.alt")}</kbd>+<kbd>2</kbd> {t("common.views.claude")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.alt")}</kbd>+<kbd>3</kbd> {t("common.views.terminal")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>S</kbd> {t("common.actions.save")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>W</kbd> {t("editor.shortcuts.closeTab")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>P</kbd> {t("editor.shortcuts.findFile")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>T</kbd> {t("editor.shortcuts.findSymbol")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>F</kbd>{" "}
-                  {t("editor.shortcuts.findInFiles")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>P</kbd>{" "}
-                  {t("editor.shortcuts.commandPalette")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>N</kbd>{" "}
-                  {t("editor.shortcuts.newConversation")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>{t("app.keys.shift")}</kbd>+<kbd>T</kbd>{" "}
-                  {t("editor.shortcuts.newTerminal")}
-                </div>
-                <div>
-                  <kbd>{t("app.keys.ctrl")}</kbd>+<kbd>,</kbd> {t("editor.shortcuts.preferences")}
-                </div>
+                <For each={WELCOME_KEYS}>
+                  {([id, label]) => (
+                    <Show when={keyOf(id)}>
+                      <div>
+                        <For each={shortcutLabel(keyOf(id)).split(/\+(?=.)/)}>
+                          {(k, i) => (
+                            <>
+                              <Show when={i() > 0}>+</Show>
+                              <kbd>{k}</kbd>
+                            </>
+                          )}
+                        </For>{" "}
+                        {t(label)}
+                      </div>
+                    </Show>
+                  )}
+                </For>
               </div>
             </div>
           </Match>
@@ -498,7 +492,7 @@ function tabMenu(e: MouseEvent, tab: Tab) {
   const right = tabsBeside(tab.id, "right");
   const others = tabsBeside(tab.id, "others");
   const closing: MenuItem[] = [
-    { label: t("menu.tabs.close"), hint: shortcutLabel("Ctrl+W"), action: () => void closeTab(tab.id) },
+    { label: t("menu.tabs.close"), hint: shortcutLabel(keyOf("tab.close")), action: () => void closeTab(tab.id) },
     { label: t("menu.tabs.closeOthers"), disabled: !others.length, action: () => void closeTabs(others) },
     { label: t("menu.tabs.closeLeft"), disabled: !left.length, action: () => void closeTabs(left) },
     { label: t("menu.tabs.closeRight"), disabled: !right.length, action: () => void closeTabs(right) },

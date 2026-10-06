@@ -30,6 +30,7 @@ import {
   viewVisible,
 } from "../lib/layout";
 import { addTerminal, pickProject } from "../lib/project";
+import { keyOf } from "../lib/keymap";
 import { reportError, shortcutLabel, state, type ViewId, VIEWS } from "../lib/store";
 import { activeTab, closeTab, saveActive } from "../lib/tabs";
 import { openBranchMenu } from "./BranchMenu";
@@ -81,33 +82,39 @@ function commands(): Command[] {
   const operation = state.git.operation ?? "";
   const list: Command[] = [
     // Fichiers
-    { category: cat.file, title: t("palette.cmd.openFolder"), shortcut: "Ctrl+O", run: pickProject },
-    { category: cat.file, title: t("palette.cmd.findFile"), shortcut: "Ctrl+P", when: project, run: openQuickOpen },
+    { category: cat.file, title: t("palette.cmd.openFolder"), shortcut: keyOf("project.open"), run: pickProject },
+    {
+      category: cat.file,
+      title: t("palette.cmd.findFile"),
+      shortcut: keyOf("file.quickOpen"),
+      when: project,
+      run: openQuickOpen,
+    },
     {
       category: cat.file,
       title: t("palette.cmd.findSymbol"),
-      shortcut: "Ctrl+T",
+      shortcut: keyOf("symbol.search"),
       when: project,
       run: openSymbolSearch,
     },
     {
       category: cat.file,
       title: t("palette.cmd.findInFiles"),
-      shortcut: "Ctrl+Shift+F",
+      shortcut: keyOf("search.files"),
       when: project,
       run: focusSearch,
     },
     {
       category: cat.file,
       title: t("common.actions.save"),
-      shortcut: "Ctrl+S",
+      shortcut: keyOf("file.save"),
       when: () => !!activeTab(),
       run: saveActive,
     },
     {
       category: cat.file,
       title: t("palette.cmd.closeTab"),
-      shortcut: "Ctrl+W",
+      shortcut: keyOf("tab.close"),
       when: () => !!state.activeTab,
       run: () => closeTab(state.activeTab!),
     },
@@ -129,7 +136,7 @@ function commands(): Command[] {
     {
       category: cat.claude,
       title: t("palette.cmd.newConversation"),
-      shortcut: "Ctrl+Shift+N",
+      shortcut: keyOf("claude.new"),
       when: project,
       run: newConversation,
     },
@@ -145,7 +152,7 @@ function commands(): Command[] {
     {
       category: cat.claude,
       title: t("palette.cmd.orchestrate"),
-      shortcut: "Ctrl+Shift+O",
+      shortcut: keyOf("orchestrator.open"),
       when: () => project() && state.git.isRepo,
       run: openOrchestrate,
     },
@@ -216,7 +223,9 @@ function commands(): Command[] {
       title: viewVisible(v)
         ? t("palette.cmd.collapseView", { view: viewTitle(v) })
         : t("palette.cmd.showView", { view: viewTitle(v) }),
-      shortcut: { files: "Alt+1", claude: "Alt+2", terminal: "Alt+3" }[v as string],
+      shortcut: { files: keyOf("view.files"), claude: keyOf("view.claude"), terminal: keyOf("view.terminal") }[
+        v as string
+      ],
       when: project,
       run: () => toggleView(v),
     })),
@@ -237,12 +246,17 @@ function commands(): Command[] {
       when: () => settings.appearance.theme !== theme,
       run: () => updateSettings((s) => (s.appearance.theme = theme)).catch(reportError),
     })),
-    { category: cat.view, title: t("palette.cmd.preferences"), shortcut: "Ctrl+,", run: () => openPreferences() },
+    {
+      category: cat.view,
+      title: t("palette.cmd.preferences"),
+      shortcut: keyOf("app.preferences"),
+      run: () => openPreferences(),
+    },
     // Terminal
     {
       category: cat.terminal,
       title: t("palette.cmd.newTerminal"),
-      shortcut: "Ctrl+Shift+T",
+      shortcut: keyOf("terminal.new"),
       when: project,
       run: () => {
         addTerminal();

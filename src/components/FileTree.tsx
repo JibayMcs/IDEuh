@@ -5,7 +5,16 @@ import { docState } from "../lib/documents";
 import { t } from "../lib/i18n";
 import { dirname } from "../lib/api";
 import { mentionInClaude } from "../lib/conversations";
-import { cancelTreeEdit, commitTreeEdit, startCreate, startRename, toggleDir, trashPath } from "../lib/explorer";
+import {
+  cancelTreeEdit,
+  commitTreeEdit,
+  setCursor,
+  startCreate,
+  startRename,
+  toggleDir,
+  trashPath,
+  treeCursor as cursor,
+} from "../lib/explorer";
 import { changeByPath, notify, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
@@ -104,11 +113,16 @@ function entryMenu(entry: DirEntry): MenuItem[] {
     { label: t("files.menu.newFolder"), action: () => startCreate(dir, true) },
     "separator",
     { label: t("files.menu.mention"), action: () => void mentionInClaude(entry.path) },
-    { label: t("files.menu.rename"), action: () => startRename(entry.path) },
+    { label: t("files.menu.rename"), hint: "F2", action: () => startRename(entry.path) },
     { label: t("common.actions.copyPath"), action: () => copy(entry.path) },
     { label: t("common.actions.copyRelativePath"), action: () => copy(entry.path.slice(root.length + 1)) },
     "separator",
-    { label: t("common.actions.delete"), danger: true, action: () => void trashPath(entry.path, entry.isDir) },
+    {
+      label: t("common.actions.delete"),
+      hint: t("files.keys.delete"),
+      danger: true,
+      action: () => void trashPath(entry.path, entry.isDir),
+    },
   ];
 }
 
@@ -122,10 +136,23 @@ function Node(props: { entry: DirEntry; depth: number }) {
       <div
         class="tree-row"
         data-path={props.entry.path}
-        classList={{ active: active(), ignored: props.entry.ignored, [`git-${change()}`]: !!change() }}
+        data-dir={props.entry.isDir ? "1" : undefined}
+        classList={{
+          active: active(),
+          cursor: cursor() === props.entry.path,
+          ignored: props.entry.ignored,
+          [`git-${change()}`]: !!change(),
+        }}
         style={{ "padding-left": `${pad(props.depth)}px` }}
-        onClick={() => (props.entry.isDir ? toggleDir(props.entry.path) : openFile(props.entry.path))}
-        onContextMenu={(e) => showContextMenu(e, entryMenu(props.entry))}
+        onClick={() => {
+          setCursor(props.entry.path);
+          if (props.entry.isDir) toggleDir(props.entry.path);
+          else openFile(props.entry.path);
+        }}
+        onContextMenu={(e) => {
+          setCursor(props.entry.path);
+          showContextMenu(e, entryMenu(props.entry));
+        }}
         title={props.entry.path}
       >
         <span class="tree-chevron">{props.entry.isDir ? (expanded() ? "▾" : "▸") : ""}</span>
@@ -147,10 +174,64 @@ function Node(props: { entry: DirEntry; depth: number }) {
   );
 }
 
+/** Clavier de l'arbre : flèches (déplacer, déplier, replier), Entrée (ouvrir), F2 (renommer),
+ *  Suppr (mettre à la corbeille). */
+function onTreeKey(e: KeyboardEvent, tree: HTMLElement) {
+  const rows = [...tree.querySelectorAll<HTMLElement>(".tree-row[data-path]")];
+  if (!rows.length) return;
+  const index = rows.findIndex((r) => r.dataset.path === cursor());
+  const row = rows[index];
+  const path = row?.dataset.path;
+  const isDir = !!row?.dataset.dir;
+  const move = (i: number) => {
+    const next = rows[Math.max(0, Math.min(rows.length - 1, i))];
+    setCursor(next.dataset.path!);
+    next.scrollIntoView({ block: "nearest" });
+  };
+  const handled = () => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  switch (e.key) {
+    case "ArrowDown":
+      handled();
+      return move(index < 0 ? 0 : index + 1);
+    case "ArrowUp":
+      handled();
+      return move(index < 0 ? 0 : index - 1);
+  }
+  if (!path) return;
+  switch (e.key) {
+    case "ArrowRight":
+      handled();
+      if (isDir && !state.expanded[path]) toggleDir(path);
+      else if (isDir) move(index + 1);
+      return;
+    case "ArrowLeft": {
+      handled();
+      if (isDir && state.expanded[path]) return toggleDir(path);
+      const parent = rows.findIndex((r) => r.dataset.path === dirname(path));
+      if (parent >= 0) move(parent);
+      return;
+    }
+    case "Enter":
+      handled();
+      return isDir ? toggleDir(path) : openFile(path);
+    case "F2":
+      handled();
+      return startRename(path);
+    case "Delete":
+      handled();
+      return void trashPath(path, isDir);
+  }
+}
+
 export default function FileTree(props: { root: string }) {
   return (
     <div
       class="tree"
+      tabIndex={0}
+      onKeyDown={(e) => onTreeKey(e, e.currentTarget)}
       onContextMenu={(e) =>
         showContextMenu(e, [
           { label: t("files.menu.newFile"), action: () => startCreate(props.root, false) },

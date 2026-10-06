@@ -10,8 +10,17 @@ import {
   settingsPath,
 } from "../lib/settings";
 import { CLAUDE_MODELS } from "../lib/api";
+import {
+  capturingKeys,
+  comboOf,
+  conflicts,
+  KEY_COMMANDS,
+  keymap,
+  setCapturingKeys,
+  type CommandId,
+} from "../lib/keymap";
 import { t } from "../lib/i18n";
-import { reportError, state } from "../lib/store";
+import { reportError, shortcutLabel, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
@@ -64,6 +73,86 @@ function LinesField(props: { rows: number; placeholder?: string; value: string[]
   );
 }
 
+/** Raccourcis : combinaisons de chaque commande, saisies au clavier, conflits signalés. */
+function KeysSection(props: { keys: Record<string, string>; onChange: (keys: Record<string, string>) => void }) {
+  const [capturing, setCapturing] = createSignal<CommandId | null>(null);
+  const map = () => keymap(props.keys);
+  const clashes = () => conflicts(map());
+  const set = (id: CommandId, value: string | undefined) => {
+    const next = { ...props.keys };
+    if (value === undefined) delete next[id];
+    else next[id] = value;
+    props.onChange(next);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    const id = capturing();
+    if (!id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) return stop();
+    const combo = comboOf(e);
+    if (!combo) return;
+    const defaults = KEY_COMMANDS.find((c) => c.id === id)!.defaults;
+    set(id, defaults.length === 1 && defaults[0] === combo ? undefined : combo);
+    stop();
+  };
+  const start = (id: CommandId) => {
+    setCapturing(id);
+    setCapturingKeys(true);
+  };
+  const stop = () => {
+    setCapturing(null);
+    setCapturingKeys(false);
+  };
+  onMount(() => window.addEventListener("keydown", onKey, true));
+  onCleanup(() => {
+    window.removeEventListener("keydown", onKey, true);
+    setCapturingKeys(false);
+  });
+  return (
+    <div class="keys-section">
+      <p class="pref-hint">{t("prefs.keys.intro")}</p>
+      <For each={KEY_COMMANDS}>
+        {(c) => {
+          const combos = () => map()[c.id];
+          const clash = () =>
+            combos()
+              .flatMap((k) => (clashes().get(k) ?? []).filter((o) => o !== c.id))
+              .map((o) => t(`prefs.keys.cmd.${o}`));
+          return (
+            <div class="pref-row keys-row">
+              <span class="pref-label">
+                {t(`prefs.keys.cmd.${c.id}`)}
+                <Show when={clash().length}>
+                  <span class="pref-hint keys-clash">{t("prefs.keys.conflict", { other: clash().join(", ") })}</span>
+                </Show>
+              </span>
+              <span class="keys-combos">
+                <Show when={capturing() !== c.id} fallback={<span class="keys-capture">{t("prefs.keys.press")}</span>}>
+                  <Show when={combos().length} fallback={<span class="tree-dim">{t("prefs.keys.disabled")}</span>}>
+                    <For each={combos()}>{(k) => <kbd>{shortcutLabel(k)}</kbd>}</For>
+                  </Show>
+                </Show>
+              </span>
+              <span class="keys-actions">
+                <button onClick={() => (capturing() === c.id ? stop() : start(c.id))}>
+                  {capturing() === c.id ? t("common.actions.cancel") : t("prefs.keys.change")}
+                </button>
+                <Show when={props.keys[c.id] !== undefined}>
+                  <button onClick={() => set(c.id, undefined)}>{t("prefs.keys.reset")}</button>
+                </Show>
+                <Show when={combos().length}>
+                  <button onClick={() => set(c.id, "")}>{t("prefs.keys.disable")}</button>
+                </Show>
+              </span>
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
+}
+
 function PreferencesDialog() {
   // Brouillon : rien n'est appliqué avant « Enregistrer ».
   const [draft, setDraft] = createStore<Settings>(JSON.parse(JSON.stringify(settings)));
@@ -87,7 +176,7 @@ function PreferencesDialog() {
   }
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") setOpen(false);
+    if (e.key === "Escape" && !capturingKeys()) setOpen(false);
   };
   onMount(() => window.addEventListener("keydown", onKey));
   onCleanup(() => window.removeEventListener("keydown", onKey));
@@ -102,6 +191,7 @@ function PreferencesDialog() {
     "tasks",
     "notifications",
     "files",
+    "keys",
     "languages",
   ] as const;
 
@@ -339,6 +429,10 @@ function PreferencesDialog() {
                   {t("prefs.git.resetPrompt")}
                 </button>
               </div>
+            </Show>
+
+            <Show when={section() === "keys"}>
+              <KeysSection keys={draft.keys} onChange={(keys) => setDraft("keys", keys)} />
             </Show>
 
             <Show when={section() === "tasks"}>

@@ -12,7 +12,8 @@
     "files": "Files",
     "languages": "Languages",
     "tasks": "Tasks",
-    "notifications": "Notifications"
+    "notifications": "Notifications",
+    "keys": "Shortcuts"
   },
   "appearance": {
     "theme": "Theme",
@@ -134,5 +135,30 @@
     "onActionHint": "Approval, decision, Claude waiting for an answer, notification node.",
     "onlyUnfocused": "Only when unfocused",
     "onlyUnfocusedHint": "No alert when IDEuh is in front: you already see it."
+  },
+  "keys": {
+    "intro": "IDEuh's global shortcuts (the editor keeps Monaco's own). Click \"Change\", then press the combination; Escape cancels. Saved under [keys] in settings.toml.",
+    "change": "Change",
+    "press": "Press the combination…",
+    "reset": "Default",
+    "disable": "Disable",
+    "disabled": "disabled",
+    "conflict": "also used by: {other}",
+    "cmd": {
+      "view.files": "Show / hide files",
+      "view.claude": "Show / hide Claude",
+      "view.terminal": "Show / hide the terminal",
+      "claude.new": "New conversation",
+      "app.preferences": "Preferences",
+      "file.quickOpen": "Find a file",
+      "symbol.search": "Find a symbol",
+      "search.files": "Search in files",
+      "palette": "Command palette",
+      "terminal.new": "New terminal",
+      "file.save": "Save",
+      "tab.close": "Close tab",
+      "project.open": "Open a folder",
+      "orchestrator.open": "Orchestrate (task graph)"
+    }
   }
 }

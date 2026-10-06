@@ -14,5 +14,8 @@
     "newFolder": "Nouveau dossier",
     "mention": "Mentionner dans Claude",
     "rename": "Renommer…"
+  },
+  "keys": {
+    "delete": "Suppr"
   }
 }

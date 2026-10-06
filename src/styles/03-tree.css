@@ -25,6 +25,12 @@
 .tree-row.active {
   background: var(--bg-active);
 }
+.tree {
+  outline: none;
+}
+.tree:focus .tree-row.cursor {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 .tree-row.ignored .tree-name {
   color: var(--text-dim);
 }

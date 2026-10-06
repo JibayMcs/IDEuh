@@ -12,7 +12,8 @@
     "files": "Fichiers",
     "languages": "Langages",
     "tasks": "Tâches",
-    "notifications": "Notifications"
+    "notifications": "Notifications",
+    "keys": "Raccourcis"
   },
   "appearance": {
     "theme": "Thème",
@@ -134,5 +135,30 @@
     "onActionHint": "Validation, décision, Claude qui attend une réponse, nœud de notification.",
     "onlyUnfocused": "Seulement sans le focus",
     "onlyUnfocusedHint": "Pas d'alerte quand IDEuh est au premier plan : vous voyez déjà."
+  },
+  "keys": {
+    "intro": "Raccourcis globaux d'IDEuh (ceux de l'éditeur restent ceux de Monaco). « Modifier » puis la combinaison au clavier ; Échap annule. Enregistrés dans [keys] de settings.toml.",
+    "change": "Modifier",
+    "press": "Appuyez sur la combinaison…",
+    "reset": "Par défaut",
+    "disable": "Désactiver",
+    "disabled": "désactivé",
+    "conflict": "aussi utilisé par : {other}",
+    "cmd": {
+      "view.files": "Afficher / masquer les fichiers",
+      "view.claude": "Afficher / masquer Claude",
+      "view.terminal": "Afficher / masquer le terminal",
+      "claude.new": "Nouvelle conversation",
+      "app.preferences": "Préférences",
+      "file.quickOpen": "Rechercher un fichier",
+      "symbol.search": "Rechercher un symbole",
+      "search.files": "Rechercher dans les fichiers",
+      "palette": "Palette de commandes",
+      "terminal.new": "Nouveau terminal",
+      "file.save": "Enregistrer",
+      "tab.close": "Fermer l'onglet",
+      "project.open": "Ouvrir un dossier",
+      "orchestrator.open": "Orchestrer (graphe de tâches)"
+    }
   }
 }

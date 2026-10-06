@@ -4,6 +4,7 @@
 // `npm run i18n:check` vérifie que le français et l'anglais ont les mêmes clés et que
 // toutes les clés utilisées dans le code existent.
 import { createEffect, createMemo, createRoot } from "solid-js";
+import { setMonacoLanguage } from "./monacoLocale";
 import { settings } from "./settings";
 
 export type Lang = "fr" | "en";
@@ -37,7 +38,12 @@ export const lang = createRoot(() =>
 /** Locale pour les dates et les nombres (`toLocaleString`). */
 export const locale = () => (lang() === "fr" ? "fr-FR" : "en-US");
 
-createRoot(() => createEffect(() => (document.documentElement.lang = lang())));
+createRoot(() =>
+  createEffect(() => {
+    document.documentElement.lang = lang();
+    setMonacoLanguage(lang());
+  }),
+);
 
 /** Pluriel : en français 0 et 1 sont au singulier, en anglais seul 1 l'est. */
 function pluralSuffix(count: number): "one" | "other" {

@@ -1,4 +1,6 @@
 /* @refresh reload */
+// En premier : langue de Monaco, à fixer avant le chargement de l'éditeur.
+import "./lib/monacoLocale";
 import { render } from "solid-js/web";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles/index.css";

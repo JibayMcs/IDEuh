@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { keyOf } from "../lib/keymap";
 import { startTabDrag } from "../lib/drag";
 import { t } from "../lib/i18n";
 import { showView, viewVisible } from "../lib/layout";
@@ -24,7 +25,7 @@ function terminalMenu(e: MouseEvent, id: number) {
     "separator",
     {
       label: t("menu.terminalTabs.new"),
-      hint: shortcutLabel("Ctrl+Shift+T"),
+      hint: shortcutLabel(keyOf("terminal.new")),
       action: () => {
         addTerminal();
         showView("terminal");

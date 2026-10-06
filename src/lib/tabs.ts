@@ -3,6 +3,7 @@
 import { produce } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { closeDocument, docState, saveDocument } from "./documents";
+import { setCursor } from "./explorer";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
 import { lspDidSave, markUserIntent, setLspBridge } from "./lsp/manager";
@@ -105,8 +106,10 @@ export function revealInTree(path: string) {
   let tries = 0;
   const scroll = () => {
     const row = document.querySelector(`.tree-row[data-path="${CSS.escape(path)}"]`);
-    if (row) row.scrollIntoView({ block: "center" });
-    else if (tries++ < 20) setTimeout(scroll, 50);
+    if (row) {
+      row.scrollIntoView({ block: "center" });
+      setCursor(path);
+    } else if (tries++ < 20) setTimeout(scroll, 50);
   };
   scroll();
 }

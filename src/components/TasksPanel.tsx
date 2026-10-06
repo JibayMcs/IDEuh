@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, Show } from "solid-js";
+import { keyOf } from "../lib/keymap";
 import { Portal } from "solid-js/web";
 import { api, type TaskInfo } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
@@ -99,7 +100,7 @@ export function TasksActions() {
     <span class="bar-actions">
       <button
         class="icon-btn"
-        title={`${t("orchestrator.open")} (${shortcutLabel("Ctrl+Shift+O")})`}
+        title={`${t("orchestrator.open")} (${shortcutLabel(keyOf("orchestrator.open"))})`}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={openOrchestrate}
       >

@@ -3,6 +3,7 @@ import { newConversation } from "../lib/conversations";
 import { resizePanel, showView, toggleView, zoneShown } from "../lib/layout";
 import { addTerminal, pickProject } from "../lib/project";
 import { openOrchestrate } from "../lib/orchestrator";
+import { capturingKeys, commandFor, comboOf, KEY_COMMANDS, type CommandId } from "../lib/keymap";
 import { state } from "../lib/store";
 import { closeTab, saveActive } from "../lib/tabs";
 import { openCommandPalette } from "./CommandPalette";
@@ -14,36 +15,39 @@ import { focusSearch } from "./Search";
 import { openSymbolSearch } from "./SymbolSearch";
 import ResizeHandle from "./ResizeHandle";
 
-/** Raccourcis globaux. Les combinaisons Ctrl ne s'appliquent pas dans un terminal (Ctrl+S, Ctrl+W… y ont un sens). */
+/** Action de chaque commande à raccourci (combinaisons : lib/keymap.ts et réglages). */
+const ACTIONS: Record<CommandId, () => void> = {
+  "view.files": () => toggleView("files"),
+  "view.claude": () => toggleView("claude"),
+  "view.terminal": () => toggleView("terminal"),
+  "claude.new": () => void newConversation(),
+  "app.preferences": () => openPreferences(),
+  "file.quickOpen": () => openQuickOpen(),
+  "symbol.search": () => openSymbolSearch(),
+  "search.files": () => focusSearch(),
+  palette: () => openCommandPalette(),
+  "terminal.new": () => {
+    addTerminal();
+    showView("terminal");
+  },
+  "file.save": () => void saveActive(),
+  "tab.close": () => state.activeTab && void closeTab(state.activeTab),
+  "project.open": () => void pickProject(),
+  "orchestrator.open": () => state.git.isRepo && openOrchestrate(),
+};
+
+/** Raccourcis globaux. Certains ne s'appliquent pas dans un terminal (Ctrl+S, Ctrl+W… y ont un sens). */
 function useShortcuts() {
   const onKey = (e: KeyboardEvent) => {
+    if (capturingKeys()) return;
+    const combo = comboOf(e);
+    const id = combo && commandFor(combo);
+    if (!id) return;
     const inTerminal = (e.target as HTMLElement | null)?.closest?.(".xterm") != null;
-    const key = e.key.toLowerCase();
-    let handled = true;
-
-    if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "Digit1") toggleView("files");
-    else if (e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "Digit2") toggleView("claude");
-    else if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.code === "Digit3" || e.code === "F12")) toggleView("terminal");
-    else if (e.ctrlKey && e.shiftKey && key === "n") void newConversation();
-    else if (e.ctrlKey && !e.shiftKey && key === ",") openPreferences();
-    else if (e.ctrlKey && !e.shiftKey && key === "p") openQuickOpen();
-    else if (e.ctrlKey && !e.shiftKey && key === "t" && !inTerminal) openSymbolSearch();
-    else if (e.ctrlKey && e.shiftKey && key === "f") focusSearch();
-    else if (e.ctrlKey && e.shiftKey && key === "p") openCommandPalette();
-    else if (e.ctrlKey && e.shiftKey && key === "t") {
-      addTerminal();
-      showView("terminal");
-    } else if (inTerminal) handled = false;
-    else if (e.ctrlKey && !e.shiftKey && key === "s") void saveActive();
-    else if (e.ctrlKey && !e.shiftKey && key === "w") state.activeTab && void closeTab(state.activeTab);
-    else if (e.ctrlKey && !e.shiftKey && key === "o") void pickProject();
-    else if (e.ctrlKey && e.shiftKey && key === "o" && state.git.isRepo) openOrchestrate();
-    else handled = false;
-
-    if (handled) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
+    if (inTerminal && !KEY_COMMANDS.find((c) => c.id === id)?.terminal) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ACTIONS[id]();
   };
   // Phase de capture : on passe avant Monaco et xterm.
   onMount(() => window.addEventListener("keydown", onKey, true));

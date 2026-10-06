@@ -25,6 +25,8 @@ export interface Settings {
   claude: { binary: string; args: string[]; bypassArgs: string[]; trustProjects: boolean };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
+  /** Raccourcis personnalisés : identifiant de commande → combinaison(s), "" = désactivé. */
+  keys: Record<string, string>;
   security: { bypassPermissions: boolean };
   /** Messages de commit générés par Claude : modèle et consignes. */
   git: { commitModel: string; commitPrompt: string };
@@ -82,6 +84,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
   claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS], trustProjects: true },
   lsp: {},
+  keys: {},
   security: { bypassPermissions: false },
   git: { commitModel: "sonnet", commitPrompt: "" },
   tasks: {

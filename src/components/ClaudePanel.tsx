@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { keyOf } from "../lib/keymap";
 import { createStore } from "solid-js/store";
 import { api } from "../lib/api";
 import { claudeStatus, registerClaudeTerminal } from "../lib/claude";
@@ -74,7 +75,7 @@ function sessionMenu(e: MouseEvent, id: string) {
     { label: t("menu.claude.copyId"), action: () => void navigator.clipboard.writeText(id) },
     {
       label: t("menu.claude.newConversation"),
-      hint: shortcutLabel("Ctrl+Shift+N"),
+      hint: shortcutLabel(keyOf("claude.new")),
       action: () => void newConversation(),
     },
     ...(taskBySession(id)
