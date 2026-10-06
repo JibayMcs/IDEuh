@@ -82,6 +82,7 @@ pub fn run() {
             git::git_head_content,
             git::git_branches,
             git::git_log,
+            git::git_blame,
             git::git_commit_files,
             git::git_file_at,
             git::git_stash_list,

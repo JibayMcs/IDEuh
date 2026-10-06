@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { showFileHistory } from "./History";
+import { BLAME_WIDTH, blameDecorations, blamed, loadBlame, setBlamed, toggleBlame } from "../lib/blame";
 import { keyOf, type CommandId } from "../lib/keymap";
 import { api, basename, type FileContent } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
@@ -9,7 +10,16 @@ import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
 import { graphIdOf } from "../lib/orchestrator";
 import GraphView from "./GraphView";
-import { changeByPath, gitRootFor, moveItem, setState, shortcutLabel, state, type Tab } from "../lib/store";
+import {
+  changeByPath,
+  gitRootFor,
+  moveItem,
+  reportError,
+  setState,
+  shortcutLabel,
+  state,
+  type Tab,
+} from "../lib/store";
 import {
   activeTab,
   closeTab,
@@ -73,6 +83,8 @@ export default function EditorArea() {
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
   const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "none">("none");
+  /** Fichier de l'éditeur simple, suivi pour les annotations (blame). */
+  const [shown, setShown] = createSignal<string | null>(null);
   const [placeholder, setPlaceholder] = createSignal<Placeholder>({ kind: "none" });
 
   onMount(() => {
@@ -124,6 +136,36 @@ export default function EditorArea() {
       ),
     );
 
+    // Annotations Git du fichier affiché : rechargées après chaque changement Git ou
+    // enregistrement, retirées en quittant le fichier.
+    const blameDecos = editor.createDecorationsCollection();
+    let blameRun = 0;
+    createEffect(
+      on(
+        () => {
+          const path = mode() === "editor" ? shown() : null;
+          return [path, path && blamed[path], state.gitRevision, path && docState.dirty[path]] as const;
+        },
+        async ([path, on]) => {
+          const run = ++blameRun;
+          if (!path || !on) {
+            blameDecos.clear();
+            editor.updateOptions({ lineDecorationsWidth: 10 });
+            return;
+          }
+          try {
+            const blame = await loadBlame(path);
+            if (run !== blameRun || !blame) return;
+            editor.updateOptions({ lineDecorationsWidth: BLAME_WIDTH });
+            blameDecos.set(blameDecorations(blame));
+          } catch (e) {
+            setBlamed(path, undefined);
+            reportError(e);
+          }
+        },
+      ),
+    );
+
     // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
     createEffect(
       on(
@@ -161,6 +203,7 @@ export default function EditorArea() {
     const vs = getViewState(tab.path);
     if (vs) editor.restoreViewState(vs);
     shownPath = tab.path;
+    setShown(tab.path);
     consumeUserIntent(tab.path, model.getLanguageId());
     const reveal = takePendingReveal(tab.path);
     if (reveal) revealRange(reveal);
@@ -524,6 +567,14 @@ function tabMenu(e: MouseEvent, tab: Tab) {
     ...(tab.kind === "task" || !state.git.isRepo
       ? []
       : [{ label: t("history.fileHistoryMenu"), action: () => showFileHistory(tab.path) }]),
+    ...(tab.kind === "file" && state.git.isRepo && changed !== "untracked"
+      ? [
+          {
+            label: blamed[tab.path] ? t("blame.hide") : t("blame.show"),
+            action: () => toggleBlame(tab.path),
+          },
+        ]
+      : []),
     {
       label: t("menu.tabs.sendToClaude"),
       hint: shortcutLabel("Ctrl+Alt+K"),

@@ -98,3 +98,25 @@
 .shortcuts kbd {
   margin: 0 2px;
 }
+
+/* Annotations Git (blame) : marge entre les numéros de ligne et le code */
+.monaco-editor .blame-line {
+  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  margin-left: 4px;
+}
+.monaco-editor .blame-line::before {
+  display: block;
+  padding-left: 6px;
+  max-width: 214px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.monaco-editor .blame-cont::before {
+  content: "" !important;
+}
+.monaco-editor .blame-new {
+  border-left-color: var(--git-modified);
+}

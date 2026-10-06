@@ -546,6 +546,89 @@ pub async fn git_stash_list(root: String, app: AppHandle) -> Result<Vec<StashInf
     .await
 }
 
+// ---------------------------------------------------------------------------
+// Blame
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameCommit {
+    pub short: String,
+    pub author: String,
+    pub time: i64,
+    pub summary: String,
+}
+
+/// Auteur de chaque ligne du fichier tel qu'il est sur le disque ; une ligne pas encore
+/// commitée a pour commit `0000000…`.
+#[derive(Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Blame {
+    /// Commit de chaque ligne (index 0 = ligne 1).
+    pub lines: Vec<String>,
+    pub commits: HashMap<String, BlameCommit>,
+}
+
+#[tauri::command]
+pub async fn git_blame(root: String, path: String, app: AppHandle) -> Result<Blame> {
+    let root = guard::check(&app, &root)?;
+    let path = guard::check(&app, &path)?;
+    blocking(move || blame(&root, &path)).await
+}
+
+pub fn blame(root: &Path, path: &Path) -> Result<Blame> {
+    let repo = Repository::open(root)?;
+    let workdir = repo.workdir().unwrap_or(root).to_path_buf();
+    let rel = path
+        .strip_prefix(&workdir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    let out = crate::git_cli::git(
+        &workdir,
+        &["blame", "--porcelain", "--", &rel],
+        crate::git_cli::LOCAL_TIMEOUT,
+    )?;
+    Ok(parse_blame(&out))
+}
+
+/// Sortie `git blame --porcelain` : un en-tête `<sha> <orig> <final> [<n>]` par ligne, les
+/// détails du commit à sa première apparition, puis la ligne elle-même préfixée d'une tabulation.
+fn parse_blame(out: &str) -> Blame {
+    let mut blame = Blame::default();
+    let mut current: Option<String> = None;
+    for line in out.lines() {
+        if let Some(_content) = line.strip_prefix('\t') {
+            if let Some(id) = current.take() {
+                blame.lines.push(id);
+            }
+            continue;
+        }
+        let mut parts = line.splitn(2, ' ');
+        let (key, value) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if key.len() == 40 && key.chars().all(|c| c.is_ascii_hexdigit()) {
+            blame.commits.entry(key.to_string()).or_insert_with(|| BlameCommit {
+                short: key[..7].to_string(),
+                author: String::new(),
+                time: 0,
+                summary: String::new(),
+            });
+            current = Some(key.to_string());
+            continue;
+        }
+        let Some(c) = current.as_ref().and_then(|id| blame.commits.get_mut(id)) else {
+            continue;
+        };
+        match key {
+            "author" => c.author = value.to_string(),
+            "author-time" => c.time = value.parse().unwrap_or(0),
+            "summary" => c.summary = value.to_string(),
+            _ => {}
+        }
+    }
+    blame
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,5 +662,34 @@ mod tests {
         assert!(matches!(head, Some(FileContent::Text { ref content }) if content == "1"));
 
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn parses_blame_porcelain() {
+        let out = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1 1 2
+author Ada
+author-time 1700000000
+summary Premier
+filename a.txt
+\tun
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2 2
+\tdeux
+0000000000000000000000000000000000000000 3 3 1
+author Not Committed Yet
+author-time 1800000000
+summary Version of a.txt from a.txt
+filename a.txt
+\ttrois
+";
+        let b = parse_blame(out);
+        assert_eq!(b.lines.len(), 3);
+        assert_eq!(b.lines[1], "a".repeat(40));
+        let first = &b.commits[&"a".repeat(40)];
+        assert_eq!(
+            (first.author.as_str(), first.time, first.summary.as_str()),
+            ("Ada", 1700000000, "Premier")
+        );
+        assert_eq!(b.commits[&"0".repeat(40)].short, "0000000");
     }
 }

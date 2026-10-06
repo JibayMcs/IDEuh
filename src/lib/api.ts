@@ -52,6 +52,12 @@ export interface BranchInfo {
   time: number;
 }
 
+/** Auteur de chaque ligne d'un fichier (`lines[i]` : commit de la ligne i + 1). */
+export interface Blame {
+  lines: string[];
+  commits: Record<string, { short: string; author: string; time: number; summary: string }>;
+}
+
 export interface CommitInfo {
   id: string;
   short: string;
@@ -457,6 +463,7 @@ export const api = {
   gitLog: (root: string, skip: number, limit: number, path: string | null = null, rev: string | null = null) =>
     invoke<CommitInfo[]>("git_log", { root, skip, limit, path, rev }),
   gitCommitFiles: (root: string, id: string) => invoke<CommitFile[]>("git_commit_files", { root, id }),
+  gitBlame: (root: string, path: string) => invoke<Blame>("git_blame", { root, path }),
   gitFileAt: (root: string, rev: string, path: string) =>
     invoke<FileContent | null>("git_file_at", { root, rev, path }),
   gitStashList: (root: string) => invoke<StashInfo[]>("git_stash_list", { root }),
