@@ -349,13 +349,101 @@ pub async fn git_merge(root: String, name: String, app: AppHandle) -> Result<Str
 #[tauri::command]
 pub async fn git_revert(root: String, id: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
-    if !id.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Error::msg("identifiant de commit invalide"));
-    }
+    check_commit_id(&id)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         git(&workdir, &["revert", "--no-edit", &id], LOCAL_TIMEOUT)?;
         git(&workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT).map(|s| s.trim().to_string())
+    })
+    .await
+}
+
+fn check_commit_id(id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::msg("identifiant de commit invalide"));
+    }
+    Ok(())
+}
+
+/// Applique un commit sur la branche courante (`git cherry-pick`). Conflits : opération en
+/// cours (fichiers en conflit dans Changes), à terminer par un commit ou à abandonner.
+#[tauri::command]
+pub async fn git_cherry_pick(root: String, id: String, app: AppHandle) -> Result<String> {
+    let root = guard::check(&app, &root)?;
+    check_commit_id(&id)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        git(&workdir, &["cherry-pick", &id], LOCAL_TIMEOUT)?;
+        git(&workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT).map(|s| s.trim().to_string())
+    })
+    .await
+}
+
+/// Nom de tag acceptable pour Git (refuse aussi ce qui ressemblerait à une option).
+fn check_tag_name(workdir: &Path, name: &str) -> Result<()> {
+    if name.starts_with('-')
+        || git(
+            workdir,
+            &["check-ref-format", &format!("refs/tags/{name}")],
+            LOCAL_TIMEOUT,
+        )
+        .is_err()
+    {
+        return Err(Error::msg(format!("nom de tag invalide : « {name} »")));
+    }
+    Ok(())
+}
+
+/// Crée un tag annoté sur un commit (signé si la configuration Git le demande).
+#[tauri::command]
+pub async fn git_tag_create(root: String, name: String, id: String, message: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    check_commit_id(&id)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        let name = name.trim();
+        check_tag_name(&workdir, name)?;
+        // Toujours annoté (message par défaut : le nom) : avec `tag.gpgSign`, Git refuse
+        // un tag léger sans message.
+        let message = if message.trim().is_empty() {
+            name
+        } else {
+            message.trim()
+        };
+        git(&workdir, &["tag", "-a", name, "-m", message, &id], LOCAL_TIMEOUT).map(|_| ())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_tag_delete(root: String, name: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        check_tag_name(&workdir, &name)?;
+        git(&workdir, &["tag", "-d", &name], LOCAL_TIMEOUT).map(|_| ())
+    })
+    .await
+}
+
+/// Publie un tag sur le dépôt distant de la branche (ou `origin`).
+#[tauri::command]
+pub async fn git_tag_push(root: String, name: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        check_tag_name(&workdir, &name)?;
+        // Dépôt distant de la branche suivie (`origin/main` → `origin`), sinon `origin`.
+        let remote = git(&workdir, &["rev-parse", "--abbrev-ref", "@{upstream}"], LOCAL_TIMEOUT)
+            .ok()
+            .and_then(|u| u.trim().split_once('/').map(|(r, _)| r.to_string()))
+            .unwrap_or_else(|| "origin".into());
+        git(
+            &workdir,
+            &["push", &remote, &format!("refs/tags/{name}")],
+            NETWORK_TIMEOUT,
+        )
+        .map(|_| ())
     })
     .await
 }
@@ -584,6 +672,7 @@ mod tests {
         cfg.set_str("user.name", "Test").unwrap();
         cfg.set_str("user.email", "t@t").unwrap();
         cfg.set_bool("commit.gpgsign", false).unwrap();
+        cfg.set_bool("tag.gpgsign", false).unwrap();
         (tmp, repo)
     }
 
@@ -606,17 +695,45 @@ mod tests {
         let st = crate::git::status(&tmp).unwrap();
         let names: Vec<_> = st.changes.iter().map(|c| (c.rel_path.as_str(), c.staged)).collect();
         assert_eq!(names, [("b [x].txt", true)], "b reste indexé, hors du commit");
-        let files = crate::git::commit_files(&tmp, &crate::git::log(&tmp, 0, 1).unwrap()[0].id).unwrap();
+        let files = crate::git::commit_files(&tmp, &crate::git::log(&tmp, 0, 1, None).unwrap()[0].id).unwrap();
         let committed: Vec<_> = files.iter().map(|f| f.rel_path.as_str()).collect();
         assert_eq!(committed, ["a.txt", "c.txt"]);
 
         // Amend sans fichier : message seul.
         commit(&tmp, "Deuxième, revu", &[], true).unwrap();
-        let log = crate::git::log(&tmp, 0, 5).unwrap();
+        let log = crate::git::log(&tmp, 0, 5, None).unwrap();
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].summary, "Deuxième, revu");
         assert_eq!(log[0].message, "Deuxième, revu");
         assert!(commit(&tmp, "x", &[], false).is_err());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn file_history_follows_renames_and_tags() {
+        let (tmp, _repo) = repo();
+        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        std::fs::write(tmp.join("a.txt"), "un\n").unwrap();
+        std::fs::write(tmp.join("autre.txt"), "x").unwrap();
+        commit(&tmp, "init", &[p("a.txt"), p("autre.txt")], false).unwrap();
+        git(&tmp, &["mv", "a.txt", "b.txt"], LOCAL_TIMEOUT).unwrap();
+        git(&tmp, &["commit", "-qm", "renommage"], LOCAL_TIMEOUT).unwrap();
+        std::fs::write(tmp.join("autre.txt"), "y").unwrap();
+        commit(&tmp, "sans rapport", &[p("autre.txt")], false).unwrap();
+        std::fs::write(tmp.join("b.txt"), "un\ndeux\n").unwrap();
+        commit(&tmp, "suite", &[p("b.txt")], false).unwrap();
+        let history: Vec<String> = crate::git::log(&tmp, 0, 10, Some(&tmp.join("b.txt")))
+            .unwrap()
+            .into_iter()
+            .map(|c| c.summary)
+            .collect();
+        assert_eq!(history, ["suite", "renommage", "init"]);
+
+        let head = crate::git::log(&tmp, 0, 1, None).unwrap().remove(0);
+        assert!(check_tag_name(&tmp, "v1.0").is_ok());
+        assert!(check_tag_name(&tmp, "-f").is_err() && check_tag_name(&tmp, "a..b").is_err());
+        git(&tmp, &["tag", "v1.0", &head.id], LOCAL_TIMEOUT).unwrap();
+        assert_eq!(crate::git::log(&tmp, 0, 1, None).unwrap()[0].tags, ["v1.0"]);
         std::fs::remove_dir_all(tmp).unwrap();
     }
 

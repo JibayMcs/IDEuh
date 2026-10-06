@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { showFileHistory } from "./History";
 import { createStore, reconcile } from "solid-js/store";
 import { api, type DirEntry } from "../lib/api";
 import { docState } from "../lib/documents";
@@ -114,6 +115,9 @@ function entryMenu(entry: DirEntry): MenuItem[] {
     "separator",
     { label: t("files.menu.mention"), action: () => void mentionInClaude(entry.path) },
     { label: t("files.menu.rename"), hint: "F2", action: () => startRename(entry.path) },
+    ...(entry.isDir || !state.git.isRepo
+      ? []
+      : [{ label: t("history.fileHistoryMenu"), action: () => showFileHistory(entry.path) }]),
     { label: t("common.actions.copyPath"), action: () => copy(entry.path) },
     { label: t("common.actions.copyRelativePath"), action: () => copy(entry.path.slice(root.length + 1)) },
     "separator",

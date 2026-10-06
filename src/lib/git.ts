@@ -299,6 +299,51 @@ export async function revertCommit(id: string, summary: string) {
   if (state.git.operation === "revert") notify(t("git.conflictsToResolve", { view: t("common.views.changes") }));
 }
 
+/** Applique un commit d'une autre branche sur la branche courante. */
+export async function cherryPick(id: string, summary: string) {
+  const ok = await ask(t("git.cherryPick.message", { summary, branch: state.git.branch ?? "HEAD" }), {
+    title: t("git.cherryPick.title"),
+    okLabel: t("git.cherryPick.ok"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (!ok) return;
+  await op(
+    t("git.busy.cherryPick"),
+    (root) => api.gitCherryPick(root, id),
+    (s) => t("git.cherryPick.done", { summary: s }),
+  );
+  if (state.git.operation === "cherry-pick") notify(t("git.conflictsToResolve", { view: t("common.views.changes") }));
+}
+
+export const createTag = (name: string, id: string, message = "") =>
+  op(
+    t("git.busy.tag"),
+    (root) => api.gitTagCreate(root, name, id, message),
+    () => t("git.tag.created", { name }),
+  );
+
+export async function deleteTag(name: string) {
+  const ok = await ask(t("git.tag.deleteConfirm", { name }), {
+    title: t("git.tag.title"),
+    kind: "warning",
+    okLabel: t("common.actions.delete"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (ok)
+    await op(
+      t("git.busy.tag"),
+      (root) => api.gitTagDelete(root, name),
+      () => t("git.tag.deleted", { name }),
+    );
+}
+
+export const pushTag = (name: string) =>
+  op(
+    t("git.busy.push"),
+    (root) => api.gitTagPush(root, name),
+    () => t("git.tag.pushed", { name }),
+  );
+
 /** Opérations abandonnables ; libellés dans git.operations.* et git.banner.*. */
 const OPERATIONS = ["merge", "rebase", "cherry-pick", "revert"];
 

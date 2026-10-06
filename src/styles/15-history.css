@@ -155,3 +155,29 @@
   font: 11px var(--mono);
   color: var(--text-dim);
 }
+
+/* Historique d'un fichier, branche affichée */
+.history-file-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.history-branch {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+.history-file.focused .tree-name {
+  font-weight: 600;
+}

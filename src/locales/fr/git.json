@@ -17,7 +17,9 @@
     "revert": "Revert…",
     "abort": "Abandon…",
     "stash": "Mise de côté…",
-    "applying": "Application…"
+    "applying": "Application…",
+    "cherryPick": "Cherry-pick…",
+    "tag": "Tag…"
   },
   "kinds": {
     "modified": "modifié",
@@ -176,5 +178,18 @@
     "remote": "Distantes",
     "none": "Aucune",
     "hint": "Clic : actions · double-clic : basculer"
+  },
+  "cherryPick": {
+    "title": "Cherry-pick",
+    "message": "Appliquer « {summary} » sur la branche {branch} ?",
+    "ok": "Appliquer le commit",
+    "done": "Commit appliqué : {summary}"
+  },
+  "tag": {
+    "title": "Tag",
+    "created": "Tag {name} créé.",
+    "deleted": "Tag {name} supprimé.",
+    "pushed": "Tag {name} poussé.",
+    "deleteConfirm": "Supprimer le tag local {name} ? (Un tag déjà poussé reste sur le dépôt distant.)"
   }
 }

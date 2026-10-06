@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { showFileHistory } from "./History";
 import { keyOf, type CommandId } from "../lib/keymap";
 import { api, basename, type FileContent } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
@@ -520,6 +521,9 @@ function tabMenu(e: MouseEvent, tab: Tab) {
       disabled: changed === "deleted" || tab.kind === "task",
       action: () => revealInTree(tab.path),
     },
+    ...(tab.kind === "task" || !state.git.isRepo
+      ? []
+      : [{ label: t("history.fileHistoryMenu"), action: () => showFileHistory(tab.path) }]),
     {
       label: t("menu.tabs.sendToClaude"),
       hint: shortcutLabel("Ctrl+Alt+K"),

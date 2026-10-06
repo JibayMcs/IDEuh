@@ -17,7 +17,9 @@
     "revert": "Revert…",
     "abort": "Aborting…",
     "stash": "Stashing…",
-    "applying": "Applying…"
+    "applying": "Applying…",
+    "cherryPick": "Cherry-pick…",
+    "tag": "Tag…"
   },
   "kinds": {
     "modified": "modified",
@@ -176,5 +178,18 @@
     "remote": "Remote",
     "none": "None",
     "hint": "Click: actions · double-click: checkout"
+  },
+  "cherryPick": {
+    "title": "Cherry-pick",
+    "message": "Apply “{summary}” onto branch {branch}?",
+    "ok": "Apply the commit",
+    "done": "Commit applied: {summary}"
+  },
+  "tag": {
+    "title": "Tag",
+    "created": "Tag {name} created.",
+    "deleted": "Tag {name} deleted.",
+    "pushed": "Tag {name} pushed.",
+    "deleteConfirm": "Delete local tag {name}? (A tag already pushed stays on the remote.)"
   }
 }

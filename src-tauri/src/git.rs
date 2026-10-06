@@ -315,22 +315,50 @@ pub struct CommitInfo {
     pub parents: Vec<String>,
     /// Branches et tags pointant sur ce commit (`HEAD` compris).
     pub refs: Vec<String>,
+    /// Parmi `refs`, les tags.
+    pub tags: Vec<String>,
     /// Pas encore sur la branche distante suivie.
     pub unpushed: bool,
 }
 
 #[tauri::command]
-pub async fn git_log(root: String, skip: usize, limit: usize, app: AppHandle) -> Result<Vec<CommitInfo>> {
+pub async fn git_log(
+    root: String,
+    skip: usize,
+    limit: usize,
+    path: Option<String>,
+    rev: Option<String>,
+    app: AppHandle,
+) -> Result<Vec<CommitInfo>> {
     let root = guard::check(&app, &root)?;
-    blocking(move || log(&root, skip, limit)).await
+    let path = path.map(|p| guard::check(&app, p)).transpose()?;
+    blocking(move || log_from(&root, skip, limit, path.as_deref(), rev.as_deref())).await
 }
 
-pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
+/// Commits de la branche courante, ou ceux qui ont modifié `path` (renommages suivis).
+#[cfg(test)]
+pub fn log(root: &Path, skip: usize, limit: usize, path: Option<&Path>) -> Result<Vec<CommitInfo>> {
+    log_from(root, skip, limit, path, None)
+}
+
+/// Comme `log`, depuis une autre branche (`rev`) que la courante.
+pub fn log_from(
+    root: &Path,
+    skip: usize,
+    limit: usize,
+    path: Option<&Path>,
+    rev: Option<&str>,
+) -> Result<Vec<CommitInfo>> {
     let repo = Repository::open(root)?;
     let Some(head) = repo.head().ok().and_then(|h| h.target()) else {
         return Ok(vec![]);
     };
+    let start = match rev {
+        Some(r) => repo.revparse_single(r)?.peel_to_commit()?.id(),
+        None => head,
+    };
     let mut refs: HashMap<Oid, Vec<String>> = HashMap::new();
+    let mut tags: HashMap<Oid, Vec<String>> = HashMap::new();
     for r in repo.references()?.flatten() {
         if r.is_remote() && r.name().is_ok_and(|n| n.ends_with("/HEAD")) {
             continue;
@@ -338,6 +366,9 @@ pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
         if let (Some(name), Ok(target)) = (r.shorthand().ok().map(String::from), r.peel_to_commit().map(|c| c.id()))
             && (r.is_branch() || r.is_remote() || r.is_tag())
         {
+            if r.is_tag() {
+                tags.entry(target).or_default().push(name.clone());
+            }
             refs.entry(target).or_default().push(name);
         }
     }
@@ -351,19 +382,49 @@ pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
         .and_then(|n| repo.find_branch(&n, BranchType::Local).ok())
         .and_then(|b| b.upstream().ok())
         .and_then(|u| u.get().target());
-    if let Some(up) = upstream {
+    if let Some(up) = upstream.filter(|_| rev.is_none()) {
         let mut walk = repo.revwalk()?;
         walk.push(head)?;
         walk.hide(up)?;
         unpushed.extend(walk.flatten().take(5000));
     }
 
-    let mut walk = repo.revwalk()?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    walk.push(head)?;
+    let oids: Vec<Oid> = match path {
+        // Historique d'un fichier : `git log --follow` suit ses renommages.
+        Some(path) => {
+            let workdir = repo.workdir().unwrap_or(root).to_path_buf();
+            let rel = path
+                .strip_prefix(&workdir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned();
+            let start = start.to_string();
+            let out = crate::git_cli::git(
+                &workdir,
+                &[
+                    "log",
+                    &start,
+                    "--follow",
+                    "--format=%H",
+                    &format!("--skip={skip}"),
+                    &format!("--max-count={limit}"),
+                    "--",
+                    &rel,
+                ],
+                crate::git_cli::LOCAL_TIMEOUT,
+            )?;
+            out.lines().filter_map(|l| Oid::from_str(l.trim()).ok()).collect()
+        }
+        None => {
+            let mut walk = repo.revwalk()?;
+            walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+            walk.push(start)?;
+            walk.skip(skip).take(limit).collect::<std::result::Result<_, _>>()?
+        }
+    };
     let mut out = Vec::new();
-    for oid in walk.skip(skip).take(limit) {
-        let c = repo.find_commit(oid?)?;
+    for oid in oids {
+        let c = repo.find_commit(oid)?;
         let author = c.author();
         let mut r = refs.remove(&c.id()).unwrap_or_default();
         if c.id() == head {
@@ -379,6 +440,7 @@ pub fn log(root: &Path, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
             time: c.time().seconds(),
             parents: c.parent_ids().map(|p| p.to_string()).collect(),
             refs: r,
+            tags: tags.remove(&c.id()).unwrap_or_default(),
             unpushed: unpushed.contains(&c.id()),
         });
     }

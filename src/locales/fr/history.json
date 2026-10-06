@@ -10,5 +10,16 @@
   "unpushed": "Pas encore poussé",
   "branchFormHint": "Entrée : créer et basculer · Échap : annuler",
   "older": "Commits plus anciens",
-  "noFiles": "Aucun fichier"
+  "noFiles": "Aucun fichier",
+  "fileHistory": "Historique de {path}",
+  "clearFile": "Revenir à l'historique de la branche",
+  "branch": "Branche",
+  "current": "{name} (courante)",
+  "cherryPick": "Cherry-pick sur la branche courante…",
+  "newTag": "Nouveau tag ici…",
+  "tagPlaceholder": "Nom du tag (ex. v1.2.0)",
+  "tagFormHint": "Entrée : créer · Échap : annuler",
+  "pushTag": "Pousser le tag {name}",
+  "deleteTag": "Supprimer le tag {name}…",
+  "fileHistoryMenu": "Historique du fichier"
 }

@@ -10,5 +10,16 @@
   "unpushed": "Not pushed yet",
   "branchFormHint": "Enter: create and checkout · Esc: cancel",
   "older": "Older commits",
-  "noFiles": "No files"
+  "noFiles": "No files",
+  "fileHistory": "History of {path}",
+  "clearFile": "Back to the branch history",
+  "branch": "Branch",
+  "current": "{name} (current)",
+  "cherryPick": "Cherry-pick onto the current branch…",
+  "newTag": "New tag here…",
+  "tagPlaceholder": "Tag name (e.g. v1.2.0)",
+  "tagFormHint": "Enter: create · Escape: cancel",
+  "pushTag": "Push tag {name}",
+  "deleteTag": "Delete tag {name}…",
+  "fileHistoryMenu": "File history"
 }

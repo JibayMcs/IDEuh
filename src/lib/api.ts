@@ -62,6 +62,8 @@ export interface CommitInfo {
   time: number;
   parents: string[];
   refs: string[];
+  /** Parmi `refs`, les tags. */
+  tags: string[];
   unpushed: boolean;
 }
 
@@ -451,7 +453,9 @@ export const api = {
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
   gitHeadContent: (root: string, path: string) => invoke<FileContent | null>("git_head_content", { root, path }),
   gitBranches: (root: string) => invoke<BranchInfo[]>("git_branches", { root }),
-  gitLog: (root: string, skip: number, limit: number) => invoke<CommitInfo[]>("git_log", { root, skip, limit }),
+  /** `path` : historique d'un fichier ; `rev` : depuis une autre branche que la courante. */
+  gitLog: (root: string, skip: number, limit: number, path: string | null = null, rev: string | null = null) =>
+    invoke<CommitInfo[]>("git_log", { root, skip, limit, path, rev }),
   gitCommitFiles: (root: string, id: string) => invoke<CommitFile[]>("git_commit_files", { root, id }),
   gitFileAt: (root: string, rev: string, path: string) =>
     invoke<FileContent | null>("git_file_at", { root, rev, path }),
@@ -472,6 +476,11 @@ export const api = {
     invoke<void>("git_branch_delete", { root, name, force }),
   gitMerge: (root: string, name: string) => invoke<string>("git_merge", { root, name }),
   gitRevert: (root: string, id: string) => invoke<string>("git_revert", { root, id }),
+  gitCherryPick: (root: string, id: string) => invoke<string>("git_cherry_pick", { root, id }),
+  gitTagCreate: (root: string, name: string, id: string, message: string) =>
+    invoke<void>("git_tag_create", { root, name, id, message }),
+  gitTagDelete: (root: string, name: string) => invoke<void>("git_tag_delete", { root, name }),
+  gitTagPush: (root: string, name: string) => invoke<void>("git_tag_push", { root, name }),
   gitAbort: (root: string, operation: string) => invoke<void>("git_abort", { root, operation }),
   gitStashPush: (root: string, message: string, includeUntracked: boolean) =>
     invoke<void>("git_stash_push", { root, message, includeUntracked }),
