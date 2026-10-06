@@ -4,17 +4,23 @@ import {
   cancelPlanning,
   closeOrchestrate,
   createEmptyGraph,
+  deleteTemplate,
+  graphFromTemplate,
   orchestrateOpen,
+  refreshTemplates,
+  templates,
   planGraph,
   planning,
 } from "../lib/orchestrator";
 import { shortcutLabel, state } from "../lib/store";
+import { KIND_ICON } from "./GraphView";
 
 const MODELS = ["opus", "sonnet", "haiku", "fable"];
 const PLANNER_KEY = "ideuh.plannerModel";
 
 /** Saisie des objectifs : le Planner en tire un graphe de tâches, à relire avant exécution. */
 function Dialog() {
+  void refreshTemplates();
   const [objective, setObjective] = createSignal("");
   const [model, setModel] = createSignal(localStorage.getItem(PLANNER_KEY) ?? "opus");
   const [maxTasks, setMaxTasks] = createSignal(8);
@@ -77,6 +83,54 @@ function Dialog() {
                 onInput={(e) => setMaxTasks(Math.max(1, Math.min(30, parseInt(e.currentTarget.value, 10) || 8)))}
               />
             </label>
+          </div>
+          <div class="orchestrate-templates">
+            <div class="graph-detail-label">{t("orchestrator.templates.title")}</div>
+            <p class="tree-dim">{t("orchestrator.templates.intro")}</p>
+            <div class="template-list">
+              <For each={templates()}>
+                {(tpl) => (
+                  <div
+                    class="template-card"
+                    classList={{ disabled: !!planning() || !state.git.isRepo }}
+                    title={tpl.description}
+                    onClick={() => {
+                      if (planning() || !state.git.isRepo) return;
+                      void graphFromTemplate(tpl.id, tpl.scope, objective()).then((ok) => ok && closeOrchestrate());
+                    }}
+                  >
+                    <div class="template-head">
+                      <strong>{tpl.name}</strong>
+                      <span class={`template-scope scope-${tpl.scope}`}>
+                        {t(`orchestrator.templates.scope.${tpl.scope}`)}
+                      </span>
+                      <Show when={tpl.scope !== "builtin"}>
+                        <button
+                          class="icon-btn"
+                          title={t("common.actions.delete")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void deleteTemplate(tpl);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </Show>
+                    </div>
+                    <div class="tree-dim template-desc">{tpl.description}</div>
+                    <div class="template-kinds">
+                      <For each={tpl.kinds}>
+                        {(k) => (
+                          <span class="graph-node-icon" title={t(`orchestrator.kind.${k}`)}>
+                            {KIND_ICON[k]}
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
           </div>
           <Show when={planning()}>
             <div class="banner orchestrate-progress">

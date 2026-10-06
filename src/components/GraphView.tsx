@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { api, type Autonomy, type GraphNode, type NodeKind } from "../lib/api";
+import { api, type Autonomy, type GraphNode, type NodeKind, type TemplateScope } from "../lib/api";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../lib/graphLayout";
 import { locale, t } from "../lib/i18n";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -23,6 +23,7 @@ import {
   nodeEditable,
   renameGraph,
   resetLayout,
+  saveAsTemplate,
   setEditingGraph,
   cancelGraph,
   deleteGraph,
@@ -573,11 +574,47 @@ function Canvas(props: {
   );
 }
 
+/** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
+function TemplateForm(props: { graph: number; name: string; onDone: () => void }) {
+  const [name, setName] = createSignal(props.name);
+  const [description, setDescription] = createSignal("");
+  const [scope, setScope] = createSignal<TemplateScope>("project");
+  return (
+    <div class="banner template-form">
+      <input
+        value={name()}
+        placeholder={t("orchestrator.templates.name")}
+        onInput={(e) => setName(e.currentTarget.value)}
+      />
+      <input
+        value={description()}
+        placeholder={t("orchestrator.templates.description")}
+        onInput={(e) => setDescription(e.currentTarget.value)}
+      />
+      <select value={scope()} onChange={(e) => setScope(e.currentTarget.value as TemplateScope)}>
+        <option value="project">{t("orchestrator.templates.scope.project")}</option>
+        <option value="global">{t("orchestrator.templates.scope.global")}</option>
+      </select>
+      <button
+        class="primary"
+        disabled={!name().trim()}
+        onClick={() =>
+          void saveAsTemplate(props.graph, name(), description(), scope()).then((ok) => ok && props.onDone())
+        }
+      >
+        {t("common.actions.save")}
+      </button>
+      <button onClick={props.onDone}>{t("common.actions.cancel")}</button>
+    </div>
+  );
+}
+
 /** Onglet d'un graphe : en-tête d'approbation (réglages du run), graphe, détail du nœud. */
 export default function GraphView(props: { id: number }) {
   const data = () => graphs[props.id];
   const [selected, setSelected] = createSignal<string | null>(null);
   const [feedback, setFeedback] = createSignal<string | null>(null);
+  const [saving, setSaving] = createSignal(false);
   onMount(() => !data() && void loadGraph(props.id));
   const [clock, setClock] = createSignal(Date.now());
   const tick = setInterval(() => setClock(Date.now()), 30_000);
@@ -716,6 +753,9 @@ export default function GraphView(props: { id: number }) {
                 {t("tasks.run.review")}
               </button>
             </Show>
+            <button title={t("orchestrator.templates.saveHint")} onClick={() => setSaving(!saving())}>
+              {t("orchestrator.templates.save")}
+            </button>
             <button title={t("orchestrator.relayoutHint")} onClick={() => resetLayout(props.id)}>
               {t("orchestrator.relayout")}
             </button>
@@ -727,6 +767,9 @@ export default function GraphView(props: { id: number }) {
           </div>
           <Show when={g().message}>
             <div class="banner">{g().message}</div>
+          </Show>
+          <Show when={saving()}>
+            <TemplateForm graph={props.id} name={g().title} onDone={() => setSaving(false)} />
           </Show>
           <div class="graph-progress tree-dim">
             {t("orchestrator.progress", {

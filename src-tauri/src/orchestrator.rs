@@ -172,6 +172,13 @@ pub fn validate(plan: &Plan) -> Vec<String> {
         if t.title.trim().is_empty() {
             errors.push(format!("{} : titre vide", t.id));
         }
+        if t.title.contains(crate::templates::PLACEHOLDER) || t.goal.contains(crate::templates::PLACEHOLDER) {
+            errors.push(format!(
+                "{} : {} à remplacer (saisissez l'objectif du graphe)",
+                t.id,
+                crate::templates::PLACEHOLDER
+            ));
+        }
         if t.kind == NodeKind::Shell && t.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
             errors.push(format!("{} : tâche shell sans commande", t.id));
         }
@@ -935,12 +942,38 @@ pub async fn graph_rename(root: String, id: i64, title: String, objective: Strin
         if title.is_empty() {
             return Err(Error::msg("titre vide"));
         }
-        open_db(&root)?
-            .execute(
-                "UPDATE graphs SET title = ?1, objective = ?2 WHERE id = ?3 AND status IN ('draft', 'paused')",
-                params![title, objective.trim(), id],
-            )
-            .map_err(sql)?;
+        let db = open_db(&root)?;
+        db.execute(
+            "UPDATE graphs SET title = ?1, objective = ?2 WHERE id = ?3 AND status IN ('draft', 'paused')",
+            params![title, objective.trim(), id],
+        )
+        .map_err(sql)?;
+        // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}.
+        if !objective.trim().is_empty() {
+            let graph = load_graph(&db, id)?;
+            for n in graph
+                .nodes
+                .iter()
+                .filter(|n| EDITABLE_STATES.contains(&n.state.as_str()))
+            {
+                let spec = serde_json::to_string(&n.task)?;
+                if spec.contains(crate::templates::PLACEHOLDER) {
+                    let mut task = n.task.clone();
+                    task.title = crate::templates::fill_placeholder(&task.title, objective.trim());
+                    task.goal = crate::templates::fill_placeholder(&task.goal, objective.trim());
+                    task.acceptance = task
+                        .acceptance
+                        .iter()
+                        .map(|a| crate::templates::fill_placeholder(a, objective.trim()))
+                        .collect();
+                    db.execute(
+                        "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                        params![serde_json::to_string(&task)?, id, n.id],
+                    )
+                    .map_err(sql)?;
+                }
+            }
+        }
         Ok(())
     })
     .await

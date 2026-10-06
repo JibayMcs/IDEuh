@@ -580,3 +580,84 @@
   flex: 0 1 auto;
   min-width: 160px;
 }
+
+/* Modèles de workflows */
+.orchestrate-templates p {
+  margin: 2px 0 6px;
+  font-size: 12px;
+}
+.template-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+.template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.template-card:hover {
+  border-color: var(--accent);
+}
+.template-card.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.template-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.template-head strong {
+  flex: 1;
+  min-width: 0;
+}
+.template-scope {
+  font: 600 9px var(--mono);
+  text-transform: uppercase;
+  color: var(--text-dim);
+  border: 1px solid var(--border-soft);
+  border-radius: 3px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.template-scope.scope-project {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.template-desc {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.template-kinds {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+}
+.template-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.template-form input,
+.template-form select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 3px 8px;
+}
+.template-form input:first-child {
+  min-width: 200px;
+}
+.template-form input:nth-child(2) {
+  flex: 1;
+  min-width: 200px;
+}

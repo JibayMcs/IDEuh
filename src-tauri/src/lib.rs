@@ -20,6 +20,7 @@ mod scheduler;
 mod search;
 mod settings;
 mod tasks;
+mod templates;
 mod toolchain;
 mod watch;
 
@@ -149,6 +150,10 @@ pub fn run() {
             orchestrator::graph_positions,
             orchestrator::graph_rename,
             orchestrator::graph_create,
+            templates::template_list,
+            templates::template_save,
+            templates::template_delete,
+            templates::graph_from_template,
             scheduler::graph_run,
             alerts::desktop_alert,
             scheduler::graph_pause,

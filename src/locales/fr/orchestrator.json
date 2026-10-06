@@ -174,5 +174,24 @@
     }
   },
   "empty": "Graphe vide",
-  "emptyHint": "Construire le graphe vous-même dans l'éditeur, sans le Planner"
+  "emptyHint": "Construire le graphe vous-même dans l'éditeur, sans le Planner",
+  "templates": {
+    "title": "Ou partir d'un modèle",
+    "intro": "Le graphe est créé en brouillon, avec vos objectifs à la place de {objectif} dans les consignes ; vous l'ajustez avant de le lancer.",
+    "scope": {
+      "builtin": "intégré",
+      "project": "projet",
+      "global": "tous les projets"
+    },
+    "save": "Enregistrer comme modèle…",
+    "saveHint": "Réutiliser ce graphe (nœuds, liens, positions) pour d'autres objectifs ; écrivez {objectif} dans une consigne pour l'y injecter",
+    "name": "Nom du modèle",
+    "description": "Description (facultative)",
+    "saved": {
+      "project": "Modèle « {name} » enregistré dans .ideuh/templates (versionnable).",
+      "global": "Modèle « {name} » enregistré pour tous vos projets.",
+      "builtin": "Modèle « {name} » enregistré."
+    },
+    "deleteConfirm": "Supprimer le modèle « {name} » ?"
+  }
 }

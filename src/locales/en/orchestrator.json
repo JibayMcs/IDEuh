@@ -174,5 +174,24 @@
     }
   },
   "empty": "Empty graph",
-  "emptyHint": "Build the graph yourself in the editor, without the Planner"
+  "emptyHint": "Build the graph yourself in the editor, without the Planner",
+  "templates": {
+    "title": "Or start from a template",
+    "intro": "The graph is created as a draft, with your goals in place of {objectif} in the instructions; adjust it before running it.",
+    "scope": {
+      "builtin": "built-in",
+      "project": "project",
+      "global": "all projects"
+    },
+    "save": "Save as template…",
+    "saveHint": "Reuse this graph (nodes, links, positions) for other goals; write {objectif} in an instruction to inject them",
+    "name": "Template name",
+    "description": "Description (optional)",
+    "saved": {
+      "project": "Template \"{name}\" saved in .ideuh/templates (versionable).",
+      "global": "Template \"{name}\" saved for all your projects.",
+      "builtin": "Template \"{name}\" saved."
+    },
+    "deleteConfirm": "Delete the template \"{name}\"?"
+  }
 }

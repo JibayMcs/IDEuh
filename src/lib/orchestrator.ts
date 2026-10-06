@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type GraphConfig, type NodeAction, type Planned } from "./api";
+import { api, type GraphConfig, type NodeAction, type Planned, type TemplateInfo, type TemplateScope } from "./api";
 import { editable, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
@@ -274,8 +274,8 @@ export async function renameGraph(id: number, title: string, objective: string) 
   if (!root || !title.trim()) return;
   try {
     await api.graphRename(root, id, title, objective);
-    setGraphs(id, "graph", { title: title.trim(), objective: objective.trim() });
-    await refreshGraphs();
+    // Graphe issu d'un modèle : l'objectif a pu remplir {objectif} dans les nœuds.
+    await Promise.all([loadGraph(id), refreshGraphs()]);
   } catch (e) {
     reportError(e);
   }
@@ -294,4 +294,69 @@ export async function createEmptyGraph(title: string, objective: string) {
   } catch (e) {
     reportError(e);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Modèles de workflows
+// ---------------------------------------------------------------------------
+
+export const [templates, setTemplates] = createSignal<TemplateInfo[]>([]);
+
+export async function refreshTemplates() {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    setTemplates(await api.templateList(root));
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Graphe en brouillon depuis un modèle, `{objectif}` remplacé ; ouvert en édition. */
+export async function graphFromTemplate(id: string, scope: TemplateScope, objective: string) {
+  const root = state.project?.root;
+  if (!root) return false;
+  try {
+    const planned = await api.graphFromTemplate(root, id, scope, objective);
+    setGraphs(planned.graph.id, planned);
+    await refreshGraphs();
+    openGraph(planned.graph.id);
+    setEditingGraph(planned.graph.id);
+    return true;
+  } catch (e) {
+    reportError(e);
+    return false;
+  }
+}
+
+export async function saveAsTemplate(graph: number, name: string, description: string, scope: TemplateScope) {
+  const root = state.project?.root;
+  if (!root) return false;
+  try {
+    await api.templateSave(root, graph, name, description, scope);
+    notify(t(`orchestrator.templates.saved.${scope}`, { name }), "info");
+    await refreshTemplates();
+    return true;
+  } catch (e) {
+    reportError(e);
+    return false;
+  }
+}
+
+export async function deleteTemplate(tpl: TemplateInfo) {
+  const root = state.project?.root;
+  if (!root) return;
+  const ok = await ask(t("orchestrator.templates.deleteConfirm", { name: tpl.name }), {
+    title: t("orchestrator.title"),
+    kind: "warning",
+    okLabel: t("common.actions.delete"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (!ok) return;
+  try {
+    await api.templateDelete(root, tpl.id, tpl.scope);
+  } catch (e) {
+    reportError(e);
+  }
+  await refreshTemplates();
 }

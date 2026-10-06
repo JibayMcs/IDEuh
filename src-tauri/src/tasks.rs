@@ -162,11 +162,17 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
     let dir = root.join(STATE_DIR);
     std::fs::create_dir_all(&dir)?;
     let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(
+    match std::fs::read_to_string(&ignore) {
+        Err(_) => std::fs::write(
             &ignore,
-            "# État local d'IDEuh (base des tâches, journaux) : seul gates.toml est versionné.\n*\n!gates.toml\n",
-        )?;
+            "# État local d'IDEuh (base des tâches, journaux) : seuls gates.toml et les modèles de\n\
+             # graphes (templates/) sont versionnés.\n*\n!gates.toml\n!templates/\n!templates/*.json\n",
+        )?,
+        // Fichier d'une version précédente : les modèles de graphes deviennent versionnables.
+        Ok(text) if !text.contains("templates") => {
+            std::fs::write(&ignore, format!("{}!templates/\n!templates/*.json\n", text))?
+        }
+        Ok(_) => {}
     }
     Ok(dir)
 }

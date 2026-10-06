@@ -262,6 +262,18 @@ export interface GraphSummary {
   merged: number;
 }
 
+export type TemplateScope = "builtin" | "project" | "global";
+
+/** Modèle de workflow : intégré, du projet (.ideuh/templates) ou global. */
+export interface TemplateInfo {
+  id: string;
+  scope: TemplateScope;
+  name: string;
+  description: string;
+  nodes: number;
+  kinds: NodeKind[];
+}
+
 export interface Planned {
   graph: Graph;
   /** Problèmes du plan : le graphe reste un brouillon non exécutable. */
@@ -491,6 +503,13 @@ export const api = {
     invoke<void>("graph_set_config", { root, id, config }),
   graphDelete: (root: string, id: number) => invoke<void>("graph_delete", { root, id }),
   graphRun: (root: string, id: number) => invoke<void>("graph_run", { root, id }),
+  templateList: (root: string) => invoke<TemplateInfo[]>("template_list", { root }),
+  templateSave: (root: string, graph: number, name: string, description: string, scope: TemplateScope) =>
+    invoke<string>("template_save", { root, graph, name, description, scope }),
+  templateDelete: (root: string, id: string, scope: TemplateScope) =>
+    invoke<void>("template_delete", { root, id, scope }),
+  graphFromTemplate: (root: string, id: string, scope: TemplateScope, objective: string) =>
+    invoke<Planned>("graph_from_template", { root, id, scope, objective }),
   graphSave: (
     root: string,
     id: number,
