@@ -360,6 +360,7 @@ pub fn run_reviewer(
     settings: &crate::settings::Settings,
     key: &str,
 ) -> Result<Review> {
+    crate::conversations::claude_program(&settings.claude.binary)?;
     let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, cwd);
     cmd.args(["-p", "--model", model])
         .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])

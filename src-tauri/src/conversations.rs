@@ -119,6 +119,39 @@ pub fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
 
 /// Trouve le binaire `claude`. Une app lancée depuis le bureau n'hérite pas forcément
 /// du PATH du shell (ex. `~/.local/bin`), d'où les emplacements de repli.
+/// Binaire de Claude à lancer, ou une erreur qui dit pourquoi il est introuvable (plutôt que
+/// l'échec obscur du lancement) : lien `~/.local/bin/claude` cassé, Claude Code absent.
+pub fn claude_program(configured: &str) -> Result<String> {
+    let program = resolve_claude(configured);
+    let path = Path::new(&program);
+    if path.is_absolute() && path.is_file() {
+        return Ok(program);
+    }
+    if !configured.trim().is_empty() {
+        return Err(Error::msg(format!(
+            "claude introuvable : « {program} » (Préférences > Claude > binaire) n'existe pas"
+        )));
+    }
+    if let Some(link) = dirs::home_dir().map(|h| h.join(".local/bin/claude"))
+        && std::fs::symlink_metadata(&link).is_ok()
+        && !link.exists()
+    {
+        let target = std::fs::read_link(&link)
+            .map(|t| t.display().to_string())
+            .unwrap_or_default();
+        return Err(Error::msg(format!(
+            "claude introuvable : {} pointe vers {target}, qui n'existe plus. Réparez le lien (ln -sfn \
+             ~/.local/share/claude/versions/<version> ~/.local/bin/claude) ou réinstallez Claude Code \
+             (curl -fsSL https://claude.ai/install.sh | bash).",
+            link.display()
+        )));
+    }
+    Err(Error::msg(
+        "claude introuvable (PATH, ~/.local/bin, ~/.claude/local…) : installez Claude Code \
+         (curl -fsSL https://claude.ai/install.sh | bash) ou indiquez son chemin dans Préférences > Claude.",
+    ))
+}
+
 pub fn resolve_claude(configured: &str) -> String {
     if !configured.trim().is_empty() {
         return configured.trim().to_string();
@@ -440,7 +473,7 @@ pub async fn conversation_launch(
         args.extend(["--settings".to_string(), hooks]);
     }
     Ok(LaunchSpec {
-        program: resolve_claude(&settings.claude.binary),
+        program: claude_program(&settings.claude.binary)?,
         args,
         bypass,
     })

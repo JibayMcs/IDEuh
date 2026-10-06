@@ -1073,7 +1073,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         env.push(("RUSTC_WRAPPER".to_string(), sccache.to_string_lossy().into_owned()));
     }
     Ok(TaskLaunch {
-        program: crate::conversations::resolve_claude(&settings.claude.binary),
+        program: crate::conversations::claude_program(&settings.claude.binary)?,
         args,
         cwd: task.cwd,
         env,
@@ -1355,7 +1355,15 @@ mod tests {
         )
         .unwrap()
         .task;
-        let settings = crate::settings::Settings::default();
+        let mut settings = crate::settings::Settings::default();
+        // Binaire existant : la CI n'a pas Claude Code.
+        settings.claude.binary = "/bin/sh".into();
+        let l = launch(&root, &t.id, &settings).unwrap();
+        assert_eq!(l.program, "/bin/sh");
+        settings.claude.binary = "/nulle/part/claude".into();
+        let err = launch(&root, &t.id, &settings).unwrap_err().to_string();
+        assert!(err.contains("claude introuvable"), "{err}");
+        settings.claude.binary = "/bin/sh".into();
         let l = launch(&root, &t.id, &settings).unwrap();
         assert_eq!(l.cwd, t.cwd);
         assert_eq!(

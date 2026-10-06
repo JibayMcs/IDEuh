@@ -353,6 +353,7 @@ fn parse_plan(stdout: &str) -> Result<Plan> {
 static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = LazyLock::new(Default::default);
 
 fn run_planner(root: &Path, settings: &crate::settings::Settings, model: &str, prompt: &str) -> Result<Plan> {
+    crate::conversations::claude_program(&settings.claude.binary)?;
     let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, root);
     cmd.args(["-p", "--model", model])
         .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])

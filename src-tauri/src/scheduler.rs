@@ -953,6 +953,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
     let (options, _) = crate::tasks::agent_options(&row, &task, &ctx.settings, &system_extra(&graph), true)?;
+    crate::conversations::claude_program(&ctx.settings.claude.binary)?;
     let mut cmd = crate::claude_cli::claude_command(&ctx.settings.claude.binary, Path::new(&task.cwd));
     cmd.arg("-p");
     if task.started {
