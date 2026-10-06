@@ -1,7 +1,9 @@
 mod alerts;
 mod claude_cli;
 mod conversations;
+mod dap;
 mod error;
+mod framed;
 mod fs;
 mod gates;
 mod git;
@@ -49,6 +51,7 @@ pub fn run() {
         .manage(project::ProjectState::default())
         .manage(guard::ProjectRoot::default())
         .manage(lsp::LspManager::default())
+        .manage(dap::DapManager::default())
         .manage(toolchain::Installing::default())
         .manage(conversations::TitleCache::default())
         .setup(|app| {
@@ -65,6 +68,7 @@ pub fn run() {
             if payload.event() == PageLoadEvent::Started {
                 webview.state::<pty::PtyManager>().kill_all();
                 webview.state::<lsp::LspManager>().kill_all();
+                webview.state::<dap::DapManager>().kill_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -100,6 +104,14 @@ pub fn run() {
             git_cli::git_merge,
             search::search_text,
             run::run_configs,
+            dap::dap_start,
+            dap::dap_connect,
+            dap::dap_send,
+            dap::dap_stop,
+            dap::debug_cargo_build,
+            dap::debug_node_env,
+            toolchain::debugger_status,
+            toolchain::debugger_install,
             run::run_configs_save,
             search::replace_text,
             git_cli::git_revert,
@@ -198,6 +210,7 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 app.state::<pty::PtyManager>().kill_all();
                 app.state::<lsp::LspManager>().kill_all();
+                app.state::<dap::DapManager>().kill_all();
                 scheduler::shutdown();
                 if let Some(socket) = app.try_state::<hooks::HookSocket>() {
                     let _ = std::fs::remove_file(&socket.0);

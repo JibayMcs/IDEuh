@@ -60,6 +60,7 @@ enum Source {
 pub enum Kind {
     Runtime,
     Server,
+    Debugger,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -196,7 +197,35 @@ const TYPESCRIPT: Component = Component {
     },
 };
 
-const COMPONENTS: [Component; 9] = [
+/// Adaptateur de débogage DAP de LLDB : Rust, C, C++ (LLDB et son Python embarqués).
+const CODELLDB: Component = Component {
+    id: "codelldb",
+    name: "CodeLLDB",
+    version: "1.12.3",
+    kind: Kind::Debugger,
+    source: Source::Download {
+        url: "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-x64.vsix",
+        size: 55_571_094,
+        checksum: Checksum::Sha256("1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1"),
+        archive: Archive::Zip { prefix: "extension/" },
+    },
+};
+
+/// Adaptateur DAP JavaScript / TypeScript de VS Code (serveur TCP, sur le Node géré).
+const JS_DEBUG: Component = Component {
+    id: "js-debug",
+    name: "js-debug",
+    version: "1.140.0",
+    kind: Kind::Debugger,
+    source: Source::Download {
+        url: "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.0/js-debug-dap-v1.140.0.tar.gz",
+        size: 1_249_709,
+        checksum: Checksum::Sha256("27dab92937ec1ab35821ae955aac867544fe06a1b6307229049f2d789af10968"),
+        archive: Archive::TarGz { strip: 1 },
+    },
+};
+
+const COMPONENTS: [Component; 11] = [
     NODE,
     INTELEPHENSE,
     DOTNET_SDK,
@@ -206,7 +235,84 @@ const COMPONENTS: [Component; 9] = [
     KOTLIN_LSP,
     RUST_ANALYZER,
     TYPESCRIPT,
+    CODELLDB,
+    JS_DEBUG,
 ];
+
+/// Débogueurs (adaptateurs DAP) et leurs composants, comme les langages pour les serveurs.
+#[derive(Debug, Clone, Copy)]
+pub struct Debugger {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub components: &'static [&'static str],
+}
+
+pub const DEBUGGERS: [Debugger; 2] = [
+    Debugger {
+        id: "codelldb",
+        name: "Rust, C, C++ (CodeLLDB)",
+        components: &["codelldb"],
+    },
+    Debugger {
+        id: "js-debug",
+        name: "JavaScript / TypeScript (js-debug)",
+        components: &["node", "js-debug"],
+    },
+];
+
+pub fn debugger(id: &str) -> Result<&'static Debugger> {
+    DEBUGGERS
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| Error::msg(format!("débogueur inconnu : {id}")))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebuggerStatus {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub installed: bool,
+    /// Taille à télécharger pour les composants manquants (octets).
+    pub download: u64,
+}
+
+#[tauri::command]
+pub fn debugger_status() -> Vec<DebuggerStatus> {
+    DEBUGGERS
+        .iter()
+        .map(|d| {
+            let missing: Vec<&Component> = d
+                .components
+                .iter()
+                .filter_map(|id| component(id).ok())
+                .filter(|c| !is_installed(c))
+                .collect();
+            DebuggerStatus {
+                id: d.id,
+                name: d.name,
+                installed: missing.is_empty(),
+                download: missing
+                    .iter()
+                    .map(|c| match c.source {
+                        Source::Download { size, .. } => size,
+                        Source::Npm { .. } => 0,
+                    })
+                    .sum(),
+            }
+        })
+        .collect()
+}
+
+/// Installe les composants manquants d'un débogueur.
+#[tauri::command]
+pub async fn debugger_install(
+    id: String,
+    on_event: Channel<InstallEvent>,
+    installing: State<'_, Installing>,
+) -> Result<()> {
+    install_components(debugger(&id)?.components, on_event, &installing).await
+}
 
 fn component(id: &str) -> Result<&'static Component> {
     COMPONENTS
@@ -542,8 +648,16 @@ pub async fn toolchain_install(
     on_event: Channel<InstallEvent>,
     installing: State<'_, Installing>,
 ) -> Result<()> {
-    let lang = language_lookup(&language)?;
-    for id in lang.components {
+    install_components(language_lookup(&language)?.components, on_event, &installing).await
+}
+
+/// Installe, dans l'ordre, ceux des composants qui manquent.
+async fn install_components(
+    components: &'static [&'static str],
+    on_event: Channel<InstallEvent>,
+    installing: &Installing,
+) -> Result<()> {
+    for id in components {
         let c = component(id)?;
         if is_installed(c) {
             continue;
@@ -551,7 +665,7 @@ pub async fn toolchain_install(
         if !installing.0.lock().unwrap().insert(c.id) {
             return Err(Error::msg(format!("{} est déjà en cours d'installation", c.name)));
         }
-        let _guard = InstallGuard(&installing, c.id);
+        let _guard = InstallGuard(installing, c.id);
         let channel = on_event.clone();
         let events: Emit = std::sync::Arc::new(move |e| {
             let _ = channel.send(e);
@@ -909,6 +1023,13 @@ pub fn toolchain_uninstall(language: String) -> Result<()> {
         .filter(|l| l.id != lang.id)
         .filter(|l| l.components.iter().all(|id| component(id).is_ok_and(is_installed)))
         .flat_map(|l| l.components.iter().copied())
+        // Le Node géré sert aussi à js-debug.
+        .chain(
+            DEBUGGERS
+                .iter()
+                .filter(|d| d.components.iter().all(|id| component(id).is_ok_and(is_installed)))
+                .flat_map(|d| d.components.iter().copied()),
+        )
         .collect();
     for id in lang.components {
         if still_needed.contains(id) {

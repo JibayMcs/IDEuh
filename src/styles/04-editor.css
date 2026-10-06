@@ -210,3 +210,26 @@
   bottom: 16px;
   transform: translateX(-50%);
 }
+
+/* Débogage : points d'arrêt, ligne courante */
+.monaco-editor .breakpoint-glyph {
+  cursor: pointer;
+}
+.monaco-editor .breakpoint-glyph::before {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 5px 0 0 4px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.monaco-editor .debug-current-line {
+  background: color-mix(in srgb, #e0a030 22%, transparent);
+}
+.monaco-editor .debug-current-glyph::after {
+  content: "➜";
+  color: #e0a030;
+  font-size: 13px;
+  margin-left: 2px;
+}

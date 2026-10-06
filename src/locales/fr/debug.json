@@ -1,0 +1,44 @@
+{
+  "start": "Déboguer {name}",
+  "unsupportedConfig": "Débogage : configurations cargo run / cargo test (Rust) et scripts npm, pnpm, yarn, bun, node (JavaScript / TypeScript)",
+  "unsupported": "Cette configuration ne se débogue pas (pour l'instant : cargo run / cargo test, et scripts JavaScript).",
+  "install": {
+    "title": "Débogueur",
+    "message": "Le débogueur {name} n'est pas installé : télécharger et installer ({size} Mo) dans la boîte à outils d'IDEuh ?",
+    "ok": "Installer"
+  },
+  "phase": {
+    "install": "Installation du débogueur…",
+    "download": "Téléchargement de {name} ({pct} %)…",
+    "extract": "Extraction de {name}…",
+    "build": "Compilation…",
+    "adapter": "Démarrage du débogueur…"
+  },
+  "status": {
+    "starting": "Démarrage…",
+    "running": "En cours",
+    "stopped": "Arrêté"
+  },
+  "actions": {
+    "continue": "Continuer",
+    "pause": "Pause",
+    "stepOver": "Pas à pas principal",
+    "stepIn": "Entrer dans la fonction",
+    "stepOut": "Sortir de la fonction",
+    "restart": "Relancer",
+    "stop": "Arrêter le débogage"
+  },
+  "callStack": "Pile d'appels",
+  "noFrames": "Pas de pile : le programme n'est pas arrêté.",
+  "breakpoints": "Points d'arrêt",
+  "noBreakpoints": "Cliquez dans la marge de l'éditeur, à gauche des numéros de ligne.",
+  "clearBreakpoints": "Tout retirer",
+  "idleHint": "Choisissez une configuration puis 🐞 dans la barre de titre.",
+  "evalPlaceholder": "Expression à évaluer (Entrée)",
+  "evalWhenStopped": "Évaluation possible quand le programme est arrêté",
+  "noSession": "Aucune session de débogage.",
+  "stopped": "Arrêt ({reason})",
+  "exited": "Programme terminé (code {code})",
+  "ended": "Session de débogage terminée.",
+  "variables": "Variables"
+}

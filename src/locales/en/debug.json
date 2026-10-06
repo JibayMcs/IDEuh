@@ -1,0 +1,44 @@
+{
+  "start": "Debug {name}",
+  "unsupportedConfig": "Debugging: cargo run / cargo test configurations (Rust) and npm, pnpm, yarn, bun, node scripts (JavaScript / TypeScript)",
+  "unsupported": "This configuration can't be debugged (for now: cargo run / cargo test, and JavaScript scripts).",
+  "install": {
+    "title": "Debugger",
+    "message": "The {name} debugger isn't installed: download and install it ({size} MB) into IDEuh's toolbox?",
+    "ok": "Install"
+  },
+  "phase": {
+    "install": "Installing the debugger…",
+    "download": "Downloading {name} ({pct}%)…",
+    "extract": "Extracting {name}…",
+    "build": "Building…",
+    "adapter": "Starting the debugger…"
+  },
+  "status": {
+    "starting": "Starting…",
+    "running": "Running",
+    "stopped": "Paused"
+  },
+  "actions": {
+    "continue": "Continue",
+    "pause": "Pause",
+    "stepOver": "Step over",
+    "stepIn": "Step into",
+    "stepOut": "Step out",
+    "restart": "Restart",
+    "stop": "Stop debugging"
+  },
+  "callStack": "Call stack",
+  "noFrames": "No stack: the program isn't paused.",
+  "breakpoints": "Breakpoints",
+  "noBreakpoints": "Click the editor margin, left of the line numbers.",
+  "clearBreakpoints": "Remove all",
+  "idleHint": "Pick a configuration, then 🐞 in the title bar.",
+  "evalPlaceholder": "Expression to evaluate (Enter)",
+  "evalWhenStopped": "Evaluation is possible when the program is paused",
+  "noSession": "No debug session.",
+  "stopped": "Paused ({reason})",
+  "exited": "Program exited (code {code})",
+  "ended": "Debug session ended.",
+  "variables": "Variables"
+}

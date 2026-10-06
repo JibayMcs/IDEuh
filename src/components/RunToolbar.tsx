@@ -1,4 +1,5 @@
 import { createSignal, For, Index, Show } from "solid-js";
+import { canDebug, isDebugging, startDebug, stopDebug } from "../lib/debug/session";
 import { createStore } from "solid-js/store";
 import type { RunConfig } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -100,6 +101,24 @@ export default function RunToolbar() {
           <path class="fill" d="M4.5 3 L12.5 8 L4.5 13 Z" />
         </svg>
       </button>
+      <button
+        class="toggle debug-btn"
+        disabled={!canDebug(config())}
+        title={canDebug(config()) ? t("debug.start", { name: config()!.name }) : t("debug.unsupportedConfig")}
+        onClick={() => config() && void startDebug(config()!)}
+      >
+        <svg viewBox="0 0 16 16">
+          <ellipse cx="8" cy="9" rx="3.5" ry="4.5" />
+          <path d="M8 4.5 V13.5 M4.5 9 H2 M11.5 9 H14 M5 5.5 L3 3.5 M11 5.5 L13 3.5 M5 12.5 L3 14 M11 12.5 L13 14" />
+        </svg>
+      </button>
+      <Show when={isDebugging()}>
+        <button class="toggle stop-btn" title={t("debug.actions.stop")} onClick={() => void stopDebug()}>
+          <svg viewBox="0 0 16 16">
+            <rect class="fill" x="4" y="4" width="8" height="8" rx="1" />
+          </svg>
+        </button>
+      </Show>
       <Show when={config() && running[config()!.id]}>
         <button class="toggle stop-btn" title={t("run.stop")} onClick={() => stopConfig(config()!.id)}>
           <svg viewBox="0 0 16 16">

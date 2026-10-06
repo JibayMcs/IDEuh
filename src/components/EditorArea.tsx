@@ -1,4 +1,6 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { debug } from "../lib/debug/session";
+import { breakpoints, toggleBreakpoint } from "../lib/debug/breakpoints";
 import { installConflictSupport } from "../lib/conflictEditor";
 import MergeView from "./MergeView";
 import { showFileHistory } from "./History";
@@ -97,7 +99,7 @@ export default function EditorArea() {
   const [placeholder, setPlaceholder] = createSignal<Placeholder>({ kind: "none" });
 
   onMount(() => {
-    editor = monaco.editor.create(editorHost, { ...editorOptions(), model: null });
+    editor = monaco.editor.create(editorHost, { ...editorOptions(), model: null, glyphMargin: true });
     installConflictSupport();
     diff = monaco.editor.createDiffEditor(diffHost, {
       ...editorOptions(),
@@ -176,6 +178,45 @@ export default function EditorArea() {
         },
       ),
     );
+
+    // Débogage : points d'arrêt (clic dans la marge) et ligne où le programme est arrêté.
+    const debugDecos = editor.createDecorationsCollection();
+    createEffect(() => {
+      const path = mode() === "editor" ? shown() : null;
+      const lines = path ? (breakpoints[path] ?? []) : [];
+      const here = path && debug.current?.path === path ? debug.current.line : null;
+      debugDecos.set([
+        ...lines.map((line) => ({
+          range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+          options: { glyphMarginClassName: "breakpoint-glyph", stickiness: 1 },
+        })),
+        ...(here
+          ? [
+              {
+                range: { startLineNumber: here, startColumn: 1, endLineNumber: here, endColumn: 1 },
+                options: {
+                  isWholeLine: true,
+                  className: "debug-current-line",
+                  glyphMarginClassName: "debug-current-glyph",
+                },
+              },
+            ]
+          : []),
+      ]);
+    });
+    editor.onMouseDown((e) => {
+      const path = shown();
+      const t = e.target.type;
+      if (
+        !path ||
+        mode() !== "editor" ||
+        (t !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN &&
+          t !== monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS)
+      )
+        return;
+      const line = e.target.position?.lineNumber;
+      if (line) toggleBreakpoint(path, line);
+    });
 
     // Blocs du diff de travail : une case par bloc dans la marge (inclus / écarté du commit),
     // « Annuler ce bloc » au clic droit.

@@ -4,8 +4,19 @@
 /** Zones d'ancrage des panneaux, autour de l'éditeur. */
 export type ZoneId = "left" | "right" | "bottom";
 /** Panneaux déplaçables d'une zone à l'autre. */
-export type ViewId = "files" | "changes" | "claude" | "tasks" | "terminal" | "problems" | "history" | "search";
-export const VIEWS: ViewId[] = ["files", "changes", "claude", "tasks", "terminal", "problems", "history", "search"];
+export type ViewId =
+  "files" | "changes" | "claude" | "tasks" | "terminal" | "problems" | "history" | "search" | "debug";
+export const VIEWS: ViewId[] = [
+  "files",
+  "changes",
+  "claude",
+  "tasks",
+  "terminal",
+  "problems",
+  "history",
+  "search",
+  "debug",
+];
 /** Zone d'arrivée des panneaux ajoutés depuis l'enregistrement d'une disposition (en bas sinon). */
 const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right" };
 export const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
@@ -42,10 +53,10 @@ export const defaultLayout = (): Layout => ({
   zones: {
     left: ["files", "changes", "search"],
     right: ["tasks", "claude"],
-    bottom: ["terminal", "problems", "history"],
+    bottom: ["terminal", "debug", "problems", "history"],
   },
   hidden: {},
-  collapsed: { problems: true, history: true, search: true },
+  collapsed: { problems: true, history: true, search: true, debug: true },
   weights: { files: 2, changes: 1, tasks: 2, claude: 3 },
   conversationsHeight: 180,
   conversationsOpen: false,

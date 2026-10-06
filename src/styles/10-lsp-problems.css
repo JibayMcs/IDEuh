@@ -285,3 +285,145 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Panneau Débogage */
+.debug-panel {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+.debug-side {
+  width: 30%;
+  min-width: 220px;
+  overflow: auto;
+  border-right: 1px solid var(--border-soft);
+}
+.debug-vars-col {
+  width: 28%;
+}
+.debug-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.debug-badge {
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: var(--bg-hover);
+}
+.debug-badge.status-stopped {
+  color: #e0a030;
+}
+.debug-badge.status-running {
+  color: var(--git-added);
+}
+.debug-section {
+  padding: 2px 0 6px;
+}
+.debug-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.debug-title.clickable {
+  cursor: pointer;
+  justify-content: flex-start;
+  text-transform: none;
+  font-size: 12px;
+}
+.debug-empty {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.debug-frame,
+.debug-var {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.debug-frame:hover,
+.debug-var:hover {
+  background: var(--bg-hover);
+}
+.debug-frame.active {
+  background: var(--bg-active);
+}
+.debug-frame.external {
+  color: var(--text-dim);
+}
+.debug-frame .icon-btn {
+  margin-left: auto;
+}
+.debug-frame-name,
+.debug-var-name {
+  font-family: var(--mono);
+}
+.debug-var-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  color: var(--git-modified);
+}
+.breakpoint-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.debug-console {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.debug-console-lines {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 10px;
+  font: 12px var(--mono);
+  user-select: text;
+}
+.debug-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.debug-line.err,
+.debug-line.error {
+  color: var(--danger);
+}
+.debug-line.info {
+  color: var(--text-dim);
+}
+.debug-line.input::before {
+  content: "› ";
+  color: var(--accent);
+}
+.debug-line.result {
+  color: var(--git-modified);
+}
+.debug-console-input {
+  margin: 4px 8px 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+}
+.debug-actions .debug-continue {
+  color: var(--git-added);
+}
+.debug-actions .debug-stop {
+  color: var(--danger);
+}
