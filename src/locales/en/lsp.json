@@ -75,9 +75,5 @@
   "size": {
     "gb": "{n} GB",
     "mb": "{n} MB"
-  },
-  "rename": {
-    "impossible": "Cannot rename here",
-    "nothing": "Nothing to rename here"
   }
 }

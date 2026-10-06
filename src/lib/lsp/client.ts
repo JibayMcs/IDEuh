@@ -32,6 +32,8 @@ export interface ClientHost {
   diagnostics(path: string, list: cv.LspDiagnostic[]): void;
   /** Le serveur s'arrête : ses diagnostics ne valent plus rien. */
   clearDiagnostics(): void;
+  /** Applique une édition (moteur de refactoring), après aperçu si demandé ; true si appliquée. */
+  applyEdit(edit: cv.LspWorkspaceEdit, title: string, preview: boolean): Promise<boolean>;
 }
 
 /** Symbole trouvé dans le projet (Ctrl+T). */
@@ -79,16 +81,6 @@ export function globToRegExp(glob: string): RegExp {
 }
 
 /** Applique des TextEdit LSP à un texte (fichier non ouvert). */
-export function applyTextEdits(text: string, edits: cv.LspTextEdit[]): string {
-  const lineStarts = [0];
-  for (let i = 0; i < text.length; i++) if (text[i] === "\n") lineStarts.push(i + 1);
-  const offset = (p: cv.LspPosition) => Math.min(text.length, (lineStarts[p.line] ?? text.length) + p.character);
-  const sorted = [...edits].sort((a, b) => offset(b.range.start) - offset(a.range.start));
-  let out = text;
-  for (const e of sorted) out = out.slice(0, offset(e.range.start)) + e.newText + out.slice(offset(e.range.end));
-  return out;
-}
-
 export class LanguageClient {
   private conn!: Connection;
   private caps: any = {};
@@ -285,6 +277,54 @@ export class LanguageClient {
     return this.conn?.isClosed === false;
   }
 
+  // -------------------------------------------------------------------------
+  // Refactorings (menés par src/lib/refactor/)
+  // -------------------------------------------------------------------------
+
+  get canRename() {
+    return this.running && !!this.caps.renameProvider;
+  }
+
+  /**
+   * Ce qui sera renommé à cette position : plage et texte ; null si rien n'y est
+   * renommable ; undefined si le serveur ne sait pas le dire (on prend le mot).
+   */
+  async prepareRename(
+    model: monaco.editor.ITextModel,
+    position: monaco.Position,
+  ): Promise<{ range: monaco.IRange; text: string } | null | undefined> {
+    const provider = this.caps.renameProvider;
+    if (!(typeof provider === "object" && provider.prepareProvider)) return undefined;
+    const r = await this.req("textDocument/prepareRename", {
+      textDocument: this.doc(model),
+      position: cv.toPosition(position),
+    });
+    if (!r) return null;
+    if ("start" in r) return { range: cv.fromRange(r), text: model.getValueInRange(cv.fromRange(r)) };
+    if (r.range)
+      return { range: cv.fromRange(r.range), text: r.placeholder ?? model.getValueInRange(cv.fromRange(r.range)) };
+    return undefined;
+  }
+
+  async rename(model: monaco.editor.ITextModel, position: monaco.Position, newName: string) {
+    return this.req<cv.LspWorkspaceEdit | null>("textDocument/rename", {
+      textDocument: this.doc(model),
+      position: cv.toPosition(position),
+      newName,
+    });
+  }
+
+  /** Éditions à faire avant de renommer ou déplacer des fichiers (imports, modules…). */
+  async willRenameFiles(files: { oldUri: string; newUri: string }[]): Promise<cv.LspWorkspaceEdit | null> {
+    if (!this.running || !this.caps.workspace?.fileOperations?.willRename) return null;
+    return this.req("workspace/willRenameFiles", { files });
+  }
+
+  didRenameFiles(files: { oldUri: string; newUri: string }[]) {
+    if (this.running && this.caps.workspace?.fileOperations?.didRename)
+      void this.conn.notify("workspace/didRenameFiles", { files });
+  }
+
   didSave(path: string) {
     const uri = cv.pathToUri(path);
     const doc = this.opened.get(uri);
@@ -381,43 +421,11 @@ export class LanguageClient {
     ]) {
       c.onRequest(refresh, () => null);
     }
-    c.onRequest("workspace/applyEdit", async (p: { edit: cv.LspWorkspaceEdit }) => {
-      const rest = await this.applyOutsideTabs(p.edit);
-      const edits = cv.fromWorkspaceEdit(rest).edits as monaco.languages.IWorkspaceTextEdit[];
-      for (const e of edits) {
-        const model = monaco.editor.getModel(e.resource);
-        model?.pushEditOperations([], [{ range: e.textEdit.range, text: e.textEdit.text }], () => null);
-      }
-      return { applied: true };
-    });
-  }
-
-  /**
-   * Les fichiers non ouverts dans un onglet sont modifiés directement sur disque (sinon les
-   * modifications resteraient dans des modèles invisibles, jamais enregistrés). Renvoie le
-   * reste de l'édition, à appliquer aux onglets ouverts.
-   */
-  private async applyOutsideTabs(edit: cv.LspWorkspaceEdit | null | undefined): Promise<cv.LspWorkspaceEdit> {
-    const byPath = new Map<string, cv.LspTextEdit[]>();
-    const add = (uri: string, list: cv.LspTextEdit[]) => {
-      const path = cv.uriToPath(uri);
-      byPath.set(path, [...(byPath.get(path) ?? []), ...list]);
-    };
-    for (const [uri, list] of Object.entries(edit?.changes ?? {})) add(uri, list);
-    for (const ch of edit?.documentChanges ?? []) if ("textDocument" in ch) add(ch.textDocument.uri, ch.edits);
-
-    const rest: Record<string, cv.LspTextEdit[]> = {};
-    for (const [path, list] of byPath) {
-      if (this.host.isOpenInTab(path)) {
-        rest[cv.pathToUri(path)] = list;
-        continue;
-      }
-      const text = await this.host.readFile(path);
-      if (text === null) continue;
-      // Un éventuel modèle caché (aperçu de définition) sera rechargé par le watcher.
-      await this.host.writeFile(path, applyTextEdits(text, list));
-    }
-    return { changes: rest };
+    // Édition demandée par le serveur (suite d'une commande choisie par l'utilisateur) :
+    // appliquée directement, annulable.
+    c.onRequest("workspace/applyEdit", async (p: { edit: cv.LspWorkspaceEdit; label?: string }) => ({
+      applied: await this.host.applyEdit(p.edit, p.label ?? this.def.name, false),
+    }));
   }
 
   // -------------------------------------------------------------------------
@@ -452,6 +460,40 @@ export class LanguageClient {
         this.req("workspace/executeCommand", { command: cmd.command, arguments: cmd.arguments }),
       ),
     );
+    // Action de code touchant d'autres fichiers (ou en créant, renommant…) : aperçu d'abord,
+    // puis la commande éventuelle de l'action.
+    const editCommand = `${this.commandId}.edit`;
+    reg(
+      monaco.editor.registerCommand(
+        editCommand,
+        async (
+          _accessor,
+          edit: cv.LspWorkspaceEdit,
+          title: string,
+          cmd?: { command: string; arguments?: unknown[] },
+        ) => {
+          if ((await this.host.applyEdit(edit, title, true)) && cmd)
+            await this.req("workspace/executeCommand", { command: cmd.command, arguments: cmd.arguments });
+        },
+      ),
+    );
+    const wide = (edit: cv.LspWorkspaceEdit, path: string) =>
+      Object.keys(edit.changes ?? {}).some((u) => cv.uriToPath(u) !== path) ||
+      (edit.documentChanges ?? []).some((c) => !("textDocument" in c) || cv.uriToPath(c.textDocument.uri) !== path);
+    const withEdit = async (
+      action: monaco.languages.CodeAction,
+      edit: cv.LspWorkspaceEdit,
+      cmd: { command: string; arguments?: unknown[] } | undefined,
+      path: string,
+    ): Promise<monaco.languages.CodeAction> =>
+      wide(edit, path)
+        ? {
+            ...action,
+            edit: undefined,
+            command: { id: editCommand, title: action.title, arguments: [edit, action.title, cmd] },
+          }
+        : { ...action, edit: cv.fromWorkspaceEdit(await this.applyOutsideTabsLazily(edit)) };
+
     const toCommand = (cmd?: {
       title: string;
       command: string;
@@ -723,52 +765,6 @@ export class LanguageClient {
         );
       }
 
-      if (caps.renameProvider) {
-        reg(
-          L.registerRenameProvider(lang, {
-            provideRenameEdits: async (model, position, newName, token) => {
-              const r = await this.req(
-                "textDocument/rename",
-                { textDocument: this.doc(model), position: cv.toPosition(position), newName },
-                token,
-              );
-              if (!r) return { edits: [], rejectReason: t("lsp.rename.impossible") };
-              return cv.fromWorkspaceEdit(await this.applyOutsideTabs(r));
-            },
-            resolveRenameLocation:
-              typeof caps.renameProvider === "object" && caps.renameProvider.prepareProvider
-                ? async (model, position, token) => {
-                    const r = await this.req(
-                      "textDocument/prepareRename",
-                      { textDocument: this.doc(model), position: cv.toPosition(position) },
-                      token,
-                    );
-                    if (!r)
-                      return { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
-                    if ("start" in r) return { range: cv.fromRange(r), text: model.getValueInRange(cv.fromRange(r)) };
-                    if (r.range)
-                      return {
-                        range: cv.fromRange(r.range),
-                        text: r.placeholder ?? model.getValueInRange(cv.fromRange(r.range)),
-                      };
-                    const word = model.getWordAtPosition(position);
-                    return word
-                      ? {
-                          range: new monaco.Range(
-                            position.lineNumber,
-                            word.startColumn,
-                            position.lineNumber,
-                            word.endColumn,
-                          ),
-                          text: word.word,
-                        }
-                      : { range: new monaco.Range(1, 1, 1, 1), text: "", rejectReason: t("lsp.rename.nothing") };
-                  }
-                : undefined,
-          }),
-        );
-      }
-
       if (caps.codeActionProvider) {
         const resolvable = typeof caps.codeActionProvider === "object" && caps.codeActionProvider.resolveProvider;
         reg(
@@ -793,27 +789,26 @@ export class LanguageClient {
                   actions.push({ title: a.title, command: toCommand(a) });
                   continue;
                 }
-                const action: monaco.languages.CodeAction & { _lsp?: unknown } = {
+                let action: monaco.languages.CodeAction & { _lsp?: unknown; _path?: string } = {
                   title: a.title,
                   kind: a.kind,
                   isPreferred: a.isPreferred,
                   diagnostics: a.diagnostics?.map(cv.toMarker),
                   disabled: a.disabled?.reason,
-                  edit: a.edit ? cv.fromWorkspaceEdit(await this.applyOutsideTabsLazily(a.edit)) : undefined,
                   command: toCommand(a.command),
                 };
+                if (a.edit) action = await withEdit(action, a.edit, a.command, model.uri.path);
                 action._lsp = a;
+                action._path = model.uri.path;
                 actions.push(action);
               }
               return { actions, dispose: () => {} };
             },
             resolveCodeAction: resolvable
-              ? async (action: monaco.languages.CodeAction & { _lsp?: any }, token) => {
+              ? async (action: monaco.languages.CodeAction & { _lsp?: any; _path?: string }, token) => {
                   if (action.edit || !action._lsp) return action;
                   const r = await this.req("codeAction/resolve", action._lsp, token);
-                  return r?.edit
-                    ? { ...action, edit: cv.fromWorkspaceEdit(await this.applyOutsideTabsLazily(r.edit)) }
-                    : action;
+                  return r?.edit ? withEdit(action, r.edit, r.command ?? action._lsp.command, action._path!) : action;
                 }
               : undefined,
           }),
@@ -846,7 +841,8 @@ const CLIENT_CAPABILITIES = {
   },
   workspace: {
     applyEdit: true,
-    workspaceEdit: { documentChanges: true },
+    workspaceEdit: { documentChanges: true, resourceOperations: ["create", "rename", "delete"] },
+    fileOperations: { willRename: true, didRename: true },
     configuration: true,
     workspaceFolders: true,
     didChangeConfiguration: { dynamicRegistration: false },

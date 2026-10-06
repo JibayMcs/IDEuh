@@ -537,6 +537,7 @@ export const api = {
   fsCreate: (dir: string, name: string, isDir: boolean) => invoke<string>("fs_create", { dir, name, isDir }),
   fsRename: (path: string, newName: string) => invoke<string>("fs_rename", { path, newName }),
   fsTrash: (path: string) => invoke<void>("fs_trash", { path }),
+  fsMove: (from: string, to: string) => invoke<string>("fs_move", { from, to }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
 
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),

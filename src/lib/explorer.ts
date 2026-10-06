@@ -7,6 +7,8 @@ import { closeDocument, docState, openPaths } from "./documents";
 import { t } from "./i18n";
 import { notify, reportError, setState, state, tabId } from "./store";
 import { openFile } from "./tabs";
+import { movePath } from "./refactor/commands";
+import { targetPath } from "./refactor/plan";
 
 /** Ligne courante de l'arbre des fichiers (clic, flèches) : cible de F2, Suppr et Entrée. */
 export const [treeCursor, setCursor] = createSignal<string | null>(null);
@@ -47,8 +49,9 @@ export async function commitTreeEdit(name: string) {
         notify(t("files.saveBeforeRename"));
         return;
       }
-      const newPath = await api.fsRename(edit.path, name);
-      remapTabs(edit.path, newPath);
+      // `nom` renomme sur place, `dossier/nom` déplace ; les serveurs de langage
+      // proposent de mettre à jour les imports (aperçu).
+      await movePath(edit.path, targetPath(edit.path, name));
     }
   } catch (e) {
     reportError(e);
@@ -56,7 +59,7 @@ export async function commitTreeEdit(name: string) {
 }
 
 /** Après un renommage : les onglets sous l'ancien chemin pointent vers le nouveau. */
-function remapTabs(oldBase: string, newBase: string) {
+export function remapTabs(oldBase: string, newBase: string) {
   const remap = (p: string) => (isUnder(p, oldBase) ? newBase + p.slice(oldBase.length) : p);
   for (const p of openPaths()) if (isUnder(p, oldBase)) closeDocument(p);
   const active = state.tabs.find((t) => t.id === state.activeTab);

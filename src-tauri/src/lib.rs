@@ -85,6 +85,7 @@ pub fn run() {
             fs::paths_exist,
             fs::fs_create,
             fs::fs_rename,
+            fs::fs_move,
             fs::fs_trash,
             fs::list_files,
             git::git_status,

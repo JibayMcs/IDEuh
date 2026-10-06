@@ -1,0 +1,25 @@
+{
+  "renameAction": "Rename symbol",
+  "renameHint": "Enter: rename · Esc: cancel",
+  "renameTitle": "Rename “{from}” to “{to}”",
+  "moveTitle": "Move {from} to {to}",
+  "nothingToRename": "Nothing to rename here.",
+  "renameImpossible": "The language server could not rename this symbol.",
+  "textualWarning": "No language server running: textual rename (whole word, same case, files of the same language). Check the occurrences, comments and strings included.",
+  "truncated": "Too many occurrences: only the first ones are proposed.",
+  "count": "{count} change(s)",
+  "selected": "{count} change(s) selected",
+  "apply": "Apply",
+  "applied": "{title}: done.",
+  "undo": "Undo",
+  "undone": "{title}: undone.",
+  "undoCommand": "Undo last refactoring",
+  "nothingToUndo": "No refactoring to undo.",
+  "exists": "{path} already exists",
+  "notText": "{path} is not a text file",
+  "ops": {
+    "create": "Create {path}",
+    "rename": "Rename {from} → {to}",
+    "delete": "Delete {path}"
+  }
+}

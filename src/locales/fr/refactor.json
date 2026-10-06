@@ -1,0 +1,25 @@
+{
+  "renameAction": "Renommer le symbole",
+  "renameHint": "Entrée : renommer · Échap : annuler",
+  "renameTitle": "Renommer « {from} » en « {to} »",
+  "moveTitle": "Déplacer {from} vers {to}",
+  "nothingToRename": "Rien à renommer ici.",
+  "renameImpossible": "Le serveur de langage n'a pas pu renommer ce symbole.",
+  "textualWarning": "Aucun serveur de langage actif : renommage textuel (mot entier, même casse, fichiers du même langage). Vérifiez les occurrences, commentaires et chaînes compris.",
+  "truncated": "Trop d'occurrences : seules les premières sont proposées.",
+  "count": "{count} modification(s)",
+  "selected": "{count} changement(s) retenu(s)",
+  "apply": "Appliquer",
+  "applied": "{title} : fait.",
+  "undo": "Annuler",
+  "undone": "{title} : annulé.",
+  "undoCommand": "Annuler le dernier refactoring",
+  "nothingToUndo": "Aucun refactoring à annuler.",
+  "exists": "{path} existe déjà",
+  "notText": "{path} n'est pas un fichier texte",
+  "ops": {
+    "create": "Créer {path}",
+    "rename": "Renommer {from} → {to}",
+    "delete": "Supprimer {path}"
+  }
+}

@@ -146,6 +146,22 @@ pub fn fs_rename(path: String, new_name: String, app: AppHandle) -> Result<Strin
     Ok(to.to_string_lossy().into_owned())
 }
 
+/// Déplace (ou renomme) vers un chemin complet du projet, en créant les dossiers manquants ;
+/// jamais par-dessus un fichier existant.
+#[tauri::command]
+pub fn fs_move(from: String, to: String, app: AppHandle) -> Result<String> {
+    let from = guard::check(&app, &from)?;
+    let to = guard::check(&app, &to)?;
+    if to.exists() {
+        return Err(Error::msg(format!("« {} » existe déjà", to.display())));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(&from, &to)?;
+    Ok(to.to_string_lossy().into_owned())
+}
+
 /// Envoie à la corbeille (récupérable) plutôt que supprimer définitivement.
 #[tauri::command]
 pub async fn fs_trash(path: String, app: AppHandle) -> Result<()> {

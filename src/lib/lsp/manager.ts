@@ -10,7 +10,7 @@ import { openDocument } from "../documents";
 import { monaco } from "../monaco";
 import { settings } from "../settings";
 import { LanguageClient, type ClientStatus, type ProjectSymbol } from "./client";
-import type { LspDiagnostic } from "./convert";
+import type { LspDiagnostic, LspWorkspaceEdit } from "./convert";
 import type { CancellationToken } from "./jsonrpc";
 
 export interface ComponentStatus {
@@ -76,6 +76,12 @@ export interface LspAppBridge {
   notify(message: string): void;
 }
 let bridge: LspAppBridge | null = null;
+/** Moteur de refactoring (src/lib/refactor/), branché au démarrage de l'interface. */
+type EditApplier = (edit: LspWorkspaceEdit, title: string, preview: boolean) => Promise<boolean>;
+let applyEditBridge: EditApplier | null = null;
+export function setEditApplier(apply: EditApplier) {
+  applyEditBridge = apply;
+}
 export function setLspBridge(b: LspAppBridge) {
   bridge = b;
 }
@@ -100,6 +106,15 @@ export function serverActiveFor(monacoId: string): boolean {
   const l = languageForMonaco(monacoId);
   return !!l && clients.has(l.id) && lsp.status[l.id]?.state === "ready";
 }
+
+/** Client qui répond pour ce langage Monaco, s'il y en a un. */
+export function clientFor(monacoId: string): LanguageClient | undefined {
+  const l = languageForMonaco(monacoId);
+  return l && serverActiveFor(monacoId) ? clients.get(l.id) : undefined;
+}
+
+/** Clients actifs (renommage de fichiers : chacun peut avoir des imports à corriger). */
+export const activeClients = () => [...clients.values()].filter((c) => c.running);
 
 /** Le serveur peut-il démarrer (copie gérée installée, ou serveur du système choisi et trouvé) ? */
 export function canStart(l: LanguageStatus): boolean {
@@ -147,6 +162,8 @@ function hostFor(lang: string) {
         }),
       ),
     clearDiagnostics: () => setLsp("problems", lang, undefined!),
+    applyEdit: (edit: LspWorkspaceEdit, title: string, preview: boolean) =>
+      applyEditBridge ? applyEditBridge(edit, title, preview) : Promise.resolve(false),
   };
 }
 

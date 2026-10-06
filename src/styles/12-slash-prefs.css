@@ -113,6 +113,9 @@
   border-color: color-mix(in srgb, #c4392c 50%, transparent);
 }
 
+.toast-action {
+  margin-left: 12px;
+}
 .toast.info {
   background: var(--bg-panel);
   border-color: var(--border-soft);

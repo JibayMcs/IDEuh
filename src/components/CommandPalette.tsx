@@ -40,6 +40,7 @@ import { openPreferences } from "./Preferences";
 import { openQuickOpen } from "./QuickOpen";
 import { focusSearch } from "./Search";
 import { openSymbolSearch } from "./SymbolSearch";
+import { undoLastRefactor } from "../lib/refactor/apply";
 import { dismissOnOutside } from "../lib/popover";
 
 interface Command {
@@ -97,6 +98,12 @@ function commands(): Command[] {
       shortcut: keyOf("symbol.search"),
       when: project,
       run: openSymbolSearch,
+    },
+    {
+      category: cat.file,
+      title: t("refactor.undoCommand"),
+      when: project,
+      run: () => void undoLastRefactor(),
     },
     {
       category: cat.file,

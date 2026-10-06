@@ -75,9 +75,5 @@
   "size": {
     "gb": "{n} Go",
     "mb": "{n} Mo"
-  },
-  "rename": {
-    "impossible": "Renommage impossible ici",
-    "nothing": "Rien à renommer ici"
   }
 }

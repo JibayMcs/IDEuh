@@ -76,6 +76,8 @@ interface State {
   toast: string | null;
   /** Les erreurs restent en rouge ; les confirmations (commit, push…) sont neutres. */
   toastKind: "error" | "info";
+  /** Bouton de la notification (ex. « Annuler » après un refactoring). */
+  toastAction: { label: string; run: () => void } | null;
 }
 
 export const [state, setState] = createStore<State>({
@@ -101,6 +103,7 @@ export const [state, setState] = createStore<State>({
   layout: loadLayout(),
   toast: null,
   toastKind: "error",
+  toastAction: null,
 });
 
 /** Tâche suivie, si son worktree existe encore. */
@@ -132,10 +135,15 @@ export const changeByPath = createRoot(() =>
 // ---------------------------------------------------------------------------
 
 let toastTimer: number | undefined;
-export function notify(message: string, kind: "error" | "info" = "error") {
-  setState({ toast: message, toastKind: kind });
+export function notify(
+  message: string,
+  kind: "error" | "info" = "error",
+  action: { label: string; run: () => void } | null = null,
+) {
+  setState({ toast: message, toastKind: kind, toastAction: action });
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => setState("toast", null), 5000);
+  // Un bouton laisse le temps de s'en servir.
+  toastTimer = window.setTimeout(() => setState("toast", null), action ? 10000 : 5000);
 }
 
 export function reportError(e: unknown) {

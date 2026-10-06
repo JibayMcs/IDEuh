@@ -44,6 +44,7 @@ import { activateFor, consumeUserIntent } from "../lib/lsp/manager";
 import { startTabDrag } from "../lib/drag";
 import FileIcon from "./FileIcon";
 import { type MenuItem, showContextMenu } from "./ContextMenu";
+import { renameSymbol } from "../lib/refactor/commands";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -111,6 +112,7 @@ export default function EditorArea() {
     });
     addClaudeAction(editor);
     addClaudeAction(diff);
+    addRenameAction(editor);
     // Analyse « à la demande » : un clic ou une frappe dans un fichier l'active (et la garde éveillée).
     for (const ed of [editor, diff.getModifiedEditor()]) {
       const touch = (what: string) => () =>
@@ -704,6 +706,19 @@ function tabMenu(e: MouseEvent, tab: Tab) {
     { label: t("common.actions.copyPath"), action: () => void navigator.clipboard.writeText(tab.path) },
     { label: t("common.actions.copyRelativePath"), action: () => void navigator.clipboard.writeText(rel) },
   ]);
+}
+
+/** Renommer le symbole (F2) : serveur de langage, ou renommage textuel avec aperçu. */
+function addRenameAction(ed: monaco.editor.IStandaloneCodeEditor) {
+  ed.addAction({
+    id: "ideuh.renameSymbol",
+    label: t("refactor.renameAction"),
+    keybindings: [monaco.KeyCode.F2],
+    precondition: "!editorReadonly",
+    contextMenuGroupId: "1_modification",
+    contextMenuOrder: 1,
+    run: (e) => void renameSymbol(e),
+  });
 }
 
 /**

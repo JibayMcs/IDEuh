@@ -4,6 +4,7 @@ import OrchestrateDialog from "./components/OrchestrateDialog";
 import RunReview from "./components/RunReview";
 import Preferences from "./components/Preferences";
 import QuickOpen from "./components/QuickOpen";
+import RefactorPreview from "./components/RefactorPreview";
 import CommandPalette from "./components/CommandPalette";
 import SymbolSearch from "./components/SymbolSearch";
 import TitleBar from "./components/TitleBar";
@@ -41,9 +42,24 @@ export default function App() {
       <QuickOpen />
       <SymbolSearch />
       <CommandPalette />
+      <RefactorPreview />
       <Show when={state.toast}>
         <div class="toast" classList={{ info: state.toastKind === "info" }} onClick={() => setState("toast", null)}>
           {state.toast}
+          <Show when={state.toastAction}>
+            {(action) => (
+              <button
+                class="toast-action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setState("toast", null);
+                  action().run();
+                }}
+              >
+                {action().label}
+              </button>
+            )}
+          </Show>
         </div>
       </Show>
     </div>
