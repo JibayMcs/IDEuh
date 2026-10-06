@@ -1,0 +1,262 @@
+//! Place disque et coût des tâches : dossier de build Rust partagé par les worktrees des
+//! agents (plafonné, vidé quand il dépasse la limite), journaux des agents purgés, et état
+//! des worktrees mis en cache pour la liste des tâches (recalculé seulement quand le watcher
+//! du projet voit leur contenu changer).
+
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use git2::{Repository, StatusOptions};
+
+use super::*;
+
+/// Dossier de build Rust commun aux worktrees, dans `.agent-worktrees/` (un slug de tâche
+/// ne commence jamais par un point).
+pub const SHARED_TARGET: &str = ".target";
+
+pub fn shared_target(root: &Path) -> PathBuf {
+    root.join(WORKTREES_DIR).join(SHARED_TARGET)
+}
+
+/// Projet Rust : `Cargo.toml` à la racine ou dans un sous-dossier direct (`src-tauri/`…).
+fn uses_cargo(root: &Path) -> bool {
+    root.join("Cargo.toml").is_file()
+        || std::fs::read_dir(root).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| !e.file_name().to_string_lossy().starts_with('.') && e.path().join("Cargo.toml").is_file())
+        })
+}
+
+/// Dossier de build partagé, s'il s'applique au projet (créé au besoin : le bac à sable de
+/// Claude ne peut ouvrir en écriture qu'un dossier existant).
+pub(crate) fn shared_target_for(root: &Path, cfg: &crate::settings::Tasks) -> Option<PathBuf> {
+    if !cfg.shared_build_dir || !uses_cargo(root) {
+        return None;
+    }
+    let dir = shared_target(root);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Environnement des builds lancés pour les tâches (gates, agents, sessions) : cache de
+/// compilation sccache et dossier de build Rust partagé.
+pub(crate) fn build_env(root: &Path, cfg: &crate::settings::Tasks) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(sccache) = find_in_path("sccache") {
+        env.push(("RUSTC_WRAPPER".to_string(), sccache.to_string_lossy().into_owned()));
+    }
+    if let Some(dir) = shared_target_for(root, cfg) {
+        env.push(("CARGO_TARGET_DIR".to_string(), dir.to_string_lossy().into_owned()));
+    }
+    env
+}
+
+// ---------------------------------------------------------------------------
+// Ménage
+// ---------------------------------------------------------------------------
+
+/// Place occupée par un dossier (blocs réellement alloués, liens physiques comptés une fois).
+pub fn disk_usage(dir: &Path) -> u64 {
+    let mut seen = HashSet::new();
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else if meta.nlink() < 2 || seen.insert((meta.dev(), meta.ino())) {
+                total += meta.blocks() * 512;
+            }
+        }
+    }
+    total
+}
+
+/// Un build tient le verrou de cargo sur un profil du dossier (`<profil>/.cargo-lock`).
+fn building(target: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(target) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let lock = e.path().join(".cargo-lock");
+        let Ok(file) = std::fs::File::open(&lock) else {
+            return false;
+        };
+        use std::os::fd::AsRawFd;
+        // SAFETY: descripteur valide le temps de l'appel ; verrou relâché aussitôt s'il est pris.
+        let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if free {
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+        !free
+    })
+}
+
+/// Vide le dossier de build partagé s'il dépasse la limite (et qu'aucun build ne tourne) ;
+/// renvoie la place libérée. Les tâches recompilent ensuite depuis le cache sccache.
+pub fn trim_shared_target(root: &Path, cfg: &crate::settings::Tasks) -> u64 {
+    if cfg.build_dir_max_gb == 0 {
+        return 0;
+    }
+    trim_over(&shared_target(root), u64::from(cfg.build_dir_max_gb) << 30)
+}
+
+fn trim_over(dir: &Path, limit: u64) -> u64 {
+    if !dir.is_dir() {
+        return 0;
+    }
+    let used = disk_usage(dir);
+    if used <= limit || building(dir) {
+        return 0;
+    }
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => used,
+        Err(e) => {
+            eprintln!("[ideuh] {} : {e}", dir.display());
+            0
+        }
+    }
+}
+
+/// Ménage à l'ouverture du projet (en arrière-plan) : journaux des graphes disparus ou trop
+/// anciens, dossier de build partagé au-delà de sa limite.
+pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
+    if !root.join(STATE_DIR).join("ideuh.db").exists() {
+        return;
+    }
+    if let Err(e) = crate::scheduler::cleanup_logs(root) {
+        eprintln!("[ideuh] journaux des agents : {e}");
+    }
+    let freed = trim_shared_target(root, &settings.tasks);
+    if freed > 0 {
+        eprintln!("[ideuh] dossier de build partagé vidé ({} Mio)", freed >> 20);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// État des worktrees (liste des tâches)
+// ---------------------------------------------------------------------------
+
+/// Fichiers non commités et empreinte d'un worktree.
+#[derive(Clone)]
+pub(crate) struct WorktreeState {
+    pub uncommitted: usize,
+    pub fingerprint: Option<String>,
+}
+
+struct Cached {
+    at: Instant,
+    state: WorktreeState,
+}
+
+/// Au-delà, l'état est recalculé même sans événement du watcher (filet de sécurité).
+const CACHE_TTL: Duration = Duration::from_secs(60);
+static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(Default::default);
+/// Projets dont le watcher signale les changements des worktrees : le cache n'est sûr que là.
+static WATCHED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+pub fn watching(root: &Path) {
+    WATCHED.lock().unwrap().insert(root.to_path_buf());
+}
+
+/// Le contenu du worktree a changé (`None` : tous les worktrees, quand Git bouge).
+pub fn invalidate(worktree: Option<&Path>) {
+    let mut cache = CACHE.lock().unwrap();
+    match worktree {
+        Some(w) => {
+            cache.remove(w);
+        }
+        None => cache.clear(),
+    }
+}
+
+fn compute(worktree: &Path) -> WorktreeState {
+    let uncommitted = Repository::open(worktree)
+        .ok()
+        .and_then(|wt| {
+            let mut opts = StatusOptions::new();
+            opts.include_untracked(true)
+                .recurse_untracked_dirs(false)
+                .include_ignored(false);
+            wt.statuses(Some(&mut opts)).ok().map(|s| s.len())
+        })
+        .unwrap_or(0);
+    WorktreeState {
+        uncommitted,
+        fingerprint: fingerprint(worktree),
+    }
+}
+
+/// État du worktree : calculé à chaque fois, sauf `cached` dans un projet surveillé.
+pub(crate) fn worktree_state(root: &Path, worktree: &Path, cached: bool) -> WorktreeState {
+    let use_cache = cached && WATCHED.lock().unwrap().contains(root);
+    if use_cache
+        && let Some(c) = CACHE.lock().unwrap().get(worktree)
+        && c.at.elapsed() < CACHE_TTL
+    {
+        return c.state.clone();
+    }
+    let state = compute(worktree);
+    CACHE.lock().unwrap().insert(
+        worktree.to_path_buf(),
+        Cached {
+            at: Instant::now(),
+            state: state.clone(),
+        },
+    );
+    state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_target_only_for_rust_projects() {
+        let root = std::env::temp_dir().join(format!("ideuh-storage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let cfg = crate::settings::Tasks::default();
+        assert!(build_env(&root, &cfg).iter().all(|(k, _)| k != "CARGO_TARGET_DIR"));
+        std::fs::write(root.join("app/Cargo.toml"), "").unwrap();
+        let env = build_env(&root, &cfg);
+        let dir = &env.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").unwrap().1;
+        assert!(Path::new(dir).is_dir() && dir.ends_with(".agent-worktrees/.target"));
+        let off = crate::settings::Tasks {
+            shared_build_dir: false,
+            ..Default::default()
+        };
+        assert!(build_env(&root, &off).iter().all(|(k, _)| k != "CARGO_TARGET_DIR"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trims_over_limit_unless_building() {
+        let root = std::env::temp_dir().join(format!("ideuh-trim-{}", uuid::Uuid::new_v4()));
+        let dir = shared_target(&root);
+        std::fs::create_dir_all(dir.join("debug")).unwrap();
+        std::fs::write(dir.join("debug/big"), vec![1u8; 2 << 20]).unwrap();
+        assert!(disk_usage(&dir) >= 2 << 20);
+        // Sous la limite : rien ne bouge ; limite 0 dans les réglages : jamais vidé.
+        assert_eq!(trim_over(&dir, 4 << 20), 0);
+        let unlimited = crate::settings::Tasks {
+            build_dir_max_gb: 0,
+            ..Default::default()
+        };
+        assert_eq!(trim_shared_target(&root, &unlimited), 0);
+        // Build en cours (verrou de cargo tenu) : on attend la fin.
+        let lock = std::fs::File::create(dir.join("debug/.cargo-lock")).unwrap();
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        assert_eq!(trim_over(&dir, 1 << 20), 0);
+        drop(lock);
+        assert!(trim_over(&dir, 1 << 20) >= 2 << 20);
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

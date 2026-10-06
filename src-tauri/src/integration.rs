@@ -362,7 +362,7 @@ fn process_item(
         gates::run_all(
             &run_cwd(&run_wt, &sub),
             &config.gates,
-            &crate::tasks::build_env(),
+            &crate::tasks::build_env(root, &settings.tasks),
             cancel,
             |_| {},
         )
@@ -660,9 +660,18 @@ fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status:
 }
 
 #[tauri::command]
-pub async fn run_merge(root: String, cleanup: bool, app: AppHandle) -> Result<String> {
+pub async fn run_merge(
+    root: String,
+    cleanup: bool,
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+) -> Result<String> {
     let root = guard::check(&app, &root)?;
-    let out = blocking(move || merge_run(&root, cleanup)).await;
+    let tasks = settings.get().tasks;
+    let r = root.clone();
+    let out = blocking(move || merge_run(&r, cleanup)).await;
+    // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
+    std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
     let _ = app.emit("tasks:queue", ());
     out
 }

@@ -9,6 +9,7 @@ import {
   settings,
   settingsPath,
 } from "../lib/settings";
+import { CLAUDE_MODELS } from "../lib/api";
 import { t } from "../lib/i18n";
 import { reportError, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
@@ -391,8 +392,25 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("tasks", "reviewModel", e.currentTarget.value)}
                 />
                 <datalist id="ideuh-review-models">
-                  <For each={["haiku", "sonnet", "opus", "fable"]}>{(m) => <option value={m} />}</For>
+                  <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
                 </datalist>
+              </Row>
+              <Row label={t("prefs.tasks.sharedBuildDir")} hint={t("prefs.tasks.sharedBuildDirHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.sharedBuildDir}
+                  onChange={(e) => setDraft("tasks", "sharedBuildDir", e.currentTarget.checked)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.buildDirMaxGb")} hint={t("prefs.tasks.buildDirMaxGbHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  max="500"
+                  value={draft.tasks.buildDirMaxGb}
+                  disabled={!draft.tasks.sharedBuildDir}
+                  onInput={(e) => setDraft("tasks", "buildDirMaxGb", num(e.currentTarget.value, 20))}
+                />
               </Row>
               <Show when={state.project}>
                 <div class="pref-block">

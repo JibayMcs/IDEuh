@@ -199,7 +199,7 @@ pub fn verify_with(
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
     let results = {
         let _slot = SLOTS.acquire(cfg.parallel_gates as usize);
-        gates::run_all(Path::new(&task.cwd), &all, &build_env(), &cancel, progress)
+        gates::run_all(Path::new(&task.cwd), &all, &build_env(root, cfg), &cancel, progress)
     };
     RUNNING.lock().unwrap().remove(id);
     let results = results?;
@@ -255,12 +255,6 @@ pub(crate) fn set_attempts(db: &Connection, id: &str, attempts: u32, needs_human
 }
 
 /// Environnement des gates : cache de compilation Rust partagé s'il est disponible.
-pub(crate) fn build_env() -> Vec<(String, String)> {
-    find_in_path("sccache")
-        .map(|p| vec![("RUSTC_WRAPPER".to_string(), p.to_string_lossy().into_owned())])
-        .unwrap_or_default()
-}
-
 /// Écrit un rapport (`gates`, `review`…) dans le worktree, hors Git, et renvoie son chemin
 /// tel que l'agent le voit (relatif au dossier de sa session quand c'est possible).
 pub(crate) fn save_report(task: &TaskInfo, kind: &str, content: &str) -> Result<PathBuf> {

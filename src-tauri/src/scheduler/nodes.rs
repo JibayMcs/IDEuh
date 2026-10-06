@@ -73,7 +73,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         crate::gates::run_all(
             &cwd,
             &gates,
-            &crate::tasks::build_env(),
+            &crate::tasks::build_env(&ctx.root, &ctx.settings.tasks),
             &crate::process::Cancel::new(),
             |g| ctx.activity(&node.id, format!("gate : {g}")),
         )?
@@ -227,7 +227,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let results = crate::gates::run_all(
         &cwd,
         &[gate],
-        &crate::tasks::build_env(),
+        &crate::tasks::build_env(&ctx.root, &ctx.settings.tasks),
         &crate::process::Cancel::new(),
         |_| {},
     )?;

@@ -229,6 +229,11 @@ pub struct Tasks {
     pub review: ReviewMode,
     /// Modèle du relecteur.
     pub review_model: String,
+    /// Builds Rust des tâches dans un dossier commun (`.agent-worktrees/.target`) plutôt
+    /// qu'un `target/` par worktree.
+    pub shared_build_dir: bool,
+    /// Taille au-delà de laquelle ce dossier est vidé (Gio, 0 = jamais).
+    pub build_dir_max_gb: u32,
 }
 
 impl Default for Tasks {
@@ -240,6 +245,8 @@ impl Default for Tasks {
             parallel_gates: 2,
             review: ReviewMode::Advisory,
             review_model: "sonnet".into(),
+            shared_build_dir: true,
+            build_dir_max_gb: 20,
         }
     }
 }
@@ -536,6 +543,10 @@ parallel_gates = {parallel_gates}
 #   "blocking" = automatique, les points bloquants ou majeurs repartent à l'agent
 review = "{review}"
 review_model = {review_model}
+# Builds Rust des tâches dans un dossier commun (.agent-worktrees/.target) au lieu d'un
+# target/ par worktree, vidé à l'ouverture du projet au-delà de build_dir_max_gb Gio (0 = jamais)
+shared_build_dir = {shared_build_dir}
+build_dir_max_gb = {build_dir_max_gb}
 
 [notifications]
 # Alertes de bureau : graphe terminé (on_done), échec (on_error), action attendue de votre
@@ -602,6 +613,8 @@ watch_exclude = [{excludes}]
             ReviewMode::Blocking => "blocking",
         },
         review_model = q(&s.tasks.review_model),
+        shared_build_dir = s.tasks.shared_build_dir,
+        build_dir_max_gb = s.tasks.build_dir_max_gb,
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",

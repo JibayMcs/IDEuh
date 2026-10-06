@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Delta, DiffOptions, Oid, Repository, StatusOptions};
+use git2::{BranchType, Delta, DiffOptions, Oid, Repository};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -29,7 +29,7 @@ pub const WORKTREES_DIR: &str = ".agent-worktrees";
 pub const STATE_DIR: &str = ".ideuh";
 const BRANCH_PREFIX: &str = "agent/";
 /// Rapports de vérification lus par l'agent, dans son worktree (exclus de Git).
-const REPORTS_DIR: &str = ".ideuh-reports";
+pub(crate) const REPORTS_DIR: &str = ".ideuh-reports";
 
 /// Niveau d'autonomie de la session Claude d'une tâche.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -135,10 +135,12 @@ pub struct GraphLink {
 }
 
 pub(crate) mod session;
+pub(crate) mod storage;
 pub(crate) mod verify;
 pub(crate) mod worktree;
 
 pub(crate) use session::*;
+pub(crate) use storage::build_env;
 pub(crate) use verify::*;
 pub(crate) use worktree::*;
 
@@ -346,10 +348,19 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
         .query_map([], read_row)
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?;
-    Ok(rows.iter().map(|row| info(&db, root, (&workdir, &sub), row)).collect())
+    Ok(rows
+        .iter()
+        .map(|row| task_info(&db, root, (&workdir, &sub), row, true))
+        .collect())
 }
 
-pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow) -> TaskInfo {
+/// État complet d'une tâche, recalculé (pour décider d'une action).
+pub(crate) fn info(db: &Connection, root: &Path, paths: (&Path, &Path), row: &TaskRow) -> TaskInfo {
+    task_info(db, root, paths, row, false)
+}
+
+/// `cached` : l'état du worktree peut venir du cache (liste affichée, voir storage.rs).
+fn task_info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow, cached: bool) -> TaskInfo {
     let worktree = root.join(WORKTREES_DIR).join(&row.slug);
     // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
     // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
@@ -359,14 +370,11 @@ pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path),
         worktree.join(sub)
     };
     let branch = format!("{BRANCH_PREFIX}{}", row.slug);
-    let (mut uncommitted, mut ahead, mut merged) = (0, 0, false);
-    if let Ok(wt) = Repository::open(&worktree) {
-        let mut opts = StatusOptions::new();
-        opts.include_untracked(true)
-            .recurse_untracked_dirs(false)
-            .include_ignored(false);
-        uncommitted = wt.statuses(Some(&mut opts)).map(|s| s.len()).unwrap_or(0);
-    }
+    let (mut ahead, mut merged) = (0, false);
+    let storage::WorktreeState {
+        uncommitted,
+        fingerprint: print,
+    } = storage::worktree_state(root, &worktree, cached);
     if let (Ok(repo), Ok(base)) = (Repository::open(workdir), Oid::from_str(&row.base_sha))
         && let Some(tip) = repo
             .find_branch(&branch, BranchType::Local)
@@ -378,7 +386,6 @@ pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path),
         merged = ahead > 0 && head.is_some_and(|h| h == tip || repo.graph_descendant_of(h, tip).unwrap_or(false));
     }
     let started = crate::conversations::transcript_path(&cwd, &row.session_id).is_some_and(|p| p.exists());
-    let print = fingerprint(&worktree);
     let verification = last_verification(db, &row.id).ok().flatten().map(|v| VerifySummary {
         at: v.at,
         passed: v.passed,

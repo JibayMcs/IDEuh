@@ -200,6 +200,7 @@ pub async fn graph_delete(root: String, id: i64, app: AppHandle) -> Result<()> {
         }
         db.execute("UPDATE graphs SET status = 'deleted' WHERE id = ?1", [id])
             .map_err(sql)?;
+        crate::scheduler::cleanup_logs(&root)?;
         Ok(())
     })
     .await

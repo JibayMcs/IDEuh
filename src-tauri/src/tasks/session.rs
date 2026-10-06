@@ -59,10 +59,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     if !task.started && !row.prompt.is_empty() {
         args.push(row.prompt.clone());
     }
-    let mut env = Vec::new();
-    if let Some(sccache) = find_in_path("sccache") {
-        env.push(("RUSTC_WRAPPER".to_string(), sccache.to_string_lossy().into_owned()));
-    }
+    let env = build_env(root, &settings.tasks);
     Ok(TaskLaunch {
         program: crate::conversations::claude_program(&settings.claude.binary)?,
         args,
@@ -99,8 +96,14 @@ pub(crate) fn agent_options(
     }
     // Hooks d'état (travaille / attend) et, en mode auto, bac à sable de Claude Code.
     let mut extra = crate::hooks::settings_value().unwrap_or_else(|| serde_json::json!({}));
+    // Dossier de build Rust partagé par les worktrees (hors de celui de la tâche).
+    let root = Path::new(&task.worktree).parent().and_then(Path::parent);
+    let shared = root.and_then(|r| storage::shared_target_for(r, &settings.tasks));
     if row.autonomy == Autonomy::Auto {
         extra["sandbox"] = serde_json::json!({ "enabled": true, "autoAllowBashIfSandboxed": true });
+        if let Some(dir) = &shared {
+            extra["sandbox"]["filesystem"] = serde_json::json!({ "allowWrite": [dir] });
+        }
     }
     args.extend(["--settings".to_string(), extra.to_string()]);
     let mut system = format!(
@@ -108,6 +111,13 @@ pub(crate) fn agent_options(
          Ne modifie rien en dehors de ce dossier.",
         row.title, task.worktree, task.branch
     );
+    if let Some(dir) = &shared {
+        system += &format!(
+            " Les builds Rust de toutes les tâches partagent le dossier {} (CARGO_TARGET_DIR) : \
+             les binaires compilés sont là, pas dans target/.",
+            dir.display()
+        );
+    }
     if extra_prompt.is_empty() {
         system += " Committe ton travail sur cette branche, avec des messages clairs, quand il est \
                    terminé : il sera ensuite fusionné dans le projet.";

@@ -37,6 +37,9 @@ export interface Settings {
     /** Relecture par un second Claude : jamais, à la demande, informative ou bloquante. */
     review: ReviewMode;
     reviewModel: string;
+    /** Builds Rust des tâches dans `.agent-worktrees/.target`, vidé au-delà de `buildDirMaxGb`. */
+    sharedBuildDir: boolean;
+    buildDirMaxGb: number;
   };
   /** Alertes de bureau : terminé, échec, action attendue ; seulement sans le focus. */
   notifications: { desktop: boolean; onDone: boolean; onError: boolean; onAction: boolean; onlyUnfocused: boolean };
@@ -86,6 +89,8 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     parallelGates: 2,
     review: "advisory",
     reviewModel: "sonnet",
+    sharedBuildDir: true,
+    buildDirMaxGb: 20,
   },
   notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
   files: { watchExclude: [] },

@@ -46,6 +46,10 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
     conversations::init(&root)?;
     let watchers = vec![watch_project(&app, &root)?, watch_claude_sessions(&app, &root)?];
     *state.watchers.lock().unwrap() = watchers;
+    crate::tasks::storage::watching(&root);
+    // Ménage (journaux des agents, dossier de build partagé), sans retarder l'ouverture.
+    let (r, settings) = (root.clone(), app.state::<crate::settings::SettingsState>().get());
+    std::thread::spawn(move || crate::tasks::storage::maintenance(&r, &settings));
     push_recent(&app, &root)?;
 
     Ok(ProjectInfo {
@@ -103,15 +107,36 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         if name.starts_with("worktrees/") || name.starts_with("refs/heads/agent/") {
                             tasks = true;
                         }
+                        if name.starts_with("worktrees/") {
+                            // Index ou HEAD d'un worktree : son état est à recalculer.
+                            crate::tasks::storage::invalidate(None);
+                        }
                         if STATE_FILES.contains(&name) || name.starts_with("refs") || name.starts_with("rebase-") {
                             git = true;
                         }
                         continue;
                     }
-                    if p.strip_prefix(&repo_root)
-                        .is_ok_and(|r| r.starts_with(crate::tasks::WORKTREES_DIR))
+                    if let Ok(inner) = p
+                        .strip_prefix(&repo_root)
+                        .and_then(|r| r.strip_prefix(crate::tasks::WORKTREES_DIR))
                     {
-                        tasks = true;
+                        // Travail d'un agent : seuls les fichiers suivis par Git comptent, pas
+                        // les sorties de build (target/, node_modules/…) ni le dossier partagé.
+                        let mut parts = inner.components();
+                        let Some(slug) = parts.next().map(|c| c.as_os_str().to_owned()) else {
+                            continue;
+                        };
+                        let rest = parts.as_path();
+                        let noise = slug == crate::tasks::storage::SHARED_TARGET
+                            || rest.starts_with(crate::tasks::REPORTS_DIR)
+                            || (!rest.as_os_str().is_empty()
+                                && repo.as_ref().is_some_and(|r| r.is_path_ignored(rest).unwrap_or(false)));
+                        if !noise {
+                            crate::tasks::storage::invalidate(Some(
+                                &repo_root.join(crate::tasks::WORKTREES_DIR).join(&slug),
+                            ));
+                            tasks = true;
+                        }
                         continue;
                     }
                     // Événements dans target/, node_modules/… : bruit pur pendant un build.

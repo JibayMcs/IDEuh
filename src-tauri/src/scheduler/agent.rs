@@ -271,7 +271,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (k, v) in crate::tasks::build_env() {
+    for (k, v) in crate::tasks::build_env(&ctx.root, &ctx.settings.tasks) {
         cmd.env(k, v);
     }
     if let Some(socket) = ctx.app.as_ref().and_then(|a| a.try_state::<crate::hooks::HookSocket>()) {
@@ -316,7 +316,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
         let _ = stderr.read_to_string(&mut s);
         s
     });
-    let log_dir = ctx.root.join(crate::tasks::STATE_DIR).join("logs");
+    let log_dir = logs_dir(&ctx.root);
     let _ = std::fs::create_dir_all(&log_dir);
     let mut log = std::fs::OpenOptions::new()
         .create(true)
@@ -385,6 +385,52 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
     }
 }
 
+/// Journaux gardés au plus ce temps après leur dernière écriture.
+const LOG_RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
+
+fn logs_dir(root: &Path) -> PathBuf {
+    root.join(crate::tasks::STATE_DIR).join("logs")
+}
+
+/// Graphe d'un journal `graph-<id>-<nœud>.jsonl`.
+fn log_graph(name: &str) -> Option<i64> {
+    name.strip_prefix("graph-")?.split('-').next()?.parse().ok()
+}
+
+/// Supprime les journaux des graphes supprimés, et ceux qui n'ont pas bougé depuis
+/// `LOG_RETENTION` (sauf graphe en cours). Renvoie le nombre de fichiers supprimés.
+pub fn cleanup_logs(root: &Path) -> Result<usize> {
+    let Ok(entries) = std::fs::read_dir(logs_dir(root)) else {
+        return Ok(0);
+    };
+    let db = open_db(root)?;
+    let live: HashMap<i64, GraphStatus> = db
+        .prepare("SELECT id, status FROM graphs WHERE status != 'deleted'")
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(sql)?;
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(graph) = log_graph(&name) else { continue };
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().unwrap_or_default() > LOG_RETENTION);
+        let stale = match live.get(&graph) {
+            None => true,
+            Some(GraphStatus::Running) => false,
+            Some(_) => old,
+        };
+        if stale && std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// Une étape du journal d'un agent, pour le détail du nœud.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -397,10 +443,7 @@ pub struct LogEntry {
 /// Journal des tours d'agent d'un nœud (`.ideuh/logs/graph-<id>-<nœud>.jsonl`), résumé :
 /// appels d'outils, messages, fins de tour. Les `limit` dernières étapes.
 pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec<LogEntry>> {
-    let path = root
-        .join(crate::tasks::STATE_DIR)
-        .join("logs")
-        .join(format!("graph-{graph}-{node}.jsonl"));
+    let path = logs_dir(root).join(format!("graph-{graph}-{node}.jsonl"));
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(vec![]);
     };
@@ -516,6 +559,32 @@ mod tests {
         };
         assert_eq!(explorations(&graph, &leaf), [("ex".to_string(), "rapport".to_string())]);
         assert!(first_prompt(&graph, &leaf).contains("## Exploration préalable : ex\nrapport"));
+    }
+
+    #[test]
+    fn cleans_logs_of_deleted_graphs() {
+        let root = std::env::temp_dir().join(format!("ideuh-logs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(logs_dir(&root)).unwrap();
+        let db = open_db(&root).unwrap();
+        for status in ["paused", "deleted"] {
+            db.execute(
+                "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', '', '', ?1, '{}', 0)",
+                [status],
+            )
+            .unwrap();
+        }
+        for name in ["graph-1-t1.jsonl", "graph-2-t1.jsonl", "graph-9-t1.jsonl", "notes.txt"] {
+            std::fs::write(logs_dir(&root).join(name), "{}").unwrap();
+        }
+        assert_eq!(cleanup_logs(&root).unwrap(), 2);
+        let mut left: Vec<String> = std::fs::read_dir(logs_dir(&root))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["graph-1-t1.jsonl", "notes.txt"]);
+        assert_eq!(log_graph("graph-12-a-b.jsonl"), Some(12));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
