@@ -28,6 +28,7 @@ git2 = { version = "0.21.0", default-features = false }
 toml = "1.1.6"
 trash = "5.2.9"
 ignore = "0.4.33"
+globset = "0.4.20"
 flate2 = "1.1.10"
 tar = "0.4.46"
 sha2 = "0.11.0"

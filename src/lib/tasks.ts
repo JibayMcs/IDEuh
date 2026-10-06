@@ -77,10 +77,21 @@ export async function createTask(task: NewTask): Promise<boolean> {
   }
 }
 
-/** Ouvre la session de la tâche et la suit : Git (branche, Modifications) porte sur son worktree. */
+/** États d'un nœud de graphe où son agent (sans interface) peut être en train de travailler. */
+const GRAPH_BUSY = ["running", "verifying", "repairing", "reviewing", "queued", "integrating"];
+/** La tâche est pilotée par l'orchestrateur, qui travaille dessus en ce moment. */
+export const graphBusy = (task: TaskInfo) => !!task.graph && GRAPH_BUSY.includes(task.graph.state);
+
+/** Ouvre la session de la tâche et la suit : Git (branche, Modifications) porte sur son worktree.
+ *  Une tâche sur laquelle l'orchestrateur travaille n'ouvre pas sa session (deux Claude sur une
+ *  même session) : on la suit seulement. */
 export function openTaskSession(task: TaskInfo) {
-  openClaude(task.sessionId);
   focusTask(task, true);
+  if (graphBusy(task)) {
+    notify(t("tasks.graphBusy", { title: task.title }), "info");
+    return;
+  }
+  openClaude(task.sessionId);
 }
 
 /**
@@ -136,6 +147,10 @@ export function openTaskDiff(task: TaskInfo, path: string, oldPath?: string | nu
 export async function mergeTask(task: TaskInfo) {
   const root = state.project?.root;
   if (!root) return;
+  if (graphBusy(task)) {
+    notify(t("tasks.graphBusy", { title: task.title }));
+    return;
+  }
   const working = claudeStatus[task.sessionId]?.activity === "working";
   const ok = await ask(
     t(working ? "tasks.merge.confirmWorking" : "tasks.merge.confirm", {
@@ -174,6 +189,10 @@ function closeTaskViews(task: TaskInfo) {
 export async function removeTask(task: TaskInfo) {
   const root = state.project?.root;
   if (!root) return;
+  if (graphBusy(task)) {
+    notify(t("tasks.graphBusy", { title: task.title }));
+    return;
+  }
   const unmerged = task.uncommitted > 0 || (task.ahead > 0 && !task.merged);
   const ok = await ask(
     unmerged
@@ -292,7 +311,8 @@ export async function editGates() {
 listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
   if (payload.event !== "Stop" || !settings.tasks.autoVerify) return;
   const task = taskBySession(payload.sessionId);
-  if (task?.exists) void verifyTask(task, { auto: true, repair: settings.tasks.autoRepair });
+  // Tâche d'un graphe : l'ordonnanceur vérifie et répare lui-même.
+  if (task?.exists && !task.graph) void verifyTask(task, { auto: true, repair: settings.tasks.autoRepair });
 });
 
 // ---------------------------------------------------------------------------

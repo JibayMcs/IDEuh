@@ -183,6 +183,8 @@ export interface TaskInfo {
   needsHuman: boolean;
   verification: VerifySummary | null;
   review: ReviewSummary | null;
+  /** Graphe de l'orchestrateur qui pilote la tâche (son agent tourne sans interface). */
+  graph: { graphId: number; nodeId: string; state: NodeState } | null;
 }
 
 export type NodeKind = "agent" | "shell" | "human";
@@ -481,6 +483,13 @@ export const api = {
   graphSetConfig: (root: string, id: number, config: GraphConfig) =>
     invoke<void>("graph_set_config", { root, id, config }),
   graphDelete: (root: string, id: number) => invoke<void>("graph_delete", { root, id }),
+  graphRun: (root: string, id: number) => invoke<void>("graph_run", { root, id }),
+  graphPause: (root: string, id: number) => invoke<void>("graph_pause", { root, id }),
+  graphCancel: (root: string, id: number) => invoke<void>("graph_cancel", { root, id }),
+  graphNodeLog: (root: string, id: number, node: string) =>
+    invoke<{ kind: "tool" | "text" | "result" | "error"; text: string }[]>("graph_node_log", { root, id, node }),
+  graphNodeAction: (root: string, id: number, node: string, action: "retry" | "done" | "skip") =>
+    invoke<void>("graph_node_action", { root, id, node, action }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
 };

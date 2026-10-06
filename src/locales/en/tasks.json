@@ -34,7 +34,8 @@
     "commits_one": "{count} commit",
     "commits_other": "{count} commits",
     "uncommitted_one": "{count} uncommitted file",
-    "uncommitted_other": "{count} uncommitted files"
+    "uncommitted_other": "{count} uncommitted files",
+    "graph": "Driven by the orchestrator: node {node} ({state}). Click: open the graph."
   },
   "actions": {
     "session": "Open Claude session",
@@ -146,5 +147,6 @@
       "failed": "failed",
       "blocked": "blocking review"
     }
-  }
+  },
+  "graphBusy": "\"{title}\" is driven by the orchestrator, which is working on it: its session can be opened once the node stops (following its changes)."
 }

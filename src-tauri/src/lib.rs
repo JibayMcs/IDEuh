@@ -15,6 +15,7 @@ mod project;
 mod pty;
 mod review;
 mod reviewer;
+mod scheduler;
 mod search;
 mod settings;
 mod tasks;
@@ -142,6 +143,11 @@ pub fn run() {
             orchestrator::graph_get,
             orchestrator::graph_set_config,
             orchestrator::graph_delete,
+            scheduler::graph_run,
+            scheduler::graph_pause,
+            scheduler::graph_cancel,
+            scheduler::graph_node_action,
+            scheduler::graph_node_log,
             integration::task_enqueue,
             integration::task_dequeue,
             integration::run_status,
@@ -163,6 +169,7 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 app.state::<pty::PtyManager>().kill_all();
                 app.state::<lsp::LspManager>().kill_all();
+                scheduler::shutdown();
                 if let Some(socket) = app.try_state::<hooks::HookSocket>() {
                     let _ = std::fs::remove_file(&socket.0);
                 }

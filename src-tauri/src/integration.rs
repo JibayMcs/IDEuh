@@ -254,6 +254,8 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
         let Some(task_id) = next_queued(&db, run.id)? else {
             return Ok(());
         };
+        let lock = run_lock(root);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = process_item(root, &db, &run, &task_id, settings, cancel, changed) {
             set_item(&db, run.id, &task_id, "failed", Some(&e.to_string()))?;
         }
@@ -387,7 +389,7 @@ fn has_queued(root: &Path) -> bool {
 
 /// Lance le traitement de la file s'il ne tourne pas déjà. Le thread ne s'arrête qu'après
 /// avoir vérifié, sous le verrou, qu'aucune tâche n'a été ajoutée entre-temps.
-fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
+pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
     let worker = {
         let mut workers = WORKERS.lock().unwrap();
         if workers.contains_key(&root) {
@@ -663,7 +665,14 @@ pub async fn run_abandon(root: String, app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn run_item_message(root: String, id: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
-    blocking(move || {
+    blocking(move || item_message(&root, &id)).await
+}
+
+/// Message pour l'agent d'une tâche en conflit ou en échec dans la file (rapport écrit dans
+/// son worktree).
+pub fn item_message(root: &Path, id: &str) -> Result<String> {
+    let (root, id) = (root.to_path_buf(), id.to_string());
+    {
         let (workdir, sub) = repo_paths(&root)?;
         let db = open_db(&root)?;
         let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
@@ -701,8 +710,36 @@ pub async fn run_item_message(root: String, id: String, app: AppHandle) -> Resul
             run.branch,
             run.branch
         ))
-    })
-    .await
+    }
+}
+
+/// État de la tâche dans la file du run ouvert (`queued`, `integrated`, `conflict`…).
+pub fn item_status(root: &Path, task_id: &str) -> Result<Option<String>> {
+    let db = open_db(root)?;
+    let Some(run) = open_run(&db)? else { return Ok(None) };
+    db.query_row(
+        "SELECT status FROM run_items WHERE run_id = ?1 AND task_id = ?2",
+        params![run.id, task_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(sql)
+}
+
+/// Branche et dossier de travail du run ouvert, créé au besoin depuis la branche courante.
+pub fn open_or_create(root: &Path) -> Result<(String, PathBuf)> {
+    let (workdir, sub) = repo_paths(root)?;
+    let db = open_db(root)?;
+    let run = ensure_run(root, &db, &workdir, &sub)?;
+    Ok((run.branch, run_cwd(&run_worktree(root, run.number), &sub)))
+}
+
+/// Verrou du worktree du run : une seule opération à la fois (fusion d'une tâche ou commande
+/// d'un nœud shell de l'orchestrateur).
+static RUN_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+
+pub fn run_lock(root: &Path) -> Arc<Mutex<()>> {
+    RUN_LOCKS.lock().unwrap().entry(root.to_path_buf()).or_default().clone()
 }
 
 #[cfg(test)]

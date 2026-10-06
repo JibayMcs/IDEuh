@@ -126,6 +126,16 @@ pub struct TaskInfo {
     pub needs_human: bool,
     pub verification: Option<VerifySummary>,
     pub review: Option<crate::reviewer::ReviewSummary>,
+    /// Graphe de l'orchestrateur qui pilote la tâche, et son nœud (état compris).
+    pub graph: Option<GraphLink>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphLink {
+    pub graph_id: i64,
+    pub node_id: String,
+    pub state: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -560,6 +570,21 @@ pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path),
         current: print.as_ref().is_some_and(|f| *f == v.fingerprint),
     });
     let review = crate::reviewer::summary(db, &row.id, print.as_deref());
+    let graph = db
+        .query_row(
+            "SELECT graph_id, node_id, state FROM graph_nodes WHERE task_id = ?1",
+            [&row.id],
+            |r| {
+                Ok(GraphLink {
+                    graph_id: r.get(0)?,
+                    node_id: r.get(1)?,
+                    state: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
     TaskInfo {
         id: row.id.clone(),
         slug: row.slug.clone(),
@@ -583,6 +608,7 @@ pub(crate) fn info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path),
         needs_human: row.needs_human,
         verification,
         review,
+        graph,
     }
 }
 
@@ -770,6 +796,19 @@ pub fn verify(
     cfg: &crate::settings::Tasks,
     progress: impl FnMut(&str),
 ) -> Result<VerifyOutcome> {
+    verify_with(root, id, opts, cfg, &[], progress)
+}
+
+/// Comme [`verify`], avec des vérifications propres à la tâche après celles du projet
+/// (commandes prévues par le Planner).
+pub fn verify_with(
+    root: &Path,
+    id: &str,
+    opts: &VerifyOptions,
+    cfg: &crate::settings::Tasks,
+    extra: &[gates::Gate],
+    progress: impl FnMut(&str),
+) -> Result<VerifyOutcome> {
     let (workdir, sub) = repo_paths(root)?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
@@ -798,12 +837,13 @@ pub fn verify(
         });
     }
 
-    let config = gates::load(root)?;
+    let mut all = gates::load(root)?.gates;
+    all.extend_from_slice(extra);
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
     let results = {
         let _slot = SLOTS.acquire(cfg.parallel_gates as usize);
-        gates::run_all(Path::new(&task.cwd), &config.gates, &build_env(), &cancel, progress)
+        gates::run_all(Path::new(&task.cwd), &all, &build_env(), &cancel, progress)
     };
     RUNNING.lock().unwrap().remove(id);
     let results = results?;
@@ -1004,31 +1044,8 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     } else {
         vec!["--session-id".to_string(), row.session_id.clone()]
     };
-    if let Some(model) = &row.model {
-        args.extend(["--model".to_string(), model.clone()]);
-    }
-    let bypass = row.autonomy == Autonomy::Bypass;
-    args.extend(settings.claude.launch_args(bypass)?);
-    match row.autonomy {
-        Autonomy::Auto => args.extend(["--permission-mode".into(), "auto".into()]),
-        Autonomy::Edits => args.extend(["--permission-mode".into(), "acceptEdits".into()]),
-        Autonomy::Bypass => {}
-    }
-    // Hooks d'état (travaille / attend) et, en mode auto, bac à sable de Claude Code.
-    let mut extra = crate::hooks::settings_value().unwrap_or_else(|| serde_json::json!({}));
-    if row.autonomy == Autonomy::Auto {
-        extra["sandbox"] = serde_json::json!({ "enabled": true, "autoAllowBashIfSandboxed": true });
-    }
-    args.extend(["--settings".to_string(), extra.to_string()]);
-    args.extend([
-        "--append-system-prompt".to_string(),
-        format!(
-            "Tu travailles sur la tâche IDEuh « {} », dans un worktree Git dédié ({}) sur la branche {}. \
-             Ne modifie rien en dehors de ce dossier. Committe ton travail sur cette branche, avec des \
-             messages clairs, quand il est terminé : il sera ensuite fusionné dans le projet.",
-            row.title, task.worktree, task.branch
-        ),
-    ]);
+    let (options, bypass) = agent_options(&row, &task, settings, "", false)?;
+    args.extend(options);
     // Première ouverture : la consigne part comme premier message de la session.
     if !task.started && !row.prompt.is_empty() {
         args.push(row.prompt.clone());
@@ -1044,6 +1061,52 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         env,
         bypass,
     })
+}
+
+/// Options de Claude pour l'agent d'une tâche (modèle, autonomie, hooks, consigne système),
+/// communes à la session interactive et à l'agent sans interface de l'orchestrateur.
+/// `extra_prompt` complète la consigne système (critères d'acceptation…). `headless` :
+/// agent sans interface, personne pour accorder une permission.
+pub(crate) fn agent_options(
+    row: &TaskRow,
+    task: &TaskInfo,
+    settings: &crate::settings::Settings,
+    extra_prompt: &str,
+    headless: bool,
+) -> Result<(Vec<String>, bool)> {
+    let mut args = Vec::new();
+    if let Some(model) = &row.model {
+        args.extend(["--model".to_string(), model.clone()]);
+    }
+    let bypass = row.autonomy == Autonomy::Bypass;
+    args.extend(settings.claude.launch_args(bypass)?);
+    match row.autonomy {
+        // Sans interface, le mode auto refuse les écritures qu'il ne sait pas juger : les
+        // modifications sont acceptées (dans le worktree), les commandes passent par le bac à sable.
+        Autonomy::Auto if headless => args.extend(["--permission-mode".into(), "acceptEdits".into()]),
+        Autonomy::Auto => args.extend(["--permission-mode".into(), "auto".into()]),
+        Autonomy::Edits => args.extend(["--permission-mode".into(), "acceptEdits".into()]),
+        Autonomy::Bypass => {}
+    }
+    // Hooks d'état (travaille / attend) et, en mode auto, bac à sable de Claude Code.
+    let mut extra = crate::hooks::settings_value().unwrap_or_else(|| serde_json::json!({}));
+    if row.autonomy == Autonomy::Auto {
+        extra["sandbox"] = serde_json::json!({ "enabled": true, "autoAllowBashIfSandboxed": true });
+    }
+    args.extend(["--settings".to_string(), extra.to_string()]);
+    let mut system = format!(
+        "Tu travailles sur la tâche IDEuh « {} », dans un worktree Git dédié ({}) sur la branche {}. \
+         Ne modifie rien en dehors de ce dossier.",
+        row.title, task.worktree, task.branch
+    );
+    if extra_prompt.is_empty() {
+        system += " Committe ton travail sur cette branche, avec des messages clairs, quand il est \
+                   terminé : il sera ensuite fusionné dans le projet.";
+    } else {
+        system = format!("{system}\n\n{extra_prompt}");
+    }
+    args.extend(["--append-system-prompt".to_string(), system]);
+    Ok((args, bypass))
 }
 
 // ---------------------------------------------------------------------------

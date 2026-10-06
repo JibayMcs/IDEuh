@@ -395,6 +395,13 @@ pub struct GraphNode {
     pub task_id: Option<String>,
 }
 
+impl std::ops::Deref for GraphNode {
+    type Target = PlannedTask;
+    fn deref(&self) -> &PlannedTask {
+        &self.task
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Graph {
@@ -592,6 +599,7 @@ pub fn list_graphs(root: &Path) -> Result<Vec<GraphSummary>> {
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return Ok(vec![]);
     }
+    crate::scheduler::recover(root)?;
     let db = open_db(root)?;
     let mut stmt = db
         .prepare(
@@ -664,6 +672,7 @@ pub async fn graph_list(root: String, app: AppHandle) -> Result<Vec<GraphSummary
 pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
+        crate::scheduler::recover(&root)?;
         let graph = load_graph(&open_db(&root)?, id)?;
         let errors = if graph.status == "draft" {
             validate(&Plan {

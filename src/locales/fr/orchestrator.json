@@ -64,7 +64,8 @@
     "depends": "Dépend de",
     "paths": "Fichiers prévus",
     "locks": "Verrous",
-    "command": "Commande"
+    "command": "Commande",
+    "log": "Journal de l'agent ({count})"
   },
   "config": {
     "agentModel": "Modèle des agents",
@@ -79,5 +80,24 @@
     "auto": "Les agents enchaînent seuls, commandes dans le bac à sable de Claude Code",
     "edits": "Modifications acceptées, commandes refusées (sans terminal pour demander l'accord)",
     "bypass": "Aucune restriction (options du mode Bypass)"
+  },
+  "run": "Exécuter le graphe approuvé",
+  "resume": "Reprendre",
+  "pause": "Pause",
+  "cancel": "Annuler l'exécution",
+  "cancelConfirm": "Annuler l'exécution ? Les agents en cours sont arrêtés ; les tâches et la branche d'intégration restent.",
+  "progress": "{merged}/{total} intégrées · {active} en cours · {blocked} à vous",
+  "node": {
+    "done": "C'est fait",
+    "retry": "Relancer",
+    "markDone": "Valider tel quel",
+    "doneHint": "Considérer ce nœud comme terminé (ses dépendants partent)",
+    "skip": "Ignorer",
+    "skipHint": "Passer ce nœud : ses dépendants partent sans lui",
+    "follow": "Suivre la tâche",
+    "followHint": "Modifications, branche et historique sur le worktree de la tâche",
+    "session": "Ouvrir la session",
+    "sessionHint": "Reprendre la session de l'agent dans un onglet Claude",
+    "sessionBusy": "L'agent travaille : sa session s'ouvrira une fois le nœud arrêté"
   }
 }

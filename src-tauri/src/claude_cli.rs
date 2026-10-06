@@ -166,9 +166,14 @@ pub fn parse_usage(text: &str) -> Usage {
 #[tauri::command]
 pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -> Result<Usage> {
     let binary = settings.get().claude.binary;
-    blocking(move || {
+    blocking(move || read_usage(&binary)).await
+}
+
+/// Lecture du quota (bloquante, ≈ 1 s).
+pub fn read_usage(binary: &str) -> Result<Usage> {
+    {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let mut cmd = claude_command(&binary, &home);
+        let mut cmd = claude_command(binary, &home);
         cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
             .args(["--strict-mcp-config", "--setting-sources", ""]);
         let out = Run::new("claude /usage", Duration::from_secs(30)).exec(cmd)?.stdout;
@@ -190,8 +195,7 @@ pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -
             )));
         }
         Ok(usage)
-    })
-    .await
+    }
 }
 
 // ---------------------------------------------------------------------------

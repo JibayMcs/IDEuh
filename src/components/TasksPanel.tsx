@@ -25,6 +25,7 @@ import {
   openTaskTerminal,
   removeTask,
   requestRepair,
+  graphBusy,
   retryTask,
   reviewRun,
   reviewTask,
@@ -441,6 +442,7 @@ function ReviewDetails(props: { task: TaskInfo }) {
 /** Peut entrer dans la file d'intégration : du travail, et pas déjà en file ni intégrée. */
 const canEnqueue = (task: TaskInfo) =>
   task.exists &&
+  !graphBusy(task) &&
   !task.merged &&
   (task.ahead > 0 || task.uncommitted > 0) &&
   !["queued", "merging", "verifying", "integrated"].includes(runItemOf(task.id)?.status ?? "");
@@ -658,6 +660,20 @@ function TaskCard(props: { task: TaskInfo }) {
             </Show>
             <Show when={task().model}>
               <span class="task-stat">{task().model}</span>
+            </Show>
+            <Show when={task().graph}>
+              {(g) => (
+                <span
+                  class="task-stat graph-badge"
+                  title={t("tasks.card.graph", { node: g().nodeId, state: t(`orchestrator.state.${g().state}`) })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openGraph(g().graphId);
+                  }}
+                >
+                  ◇ {g().nodeId} · {t(`orchestrator.state.${g().state}`)}
+                </span>
+              )}
             </Show>
             <VerifyBadge task={task()} onClick={() => setShowVerify(!showVerify())} />
             <ReviewBadge task={task()} onClick={() => setShowReview(!showReview())} />

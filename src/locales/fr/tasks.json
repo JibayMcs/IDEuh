@@ -34,7 +34,8 @@
     "commits_one": "{count} commit",
     "commits_other": "{count} commits",
     "uncommitted_one": "{count} fichier non commité",
-    "uncommitted_other": "{count} fichiers non commités"
+    "uncommitted_other": "{count} fichiers non commités",
+    "graph": "Pilotée par l'orchestrateur : nœud {node} ({state}). Clic : ouvrir le graphe."
   },
   "actions": {
     "session": "Ouvrir la session Claude",
@@ -146,5 +147,6 @@
       "failed": "échec",
       "blocked": "relecture bloquante"
     }
-  }
+  },
+  "graphBusy": "« {title} » est pilotée par l'orchestrateur, qui y travaille : sa session s'ouvrira une fois le nœud arrêté (suivi des modifications activé)."
 }

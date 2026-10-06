@@ -3,11 +3,13 @@
 // onglet de l'éditeur, approuvé puis exécuté par l'ordonnanceur du backend.
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
+import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type GraphConfig, type Planned } from "./api";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
+import { scheduleTasksRefresh } from "./tasks";
 
 /** Graphes chargés, par identifiant (graphe et problèmes de son plan). */
 export const [graphs, setGraphs] = createStore<Record<number, Planned>>({});
@@ -121,3 +123,58 @@ export { dialogOpen as orchestrateOpen };
 /** Ouvre la saisie des objectifs (Ctrl+Maj+O). */
 export const openOrchestrate = () => setDialogOpen(true);
 export const closeOrchestrate = () => setDialogOpen(false);
+
+// ---------------------------------------------------------------------------
+// Exécution (ordonnanceur du backend)
+// ---------------------------------------------------------------------------
+
+/** Dernière activité de chaque agent en cours (« Edit math.ts », « gate : tests »…). */
+export const [activity, setActivity] = createStore<Record<string, string | undefined>>({});
+const activityKey = (graph: number, node: string) => `${graph}:${node}`;
+export const nodeActivity = (graph: number, node: string) => activity[activityKey(graph, node)];
+
+listen<{ graphId: number; nodeId: string; text: string }>("graph:activity", ({ payload }) =>
+  setActivity(activityKey(payload.graphId, payload.nodeId), payload.text),
+);
+
+const reloadTimers = new Map<number, number>();
+listen<{ graphId: number }>("graph:changed", ({ payload }) => {
+  const id = payload.graphId;
+  clearTimeout(reloadTimers.get(id));
+  reloadTimers.set(
+    id,
+    window.setTimeout(() => {
+      if (graphs[id]) void loadGraph(id);
+      void refreshGraphs();
+      scheduleTasksRefresh(200);
+    }, 150),
+  );
+});
+
+async function graphCall(run: (root: string) => Promise<void>, id: number) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    await run(root);
+  } catch (e) {
+    reportError(e);
+  }
+  await loadGraph(id);
+  await refreshGraphs();
+}
+
+export const runGraph = (id: number) => graphCall((root) => api.graphRun(root, id), id);
+export const pauseGraph = (id: number) => graphCall((root) => api.graphPause(root, id), id);
+
+export async function cancelGraph(id: number) {
+  const ok = await ask(t("orchestrator.cancelConfirm"), {
+    title: t("orchestrator.title"),
+    kind: "warning",
+    okLabel: t("orchestrator.cancel"),
+    cancelLabel: t("common.actions.close"),
+  });
+  if (ok) await graphCall((root) => api.graphCancel(root, id), id);
+}
+
+export const nodeAction = (id: number, node: string, action: "retry" | "done" | "skip") =>
+  graphCall((root) => api.graphNodeAction(root, id, node, action), id);

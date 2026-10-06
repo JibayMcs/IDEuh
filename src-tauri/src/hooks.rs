@@ -14,6 +14,16 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 pub const SOCKET_ENV: &str = "IDEUH_HOOK_SOCKET";
+/// Motifs de chemins (JSON, relatifs au dossier de la session) qu'un agent de l'orchestrateur
+/// ne doit pas modifier : zones verrouillées par d'autres tâches en cours.
+pub const DENY_ENV: &str = "IDEUH_DENY_PATHS";
+/// Outils qui écrivent un fichier, et le champ qui porte son chemin.
+const WRITE_TOOLS: [(&str, &str); 4] = [
+    ("Edit", "file_path"),
+    ("MultiEdit", "file_path"),
+    ("Write", "file_path"),
+    ("NotebookEdit", "notebook_path"),
+];
 
 /// Événements suivis. `PreToolUse` sert à repasser en « travaille » après une permission accordée.
 const EVENTS: [&str; 6] = [
@@ -118,11 +128,48 @@ fn parse_input(input: &str) -> Option<HookEvent> {
     })
 }
 
+/// Écriture refusée (verrou d'une autre tâche) : raison à rendre à Claude, sinon `None`.
+fn denied_write(input: &str, deny: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(input).ok()?;
+    if v["hook_event_name"] != "PreToolUse" {
+        return None;
+    }
+    let field = WRITE_TOOLS.iter().find(|(t, _)| v["tool_name"] == *t)?.1;
+    let path = std::path::Path::new(v["tool_input"][field].as_str()?);
+    let cwd = std::path::Path::new(v["cwd"].as_str().unwrap_or(""));
+    let rel = path.strip_prefix(cwd).unwrap_or(path);
+    let patterns: Vec<String> = serde_json::from_str(deny).ok()?;
+    let mut builder = globset::GlobSetBuilder::new();
+    for p in &patterns {
+        builder.add(globset::Glob::new(p).ok()?);
+    }
+    let set = builder.build().ok()?;
+    let hit = set.matches(rel).first().map(|&i| patterns[i].clone())?;
+    Some(format!(
+        "« {} » est verrouillé par une autre tâche en cours ({hit}) : ne le modifie pas. Si c'est \
+         indispensable, termine ton travail sans ce fichier et explique-le dans ta réponse finale.",
+        rel.display()
+    ))
+}
+
 /// Point d'entrée de `ideuh --hook`. N'écrit rien sur stdout (pour certains événements,
-/// Claude l'ajouterait au contexte) et sort toujours en succès pour ne jamais bloquer Claude.
+/// Claude l'ajouterait au contexte) sauf pour refuser une écriture verrouillée, et sort
+/// toujours en succès pour ne jamais bloquer Claude.
 pub fn relay() {
     let mut input = String::new();
     let _ = std::io::stdin().take(16 * 1024 * 1024).read_to_string(&mut input);
+    if let Ok(deny) = std::env::var(DENY_ENV)
+        && let Some(reason) = denied_write(&input, &deny)
+    {
+        let decision = serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        });
+        println!("{decision}");
+    }
     let (Some(event), Some(path)) = (parse_input(&input), std::env::var_os(SOCKET_ENV)) else {
         return;
     };
@@ -148,6 +195,23 @@ mod tests {
         assert_eq!(e.event, "Notification");
         assert_eq!(e.message.as_deref(), Some("Claude needs your permission to use Bash"));
         assert!(parse_input("pas du json").is_none());
+    }
+
+    #[test]
+    fn denies_writes_in_locked_paths() {
+        let input = |tool: &str, path: &str| {
+            serde_json::json!({
+                "session_id": "s", "cwd": "/wt", "hook_event_name": "PreToolUse",
+                "tool_name": tool, "tool_input": { "file_path": path }
+            })
+            .to_string()
+        };
+        let deny = r#"["src/api/**", "package.json"]"#;
+        assert!(denied_write(&input("Edit", "/wt/src/api/user.ts"), deny).is_some());
+        assert!(denied_write(&input("Write", "/wt/package.json"), deny).is_some());
+        assert!(denied_write(&input("Edit", "/wt/src/ui/page.ts"), deny).is_none());
+        // Lecture : jamais refusée.
+        assert!(denied_write(&input("Read", "/wt/package.json"), deny).is_none());
     }
 
     #[test]

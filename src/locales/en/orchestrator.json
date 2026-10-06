@@ -64,7 +64,8 @@
     "depends": "Depends on",
     "paths": "Planned files",
     "locks": "Locks",
-    "command": "Command"
+    "command": "Command",
+    "log": "Agent log ({count})"
   },
   "config": {
     "agentModel": "Agent model",
@@ -79,5 +80,24 @@
     "auto": "Agents work on their own, commands in the Claude Code sandbox",
     "edits": "Edits accepted, commands denied (no terminal to ask for approval)",
     "bypass": "No restrictions (Bypass mode options)"
+  },
+  "run": "Run the approved graph",
+  "resume": "Resume",
+  "pause": "Pause",
+  "cancel": "Cancel the run",
+  "cancelConfirm": "Cancel the run? Running agents are stopped; tasks and the integration branch stay.",
+  "progress": "{merged}/{total} integrated · {active} running · {blocked} your call",
+  "node": {
+    "done": "Done",
+    "retry": "Retry",
+    "markDone": "Accept as is",
+    "doneHint": "Consider this node finished (its dependents start)",
+    "skip": "Skip",
+    "skipHint": "Skip this node: its dependents start without it",
+    "follow": "Follow the task",
+    "followHint": "Changes, branch and history on the task's worktree",
+    "session": "Open the session",
+    "sessionHint": "Resume the agent's session in a Claude tab",
+    "sessionBusy": "The agent is working: its session can be opened once the node stops"
   }
 }

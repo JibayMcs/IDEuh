@@ -41,7 +41,7 @@ fn enabled() -> bool {
 }
 
 impl Gate {
-    fn new(name: &str, command: &str, dir: &str) -> Self {
+    pub fn new(name: &str, command: &str, dir: &str) -> Self {
         Self {
             name: name.into(),
             command: command.into(),

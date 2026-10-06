@@ -331,3 +331,64 @@
 .graph-detail-list code {
   font: 11px var(--mono);
 }
+.graph-node-activity {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font: 11px var(--mono);
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-node.state-running,
+.graph-node.state-repairing {
+  border-color: var(--accent);
+}
+.graph-node.state-blocked {
+  border-color: var(--danger);
+}
+.graph-node.state-merged {
+  opacity: 0.75;
+}
+.graph-progress {
+  font-size: 12px;
+}
+.graph-node-message {
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+  font-size: 12px;
+}
+.graph-details .verify-actions {
+  padding: 6px 0;
+}
+.graph-log summary {
+  cursor: pointer;
+}
+.graph-log-lines {
+  margin-top: 4px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  background: var(--bg);
+  font: 11px/1.45 var(--mono);
+}
+.graph-log-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.graph-log-line.log-tool {
+  color: var(--text-dim);
+}
+.graph-log-line.log-result {
+  color: var(--git-added);
+}
+.graph-log-line.log-error {
+  color: var(--danger);
+}
+.graph-log-line.log-text {
+  padding: 2px 0;
+}

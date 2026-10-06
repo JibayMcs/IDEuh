@@ -1762,6 +1762,7 @@ dependencies = [
  "dirs",
  "flate2",
  "git2",
+ "globset",
  "hex",
  "ignore",
  "libc",

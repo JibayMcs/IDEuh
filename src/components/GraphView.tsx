@@ -1,16 +1,40 @@
-import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
-import type { Autonomy, GraphNode } from "../lib/api";
+import { createEffect, createMemo, createResource, createSignal, For, on, onMount, Show } from "solid-js";
+import { api, type Autonomy, type GraphNode } from "../lib/api";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../lib/graphLayout";
 import { t } from "../lib/i18n";
-import { deleteGraph, graphs, loadGraph, planning, replanGraph, setGraphConfig } from "../lib/orchestrator";
+import {
+  cancelGraph,
+  deleteGraph,
+  graphs,
+  loadGraph,
+  nodeAction,
+  nodeActivity,
+  pauseGraph,
+  planning,
+  replanGraph,
+  runGraph,
+  setGraphConfig,
+} from "../lib/orchestrator";
+import { state } from "../lib/store";
+import { focusTask, openTaskSession } from "../lib/tasks";
+import { openRunReview } from "./RunReview";
 
 const KIND_ICON = { agent: "✳", shell: "›_", human: "⚑" } as const;
 const AUTONOMIES: Autonomy[] = ["auto", "edits", "bypass"];
 const MODELS = ["opus", "sonnet", "haiku", "fable"];
+/** États où un fil de l'ordonnanceur travaille sur le nœud. */
+const ACTIVE = ["running", "verifying", "repairing", "reviewing", "queued", "integrating"];
 
 /** Carte d'un nœud de tâche. */
-function NodeCard(props: { node: GraphNode; selected: boolean; onSelect: () => void; defaultModel: string }) {
+function NodeCard(props: {
+  graph: number;
+  node: GraphNode;
+  selected: boolean;
+  onSelect: () => void;
+  defaultModel: string;
+}) {
   const n = () => props.node;
+  const live = () => (ACTIVE.includes(n().state) ? nodeActivity(props.graph, n().id) : undefined);
   return (
     <div
       class={`graph-node kind-${n().kind} state-${n().state} risk-${n().risk}`}
@@ -25,6 +49,11 @@ function NodeCard(props: { node: GraphNode; selected: boolean; onSelect: () => v
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
       </div>
       <div class="graph-node-title">{n().title}</div>
+      <Show when={live()}>
+        <div class="graph-node-activity" title={live()}>
+          <span class="spin" /> {live()}
+        </div>
+      </Show>
       <div class="graph-node-foot">
         <Show when={n().kind === "agent"}>
           <span>{n().model ?? props.defaultModel}</span>
@@ -49,9 +78,47 @@ function NodeCard(props: { node: GraphNode; selected: boolean; onSelect: () => v
   );
 }
 
+/** Journal de l'agent du nœud (outils appelés, messages, fins de tour), rechargé quand son
+ *  état change. Déplié tant que l'agent travaille. */
+function NodeLog(props: { graph: number; node: GraphNode }) {
+  const [log] = createResource(
+    () => ({
+      id: props.node.id,
+      key: `${props.node.state}:${props.node.attempts}:${nodeActivity(props.graph, props.node.id) ?? ""}`,
+    }),
+    ({ id }) => api.graphNodeLog(state.project!.root, props.graph, id).catch(() => []),
+  );
+  let box!: HTMLDivElement;
+  createEffect(
+    on(
+      () => log.latest?.length,
+      () => requestAnimationFrame(() => box && (box.scrollTop = box.scrollHeight)),
+    ),
+  );
+  return (
+    <Show when={log.latest?.length}>
+      <details class="graph-log" open={ACTIVE.includes(props.node.state)}>
+        <summary class="graph-detail-label">{t("orchestrator.detail.log", { count: log.latest!.length })}</summary>
+        <div class="graph-log-lines" ref={box}>
+          <For each={log.latest}>
+            {(e) => (
+              <div class={`graph-log-line log-${e.kind}`}>
+                {e.kind === "tool" ? "› " : e.kind === "text" ? "" : "■ "}
+                {e.text}
+              </div>
+            )}
+          </For>
+        </div>
+      </details>
+    </Show>
+  );
+}
+
 /** Détail du nœud sélectionné : consigne, critères, chemins, verrous, dépendances. */
-function NodeDetails(props: { node: GraphNode; onClose: () => void }) {
+function NodeDetails(props: { graph: number; node: GraphNode; onClose: () => void }) {
   const n = () => props.node;
+  const task = () => state.tasks.find((x) => x.id === n().taskId);
+  const active = () => ACTIVE.includes(n().state);
   const List = (p: { title: string; items: string[]; code?: boolean }) => (
     <Show when={p.items.length}>
       <div class="graph-detail-label">{p.title}</div>
@@ -75,14 +142,56 @@ function NodeDetails(props: { node: GraphNode; onClose: () => void }) {
         {t(`orchestrator.state.${n().state}`)}
       </div>
       <Show when={n().message}>
-        <div class="banner">{n().message}</div>
+        <div class="banner graph-node-message">{n().message}</div>
       </Show>
+      <Show when={active() && nodeActivity(props.graph, n().id)}>
+        <div class="graph-node-activity">
+          <span class="spin" /> {nodeActivity(props.graph, n().id)}
+        </div>
+      </Show>
+      <div class="verify-actions">
+        <Show when={n().state === "blocked" && n().kind === "human"}>
+          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
+            {t("orchestrator.node.done")}
+          </button>
+        </Show>
+        <Show when={n().state === "blocked" && n().kind !== "human"}>
+          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "retry")}>
+            {t("orchestrator.node.retry")}
+          </button>
+          <button onClick={() => void nodeAction(props.graph, n().id, "done")} title={t("orchestrator.node.doneHint")}>
+            {t("orchestrator.node.markDone")}
+          </button>
+        </Show>
+        <Show when={["blocked", "pending", "ready"].includes(n().state)}>
+          <button onClick={() => void nodeAction(props.graph, n().id, "skip")} title={t("orchestrator.node.skipHint")}>
+            {t("orchestrator.node.skip")}
+          </button>
+        </Show>
+        <Show when={task()}>
+          {(tk) => (
+            <>
+              <button onClick={() => focusTask(tk(), true)} title={t("orchestrator.node.followHint")}>
+                {t("orchestrator.node.follow")}
+              </button>
+              <button
+                disabled={active()}
+                title={active() ? t("orchestrator.node.sessionBusy") : t("orchestrator.node.sessionHint")}
+                onClick={() => openTaskSession(tk())}
+              >
+                {t("orchestrator.node.session")}
+              </button>
+            </>
+          )}
+        </Show>
+      </div>
       <Show when={n().command}>
         <div class="graph-detail-label">{t("orchestrator.detail.command")}</div>
         <pre class="gate-output">{n().command}</pre>
       </Show>
       <div class="graph-detail-label">{t("orchestrator.detail.goal")}</div>
       <div class="graph-detail-goal">{n().goal}</div>
+      <NodeLog graph={props.graph} node={n()} />
       <List title={t("orchestrator.detail.acceptance")} items={n().acceptance} />
       <List title={t("orchestrator.detail.checks")} items={n().checks} code />
       <List title={t("orchestrator.detail.depends")} items={n().depends} code />
@@ -98,6 +207,7 @@ function NodeDetails(props: { node: GraphNode; onClose: () => void }) {
 
 /** Zone du graphe : déplacement au glisser, zoom à la molette, « Ajuster » pour tout voir. */
 function Canvas(props: {
+  graphId: number;
   nodes: GraphNode[];
   selected: string | null;
   onSelect: (id: string | null) => void;
@@ -192,6 +302,7 @@ function Canvas(props: {
               >
                 {(node) => (
                   <NodeCard
+                    graph={props.graphId}
                     node={node()}
                     selected={props.selected === node().id}
                     onSelect={() => props.onSelect(node().id)}
@@ -237,9 +348,45 @@ export default function GraphView(props: { id: number }) {
                 {t("orchestrator.replan")}
               </button>
             </Show>
-            <button class="danger-btn" onClick={() => void deleteGraph(props.id)}>
-              {t("common.actions.delete")}
-            </button>
+            <Show when={g().status === "running"}>
+              <button onClick={() => void pauseGraph(props.id)}>{t("orchestrator.pause")}</button>
+            </Show>
+            <Show when={g().status === "running" || g().status === "paused"}>
+              <button class="danger-btn" onClick={() => void cancelGraph(props.id)}>
+                {t("orchestrator.cancel")}
+              </button>
+            </Show>
+            <Show when={g().status === "draft" || g().status === "paused"}>
+              <button
+                class="primary"
+                disabled={!!data()!.errors.length || !!planning()}
+                title={data()!.errors.length ? t("orchestrator.invalid") : undefined}
+                onClick={() => void runGraph(props.id)}
+              >
+                {draft() ? t("orchestrator.run") : t("orchestrator.resume")}
+              </button>
+            </Show>
+            <Show when={g().status === "done" && state.run}>
+              <button class="primary" onClick={openRunReview}>
+                {t("tasks.run.review")}
+              </button>
+            </Show>
+            <Show when={g().status !== "running"}>
+              <button class="danger-btn" onClick={() => void deleteGraph(props.id)}>
+                {t("common.actions.delete")}
+              </button>
+            </Show>
+          </div>
+          <Show when={g().message}>
+            <div class="banner">{g().message}</div>
+          </Show>
+          <div class="graph-progress tree-dim">
+            {t("orchestrator.progress", {
+              merged: g().nodes.filter((n) => n.state === "merged" || n.state === "skipped").length,
+              total: g().nodes.length,
+              active: g().nodes.filter((n) => ACTIVE.includes(n.state)).length,
+              blocked: g().nodes.filter((n) => n.state === "blocked").length,
+            })}
           </div>
           <div class="graph-summary">{g().summary}</div>
           <details class="graph-objective">
@@ -342,13 +489,16 @@ export default function GraphView(props: { id: number }) {
         </header>
         <div class="graph-body">
           <Canvas
+            graphId={props.id}
             nodes={g().nodes}
             selected={selected()}
             onSelect={setSelected}
             defaultModel={config().agentModel}
             objective={g().objective}
           />
-          <Show when={node()}>{(n) => <NodeDetails node={n()} onClose={() => setSelected(null)} />}</Show>
+          <Show when={node()}>
+            {(n) => <NodeDetails graph={props.id} node={n()} onClose={() => setSelected(null)} />}
+          </Show>
         </div>
       </div>
     </Show>
