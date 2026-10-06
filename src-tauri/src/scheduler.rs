@@ -25,21 +25,10 @@ use crate::alerts::AlertKind;
 use crate::error::{Error, Result, blocking};
 use crate::gates::Gate;
 use crate::guard;
-use crate::orchestrator::{Graph, GraphNode, LockMode, NodeKind, Plan, load_graph, validate};
+use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, NodeState, Plan, load_graph, validate};
 use crate::settings::{ReviewMode, Settings, SettingsState};
 use crate::tasks::{NewTask, TaskInfo, find, info, open_db, repo_paths, sql};
 
-/// États d'un nœud qui occupent une place (un fil est en cours pour lui).
-const ACTIVE: [&str; 6] = [
-    "running",
-    "verifying",
-    "repairing",
-    "reviewing",
-    "queued",
-    "integrating",
-];
-/// États qui libèrent les dépendants.
-const DONE: [&str; 2] = ["merged", "skipped"];
 const TURN_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const TICK: Duration = Duration::from_secs(2);
@@ -138,14 +127,14 @@ impl Ctx {
         }
     }
 
-    fn set(&self, node: &str, state: &str, message: Option<&str>) -> Result<()> {
+    fn set(&self, node: &str, state: NodeState, message: Option<&str>) -> Result<()> {
         let db = self.db()?;
         db.execute(
             "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
             params![state, message, self.graph, node],
         )
         .map_err(sql)?;
-        log_event(&db, self.graph, Some(node), state, message.unwrap_or(""))?;
+        log_event(&db, self.graph, Some(node), state.as_str(), message.unwrap_or(""))?;
         self.changed();
         Ok(())
     }
@@ -162,7 +151,7 @@ impl Ctx {
 
     /// Nœud arrêté en attente de l'utilisateur (décision, validation, ou échec) : alerte.
     fn block(&self, node: &str, kind: AlertKind, message: &str) -> Result<()> {
-        self.set(node, "blocked", Some(message))?;
+        self.set(node, NodeState::Blocked, Some(message))?;
         let graph = self.graph()?;
         let title = graph
             .nodes
@@ -199,13 +188,13 @@ impl Ctx {
             if self.runner.cancelled.load(Ordering::SeqCst) {
                 return Err(Error::msg("annulé"));
             }
-            let status: String = self
+            let status: GraphStatus = self
                 .db()?
                 .query_row("SELECT status FROM graphs WHERE id = ?1", [self.graph], |r| r.get(0))
                 .map_err(sql)?;
-            match status.as_str() {
-                "running" if !self.runner.quota_paused.load(Ordering::SeqCst) => return Ok(()),
-                "running" | "paused" => std::thread::sleep(TICK),
+            match status {
+                GraphStatus::Running if !self.runner.quota_paused.load(Ordering::SeqCst) => return Ok(()),
+                GraphStatus::Running | GraphStatus::Paused => std::thread::sleep(TICK),
                 _ => return Err(Error::msg("annulé")),
             }
         }
@@ -221,13 +210,13 @@ fn log_event(db: &Connection, graph: i64, node: Option<&str>, kind: &str, text: 
     Ok(())
 }
 
-fn set_status(db: &Connection, graph: i64, status: &str, message: Option<&str>) -> Result<()> {
+fn set_status(db: &Connection, graph: i64, status: GraphStatus, message: Option<&str>) -> Result<()> {
     db.execute(
         "UPDATE graphs SET status = ?1, message = ?2 WHERE id = ?3",
         params![status, message, graph],
     )
     .map_err(sql)?;
-    log_event(db, graph, None, status, message.unwrap_or(""))
+    log_event(db, graph, None, status.as_str(), message.unwrap_or(""))
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +261,7 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
     graph
         .nodes
         .iter()
-        .filter(|n| n.id != node && ACTIVE.contains(&n.state.as_str()))
+        .filter(|n| n.id != node && n.state.is_active())
         .flat_map(|n| n.locks.iter())
         .filter(|l| l.mode == LockMode::Exclusive && !own.iter().any(|o| overlap(o, &l.pattern)))
         .map(|l| l.pattern.clone())
@@ -287,7 +276,10 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
-    if matches!(graph.status.as_str(), "done" | "cancelled" | "deleted") {
+    if matches!(
+        graph.status,
+        GraphStatus::Done | GraphStatus::Cancelled | GraphStatus::Deleted
+    ) {
         return Err(Error::msg("ce graphe est terminé"));
     }
     let errors = validate(&Plan {
@@ -300,7 +292,7 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     }
     // Branche d'intégration : les tâches partent de son état (et donc du travail de leurs dépendances).
     crate::integration::open_or_create(root)?;
-    set_status(&db, id, "running", None)?;
+    set_status(&db, id, GraphStatus::Running, None)?;
     let runner = runner(root, id);
     runner.stop.store(false, Ordering::SeqCst);
     runner.cancelled.store(false, Ordering::SeqCst);
@@ -320,7 +312,7 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
             if let Err(e) = schedule(&ctx) {
                 eprintln!("[ideuh] graphe {} : {e}", ctx.graph);
                 if let Ok(db) = ctx.db() {
-                    let _ = set_status(&db, ctx.graph, "paused", Some(&e.to_string()));
+                    let _ = set_status(&db, ctx.graph, GraphStatus::Paused, Some(&e.to_string()));
                 }
             }
             ctx.runner.scheduling.store(false, Ordering::SeqCst);
@@ -339,7 +331,9 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         }
         let db = ctx.db()?;
         let graph = load_graph(&db, ctx.graph)?;
-        if graph.status != "running" && !(graph.status == "paused" && ctx.runner.quota_paused.load(Ordering::SeqCst)) {
+        if graph.status != GraphStatus::Running
+            && !(graph.status == GraphStatus::Paused && ctx.runner.quota_paused.load(Ordering::SeqCst))
+        {
             return Ok(());
         }
 
@@ -347,15 +341,15 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         let done: HashSet<&str> = graph
             .nodes
             .iter()
-            .filter(|n| DONE.contains(&n.state.as_str()))
+            .filter(|n| n.state.is_done())
             .map(|n| n.id.as_str())
             .collect();
         let mut changed = false;
         for n in &graph.nodes {
-            if n.state == "pending" && n.depends.iter().all(|d| done.contains(d.as_str())) {
+            if n.state == NodeState::Pending && n.depends.iter().all(|d| done.contains(d.as_str())) {
                 db.execute(
-                    "UPDATE graph_nodes SET state = 'ready' WHERE graph_id = ?1 AND node_id = ?2",
-                    params![ctx.graph, n.id],
+                    "UPDATE graph_nodes SET state = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                    params![NodeState::Ready, ctx.graph, n.id],
                 )
                 .map_err(sql)?;
                 changed = true;
@@ -365,11 +359,11 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             ctx.changed();
             continue;
         }
-        if graph.nodes.iter().all(|n| DONE.contains(&n.state.as_str())) {
+        if graph.nodes.iter().all(|n| n.state.is_done()) {
             set_status(
                 &db,
                 ctx.graph,
-                "done",
+                GraphStatus::Done,
                 Some("Toutes les tâches sont intégrées : relisez puis fusionnez le run."),
             )?;
             ctx.changed();
@@ -385,7 +379,7 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         let busy = graph
             .nodes
             .iter()
-            .any(|n| n.state == "ready" || ACTIVE.contains(&n.state.as_str()));
+            .any(|n| n.state == NodeState::Ready || n.state.is_active());
         let every = if ctx.runner.quota_paused.load(Ordering::SeqCst) {
             300
         } else {
@@ -402,12 +396,12 @@ fn schedule(ctx: &Ctx) -> Result<()> {
                         "Quota Claude à {worst} % (seuil {} %) : pause, reprise automatique quand il redescend.",
                         graph.config.pause_at
                     );
-                    set_status(&db, ctx.graph, "paused", Some(&msg))?;
+                    set_status(&db, ctx.graph, GraphStatus::Paused, Some(&msg))?;
                     ctx.changed();
                     ctx.alert(AlertKind::Action, &format!("IDEuh : pause ({})", graph.title), &msg);
                 } else if worst < graph.config.pause_at && paused {
                     ctx.runner.quota_paused.store(false, Ordering::SeqCst);
-                    set_status(&db, ctx.graph, "running", None)?;
+                    set_status(&db, ctx.graph, GraphStatus::Running, None)?;
                     ctx.changed();
                 }
             }
@@ -424,7 +418,7 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         };
         let mut slots = (graph.config.parallelism.max(1) as usize).saturating_sub(active.len());
         let mut started: Vec<&GraphNode> = Vec::new();
-        for n in graph.nodes.iter().filter(|n| n.state == "ready") {
+        for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
             if slots == 0 {
                 break;
             }
@@ -501,7 +495,7 @@ fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
             };
             ctx.alert(AlertKind::Action, &format!("IDEuh : {}", graph.title), message);
             ctx.set_output(id, message)?;
-            ctx.set(id, "merged", None)
+            ctx.set(id, NodeState::Merged, None)
         }
         NodeKind::Shell => run_shell(ctx, &node),
         NodeKind::Check => run_check(ctx, &node),
@@ -514,7 +508,7 @@ fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
 /// Jalon de vérification : commandes du nœud (sinon gates du projet) sur l'état intégré.
 fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
-    ctx.set(&node.id, "verifying", None)?;
+    ctx.set(&node.id, NodeState::Verifying, None)?;
     let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
     let gates: Vec<Gate> = if node.checks.is_empty() {
         crate::gates::load(&ctx.root)?.gates
@@ -540,7 +534,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
     let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
     if failed.is_empty() {
-        ctx.set(&node.id, "merged", None)
+        ctx.set(&node.id, NodeState::Merged, None)
     } else {
         ctx.block(
             &node.id,
@@ -553,13 +547,13 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
 /// Relecture de tout le travail intégré (diff du run depuis sa base), en lecture seule.
 fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
-    ctx.set(&node.id, "reviewing", None)?;
+    ctx.set(&node.id, NodeState::Reviewing, None)?;
     crate::integration::open_or_create(&ctx.root)?;
     let run = crate::integration::run_info(&ctx.root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
     if diff.trim().is_empty() {
         ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
-        return ctx.set(&node.id, "merged", None);
+        return ctx.set(&node.id, NodeState::Merged, None);
     }
     let cwd = Path::new(&run.cwd);
     let consigne = if node.goal.trim().is_empty() {
@@ -588,7 +582,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     let review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key)?;
     ctx.set_output(&node.id, &crate::reviewer::report_text(&node.title, &review))?;
     if review.approved() {
-        ctx.set(&node.id, "merged", None)
+        ctx.set(&node.id, NodeState::Merged, None)
     } else {
         let n = review
             .findings
@@ -608,7 +602,7 @@ const EXPLORE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// Exploration en lecture seule de l'état intégré : rapport transmis aux nœuds dépendants.
 fn run_explore(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
-    ctx.set(&node.id, "running", None)?;
+    ctx.set(&node.id, NodeState::Running, None)?;
     let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
     let question = if node.goal.trim().is_empty() {
         node.title.as_str()
@@ -645,7 +639,7 @@ complet, pas de spéculation.
         Err(e) => return ctx.block(&node.id, AlertKind::Error, &format!("Exploration en échec : {e}")),
     };
     ctx.set_output(&node.id, &text)?;
-    ctx.set(&node.id, "merged", None)
+    ctx.set(&node.id, NodeState::Merged, None)
 }
 
 /// Rapports d'exploration des ancêtres du nœud, à joindre à la consigne de son agent.
@@ -673,7 +667,7 @@ fn explorations(graph: &Graph, node: &GraphNode) -> Vec<(String, String)> {
 /// Nœud shell : commande dans le worktree du run, résultat commité sur la branche d'intégration.
 fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
-    ctx.set(&node.id, "running", None)?;
+    ctx.set(&node.id, NodeState::Running, None)?;
     let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -709,7 +703,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         let msg = format!("Commande : {}", node.title);
         crate::git_cli::git(&cwd, &["commit", "-q", "-m", &msg], lc)?;
     }
-    ctx.set(&node.id, "merged", None)
+    ctx.set(&node.id, NodeState::Merged, None)
 }
 
 /// Consigne complète de l'agent : objectif, critères, fichiers prévus, vérifications, et les
@@ -779,7 +773,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
 
     let (_, task) = task_of(ctx, &task_id)?;
     if !task.started {
-        ctx.set(&node.id, "running", None)?;
+        ctx.set(&node.id, NodeState::Running, None)?;
         agent_turn(ctx, &node.id, &task_id, &first_prompt(graph, node))?;
     }
     let checks: Vec<Gate> = node
@@ -792,7 +786,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
 
     loop {
         // Gates (et vérifications propres au nœud) dans le worktree de la tâche.
-        ctx.set(&node.id, "verifying", None)?;
+        ctx.set(&node.id, NodeState::Verifying, None)?;
         let opts = crate::tasks::VerifyOptions {
             auto: false,
             repair: true,
@@ -822,7 +816,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
 
         // Relecture.
         if matches!(review, ReviewMode::Advisory | ReviewMode::Blocking) {
-            ctx.set(&node.id, "reviewing", None)?;
+            ctx.set(&node.id, NodeState::Reviewing, None)?;
             let opts = crate::reviewer::ReviewOptions {
                 auto: true,
                 repair: review == ReviewMode::Blocking,
@@ -840,7 +834,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         }
 
         // File d'intégration.
-        ctx.set(&node.id, "queued", None)?;
+        ctx.set(&node.id, NodeState::Queued, None)?;
         crate::integration::enqueue(&ctx.root, &task_id)?;
         if let Some(app) = &ctx.app {
             crate::integration::spawn_worker(app.clone(), ctx.root.clone(), ctx.settings.clone());
@@ -852,10 +846,11 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
             if ctx.runner.cancelled.load(Ordering::SeqCst) {
                 return Err(Error::msg("annulé"));
             }
-            match crate::integration::item_status(&ctx.root, &task_id)?.as_deref() {
-                Some("integrated") => break None,
-                Some("merging" | "verifying") => {
-                    let state: String = ctx
+            use crate::integration::ItemStatus;
+            match crate::integration::item_status(&ctx.root, &task_id)? {
+                Some(ItemStatus::Integrated) => break None,
+                Some(ItemStatus::Merging | ItemStatus::Verifying) => {
+                    let state: NodeState = ctx
                         .db()?
                         .query_row(
                             "SELECT state FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
@@ -863,18 +858,18 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
                             |r| r.get(0),
                         )
                         .map_err(sql)?;
-                    if state != "integrating" {
-                        ctx.set(&node.id, "integrating", None)?;
+                    if state != NodeState::Integrating {
+                        ctx.set(&node.id, NodeState::Integrating, None)?;
                     }
                 }
-                Some("queued") => {}
+                Some(ItemStatus::Queued) => {}
                 Some(_) => break Some(crate::integration::item_message(&ctx.root, &task_id)?),
                 None => return ctx.block(&node.id, AlertKind::Error, "Tâche absente de la file d'intégration"),
             }
             std::thread::sleep(TICK);
         };
         match outcome {
-            None => return ctx.set(&node.id, "merged", None),
+            None => return ctx.set(&node.id, NodeState::Merged, None),
             Some(message) => {
                 // Conflit ou échec sur l'état intégré : l'agent intègre le run et corrige.
                 let (row, _) = task_of(ctx, &task_id)?;
@@ -905,7 +900,7 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
             params![row.attempts, ctx.graph, node],
         )
         .map_err(sql)?;
-    ctx.set(node, "repairing", Some(message))?;
+    ctx.set(node, NodeState::Repairing, Some(message))?;
     agent_turn(ctx, node, task_id, message).map(|_| ())
 }
 
@@ -1175,6 +1170,18 @@ pub async fn graph_node_log(root: String, id: i64, node: String, app: AppHandle)
 // Reprise après fermeture d'IDEuh, commandes
 // ---------------------------------------------------------------------------
 
+/// Requête remettant à « prête » les nœuds d'un graphe (`?1`) dont le fil a été interrompu.
+fn interrupt_sql() -> String {
+    format!(
+        "UPDATE graph_nodes SET state = 'ready' WHERE graph_id = ?1 AND state IN ({})",
+        NodeState::ACTIVE
+            .iter()
+            .map(|s| format!("'{s}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
 /// Graphes « en cours » sans exécution (IDEuh fermé entre-temps) : mis en pause, leurs nœuds
 /// interrompus reviennent à « prête » (ils reprendront par une vérification de leur travail).
 pub fn recover(root: &Path) -> Result<()> {
@@ -1190,23 +1197,15 @@ pub fn recover(root: &Path) -> Result<()> {
         if existing_runner(root, id).is_some() {
             continue;
         }
-        let interrupted = db
-            .execute(
-                &format!(
-                    "UPDATE graph_nodes SET state = 'ready' WHERE graph_id = ?1 AND state IN ({})",
-                    ACTIVE.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ")
-                ),
-                [id],
-            )
-            .map_err(sql)?;
-        let status: String = db
+        let interrupted = db.execute(&interrupt_sql(), [id]).map_err(sql)?;
+        let status: GraphStatus = db
             .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
             .map_err(sql)?;
-        if status == "running" || interrupted > 0 {
+        if status == GraphStatus::Running || interrupted > 0 {
             set_status(
                 &db,
                 id,
-                "paused",
+                GraphStatus::Paused,
                 Some("Exécution interrompue (IDEuh fermé) : reprenez quand vous voulez."),
             )?;
         }
@@ -1237,7 +1236,7 @@ pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
         set_status(
             &open_db(&r)?,
             id,
-            "paused",
+            GraphStatus::Paused,
             Some("En pause : aucun nouveau tour d'agent ne démarre."),
         )
     })
@@ -1261,25 +1260,30 @@ pub async fn graph_cancel(root: String, id: i64, app: AppHandle) -> Result<()> {
             }
         }
         let db = open_db(&r)?;
-        db.execute(
-            &format!(
-                "UPDATE graph_nodes SET state = 'ready' WHERE graph_id = ?1 AND state IN ({})",
-                ACTIVE.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ")
-            ),
-            [id],
-        )
-        .map_err(sql)?;
-        set_status(&db, id, "cancelled", Some("Exécution annulée."))
+        db.execute(&interrupt_sql(), [id]).map_err(sql)?;
+        set_status(&db, id, GraphStatus::Cancelled, Some("Exécution annulée."))
     })
     .await?;
     let _ = app.emit("graph:changed", Changed { graph_id: id });
     Ok(())
 }
 
-/// Décision sur un nœud : `retry` (nouvelle série de tentatives), `done` (action humaine
-/// faite, ou travail validé à la main), `skip` (ignoré : ses dépendants peuvent partir).
+crate::sql_enum::sql_enum! {
+    /// Décision de l'utilisateur sur un nœud arrêté.
+    pub enum NodeAction {
+        /// Nouvelle série de tentatives.
+        Retry = "retry",
+        /// Action humaine faite, ou travail validé à la main.
+        Done = "done",
+        /// Ignoré : ses dépendants peuvent partir.
+        Skip = "skip",
+        /// Refusé : ses dépendants restent bloqués.
+        Reject = "reject",
+    }
+}
+
 #[tauri::command]
-pub async fn graph_node_action(root: String, id: i64, node: String, action: String, app: AppHandle) -> Result<()> {
+pub async fn graph_node_action(root: String, id: i64, node: String, action: NodeAction, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     let r = root.clone();
     blocking(move || {
@@ -1289,8 +1293,8 @@ pub async fn graph_node_action(root: String, id: i64, node: String, action: Stri
         let db = open_db(&r)?;
         let graph = load_graph(&db, id)?;
         let n = node_of(&graph, &node)?;
-        let state = match action.as_str() {
-            "retry" => {
+        let state = match action {
+            NodeAction::Retry => {
                 if let Some(t) = &n.task_id {
                     crate::tasks::set_attempts(&db, t, 0, false)?;
                 }
@@ -1299,19 +1303,18 @@ pub async fn graph_node_action(root: String, id: i64, node: String, action: Stri
                     params![id, node],
                 )
                 .map_err(sql)?;
-                "ready"
+                NodeState::Ready
             }
-            "done" => "merged",
-            "skip" => "skipped",
-            "reject" => "failed",
-            _ => return Err(Error::msg("action inconnue")),
+            NodeAction::Done => NodeState::Merged,
+            NodeAction::Skip => NodeState::Skipped,
+            NodeAction::Reject => NodeState::Failed,
         };
         db.execute(
             "UPDATE graph_nodes SET state = ?1, message = NULL WHERE graph_id = ?2 AND node_id = ?3",
             params![state, id, node],
         )
         .map_err(sql)?;
-        log_event(&db, id, Some(&node), &action, "décision de l'utilisateur")
+        log_event(&db, id, Some(&node), action.as_str(), "décision de l'utilisateur")
     })
     .await?;
     let _ = app.emit("graph:changed", Changed { graph_id: id });
@@ -1345,7 +1348,7 @@ mod tests {
                 risk: Risk::Low,
             },
             model: None,
-            state: "ready".into(),
+            state: NodeState::Ready,
             attempts: 0,
             message: None,
             task_id: None,
@@ -1373,37 +1376,35 @@ mod tests {
     #[test]
     fn denies_only_zones_of_running_nodes() {
         use LockMode::*;
-        let graph = |states: [&str; 3]| Graph {
+        use NodeState::*;
+        let graph = |states: [NodeState; 3]| Graph {
             id: 1,
             title: String::new(),
             objective: String::new(),
             summary: String::new(),
-            status: "running".into(),
+            status: GraphStatus::Running,
             config: Default::default(),
             created_at: 0,
             message: None,
             nodes: vec![
                 GraphNode {
-                    state: states[0].into(),
+                    state: states[0],
                     ..node("t1", &[("src/math.js", Exclusive)])
                 },
                 GraphNode {
-                    state: states[1].into(),
+                    state: states[1],
                     ..node("t2", &[("src/math.js", Exclusive)])
                 },
                 GraphNode {
-                    state: states[2].into(),
+                    state: states[2],
                     ..node("t3", &[("README.md", Exclusive)])
                 },
             ],
         };
         // t2 attend t1 sur le même fichier : t1 n'est pas bloqué par t2.
-        assert_eq!(
-            denied_paths(&graph(["running", "pending", "running"]), "t1"),
-            ["README.md"]
-        );
+        assert_eq!(denied_paths(&graph([Running, Pending, Running]), "t1"), ["README.md"]);
         // t3 intégré : plus de verrou.
-        assert!(denied_paths(&graph(["running", "pending", "merged"]), "t1").is_empty());
+        assert!(denied_paths(&graph([Running, Pending, Merged]), "t1").is_empty());
     }
 
     #[test]
@@ -1519,7 +1520,7 @@ mod tests {
             title: String::new(),
             objective: String::new(),
             summary: String::new(),
-            status: "running".into(),
+            status: GraphStatus::Running,
             config: Default::default(),
             created_at: 0,
             message: None,

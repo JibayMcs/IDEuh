@@ -135,7 +135,7 @@ pub struct TaskInfo {
 pub struct GraphLink {
     pub graph_id: i64,
     pub node_id: String,
-    pub state: String,
+    pub state: crate::orchestrator::NodeState,
 }
 
 // ---------------------------------------------------------------------------

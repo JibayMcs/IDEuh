@@ -19,6 +19,7 @@ mod reviewer;
 mod scheduler;
 mod search;
 mod settings;
+mod sql_enum;
 mod tasks;
 mod templates;
 mod toolchain;

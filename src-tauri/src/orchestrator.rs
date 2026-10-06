@@ -385,6 +385,75 @@ impl Default for GraphConfig {
     }
 }
 
+crate::sql_enum::sql_enum! {
+    /// État d'exécution d'un nœud.
+    pub enum NodeState {
+        /// Dépendances pas encore intégrées.
+        Pending = "pending",
+        Ready = "ready",
+        Running = "running",
+        Verifying = "verifying",
+        Repairing = "repairing",
+        Reviewing = "reviewing",
+        /// Dans la file d'intégration.
+        Queued = "queued",
+        Integrating = "integrating",
+        /// Intégré à la branche du run (ou terminé, pour un nœud sans code).
+        Merged = "merged",
+        /// Refusé par l'utilisateur.
+        Failed = "failed",
+        /// Arrêté en attente de l'utilisateur.
+        Blocked = "blocked",
+        Skipped = "skipped",
+    }
+}
+
+impl NodeState {
+    /// États qui occupent une place : un fil est en cours pour le nœud.
+    pub const ACTIVE: [NodeState; 6] = [
+        NodeState::Running,
+        NodeState::Verifying,
+        NodeState::Repairing,
+        NodeState::Reviewing,
+        NodeState::Queued,
+        NodeState::Integrating,
+    ];
+
+    pub fn is_active(self) -> bool {
+        Self::ACTIVE.contains(&self)
+    }
+
+    /// Libère les dépendants.
+    pub fn is_done(self) -> bool {
+        matches!(self, NodeState::Merged | NodeState::Skipped)
+    }
+
+    /// Pas encore démarré : modifiable et supprimable.
+    pub fn is_editable(self) -> bool {
+        matches!(self, NodeState::Pending | NodeState::Ready)
+    }
+}
+
+crate::sql_enum::sql_enum! {
+    /// État d'un graphe.
+    pub enum GraphStatus {
+        Draft = "draft",
+        Running = "running",
+        Paused = "paused",
+        Done = "done",
+        Cancelled = "cancelled",
+        /// Supprimé (masqué, ses tâches restent).
+        Deleted = "deleted",
+    }
+}
+
+impl GraphStatus {
+    /// Le graphe se modifie (en entier en brouillon, ses nœuds pas encore démarrés en pause).
+    pub fn is_editable(self) -> bool {
+        matches!(self, GraphStatus::Draft | GraphStatus::Paused)
+    }
+}
+
 /// Nœud du graphe : la tâche planifiée et son exécution.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,9 +462,7 @@ pub struct GraphNode {
     pub task: PlannedTask,
     /// Modèle propre à ce nœud (sinon celui du graphe).
     pub model: Option<String>,
-    /// pending, ready, running, verifying, repairing, reviewing, queued, integrating,
-    /// merged, failed, blocked, skipped.
-    pub state: String,
+    pub state: NodeState,
     pub attempts: u32,
     pub message: Option<String>,
     /// Tâche parallèle créée pour l'exécuter (palier 1).
@@ -421,8 +488,7 @@ pub struct Graph {
     pub title: String,
     pub objective: String,
     pub summary: String,
-    /// draft, running, paused, done, cancelled.
-    pub status: String,
+    pub status: GraphStatus,
     pub config: GraphConfig,
     pub created_at: i64,
     pub message: Option<String>,
@@ -434,7 +500,7 @@ pub struct Graph {
 pub struct GraphSummary {
     pub id: i64,
     pub title: String,
-    pub status: String,
+    pub status: GraphStatus,
     pub created_at: i64,
     pub nodes: usize,
     pub merged: usize,
@@ -445,7 +511,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         String,
         String,
         String,
-        String,
+        GraphStatus,
         String,
         i64,
         Option<String>,
@@ -478,7 +544,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, NodeState>(2)?,
                 r.get::<_, u32>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
@@ -589,7 +655,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
 pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::Settings) -> Result<Planned> {
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
-    if graph.status != "draft" {
+    if graph.status != GraphStatus::Draft {
         return Err(Error::msg("seul un graphe pas encore lancé peut être replanifié"));
     }
     let current = Plan {
@@ -692,7 +758,7 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
     blocking(move || {
         crate::scheduler::recover(&root)?;
         let graph = load_graph(&open_db(&root)?, id)?;
-        let errors = if graph.status == "draft" || graph.status == "paused" {
+        let errors = if graph.status.is_editable() {
             validate(&Plan {
                 title: graph.title.clone(),
                 summary: graph.summary.clone(),
@@ -727,10 +793,10 @@ pub async fn graph_delete(root: String, id: i64, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
         let db = open_db(&root)?;
-        let status: String = db
+        let status: GraphStatus = db
             .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
             .map_err(sql)?;
-        if status == "running" {
+        if status == GraphStatus::Running {
             return Err(Error::msg("mettez le graphe en pause avant de le supprimer"));
         }
         db.execute("UPDATE graphs SET status = 'deleted' WHERE id = ?1", [id])
@@ -758,21 +824,18 @@ pub struct NodeEdit {
     pub y: Option<f64>,
 }
 
-/// États d'un nœud qui n'a pas encore démarré : modifiable et supprimable.
-const EDITABLE_STATES: [&str; 2] = ["pending", "ready"];
-
 /// Enregistre le graphe édité : brouillon modifiable en entier ; en pause, seuls les nœuds
 /// pas encore démarrés changent (les autres gardent leur contenu, seule leur position bouge).
 /// Renvoie le graphe et les problèmes du plan (validation en direct).
 pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     let mut db = open_db(root)?;
     let graph = load_graph(&db, id)?;
-    if !matches!(graph.status.as_str(), "draft" | "paused") {
+    if !graph.status.is_editable() {
         return Err(Error::msg("seul un graphe en brouillon ou en pause se modifie"));
     }
-    let draft = graph.status == "draft";
+    let draft = graph.status == GraphStatus::Draft;
     let current: HashMap<&str, &GraphNode> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let locked = |n: &GraphNode| !draft && !EDITABLE_STATES.contains(&n.state.as_str());
+    let locked = |n: &GraphNode| !draft && !n.state.is_editable();
     let kept: HashSet<&str> = edits.iter().map(|e| e.task.id.as_str()).collect();
     if let Some(n) = graph.nodes.iter().find(|n| locked(n) && !kept.contains(n.id.as_str())) {
         return Err(Error::msg(format!(
@@ -933,11 +996,7 @@ pub async fn graph_rename(root: String, id: i64, title: String, objective: Strin
         // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}.
         if !objective.trim().is_empty() {
             let graph = load_graph(&db, id)?;
-            for n in graph
-                .nodes
-                .iter()
-                .filter(|n| EDITABLE_STATES.contains(&n.state.as_str()))
-            {
+            for n in graph.nodes.iter().filter(|n| n.state.is_editable()) {
                 let spec = serde_json::to_string(&n.task)?;
                 if spec.contains(crate::templates::PLACEHOLDER) {
                     let mut task = n.task.clone();

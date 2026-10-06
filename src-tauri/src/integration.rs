@@ -39,13 +39,42 @@ struct RunRow {
     created_at: i64,
 }
 
+crate::sql_enum::sql_enum! {
+    /// État d'une tâche dans la file d'intégration.
+    pub enum ItemStatus {
+        Queued = "queued",
+        Merging = "merging",
+        Verifying = "verifying",
+        Integrated = "integrated",
+        Conflict = "conflict",
+        Failed = "failed",
+        /// Arrêtée avant la fusion (travail non commité, branche introuvable…).
+        Blocked = "blocked",
+    }
+}
+
+impl ItemStatus {
+    /// En cours de traitement par la file (attente comprise).
+    pub fn is_pending(self) -> bool {
+        matches!(self, ItemStatus::Queued | ItemStatus::Merging | ItemStatus::Verifying)
+    }
+}
+
+crate::sql_enum::sql_enum! {
+    /// État d'un run d'intégration.
+    pub enum RunStatus {
+        Open = "open",
+        Merged = "merged",
+        Abandoned = "abandoned",
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunItem {
     pub task_id: String,
     pub title: String,
-    /// queued, merging, verifying, integrated, conflict, failed, blocked.
-    pub status: String,
+    pub status: ItemStatus,
     pub message: Option<String>,
     pub results: Option<Vec<GateResult>>,
     pub sha: Option<String>,
@@ -154,7 +183,7 @@ fn ensure_run(root: &Path, db: &Connection, workdir: &Path, sub: &Path) -> Resul
     })
 }
 
-fn set_item(db: &Connection, run: i64, task: &str, status: &str, message: Option<&str>) -> Result<()> {
+fn set_item(db: &Connection, run: i64, task: &str, status: ItemStatus, message: Option<&str>) -> Result<()> {
     db.execute(
         "UPDATE run_items SET status = ?1, message = ?2, updated_at = ?3 WHERE run_id = ?4 AND task_id = ?5",
         params![status, message, chrono::Utc::now().timestamp(), run, task],
@@ -180,7 +209,7 @@ pub fn enqueue(root: &Path, id: &str) -> Result<()> {
         return Err(Error::msg(format!("« {} » n'a encore rien à intégrer", task.title)));
     }
     let run = ensure_run(root, &db, &workdir, &sub)?;
-    let current: Option<String> = db
+    let current: Option<ItemStatus> = db
         .query_row(
             "SELECT status FROM run_items WHERE run_id = ?1 AND task_id = ?2",
             params![run.id, id],
@@ -188,9 +217,9 @@ pub fn enqueue(root: &Path, id: &str) -> Result<()> {
         )
         .optional()
         .map_err(sql)?;
-    match current.as_deref() {
-        Some("queued" | "merging" | "verifying") => return Ok(()),
-        Some("integrated") => {
+    match current {
+        Some(s) if s.is_pending() => return Ok(()),
+        Some(ItemStatus::Integrated) => {
             return Err(Error::msg(format!(
                 "« {} » est déjà intégrée à {}",
                 task.title, run.branch
@@ -257,7 +286,7 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
         let lock = run_lock(root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = process_item(root, &db, &run, &task_id, settings, cancel, changed) {
-            set_item(&db, run.id, &task_id, "failed", Some(&e.to_string()))?;
+            set_item(&db, run.id, &task_id, ItemStatus::Failed, Some(&e.to_string()))?;
         }
         changed();
     }
@@ -275,7 +304,7 @@ fn process_item(
     let (workdir, sub) = repo_paths(root)?;
     let row = find(db, task_id)?;
     let task = info(db, root, (&workdir, &sub), &row);
-    set_item(db, run.id, task_id, "merging", None)?;
+    set_item(db, run.id, task_id, ItemStatus::Merging, None)?;
     changed();
     if !task.exists {
         return Err(Error::msg("worktree de la tâche absent"));
@@ -301,7 +330,7 @@ fn process_item(
                     })
                     .unwrap_or(0);
                 let msg = format!("relecture : {n} point(s) bloquant(s) ou majeur(s)");
-                set_item(db, run.id, task_id, "blocked", Some(&msg))?;
+                set_item(db, run.id, task_id, ItemStatus::Blocked, Some(&msg))?;
                 return Ok(());
             }
         }
@@ -321,11 +350,11 @@ fn process_item(
     if let Err(e) = git(&run_wt, &["merge", "--no-ff", "-m", &msg, &task.branch], LOCAL_TIMEOUT) {
         let _ = git(&run_wt, &["merge", "--abort"], LOCAL_TIMEOUT);
         let _ = git(&run_wt, &["reset", "--hard", &before], LOCAL_TIMEOUT);
-        set_item(db, run.id, task_id, "conflict", Some(&e.to_string()))?;
+        set_item(db, run.id, task_id, ItemStatus::Conflict, Some(&e.to_string()))?;
         return Ok(());
     }
 
-    set_item(db, run.id, task_id, "verifying", None)?;
+    set_item(db, run.id, task_id, ItemStatus::Verifying, None)?;
     changed();
     let config = gates::load(root)?;
     let results = {
@@ -355,7 +384,7 @@ fn process_item(
         let _ = git(&run_wt, &["reset", "--hard", &before], LOCAL_TIMEOUT);
         let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
         let msg = format!("gates en échec après fusion : {}", failed.join(", "));
-        set_item(db, run.id, task_id, "failed", Some(&msg))?;
+        set_item(db, run.id, task_id, ItemStatus::Failed, Some(&msg))?;
         return Ok(());
     }
     let sha = git(&run_wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?.trim().to_string();
@@ -601,7 +630,7 @@ pub fn merge_run(root: &Path, cleanup: bool) -> Result<String> {
     let titles: Vec<&str> = integrated.iter().map(|(_, t)| t.as_str()).collect();
     let msg = format!("Run {} : {}", run.number, titles.join(", "));
     git(&workdir, &["merge", "--no-ff", "-m", &msg, &run.branch], LOCAL_TIMEOUT)?;
-    close_run(root, &db, &workdir, &run, "merged")?;
+    close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
     if cleanup {
         for (id, _) in &integrated {
             // Une tâche qui a avancé depuis son intégration est gardée.
@@ -611,7 +640,7 @@ pub fn merge_run(root: &Path, cleanup: bool) -> Result<String> {
     git(&workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT).map(|s| s.trim().to_string())
 }
 
-fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: &str) -> Result<()> {
+fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
     let wt = run_worktree(root, run.number);
     if wt.exists() {
         git(
@@ -653,7 +682,7 @@ pub async fn run_abandon(root: String, app: AppHandle) -> Result<()> {
         let (workdir, _) = repo_paths(&r)?;
         let db = open_db(&r)?;
         let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
-        close_run(&r, &db, &workdir, &run, "abandoned")
+        close_run(&r, &db, &workdir, &run, RunStatus::Abandoned)
     })
     .await;
     let _ = app.emit("tasks:queue", ());
@@ -678,7 +707,7 @@ pub fn item_message(root: &Path, id: &str) -> Result<String> {
         let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         let row = find(&db, &id)?;
         let task: TaskInfo = info(&db, &root, (&workdir, &sub), &row);
-        let (status, message, results): (String, Option<String>, Option<String>) = db
+        let (status, message, results): (ItemStatus, Option<String>, Option<String>) = db
             .query_row(
                 "SELECT status, message, results FROM run_items WHERE run_id = ?1 AND task_id = ?2",
                 params![run.id, id],
@@ -696,7 +725,7 @@ pub fn item_message(root: &Path, id: &str) -> Result<String> {
             report += &format!("\n{}", gates::report(&task.title, &results));
         }
         let shown = crate::tasks::save_report(&task, "integration", &report)?;
-        let what = if status == "conflict" {
+        let what = if status == ItemStatus::Conflict {
             "est en conflit avec"
         } else {
             "ne passe pas les vérifications une fois fusionnée dans"
@@ -714,7 +743,7 @@ pub fn item_message(root: &Path, id: &str) -> Result<String> {
 }
 
 /// État de la tâche dans la file du run ouvert (`queued`, `integrated`, `conflict`…).
-pub fn item_status(root: &Path, task_id: &str) -> Result<Option<String>> {
+pub fn item_status(root: &Path, task_id: &str) -> Result<Option<ItemStatus>> {
     let db = open_db(root)?;
     let Some(run) = open_run(&db)? else { return Ok(None) };
     db.query_row(
@@ -788,7 +817,7 @@ mod tests {
         t
     }
 
-    fn status(root: &Path, id: &str) -> String {
+    fn status(root: &Path, id: &str) -> ItemStatus {
         run_info(root)
             .unwrap()
             .unwrap()
@@ -818,12 +847,12 @@ mod tests {
         );
 
         process(&root, &settings, &Worker::default(), &|| {}).unwrap();
-        assert_eq!(status(&root, &ok.id), "integrated");
-        assert_eq!(status(&root, &conflict_a.id), "integrated");
+        assert_eq!(status(&root, &ok.id), ItemStatus::Integrated);
+        assert_eq!(status(&root, &conflict_a.id), ItemStatus::Integrated);
         // Même lignes modifiées que la tâche précédente : conflit, run inchangé.
-        assert_eq!(status(&root, &conflict_b.id), "conflict");
+        assert_eq!(status(&root, &conflict_b.id), ItemStatus::Conflict);
         // Gate en échec sur l'état intégré : fusion annulée.
-        assert_eq!(status(&root, &broken.id), "failed");
+        assert_eq!(status(&root, &broken.id), ItemStatus::Failed);
         let run_wt = run_worktree(&root, 1);
         assert!(run_wt.join("b.txt").exists() && !run_wt.join("interdit").exists());
         assert_eq!(std::fs::read_to_string(run_wt.join("a.txt")).unwrap(), "1\nA\n3\n");
