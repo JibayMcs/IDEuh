@@ -111,5 +111,68 @@
     "approve": "Valider",
     "reject": "Refuser",
     "seeChanges": "Voir les changements du run"
-  }
+  },
+  "edit": "✎ Modifier",
+  "editDone": "Terminer",
+  "editHint": "Modifier le graphe : nœuds, liens, consignes, positions",
+  "editTips": "Glisser un nœud : le déplacer · poignée ● : tirer un lien · clic sur un lien puis Suppr : le retirer",
+  "add": "Ajouter :",
+  "relayout": "Réorganiser",
+  "relayoutHint": "Revenir à la disposition automatique (positions oubliées)",
+  "kindHint": {
+    "agent": "Un agent Claude modifie le code dans sa branche, vérifié, relu et intégré.",
+    "explore": "Un Claude en lecture seule répond à une question ; son rapport est donné aux agents qui en dépendent.",
+    "shell": "Une commande lancée sur l'état intégré, résultat commité.",
+    "check": "Jalon de vérification sur l'état intégré : ses commandes, sinon les gates du projet.",
+    "review": "Un Claude en lecture seule relit tout le travail intégré.",
+    "approval": "Vous validez (ou refusez) les changements intégrés avant la suite.",
+    "human": "Une action que vous seul pouvez faire ; le graphe attend votre « C'est fait ».",
+    "notify": "Une alerte de bureau à cette étape, puis le graphe continue."
+  },
+  "goalLabel": {
+    "agent": "Consigne",
+    "explore": "Question",
+    "shell": "Description",
+    "check": "Description",
+    "review": "Points à regarder en priorité",
+    "approval": "Ce qu'il faut valider",
+    "human": "Ce que vous devez faire",
+    "notify": "Message"
+  },
+  "newNode": {
+    "agent": "Nouvelle tâche",
+    "explore": "Nouvelle exploration",
+    "shell": "Nouvelle commande",
+    "check": "Vérification",
+    "review": "Relecture",
+    "approval": "Validation",
+    "human": "Action humaine",
+    "notify": "Notification"
+  },
+  "form": {
+    "title": "Nœud {id}",
+    "name": "Titre",
+    "kind": "Type",
+    "model": "Modèle",
+    "reviewModel": "celui des relectures",
+    "checkCommands": "Commandes de vérification (vide : gates du projet)",
+    "risk": "Risque",
+    "noDeps": "aucune",
+    "unlink": "Retirer ce lien",
+    "linkHint": "Pour lier deux nœuds, tirez depuis la poignée ● d'un nœud jusqu'à un autre.",
+    "locksHint": "Un motif par ligne ; « (partagé) » en fin de ligne pour un verrou partagé, sinon exclusif.",
+    "duplicate": "Dupliquer",
+    "delete": "Supprimer le nœud",
+    "handle": "Tirer pour créer un lien vers un autre nœud",
+    "copySuffix": "(copie)",
+    "deleteConfirm": "Supprimer le nœud « {title} » et ses liens ?",
+    "lockedNode": "Le nœud {id} a déjà démarré : il ne peut plus changer.",
+    "refusal": {
+      "self": "Un nœud ne peut pas dépendre de lui-même.",
+      "exists": "{to} dépend déjà de {from}.",
+      "cycle": "Lien refusé : {from} dépend déjà de {to}, ce serait une boucle."
+    }
+  },
+  "empty": "Graphe vide",
+  "emptyHint": "Construire le graphe vous-même dans l'éditeur, sans le Planner"
 }

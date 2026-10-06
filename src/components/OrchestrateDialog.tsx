@@ -1,6 +1,13 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../lib/i18n";
-import { cancelPlanning, closeOrchestrate, orchestrateOpen, planGraph, planning } from "../lib/orchestrator";
+import {
+  cancelPlanning,
+  closeOrchestrate,
+  createEmptyGraph,
+  orchestrateOpen,
+  planGraph,
+  planning,
+} from "../lib/orchestrator";
 import { shortcutLabel, state } from "../lib/store";
 
 const MODELS = ["opus", "sonnet", "haiku", "fable"];
@@ -86,6 +93,17 @@ function Dialog() {
           <span class="tree-dim">{t("orchestrator.background")}</span>
           <span class="spacer" />
           <button onClick={closeOrchestrate}>{t("common.actions.close")}</button>
+          <button
+            disabled={!!planning() || !state.git.isRepo}
+            title={t("orchestrator.emptyHint")}
+            onClick={() => {
+              const text = objective().trim();
+              closeOrchestrate();
+              void createEmptyGraph(text.split("\n")[0].slice(0, 80), text);
+            }}
+          >
+            {t("orchestrator.empty")}
+          </button>
           <button
             class="primary"
             disabled={!objective().trim() || !!planning() || !state.git.isRepo}

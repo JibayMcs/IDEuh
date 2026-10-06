@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import {
+  addLink,
+  blankNode,
+  duplicateNode,
+  formatLocks,
+  invalidNodes,
+  linkRefusal,
+  newNodeId,
+  parseLocks,
+  removeLink,
+  removeNode,
+  type EditNode,
+} from "./graphEdit";
+
+const node = (id: string, depends: string[] = []): EditNode => ({ ...blankNode("agent", id, id), depends });
+
+describe("édition du graphe", () => {
+  const nodes = [node("a"), node("b", ["a"]), node("c", ["b"])];
+
+  it("ajoute des liens, sans boucle ni doublon", () => {
+    expect(linkRefusal(nodes, "a", "a")).toBe("self");
+    expect(linkRefusal(nodes, "a", "b")).toBe("exists");
+    // c dépend déjà (indirectement) de a : a dépendant de c fermerait une boucle.
+    expect(linkRefusal(nodes, "c", "a")).toBe("cycle");
+    expect(linkRefusal(nodes, "a", "c")).toBeNull();
+    expect(addLink(nodes, "a", "c").find((n) => n.id === "c")!.depends).toEqual(["b", "a"]);
+    expect(addLink(nodes, "c", "a")).toBe(nodes);
+    expect(removeLink(nodes, "a", "b").find((n) => n.id === "b")!.depends).toEqual([]);
+  });
+
+  it("supprime et duplique les nœuds", () => {
+    const left = removeNode(nodes, "b");
+    expect(left.map((n) => n.id)).toEqual(["a", "c"]);
+    expect(left.find((n) => n.id === "c")!.depends).toEqual([]);
+    const dup = duplicateNode([{ ...node("n1", ["a"]), y: 10 }], "n1", "(copie)");
+    expect(dup[1]).toMatchObject({ id: "n2", title: "n1 (copie)", depends: ["a"], y: 120 });
+    expect(newNodeId([{ id: "n1" }, { id: "n3" }])).toBe("n2");
+  });
+
+  it("lit et écrit les verrous", () => {
+    const locks = parseLocks("src/api/**\n  package.json (partagé)\n\n", "partagé");
+    expect(locks).toEqual([
+      { pattern: "src/api/**", mode: "exclusive" },
+      { pattern: "package.json", mode: "shared" },
+    ]);
+    expect(formatLocks(locks, "partagé")).toBe("src/api/**\npackage.json (partagé)");
+  });
+
+  it("repère les nœuds cités par les problèmes", () => {
+    const errors = ["t2 dépend d'une tâche inconnue « t9 »", "dépendances circulaires : a → c → a", "t10 : titre vide"];
+    expect([...invalidNodes(errors, ["t1", "t2", "a", "c", "t10"])].sort()).toEqual(["a", "c", "t10", "t2"]);
+  });
+});

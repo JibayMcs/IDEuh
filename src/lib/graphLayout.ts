@@ -15,6 +15,9 @@ const GAP_Y = 22;
 export interface LayoutInput {
   id: string;
   depends: string[];
+  /** Position choisie à la main (sinon disposition automatique). */
+  x?: number | null;
+  y?: number | null;
 }
 
 export interface Placed {
@@ -32,6 +35,9 @@ export interface Edge {
 export interface Layout {
   nodes: Map<string, Placed>;
   edges: Edge[];
+  /** Coin haut gauche de l'ensemble (positions à la main : il peut être négatif). */
+  minX: number;
+  minY: number;
   width: number;
   height: number;
 }
@@ -100,11 +106,42 @@ export function layoutGraph(input: LayoutInput[]): Layout {
     const top = (height - h) / 2;
     l.forEach((id, i) => nodes.set(id, { id, layer: li, x: li * (NODE_W + GAP_X), y: top + i * (NODE_H + GAP_Y) }));
   });
-  return { nodes, edges, width: layers.length * NODE_W + (layers.length - 1) * GAP_X, height };
+  const auto = { nodes, edges, minX: 0, minY: 0, width: layers.length * NODE_W + (layers.length - 1) * GAP_X, height };
+  return input.some((n) => n.x != null && n.y != null) ? withPositions(auto, input) : auto;
+}
+
+/**
+ * Positions choisies à la main appliquées par-dessus la disposition automatique ; l'objectif
+ * et la fusion se placent avant et après l'ensemble. Les coordonnées restent celles du monde
+ * (un nœud déplacé ne bouge plus) : l'affichage décale de `minX`, `minY`.
+ */
+function withPositions(layout: Layout, input: LayoutInput[]): Layout {
+  for (const n of input) {
+    const p = layout.nodes.get(n.id);
+    if (p && n.x != null && n.y != null) Object.assign(p, { x: n.x, y: n.y });
+  }
+  const tasks = [...layout.nodes.values()].filter((p) => p.id !== OBJECTIVE && p.id !== MERGE);
+  if (tasks.length) {
+    const xs = tasks.map((p) => p.x);
+    const ys = tasks.map((p) => p.y);
+    const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
+    Object.assign(layout.nodes.get(OBJECTIVE)!, { x: Math.min(...xs) - NODE_W - GAP_X, y: middle });
+    Object.assign(layout.nodes.get(MERGE)!, { x: Math.max(...xs) + NODE_W + GAP_X, y: middle });
+  }
+  const all = [...layout.nodes.values()];
+  const minX = Math.min(...all.map((p) => p.x));
+  const minY = Math.min(...all.map((p) => p.y));
+  return {
+    ...layout,
+    minX,
+    minY,
+    width: Math.max(...all.map((p) => p.x)) + NODE_W - minX,
+    height: Math.max(...all.map((p) => p.y)) + NODE_H - minY,
+  };
 }
 
 /** Courbe d'un lien, du bord droit de `a` au bord gauche de `b`. */
-export function edgePath(a: Placed, b: Placed): string {
+export function edgePath(a: { x: number; y: number }, b: { x: number; y: number }): string {
   const x1 = a.x + NODE_W;
   const y1 = a.y + NODE_H / 2;
   const x2 = b.x;

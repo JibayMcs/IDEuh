@@ -491,6 +491,17 @@ export const api = {
     invoke<void>("graph_set_config", { root, id, config }),
   graphDelete: (root: string, id: number) => invoke<void>("graph_delete", { root, id }),
   graphRun: (root: string, id: number) => invoke<void>("graph_run", { root, id }),
+  graphSave: (
+    root: string,
+    id: number,
+    nodes: (PlannedTask & { model: string | null; x: number | null; y: number | null })[],
+  ) => invoke<Planned>("graph_save", { root, id, nodes }),
+  graphPositions: (root: string, id: number, positions: [string, number | null, number | null][]) =>
+    invoke<void>("graph_positions", { root, id, positions }),
+  graphRename: (root: string, id: number, title: string, objective: string) =>
+    invoke<void>("graph_rename", { root, id, title, objective }),
+  graphCreate: (root: string, title: string, objective: string) =>
+    invoke<Planned>("graph_create", { root, title, objective }),
   graphPause: (root: string, id: number) => invoke<void>("graph_pause", { root, id }),
   graphCancel: (root: string, id: number) => invoke<void>("graph_cancel", { root, id }),
   graphNodeLog: (root: string, id: number, node: string) =>

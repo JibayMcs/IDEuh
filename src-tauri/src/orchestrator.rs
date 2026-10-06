@@ -703,7 +703,7 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
     blocking(move || {
         crate::scheduler::recover(&root)?;
         let graph = load_graph(&open_db(&root)?, id)?;
-        let errors = if graph.status == "draft" {
+        let errors = if graph.status == "draft" || graph.status == "paused" {
             validate(&Plan {
                 title: graph.title.clone(),
                 summary: graph.summary.clone(),
@@ -749,6 +749,207 @@ pub async fn graph_delete(root: String, id: i64, app: AppHandle) -> Result<()> {
         Ok(())
     })
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Éditeur de graphe
+// ---------------------------------------------------------------------------
+
+/// Nœud tel qu'édité dans l'interface.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEdit {
+    #[serde(flatten)]
+    pub task: PlannedTask,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+
+/// États d'un nœud qui n'a pas encore démarré : modifiable et supprimable.
+const EDITABLE_STATES: [&str; 2] = ["pending", "ready"];
+
+/// Enregistre le graphe édité : brouillon modifiable en entier ; en pause, seuls les nœuds
+/// pas encore démarrés changent (les autres gardent leur contenu, seule leur position bouge).
+/// Renvoie le graphe et les problèmes du plan (validation en direct).
+pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
+    let mut db = open_db(root)?;
+    let graph = load_graph(&db, id)?;
+    if !matches!(graph.status.as_str(), "draft" | "paused") {
+        return Err(Error::msg("seul un graphe en brouillon ou en pause se modifie"));
+    }
+    let draft = graph.status == "draft";
+    let current: HashMap<&str, &GraphNode> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let locked = |n: &GraphNode| !draft && !EDITABLE_STATES.contains(&n.state.as_str());
+    let kept: HashSet<&str> = edits.iter().map(|e| e.task.id.as_str()).collect();
+    if let Some(n) = graph.nodes.iter().find(|n| locked(n) && !kept.contains(n.id.as_str())) {
+        return Err(Error::msg(format!(
+            "« {} » a déjà démarré : il ne peut plus être supprimé",
+            n.title
+        )));
+    }
+    let tx = db.transaction().map_err(sql)?;
+    for n in &graph.nodes {
+        if !kept.contains(n.id.as_str()) {
+            tx.execute(
+                "DELETE FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, n.id],
+            )
+            .map_err(sql)?;
+        }
+    }
+    for (i, e) in edits.iter().enumerate() {
+        let model = e.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        match current.get(e.task.id.as_str()) {
+            Some(n) if locked(n) => {
+                tx.execute(
+                    "UPDATE graph_nodes SET position = ?1, x = ?2, y = ?3 WHERE graph_id = ?4 AND node_id = ?5",
+                    params![i as i64, e.x, e.y, id, e.task.id],
+                )
+                .map_err(sql)?;
+            }
+            Some(_) => {
+                tx.execute(
+                    "UPDATE graph_nodes SET position = ?1, spec = ?2, model = ?3, x = ?4, y = ?5 WHERE graph_id = ?6 AND node_id = ?7",
+                    params![i as i64, serde_json::to_string(&e.task)?, model, e.x, e.y, id, e.task.id],
+                )
+                .map_err(sql)?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO graph_nodes (graph_id, node_id, position, spec, model, state, x, y)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7)",
+                    params![
+                        id,
+                        e.task.id,
+                        i as i64,
+                        serde_json::to_string(&e.task)?,
+                        model,
+                        e.x,
+                        e.y
+                    ],
+                )
+                .map_err(sql)?;
+            }
+        }
+    }
+    // En pause : un nœud prêt dont on vient d'ajouter une dépendance redevient en attente
+    // (l'ordonnanceur le remettra prêt quand ses dépendances seront intégrées).
+    if !draft {
+        tx.execute(
+            "UPDATE graph_nodes SET state = 'pending' WHERE graph_id = ?1 AND state = 'ready'",
+            [id],
+        )
+        .map_err(sql)?;
+    }
+    tx.commit().map_err(sql)?;
+    let graph = load_graph(&db, id)?;
+    let errors = validate(&plan_of(&graph));
+    Ok(Planned { graph, errors })
+}
+
+fn plan_of(graph: &Graph) -> Plan {
+    Plan {
+        title: graph.title.clone(),
+        summary: graph.summary.clone(),
+        tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
+    }
+}
+
+/// Graphe vide, construit à la main dans l'éditeur.
+pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedTask]) -> Result<Planned> {
+    crate::tasks::repo_paths(root)?;
+    let title = if title.trim().is_empty() {
+        "Nouveau graphe"
+    } else {
+        title.trim()
+    };
+    let db = open_db(root)?;
+    db.execute(
+        "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES (?1, ?2, '', 'draft', ?3, ?4)",
+        params![
+            title,
+            objective.trim(),
+            serde_json::to_string(&GraphConfig::default())?,
+            chrono::Utc::now().timestamp()
+        ],
+    )
+    .map_err(sql)?;
+    let id = db.last_insert_rowid();
+    save_nodes(
+        &db,
+        id,
+        &Plan {
+            title: title.to_string(),
+            summary: String::new(),
+            tasks: nodes.to_vec(),
+        },
+    )?;
+    let graph = load_graph(&db, id)?;
+    let errors = if nodes.is_empty() {
+        vec![]
+    } else {
+        validate(&plan_of(&graph))
+    };
+    Ok(Planned { graph, errors })
+}
+
+#[tauri::command]
+pub async fn graph_save(root: String, id: i64, nodes: Vec<NodeEdit>, app: AppHandle) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || save_graph(&root, id, &nodes)).await
+}
+
+/// Positions seules (déplacement d'un nœud, « Réorganiser ») : permises à tout moment.
+#[tauri::command]
+pub async fn graph_positions(
+    root: String,
+    id: i64,
+    positions: Vec<(String, Option<f64>, Option<f64>)>,
+    app: AppHandle,
+) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let db = open_db(&root)?;
+        for (node, x, y) in positions {
+            db.execute(
+                "UPDATE graph_nodes SET x = ?1, y = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+                params![x, y, id, node],
+            )
+            .map_err(sql)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Titre et objectifs d'un graphe en brouillon ou en pause.
+#[tauri::command]
+pub async fn graph_rename(root: String, id: i64, title: String, objective: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::msg("titre vide"));
+        }
+        open_db(&root)?
+            .execute(
+                "UPDATE graphs SET title = ?1, objective = ?2 WHERE id = ?3 AND status IN ('draft', 'paused')",
+                params![title, objective.trim(), id],
+            )
+            .map_err(sql)?;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn graph_create(root: String, title: String, objective: String, app: AppHandle) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || create_graph(&root, &title, &objective, &[])).await
 }
 
 #[cfg(test)]
@@ -808,6 +1009,49 @@ mod tests {
         let p = parse_plan(out).unwrap();
         assert_eq!(p.tasks[0].locks[0].mode, LockMode::Exclusive);
         assert!(p.tasks[0].checks.is_empty() && p.tasks[0].command.is_none());
+    }
+
+    #[test]
+    fn edits_respect_started_nodes() {
+        let root = std::env::temp_dir().join(format!("ideuh-edit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let g = create_graph(&root, "", "à la main", &[]).unwrap().graph;
+        assert_eq!(
+            (g.title.as_str(), g.nodes.len(), g.status.as_str()),
+            ("Nouveau graphe", 0, "draft")
+        );
+        let edit = |t: PlannedTask, x: Option<f64>| NodeEdit {
+            task: t,
+            model: Some(" ".into()),
+            x,
+            y: Some(10.0),
+        };
+        // Brouillon : ajout, lien, position ; une dépendance inconnue est signalée.
+        let out = save_graph(
+            &root,
+            g.id,
+            &[edit(task("a", &[]), Some(5.0)), edit(task("b", &["a", "zz"]), None)],
+        )
+        .unwrap();
+        assert_eq!(out.graph.nodes.len(), 2);
+        assert_eq!(out.graph.nodes[0].x, Some(5.0));
+        assert_eq!(out.graph.nodes[0].model, None);
+        assert!(out.errors.iter().any(|e| e.contains("« zz »")), "{:?}", out.errors);
+        // En pause : un nœud démarré garde son contenu et ne se supprime pas.
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'paused' WHERE id = ?1", [g.id])
+            .unwrap();
+        db.execute("UPDATE graph_nodes SET state = 'merged' WHERE node_id = 'a'", [])
+            .unwrap();
+        let mut changed = task("a", &[]);
+        changed.title = "Autre titre".into();
+        let out = save_graph(&root, g.id, &[edit(changed, Some(50.0)), edit(task("b", &["a"]), None)]).unwrap();
+        assert_eq!(out.graph.nodes[0].title, "Tâche a");
+        assert_eq!(out.graph.nodes[0].x, Some(50.0));
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(save_graph(&root, g.id, &[edit(task("b", &[]), None)]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

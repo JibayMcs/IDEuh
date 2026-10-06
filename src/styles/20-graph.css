@@ -429,3 +429,154 @@
 .graph-node.kind-explore .graph-node-icon {
   color: var(--accent);
 }
+
+/* Éditeur de graphe */
+.graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.graph-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.graph-toolbar-hint {
+  font-size: 11px;
+}
+.graph-title-input {
+  font:
+    600 14px system-ui,
+    sans-serif;
+  min-width: 240px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 3px 8px;
+}
+.graph-objective-input {
+  width: 100%;
+  height: 70px;
+  margin-top: 4px;
+}
+.graph-canvas:focus {
+  outline: none;
+}
+.graph-canvas.editing {
+  background-color: color-mix(in srgb, var(--accent) 3%, var(--bg));
+}
+.graph-slot.dragging {
+  z-index: 3;
+  opacity: 0.9;
+}
+.graph-node.invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+.graph-node.locked {
+  opacity: 0.6;
+}
+.graph-handle {
+  position: absolute;
+  right: -7px;
+  top: calc(50% - 6px);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-panel);
+  cursor: crosshair;
+}
+.graph-node {
+  position: relative;
+}
+.graph-edges .edge-hit {
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+  opacity: 1;
+}
+.graph-edges path.selected {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  opacity: 1;
+}
+.graph-edges .edge-pulling {
+  stroke: var(--accent);
+  stroke-dasharray: 5 4;
+  opacity: 1;
+}
+.graph-edge-delete {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  z-index: 4;
+}
+.graph-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.graph-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+.graph-form-field > span:first-child {
+  font: 600 10px var(--mono);
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.graph-form-field input,
+.graph-form-field select,
+.graph-form-field textarea {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 4px 6px;
+  user-select: text;
+}
+.graph-form-field textarea {
+  resize: vertical;
+}
+.graph-form-field .mono,
+.graph-form-lines {
+  font-family: var(--mono) !important;
+}
+.graph-form-hint {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.graph-form-deps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.graph-dep {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.graph-title-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.graph-title-row .graph-title {
+  flex: 0 1 auto;
+  min-width: 160px;
+}

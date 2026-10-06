@@ -1,0 +1,185 @@
+import { createEffect, For, Show } from "solid-js";
+import type { GraphNode, NodeKind } from "../lib/api";
+import { formatLocks, parseLocks, removeLink, type EditNode } from "../lib/graphEdit";
+import { t } from "../lib/i18n";
+import { editNodes } from "../lib/orchestrator";
+
+export const NODE_KINDS: NodeKind[] = ["agent", "explore", "shell", "check", "review", "approval", "human", "notify"];
+const MODELS = ["opus", "sonnet", "haiku", "fable"];
+
+/** Une valeur par ligne, lignes vides ignorées. */
+const toLines = (v: string) =>
+  v
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+/**
+ * Zone de texte éditée ligne à ligne. Le texte n'est réécrit que s'il diffère vraiment de ce
+ * qui est tapé, sinon la ligne vide qu'on vient d'ouvrir disparaîtrait.
+ */
+function LinesInput(props: {
+  value: string;
+  parse: (text: string) => unknown;
+  same: (text: string) => boolean;
+  onChange: (text: string) => void;
+  rows?: number;
+  placeholder?: string;
+}) {
+  let el!: HTMLTextAreaElement;
+  createEffect(() => {
+    const v = props.value;
+    if (!props.same(el.value)) el.value = v;
+  });
+  return (
+    <textarea
+      ref={el}
+      class="graph-form-lines"
+      rows={props.rows ?? 3}
+      placeholder={props.placeholder}
+      onInput={(e) => props.onChange(e.currentTarget.value)}
+    />
+  );
+}
+
+/** Formulaire d'un nœud modifiable : les changements sont appliqués et enregistrés aussitôt. */
+export default function GraphNodeForm(props: {
+  graph: number;
+  node: GraphNode;
+  defaultModel: string;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const n = () => props.node;
+  const shared = () => t("orchestrator.lock.shared");
+  const set = (patch: Partial<EditNode>) =>
+    editNodes(props.graph, (nodes) => nodes.map((x) => (x.id === n().id ? { ...x, ...patch } : x)));
+  const lines = (key: "checks" | "acceptance" | "paths") => ({
+    value: n()[key].join("\n"),
+    parse: toLines,
+    same: (text: string) => JSON.stringify(toLines(text)) === JSON.stringify(n()[key]),
+    onChange: (text: string) => set({ [key]: toLines(text) }),
+  });
+  const has = (...kinds: NodeKind[]) => kinds.includes(n().kind);
+
+  return (
+    <aside class="graph-details graph-form">
+      <div class="graph-details-head">
+        <strong>{t("orchestrator.form.title", { id: n().id })}</strong>
+        <span class="spacer" />
+        <button class="icon-btn" onClick={props.onClose}>
+          ×
+        </button>
+      </div>
+
+      <label class="graph-form-field">
+        <span>{t("orchestrator.form.name")}</span>
+        <input value={n().title} onInput={(e) => set({ title: e.currentTarget.value })} />
+      </label>
+      <label class="graph-form-field">
+        <span>{t("orchestrator.form.kind")}</span>
+        <select
+          value={n().kind}
+          onChange={(e) => {
+            const kind = e.currentTarget.value as NodeKind;
+            set({ kind, command: kind === "shell" ? (n().command ?? "") : n().command });
+          }}
+        >
+          <For each={NODE_KINDS}>{(k) => <option value={k}>{t(`orchestrator.kind.${k}`)}</option>}</For>
+        </select>
+        <span class="tree-dim graph-form-hint">{t(`orchestrator.kindHint.${n().kind}`)}</span>
+      </label>
+      <label class="graph-form-field">
+        <span>{t(`orchestrator.goalLabel.${n().kind}`)}</span>
+        <textarea rows={6} value={n().goal} onInput={(e) => set({ goal: e.currentTarget.value })} />
+      </label>
+      <Show when={has("shell")}>
+        <label class="graph-form-field">
+          <span>{t("orchestrator.detail.command")}</span>
+          <input
+            class="mono"
+            value={n().command ?? ""}
+            placeholder="npm install"
+            onInput={(e) => set({ command: e.currentTarget.value })}
+          />
+        </label>
+      </Show>
+      <Show when={has("agent", "explore", "review")}>
+        <label class="graph-form-field">
+          <span>{t("orchestrator.form.model")}</span>
+          <input
+            list="graph-form-models"
+            value={n().model ?? ""}
+            placeholder={has("review") ? t("orchestrator.form.reviewModel") : props.defaultModel}
+            onInput={(e) => set({ model: e.currentTarget.value.trim() || null })}
+          />
+          <datalist id="graph-form-models">
+            <For each={MODELS}>{(m) => <option value={m} />}</For>
+          </datalist>
+        </label>
+      </Show>
+      <Show when={has("agent", "check")}>
+        <label class="graph-form-field">
+          <span>{has("check") ? t("orchestrator.form.checkCommands") : t("orchestrator.detail.checks")}</span>
+          <LinesInput {...lines("checks")} placeholder={"npm test\ncargo test"} />
+        </label>
+      </Show>
+      <Show when={has("agent")}>
+        <label class="graph-form-field">
+          <span>{t("orchestrator.detail.acceptance")}</span>
+          <LinesInput {...lines("acceptance")} />
+        </label>
+        <label class="graph-form-field">
+          <span>{t("orchestrator.detail.paths")}</span>
+          <LinesInput {...lines("paths")} placeholder="src/lib/**" />
+        </label>
+      </Show>
+      <label class="graph-form-field">
+        <span>{t("orchestrator.detail.locks")}</span>
+        <LinesInput
+          value={formatLocks(n().locks, shared())}
+          parse={(text) => parseLocks(text, shared())}
+          same={(text) => JSON.stringify(parseLocks(text, shared())) === JSON.stringify(n().locks)}
+          onChange={(text) => set({ locks: parseLocks(text, shared()) })}
+          placeholder={`src/api/**\npackage.json (${shared()})`}
+        />
+        <span class="tree-dim graph-form-hint">{t("orchestrator.form.locksHint", { shared: shared() })}</span>
+      </label>
+      <label class="graph-form-field">
+        <span>{t("orchestrator.form.risk")}</span>
+        <select value={n().risk} onChange={(e) => set({ risk: e.currentTarget.value as GraphNode["risk"] })}>
+          <For each={["low", "medium", "high"] as const}>
+            {(r) => <option value={r}>{t(`orchestrator.risk.${r}`)}</option>}
+          </For>
+        </select>
+      </label>
+      <div class="graph-form-field">
+        <span>{t("orchestrator.detail.depends")}</span>
+        <div class="graph-form-deps">
+          <For each={n().depends} fallback={<span class="tree-dim">{t("orchestrator.form.noDeps")}</span>}>
+            {(d) => (
+              <span class="graph-dep">
+                <code>{d}</code>
+                <button
+                  class="icon-btn"
+                  title={t("orchestrator.form.unlink")}
+                  onClick={() => editNodes(props.graph, (nodes) => removeLink(nodes, d, n().id))}
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </For>
+        </div>
+        <span class="tree-dim graph-form-hint">{t("orchestrator.form.linkHint")}</span>
+      </div>
+      <div class="verify-actions">
+        <button onClick={props.onDuplicate}>{t("orchestrator.form.duplicate")}</button>
+        <button class="danger-btn" onClick={props.onDelete}>
+          {t("orchestrator.form.delete")}
+        </button>
+      </div>
+    </aside>
+  );
+}

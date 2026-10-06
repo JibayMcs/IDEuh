@@ -6,6 +6,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, type GraphConfig, type NodeAction, type Planned } from "./api";
+import { editable, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
@@ -178,3 +179,119 @@ export async function cancelGraph(id: number) {
 
 export const nodeAction = (id: number, node: string, action: NodeAction) =>
   graphCall((root) => api.graphNodeAction(root, id, node, action), id);
+
+// ---------------------------------------------------------------------------
+// Éditeur de graphe
+// ---------------------------------------------------------------------------
+
+/** Graphe en cours d'édition (un seul à la fois). */
+export const [editingGraph, setEditingGraph] = createSignal<number | null>(null);
+
+/** Un graphe se modifie en brouillon, ou en pause pour ses nœuds pas encore démarrés. */
+export const canEdit = (status: string) => status === "draft" || status === "paused";
+/** États d'un nœud encore modifiable. */
+export const nodeEditable = (graphStatus: string, nodeState: string) =>
+  graphStatus === "draft" || (graphStatus === "paused" && (nodeState === "pending" || nodeState === "ready"));
+
+const saveTimers = new Map<number, number>();
+
+/**
+ * Modifie les nœuds du graphe : affichage immédiat, enregistrement peu après (le backend
+ * valide le plan et renvoie ses problèmes, affichés en direct).
+ */
+export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[]) {
+  const data = graphs[id];
+  if (!data) return;
+  const next = change(editable(data.graph.nodes));
+  const byId = new Map(data.graph.nodes.map((n) => [n.id, n]));
+  setGraphs(
+    id,
+    "graph",
+    "nodes",
+    reconcile(
+      next.map((n) => {
+        const old = byId.get(n.id);
+        return {
+          ...n,
+          state: old?.state ?? "pending",
+          attempts: old?.attempts ?? 0,
+          message: old?.message ?? null,
+          taskId: old?.taskId ?? null,
+          output: old?.output ?? null,
+        };
+      }),
+      { key: "id" },
+    ),
+  );
+  clearTimeout(saveTimers.get(id));
+  saveTimers.set(
+    id,
+    window.setTimeout(() => void saveGraph(id), 400),
+  );
+}
+
+async function saveGraph(id: number) {
+  const root = state.project?.root;
+  const data = graphs[id];
+  if (!root || !data) return;
+  try {
+    const out = await api.graphSave(root, id, editable(data.graph.nodes));
+    setGraphs(id, "errors", out.errors);
+  } catch (e) {
+    reportError(e);
+    await loadGraph(id);
+  }
+}
+
+/** Nouvelle position d'un nœud (déplacement au glisser), permise à tout moment. */
+export function moveNode(id: number, node: string, x: number, y: number) {
+  const data = graphs[id];
+  if (!data) return;
+  const index = data.graph.nodes.findIndex((n) => n.id === node);
+  if (index < 0) return;
+  setGraphs(id, "graph", "nodes", index, { x, y });
+  const root = state.project?.root;
+  if (root) void api.graphPositions(root, id, [[node, x, y]]).catch(reportError);
+}
+
+/** « Réorganiser » : toutes les positions reviennent à la disposition automatique. */
+export function resetLayout(id: number) {
+  const data = graphs[id];
+  const root = state.project?.root;
+  if (!data || !root) return;
+  setGraphs(id, "graph", "nodes", {}, { x: null, y: null });
+  void api
+    .graphPositions(
+      root,
+      id,
+      data.graph.nodes.map((n) => [n.id, null, null] as [string, null, null]),
+    )
+    .catch(reportError);
+}
+
+export async function renameGraph(id: number, title: string, objective: string) {
+  const root = state.project?.root;
+  if (!root || !title.trim()) return;
+  try {
+    await api.graphRename(root, id, title, objective);
+    setGraphs(id, "graph", { title: title.trim(), objective: objective.trim() });
+    await refreshGraphs();
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Graphe vide, ouvert en édition. */
+export async function createEmptyGraph(title: string, objective: string) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const planned = await api.graphCreate(root, title, objective);
+    setGraphs(planned.graph.id, planned);
+    await refreshGraphs();
+    openGraph(planned.graph.id);
+    setEditingGraph(planned.graph.id);
+  } catch (e) {
+    reportError(e);
+  }
+}

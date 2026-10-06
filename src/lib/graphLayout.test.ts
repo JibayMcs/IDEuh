@@ -41,4 +41,19 @@ describe("layoutGraph", () => {
     const y = (id: string) => l.nodes.get(id)!.y;
     expect(Math.sign(y("x1") - y("x2"))).toBe(Math.sign(y("y2") - y("y1")));
   });
+
+  it("garde les positions choisies à la main", () => {
+    const l = layoutGraph([
+      { id: "a", depends: [], x: 500, y: 300 },
+      { id: "b", depends: ["a"] },
+    ]);
+    const a = l.nodes.get("a")!;
+    const o = l.nodes.get(OBJECTIVE)!;
+    // Le nœud placé reste où il est ; l'objectif à gauche de l'ensemble, la fusion à droite.
+    expect([a.x, a.y]).toEqual([500, 300]);
+    expect(l.minX).toBe(Math.min(...[...l.nodes.values()].map((p) => p.x)));
+    expect(o.x).toBeLessThan(a.x);
+    expect(l.nodes.get(MERGE)!.x).toBeGreaterThan(Math.max(a.x, l.nodes.get("b")!.x));
+    expect(l.minX + l.width).toBeGreaterThan(a.x);
+  });
 });
