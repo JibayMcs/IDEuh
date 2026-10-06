@@ -185,6 +185,80 @@ export interface TaskInfo {
   review: ReviewSummary | null;
 }
 
+export type NodeKind = "agent" | "shell" | "human";
+
+export interface PlannedTask {
+  id: string;
+  title: string;
+  goal: string;
+  kind: NodeKind;
+  command?: string | null;
+  depends: string[];
+  paths: string[];
+  locks: { pattern: string; mode: "exclusive" | "shared" }[];
+  acceptance: string[];
+  checks: string[];
+  risk: "low" | "medium" | "high";
+}
+
+export type NodeState =
+  | "pending"
+  | "ready"
+  | "running"
+  | "verifying"
+  | "repairing"
+  | "reviewing"
+  | "queued"
+  | "integrating"
+  | "merged"
+  | "failed"
+  | "blocked"
+  | "skipped";
+
+export interface GraphNode extends PlannedTask {
+  model: string | null;
+  state: NodeState;
+  attempts: number;
+  message: string | null;
+  taskId: string | null;
+}
+
+export interface GraphConfig {
+  plannerModel: string;
+  agentModel: string;
+  parallelism: number;
+  autonomy: Autonomy;
+  /** Pause automatique à ce pourcentage d'une limite du quota (0 = jamais). */
+  pauseAt: number;
+}
+
+export interface Graph {
+  id: number;
+  title: string;
+  objective: string;
+  summary: string;
+  status: "draft" | "running" | "paused" | "done" | "cancelled";
+  config: GraphConfig;
+  createdAt: number;
+  message: string | null;
+  nodes: GraphNode[];
+}
+
+export interface GraphSummary {
+  id: number;
+  title: string;
+  status: Graph["status"];
+  createdAt: number;
+  nodes: number;
+  merged: number;
+}
+
+export interface Planned {
+  graph: Graph;
+  /** Problèmes du plan : le graphe reste un brouillon non exécutable. */
+  errors: string[];
+}
+
 export type RunItemStatus = "queued" | "merging" | "verifying" | "integrated" | "conflict" | "failed" | "blocked";
 
 export interface RunItem {
@@ -398,6 +472,15 @@ export const api = {
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),
   runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),
+  graphPlan: (root: string, request: { objective: string; plannerModel: string | null; maxTasks: number | null }) =>
+    invoke<Planned>("graph_plan", { root, request }),
+  graphReplan: (root: string, id: number, feedback: string) => invoke<Planned>("graph_replan", { root, id, feedback }),
+  graphPlanCancel: (root: string) => invoke<void>("graph_plan_cancel", { root }),
+  graphList: (root: string) => invoke<GraphSummary[]>("graph_list", { root }),
+  graphGet: (root: string, id: number) => invoke<Planned>("graph_get", { root, id }),
+  graphSetConfig: (root: string, id: number, config: GraphConfig) =>
+    invoke<void>("graph_set_config", { root, id, config }),
+  graphDelete: (root: string, id: number) => invoke<void>("graph_delete", { root, id }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
 };

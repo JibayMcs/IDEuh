@@ -153,6 +153,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `tasks.rs` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
   - `gates.rs` : vérifications des tâches (détection, `.ideuh/gates.toml`, exécution bornée et annulable, rapport).
   - `reviewer.rs` : relecture des tâches par un second Claude en lecture seule, sortie structurée.
+  - `orchestrator.rs` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
   - `integration.rs` : file d'intégration (`ideuh/run-N` dans son worktree, fusion et gates une tâche à la fois, en tâche de fond), relecture et fusion du run.
   - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
@@ -230,6 +231,16 @@ Premier palier de l'orchestrateur : plusieurs Claude travaillent en même temps 
 - **Vérifications (gates)** : commandes déterministes lancées par IDEuh dans le worktree (`sh -c`, `CI=1`, délai par gate, sorties capturées). Détectées d'après le projet (script `check` de package.json, sinon `typecheck`, `lint`, `test` ; `cargo check` et `cargo test` ; `composer test` ou PHPUnit ; Gradle, Maven, Go, pytest), ajustables dans `.ideuh/gates.toml` (bouton ✓ de la barre Tâches, versionnable : le reste de `.ideuh/` est ignoré par son propre `.gitignore`).
 - **Réparation** : quand l'agent termine son tour, les gates tournent (sauf si le worktree n'a pas changé depuis la dernière vérification) ; en cas d'échec, le rapport est écrit dans le worktree (`.ideuh-reports/`, hors Git) et un message le signale à l'agent, qui corrige. Après 3 tentatives (`[tasks] max_attempts`), la main revient à l'utilisateur (⚑) : relancer, corriger soi-même ou abandonner. Réglages dans Préférences > Tâches (`[tasks]` : `auto_verify`, `auto_repair`, `max_attempts`, `parallel_gates`).
 - **Relecture** : un second Claude relit la tâche en lecture seule (`claude -p --tools Read,Grep,Glob --json-schema`, sans MCP ni réglages utilisateur, sans transcript) avec la consigne, le diff depuis la base, le résultat des gates et les règles du projet (`CLAUDE.md`, `AGENTS.md`). Revue structurée : résumé et points (bloquant, majeur, mineur) avec fichier et ligne, chacun ouvrant le fichier dans le worktree. Mode (`[tasks] review`) : `off`, `manual` (à la demande), `advisory` (après chaque vérification réussie, pour information, par défaut) ou `blocking` (les points bloquants ou majeurs repartent à l'agent, dans la limite des tentatives) ; modèle `review_model` (`sonnet` par défaut).
+
+## Orchestrateur
+
+Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un graphe de tâches, exécuté en parallèle là où c'est sûr.
+
+- **Orchestrer** (`Ctrl+Maj+O`, palette, ou ◇ dans la barre Tâches) : objectifs, modèle du Planner (`opus` par défaut), nombre maximal de tâches. Le Planner (`claude -p` en lecture seule, Read, Grep, Glob, sortie imposée par `--json-schema`) explore le dépôt, lit `CLAUDE.md` / `AGENTS.md` et les gates, puis propose des tâches : consigne autonome, type (agent, commande, décision humaine), dépendances, fichiers prévus, verrous (exclusif pour ce qui est modifié, partagé pour ce qui est lu), critères d'acceptation, vérifications propres, risque.
+- **Validation** par Rust : identifiants uniques, dépendances connues, pas de cycle, chemins relatifs sans `..`, commande pour les tâches shell. Un plan invalide reste un brouillon non exécutable.
+- **Graphe** (onglet de l'éditeur) : disposition en couches de gauche à droite (objectif, tâches selon leurs dépendances, fusion), croisements réduits, déplacement au glisser, zoom à la molette, ⤢ pour tout afficher. Carte par nœud (type, état, modèle, verrous, tentatives, bordure selon le risque), détail au clic.
+- **Approbation** : modèle des agents, tâches en parallèle, autonomie, pause automatique au seuil de quota ; « Replanifier… » avec vos remarques, à partir du plan actuel.
+- Graphes enregistrés dans `.ideuh/ideuh.db`, listés dans le panneau Tâches.
 
 ## Dépannage
 

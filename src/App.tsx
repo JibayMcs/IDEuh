@@ -1,5 +1,6 @@
 import { ErrorBoundary, onMount, Show } from "solid-js";
 import ContextMenuHost from "./components/ContextMenu";
+import OrchestrateDialog from "./components/OrchestrateDialog";
 import RunReview from "./components/RunReview";
 import Preferences from "./components/Preferences";
 import QuickOpen from "./components/QuickOpen";
@@ -35,6 +36,7 @@ export default function App() {
       </ErrorBoundary>
       <Preferences />
       <RunReview />
+      <OrchestrateDialog />
       <ContextMenuHost />
       <QuickOpen />
       <SymbolSearch />

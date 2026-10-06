@@ -120,7 +120,7 @@
   color: var(--git-added);
 }
 .task-stat.warn {
-  color: var(--git-deleted);
+  color: var(--danger);
 }
 .task-row .row-actions .icon-btn:disabled {
   opacity: 0.35;
@@ -182,7 +182,7 @@
   color: var(--git-added);
 }
 .gate-result summary.warn > span:first-child {
-  color: var(--git-deleted);
+  color: var(--danger);
 }
 .gate-output {
   margin: 4px 0 0;
@@ -226,10 +226,10 @@
   background: var(--bg-hover);
 }
 .finding-blocker {
-  border-left-color: var(--git-deleted);
+  border-left-color: var(--danger);
 }
 .finding-major {
-  border-left-color: var(--git-modified);
+  border-left-color: var(--warning);
 }
 .finding-sev {
   font: 600 9px var(--mono);
@@ -237,10 +237,10 @@
   color: var(--text-dim);
 }
 .finding-blocker .finding-sev {
-  color: var(--git-deleted);
+  color: var(--danger);
 }
 .finding-major .finding-sev {
-  color: var(--git-modified);
+  color: var(--warning);
 }
 .finding-title {
   font-weight: 600;
@@ -312,7 +312,7 @@
 .run-conflict .run-icon,
 .run-failed .run-icon,
 .run-blocked .run-icon {
-  color: var(--git-deleted);
+  color: var(--danger);
 }
 .run-title {
   font-weight: 600;

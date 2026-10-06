@@ -32,6 +32,7 @@ import {
   verifyTask,
 } from "../lib/tasks";
 import { openAt } from "../lib/tabs";
+import { deleteGraph, graphTabId, openGraph, openOrchestrate, planning } from "../lib/orchestrator";
 import { ActivityDot } from "./ClaudePanel";
 import { openRunReview, STATUS_ICON } from "./RunReview";
 import { showContextMenu } from "./ContextMenu";
@@ -103,6 +104,14 @@ export function TasksActions() {
   const [gates, setGates] = createSignal<DOMRect | null>(null);
   return (
     <span class="bar-actions">
+      <button
+        class="icon-btn"
+        title={`${t("orchestrator.open")} (${shortcutLabel("Ctrl+Shift+O")})`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={openOrchestrate}
+      >
+        ◇
+      </button>
       <button
         class="icon-btn gates-btn"
         classList={{ on: !!gates() }}
@@ -457,6 +466,41 @@ function RunBadge(props: { task: TaskInfo }) {
   );
 }
 
+/** Graphes de l'orchestrateur : un clic ouvre le graphe dans l'éditeur. */
+function GraphList() {
+  return (
+    <div class="graph-list">
+      <Show when={planning()}>
+        <div class="graph-list-row tree-dim">
+          <span class="spin" /> {t("orchestrator.planningShort")}
+        </div>
+      </Show>
+      <For each={state.graphs.filter((g) => g.status !== "cancelled")}>
+        {(g) => (
+          <div
+            class="graph-list-row"
+            classList={{ active: state.activeTab === graphTabId(g.id) }}
+            onClick={() => openGraph(g.id)}
+            onContextMenu={(e) =>
+              showContextMenu(e, [
+                { label: t("common.actions.open"), action: () => openGraph(g.id) },
+                { label: t("common.actions.delete"), danger: true, action: () => void deleteGraph(g.id) },
+              ])
+            }
+          >
+            <span class="tab-graph">◇</span>
+            <span class="graph-list-title">{g.title}</span>
+            <span class={`graph-status status-${g.status}`}>{t(`orchestrator.status.${g.status}`)}</span>
+            <span class="tree-dim">
+              {g.merged}/{g.nodes}
+            </span>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
 /** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. */
 function RunBar() {
   const run = () => state.run!;
@@ -688,6 +732,9 @@ export function TasksBody() {
       <Show when={repo()} fallback={<div class="empty-hint">{t("tasks.noRepo")}</div>}>
         <Show when={formOpen()}>
           <TaskForm />
+        </Show>
+        <Show when={state.graphs.length || planning()}>
+          <GraphList />
         </Show>
         <Show when={state.run}>
           <RunBar />

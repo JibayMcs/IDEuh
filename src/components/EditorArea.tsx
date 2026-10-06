@@ -5,6 +5,8 @@ import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
 import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
+import { graphIdOf } from "../lib/orchestrator";
+import GraphView from "./GraphView";
 import { changeByPath, gitRootFor, moveItem, setState, shortcutLabel, state, type Tab } from "../lib/store";
 import {
   activeTab,
@@ -23,7 +25,7 @@ import { LspBanner, LspStatusChip } from "./LspStatus";
 import { activateFor, consumeUserIntent } from "../lib/lsp/manager";
 import { startTabDrag } from "../lib/drag";
 import FileIcon from "./FileIcon";
-import { showContextMenu } from "./ContextMenu";
+import { type MenuItem, showContextMenu } from "./ContextMenu";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -52,7 +54,7 @@ export default function EditorArea() {
   const originalModels = new Map<string, monaco.editor.ITextModel>();
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
-  const [mode, setMode] = createSignal<"editor" | "diff" | "none">("none");
+  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "none">("none");
   const [placeholder, setPlaceholder] = createSignal<Placeholder>({ kind: "none" });
 
   onMount(() => {
@@ -176,6 +178,7 @@ export default function EditorArea() {
       task: "ideuh-base",
       diff: "ideuh-head",
       file: "ideuh-head",
+      graph: "ideuh-head",
     }[tab.kind];
     return textModel(originalModels, tab, textOf(content), scheme);
   }
@@ -281,6 +284,11 @@ export default function EditorArea() {
           setPlaceholder({ kind: "none" });
           return;
         }
+        if (tab.kind === "graph") {
+          setPlaceholder({ kind: "none" });
+          setMode("graph");
+          return;
+        }
         void (tab.kind === "file" ? showFile(tab) : tab.kind === "commit" ? showCommit(tab) : showDiff(tab));
       },
     ),
@@ -378,8 +386,20 @@ export default function EditorArea() {
                     ✳
                   </span>
                 </Show>
-                <FileIcon path={tab.path} />
-                <span class="tab-name">{basename(tab.path)}</span>
+                <Show
+                  when={tab.kind === "graph"}
+                  fallback={
+                    <>
+                      <FileIcon path={tab.path} />
+                      <span class="tab-name">{basename(tab.path)}</span>
+                    </>
+                  }
+                >
+                  <span class="tab-graph">◇</span>
+                  <span class="tab-name">
+                    {state.graphs.find((g) => g.id === graphIdOf(tab.path))?.title ?? t("orchestrator.title")}
+                  </span>
+                </Show>
                 <span
                   class="tab-close"
                   classList={{ dirty: !!docState.dirty[tab.path] }}
@@ -410,6 +430,9 @@ export default function EditorArea() {
       <div class="editor-stack">
         <div class="monaco-host" ref={editorHost} style={{ display: mode() === "editor" ? "block" : "none" }} />
         <div class="monaco-host" ref={diffHost} style={{ display: mode() === "diff" ? "block" : "none" }} />
+        <Show when={mode() === "graph" && activeTab()?.kind === "graph" ? activeTab() : undefined} keyed>
+          {(tab) => <GraphView id={graphIdOf(tab.path)} />}
+        </Show>
         <Switch>
           <Match when={placeholder().kind === "message"}>
             <div class="editor-placeholder">{(placeholder() as { text: string }).text}</div>
@@ -474,7 +497,7 @@ function tabMenu(e: MouseEvent, tab: Tab) {
   const left = tabsBeside(tab.id, "left");
   const right = tabsBeside(tab.id, "right");
   const others = tabsBeside(tab.id, "others");
-  showContextMenu(e, [
+  const closing: MenuItem[] = [
     { label: t("menu.tabs.close"), hint: shortcutLabel("Ctrl+W"), action: () => void closeTab(tab.id) },
     { label: t("menu.tabs.closeOthers"), disabled: !others.length, action: () => void closeTabs(others) },
     { label: t("menu.tabs.closeLeft"), disabled: !left.length, action: () => void closeTabs(left) },
@@ -485,6 +508,11 @@ function tabMenu(e: MouseEvent, tab: Tab) {
       action: () => void closeTabs(unmodifiedTabs()),
     },
     { label: t("menu.tabs.closeAll"), action: () => void closeTabs(state.tabs.map((x) => x.id)) },
+  ];
+  // Un graphe n'est pas un fichier : seulement la fermeture.
+  if (tab.kind === "graph") return showContextMenu(e, closing);
+  showContextMenu(e, [
+    ...closing,
     "separator",
     ...(tab.kind === "file"
       ? changed

@@ -2,6 +2,7 @@ import { onCleanup, onMount, Show } from "solid-js";
 import { newConversation } from "../lib/conversations";
 import { resizePanel, showView, toggleView, zoneShown } from "../lib/layout";
 import { addTerminal, pickProject } from "../lib/project";
+import { openOrchestrate } from "../lib/orchestrator";
 import { state } from "../lib/store";
 import { closeTab, saveActive } from "../lib/tabs";
 import { openCommandPalette } from "./CommandPalette";
@@ -36,6 +37,7 @@ function useShortcuts() {
     else if (e.ctrlKey && !e.shiftKey && key === "s") void saveActive();
     else if (e.ctrlKey && !e.shiftKey && key === "w") state.activeTab && void closeTab(state.activeTab);
     else if (e.ctrlKey && !e.shiftKey && key === "o") void pickProject();
+    else if (e.ctrlKey && e.shiftKey && key === "o" && state.git.isRepo) openOrchestrate();
     else handled = false;
 
     if (handled) {

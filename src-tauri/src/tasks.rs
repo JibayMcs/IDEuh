@@ -162,7 +162,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -217,6 +217,37 @@ const MIGRATIONS: [&str; 4] = [
          updated_at INTEGER NOT NULL,
          PRIMARY KEY (run_id, task_id)
      );",
+    "CREATE TABLE graphs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         title TEXT NOT NULL,
+         objective TEXT NOT NULL,
+         summary TEXT NOT NULL,
+         status TEXT NOT NULL,
+         config TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         message TEXT
+     );
+     CREATE TABLE graph_nodes (
+         graph_id INTEGER NOT NULL,
+         node_id TEXT NOT NULL,
+         position INTEGER NOT NULL,
+         spec TEXT NOT NULL,
+         model TEXT,
+         state TEXT NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         message TEXT,
+         task_id TEXT,
+         PRIMARY KEY (graph_id, node_id)
+     );
+     CREATE TABLE graph_events (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         graph_id INTEGER NOT NULL,
+         node_id TEXT,
+         at INTEGER NOT NULL,
+         kind TEXT NOT NULL,
+         text TEXT NOT NULL
+     );
+     CREATE INDEX graph_events_graph ON graph_events (graph_id, id);",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {

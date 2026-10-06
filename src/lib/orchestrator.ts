@@ -1,0 +1,123 @@
+/* @refresh reload */
+// Orchestrateur (palier 3) : objectifs → plan du Planner → graphe de tâches, ouvert dans un
+// onglet de l'éditeur, approuvé puis exécuté par l'ordonnanceur du backend.
+import { createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { api, type GraphConfig, type Planned } from "./api";
+import { t } from "./i18n";
+import { revealEditor } from "./layout";
+import { notify, reportError, setState, state } from "./store";
+
+/** Graphes chargés, par identifiant (graphe et problèmes de son plan). */
+export const [graphs, setGraphs] = createStore<Record<number, Planned>>({});
+
+/** Planification en cours (le Planner explore le dépôt : de quelques secondes à quelques minutes). */
+export const [planning, setPlanning] = createSignal<{ objective: string; since: number } | null>(null);
+
+export const graphTabId = (id: number) => `graph:${id}`;
+export const graphIdOf = (path: string) => Number(path.slice("graph:".length));
+
+export async function refreshGraphs() {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const list = await api.graphList(root);
+    if (state.project?.root === root) setState("graphs", reconcile(list, { key: "id" }));
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+export async function loadGraph(id: number) {
+  const root = state.project?.root;
+  if (!root) return;
+  try {
+    const planned = await api.graphGet(root, id);
+    setGraphs(id, reconcile(planned));
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** Ouvre le graphe dans un onglet de l'éditeur. */
+export function openGraph(id: number) {
+  revealEditor();
+  const tab = graphTabId(id);
+  if (!state.tabs.some((x) => x.id === tab))
+    setState("tabs", (tabs) => [...tabs, { id: tab, kind: "graph", path: tab }]);
+  setState("activeTab", tab);
+  void loadGraph(id);
+}
+
+export async function planGraph(objective: string, plannerModel: string, maxTasks: number) {
+  const root = state.project?.root;
+  if (!root || planning()) return false;
+  setPlanning({ objective, since: Date.now() });
+  try {
+    const planned = await api.graphPlan(root, { objective, plannerModel, maxTasks });
+    setGraphs(planned.graph.id, planned);
+    await refreshGraphs();
+    openGraph(planned.graph.id);
+    return true;
+  } catch (e) {
+    if (String(e) !== "annulé") reportError(e);
+    return false;
+  } finally {
+    setPlanning(null);
+  }
+}
+
+export const cancelPlanning = () => state.project && void api.graphPlanCancel(state.project.root);
+
+export async function replanGraph(id: number, feedback: string) {
+  const root = state.project?.root;
+  if (!root || planning()) return;
+  setPlanning({ objective: graphs[id]?.graph.objective ?? "", since: Date.now() });
+  try {
+    setGraphs(id, reconcile(await api.graphReplan(root, id, feedback)));
+    await refreshGraphs();
+  } catch (e) {
+    if (String(e) !== "annulé") reportError(e);
+  } finally {
+    setPlanning(null);
+  }
+}
+
+let configTimer: number | undefined;
+/** Réglages de l'écran d'approbation, enregistrés peu après chaque changement. */
+export function setGraphConfig(id: number, config: GraphConfig) {
+  setGraphs(id, "graph", "config", config);
+  const root = state.project?.root;
+  clearTimeout(configTimer);
+  configTimer = window.setTimeout(() => root && void api.graphSetConfig(root, id, config).catch(reportError), 400);
+}
+
+export async function deleteGraph(id: number) {
+  const root = state.project?.root;
+  const g = graphs[id]?.graph ?? state.graphs.find((x) => x.id === id);
+  if (!root || !g) return;
+  const ok = await ask(t("orchestrator.deleteConfirm", { title: g.title }), {
+    title: t("orchestrator.title"),
+    kind: "warning",
+    okLabel: t("common.actions.delete"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (!ok) return;
+  try {
+    await api.graphDelete(root, id);
+    const tab = graphTabId(id);
+    const remaining = state.tabs.filter((x) => x.id !== tab);
+    setState({ tabs: remaining, activeTab: state.activeTab === tab ? (remaining[0]?.id ?? null) : state.activeTab });
+    notify(t("orchestrator.deleted", { title: g.title }), "info");
+  } catch (e) {
+    reportError(e);
+  }
+  await refreshGraphs();
+}
+
+const [dialogOpen, setDialogOpen] = createSignal(false);
+export { dialogOpen as orchestrateOpen };
+/** Ouvre la saisie des objectifs (Ctrl+Maj+O). */
+export const openOrchestrate = () => setDialogOpen(true);
+export const closeOrchestrate = () => setDialogOpen(false);

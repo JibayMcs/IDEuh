@@ -1,0 +1,83 @@
+{
+  "title": "Orchestrator",
+  "open": "Orchestrate",
+  "dialogTitle": "Orchestrate: goals",
+  "intro": "Describe what you want. The Planner explores the repository read-only, then proposes a task graph that you review and tune before anything runs.",
+  "placeholder": "E.g.: add CSV export of invoices, with tests, and a button on the Invoices page.",
+  "planner": "Planner model",
+  "plannerHint": "The Planner reads the code to split the work: a stronger model gives better graphs.",
+  "maxTasks": "At most tasks",
+  "plan": "Plan",
+  "planning": "The Planner is exploring the repository and preparing the graph… ({seconds} s)",
+  "planningShort": "Planning…",
+  "background": "You can close this window: the graph opens once ready.",
+  "deleteConfirm": "Delete the graph \"{title}\"? Tasks it already created stay in the Tasks panel.",
+  "deleted": "Graph \"{title}\" deleted.",
+  "objective": "Goal",
+  "merge": "Merge",
+  "mergeHint": "Integration branch, reviewed then merged into yours",
+  "fit": "Fit to view",
+  "replan": "Replan…",
+  "replanSubmit": "Replan with these remarks",
+  "replanning": "The Planner is revising the graph…",
+  "feedbackPlaceholder": "What's wrong with this plan (tasks to merge, to split, order, omissions…)",
+  "invalid": "Invalid plan: replan before running anything.",
+  "status": {
+    "draft": "draft",
+    "running": "running",
+    "paused": "paused",
+    "done": "done",
+    "cancelled": "cancelled"
+  },
+  "state": {
+    "pending": "pending",
+    "ready": "ready",
+    "running": "running",
+    "verifying": "verifying",
+    "repairing": "repairing",
+    "reviewing": "reviewing",
+    "queued": "queued",
+    "integrating": "integrating",
+    "merged": "integrated",
+    "failed": "failed",
+    "blocked": "your call",
+    "skipped": "skipped"
+  },
+  "kind": {
+    "agent": "agent",
+    "shell": "command",
+    "human": "human decision"
+  },
+  "risk": {
+    "low": "low risk",
+    "medium": "medium risk",
+    "high": "high risk"
+  },
+  "lock": {
+    "exclusive": "exclusive",
+    "shared": "shared"
+  },
+  "detail": {
+    "goal": "Instructions",
+    "acceptance": "Acceptance criteria",
+    "checks": "Own checks",
+    "depends": "Depends on",
+    "paths": "Planned files",
+    "locks": "Locks",
+    "command": "Command"
+  },
+  "config": {
+    "agentModel": "Agent model",
+    "agentModelHint": "For every agent task of the graph",
+    "parallelism": "Parallel tasks",
+    "parallelismHint": "Tasks in flight at once (worktree, agent, checks)",
+    "pauseAt": "Quota pause (%)",
+    "pauseAtHint": "Automatic pause when a Claude quota limit reaches this percentage (0 = never)",
+    "autonomy": "Autonomy"
+  },
+  "autonomy": {
+    "auto": "Agents work on their own, commands in the Claude Code sandbox",
+    "edits": "Edits accepted, commands denied (no terminal to ask for approval)",
+    "bypass": "No restrictions (Bypass mode options)"
+  }
+}

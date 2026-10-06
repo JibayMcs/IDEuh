@@ -82,7 +82,8 @@ mod tests {
             let _ = tx.send(p);
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        // Événements tardifs de la création du fichier (machine chargée) : ignorés.
+        while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
 
         // Lectures répétées : aucun événement.
         for _ in 0..5 {

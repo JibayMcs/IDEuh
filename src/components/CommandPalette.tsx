@@ -18,6 +18,7 @@ import { settings, updateSettings, type AnalysisMode, type ThemeSetting } from "
 import { mentionInClaude, newConversation } from "../lib/conversations";
 import { openTaskForm } from "./TasksPanel";
 import { openRunReview } from "./RunReview";
+import { openOrchestrate } from "../lib/orchestrator";
 import {
   resetLayout,
   setViewHidden,
@@ -133,6 +134,13 @@ function commands(): Command[] {
         showView("tasks");
         openTaskForm();
       },
+    },
+    {
+      category: cat.claude,
+      title: t("palette.cmd.orchestrate"),
+      shortcut: "Ctrl+Shift+O",
+      when: () => project() && state.git.isRepo,
+      run: openOrchestrate,
     },
     {
       category: cat.claude,

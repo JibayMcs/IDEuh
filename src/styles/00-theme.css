@@ -13,6 +13,9 @@
   --git-added: #73bd79;
   --git-untracked: #d5756c;
   --git-deleted: #6f737a;
+  /* Échecs, risques élevés (rouge) et avertissements (ambre). */
+  --danger: #f75464;
+  --warning: #e0bb65;
   --git-conflicted: #e55765;
   --mono: "JetBrains Mono Variable", "JetBrains Mono", "DejaVu Sans Mono", monospace;
   --button-hover: #43454a;
@@ -45,6 +48,8 @@
   --git-added: #3c8b3f;
   --git-untracked: #c4392c;
   --git-deleted: #8c8c8c;
+  --danger: #c4392c;
+  --warning: #a67f00;
   --git-conflicted: #c4392c;
   --button-hover: #ebecf0;
   --accent-hover: #2f66d6;

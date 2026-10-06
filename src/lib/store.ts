@@ -4,7 +4,7 @@
 // conversations.ts (Claude), project.ts (projet, session, Git, terminaux).
 import { createMemo, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
-import type { ChangeKind, Conversation, GitStatus, ProjectInfo, RunInfo, TaskInfo } from "./api";
+import type { ChangeKind, Conversation, GitStatus, GraphSummary, ProjectInfo, RunInfo, TaskInfo } from "./api";
 import { t } from "./i18n";
 import { loadLayout, type Layout } from "./layoutModel";
 
@@ -13,8 +13,9 @@ export { VIEWS, type Layout, type ViewId, type ZoneId } from "./layoutModel";
 export interface Tab {
   id: string;
   /** file : éditeur ; diff : HEAD / copie de travail ; review : avant la conversation / maintenant ;
-   *  commit : changements d'un commit (lecture seule) ; task : base de la tâche / son worktree. */
-  kind: "file" | "diff" | "review" | "commit" | "task";
+   *  commit : changements d'un commit (lecture seule) ; task : base de la tâche / son worktree ;
+   *  graph : graphe de tâches de l'orchestrateur (`path` = `graph:<id>`). */
+  kind: "file" | "diff" | "review" | "commit" | "task" | "graph";
   path: string;
   /** Conversation Claude dont on revoit les modifications (onglets « review »). */
   conv?: string;
@@ -55,6 +56,8 @@ interface State {
   focusTask: string | null;
   /** Run d'intégration ouvert (branche `ideuh/run-N` et sa file). */
   run: RunInfo | null;
+  /** Graphes de l'orchestrateur du projet. */
+  graphs: GraphSummary[];
   activeTerminal: number | null;
   expanded: Record<string, boolean>;
   /** Fichiers récemment ouverts, du plus récent au plus ancien (Ctrl+P sans requête). */
@@ -83,6 +86,7 @@ export const [state, setState] = createStore<State>({
   tasks: [],
   focusTask: null,
   run: null,
+  graphs: [],
   activeTerminal: null,
   expanded: {},
   treeEdit: null,

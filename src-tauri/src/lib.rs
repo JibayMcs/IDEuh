@@ -9,6 +9,7 @@ mod guard;
 mod hooks;
 mod integration;
 mod lsp;
+mod orchestrator;
 mod process;
 mod project;
 mod pty;
@@ -134,6 +135,13 @@ pub fn run() {
             tasks::task_retry,
             tasks::gates_config,
             tasks::gates_edit,
+            orchestrator::graph_plan,
+            orchestrator::graph_replan,
+            orchestrator::graph_plan_cancel,
+            orchestrator::graph_list,
+            orchestrator::graph_get,
+            orchestrator::graph_set_config,
+            orchestrator::graph_delete,
             integration::task_enqueue,
             integration::task_dequeue,
             integration::run_status,

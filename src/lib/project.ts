@@ -12,6 +12,7 @@ import { invalidateProjectFiles } from "./explorer";
 import { t } from "./i18n";
 import { lspFilesChanged, startLsp } from "./lsp/manager";
 import { checkMcp, resetMcp } from "./mcp";
+import { refreshGraphs } from "./orchestrator";
 import { refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
 import { gitRoot, notify, reportError, setState, state, type Tab } from "./store";
 
@@ -72,13 +73,15 @@ async function restoreSession(root: string) {
     return;
   }
   const recent = session.recentFiles ?? [];
-  const paths = [...new Set([...session.tabs.map((t) => t.path), ...session.expanded, ...recent])];
+  const files = session.tabs.filter((t) => t.kind !== "graph").map((t) => t.path);
+  const paths = [...new Set([...files, ...session.expanded, ...recent])];
   const exists = await api.pathsExist(paths).catch(() => paths.map(() => false));
   const alive = new Set(paths.filter((_, i) => exists[i]));
   if (state.project?.root !== root) return;
 
-  // Un onglet de commit montre l'historique : le fichier peut avoir disparu depuis.
-  const tabs = session.tabs.filter((t) => t.kind === "commit" || alive.has(t.path));
+  // Un onglet de commit montre l'historique : le fichier peut avoir disparu depuis. Un graphe
+  // n'est pas un fichier.
+  const tabs = session.tabs.filter((t) => t.kind === "commit" || t.kind === "graph" || alive.has(t.path));
   setState({
     tabs,
     activeTab: tabs.some((t) => t.id === session.activeTab) ? session.activeTab : (tabs[0]?.id ?? null),
@@ -105,6 +108,7 @@ export async function openProject(path: string) {
       terminalInfo: {},
       focusTask: null,
       run: null,
+      graphs: [],
       activeTerminal: null,
       treeEdit: null,
       recentFiles: [],
@@ -121,6 +125,7 @@ export async function openProject(path: string) {
       refreshGit(),
       refreshConversations(),
       refreshTasks(),
+      refreshGraphs(),
       restoreSession(project.root),
       startLsp(project.root),
     ]);

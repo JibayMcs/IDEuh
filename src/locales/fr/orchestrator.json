@@ -1,0 +1,83 @@
+{
+  "title": "Orchestrateur",
+  "open": "Orchestrer",
+  "dialogTitle": "Orchestrer : objectifs",
+  "intro": "Décrivez ce que vous voulez obtenir. Le Planner explore le dépôt en lecture seule puis propose un graphe de tâches, que vous relisez et réglez avant de lancer quoi que ce soit.",
+  "placeholder": "Ex. : ajouter l'export CSV des factures, avec ses tests, et un bouton dans la page Factures.",
+  "planner": "Modèle du Planner",
+  "plannerHint": "Le Planner lit le code pour découper : un modèle puissant donne de meilleurs graphes.",
+  "maxTasks": "Tâches au plus",
+  "plan": "Planifier",
+  "planning": "Le Planner explore le dépôt et prépare le graphe… ({seconds} s)",
+  "planningShort": "Planification en cours…",
+  "background": "Vous pouvez fermer cette fenêtre : le graphe s'ouvrira une fois prêt.",
+  "deleteConfirm": "Supprimer le graphe « {title} » ? Les tâches qu'il a déjà créées restent dans le panneau Tâches.",
+  "deleted": "Graphe « {title} » supprimé.",
+  "objective": "Objectif",
+  "merge": "Fusion",
+  "mergeHint": "Branche d'intégration, relue puis fusionnée dans la vôtre",
+  "fit": "Tout afficher",
+  "replan": "Replanifier…",
+  "replanSubmit": "Replanifier avec ces remarques",
+  "replanning": "Le Planner revoit le graphe…",
+  "feedbackPlaceholder": "Ce qui ne va pas dans ce plan (tâches à fusionner, à découper, ordre, oublis…)",
+  "invalid": "Plan invalide : à replanifier avant toute exécution.",
+  "status": {
+    "draft": "brouillon",
+    "running": "en cours",
+    "paused": "en pause",
+    "done": "terminé",
+    "cancelled": "annulé"
+  },
+  "state": {
+    "pending": "en attente",
+    "ready": "prête",
+    "running": "en cours",
+    "verifying": "vérification",
+    "repairing": "réparation",
+    "reviewing": "relecture",
+    "queued": "en file",
+    "integrating": "intégration",
+    "merged": "intégrée",
+    "failed": "échec",
+    "blocked": "à vous",
+    "skipped": "ignorée"
+  },
+  "kind": {
+    "agent": "agent",
+    "shell": "commande",
+    "human": "décision humaine"
+  },
+  "risk": {
+    "low": "risque faible",
+    "medium": "risque moyen",
+    "high": "risque élevé"
+  },
+  "lock": {
+    "exclusive": "exclusif",
+    "shared": "partagé"
+  },
+  "detail": {
+    "goal": "Consigne",
+    "acceptance": "Critères d'acceptation",
+    "checks": "Vérifications propres",
+    "depends": "Dépend de",
+    "paths": "Fichiers prévus",
+    "locks": "Verrous",
+    "command": "Commande"
+  },
+  "config": {
+    "agentModel": "Modèle des agents",
+    "agentModelHint": "Pour toutes les tâches agent du graphe",
+    "parallelism": "Tâches en parallèle",
+    "parallelismHint": "Tâches menées de front (worktree, agent, vérifications)",
+    "pauseAt": "Pause quota (%)",
+    "pauseAtHint": "Pause automatique quand une limite du quota Claude atteint ce pourcentage (0 = jamais)",
+    "autonomy": "Autonomie"
+  },
+  "autonomy": {
+    "auto": "Les agents enchaînent seuls, commandes dans le bac à sable de Claude Code",
+    "edits": "Modifications acceptées, commandes refusées (sans terminal pour demander l'accord)",
+    "bypass": "Aucune restriction (options du mode Bypass)"
+  }
+}
