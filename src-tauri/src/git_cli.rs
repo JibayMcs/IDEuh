@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use git2::{BranchType, Repository};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
@@ -85,19 +85,246 @@ fn relative(workdir: &Path, paths: &[String]) -> Result<Vec<String>> {
 // Commit
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Blocs (hunks) d'un fichier modifié
+// ---------------------------------------------------------------------------
+
+/// Un bloc de `git diff -U0` : lignes `old_start..+old_lines` de HEAD remplacées par
+/// `new_start..+new_lines` du dossier de travail (`old_lines = 0` : insertion après
+/// `old_start`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+}
+
+/// `@@ -a[,b] +c[,d] @@` → bloc.
+fn parse_hunk_header(line: &str) -> Option<Hunk> {
+    let inner = line.strip_prefix("@@ -")?.split(" @@").next()?;
+    let (old, new) = inner.split_once(" +")?;
+    let range = |r: &str| -> Option<(u32, u32)> {
+        match r.split_once(',') {
+            Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)),
+            None => Some((r.parse().ok()?, 1)),
+        }
+    };
+    let ((old_start, old_lines), (new_start, new_lines)) = (range(old)?, range(new)?);
+    Some(Hunk {
+        old_start,
+        old_lines,
+        new_start,
+        new_lines,
+    })
+}
+
+/// Blocs modifiés d'un fichier suivi par rapport à HEAD.
+fn file_hunks(workdir: &Path, rel: &str) -> Result<Vec<Hunk>> {
+    let out = git(
+        workdir,
+        &["diff", "--no-color", "--no-ext-diff", "-U0", "HEAD", "--", rel],
+        LOCAL_TIMEOUT,
+    )?;
+    Ok(out.lines().filter_map(parse_hunk_header).collect())
+}
+
+/// Version de HEAD où seuls les blocs retenus par `keep` sont appliqués (fins de ligne et
+/// dernière ligne conservées telles quelles).
+fn compose(old: &str, new: &str, hunks: &[Hunk], keep: impl Fn(&Hunk) -> bool) -> String {
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(new.len());
+    // Prochaine ligne de HEAD à recopier (index 0).
+    let mut next = 0usize;
+    for h in hunks {
+        // Fin (exclue) des lignes de HEAD conservées avant le bloc.
+        let before = if h.old_lines == 0 {
+            h.old_start as usize
+        } else {
+            h.old_start.saturating_sub(1) as usize
+        };
+        for l in old_lines.iter().take(before).skip(next) {
+            out.push_str(l);
+        }
+        if keep(h) {
+            let start = h.new_start.saturating_sub(1) as usize;
+            for l in new_lines.iter().skip(start).take(h.new_lines as usize) {
+                out.push_str(l);
+            }
+        } else {
+            for l in old_lines.iter().skip(before).take(h.old_lines as usize) {
+                out.push_str(l);
+            }
+        }
+        next = before + h.old_lines as usize;
+    }
+    for l in old_lines.iter().skip(next) {
+        out.push_str(l);
+    }
+    out
+}
+
+/// Contenu de HEAD d'un fichier (vide s'il est nouveau).
+fn head_content(workdir: &Path, rel: &str) -> String {
+    git(workdir, &["show", &format!("HEAD:{rel}")], LOCAL_TIMEOUT).unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn git_hunks(root: String, path: String, app: AppHandle) -> Result<Vec<Hunk>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        let rel = relative(&workdir, std::slice::from_ref(&path))?.remove(0);
+        file_hunks(&workdir, &rel)
+    })
+    .await
+}
+
+/// Annule un bloc dans le dossier de travail (les autres modifications restent).
+#[tauri::command]
+pub async fn git_revert_hunk(root: String, path: String, hunk: Hunk, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        let rel = relative(&workdir, std::slice::from_ref(&path))?.remove(0);
+        let hunks = file_hunks(&workdir, &rel)?;
+        if !hunks.contains(&hunk) {
+            return Err(Error::msg("le fichier a changé : bloc introuvable, rouvrez le diff"));
+        }
+        let new = std::fs::read_to_string(workdir.join(&rel))?;
+        let content = compose(&head_content(&workdir, &rel), &new, &hunks, |h| *h != hunk);
+        std::fs::write(workdir.join(&rel), content)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Fichier commité en partie : les blocs écartés restent dans le dossier de travail.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialFile {
+    pub path: String,
+    pub excluded: Vec<Hunk>,
+}
+
 /// Commit des fichiers cochés, et d'eux seuls (`git commit --only`) : ce qui est déjà
 /// indexé pour d'autres fichiers n'est pas emporté. Sans fichier, `amend` ne change
-/// que le message.
+/// que le message. `partial` : fichiers dont seuls certains blocs partent.
 #[tauri::command]
 pub async fn git_commit(
     root: String,
     message: String,
     paths: Vec<String>,
     amend: bool,
+    partial: Option<Vec<PartialFile>>,
     app: AppHandle,
 ) -> Result<String> {
     let root = guard::check(&app, &root)?;
-    blocking(move || commit(&root, &message, &paths, amend)).await
+    let partial = partial.unwrap_or_default();
+    blocking(move || {
+        if partial.is_empty() {
+            commit(&root, &message, &paths, amend)
+        } else {
+            commit_partial(&root, &message, &paths, &partial, amend)
+        }
+    })
+    .await
+}
+
+/// Commit à travers un index temporaire (HEAD + fichiers entiers + blocs retenus), pour ne
+/// pas toucher à l'index de l'utilisateur ni au dossier de travail ; l'index réel est
+/// ensuite réaligné sur le nouveau HEAD pour les fichiers commités.
+pub fn commit_partial(
+    root: &Path,
+    message: &str,
+    paths: &[String],
+    partial: &[PartialFile],
+    amend: bool,
+) -> Result<String> {
+    if message.trim().is_empty() {
+        return Err(Error::msg("message de commit vide"));
+    }
+    let workdir = workdir(root)?;
+    let rel = relative(&workdir, paths)?;
+    let index = std::env::temp_dir().join(format!("ideuh-index-{}", uuid::Uuid::new_v4()));
+    let index_env = index.to_string_lossy().into_owned();
+    let run = |args: &[&str], stdin: Option<&[u8]>| -> Result<String> {
+        let mut cmd = git_cmd(&workdir);
+        cmd.args(args).env("GIT_INDEX_FILE", &index_env);
+        let what = format!("git {}", args[0]);
+        let mut r = Run::new(&what, LOCAL_TIMEOUT);
+        if let Some(input) = stdin {
+            r = r.stdin(input);
+        }
+        Ok(r.exec(cmd)?.stdout)
+    };
+    let result = (|| -> Result<()> {
+        if Repository::open(&workdir)?.head().is_ok() {
+            run(&["read-tree", "HEAD"], None)?;
+        }
+        if !rel.is_empty() {
+            let mut list = Vec::new();
+            for p in &rel {
+                list.extend_from_slice(p.as_bytes());
+                list.push(0);
+            }
+            run(
+                &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                Some(&list),
+            )?;
+        }
+        for f in partial {
+            let path = relative(&workdir, std::slice::from_ref(&f.path))?.remove(0);
+            let hunks = file_hunks(&workdir, &path)?;
+            if f.excluded.iter().any(|h| !hunks.contains(h)) {
+                return Err(Error::msg(format!(
+                    "{path} a changé depuis le choix des blocs : revoyez-les dans son diff"
+                )));
+            }
+            let new = std::fs::read_to_string(workdir.join(&path))?;
+            let content = compose(&head_content(&workdir, &path), &new, &hunks, |h| {
+                !f.excluded.contains(h)
+            });
+            let sha = run(
+                &["hash-object", "-w", "--stdin", "--path", &path],
+                Some(content.as_bytes()),
+            )?;
+            let exec = std::fs::metadata(workdir.join(&path))
+                .is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
+            let mode = if exec { "100755" } else { "100644" };
+            run(
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{mode},{},{path}", sha.trim()),
+                ],
+                None,
+            )?;
+        }
+        let msg_file = std::env::temp_dir().join(format!("ideuh-commit-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&msg_file, message.trim())?;
+        let msg_arg = msg_file.to_string_lossy().into_owned();
+        let mut args = vec!["commit", "--cleanup=strip", "-F", &msg_arg];
+        if amend {
+            args.push("--amend");
+        }
+        let committed = run(&args, None);
+        let _ = std::fs::remove_file(&msg_file);
+        committed.map(|_| ())
+    })();
+    let _ = std::fs::remove_file(&index);
+    result?;
+    // Index réel : les fichiers commités reprennent la version du nouveau HEAD (le reste
+    // de leurs modifications redevient non indexé).
+    let mut all = rel.clone();
+    for f in partial {
+        all.extend(relative(&workdir, std::slice::from_ref(&f.path))?);
+    }
+    git_paths(&workdir, &["reset", "-q"], &all)?;
+    git(&workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT).map(|s| s.trim().to_string())
 }
 
 pub fn commit(root: &Path, message: &str, paths: &[String], amend: bool) -> Result<String> {
@@ -735,6 +962,63 @@ mod tests {
         git(&tmp, &["tag", "v1.0", &head.id], LOCAL_TIMEOUT).unwrap();
         assert_eq!(crate::git::log(&tmp, 0, 1, None).unwrap()[0].tags, ["v1.0"]);
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn commits_only_selected_hunks() {
+        let (tmp, _repo) = repo();
+        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        std::fs::write(tmp.join("a.txt"), "un\ndeux\ntrois\n").unwrap();
+        std::fs::write(tmp.join("b.txt"), "b").unwrap();
+        commit(&tmp, "init", &[p("a.txt"), p("b.txt")], false).unwrap();
+        // Deux blocs modifiés dans a, b modifié en entier, c indexé à part (non coché).
+        std::fs::write(tmp.join("a.txt"), "UN\ndeux\nTROIS\n").unwrap();
+        std::fs::write(tmp.join("b.txt"), "b2").unwrap();
+        std::fs::write(tmp.join("c.txt"), "c").unwrap();
+        git(&tmp, &["add", "c.txt"], LOCAL_TIMEOUT).unwrap();
+        let hunks = file_hunks(&tmp, "a.txt").unwrap();
+        assert_eq!(hunks.len(), 2);
+        let partial = [PartialFile {
+            path: p("a.txt"),
+            excluded: vec![hunks[1]],
+        }];
+        commit_partial(&tmp, "premier bloc", &[p("b.txt")], &partial, false).unwrap();
+        let show = |rev: &str| git(&tmp, &["show", rev], LOCAL_TIMEOUT).unwrap();
+        assert_eq!(show("HEAD:a.txt"), "UN\ndeux\ntrois\n");
+        assert_eq!(show("HEAD:b.txt"), "b2");
+        // Le second bloc reste à committer, c reste indexé, hors du commit.
+        assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "UN\ndeux\nTROIS\n");
+        let st = crate::git::status(&tmp).unwrap();
+        let names: Vec<_> = st.changes.iter().map(|c| (c.rel_path.as_str(), c.staged)).collect();
+        assert_eq!(names, [("a.txt", false), ("c.txt", true)]);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn composes_hunks() {
+        let old = "a\nb\nc\nd\n";
+        let new = "a\nB\nc\nx\ny\nd";
+        let hunks = [
+            parse_hunk_header("@@ -2 +2 @@ fn").unwrap(),
+            parse_hunk_header("@@ -3,0 +4,2 @@").unwrap(),
+            parse_hunk_header("@@ -4 +6 @@").unwrap(),
+        ];
+        assert_eq!(
+            hunks[1],
+            Hunk {
+                old_start: 3,
+                old_lines: 0,
+                new_start: 4,
+                new_lines: 2
+            }
+        );
+        assert_eq!(compose(old, new, &hunks, |_| true), new);
+        assert_eq!(compose(old, new, &hunks, |_| false), old);
+        assert_eq!(compose(old, new, &hunks, |h| h.old_lines == 0), "a\nb\nc\nx\ny\nd\n");
+        // Suppression pure : `-2,2 +1,0`.
+        let del = [parse_hunk_header("@@ -2,2 +1,0 @@").unwrap()];
+        assert_eq!(compose("a\nb\nc\nd\n", "a\nd\n", &del, |_| true), "a\nd\n");
+        assert_eq!(compose("a\nb\nc\nd\n", "a\nd\n", &del, |_| false), "a\nb\nc\nd\n");
     }
 
     #[test]

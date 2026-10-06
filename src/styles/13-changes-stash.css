@@ -214,3 +214,8 @@
   outline: none;
   border-color: var(--accent);
 }
+.change-partial {
+  margin-left: auto;
+  padding-right: 4px;
+  color: var(--accent);
+}

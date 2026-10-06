@@ -120,3 +120,26 @@
 .monaco-editor .blame-new {
   border-left-color: var(--git-modified);
 }
+
+/* Blocs du diff de travail : case inclus / écarté du prochain commit */
+.monaco-editor .hunk-glyph {
+  cursor: pointer;
+  margin-left: 3px;
+  width: 12px !important;
+  height: 12px !important;
+  margin-top: 4px;
+  border: 1px solid var(--text-dim);
+  border-radius: 2px;
+}
+.monaco-editor .hunk-glyph.hunk-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.monaco-editor .hunk-glyph.hunk-on::after {
+  content: "✓";
+  display: block;
+  color: #fff;
+  font-size: 10px;
+  line-height: 11px;
+  text-align: center;
+}

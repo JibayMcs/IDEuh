@@ -191,5 +191,15 @@
     "deleted": "Tag {name} supprimé.",
     "pushed": "Tag {name} poussé.",
     "deleteConfirm": "Supprimer le tag local {name} ? (Un tag déjà poussé reste sur le dépôt distant.)"
+  },
+  "hunks": {
+    "revert": "Annuler ce bloc",
+    "revertConfirm": "Annuler le bloc modifié (ligne {line}) ? Il revient à la version du dernier commit.",
+    "saveFirst": "Enregistrez d'abord le fichier.",
+    "none": "Aucun bloc modifié à cet endroit.",
+    "includedHint": "Bloc inclus dans le prochain commit (clic : l'écarter)",
+    "excludedHint": "Bloc écarté du prochain commit (clic : l'inclure)",
+    "partial_one": "Commit partiel : {count} bloc écarté",
+    "partial_other": "Commit partiel : {count} blocs écartés"
   }
 }

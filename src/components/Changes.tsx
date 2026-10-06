@@ -146,6 +146,11 @@ export function Changes() {
                   <FileIcon path={c.relPath} />
                   <span class="tree-name">{basename(c.relPath)}</span>
                   <span class="tree-dim">{c.relPath.includes("/") ? dirname(c.relPath) : ""}</span>
+                  <Show when={isChecked(c.path) && draft.hunks[c.path]?.length}>
+                    <span class="change-partial" title={t("git.hunks.partial", { count: draft.hunks[c.path]!.length })}>
+                      ◐
+                    </span>
+                  </Show>
                 </div>
               )}
             </For>

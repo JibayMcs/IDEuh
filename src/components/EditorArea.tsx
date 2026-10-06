@@ -1,8 +1,9 @@
 import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { showFileHistory } from "./History";
+import { hunkExcluded, revertHunk, toggleHunk } from "../lib/git";
 import { BLAME_WIDTH, blameDecorations, blamed, loadBlame, setBlamed, toggleBlame } from "../lib/blame";
 import { keyOf, type CommandId } from "../lib/keymap";
-import { api, basename, type FileContent } from "../lib/api";
+import { api, basename, type FileContent, type Hunk } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
 import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
@@ -14,6 +15,7 @@ import {
   changeByPath,
   gitRootFor,
   moveItem,
+  notify,
   reportError,
   setState,
   shortcutLabel,
@@ -85,12 +87,18 @@ export default function EditorArea() {
   const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "none">("none");
   /** Fichier de l'éditeur simple, suivi pour les annotations (blame). */
   const [shown, setShown] = createSignal<string | null>(null);
+  /** Fichier du diff de travail (HEAD / disque) : ses blocs se choisissent pour le commit. */
+  const [diffFile, setDiffFile] = createSignal<string | null>(null);
+  const [hunks, setHunks] = createSignal<Hunk[]>([]);
+  /** Ligne du côté modifié où s'affiche la case d'un bloc. */
+  const hunkLine = (h: Hunk) => Math.max(1, h.newStart);
   const [placeholder, setPlaceholder] = createSignal<Placeholder>({ kind: "none" });
 
   onMount(() => {
     editor = monaco.editor.create(editorHost, { ...editorOptions(), model: null });
     diff = monaco.editor.createDiffEditor(diffHost, {
       ...editorOptions(),
+      glyphMargin: true,
       originalEditable: false,
       renderSideBySide: true,
       ignoreTrimWhitespace: false,
@@ -165,6 +173,63 @@ export default function EditorArea() {
         },
       ),
     );
+
+    // Blocs du diff de travail : une case par bloc dans la marge (inclus / écarté du commit),
+    // « Annuler ce bloc » au clic droit.
+    const modifiedEditor = diff.getModifiedEditor();
+    const hunkDecos = modifiedEditor.createDecorationsCollection();
+    let hunkRun = 0;
+    createEffect(
+      on(
+        () => [mode() === "diff" ? diffFile() : null, state.gitRevision] as const,
+        async ([path]) => {
+          const run = ++hunkRun;
+          if (!path) return setHunks([]);
+          const root = gitRootFor(path);
+          const list = root ? await api.gitHunks(root, path).catch(() => []) : [];
+          if (run === hunkRun) setHunks(list);
+        },
+      ),
+    );
+    createEffect(() => {
+      const path = diffFile();
+      hunkDecos.set(
+        path && mode() === "diff"
+          ? hunks().map((h) => ({
+              range: { startLineNumber: hunkLine(h), startColumn: 1, endLineNumber: hunkLine(h), endColumn: 1 },
+              options: {
+                glyphMarginClassName: `hunk-glyph ${hunkExcluded(path, h) ? "hunk-off" : "hunk-on"}`,
+                glyphMarginHoverMessage: {
+                  value: hunkExcluded(path, h) ? t("git.hunks.excludedHint") : t("git.hunks.includedHint"),
+                },
+              },
+            }))
+          : [],
+      );
+    });
+    modifiedEditor.onMouseDown((e) => {
+      const path = diffFile();
+      if (!path || e.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
+      const line = e.target.position?.lineNumber;
+      const h = hunks().find((x) => hunkLine(x) === line);
+      if (h) toggleHunk(path, h);
+    });
+    modifiedEditor.addAction({
+      id: "ideuh.revertHunk",
+      label: t("git.hunks.revert"),
+      contextMenuGroupId: "1_modification",
+      contextMenuOrder: 0,
+      precondition: undefined,
+      run: (ed) => {
+        const path = diffFile();
+        const line = ed.getPosition()?.lineNumber ?? 0;
+        const h = hunks().find((x) =>
+          x.newLines ? line >= x.newStart && line < x.newStart + x.newLines : line === hunkLine(x),
+        );
+        if (path && h) void revertHunk(path, h);
+        else notify(t("git.hunks.none"));
+      },
+    });
 
     // Réglages modifiés (préférences ou settings.toml) : appliqués à chaud.
     createEffect(
@@ -328,6 +393,7 @@ export default function EditorArea() {
     consumeUserIntent(tab.path, modified.getLanguageId());
     diff.setModel({ original, modified });
     diff.getModifiedEditor().updateOptions({ readOnly: deleted });
+    setDiffFile(tab.kind === "diff" && !deleted && changeByPath().get(tab.path) === "modified" ? tab.path : null);
     diff.getModifiedEditor().focus();
   }
 
@@ -337,6 +403,7 @@ export default function EditorArea() {
       () => {
         rememberViewState();
         shownPath = null;
+        setDiffFile(null);
         const tab = activeTab();
         if (!tab) {
           editor.setModel(null);

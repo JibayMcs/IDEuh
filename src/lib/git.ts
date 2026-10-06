@@ -4,7 +4,8 @@
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, basename } from "./api";
+import { api, basename, type Hunk } from "./api";
+import { docState } from "./documents";
 import { t } from "./i18n";
 import { refreshGit } from "./project";
 import { gitRoot, notify, reportError, state } from "./store";
@@ -47,9 +48,33 @@ interface Draft {
   amend: boolean;
   /** Fichiers décochés ; tout le reste (y compris ce qui apparaît ensuite) est coché. */
   excluded: Record<string, boolean>;
+  /** Blocs écartés du commit, par fichier (commit partiel ; non mémorisés entre sessions). */
+  hunks: Record<string, Hunk[] | undefined>;
 }
 
-export const [draft, setDraft] = createStore<Draft>({ message: "", amend: false, excluded: {} });
+export const [draft, setDraft] = createStore<Draft>({ message: "", amend: false, excluded: {}, hunks: {} });
+
+export const sameHunk = (a: Hunk, b: Hunk) =>
+  a.oldStart === b.oldStart && a.oldLines === b.oldLines && a.newStart === b.newStart && a.newLines === b.newLines;
+export const hunkExcluded = (path: string, h: Hunk) => !!draft.hunks[path]?.some((x) => sameHunk(x, h));
+/** Inclut ou écarte un bloc du prochain commit. */
+export function toggleHunk(path: string, h: Hunk) {
+  const current = draft.hunks[path] ?? [];
+  const next = hunkExcluded(path, h) ? current.filter((x) => !sameHunk(x, h)) : [...current, h];
+  setDraft("hunks", path, next.length ? next : undefined);
+}
+
+/** Annule un bloc dans le fichier (le reste de ses modifications est gardé). */
+export async function revertHunk(path: string, h: Hunk) {
+  if (docState.dirty[path]) return notify(t("git.hunks.saveFirst"));
+  const ok = await ask(t("git.hunks.revertConfirm", { line: h.newStart }), {
+    title: t("git.hunks.revert"),
+    kind: "warning",
+    okLabel: t("git.hunks.revert"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (ok) await op(t("git.busy.rollback"), (root) => api.gitRevertHunk(root, path, h));
+}
 const draftKey = (root: string) => `ideuh.commit:${root}`;
 
 createRoot(() => {
@@ -64,7 +89,7 @@ createRoot(() => {
     } catch {
       /* brouillon illisible : on repart de zéro */
     }
-    setDraft({ message: saved.message ?? "", amend: false, excluded: saved.excluded ?? {} });
+    setDraft({ message: saved.message ?? "", amend: false, excluded: saved.excluded ?? {}, hunks: {} });
   });
   createEffect(() => {
     const root = gitRoot();
@@ -107,8 +132,11 @@ export async function commit(push = false) {
   if (!draft.message.trim()) return notify(t("git.commit.noMessage"));
   if (!paths.length && !draft.amend) return notify(t("git.commit.noFiles"));
   const amend = draft.amend;
+  // Fichiers dont des blocs sont écartés : commités en partie.
+  const partial = paths.filter((p) => draft.hunks[p]?.length).map((p) => ({ path: p, excluded: [...draft.hunks[p]!] }));
+  const whole = paths.filter((p) => !draft.hunks[p]?.length);
   const summary = await op(amend ? t("git.busy.amend") : t("git.busy.commit"), (root) =>
-    api.gitCommit(root, draft.message, paths, amend),
+    api.gitCommit(root, draft.message, whole, amend, partial),
   );
   if (summary === undefined) return;
   // Les fichiers décochés le restent ; on oublie ceux qui n'ont plus de modification.
@@ -116,6 +144,7 @@ export async function commit(push = false) {
   setDraft({
     message: "",
     amend: false,
+    hunks: {},
     excluded: Object.fromEntries(
       Object.keys(draft.excluded)
         .filter((p) => remaining.has(p))

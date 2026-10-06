@@ -101,6 +101,8 @@ pub fn run() {
             search::replace_text,
             git_cli::git_revert,
             git_cli::git_cherry_pick,
+            git_cli::git_hunks,
+            git_cli::git_revert_hunk,
             git_cli::git_tag_create,
             git_cli::git_tag_delete,
             git_cli::git_tag_push,

@@ -191,5 +191,15 @@
     "deleted": "Tag {name} deleted.",
     "pushed": "Tag {name} pushed.",
     "deleteConfirm": "Delete local tag {name}? (A tag already pushed stays on the remote.)"
+  },
+  "hunks": {
+    "revert": "Revert this block",
+    "revertConfirm": "Revert the changed block (line {line})? It goes back to the last commit's version.",
+    "saveFirst": "Save the file first.",
+    "none": "No changed block here.",
+    "includedHint": "Block included in the next commit (click to exclude it)",
+    "excludedHint": "Block excluded from the next commit (click to include it)",
+    "partial_one": "Partial commit: {count} block excluded",
+    "partial_other": "Partial commit: {count} blocks excluded"
   }
 }

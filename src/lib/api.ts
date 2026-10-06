@@ -52,6 +52,14 @@ export interface BranchInfo {
   time: number;
 }
 
+/** Bloc modifié d'un fichier (`git diff -U0`) : lignes de HEAD remplacées par celles du disque. */
+export interface Hunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+}
+
 /** Auteur de chaque ligne d'un fichier (`lines[i]` : commit de la ligne i + 1). */
 export interface Blame {
   lines: string[];
@@ -467,8 +475,16 @@ export const api = {
   gitFileAt: (root: string, rev: string, path: string) =>
     invoke<FileContent | null>("git_file_at", { root, rev, path }),
   gitStashList: (root: string) => invoke<StashInfo[]>("git_stash_list", { root }),
-  gitCommit: (root: string, message: string, paths: string[], amend: boolean) =>
-    invoke<string>("git_commit", { root, message, paths, amend }),
+  /** `partial` : fichiers dont certains blocs restent hors du commit. */
+  gitCommit: (
+    root: string,
+    message: string,
+    paths: string[],
+    amend: boolean,
+    partial: { path: string; excluded: Hunk[] }[] = [],
+  ) => invoke<string>("git_commit", { root, message, paths, amend, partial }),
+  gitHunks: (root: string, path: string) => invoke<Hunk[]>("git_hunks", { root, path }),
+  gitRevertHunk: (root: string, path: string, hunk: Hunk) => invoke<void>("git_revert_hunk", { root, path, hunk }),
   gitLastMessage: (root: string) => invoke<string>("git_last_message", { root }),
   gitRollback: (root: string, paths: string[]) => invoke<void>("git_rollback", { root, paths }),
   gitPush: (root: string, force = false) => invoke<string>("git_push", { root, force }),
