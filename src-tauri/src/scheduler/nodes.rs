@@ -1,0 +1,254 @@
+//! Fil d'un nœud : aiguillage selon sa nature, et nœuds sans agent (commande, vérification,
+//! relecture, exploration, notification, action humaine, validation).
+
+use super::agent::run_agent;
+use super::*;
+use crate::gates::Gate;
+
+const SHELL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+pub(super) fn node_of(graph: &Graph, id: &str) -> Result<GraphNode> {
+    graph
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .cloned()
+        .ok_or_else(|| Error::msg(format!("nœud {id} introuvable")))
+}
+
+pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
+    let graph = ctx.graph()?;
+    let node = node_of(&graph, id)?;
+    match node.kind {
+        NodeKind::Human => ctx.block(
+            id,
+            AlertKind::Action,
+            &if node.goal.trim().is_empty() {
+                "En attente de votre action : marquez le nœud comme fait une fois l'action réalisée.".to_string()
+            } else {
+                format!("À faire : {}", node.goal.trim())
+            },
+        ),
+        NodeKind::Approval => ctx.block(
+            id,
+            AlertKind::Action,
+            "En attente de votre validation : relisez les changements du run, puis validez ou refusez.",
+        ),
+        NodeKind::Notify => {
+            let message = if node.goal.trim().is_empty() {
+                &node.title
+            } else {
+                node.goal.trim()
+            };
+            ctx.alert(AlertKind::Action, &format!("IDEuh : {}", graph.title), message);
+            ctx.set_output(id, message)?;
+            ctx.set(id, NodeState::Merged, None)
+        }
+        NodeKind::Shell => run_shell(ctx, &node),
+        NodeKind::Check => run_check(ctx, &node),
+        NodeKind::Review => run_review(ctx, &graph, &node),
+        NodeKind::Explore => run_explore(ctx, &graph, &node),
+        NodeKind::Agent => run_agent(ctx, &graph, &node),
+    }
+}
+
+/// Jalon de vérification : commandes du nœud (sinon gates du projet) sur l'état intégré.
+fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, NodeState::Verifying, None)?;
+    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let gates: Vec<Gate> = if node.checks.is_empty() {
+        crate::gates::load(&ctx.root)?.gates
+    } else {
+        node.checks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Gate::new(&format!("vérification {}", i + 1), c, ""))
+            .collect()
+    };
+    let results = {
+        let lock = crate::integration::run_lock(&ctx.root);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = crate::tasks::SLOTS.acquire(ctx.settings.tasks.parallel_gates as usize);
+        crate::gates::run_all(
+            &cwd,
+            &gates,
+            &crate::tasks::build_env(),
+            &crate::process::Cancel::new(),
+            |g| ctx.activity(&node.id, format!("gate : {g}")),
+        )?
+    };
+    ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
+    let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
+    if failed.is_empty() {
+        ctx.set(&node.id, NodeState::Merged, None)
+    } else {
+        ctx.block(
+            &node.id,
+            AlertKind::Error,
+            &format!("Vérifications en échec sur l'état intégré : {}", failed.join(", ")),
+        )
+    }
+}
+
+/// Relecture de tout le travail intégré (diff du run depuis sa base), en lecture seule.
+fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, NodeState::Reviewing, None)?;
+    crate::integration::open_or_create(&ctx.root)?;
+    let run = crate::integration::run_info(&ctx.root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
+    if diff.trim().is_empty() {
+        ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
+        return ctx.set(&node.id, NodeState::Merged, None);
+    }
+    let cwd = Path::new(&run.cwd);
+    let consigne = if node.goal.trim().is_empty() {
+        format!(
+            "Relis l'ensemble du travail intégré pour « {} ».",
+            graph.objective.trim()
+        )
+    } else {
+        node.goal.trim().to_string()
+    };
+    let input = crate::reviewer::prompt_for(
+        &run.branch,
+        &node.title,
+        &consigne,
+        &diff,
+        truncated,
+        "",
+        &crate::reviewer::project_rules(cwd),
+    );
+    let model = node
+        .model
+        .clone()
+        .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
+    ctx.activity(&node.id, format!("relecture de {}", run.branch));
+    let key = format!("graphe-{}-{}", ctx.graph, node.id);
+    let review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key)?;
+    ctx.set_output(&node.id, &crate::reviewer::report_text(&node.title, &review))?;
+    if review.approved() {
+        ctx.set(&node.id, NodeState::Merged, None)
+    } else {
+        let n = review
+            .findings
+            .iter()
+            .filter(|f| f.severity != crate::reviewer::Severity::Minor)
+            .count();
+        ctx.block(
+            &node.id,
+            AlertKind::Action,
+            &format!("Relecture : {n} point(s) bloquant(s) ou majeur(s). Validez tel quel, ou corrigez puis relancez."),
+        )
+    }
+}
+
+const EXPLORE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Exploration en lecture seule de l'état intégré : rapport transmis aux nœuds dépendants.
+fn run_explore(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, NodeState::Running, None)?;
+    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let question = if node.goal.trim().is_empty() {
+        node.title.as_str()
+    } else {
+        node.goal.trim()
+    };
+    let prompt = format!(
+        "Tu es un explorateur en lecture seule (Read, Grep, Glob) dans ce dépôt, pour le graphe de \
+tâches « {} ». D'autres agents feront le travail ensuite : ton rapport leur servira de contexte.
+
+Réponds par un rapport Markdown concis et factuel : fichiers et fonctions concernés (chemins \
+relatifs), comportements actuels, contraintes, pièges, et ce qu'il faudra modifier. Pas de code \
+complet, pas de spéculation.
+
+## Question
+{question}
+",
+        graph.title
+    );
+    let model = node.model.clone().unwrap_or_else(|| graph.config.agent_model.clone());
+    ctx.activity(&node.id, "exploration".into());
+    let out = crate::claude_cli::Oneshot {
+        what: "exploration",
+        model: &model,
+        tools: crate::claude_cli::Tools::ReadOnly,
+        schema: Some(""),
+        timeout: EXPLORE_TIMEOUT,
+        cancel: None,
+    }
+    .run(&ctx.settings, &cwd, &prompt)?;
+    let text = match crate::claude_cli::reply_text(&out, "exploration") {
+        Ok(text) if !text.is_empty() => text,
+        Ok(_) => return ctx.block(&node.id, AlertKind::Error, "Exploration en échec : réponse vide"),
+        Err(e) => return ctx.block(&node.id, AlertKind::Error, &format!("Exploration en échec : {e}")),
+    };
+    ctx.set_output(&node.id, &text)?;
+    ctx.set(&node.id, NodeState::Merged, None)
+}
+
+/// Rapports d'exploration des ancêtres du nœud, à joindre à la consigne de son agent.
+pub(super) fn explorations(graph: &Graph, node: &GraphNode) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut stack: Vec<&str> = node.depends.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(n) = graph.nodes.iter().find(|n| n.id == id) {
+            if n.kind == NodeKind::Explore
+                && let Some(o) = &n.output
+            {
+                out.push((n.title.clone(), o.clone()));
+            }
+            stack.extend(n.depends.iter().map(String::as_str));
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// Nœud shell : commande dans le worktree du run, résultat commité sur la branche d'intégration.
+fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, NodeState::Running, None)?;
+    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let lock = crate::integration::run_lock(&ctx.root);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let command = node.command.clone().unwrap_or_default();
+    let gate = Gate::new(&node.title, &command, "");
+    let gate = Gate {
+        timeout: SHELL_TIMEOUT.as_secs(),
+        ..gate
+    };
+    let results = crate::gates::run_all(
+        &cwd,
+        &[gate],
+        &crate::tasks::build_env(),
+        &crate::process::Cancel::new(),
+        |_| {},
+    )?;
+    let r = &results[0];
+    if !r.passed {
+        let tail: Vec<&str> = r.output.lines().rev().take(15).collect();
+        let msg = format!(
+            "La commande a échoué (code {}) :\n{}",
+            r.code.map_or("?".into(), |c| c.to_string()),
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
+        return ctx.block(&node.id, AlertKind::Error, &msg);
+    }
+    let lc = crate::git_cli::LOCAL_TIMEOUT;
+    if !crate::git_cli::git(&cwd, &["status", "--porcelain"], lc)?
+        .trim()
+        .is_empty()
+    {
+        crate::git_cli::git(&cwd, &["add", "-A"], lc)?;
+        let msg = format!("Commande : {}", node.title);
+        crate::git_cli::git(&cwd, &["commit", "-q", "-m", &msg], lc)?;
+    }
+    ctx.set(&node.id, NodeState::Merged, None)
+}

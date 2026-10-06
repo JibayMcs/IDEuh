@@ -1,0 +1,292 @@
+//! Planner : Claude en lecture seule, sortie imposée par `--json-schema`, produit le plan
+//! d'un graphe à partir des objectifs (ou le revoit d'après les remarques de l'utilisateur).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use rusqlite::params;
+use serde::Deserialize;
+use tauri::{AppHandle, State};
+
+use super::store::save_nodes;
+use super::*;
+use crate::claude_cli::{Oneshot, Tools};
+use crate::error::{Error, Result, blocking};
+use crate::guard;
+use crate::process::Cancel;
+use crate::settings::SettingsState;
+use crate::tasks::{open_db, sql};
+
+const PLANNER_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+const RULES_BYTES: usize = 20_000;
+
+const PLAN_SCHEMA: &str = r#"{
+  "type": "object",
+  "properties": {
+    "title": { "type": "string" },
+    "summary": { "type": "string" },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "goal": { "type": "string" },
+          "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "review", "explore", "notify"] },
+          "command": { "type": "string" },
+          "depends": { "type": "array", "items": { "type": "string" } },
+          "paths": { "type": "array", "items": { "type": "string" } },
+          "locks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pattern": { "type": "string" },
+                "mode": { "type": "string", "enum": ["exclusive", "shared"] }
+              },
+              "required": ["pattern", "mode"]
+            }
+          },
+          "acceptance": { "type": "array", "items": { "type": "string" } },
+          "checks": { "type": "array", "items": { "type": "string" } },
+          "risk": { "type": "string", "enum": ["low", "medium", "high"] }
+        },
+        "required": ["id", "title", "goal", "kind", "depends", "paths", "locks", "acceptance", "risk"]
+      }
+    }
+  },
+  "required": ["title", "summary", "tasks"]
+}"#;
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+fn rules(root: &Path) -> String {
+    ["CLAUDE.md", "AGENTS.md"]
+        .iter()
+        .filter_map(|f| {
+            let text = std::fs::read_to_string(root.join(f)).ok()?;
+            Some(format!(
+                "### {f}\n{}",
+                text.chars().take(RULES_BYTES).collect::<String>()
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option<(&Plan, &str)>) -> String {
+    let gates = crate::gates::load(root)
+        .map(|c| {
+            c.gates
+                .iter()
+                .filter(|g| g.enabled)
+                .map(|g| format!("- {} : `{}`", g.name, g.command))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let mut p = format!(
+        "Tu es le Planner d'IDEuh. Tu découpes des objectifs en un graphe de tâches exécutées par \
+des agents Claude en parallèle, chacun dans sa propre branche Git et son propre worktree ; les \
+tâches terminées sont fusionnées une à une dans une branche d'intégration, puis vérifiées. Explore \
+le dépôt (dossier courant) en lecture seule (Read, Grep, Glob) avant de planifier.
+
+Règles du découpage :
+- Au plus {max_tasks} tâches. Chacune est réalisable par un agent seul, de bout en bout, et \
+vérifiable ; ni trop grosse (un agent s'y perdrait) ni trop fine (chaque tâche coûte un worktree et \
+une intégration).
+- Maximise le parallélisme : une dépendance (`depends`) seulement si la tâche a réellement besoin \
+du résultat d'une autre (elle partira de l'état intégré de ses dépendances).
+- `paths` : fichiers ou motifs (`src/lib/**`) que la tâche prévoit de créer ou de modifier, relatifs \
+à la racine du dépôt. `locks` : zones à protéger pendant la tâche, `exclusive` pour ce qu'elle \
+modifie (deux tâches dont les verrous exclusifs se recouvrent ne tournent jamais en même temps), \
+`shared` pour une zone qu'elle lit et que personne ne doit modifier pendant ce temps. Des fichiers \
+partagés très demandés (package.json, fichier de routes, index d'exports) méritent un verrou exclusif.
+- `goal` : consigne complète et autonome pour l'agent (contexte utile, ce qu'il faut faire, ce qu'il \
+ne faut pas toucher). `acceptance` : critères vérifiables. `checks` : commandes de vérification \
+propres à la tâche, seulement si elles ajoutent quelque chose aux vérifications du projet.
+- `kind` : `agent` en général (un agent qui modifie le code) ; et au besoin : `explore` pour une \
+exploration en lecture seule dont le rapport est transmis aux tâches qui en dépendent (`goal` : la \
+question) ; `shell` pour une commande déterministe (champ `command`) ; `check` pour un jalon de \
+vérification sur l'état intégré (`checks` : les commandes, sinon celles du projet) ; `review` pour \
+une relecture globale du travail intégré (`goal` : ce qu'il faut regarder) ; `approval` quand \
+l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul \
+l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape \
+(`goal` : le message). N'en ajoute que s'ils servent vraiment.
+- `risk` : `high` si la tâche touche des zones sensibles ou mal couvertes par les tests.
+- Identifiants courts (`t1`, `t2`…). Titres et consignes en français, comme ces objectifs.
+
+## Objectifs
+{objective}
+"
+    );
+    if !gates.is_empty() {
+        p += &format!("\n## Vérifications automatiques du projet (lancées après chaque tâche)\n{gates}\n");
+    }
+    let rules = rules(root);
+    if !rules.is_empty() {
+        p += &format!("\n## Règles du projet\n{rules}\n");
+    }
+    if let Some((plan, feedback)) = previous {
+        p += &format!(
+            "\n## Plan précédent, à revoir\n```json\n{}\n```\n\n## Remarques de l'utilisateur\n{feedback}\n",
+            serde_json::to_string_pretty(plan).unwrap_or_default()
+        );
+    }
+    p
+}
+
+fn parse_plan(stdout: &str) -> Result<Plan> {
+    crate::claude_cli::reply_structured(stdout, "Planner")
+}
+
+static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = LazyLock::new(Default::default);
+
+fn run_planner(root: &Path, settings: &crate::settings::Settings, model: &str, prompt: &str) -> Result<Plan> {
+    let cancel = Arc::new(Cancel::new());
+    PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
+    let out = Oneshot {
+        what: "Planner",
+        model,
+        tools: Tools::ReadOnly,
+        schema: Some(PLAN_SCHEMA),
+        timeout: PLANNER_TIMEOUT,
+        cancel: Some(&cancel),
+    }
+    .run(settings, root, prompt);
+    PLANNING.lock().unwrap().remove(root);
+    parse_plan(&out?)
+}
+
+// ---------------------------------------------------------------------------
+// Graphes enregistrés
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRequest {
+    pub objective: String,
+    pub planner_model: Option<String>,
+    pub max_tasks: Option<u32>,
+}
+
+pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings) -> Result<Planned> {
+    let objective = req.objective.trim();
+    if objective.is_empty() {
+        return Err(Error::msg("objectifs vides"));
+    }
+    crate::tasks::repo_paths(root)?;
+    let mut config = GraphConfig::default();
+    if let Some(m) = req.planner_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        config.planner_model = m.to_string();
+    }
+    let max = req.max_tasks.unwrap_or(8).clamp(1, 30);
+    let plan = run_planner(
+        root,
+        settings,
+        &config.planner_model,
+        &planner_prompt(root, objective, max, None),
+    )?;
+    let errors = validate(&plan);
+    let db = open_db(root)?;
+    db.execute(
+        "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES (?1, ?2, ?3, 'draft', ?4, ?5)",
+        params![
+            plan.title,
+            objective,
+            plan.summary,
+            serde_json::to_string(&config)?,
+            chrono::Utc::now().timestamp()
+        ],
+    )
+    .map_err(sql)?;
+    let id = db.last_insert_rowid();
+    save_nodes(&db, id, &plan)?;
+    Ok(Planned {
+        graph: load_graph(&db, id)?,
+        errors,
+    })
+}
+
+/// Nouvelle planification d'un brouillon, à partir du plan actuel et des remarques.
+pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::Settings) -> Result<Planned> {
+    let db = open_db(root)?;
+    let graph = load_graph(&db, id)?;
+    if graph.status != GraphStatus::Draft {
+        return Err(Error::msg("seul un graphe pas encore lancé peut être replanifié"));
+    }
+    let current = Plan {
+        title: graph.title.clone(),
+        summary: graph.summary.clone(),
+        tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
+    };
+    let max = (current.tasks.len() as u32 + 4).clamp(4, 30);
+    let prompt = planner_prompt(root, &graph.objective, max, Some((&current, feedback.trim())));
+    let plan = run_planner(root, settings, &graph.config.planner_model, &prompt)?;
+    let errors = validate(&plan);
+    db.execute(
+        "UPDATE graphs SET title = ?1, summary = ?2 WHERE id = ?3",
+        params![plan.title, plan.summary, id],
+    )
+    .map_err(sql)?;
+    save_nodes(&db, id, &plan)?;
+    Ok(Planned {
+        graph: load_graph(&db, id)?,
+        errors,
+    })
+}
+
+#[tauri::command]
+pub async fn graph_plan(
+    root: String,
+    request: PlanRequest,
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    let settings = settings.get();
+    blocking(move || plan(&root, &request, &settings)).await
+}
+
+#[tauri::command]
+pub async fn graph_replan(
+    root: String,
+    id: i64,
+    feedback: String,
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    let settings = settings.get();
+    blocking(move || replan(&root, id, &feedback, &settings)).await
+}
+
+#[tauri::command]
+pub fn graph_plan_cancel(root: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    if let Some(cancel) = PLANNING.lock().unwrap().get(&root) {
+        cancel.cancel();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_planner_output() {
+        let out = r#"{"is_error":false,"structured_output":{"title":"T","summary":"S","tasks":[
+            {"id":"t1","title":"A","goal":"g","kind":"agent","depends":[],"paths":["a.ts"],
+             "locks":[{"pattern":"a.ts","mode":"exclusive"}],"acceptance":["ok"],"risk":"low"}]}}"#;
+        let p = parse_plan(out).unwrap();
+        assert_eq!(p.tasks[0].locks[0].mode, LockMode::Exclusive);
+        assert!(p.tasks[0].checks.is_empty() && p.tasks[0].command.is_none());
+    }
+}

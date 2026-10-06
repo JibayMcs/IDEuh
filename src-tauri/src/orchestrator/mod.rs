@@ -1,0 +1,416 @@
+//! Orchestrateur (palier 3) : des objectifs en langage naturel, un Planner (Claude en
+//! lecture seule, sortie imposée par `--json-schema`) qui produit un graphe de tâches,
+//! validé par Rust (dépendances, cycles, chemins) puis approuvé par l'utilisateur avant
+//! exécution par l'ordonnanceur (scheduler/).
+//!
+//! Ce module : le modèle (tâches planifiées, nœuds, graphes) et la validation. Le Planner
+//! est dans planner.rs, l'enregistrement et l'édition des graphes dans store.rs.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
+
+use serde::{Deserialize, Serialize};
+
+use crate::tasks::Autonomy;
+
+pub(crate) mod planner;
+pub(crate) mod store;
+
+pub(crate) use store::{NodeEdit, Planned, create_graph, load_graph, save_graph};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    /// Un agent Claude dans sa branche et son worktree.
+    Agent,
+    /// Une commande déterministe (installation, génération de code…).
+    Shell,
+    /// Une décision ou une action de l'utilisateur.
+    Human,
+    /// Validation par l'utilisateur des changements intégrés jusque-là (accepter ou refuser).
+    Approval,
+    /// Vérifications sur l'état intégré (`checks`, sinon les gates du projet) : un jalon de CI.
+    Check,
+    /// Relecture de tout le travail intégré par un Claude en lecture seule (`goal` : ce qu'il
+    /// doit regarder en priorité).
+    Review,
+    /// Exploration en lecture seule (`goal` : la question) : le rapport est transmis aux
+    /// nœuds qui en dépendent.
+    Explore,
+    /// Alerte de bureau (`goal` : le message), puis le graphe continue.
+    Notify,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LockMode {
+    /// Écriture : aucune autre tâche active sur la zone.
+    Exclusive,
+    /// Lecture d'une zone sensible : compatible avec d'autres lectures.
+    Shared,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Lock {
+    /// Motif de chemins relatif au projet (`src/lib/**`, `package.json`).
+    pub pattern: String,
+    pub mode: LockMode,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+/// Tâche telle que décrite par le Planner.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedTask {
+    pub id: String,
+    pub title: String,
+    /// Objectif détaillé : la consigne donnée à l'agent.
+    pub goal: String,
+    pub kind: NodeKind,
+    /// Commande d'un nœud `shell`.
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub depends: Vec<String>,
+    /// Fichiers ou motifs que la tâche prévoit de créer ou modifier.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub locks: Vec<Lock>,
+    /// Critères d'acceptation vérifiables.
+    #[serde(default)]
+    pub acceptance: Vec<String>,
+    /// Commandes de vérification propres à la tâche (en plus des gates du projet).
+    #[serde(default)]
+    pub checks: Vec<String>,
+    pub risk: Risk,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    /// Titre court du graphe.
+    pub title: String,
+    /// Approche retenue, en quelques phrases.
+    pub summary: String,
+    pub tasks: Vec<PlannedTask>,
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+/// Chemin ou motif relatif au projet, sans remontée (`..`) ni chemin absolu.
+fn valid_pattern(p: &str) -> bool {
+    let p = p.trim();
+    !p.is_empty()
+        && !Path::new(p).is_absolute()
+        && !Path::new(p).components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell.
+pub fn validate(plan: &Plan) -> Vec<String> {
+    let mut errors = Vec::new();
+    if plan.tasks.is_empty() {
+        errors.push("le plan ne contient aucune tâche".into());
+    }
+    let mut ids = HashSet::new();
+    for t in &plan.tasks {
+        if t.id.trim().is_empty() || !ids.insert(t.id.as_str()) {
+            errors.push(format!("identifiant de tâche vide ou en double : « {} »", t.id));
+        }
+        if t.title.trim().is_empty() {
+            errors.push(format!("{} : titre vide", t.id));
+        }
+        if t.title.contains(crate::templates::PLACEHOLDER) || t.goal.contains(crate::templates::PLACEHOLDER) {
+            errors.push(format!(
+                "{} : {} à remplacer (saisissez l'objectif du graphe)",
+                t.id,
+                crate::templates::PLACEHOLDER
+            ));
+        }
+        if t.kind == NodeKind::Shell && t.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            errors.push(format!("{} : tâche shell sans commande", t.id));
+        }
+        for p in t.paths.iter().chain(t.locks.iter().map(|l| &l.pattern)) {
+            if !valid_pattern(p) {
+                errors.push(format!(
+                    "{} : chemin invalide « {p} » (relatif au projet, sans ..)",
+                    t.id
+                ));
+            }
+        }
+    }
+    for t in &plan.tasks {
+        for d in &t.depends {
+            if d == &t.id {
+                errors.push(format!("{} dépend d'elle-même", t.id));
+            } else if !ids.contains(d.as_str()) {
+                errors.push(format!("{} dépend d'une tâche inconnue « {d} »", t.id));
+            }
+        }
+    }
+    if let Some(cycle) = find_cycle(&plan.tasks) {
+        errors.push(format!("dépendances circulaires : {}", cycle.join(" → ")));
+    }
+    errors
+}
+
+/// Un cycle de dépendances, s'il y en a un (parcours en profondeur).
+fn find_cycle(tasks: &[PlannedTask]) -> Option<Vec<String>> {
+    let deps: HashMap<&str, Vec<&str>> = tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.depends.iter().map(String::as_str).collect()))
+        .collect();
+    // 0 = non visité, 1 = en cours, 2 = terminé.
+    let mut state: HashMap<&str, u8> = HashMap::new();
+    let mut path: Vec<&str> = Vec::new();
+    fn visit<'a>(
+        n: &'a str,
+        deps: &HashMap<&'a str, Vec<&'a str>>,
+        state: &mut HashMap<&'a str, u8>,
+        path: &mut Vec<&'a str>,
+    ) -> Option<Vec<String>> {
+        match state.get(n) {
+            Some(2) => return None,
+            Some(1) => {
+                let start = path.iter().position(|p| *p == n).unwrap_or(0);
+                let mut cycle: Vec<String> = path[start..].iter().map(|s| s.to_string()).collect();
+                cycle.push(n.to_string());
+                return Some(cycle);
+            }
+            _ => {}
+        }
+        state.insert(n, 1);
+        path.push(n);
+        for d in deps.get(n).into_iter().flatten() {
+            if deps.contains_key(d)
+                && let Some(c) = visit(d, deps, state, path)
+            {
+                return Some(c);
+            }
+        }
+        path.pop();
+        state.insert(n, 2);
+        None
+    }
+    for t in tasks {
+        if let Some(c) = visit(&t.id, &deps, &mut state, &mut path) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Planner
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Graphes
+// ---------------------------------------------------------------------------
+
+/// Réglages d'exécution, choisis sur l'écran d'approbation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GraphConfig {
+    pub planner_model: String,
+    /// Modèle des agents (chaque tâche peut le remplacer).
+    pub agent_model: String,
+    /// Tâches menées de front.
+    pub parallelism: u32,
+    pub autonomy: Autonomy,
+    /// Pause automatique quand une limite du quota Claude atteint ce pourcentage (0 = jamais).
+    pub pause_at: u32,
+}
+
+impl Default for GraphConfig {
+    fn default() -> Self {
+        Self {
+            planner_model: "opus".into(),
+            agent_model: "sonnet".into(),
+            parallelism: 2,
+            autonomy: Autonomy::Auto,
+            pause_at: 90,
+        }
+    }
+}
+
+crate::sql_enum::sql_enum! {
+    /// État d'exécution d'un nœud.
+    pub enum NodeState {
+        /// Dépendances pas encore intégrées.
+        Pending = "pending",
+        Ready = "ready",
+        Running = "running",
+        Verifying = "verifying",
+        Repairing = "repairing",
+        Reviewing = "reviewing",
+        /// Dans la file d'intégration.
+        Queued = "queued",
+        Integrating = "integrating",
+        /// Intégré à la branche du run (ou terminé, pour un nœud sans code).
+        Merged = "merged",
+        /// Refusé par l'utilisateur.
+        Failed = "failed",
+        /// Arrêté en attente de l'utilisateur.
+        Blocked = "blocked",
+        Skipped = "skipped",
+    }
+}
+
+impl NodeState {
+    /// États qui occupent une place : un fil est en cours pour le nœud.
+    pub const ACTIVE: [NodeState; 6] = [
+        NodeState::Running,
+        NodeState::Verifying,
+        NodeState::Repairing,
+        NodeState::Reviewing,
+        NodeState::Queued,
+        NodeState::Integrating,
+    ];
+
+    pub fn is_active(self) -> bool {
+        Self::ACTIVE.contains(&self)
+    }
+
+    /// Libère les dépendants.
+    pub fn is_done(self) -> bool {
+        matches!(self, NodeState::Merged | NodeState::Skipped)
+    }
+
+    /// Pas encore démarré : modifiable et supprimable.
+    pub fn is_editable(self) -> bool {
+        matches!(self, NodeState::Pending | NodeState::Ready)
+    }
+}
+
+crate::sql_enum::sql_enum! {
+    /// État d'un graphe.
+    pub enum GraphStatus {
+        Draft = "draft",
+        Running = "running",
+        Paused = "paused",
+        Done = "done",
+        Cancelled = "cancelled",
+        /// Supprimé (masqué, ses tâches restent).
+        Deleted = "deleted",
+    }
+}
+
+impl GraphStatus {
+    /// Le graphe se modifie (en entier en brouillon, ses nœuds pas encore démarrés en pause).
+    pub fn is_editable(self) -> bool {
+        matches!(self, GraphStatus::Draft | GraphStatus::Paused)
+    }
+}
+
+/// Nœud du graphe : la tâche planifiée et son exécution.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphNode {
+    #[serde(flatten)]
+    pub task: PlannedTask,
+    /// Modèle propre à ce nœud (sinon celui du graphe).
+    pub model: Option<String>,
+    pub state: NodeState,
+    pub attempts: u32,
+    pub message: Option<String>,
+    /// Tâche parallèle créée pour l'exécuter (palier 1).
+    pub task_id: Option<String>,
+    /// Résultat du nœud : rapport d'exploration, de relecture, de vérification.
+    pub output: Option<String>,
+    /// Position choisie dans l'éditeur (sinon disposition automatique).
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+}
+
+impl std::ops::Deref for GraphNode {
+    type Target = PlannedTask;
+    fn deref(&self) -> &PlannedTask {
+        &self.task
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Graph {
+    pub id: i64,
+    pub title: String,
+    pub objective: String,
+    pub summary: String,
+    pub status: GraphStatus,
+    pub config: GraphConfig,
+    pub created_at: i64,
+    pub message: Option<String>,
+    pub nodes: Vec<GraphNode>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphSummary {
+    pub id: i64,
+    pub title: String,
+    pub status: GraphStatus,
+    pub created_at: i64,
+    pub nodes: usize,
+    pub merged: usize,
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(super) fn task(id: &str, deps: &[&str]) -> PlannedTask {
+        PlannedTask {
+            id: id.into(),
+            title: format!("Tâche {id}"),
+            goal: "faire".into(),
+            kind: NodeKind::Agent,
+            command: None,
+            depends: deps.iter().map(|d| d.to_string()).collect(),
+            paths: vec!["src/**".into()],
+            locks: vec![Lock {
+                pattern: "src/a.ts".into(),
+                mode: LockMode::Exclusive,
+            }],
+            acceptance: vec![],
+            checks: vec![],
+            risk: Risk::Low,
+        }
+    }
+
+    pub(super) fn plan(tasks: Vec<PlannedTask>) -> Plan {
+        Plan {
+            title: "t".into(),
+            summary: "s".into(),
+            tasks,
+        }
+    }
+
+    #[test]
+    fn validates_dependencies_and_paths() {
+        assert!(validate(&plan(vec![task("t1", &[]), task("t2", &["t1"])])).is_empty());
+        let errs = validate(&plan(vec![task("t1", &["t9"]), task("t1", &[])]));
+        assert!(errs.iter().any(|e| e.contains("inconnue « t9 »")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.contains("en double")), "{errs:?}");
+        let errs = validate(&plan(vec![task("a", &["c"]), task("b", &["a"]), task("c", &["b"])]));
+        assert!(
+            errs.iter().any(|e| e.contains("circulaires : a → c → b → a")),
+            "{errs:?}"
+        );
+        let mut bad = task("t1", &[]);
+        bad.paths = vec!["../secret".into(), "/etc/passwd".into()];
+        bad.kind = NodeKind::Shell;
+        let errs = validate(&plan(vec![bad]));
+        assert_eq!(errs.len(), 3, "{errs:?}");
+    }
+}

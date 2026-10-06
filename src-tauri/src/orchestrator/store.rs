@@ -1,0 +1,499 @@
+//! Graphes enregistrés (`.ideuh/ideuh.db`) : lecture, liste, réglages, suppression, et
+//! édition à la main (brouillon, ou nœuds pas encore démarrés d'un graphe en pause).
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+
+use super::*;
+use crate::error::{Error, Result, blocking};
+use crate::guard;
+use crate::tasks::{open_db, sql};
+
+/// Résultat d'une planification : le graphe enregistré, ou les problèmes du plan.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Planned {
+    pub graph: Graph,
+    /// Problèmes relevés par la validation (le graphe reste en brouillon, non exécutable).
+    pub errors: Vec<String>,
+}
+
+pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
+    let (title, objective, summary, status, config, created_at, message): (
+        String,
+        String,
+        String,
+        GraphStatus,
+        String,
+        i64,
+        Option<String>,
+    ) = db
+        .query_row(
+            "SELECT title, objective, summary, status, config, created_at, message FROM graphs WHERE id = ?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sql)?
+        .ok_or_else(|| Error::msg("graphe introuvable"))?;
+    let mut stmt = db
+        .prepare(
+            "SELECT spec, model, state, attempts, message, task_id, output, x, y FROM graph_nodes WHERE graph_id = ?1 ORDER BY position",
+        )
+        .map_err(sql)?;
+    let nodes = stmt
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, NodeState>(2)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<f64>>(7)?,
+                r.get::<_, Option<f64>>(8)?,
+            ))
+        })
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(sql)?
+        .into_iter()
+        .filter_map(|(spec, model, state, attempts, message, task_id, output, x, y)| {
+            Some(GraphNode {
+                task: serde_json::from_str(&spec).ok()?,
+                model,
+                state,
+                attempts,
+                message,
+                task_id,
+                output,
+                x,
+                y,
+            })
+        })
+        .collect();
+    Ok(Graph {
+        id,
+        title,
+        objective,
+        summary,
+        status,
+        config: serde_json::from_str(&config).unwrap_or_default(),
+        created_at,
+        message,
+        nodes,
+    })
+}
+
+pub(super) fn save_nodes(db: &Connection, id: i64, plan: &Plan) -> Result<()> {
+    db.execute("DELETE FROM graph_nodes WHERE graph_id = ?1", [id])
+        .map_err(sql)?;
+    for (i, t) in plan.tasks.iter().enumerate() {
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+            params![id, t.id, i as i64, serde_json::to_string(t)?],
+        )
+        .map_err(sql)?;
+    }
+    Ok(())
+}
+
+pub fn list_graphs(root: &Path) -> Result<Vec<GraphSummary>> {
+    if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
+        return Ok(vec![]);
+    }
+    crate::scheduler::recover(root)?;
+    let db = open_db(root)?;
+    let mut stmt = db
+        .prepare(
+            "SELECT g.id, g.title, g.status, g.created_at,
+                    (SELECT COUNT(*) FROM graph_nodes n WHERE n.graph_id = g.id),
+                    (SELECT COUNT(*) FROM graph_nodes n WHERE n.graph_id = g.id AND n.state IN ('merged', 'skipped'))
+             FROM graphs g WHERE g.status != 'deleted' ORDER BY g.id DESC",
+        )
+        .map_err(sql)?;
+    stmt.query_map([], |r| {
+        Ok(GraphSummary {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            status: r.get(2)?,
+            created_at: r.get(3)?,
+            nodes: r.get::<_, i64>(4)? as usize,
+            merged: r.get::<_, i64>(5)? as usize,
+        })
+    })
+    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+    .map_err(sql)
+}
+
+// ---------------------------------------------------------------------------
+// Commandes
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn graph_list(root: String, app: AppHandle) -> Result<Vec<GraphSummary>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || list_graphs(&root)).await
+}
+
+/// Graphe et, pour un brouillon, les problèmes de son plan.
+#[tauri::command]
+pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        crate::scheduler::recover(&root)?;
+        let graph = load_graph(&open_db(&root)?, id)?;
+        let errors = if graph.status.is_editable() {
+            validate(&Plan {
+                title: graph.title.clone(),
+                summary: graph.summary.clone(),
+                tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
+            })
+        } else {
+            vec![]
+        };
+        Ok(Planned { graph, errors })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn graph_set_config(root: String, id: i64, config: GraphConfig, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        open_db(&root)?
+            .execute(
+                "UPDATE graphs SET config = ?1 WHERE id = ?2",
+                params![serde_json::to_string(&config)?, id],
+            )
+            .map_err(sql)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Supprime un graphe qui ne tourne pas (ses tâches éventuelles restent dans le panneau Tâches).
+#[tauri::command]
+pub async fn graph_delete(root: String, id: i64, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let db = open_db(&root)?;
+        let status: GraphStatus = db
+            .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+            .map_err(sql)?;
+        if status == GraphStatus::Running {
+            return Err(Error::msg("mettez le graphe en pause avant de le supprimer"));
+        }
+        db.execute("UPDATE graphs SET status = 'deleted' WHERE id = ?1", [id])
+            .map_err(sql)?;
+        Ok(())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Éditeur de graphe
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Éditeur de graphe
+// ---------------------------------------------------------------------------
+
+/// Nœud tel qu'édité dans l'interface.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEdit {
+    #[serde(flatten)]
+    pub task: PlannedTask,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+
+/// Enregistre le graphe édité : brouillon modifiable en entier ; en pause, seuls les nœuds
+/// pas encore démarrés changent (les autres gardent leur contenu, seule leur position bouge).
+/// Renvoie le graphe et les problèmes du plan (validation en direct).
+pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
+    let mut db = open_db(root)?;
+    let graph = load_graph(&db, id)?;
+    if !graph.status.is_editable() {
+        return Err(Error::msg("seul un graphe en brouillon ou en pause se modifie"));
+    }
+    let draft = graph.status == GraphStatus::Draft;
+    let current: HashMap<&str, &GraphNode> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let locked = |n: &GraphNode| !draft && !n.state.is_editable();
+    let kept: HashSet<&str> = edits.iter().map(|e| e.task.id.as_str()).collect();
+    if let Some(n) = graph.nodes.iter().find(|n| locked(n) && !kept.contains(n.id.as_str())) {
+        return Err(Error::msg(format!(
+            "« {} » a déjà démarré : il ne peut plus être supprimé",
+            n.title
+        )));
+    }
+    let tx = db.transaction().map_err(sql)?;
+    for n in &graph.nodes {
+        if !kept.contains(n.id.as_str()) {
+            tx.execute(
+                "DELETE FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, n.id],
+            )
+            .map_err(sql)?;
+        }
+    }
+    for (i, e) in edits.iter().enumerate() {
+        let model = e.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        match current.get(e.task.id.as_str()) {
+            Some(n) if locked(n) => {
+                tx.execute(
+                    "UPDATE graph_nodes SET position = ?1, x = ?2, y = ?3 WHERE graph_id = ?4 AND node_id = ?5",
+                    params![i as i64, e.x, e.y, id, e.task.id],
+                )
+                .map_err(sql)?;
+            }
+            Some(_) => {
+                tx.execute(
+                    "UPDATE graph_nodes SET position = ?1, spec = ?2, model = ?3, x = ?4, y = ?5 WHERE graph_id = ?6 AND node_id = ?7",
+                    params![i as i64, serde_json::to_string(&e.task)?, model, e.x, e.y, id, e.task.id],
+                )
+                .map_err(sql)?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO graph_nodes (graph_id, node_id, position, spec, model, state, x, y)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7)",
+                    params![
+                        id,
+                        e.task.id,
+                        i as i64,
+                        serde_json::to_string(&e.task)?,
+                        model,
+                        e.x,
+                        e.y
+                    ],
+                )
+                .map_err(sql)?;
+            }
+        }
+    }
+    // En pause : un nœud prêt dont on vient d'ajouter une dépendance redevient en attente
+    // (l'ordonnanceur le remettra prêt quand ses dépendances seront intégrées).
+    if !draft {
+        tx.execute(
+            "UPDATE graph_nodes SET state = 'pending' WHERE graph_id = ?1 AND state = 'ready'",
+            [id],
+        )
+        .map_err(sql)?;
+    }
+    tx.commit().map_err(sql)?;
+    let graph = load_graph(&db, id)?;
+    let errors = validate(&plan_of(&graph));
+    Ok(Planned { graph, errors })
+}
+
+fn plan_of(graph: &Graph) -> Plan {
+    Plan {
+        title: graph.title.clone(),
+        summary: graph.summary.clone(),
+        tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
+    }
+}
+
+/// Graphe vide, construit à la main dans l'éditeur.
+pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedTask]) -> Result<Planned> {
+    crate::tasks::repo_paths(root)?;
+    let title = if title.trim().is_empty() {
+        "Nouveau graphe"
+    } else {
+        title.trim()
+    };
+    let db = open_db(root)?;
+    db.execute(
+        "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES (?1, ?2, '', 'draft', ?3, ?4)",
+        params![
+            title,
+            objective.trim(),
+            serde_json::to_string(&GraphConfig::default())?,
+            chrono::Utc::now().timestamp()
+        ],
+    )
+    .map_err(sql)?;
+    let id = db.last_insert_rowid();
+    save_nodes(
+        &db,
+        id,
+        &Plan {
+            title: title.to_string(),
+            summary: String::new(),
+            tasks: nodes.to_vec(),
+        },
+    )?;
+    let graph = load_graph(&db, id)?;
+    let errors = if nodes.is_empty() {
+        vec![]
+    } else {
+        validate(&plan_of(&graph))
+    };
+    Ok(Planned { graph, errors })
+}
+
+#[tauri::command]
+pub async fn graph_save(root: String, id: i64, nodes: Vec<NodeEdit>, app: AppHandle) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || save_graph(&root, id, &nodes)).await
+}
+
+/// Positions seules (déplacement d'un nœud, « Réorganiser ») : permises à tout moment.
+#[tauri::command]
+pub async fn graph_positions(
+    root: String,
+    id: i64,
+    positions: Vec<(String, Option<f64>, Option<f64>)>,
+    app: AppHandle,
+) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let db = open_db(&root)?;
+        for (node, x, y) in positions {
+            db.execute(
+                "UPDATE graph_nodes SET x = ?1, y = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+                params![x, y, id, node],
+            )
+            .map_err(sql)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Titre et objectifs d'un graphe en brouillon ou en pause.
+#[tauri::command]
+pub async fn graph_rename(root: String, id: i64, title: String, objective: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::msg("titre vide"));
+        }
+        let db = open_db(&root)?;
+        db.execute(
+            "UPDATE graphs SET title = ?1, objective = ?2 WHERE id = ?3 AND status IN ('draft', 'paused')",
+            params![title, objective.trim(), id],
+        )
+        .map_err(sql)?;
+        // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}.
+        if !objective.trim().is_empty() {
+            let graph = load_graph(&db, id)?;
+            for n in graph.nodes.iter().filter(|n| n.state.is_editable()) {
+                let spec = serde_json::to_string(&n.task)?;
+                if spec.contains(crate::templates::PLACEHOLDER) {
+                    let mut task = n.task.clone();
+                    task.title = crate::templates::fill_placeholder(&task.title, objective.trim());
+                    task.goal = crate::templates::fill_placeholder(&task.goal, objective.trim());
+                    task.acceptance = task
+                        .acceptance
+                        .iter()
+                        .map(|a| crate::templates::fill_placeholder(a, objective.trim()))
+                        .collect();
+                    db.execute(
+                        "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                        params![serde_json::to_string(&task)?, id, n.id],
+                    )
+                    .map_err(sql)?;
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn graph_create(root: String, title: String, objective: String, app: AppHandle) -> Result<Planned> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || create_graph(&root, &title, &objective, &[])).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{plan, task};
+    use super::*;
+
+    #[test]
+    fn edits_respect_started_nodes() {
+        let root = std::env::temp_dir().join(format!("ideuh-edit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let g = create_graph(&root, "", "à la main", &[]).unwrap().graph;
+        assert_eq!(
+            (g.title.as_str(), g.nodes.len(), g.status.as_str()),
+            ("Nouveau graphe", 0, "draft")
+        );
+        let edit = |t: PlannedTask, x: Option<f64>| NodeEdit {
+            task: t,
+            model: Some(" ".into()),
+            x,
+            y: Some(10.0),
+        };
+        // Brouillon : ajout, lien, position ; une dépendance inconnue est signalée.
+        let out = save_graph(
+            &root,
+            g.id,
+            &[edit(task("a", &[]), Some(5.0)), edit(task("b", &["a", "zz"]), None)],
+        )
+        .unwrap();
+        assert_eq!(out.graph.nodes.len(), 2);
+        assert_eq!(out.graph.nodes[0].x, Some(5.0));
+        assert_eq!(out.graph.nodes[0].model, None);
+        assert!(out.errors.iter().any(|e| e.contains("« zz »")), "{:?}", out.errors);
+        // En pause : un nœud démarré garde son contenu et ne se supprime pas.
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'paused' WHERE id = ?1", [g.id])
+            .unwrap();
+        db.execute("UPDATE graph_nodes SET state = 'merged' WHERE node_id = 'a'", [])
+            .unwrap();
+        let mut changed = task("a", &[]);
+        changed.title = "Autre titre".into();
+        let out = save_graph(&root, g.id, &[edit(changed, Some(50.0)), edit(task("b", &["a"]), None)]).unwrap();
+        assert_eq!(out.graph.nodes[0].title, "Tâche a");
+        assert_eq!(out.graph.nodes[0].x, Some(50.0));
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(save_graph(&root, g.id, &[edit(task("b", &[]), None)]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn graphs_are_stored() {
+        let root = std::env::temp_dir().join(format!("ideuh-graph-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('T', 'O', 'S', 'draft', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        save_nodes(&db, id, &plan(vec![task("t1", &[]), task("t2", &["t1"])])).unwrap();
+        let g = load_graph(&db, id).unwrap();
+        assert_eq!(g.nodes.len(), 2);
+        assert_eq!(g.nodes[1].task.depends, ["t1"]);
+        assert_eq!(g.config, GraphConfig::default());
+        assert_eq!(list_graphs(&root).unwrap()[0].nodes, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
