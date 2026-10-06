@@ -64,6 +64,32 @@
   border-radius: 2px;
 }
 
+.search-replace-row {
+  margin-top: 4px;
+  padding-left: 26px;
+}
+.search-preview del {
+  background: color-mix(in srgb, var(--danger) 25%, transparent);
+  color: inherit;
+}
+.search-preview ins {
+  background: color-mix(in srgb, var(--git-added) 30%, transparent);
+  text-decoration: none;
+}
+.search-match.excluded .search-preview {
+  opacity: 0.5;
+}
+.search-match-actions,
+.search-replace-btn {
+  margin-left: auto;
+  display: none;
+  flex-shrink: 0;
+}
+.search-match:hover .search-match-actions,
+.search-file:hover .search-replace-btn {
+  display: flex;
+}
+
 /* Palette de commandes */
 .palette-item {
   align-items: center;

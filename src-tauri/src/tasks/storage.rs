@@ -255,7 +255,17 @@ mod tests {
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
         assert_eq!(trim_over(&dir, 1 << 20), 0);
         drop(lock);
-        assert!(trim_over(&dir, 1 << 20) >= 2 << 20);
+        // Un processus lancé par un autre test au même moment peut hériter un instant du
+        // descripteur (entre fork et exec) : on laisse au verrou le temps d'être relâché.
+        let mut freed = 0;
+        for _ in 0..50 {
+            freed = trim_over(&dir, 1 << 20);
+            if freed > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(freed >= 2 << 20);
         assert!(!dir.exists());
         std::fs::remove_dir_all(root).unwrap();
     }

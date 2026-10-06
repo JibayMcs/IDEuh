@@ -4,7 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { basename, dirname } from "../lib/api";
 import { t } from "../lib/i18n";
 import { showView } from "../lib/layout";
-import { state } from "../lib/store";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { docState } from "../lib/documents";
+import { notify, reportError, state } from "../lib/store";
 import { openAt, selectedText } from "../lib/tabs";
 import FileIcon from "./FileIcon";
 
@@ -15,6 +17,8 @@ interface SearchMatch {
   preview: string;
   previewStart: number;
   previewEnd: number;
+  /** Remplacement de l'occurrence (aperçu), quand le remplacement est ouvert. */
+  replacement?: string;
 }
 interface FileMatches {
   path: string;
@@ -35,7 +39,12 @@ const [query, setQuery] = createStore({
   wholeWord: false,
   include: "",
   exclude: "",
+  replace: "",
 });
+const [replaceOpen, setReplaceOpen] = createSignal(false);
+/** Occurrences écartées du remplacement : `chemin:ligne:colonne`. */
+const [excluded, setExcluded] = createSignal<Set<string>>(new Set());
+const matchKey = (path: string, m: SearchMatch) => `${path}:${m.line}:${m.column}`;
 const [result, setResult] = createSignal<SearchResult | null>(null);
 const [error, setError] = createSignal<string | null>(null);
 const [searching, setSearching] = createSignal(false);
@@ -71,9 +80,13 @@ function run(delay = 0) {
     }
     setSearching(true);
     try {
-      const r = await invoke<SearchResult>("search_text", { root, query: { ...query } });
+      const r = await invoke<SearchResult>("search_text", {
+        root,
+        query: { ...query, replace: replaceOpen() ? query.replace : null },
+      });
       if (r.cancelled) return; // une recherche plus récente est en route
       setResult(r);
+      setExcluded(new Set<string>());
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -82,6 +95,47 @@ function run(delay = 0) {
       setSearching(false);
     }
   }, delay);
+}
+
+/**
+ * Remplace les occurrences retenues des fichiers donnés (toutes celles affichées, moins les
+ * écartées). Les fichiers modifiés dans l'éditeur et pas encore enregistrés sont laissés de côté.
+ */
+async function replaceIn(files: FileMatches[], confirm = true) {
+  const root = state.project?.root;
+  if (!root) return;
+  const dirty = files.filter((f) => docState.dirty[f.path]);
+  const targets = files
+    .filter((f) => !docState.dirty[f.path])
+    .map((f) => ({
+      path: f.path,
+      matches: f.matches.filter((m) => !excluded().has(matchKey(f.path, m))).map((m) => [m.line, m.column]),
+    }))
+    .filter((f) => f.matches.length);
+  if (dirty.length) notify(t("search.replace.skippedDirty", { files: dirty.map((f) => f.relPath).join(", ") }));
+  const count = targets.reduce((n, f) => n + f.matches.length, 0);
+  if (!count) return;
+  if (
+    confirm &&
+    !(await ask(t("search.replace.confirm", { count, files: targets.length }), {
+      title: t("search.replace.title"),
+      kind: "warning",
+      okLabel: t("search.replace.all"),
+      cancelLabel: t("common.actions.cancel"),
+    }))
+  )
+    return;
+  try {
+    const out = await invoke<{ files: number; replaced: number; skipped: string[] }>("replace_text", {
+      root,
+      query: { ...query },
+      files: targets,
+    });
+    notify(t("search.replace.done", { count: out.replaced, files: out.files }), "info");
+  } catch (e) {
+    reportError(e);
+  }
+  run();
 }
 
 function Toggle(props: { on: boolean; title: string; label: string; onClick: () => void }) {
@@ -125,6 +179,17 @@ export function SearchBody() {
     <div class="search">
       <div class="search-form">
         <div class="search-row">
+          <button
+            class="search-toggle"
+            classList={{ on: replaceOpen() }}
+            title={t("search.replace.toggle")}
+            onClick={() => {
+              setReplaceOpen(!replaceOpen());
+              run();
+            }}
+          >
+            {replaceOpen() ? "▾" : "▸"}
+          </button>
           <input
             ref={input}
             type="text"
@@ -153,6 +218,25 @@ export function SearchBody() {
             onClick={() => setShowFilters(!showFilters())}
           />
         </div>
+        <Show when={replaceOpen()}>
+          <div class="search-row search-replace-row">
+            <input
+              type="text"
+              placeholder={query.regex ? t("search.replace.placeholderRegex") : t("search.replace.placeholder")}
+              value={query.replace}
+              onInput={(e) => set("replace", e.currentTarget.value)}
+              onKeyDown={(e) => e.key === "Enter" && e.ctrlKey && void replaceIn(result()?.files ?? [])}
+            />
+            <button
+              class="search-toggle"
+              title={t("search.replace.all")}
+              disabled={!result()?.total}
+              onClick={() => void replaceIn(result()?.files ?? [])}
+            >
+              ⇉
+            </button>
+          </div>
+        </Show>
         <Show when={showFilters() || query.include || query.exclude}>
           <input
             type="text"
@@ -195,12 +279,25 @@ export function SearchBody() {
                 <span class="tree-name">{basename(f.relPath)}</span>
                 <span class="tree-dim">{f.relPath.includes("/") ? dirname(f.relPath) : ""}</span>
                 <span class="badge">{f.matches.length}</span>
+                <Show when={replaceOpen()}>
+                  <button
+                    class="icon-btn search-replace-btn"
+                    title={t("search.replace.file")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void replaceIn([f], false);
+                    }}
+                  >
+                    ⇉
+                  </button>
+                </Show>
               </div>
               <Show when={!folded()[f.path]}>
                 <For each={f.matches}>
                   {(m) => (
                     <div
                       class="tree-row search-match"
+                      classList={{ excluded: excluded().has(matchKey(f.path, m)) }}
                       onClick={() =>
                         openAt(f.path, {
                           startLineNumber: m.line,
@@ -213,9 +310,46 @@ export function SearchBody() {
                       <span class="search-line">{m.line}</span>
                       <span class="search-preview">
                         {m.preview.slice(0, m.previewStart)}
-                        <mark>{m.preview.slice(m.previewStart, m.previewEnd)}</mark>
+                        <Show
+                          when={m.replacement !== undefined && !excluded().has(matchKey(f.path, m))}
+                          fallback={<mark>{m.preview.slice(m.previewStart, m.previewEnd)}</mark>}
+                        >
+                          <del>{m.preview.slice(m.previewStart, m.previewEnd)}</del>
+                          <ins>{m.replacement}</ins>
+                        </Show>
                         {m.preview.slice(m.previewEnd)}
                       </span>
+                      <Show when={m.replacement !== undefined}>
+                        <span class="search-match-actions">
+                          <button
+                            class="icon-btn"
+                            title={t("search.replace.one")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void replaceIn([{ ...f, matches: [m] }], false);
+                            }}
+                          >
+                            ⇉
+                          </button>
+                          <button
+                            class="icon-btn"
+                            title={
+                              excluded().has(matchKey(f.path, m))
+                                ? t("search.replace.include")
+                                : t("search.replace.exclude")
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const next = new Set(excluded());
+                              const key = matchKey(f.path, m);
+                              if (!next.delete(key)) next.add(key);
+                              setExcluded(next);
+                            }}
+                          >
+                            {excluded().has(matchKey(f.path, m)) ? "↺" : "×"}
+                          </button>
+                        </span>
+                      </Show>
                     </div>
                   )}
                 </For>

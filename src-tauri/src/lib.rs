@@ -97,6 +97,7 @@ pub fn run() {
             git_cli::git_branch_delete,
             git_cli::git_merge,
             search::search_text,
+            search::replace_text,
             git_cli::git_revert,
             git_cli::git_abort,
             git_cli::git_stash_push,

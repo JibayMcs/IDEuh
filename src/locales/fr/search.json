@@ -15,5 +15,21 @@
   "inFiles_other": " dans {count} fichiers",
   "truncated": " (limite atteinte, précisez la recherche)",
   "noResults": "Aucun résultat",
-  "hint": "Texte ou expression régulière ; les fichiers ignorés par Git sont exclus."
+  "hint": "Texte ou expression régulière ; les fichiers ignorés par Git sont exclus.",
+  "replace": {
+    "toggle": "Remplacer",
+    "placeholder": "Remplacer par",
+    "placeholderRegex": "Remplacer par ($1, $2… : groupes)",
+    "all": "Tout remplacer",
+    "file": "Remplacer dans ce fichier",
+    "one": "Remplacer cette occurrence",
+    "exclude": "Écarter du remplacement",
+    "include": "Remettre dans le remplacement",
+    "title": "Remplacer dans les fichiers",
+    "confirm_one": "Remplacer {count} occurrence dans {files} fichier(s) ? Les fichiers sont modifiés sur le disque (Git permet de revenir en arrière).",
+    "confirm_other": "Remplacer {count} occurrences dans {files} fichier(s) ? Les fichiers sont modifiés sur le disque (Git permet de revenir en arrière).",
+    "done_one": "{count} remplacement dans {files} fichier(s).",
+    "done_other": "{count} remplacements dans {files} fichier(s).",
+    "skippedDirty": "Laissés de côté (modifications non enregistrées dans l'éditeur) : {files}"
+  }
 }

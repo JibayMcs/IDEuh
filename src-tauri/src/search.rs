@@ -1,6 +1,9 @@
 //! Recherche de texte dans les fichiers du projet (Ctrl+Maj+F) : mêmes fichiers que
 //! Ctrl+P (.gitignore respecté, fichiers cachés inclus, .git exclu), en parallèle.
+//! Remplacement : aperçu de chaque occurrence (groupes `$1`, `${nom}` en mode regex), puis
+//! écriture des seules occurrences retenues, retrouvées par leur position.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -29,6 +32,9 @@ pub struct SearchQuery {
     /// Motifs de fichiers séparés par des virgules (`*.rs, src/**`) ; vide = tout.
     pub include: String,
     pub exclude: String,
+    /// Texte de remplacement : chaque occurrence porte alors son remplacement (aperçu).
+    #[serde(default)]
+    pub replace: Option<String>,
 }
 
 /// Une occurrence. Colonnes en unités UTF-16 (celles de Monaco et de JavaScript), 1 = début.
@@ -42,6 +48,9 @@ pub struct SearchMatch {
     pub preview: String,
     pub preview_start: u32,
     pub preview_end: u32,
+    /// Ce qui remplacera l'occurrence (recherche avec remplacement).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -147,7 +156,7 @@ pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchRes
                     return WalkState::Continue; // binaire
                 }
                 let text = String::from_utf8_lossy(&bytes);
-                let matches = matches_in(&re, &text);
+                let matches = matches_in(&re, &text, replacement(q).as_ref());
                 if !matches.is_empty() {
                     if total.fetch_add(matches.len(), Ordering::Relaxed) + matches.len() >= MAX_MATCHES {
                         stop.store(true, Ordering::Relaxed);
@@ -179,11 +188,32 @@ fn utf16_len(s: &str) -> u32 {
     s.encode_utf16().count() as u32
 }
 
-fn matches_in(re: &Regex, text: &str) -> Vec<SearchMatch> {
+/// Remplacement demandé : le texte, et s'il faut y développer les groupes (`$1`).
+struct Replacement<'a> {
+    text: &'a str,
+    expand: bool,
+}
+
+impl Replacement<'_> {
+    fn apply(&self, caps: &regex::Captures, out: &mut String) {
+        if self.expand {
+            caps.expand(self.text, out);
+        } else {
+            out.push_str(self.text);
+        }
+    }
+}
+
+fn replacement(q: &SearchQuery) -> Option<Replacement<'_>> {
+    q.replace.as_deref().map(|text| Replacement { text, expand: q.regex })
+}
+
+fn matches_in(re: &Regex, text: &str, replace: Option<&Replacement>) -> Vec<SearchMatch> {
     let mut out = Vec::new();
     for (i, line) in text.split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        for m in re.find_iter(line) {
+        for caps in re.captures_iter(line) {
+            let m = caps.get(0).expect("groupe 0");
             if m.start() == m.end() {
                 continue; // motif vide (ex. `a*`) : aucune occurrence utile
             }
@@ -211,6 +241,11 @@ fn matches_in(re: &Regex, text: &str) -> Vec<SearchMatch> {
                 preview: preview.to_string(),
                 preview_start: in_preview(m.start()),
                 preview_end: in_preview(m.end()).min(utf16_len(preview)),
+                replacement: replace.map(|r| {
+                    let mut s = String::new();
+                    r.apply(&caps, &mut s);
+                    s
+                }),
             });
             if out.len() >= MAX_PER_FILE {
                 return out;
@@ -218,6 +253,94 @@ fn matches_in(re: &Regex, text: &str) -> Vec<SearchMatch> {
         }
     }
     out
+}
+
+/// Remplace dans `text` les occurrences dont la position (ligne, colonne UTF-16, comme dans
+/// `SearchMatch`) est retenue ; fins de ligne conservées. Renvoie le texte et le nombre de
+/// remplacements.
+fn replace_in(text: &str, re: &Regex, replace: &Replacement, keep: &HashSet<(u32, u32)>) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+    for (i, raw) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let (line, cr) = match raw.strip_suffix('\r') {
+            Some(l) => (l, true),
+            None => (raw, false),
+        };
+        let mut last = 0;
+        for caps in re.captures_iter(line) {
+            let m = caps.get(0).expect("groupe 0");
+            if m.start() == m.end() || !keep.contains(&(i as u32 + 1, utf16_len(&line[..m.start()]) + 1)) {
+                continue;
+            }
+            out.push_str(&line[last..m.start()]);
+            replace.apply(&caps, &mut out);
+            last = m.end();
+            count += 1;
+        }
+        out.push_str(&line[last..]);
+        if cr {
+            out.push('\r');
+        }
+    }
+    (out, count)
+}
+
+/// Occurrences à remplacer dans un fichier : (ligne, colonne) de chacune.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceFile {
+    pub path: String,
+    pub matches: Vec<(u32, u32)>,
+}
+
+#[derive(Debug, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceOutcome {
+    pub files: usize,
+    pub replaced: usize,
+    /// Fichiers laissés tels quels (illisibles, hors projet, ou plus aucune occurrence).
+    pub skipped: Vec<String>,
+}
+
+pub fn replace(root: &Path, q: &SearchQuery, files: &[ReplaceFile]) -> Result<ReplaceOutcome> {
+    let re = build_regex(q)?;
+    let replace = replacement(q).ok_or_else(|| Error::msg("texte de remplacement manquant"))?;
+    let mut outcome = ReplaceOutcome::default();
+    for f in files {
+        let path = Path::new(&f.path);
+        let keep: HashSet<(u32, u32)> = f.matches.iter().copied().collect();
+        let done = path.starts_with(root)
+            && std::fs::read_to_string(path).ok().is_some_and(|text| {
+                let (new, count) = replace_in(&text, &re, &replace, &keep);
+                count > 0 && std::fs::write(path, new).is_ok() && {
+                    outcome.replaced += count;
+                    true
+                }
+            });
+        if done {
+            outcome.files += 1;
+        } else {
+            outcome.skipped.push(f.path.clone());
+        }
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn replace_text(
+    root: String,
+    query: SearchQuery,
+    files: Vec<ReplaceFile>,
+    app: AppHandle,
+) -> Result<ReplaceOutcome> {
+    let root = guard::check(&app, &root)?;
+    for f in &files {
+        guard::check(&app, &f.path)?;
+    }
+    blocking(move || replace(&root, &query, &files)).await
 }
 
 #[cfg(test)]
@@ -232,13 +355,14 @@ mod tests {
             whole_word: false,
             include: String::new(),
             exclude: String::new(),
+            replace: None,
         }
     }
 
     #[test]
     fn columns_are_utf16() {
         let re = build_regex(&q("café")).unwrap();
-        let m = &matches_in(&re, "  été 🎉 Café crème\nrien")[0];
+        let m = &matches_in(&re, "  été 🎉 Café crème\nrien", None)[0];
         assert_eq!((m.line, m.column, m.end_column), (1, 10, 14));
         assert_eq!(m.preview, "été 🎉 Café crème");
         assert_eq!(
@@ -251,27 +375,27 @@ mod tests {
     fn options() {
         let text = "Foo foo food\n";
         let mut query = q("foo");
-        assert_eq!(matches_in(&build_regex(&query).unwrap(), text).len(), 3);
+        assert_eq!(matches_in(&build_regex(&query).unwrap(), text, None).len(), 3);
         query.case_sensitive = true;
-        assert_eq!(matches_in(&build_regex(&query).unwrap(), text).len(), 2);
+        assert_eq!(matches_in(&build_regex(&query).unwrap(), text, None).len(), 2);
         query.whole_word = true;
-        assert_eq!(matches_in(&build_regex(&query).unwrap(), text).len(), 1);
+        assert_eq!(matches_in(&build_regex(&query).unwrap(), text, None).len(), 1);
         let mut re = q("fo+d|F.o");
         re.regex = true;
         assert_eq!(
-            matches_in(&build_regex(&re).unwrap(), text).len(),
+            matches_in(&build_regex(&re).unwrap(), text, None).len(),
             3,
             "insensible à la casse : Foo, foo, food"
         );
         assert!(build_regex(&SearchQuery { regex: true, ..q("(") }).is_err());
         // Sans regex, les caractères spéciaux sont littéraux.
-        assert_eq!(matches_in(&build_regex(&q("f.o")).unwrap(), text).len(), 0);
+        assert_eq!(matches_in(&build_regex(&q("f.o")).unwrap(), text, None).len(), 0);
     }
 
     #[test]
     fn long_lines_are_windowed() {
         let line = format!("{}NEEDLE{}", "x".repeat(1000), "y".repeat(1000));
-        let m = &matches_in(&build_regex(&q("needle")).unwrap(), &line)[0];
+        let m = &matches_in(&build_regex(&q("needle")).unwrap(), &line, None)[0];
         assert!(m.preview.len() <= PREVIEW + 10);
         assert_eq!(&m.preview[m.preview_start as usize..m.preview_end as usize], "NEEDLE");
     }
@@ -314,5 +438,67 @@ mod tests {
         .unwrap();
         assert_eq!(r.files.len(), 1);
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn replaces_selected_matches_with_groups() {
+        let text = "let a = foo(1);\r\nlet b = foo(22); foo(3)\n";
+        let query = SearchQuery {
+            regex: true,
+            replace: Some("bar($1)".into()),
+            ..q(r"foo\((\d+)\)")
+        };
+        let re = build_regex(&query).unwrap();
+        let shown = matches_in(&re, text, replacement(&query).as_ref());
+        assert_eq!(shown[1].replacement.as_deref(), Some("bar(22)"));
+        // Toutes sauf la dernière : fin de ligne Windows conservée.
+        let keep: HashSet<(u32, u32)> = shown[..2].iter().map(|m| (m.line, m.column)).collect();
+        let (out, n) = replace_in(text, &re, &replacement(&query).unwrap(), &keep);
+        assert_eq!(n, 2);
+        assert_eq!(out, "let a = bar(1);\r\nlet b = bar(22); foo(3)\n");
+        // Sans regex, `$1` est du texte.
+        let literal = SearchQuery {
+            replace: Some("$1".into()),
+            ..q("foo")
+        };
+        let re = build_regex(&literal).unwrap();
+        let all: HashSet<(u32, u32)> = matches_in(&re, text, None).iter().map(|m| (m.line, m.column)).collect();
+        assert!(
+            replace_in(text, &re, &replacement(&literal).unwrap(), &all)
+                .0
+                .contains("let a = $1(1)")
+        );
+    }
+
+    #[test]
+    fn replaces_in_project_files_only() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.txt"), "alpha beta alpha\n").unwrap();
+        let outside = std::env::temp_dir().join(format!("ideuh-outside-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, "alpha").unwrap();
+        let query = SearchQuery {
+            replace: Some("gamma".into()),
+            ..q("alpha")
+        };
+        let files = [
+            ReplaceFile {
+                path: tmp.join("a.txt").to_string_lossy().into_owned(),
+                matches: vec![(1, 12)],
+            },
+            ReplaceFile {
+                path: outside.to_string_lossy().into_owned(),
+                matches: vec![(1, 1)],
+            },
+        ];
+        let out = replace(&tmp, &query, &files).unwrap();
+        assert_eq!((out.files, out.replaced, out.skipped.len()), (1, 1, 1));
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("a.txt")).unwrap(),
+            "alpha beta gamma\n"
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "alpha");
+        std::fs::remove_dir_all(tmp).unwrap();
+        std::fs::remove_file(outside).unwrap();
     }
 }
