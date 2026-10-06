@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { formatCost } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { state } from "../../lib/store";
 import { cancelRun, resumeRun } from "../../lib/tasks";
@@ -33,6 +34,7 @@ export function GraphList() {
             <span class={`graph-status status-${g.status}`}>{t(`orchestrator.status.${g.status}`)}</span>
             <span class="tree-dim">
               {g.merged}/{g.nodes}
+              <Show when={g.costUsd > 0}> · {formatCost(g.costUsd)}</Show>
             </span>
           </div>
         )}

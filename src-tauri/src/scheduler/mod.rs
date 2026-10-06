@@ -38,6 +38,8 @@ pub struct Runner {
     cancelled: AtomicBool,
     /// Pause automatique (quota).
     quota_paused: AtomicBool,
+    /// Fermeture d'IDEuh : les tours arrêtés sont interrompus (à reprendre), pas annulés.
+    closing: AtomicBool,
     /// Nœuds dont le fil est en cours.
     active: Mutex<HashSet<String>>,
     /// Groupes de processus des agents en cours, par nœud.
@@ -461,6 +463,7 @@ fn spawn_node(ctx: &Ctx, node: String) {
 /// worktrees ; les graphes reprendront par une vérification).
 pub fn shutdown() {
     for runner in RUNNERS.lock().unwrap().values() {
+        runner.closing.store(true, Ordering::SeqCst);
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
         for pid in runner.pids.lock().unwrap().values() {
@@ -492,6 +495,30 @@ fn interrupt_sql() -> String {
     )
 }
 
+/// Agents d'un graphe restés en vie après un plantage d'IDEuh (groupe noté en base) : arrêtés,
+/// pour qu'une reprise ne lance pas un second agent sur la même session. Seuls les processus
+/// qui travaillent encore dans un worktree du projet sont visés.
+fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
+    let pids: Vec<u32> = db
+        .prepare("SELECT pid FROM graph_nodes WHERE graph_id = ?1 AND pid IS NOT NULL")
+        .and_then(|mut s| {
+            s.query_map([graph], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sql)?;
+    let worktrees = root.join(crate::tasks::WORKTREES_DIR);
+    for pid in pids {
+        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
+        if cwd.is_ok_and(|c| c.starts_with(&worktrees)) {
+            // SAFETY: groupe de processus créé par setsid au lancement de l'agent.
+            unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+        }
+    }
+    db.execute("UPDATE graph_nodes SET pid = NULL WHERE graph_id = ?1", [graph])
+        .map_err(sql)?;
+    Ok(())
+}
+
 /// Graphes « en cours » sans exécution (IDEuh fermé entre-temps) : mis en pause, leurs nœuds
 /// interrompus reviennent à « prête » (ils reprendront par une vérification de leur travail).
 pub fn recover(root: &Path) -> Result<()> {
@@ -507,6 +534,8 @@ pub fn recover(root: &Path) -> Result<()> {
         if existing_runner(root, id).is_some() {
             continue;
         }
+        kill_orphans(root, &db, id)?;
+        crate::turns::interrupt_open(&db, id)?;
         let interrupted = db.execute(&interrupt_sql(), [id]).map_err(sql)?;
         let status: GraphStatus = db
             .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
@@ -813,6 +842,58 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         }
         assert_eq!(status(), "done");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovers_after_crash() {
+        let root = std::env::temp_dir().join(format!("ideuh-crash-{}", uuid::Uuid::new_v4()));
+        let wt = root.join(crate::tasks::WORKTREES_DIR).join("t1");
+        std::fs::create_dir_all(&wt).unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', '', '', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        // Agent resté en vie (IDEuh planté) : processus dans le worktree, chef de son groupe.
+        let mut agent = std::process::Command::new("sleep");
+        agent.arg("60").current_dir(&wt);
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            agent.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut agent = agent.spawn().unwrap();
+        let spec = serde_json::to_string(&node("t1", &[]).task).unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, pid) VALUES (?1, 't1', 0, ?2, 'running', ?3)",
+            params![id, spec, agent.id()],
+        )
+        .unwrap();
+        let turn = crate::turns::Turn::claude("sonnet").graph(id, Some("t1"));
+        crate::turns::begin(&db, crate::turns::TurnKind::Agent, &turn).unwrap();
+
+        recover(&root).unwrap();
+        // L'agent orphelin est arrêté, le nœud prêt à reprendre, son tour marqué interrompu.
+        let t0 = Instant::now();
+        while agent.try_wait().unwrap().is_none() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(agent.try_wait().unwrap().is_some());
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(
+            (graph.status, graph.nodes[0].state),
+            (GraphStatus::Paused, NodeState::Ready)
+        );
+        assert!(crate::turns::last_agent_interrupted(&db, id, "t1").unwrap());
+        let pid: Option<u32> = db
+            .query_row("SELECT pid FROM graph_nodes WHERE graph_id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pid, None);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

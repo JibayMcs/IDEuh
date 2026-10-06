@@ -466,6 +466,7 @@ pub async fn git_generate_message(
             schema: None,
             timeout: GENERATE_TIMEOUT,
             cancel: Some(&GENERATION),
+            record: None,
         }
         .run(&settings, &workdir, &prompt)?;
         let message = clean_message(&out);

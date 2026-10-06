@@ -316,7 +316,8 @@ pub fn review(
     let cwd = Path::new(&task.cwd);
     let input = prompt(&task, &diff, truncated, &gates, &rules(cwd));
     let model = settings.tasks.review_model.trim().to_string();
-    let review = run_reviewer(cwd, &input, &model, settings, id)?;
+    let turn = crate::turns::Turn::claude(&model).task(id);
+    let review = run_reviewer(cwd, &input, &model, settings, id, (root, turn))?;
 
     db.execute(
         "INSERT INTO reviews (task_id, at, fingerprint, model, review) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -360,6 +361,7 @@ pub fn run_reviewer(
     model: &str,
     settings: &crate::settings::Settings,
     key: &str,
+    (root, turn): (&Path, crate::turns::Turn),
 ) -> Result<Review> {
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(key.to_string(), cancel.clone());
@@ -370,6 +372,7 @@ pub fn run_reviewer(
         schema: Some(SCHEMA),
         timeout: REVIEW_TIMEOUT,
         cancel: Some(&cancel),
+        record: Some((root, crate::turns::TurnKind::Review, turn)),
     }
     .run(settings, cwd, input);
     RUNNING.lock().unwrap().remove(key);

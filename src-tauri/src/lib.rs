@@ -23,6 +23,7 @@ mod sql_enum;
 mod tasks;
 mod templates;
 mod toolchain;
+mod turns;
 mod watch;
 
 use tauri::webview::PageLoadEvent;
@@ -161,6 +162,7 @@ pub fn run() {
             scheduler::graph_cancel,
             scheduler::graph_node_action,
             scheduler::graph_node_log,
+            turns::graph_stats_get,
             integration::task_enqueue,
             integration::task_dequeue,
             integration::run_status,

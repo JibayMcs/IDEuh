@@ -193,5 +193,20 @@
       "builtin": "Modèle « {name} » enregistré."
     },
     "deleteConfirm": "Supprimer le modèle « {name} » ?"
+  },
+  "stats": {
+    "title": "Statistiques",
+    "running": "Exécution",
+    "cost": "Coût",
+    "costHint": "Équivalent API d'après Claude (indicatif avec un abonnement) ; Codex et les modèles locaux ne donnent que les jetons.",
+    "planner": "dont Planner {cost}",
+    "calls_one": "{count} appel",
+    "calls_other": "{count} appels",
+    "tokens": "Jetons (entrée / sortie)",
+    "node": "Nœud",
+    "time": "Temps actif",
+    "interrupted_one": "{count} interrompu",
+    "interrupted_other": "{count} interrompus",
+    "none": "Aucun appel aux agents pour l'instant."
   }
 }

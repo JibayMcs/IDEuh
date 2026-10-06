@@ -110,6 +110,8 @@ pub struct Oneshot<'a> {
     pub schema: Option<&'a str>,
     pub timeout: Duration,
     pub cancel: Option<&'a crate::process::Cancel>,
+    /// Appel noté dans l'historique (`turns`) du projet : nature et rattachement.
+    pub record: Option<(&'a Path, crate::turns::TurnKind, crate::turns::Turn)>,
 }
 
 impl Oneshot<'_> {
@@ -137,7 +139,22 @@ impl Oneshot<'_> {
         if let Some(cancel) = self.cancel {
             run = run.cancel(cancel);
         }
-        Ok(run.exec(cmd)?.stdout)
+        let started = crate::turns::now_ms();
+        let out = run.exec(cmd).map(|o| o.stdout);
+        if let Some((root, kind, turn)) = &self.record {
+            use crate::turns::{Outcome, Usage};
+            let (outcome, usage) = match &out {
+                Ok(stdout) => {
+                    let failed = json_reply(stdout, self.what).is_err();
+                    let outcome = if failed { Outcome::Error } else { Outcome::Done };
+                    (outcome, Usage::from_claude_reply(stdout))
+                }
+                Err(e) if e.to_string() == "annulé" => (Outcome::Cancelled, Usage::default()),
+                Err(_) => (Outcome::Error, Usage::default()),
+            };
+            crate::turns::record(root, *kind, turn, started, outcome, &usage);
+        }
+        out
     }
 }
 

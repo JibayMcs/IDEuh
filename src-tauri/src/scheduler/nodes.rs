@@ -126,7 +126,8 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = format!("graphe-{}-{}", ctx.graph, node.id);
-    let review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key)?;
+    let turn = crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id));
+    let review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key, (&ctx.root, turn))?;
     ctx.set_output(&node.id, &crate::reviewer::report_text(&node.title, &review))?;
     if review.approved() {
         ctx.set(&node.id, NodeState::Merged, None)
@@ -178,6 +179,11 @@ complet, pas de spéculation.
         schema: Some(""),
         timeout: EXPLORE_TIMEOUT,
         cancel: None,
+        record: Some((
+            &ctx.root,
+            crate::turns::TurnKind::Explore,
+            crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id)),
+        )),
     }
     .run(&ctx.settings, &cwd, &prompt)?;
     let text = match crate::claude_cli::reply_text(&out, "exploration") {

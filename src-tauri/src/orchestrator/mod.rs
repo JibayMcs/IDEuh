@@ -363,6 +363,8 @@ pub struct GraphSummary {
     pub created_at: i64,
     pub nodes: usize,
     pub merged: usize,
+    /// Coût des appels aux agents (équivalent API, quand l'exécuteur le donne).
+    pub cost_usd: f64,
 }
 
 #[cfg(test)]

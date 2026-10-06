@@ -148,7 +148,16 @@ fn parse_plan(stdout: &str) -> Result<Plan> {
 
 static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = LazyLock::new(Default::default);
 
-fn run_planner(root: &Path, settings: &crate::settings::Settings, model: &str, prompt: &str) -> Result<Plan> {
+/// `graph` : graphe replanifié (sinon l'appel lui sera rattaché à sa création).
+fn run_planner(
+    root: &Path,
+    settings: &crate::settings::Settings,
+    model: &str,
+    prompt: &str,
+    graph: Option<i64>,
+) -> Result<Plan> {
+    let mut turn = crate::turns::Turn::claude(model);
+    turn.graph = graph;
     let cancel = Arc::new(Cancel::new());
     PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
     let out = Oneshot {
@@ -158,6 +167,7 @@ fn run_planner(root: &Path, settings: &crate::settings::Settings, model: &str, p
         schema: Some(PLAN_SCHEMA),
         timeout: PLANNER_TIMEOUT,
         cancel: Some(&cancel),
+        record: Some((root, crate::turns::TurnKind::Planner, turn)),
     }
     .run(settings, root, prompt);
     PLANNING.lock().unwrap().remove(root);
@@ -192,6 +202,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
         settings,
         &config.planner_model,
         &planner_prompt(root, objective, max, None),
+        None,
     )?;
     let errors = validate(&plan);
     let db = open_db(root)?;
@@ -208,6 +219,12 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
     .map_err(sql)?;
     let id = db.last_insert_rowid();
     save_nodes(&db, id, &plan)?;
+    // L'appel au Planner (une seule planification à la fois par projet) revient au graphe créé.
+    db.execute(
+        "UPDATE turns SET graph_id = ?1 WHERE id = (SELECT MAX(id) FROM turns WHERE kind = 'planner' AND graph_id IS NULL)",
+        [id],
+    )
+    .map_err(sql)?;
     Ok(Planned {
         graph: load_graph(&db, id)?,
         errors,
@@ -228,7 +245,7 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     };
     let max = (current.tasks.len() as u32 + 4).clamp(4, 30);
     let prompt = planner_prompt(root, &graph.objective, max, Some((&current, feedback.trim())));
-    let plan = run_planner(root, settings, &graph.config.planner_model, &prompt)?;
+    let plan = run_planner(root, settings, &graph.config.planner_model, &prompt, Some(id))?;
     let errors = validate(&plan);
     db.execute(
         "UPDATE graphs SET title = ?1, summary = ?2 WHERE id = ?3",

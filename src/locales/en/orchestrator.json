@@ -193,5 +193,20 @@
       "builtin": "Template \"{name}\" saved."
     },
     "deleteConfirm": "Delete the template \"{name}\"?"
+  },
+  "stats": {
+    "title": "Statistics",
+    "running": "Running time",
+    "cost": "Cost",
+    "costHint": "API-equivalent cost reported by Claude (indicative with a subscription); Codex and local models only report tokens.",
+    "planner": "including Planner {cost}",
+    "calls_one": "{count} call",
+    "calls_other": "{count} calls",
+    "tokens": "Tokens (input / output)",
+    "node": "Node",
+    "time": "Active time",
+    "interrupted_one": "{count} interrupted",
+    "interrupted_other": "{count} interrupted",
+    "none": "No agent calls yet."
   }
 }

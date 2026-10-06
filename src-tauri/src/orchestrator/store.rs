@@ -118,6 +118,7 @@ pub fn list_graphs(root: &Path) -> Result<Vec<GraphSummary>> {
     }
     crate::scheduler::recover(root)?;
     let db = open_db(root)?;
+    let costs = crate::turns::graph_costs(&db)?;
     let mut stmt = db
         .prepare(
             "SELECT g.id, g.title, g.status, g.created_at,
@@ -127,8 +128,10 @@ pub fn list_graphs(root: &Path) -> Result<Vec<GraphSummary>> {
         )
         .map_err(sql)?;
     stmt.query_map([], |r| {
+        let id = r.get(0)?;
         Ok(GraphSummary {
-            id: r.get(0)?,
+            id,
+            cost_usd: costs.get(&id).copied().unwrap_or(0.0),
             title: r.get(1)?,
             status: r.get(2)?,
             created_at: r.get(3)?,

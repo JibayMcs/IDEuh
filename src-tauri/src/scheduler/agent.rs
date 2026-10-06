@@ -13,6 +13,7 @@ use super::*;
 use crate::gates::Gate;
 use crate::settings::ReviewMode;
 use crate::tasks::{NewTask, TaskInfo, find, info, repo_paths};
+use crate::turns::{Outcome, Turn, TurnKind, Usage};
 
 const TURN_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 
@@ -84,7 +85,11 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     let (_, task) = task_of(ctx, &task_id)?;
     if !task.started {
         ctx.set(&node.id, NodeState::Running, None)?;
-        agent_turn(ctx, &node.id, &task_id, &first_prompt(graph, node))?;
+        agent_turn(ctx, &node.id, &task_id, &first_prompt(graph, node), TurnKind::Agent)?;
+    } else if crate::turns::last_agent_interrupted(&ctx.db()?, ctx.graph, &node.id)? {
+        // Tour coupé par la fermeture d'IDEuh : l'agent reprend sa session et termine.
+        ctx.set(&node.id, NodeState::Running, Some("Reprise du tour interrompu"))?;
+        agent_turn(ctx, &node.id, &task_id, RESUME_PROMPT, TurnKind::Agent)?;
     }
     let checks: Vec<Gate> = node
         .checks
@@ -211,7 +216,7 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
         )
         .map_err(sql)?;
     ctx.set(node, NodeState::Repairing, Some(message))?;
-    agent_turn(ctx, node, task_id, message).map(|_| ())
+    agent_turn(ctx, node, task_id, message, TurnKind::Repair).map(|_| ())
 }
 
 /// Résumé lisible d'un appel d'outil (`Edit src/a.ts`, `Bash npm test`…).
@@ -248,7 +253,11 @@ fn describe_tool(item: &serde_json::Value) -> Option<String> {
 /// Tour d'agent sans interface : `claude -p` dans le worktree de la tâche, suivi en direct
 /// (`stream-json`), journal dans `.ideuh/logs/`. La session (`--session-id` puis `--resume`)
 /// peut ensuite être reprise dans un onglet Claude.
-fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<String> {
+/// Consigne de reprise d'un tour interrompu.
+const RESUME_PROMPT: &str = "Ton tour précédent a été interrompu (IDEuh a été fermé pendant que tu \
+travaillais). Vérifie l'état du worktree, puis termine le travail demandé.";
+
+fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind) -> Result<String> {
     ctx.wait_running()?;
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
@@ -289,6 +298,18 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
         .map_err(|e| Error::msg(format!("claude : lancement impossible ({e})")))?;
     let pid = child.id();
     ctx.runner.pids.lock().unwrap().insert(node.to_string(), pid);
+    // Groupe de l'agent noté en base : après un plantage d'IDEuh, la reprise l'arrête.
+    let db = ctx.db()?;
+    db.execute(
+        "UPDATE graph_nodes SET pid = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+        params![pid, ctx.graph, node],
+    )
+    .map_err(sql)?;
+    let mut turn = Turn::claude(row.model.as_deref().unwrap_or(""))
+        .graph(ctx.graph, Some(node))
+        .task(task_id);
+    turn.model = row.model.clone();
+    let turn_id = crate::turns::begin(&db, kind, &turn)?;
 
     // Veille : annulation du graphe ou délai dépassé.
     let done = Arc::new(AtomicBool::new(false));
@@ -324,6 +345,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
         .open(log_dir.join(format!("graph-{}-{node}.jsonl", ctx.graph)))
         .ok();
     let mut result: Option<(bool, String)> = None;
+    let mut usage = Usage::default();
     for line in BufReader::new(child.stdout.take().unwrap())
         .lines()
         .map_while(|l| l.ok())
@@ -356,6 +378,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
             Some("result") => {
                 let is_error = v["is_error"].as_bool().unwrap_or(false);
                 result = Some((is_error, v["result"].as_str().unwrap_or("").to_string()));
+                usage = Usage::from_claude(&v);
             }
             _ => {}
         }
@@ -363,6 +386,17 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str) -> Result<Stri
     let status = child.wait()?;
     done.store(true, Ordering::SeqCst);
     ctx.runner.pids.lock().unwrap().remove(node);
+    let _ = db.execute(
+        "UPDATE graph_nodes SET pid = NULL WHERE graph_id = ?1 AND node_id = ?2",
+        params![ctx.graph, node],
+    );
+    let outcome = match (killed.load(Ordering::SeqCst), &result) {
+        (1, _) if ctx.runner.closing.load(Ordering::SeqCst) => Outcome::Interrupted,
+        (1, _) => Outcome::Cancelled,
+        (0, Some((false, _))) if status.success() => Outcome::Done,
+        _ => Outcome::Error,
+    };
+    crate::turns::end(&db, turn_id, outcome, &usage)?;
     let stderr = err_reader.join().unwrap_or_default();
     match killed.load(Ordering::SeqCst) {
         1 => return Err(Error::msg("annulé")),

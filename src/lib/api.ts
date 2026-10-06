@@ -266,6 +266,30 @@ export interface GraphSummary {
   createdAt: number;
   nodes: number;
   merged: number;
+  /** Coût des appels aux agents (équivalent API). */
+  costUsd: number;
+}
+
+export interface NodeStats {
+  nodeId: string;
+  /** Temps passé dans un état actif (agent, vérifications, relecture, intégration). */
+  activeSecs: number;
+  calls: number;
+  interrupted: number;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** Statistiques d'un graphe : temps d'exécution (pauses exclues), coût, jetons, par nœud. */
+export interface GraphStats {
+  runningSecs: number;
+  costUsd: number;
+  plannerCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  calls: number;
+  nodes: NodeStats[];
 }
 
 export type TemplateScope = "builtin" | "project" | "global";
@@ -505,6 +529,7 @@ export const api = {
   graphPlanCancel: (root: string) => invoke<void>("graph_plan_cancel", { root }),
   graphList: (root: string) => invoke<GraphSummary[]>("graph_list", { root }),
   graphGet: (root: string, id: number) => invoke<Planned>("graph_get", { root, id }),
+  graphStats: (root: string, id: number) => invoke<GraphStats>("graph_stats_get", { root, id }),
   graphSetConfig: (root: string, id: number, config: GraphConfig) =>
     invoke<void>("graph_set_config", { root, id, config }),
   graphDelete: (root: string, id: number) => invoke<void>("graph_delete", { root, id }),

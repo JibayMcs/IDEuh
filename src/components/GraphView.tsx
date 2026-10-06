@@ -41,6 +41,7 @@ import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import { KIND_ICON } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
 import NodeDetails from "./graph/NodeDetails";
+import GraphStats from "./graph/GraphStats";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
 function TemplateForm(props: { graph: number; name: string; onDone: () => void }) {
@@ -248,6 +249,7 @@ export default function GraphView(props: { id: number }) {
             })}
           </div>
           <div class="graph-summary">{g().summary}</div>
+          <GraphStats id={props.id} />
           <details class="graph-objective" open={editing() && !g().objective}>
             <summary>{t("orchestrator.objective")}</summary>
             <Show when={editing()} fallback={<div>{g().objective}</div>}>
