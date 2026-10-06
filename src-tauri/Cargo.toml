@@ -1,6 +1,6 @@
 [package]
 name = "ideuh"
-version = "0.1.0"
+version = "0.2.0"
 description = "Workbench de dev léger : Git + terminal + Claude Code"
 authors = ["JibayMcs"]
 edition = "2024"
