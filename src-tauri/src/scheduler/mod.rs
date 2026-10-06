@@ -463,7 +463,11 @@ fn spawn_node(ctx: &Ctx, node: String) {
 /// Fermeture d'IDEuh : les agents en cours sont arrêtés (leur travail reste dans les
 /// worktrees ; les graphes reprendront par une vérification).
 pub fn shutdown() {
-    for runner in RUNNERS.lock().unwrap().values() {
+    for ((root, id), runner) in RUNNERS.lock().unwrap().iter() {
+        // Pause notée maintenant : le temps d'exécution du graphe s'arrête à la fermeture.
+        if let Ok(db) = open_db(root) {
+            let _ = set_status(&db, *id, GraphStatus::Paused, Some(INTERRUPTED));
+        }
         runner.closing.store(true, Ordering::SeqCst);
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
@@ -494,6 +498,35 @@ fn interrupt_sql() -> String {
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+const INTERRUPTED: &str = "Exécution interrompue (IDEuh fermé) : reprenez quand vous voulez.";
+
+/// Dernier signe de vie d'un graphe (secondes) : événement, appel à un agent, ou écriture
+/// dans le journal d'un agent.
+fn last_activity(root: &Path, db: &Connection, graph: i64) -> Result<Option<i64>> {
+    let logs = agent::logs_dir(root);
+    let prefix = format!("graph-{graph}-");
+    let log_time = std::fs::read_dir(&logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .max();
+    let recorded: Option<i64> = db
+        .query_row(
+            "SELECT MAX(at) FROM (
+             SELECT MAX(at) AS at FROM graph_events WHERE graph_id = ?1
+             UNION ALL
+             SELECT MAX(COALESCE(ended_at, started_at)) / 1000 FROM turns WHERE graph_id = ?1)",
+            [graph],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    Ok(recorded.max(log_time))
 }
 
 /// Agents d'un graphe restés en vie après un plantage d'IDEuh (groupe noté en base) : arrêtés,
@@ -535,6 +568,9 @@ pub fn recover(root: &Path) -> Result<()> {
         if existing_runner(root, id).is_some() {
             continue;
         }
+        // Plantage (pas de pause notée à la fermeture) : la pause datera de la dernière
+        // activité connue, pas de la réouverture.
+        let last = last_activity(root, &db, id)?;
         kill_orphans(root, &db, id)?;
         crate::turns::interrupt_open(&db, id)?;
         let interrupted = db.execute(&interrupt_sql(), [id]).map_err(sql)?;
@@ -542,12 +578,16 @@ pub fn recover(root: &Path) -> Result<()> {
             .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
             .map_err(sql)?;
         if status == GraphStatus::Running || interrupted > 0 {
-            set_status(
-                &db,
-                id,
-                GraphStatus::Paused,
-                Some("Exécution interrompue (IDEuh fermé) : reprenez quand vous voulez."),
-            )?;
+            set_status(&db, id, GraphStatus::Paused, Some(INTERRUPTED))?;
+            if status == GraphStatus::Running
+                && let Some(at) = last
+            {
+                db.execute(
+                    "UPDATE graph_events SET at = ?1 WHERE id = ?2",
+                    params![at, db.last_insert_rowid()],
+                )
+                .map_err(sql)?;
+            }
         }
     }
     Ok(())
@@ -878,6 +918,10 @@ mod tests {
         .unwrap();
         let turn = crate::turns::Turn::claude("sonnet").graph(id, Some("t1"));
         crate::turns::begin(&db, crate::turns::TurnKind::Agent, &turn).unwrap();
+        // Lancé à t = 1000 s, dernier signe de vie de l'agent à t = 2000 s.
+        log_event(&db, id, None, "running", "").unwrap();
+        db.execute("UPDATE graph_events SET at = 1000", []).unwrap();
+        db.execute("UPDATE turns SET started_at = 2000000", []).unwrap();
 
         recover(&root).unwrap();
         // L'agent orphelin est arrêté, le nœud prêt à reprendre, son tour marqué interrompu.
@@ -892,6 +936,8 @@ mod tests {
             (GraphStatus::Paused, NodeState::Ready)
         );
         assert!(crate::turns::last_agent_interrupted(&db, id, "t1").unwrap());
+        // Temps d'exécution arrêté au dernier signe de vie, pas à la réouverture.
+        assert_eq!(crate::turns::graph_stats(&root, id).unwrap().running_secs, 1000);
         let pid: Option<u32> = db
             .query_row("SELECT pid FROM graph_nodes WHERE graph_id = ?1", [id], |r| r.get(0))
             .unwrap();

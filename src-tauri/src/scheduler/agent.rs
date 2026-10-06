@@ -369,7 +369,7 @@ fn agent_started(row: &crate::tasks::TaskRow, task: &TaskInfo) -> bool {
 /// Journaux gardés au plus ce temps après leur dernière écriture.
 const LOG_RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
 
-fn logs_dir(root: &Path) -> PathBuf {
+pub(super) fn logs_dir(root: &Path) -> PathBuf {
     root.join(crate::tasks::STATE_DIR).join("logs")
 }
 
