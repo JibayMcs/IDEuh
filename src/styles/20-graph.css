@@ -392,3 +392,26 @@
 .graph-log-line.log-text {
   padding: 2px 0;
 }
+/* Libellé suivi d'une action (« Copier la consigne ») : l'action garde le style des liens. */
+.graph-detail-label:has(> .link-btn) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.graph-detail-label > .link-btn {
+  font:
+    12px system-ui,
+    sans-serif;
+  text-transform: none;
+}
+/* En-tête : chaque bloc garde sa hauteur (sinon la ligne d'avancement est écrasée). */
+.graph-header > * {
+  flex-shrink: 0;
+}
+.graph-title-row button {
+  white-space: nowrap;
+}
+.graph-title {
+  min-width: 0;
+}

@@ -1,7 +1,8 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { api, basename, dirname, type Conversation, type TouchedFile } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
-import { locale, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
+import { relativeTime } from "../lib/time";
 import {
   hideConversation,
   newConversation,
@@ -27,15 +28,6 @@ export function useTouchedFiles(conv: () => Conversation | undefined) {
 }
 
 export const activeConversation = () => state.conversations.find((c) => c.id === state.activeClaude);
-
-function relativeTime(iso: string): string {
-  const diff = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (diff < 60) return t("common.time.justNow");
-  if (diff < 3600) return t("common.time.minutesAgo", { n: Math.floor(diff / 60) });
-  if (diff < 86400) return t("common.time.hoursAgo", { n: Math.floor(diff / 3600) });
-  if (diff < 7 * 86400) return t("common.time.daysAgo", { n: Math.floor(diff / 86400) });
-  return new Date(iso).toLocaleDateString(locale());
-}
 
 /** Fichiers modifiés par la conversation ; un clic ouvre le diff « avant la conversation ». */
 function ConversationFiles(props: { conv: Conversation }) {
@@ -126,7 +118,7 @@ function ConversationRow(props: { conv: Conversation }) {
             />
           </Show>
           <div class="conv-meta">
-            {relativeTime(props.conv.lastActivity)}
+            {relativeTime(Date.parse(props.conv.lastActivity) / 1000)}
             <Show when={props.conv.branch}>
               <span class="conv-branch">⎇ {props.conv.branch}</span>
             </Show>

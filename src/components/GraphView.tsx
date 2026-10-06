@@ -193,7 +193,7 @@ function NodeDetails(props: { graph: number; node: GraphNode; onClose: () => voi
       <div class="graph-detail-label">
         {t("orchestrator.detail.goal")}
         <button
-          class="small"
+          class="link-btn"
           onClick={() =>
             navigator.clipboard.writeText(n().goal).then(
               () => notify(t("orchestrator.detail.goalCopied"), "info"),
