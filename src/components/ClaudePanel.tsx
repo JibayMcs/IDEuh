@@ -14,11 +14,11 @@ import {
   refreshConversations,
   visibleConversations,
 } from "../lib/conversations";
-import { resizeConversations, viewVisible } from "../lib/layout";
+import { resizeConversations, toggleConversations, viewVisible } from "../lib/layout";
 import { refreshTasks, taskBySession, tasksLoaded } from "../lib/tasks";
 import { moveItem, setState, shortcutLabel, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
-import { ConversationsBar, ConversationsList } from "./Conversations";
+import { ConversationsList } from "./Conversations";
 import ResizeHandle from "./ResizeHandle";
 import SlashCommandsButton from "./SlashCommands";
 import Terminal from "./Terminal";
@@ -129,6 +129,18 @@ export function ClaudeTabs() {
           )}
         </For>
       </div>
+      <button
+        class="icon-btn history-toggle"
+        classList={{ on: state.layout.conversationsOpen }}
+        title={t("claude.conversations.toggle", { count: visibleConversations().length })}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={toggleConversations}
+      >
+        ☰
+        <Show when={visibleConversations().length}>
+          <span class="history-count">{visibleConversations().length}</span>
+        </Show>
+      </button>
       <SlashCommandsButton />
       <button class="icon-btn" title={t("claude.newConversationTitle")} onClick={() => void newConversation()}>
         +
@@ -138,7 +150,8 @@ export function ClaudeTabs() {
 }
 
 /**
- * Corps du panneau Claude : liste des conversations (repliable) puis un vrai `claude`
+ * Corps du panneau Claude : historique des conversations (affiché par le bouton ☰ de la
+ * barre) puis un vrai `claude`
  * interactif dans un PTY par conversation ouverte. Les terminaux restent vivants quand
  * on change d'onglet ou qu'on déplace le panneau (seul l'affichage bascule).
  */
@@ -172,15 +185,10 @@ export function ClaudeBody() {
   const outdated = () => [...new Set([...bypassOutdated(), ...optionsOutdated()])];
 
   const latest = () => visibleConversations()[0];
-  const collapsed = () => state.layout.conversationsCollapsed;
 
   return (
     <div class="claude-panel">
-      <ConversationsBar
-        collapsed={collapsed()}
-        onToggle={() => setState("layout", "conversationsCollapsed", (c) => !c)}
-      />
-      <Show when={!collapsed()}>
+      <Show when={state.layout.conversationsOpen}>
         <div class="conversations-pane" style={{ height: `${state.layout.conversationsHeight}px` }}>
           <ConversationsList />
         </div>

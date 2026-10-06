@@ -46,7 +46,8 @@
     "toggleEditor": "Afficher / masquer l'éditeur",
     "newTask": "Nouvelle tâche parallèle",
     "reviewRun": "Relire et fusionner le run d'intégration",
-    "orchestrate": "Orchestrer : objectifs → graphe de tâches"
+    "orchestrate": "Orchestrer : objectifs → graphe de tâches",
+    "toggleConversations": "Afficher ou masquer l'historique des conversations"
   },
   "theme": {
     "dark": "sombre",

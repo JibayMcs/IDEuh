@@ -120,6 +120,12 @@ export function moveView(view: ViewId, zone: ZoneId, index: number) {
   showView(view);
 }
 
+/** Historique des conversations du panneau Claude : affiché ou masqué (bouton ☰). */
+export function toggleConversations() {
+  setState("layout", "conversationsOpen", (open) => !open);
+  showView("claude");
+}
+
 export function resizeConversations(height: number) {
   setState("layout", "conversationsHeight", Math.round(Math.min(800, Math.max(60, height))));
 }

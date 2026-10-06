@@ -114,3 +114,20 @@ body.dragging * {
 .dock-edge-right {
   writing-mode: vertical-lr;
 }
+.history-toggle {
+  position: relative;
+}
+.history-count {
+  position: absolute;
+  top: 1px;
+  right: -2px;
+  min-width: 12px;
+  padding: 0 2px;
+  border-radius: 6px;
+  font: 600 9px/12px var(--mono);
+  color: var(--text);
+  background: var(--bg-active);
+}
+.conversations-pane {
+  border-bottom: 1px solid var(--border);
+}

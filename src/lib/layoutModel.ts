@@ -25,9 +25,9 @@ export interface Layout {
   collapsed: Partial<Record<ViewId, boolean>>;
   /** Part de l'espace de la zone occupée par chaque panneau déplié. */
   weights: Partial<Record<ViewId, number>>;
-  /** Liste des conversations, en haut du panneau Claude. */
+  /** Historique des conversations, en haut du panneau Claude, affiché à la demande. */
   conversationsHeight: number;
-  conversationsCollapsed: boolean;
+  conversationsOpen: boolean;
 }
 
 export const LAYOUT_KEY = "ideuh.layout";
@@ -48,7 +48,7 @@ export const defaultLayout = (): Layout => ({
   collapsed: { problems: true, history: true, search: true },
   weights: { files: 2, changes: 1, tasks: 2, claude: 3 },
   conversationsHeight: 180,
-  conversationsCollapsed: false,
+  conversationsOpen: false,
 });
 
 /** Disposition enregistrée → disposition valide (panneaux ajoutés depuis, fichier abîmé…). */

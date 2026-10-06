@@ -23,6 +23,7 @@ import {
   resetLayout,
   setViewHidden,
   showView,
+  toggleConversations,
   toggleEditor,
   togglePanel,
   toggleView,
@@ -119,6 +120,12 @@ function commands(): Command[] {
       },
     },
     // Claude
+    {
+      category: cat.claude,
+      title: t("palette.cmd.toggleConversations"),
+      when: project,
+      run: toggleConversations,
+    },
     {
       category: cat.claude,
       title: t("palette.cmd.newConversation"),

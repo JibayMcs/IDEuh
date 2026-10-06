@@ -28,6 +28,7 @@
     "diffTitle": "Diff before the conversation / now",
     "external": "(session started outside IDEuh)",
     "filesTitle": "Files modified by this conversation",
-    "hide": "Hide (the Claude transcript is kept)"
+    "hide": "Hide (the Claude transcript is kept)",
+    "toggle": "Conversation history ({count})"
   }
 }

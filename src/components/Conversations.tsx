@@ -3,13 +3,7 @@ import { api, basename, dirname, type Conversation, type TouchedFile } from "../
 import { claudeStatus } from "../lib/claude";
 import { t } from "../lib/i18n";
 import { relativeTime } from "../lib/time";
-import {
-  hideConversation,
-  newConversation,
-  openClaude,
-  renameConversation,
-  visibleConversations,
-} from "../lib/conversations";
+import { hideConversation, openClaude, renameConversation, visibleConversations } from "../lib/conversations";
 import { state, tabId } from "../lib/store";
 import { openReview } from "../lib/tabs";
 import { ActivityDot } from "./ClaudePanel";
@@ -151,24 +145,6 @@ function ConversationRow(props: { conv: Conversation }) {
         <ConversationFiles conv={props.conv} />
       </Show>
     </>
-  );
-}
-
-/** Barre de la liste des conversations (repliable), en haut du panneau Claude. */
-export function ConversationsBar(props: { collapsed: boolean; onToggle: () => void }) {
-  return (
-    <div class="bar sub-bar" onClick={props.onToggle}>
-      <span class="tree-chevron">{props.collapsed ? "▸" : "▾"}</span>
-      <span class="bar-title">{t("claude.conversations.title")}</span>
-      <Show when={visibleConversations().length}>
-        <span class="badge">{visibleConversations().length}</span>
-      </Show>
-      <span class="bar-actions" onClick={(e) => e.stopPropagation()}>
-        <button class="icon-btn" title={t("claude.newConversationTitle")} onClick={() => void newConversation()}>
-          +
-        </button>
-      </span>
-    </div>
   );
 }
 
