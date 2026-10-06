@@ -99,6 +99,7 @@ function PreferencesDialog() {
     "security",
     "git",
     "tasks",
+    "notifications",
     "files",
     "languages",
   ] as const;
@@ -406,6 +407,21 @@ function PreferencesDialog() {
                   </button>
                 </div>
               </Show>
+            </Show>
+
+            <Show when={section() === "notifications"}>
+              <For each={["desktop", "onDone", "onError", "onAction", "onlyUnfocused"] as const}>
+                {(key) => (
+                  <Row label={t(`prefs.notifications.${key}`)} hint={t(`prefs.notifications.${key}Hint`)}>
+                    <input
+                      type="checkbox"
+                      checked={draft.notifications[key]}
+                      disabled={key !== "desktop" && !draft.notifications.desktop}
+                      onChange={(e) => setDraft("notifications", key, e.currentTarget.checked)}
+                    />
+                  </Row>
+                )}
+              </For>
             </Show>
 
             <Show when={section() === "languages"}>

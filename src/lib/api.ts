@@ -187,7 +187,9 @@ export interface TaskInfo {
   graph: { graphId: number; nodeId: string; state: NodeState } | null;
 }
 
-export type NodeKind = "agent" | "shell" | "human";
+export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "review" | "explore" | "notify";
+export type NodeAction = "retry" | "done" | "skip" | "reject";
+export type AlertKind = "done" | "error" | "action";
 
 export interface PlannedTask {
   id: string;
@@ -223,6 +225,11 @@ export interface GraphNode extends PlannedTask {
   attempts: number;
   message: string | null;
   taskId: string | null;
+  /** Résultat : rapport d'exploration, de relecture, de vérification. */
+  output: string | null;
+  /** Position choisie dans l'éditeur (sinon disposition automatique). */
+  x: number | null;
+  y: number | null;
 }
 
 export interface GraphConfig {
@@ -488,7 +495,8 @@ export const api = {
   graphCancel: (root: string, id: number) => invoke<void>("graph_cancel", { root, id }),
   graphNodeLog: (root: string, id: number, node: string) =>
     invoke<{ kind: "tool" | "text" | "result" | "error"; text: string }[]>("graph_node_log", { root, id, node }),
-  graphNodeAction: (root: string, id: number, node: string, action: "retry" | "done" | "skip") =>
+  desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
+  graphNodeAction: (root: string, id: number, node: string, action: NodeAction) =>
     invoke<void>("graph_node_action", { root, id, node, action }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),

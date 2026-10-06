@@ -11,7 +11,8 @@
     "git": "Git",
     "files": "Fichiers",
     "languages": "Langages",
-    "tasks": "Tâches"
+    "tasks": "Tâches",
+    "notifications": "Notifications"
   },
   "appearance": {
     "theme": "Thème",
@@ -114,5 +115,17 @@
     },
     "reviewModel": "Modèle du relecteur",
     "reviewModelHint": "haiku, sonnet, opus ou identifiant complet."
+  },
+  "notifications": {
+    "desktop": "Alertes de bureau",
+    "desktopHint": "Notifications du système quand un graphe se termine, échoue ou attend une action de votre part, et quand Claude attend une réponse.",
+    "onDone": "Travail terminé",
+    "onDoneHint": "Graphe intégré, tour de Claude terminé.",
+    "onError": "Échecs",
+    "onErrorHint": "Vérifications, agents ou commandes en échec.",
+    "onAction": "Action attendue",
+    "onActionHint": "Validation, décision, Claude qui attend une réponse, nœud de notification.",
+    "onlyUnfocused": "Seulement sans le focus",
+    "onlyUnfocusedHint": "Pas d'alerte quand IDEuh est au premier plan : vous voyez déjà."
   }
 }

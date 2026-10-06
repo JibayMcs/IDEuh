@@ -21,6 +21,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::alerts::AlertKind;
 use crate::error::{Error, Result, blocking};
 use crate::gates::Gate;
 use crate::guard;
@@ -151,6 +152,45 @@ impl Ctx {
 
     fn graph(&self) -> Result<Graph> {
         load_graph(&self.db()?, self.graph)
+    }
+
+    fn alert(&self, kind: AlertKind, title: &str, body: &str) {
+        if let Some(app) = &self.app {
+            crate::alerts::alert(app, kind, title, body);
+        }
+    }
+
+    /// Nœud arrêté en attente de l'utilisateur (décision, validation, ou échec) : alerte.
+    fn block(&self, node: &str, kind: AlertKind, message: &str) -> Result<()> {
+        self.set(node, "blocked", Some(message))?;
+        let graph = self.graph()?;
+        let title = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == node)
+            .map_or(node.to_string(), |n| n.title.clone());
+        let head = match kind {
+            AlertKind::Error => "Échec",
+            _ => "Action attendue",
+        };
+        let first = message.lines().next().unwrap_or("");
+        self.alert(
+            kind,
+            &format!("IDEuh : {head} ({})", graph.title),
+            &format!("{title} : {first}"),
+        );
+        Ok(())
+    }
+
+    /// Résultat d'un nœud (rapport d'exploration, de relecture, de vérification).
+    fn set_output(&self, node: &str, output: &str) -> Result<()> {
+        self.db()?
+            .execute(
+                "UPDATE graph_nodes SET output = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                params![output, self.graph, node],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// Avant un tour d'agent : attend la fin d'une pause, échoue si le graphe est annulé.
@@ -333,6 +373,11 @@ fn schedule(ctx: &Ctx) -> Result<()> {
                 Some("Toutes les tâches sont intégrées : relisez puis fusionnez le run."),
             )?;
             ctx.changed();
+            ctx.alert(
+                AlertKind::Done,
+                &format!("IDEuh : graphe terminé ({})", graph.title),
+                "Toutes les tâches sont intégrées : relisez puis fusionnez le run.",
+            );
             return Ok(());
         }
 
@@ -359,6 +404,7 @@ fn schedule(ctx: &Ctx) -> Result<()> {
                     );
                     set_status(&db, ctx.graph, "paused", Some(&msg))?;
                     ctx.changed();
+                    ctx.alert(AlertKind::Action, &format!("IDEuh : pause ({})", graph.title), &msg);
                 } else if worst < graph.config.pause_at && paused {
                     ctx.runner.quota_paused.store(false, Ordering::SeqCst);
                     set_status(&db, ctx.graph, "running", None)?;
@@ -406,7 +452,7 @@ fn spawn_node(ctx: &Ctx, node: String) {
             if let Err(e) = result {
                 let msg = e.to_string();
                 if msg != "annulé" {
-                    let _ = ctx.set(&node, "blocked", Some(&msg));
+                    let _ = ctx.block(&node, AlertKind::Error, &msg);
                 }
             }
             ctx.runner.pids.lock().unwrap().remove(&node);
@@ -433,14 +479,200 @@ fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
     let graph = ctx.graph()?;
     let node = node_of(&graph, id)?;
     match node.kind {
-        NodeKind::Human => ctx.set(
+        NodeKind::Human => ctx.block(
             id,
-            "blocked",
-            Some("En attente de votre décision : marquez le nœud comme fait une fois l'action réalisée."),
+            AlertKind::Action,
+            &if node.goal.trim().is_empty() {
+                "En attente de votre action : marquez le nœud comme fait une fois l'action réalisée.".to_string()
+            } else {
+                format!("À faire : {}", node.goal.trim())
+            },
         ),
+        NodeKind::Approval => ctx.block(
+            id,
+            AlertKind::Action,
+            "En attente de votre validation : relisez les changements du run, puis validez ou refusez.",
+        ),
+        NodeKind::Notify => {
+            let message = if node.goal.trim().is_empty() {
+                &node.title
+            } else {
+                node.goal.trim()
+            };
+            ctx.alert(AlertKind::Action, &format!("IDEuh : {}", graph.title), message);
+            ctx.set_output(id, message)?;
+            ctx.set(id, "merged", None)
+        }
         NodeKind::Shell => run_shell(ctx, &node),
+        NodeKind::Check => run_check(ctx, &node),
+        NodeKind::Review => run_review(ctx, &graph, &node),
+        NodeKind::Explore => run_explore(ctx, &graph, &node),
         NodeKind::Agent => run_agent(ctx, &graph, &node),
     }
+}
+
+/// Jalon de vérification : commandes du nœud (sinon gates du projet) sur l'état intégré.
+fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, "verifying", None)?;
+    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let gates: Vec<Gate> = if node.checks.is_empty() {
+        crate::gates::load(&ctx.root)?.gates
+    } else {
+        node.checks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Gate::new(&format!("vérification {}", i + 1), c, ""))
+            .collect()
+    };
+    let results = {
+        let lock = crate::integration::run_lock(&ctx.root);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = crate::tasks::SLOTS.acquire(ctx.settings.tasks.parallel_gates as usize);
+        crate::gates::run_all(
+            &cwd,
+            &gates,
+            &crate::tasks::build_env(),
+            &crate::process::Cancel::new(),
+            |g| ctx.activity(&node.id, format!("gate : {g}")),
+        )?
+    };
+    ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
+    let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
+    if failed.is_empty() {
+        ctx.set(&node.id, "merged", None)
+    } else {
+        ctx.block(
+            &node.id,
+            AlertKind::Error,
+            &format!("Vérifications en échec sur l'état intégré : {}", failed.join(", ")),
+        )
+    }
+}
+
+/// Relecture de tout le travail intégré (diff du run depuis sa base), en lecture seule.
+fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, "reviewing", None)?;
+    crate::integration::open_or_create(&ctx.root)?;
+    let run = crate::integration::run_info(&ctx.root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
+    if diff.trim().is_empty() {
+        ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
+        return ctx.set(&node.id, "merged", None);
+    }
+    let cwd = Path::new(&run.cwd);
+    let consigne = if node.goal.trim().is_empty() {
+        format!(
+            "Relis l'ensemble du travail intégré pour « {} ».",
+            graph.objective.trim()
+        )
+    } else {
+        node.goal.trim().to_string()
+    };
+    let input = crate::reviewer::prompt_for(
+        &run.branch,
+        &node.title,
+        &consigne,
+        &diff,
+        truncated,
+        "",
+        &crate::reviewer::project_rules(cwd),
+    );
+    let model = node
+        .model
+        .clone()
+        .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
+    ctx.activity(&node.id, format!("relecture de {}", run.branch));
+    let key = format!("graphe-{}-{}", ctx.graph, node.id);
+    let review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key)?;
+    ctx.set_output(&node.id, &crate::reviewer::report_text(&node.title, &review))?;
+    if review.approved() {
+        ctx.set(&node.id, "merged", None)
+    } else {
+        let n = review
+            .findings
+            .iter()
+            .filter(|f| f.severity != crate::reviewer::Severity::Minor)
+            .count();
+        ctx.block(
+            &node.id,
+            AlertKind::Action,
+            &format!("Relecture : {n} point(s) bloquant(s) ou majeur(s). Validez tel quel, ou corrigez puis relancez."),
+        )
+    }
+}
+
+const EXPLORE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Exploration en lecture seule de l'état intégré : rapport transmis aux nœuds dépendants.
+fn run_explore(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    ctx.set(&node.id, "running", None)?;
+    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let question = if node.goal.trim().is_empty() {
+        node.title.as_str()
+    } else {
+        node.goal.trim()
+    };
+    let prompt = format!(
+        "Tu es un explorateur en lecture seule (Read, Grep, Glob) dans ce dépôt, pour le graphe de \
+tâches « {} ». D'autres agents feront le travail ensuite : ton rapport leur servira de contexte.
+
+Réponds par un rapport Markdown concis et factuel : fichiers et fonctions concernés (chemins \
+relatifs), comportements actuels, contraintes, pièges, et ce qu'il faudra modifier. Pas de code \
+complet, pas de spéculation.
+
+## Question
+{question}
+",
+        graph.title
+    );
+    let model = node.model.clone().unwrap_or_else(|| graph.config.agent_model.clone());
+    let mut cmd = crate::claude_cli::claude_command(&ctx.settings.claude.binary, &cwd);
+    cmd.args(["-p", "--model", &model])
+        .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])
+        .args([
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
+        .args(["--output-format", "json"]);
+    ctx.activity(&node.id, "exploration".into());
+    let out = crate::process::Run::new("exploration", EXPLORE_TIMEOUT)
+        .stdin(prompt.as_bytes())
+        .exec(cmd)?;
+    let v: serde_json::Value = serde_json::from_str(out.stdout.trim())
+        .map_err(|e| Error::msg(format!("exploration : réponse illisible ({e})")))?;
+    let text = v["result"].as_str().unwrap_or("").trim().to_string();
+    if v["is_error"].as_bool() == Some(true) || text.is_empty() {
+        return ctx.block(&node.id, AlertKind::Error, &format!("Exploration en échec : {text}"));
+    }
+    ctx.set_output(&node.id, &text)?;
+    ctx.set(&node.id, "merged", None)
+}
+
+/// Rapports d'exploration des ancêtres du nœud, à joindre à la consigne de son agent.
+fn explorations(graph: &Graph, node: &GraphNode) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut stack: Vec<&str> = node.depends.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(n) = graph.nodes.iter().find(|n| n.id == id) {
+            if n.kind == NodeKind::Explore
+                && let Some(o) = &n.output
+            {
+                out.push((n.title.clone(), o.clone()));
+            }
+            stack.extend(n.depends.iter().map(String::as_str));
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// Nœud shell : commande dans le worktree du run, résultat commité sur la branche d'intégration.
@@ -471,7 +703,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             r.code.map_or("?".into(), |c| c.to_string()),
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         );
-        return ctx.set(&node.id, "blocked", Some(&msg));
+        return ctx.block(&node.id, AlertKind::Error, &msg);
     }
     let lc = crate::git_cli::LOCAL_TIMEOUT;
     if !crate::git_cli::git(&cwd, &["status", "--porcelain"], lc)?
@@ -485,9 +717,13 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.set(&node.id, "merged", None)
 }
 
-/// Consigne complète de l'agent : objectif, critères, fichiers prévus, vérifications.
-fn first_prompt(node: &GraphNode) -> String {
+/// Consigne complète de l'agent : objectif, critères, fichiers prévus, vérifications, et les
+/// rapports d'exploration qui le précèdent.
+fn first_prompt(graph: &Graph, node: &GraphNode) -> String {
     let mut p = node.goal.trim().to_string();
+    for (title, report) in explorations(graph, node) {
+        p += &format!("\n\n## Exploration préalable : {title}\n{report}");
+    }
     if !node.acceptance.is_empty() {
         p += &format!("\n\nCritères d'acceptation :\n- {}", node.acceptance.join("\n- "));
     }
@@ -530,7 +766,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
                 &ctx.root,
                 NewTask {
                     title: node.title.clone(),
-                    prompt: first_prompt(node),
+                    prompt: first_prompt(graph, node),
                     base: Some(branch),
                     model: Some(model.clone()),
                     autonomy: graph.config.autonomy,
@@ -549,7 +785,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     let (_, task) = task_of(ctx, &task_id)?;
     if !task.started {
         ctx.set(&node.id, "running", None)?;
-        agent_turn(ctx, &node.id, &task_id, &first_prompt(node))?;
+        agent_turn(ctx, &node.id, &task_id, &first_prompt(graph, node))?;
     }
     let checks: Vec<Gate> = node
         .checks
@@ -584,7 +820,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
                         .map(|r| r.name.as_str())
                         .collect();
                     let msg = format!("Vérifications toujours en échec : {}", failed.join(", "));
-                    return ctx.set(&node.id, "blocked", Some(&msg));
+                    return ctx.block(&node.id, AlertKind::Error, &msg);
                 }
             }
         }
@@ -603,7 +839,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
                         repair(ctx, &node.id, &task_id, &message)?;
                         continue;
                     }
-                    None => return ctx.set(&node.id, "blocked", Some("Relecture : points bloquants non résolus")),
+                    None => return ctx.block(&node.id, AlertKind::Error, "Relecture : points bloquants non résolus"),
                 }
             }
         }
@@ -638,7 +874,7 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
                 }
                 Some("queued") => {}
                 Some(_) => break Some(crate::integration::item_message(&ctx.root, &task_id)?),
-                None => return ctx.set(&node.id, "blocked", Some("Tâche absente de la file d'intégration")),
+                None => return ctx.block(&node.id, AlertKind::Error, "Tâche absente de la file d'intégration"),
             }
             std::thread::sleep(TICK);
         };
@@ -653,10 +889,10 @@ fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
                         repair(ctx, &node.id, &task_id, &message)?;
                     }
                     None => {
-                        return ctx.set(
+                        return ctx.block(
                             &node.id,
-                            "blocked",
-                            Some("Intégration impossible après plusieurs tentatives (conflit ou vérifications)"),
+                            AlertKind::Error,
+                            "Intégration impossible après plusieurs tentatives (conflit ou vérifications)",
                         );
                     }
                 }
@@ -1071,6 +1307,7 @@ pub async fn graph_node_action(root: String, id: i64, node: String, action: Stri
             }
             "done" => "merged",
             "skip" => "skipped",
+            "reject" => "failed",
             _ => return Err(Error::msg("action inconnue")),
         };
         db.execute(
@@ -1116,6 +1353,9 @@ mod tests {
             attempts: 0,
             message: None,
             task_id: None,
+            output: None,
+            x: None,
+            y: None,
         }
     }
 
@@ -1168,6 +1408,129 @@ mod tests {
         );
         // t3 intégré : plus de verrou.
         assert!(denied_paths(&graph(["running", "pending", "merged"]), "t1").is_empty());
+    }
+
+    #[test]
+    fn runs_non_agent_nodes() {
+        use crate::orchestrator::PlannedTask;
+        let root = std::env::temp_dir().join(format!("ideuh-kinds-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let t = |id: &str, kind: NodeKind, deps: &[&str], command: Option<&str>, checks: &[&str]| PlannedTask {
+            id: id.into(),
+            title: format!("Nœud {id}"),
+            goal: format!("Message {id}"),
+            kind,
+            command: command.map(String::from),
+            depends: deps.iter().map(|d| d.to_string()).collect(),
+            paths: vec![],
+            locks: vec![],
+            acceptance: vec![],
+            checks: checks.iter().map(|c| c.to_string()).collect(),
+            risk: crate::orchestrator::Risk::Low,
+        };
+        let nodes = [
+            t("gen", NodeKind::Shell, &[], Some("echo produit > gen.txt"), &[]),
+            t("ok", NodeKind::Check, &["gen"], None, &["test -f gen.txt"]),
+            t("info", NodeKind::Notify, &["ok"], None, &[]),
+            t("go", NodeKind::Approval, &["info"], None, &[]),
+        ];
+        let db = open_db(&root).unwrap();
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        for (i, n) in nodes.iter().enumerate() {
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+                params![id, n.id, i as i64, serde_json::to_string(n).unwrap()],
+            )
+            .unwrap();
+        }
+        start(None, &root, id, &Settings::default()).unwrap();
+        let state = |node: &str| -> (String, Option<String>) {
+            open_db(&root)
+                .unwrap()
+                .query_row(
+                    "SELECT state, output FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                    params![id, node],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let t0 = Instant::now();
+        while state("go").0 != "blocked" && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // Commande commitée sur la branche d'intégration, vérification réussie, notification passée.
+        let (_, cwd) = crate::integration::open_or_create(&root).unwrap();
+        assert_eq!(std::fs::read_to_string(cwd.join("gen.txt")).unwrap().trim(), "produit");
+        assert_eq!(state("gen").0, "merged");
+        let (ok, report) = state("ok");
+        assert_eq!(ok, "merged");
+        assert!(report.unwrap().contains("OK : vérification 1"));
+        assert_eq!(state("info"), ("merged".into(), Some("Message info".into())));
+        // Validation : attend l'utilisateur ; acceptée, le graphe se termine.
+        assert_eq!(state("go").0, "blocked");
+        open_db(&root)
+            .unwrap()
+            .execute(
+                "UPDATE graph_nodes SET state = 'merged' WHERE graph_id = ?1 AND node_id = 'go'",
+                [id],
+            )
+            .unwrap();
+        let status = || -> String {
+            open_db(&root)
+                .unwrap()
+                .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        while status() != "done" && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(status(), "done");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn collects_explorations_of_ancestors() {
+        let mut ex = node("ex", &[]);
+        ex.task.kind = NodeKind::Explore;
+        ex.output = Some("rapport".into());
+        let mut mid = node("mid", &[]);
+        mid.task.depends = vec!["ex".into()];
+        let mut leaf = node("leaf", &[]);
+        leaf.task.depends = vec!["mid".into()];
+        let graph = Graph {
+            id: 1,
+            title: String::new(),
+            objective: String::new(),
+            summary: String::new(),
+            status: "running".into(),
+            config: Default::default(),
+            created_at: 0,
+            message: None,
+            nodes: vec![ex, mid, leaf.clone()],
+        };
+        assert_eq!(explorations(&graph, &leaf), [("ex".to_string(), "rapport".to_string())]);
+        assert!(first_prompt(&graph, &leaf).contains("## Exploration préalable : ex\nrapport"));
     }
 
     #[test]

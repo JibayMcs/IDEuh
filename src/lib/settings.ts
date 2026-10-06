@@ -38,6 +38,8 @@ export interface Settings {
     review: ReviewMode;
     reviewModel: string;
   };
+  /** Alertes de bureau : terminé, échec, action attendue ; seulement sans le focus. */
+  notifications: { desktop: boolean; onDone: boolean; onError: boolean; onAction: boolean; onlyUnfocused: boolean };
   files: { watchExclude: string[] };
   /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
   analysis: { mode: AnalysisMode; idleStopMinutes: number };
@@ -85,6 +87,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     review: "advisory",
     reviewModel: "sonnet",
   },
+  notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
   files: { watchExclude: [] },
   analysis: { mode: "on-demand", idleStopMinutes: 15 },
 });

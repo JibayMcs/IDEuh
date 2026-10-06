@@ -176,6 +176,24 @@ fn rules(cwd: &Path) -> String {
 }
 
 fn prompt(task: &TaskInfo, diff: &str, truncated: bool, gates: &str, rules: &str) -> String {
+    let consigne = if task.prompt.is_empty() {
+        "(pas de consigne écrite)"
+    } else {
+        &task.prompt
+    };
+    prompt_for(&task.branch, &task.title, consigne, diff, truncated, gates, rules)
+}
+
+/// Consigne du relecteur, pour une tâche ou pour tout le travail intégré d'un run.
+pub fn prompt_for(
+    branch: &str,
+    title: &str,
+    consigne: &str,
+    diff: &str,
+    truncated: bool,
+    gates: &str,
+    rules: &str,
+) -> String {
     let mut p = format!(
         "Tu es le relecteur d'une tâche réalisée par un autre agent dans ce dépôt (dossier courant, \
 branche {branch}). Tu travailles en lecture seule : lis le code autour des changements quand c'est \
@@ -190,14 +208,7 @@ a ni blocker ni major, sinon « changes ». Résumé en deux ou trois phrases, e
 
 ## Tâche : {title}
 {consigne}
-",
-        branch = task.branch,
-        title = task.title,
-        consigne = if task.prompt.is_empty() {
-            "(pas de consigne écrite)"
-        } else {
-            &task.prompt
-        },
+"
     );
     if !gates.is_empty() {
         p += &format!("\n## Vérifications automatiques (gates)\n{gates}\n");
@@ -304,25 +315,7 @@ pub fn review(
     let cwd = Path::new(&task.cwd);
     let input = prompt(&task, &diff, truncated, &gates, &rules(cwd));
     let model = settings.tasks.review_model.trim().to_string();
-
-    let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, cwd);
-    cmd.args(["-p", "--model", &model])
-        .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])
-        .args([
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "",
-        ])
-        .args(["--output-format", "json", "--json-schema", SCHEMA]);
-    let cancel = Arc::new(Cancel::new());
-    RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
-    let out = Run::new("relecture", REVIEW_TIMEOUT)
-        .stdin(input.as_bytes())
-        .cancel(&cancel)
-        .exec(cmd);
-    RUNNING.lock().unwrap().remove(id);
-    let review = parse(&out?.stdout)?;
+    let review = run_reviewer(cwd, &input, &model, settings, id)?;
 
     db.execute(
         "INSERT INTO reviews (task_id, at, fingerprint, model, review) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -359,6 +352,54 @@ pub fn review(
     })
 }
 
+/// Lance le relecteur (lecture seule, sortie structurée) dans `cwd`, annulable sous `key`.
+pub fn run_reviewer(
+    cwd: &Path,
+    input: &str,
+    model: &str,
+    settings: &crate::settings::Settings,
+    key: &str,
+) -> Result<Review> {
+    let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, cwd);
+    cmd.args(["-p", "--model", model])
+        .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])
+        .args([
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
+        .args(["--output-format", "json", "--json-schema", SCHEMA]);
+    let cancel = Arc::new(Cancel::new());
+    RUNNING.lock().unwrap().insert(key.to_string(), cancel.clone());
+    let out = Run::new("relecture", REVIEW_TIMEOUT)
+        .stdin(input.as_bytes())
+        .cancel(&cancel)
+        .exec(cmd);
+    RUNNING.lock().unwrap().remove(key);
+    parse(&out?.stdout)
+}
+
+/// Règles du projet (CLAUDE.md, AGENTS.md) vues depuis `cwd`.
+pub fn project_rules(cwd: &Path) -> String {
+    rules(cwd)
+}
+
+/// Rapport Markdown d'une revue (pour l'agent, ou pour le résultat d'un nœud de relecture).
+pub fn report_text(title: &str, review: &Review) -> String {
+    let mut out = format!("# Relecture : {title}\n\n{}\n", review.summary);
+    for f in &review.findings {
+        let sev = match f.severity {
+            Severity::Blocker => "BLOQUANT",
+            Severity::Major => "MAJEUR",
+            Severity::Minor => "mineur",
+        };
+        let at = f.line.map_or(f.file.clone(), |l| format!("{}:{l}", f.file));
+        out += &format!("\n## [{sev}] {} ({at})\n\n{}\n", f.title, f.detail);
+    }
+    out
+}
+
 /// Sortie de `claude -p --output-format json` : la revue est dans `structured_output`.
 fn parse(stdout: &str) -> Result<Review> {
     let v: serde_json::Value =
@@ -377,22 +418,8 @@ fn parse(stdout: &str) -> Result<Review> {
     serde_json::from_value(structured).map_err(|e| Error::msg(format!("relecture : revue mal formée ({e})")))
 }
 
-fn report(task: &TaskInfo, review: &Review) -> String {
-    let mut out = format!("# Relecture de la tâche « {} »\n\n{}\n", task.title, review.summary);
-    for f in &review.findings {
-        let sev = match f.severity {
-            Severity::Blocker => "BLOQUANT",
-            Severity::Major => "MAJEUR",
-            Severity::Minor => "mineur",
-        };
-        let at = f.line.map_or(f.file.clone(), |l| format!("{}:{l}", f.file));
-        out += &format!("\n## [{sev}] {} ({at})\n\n{}\n", f.title, f.detail);
-    }
-    out
-}
-
 fn repair_message(task: &TaskInfo, review: &Review, label: &str) -> Result<String> {
-    let shown = crate::tasks::save_report(task, "review", &report(task, review))?;
+    let shown = crate::tasks::save_report(task, "review", &report_text(&task.title, review))?;
     Ok(format!(
         "La relecture d'IDEuh demande des corrections ({label}) : {} point(s) bloquant(s) ou majeur(s). \
          Le rapport est dans {}. Corrige ce qui est justifié (explique brièvement ce que tu écartes), \

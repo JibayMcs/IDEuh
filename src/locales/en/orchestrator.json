@@ -47,7 +47,12 @@
   "kind": {
     "agent": "agent",
     "shell": "command",
-    "human": "human decision"
+    "human": "human decision",
+    "approval": "approval",
+    "check": "check",
+    "review": "review",
+    "explore": "exploration",
+    "notify": "notification"
   },
   "risk": {
     "low": "low risk",
@@ -68,7 +73,8 @@
     "paths": "Planned files",
     "locks": "Locks",
     "command": "Command",
-    "log": "Agent log ({count})"
+    "log": "Agent log ({count})",
+    "output": "Result"
   },
   "config": {
     "agentModel": "Agent model",
@@ -101,6 +107,9 @@
     "followHint": "Changes, branch and history on the task's worktree",
     "session": "Open the session",
     "sessionHint": "Resume the agent's session in a Claude tab",
-    "sessionBusy": "The agent is working: its session can be opened once the node stops"
+    "sessionBusy": "The agent is working: its session can be opened once the node stops",
+    "approve": "Approve",
+    "reject": "Reject",
+    "seeChanges": "See the run's changes"
   }
 }

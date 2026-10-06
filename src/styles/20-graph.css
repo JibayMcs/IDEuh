@@ -415,3 +415,17 @@
 .graph-title {
   min-width: 0;
 }
+.graph-output {
+  max-height: 320px;
+}
+.graph-node.kind-approval .graph-node-icon,
+.graph-node.kind-human .graph-node-icon {
+  color: var(--warning);
+}
+.graph-node.kind-check .graph-node-icon {
+  color: var(--git-added);
+}
+.graph-node.kind-review .graph-node-icon,
+.graph-node.kind-explore .graph-node-icon {
+  color: var(--accent);
+}

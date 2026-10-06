@@ -30,6 +30,18 @@ pub enum NodeKind {
     Shell,
     /// Une décision ou une action de l'utilisateur.
     Human,
+    /// Validation par l'utilisateur des changements intégrés jusque-là (accepter ou refuser).
+    Approval,
+    /// Vérifications sur l'état intégré (`checks`, sinon les gates du projet) : un jalon de CI.
+    Check,
+    /// Relecture de tout le travail intégré par un Claude en lecture seule (`goal` : ce qu'il
+    /// doit regarder en priorité).
+    Review,
+    /// Exploration en lecture seule (`goal` : la question) : le rapport est transmis aux
+    /// nœuds qui en dépendent.
+    Explore,
+    /// Alerte de bureau (`goal` : le message), puis le graphe continue.
+    Notify,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,7 +120,7 @@ const PLAN_SCHEMA: &str = r#"{
           "id": { "type": "string" },
           "title": { "type": "string" },
           "goal": { "type": "string" },
-          "kind": { "type": "string", "enum": ["agent", "shell", "human"] },
+          "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "review", "explore", "notify"] },
           "command": { "type": "string" },
           "depends": { "type": "array", "items": { "type": "string" } },
           "paths": { "type": "array", "items": { "type": "string" } },
@@ -282,8 +294,14 @@ partagés très demandés (package.json, fichier de routes, index d'exports) mé
 - `goal` : consigne complète et autonome pour l'agent (contexte utile, ce qu'il faut faire, ce qu'il \
 ne faut pas toucher). `acceptance` : critères vérifiables. `checks` : commandes de vérification \
 propres à la tâche, seulement si elles ajoutent quelque chose aux vérifications du projet.
-- `kind` : `agent` en général ; `shell` pour une commande déterministe (champ `command`) ; `human` \
-pour une décision ou une action que seul l'utilisateur peut prendre (choix produit, identifiants).
+- `kind` : `agent` en général (un agent qui modifie le code) ; et au besoin : `explore` pour une \
+exploration en lecture seule dont le rapport est transmis aux tâches qui en dépendent (`goal` : la \
+question) ; `shell` pour une commande déterministe (champ `command`) ; `check` pour un jalon de \
+vérification sur l'état intégré (`checks` : les commandes, sinon celles du projet) ; `review` pour \
+une relecture globale du travail intégré (`goal` : ce qu'il faut regarder) ; `approval` quand \
+l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul \
+l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape \
+(`goal` : le message). N'en ajoute que s'ils servent vraiment.
 - `risk` : `high` si la tâche touche des zones sensibles ou mal couvertes par les tests.
 - Identifiants courts (`t1`, `t2`…). Titres et consignes en français, comme ces objectifs.
 
@@ -393,6 +411,11 @@ pub struct GraphNode {
     pub message: Option<String>,
     /// Tâche parallèle créée pour l'exécuter (palier 1).
     pub task_id: Option<String>,
+    /// Résultat du nœud : rapport d'exploration, de relecture, de vérification.
+    pub output: Option<String>,
+    /// Position choisie dans l'éditeur (sinon disposition automatique).
+    pub x: Option<f64>,
+    pub y: Option<f64>,
 }
 
 impl std::ops::Deref for GraphNode {
@@ -458,7 +481,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         .ok_or_else(|| Error::msg("graphe introuvable"))?;
     let mut stmt = db
         .prepare(
-            "SELECT spec, model, state, attempts, message, task_id FROM graph_nodes WHERE graph_id = ?1 ORDER BY position",
+            "SELECT spec, model, state, attempts, message, task_id, output, x, y FROM graph_nodes WHERE graph_id = ?1 ORDER BY position",
         )
         .map_err(sql)?;
     let nodes = stmt
@@ -470,12 +493,15 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                 r.get::<_, u32>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<f64>>(7)?,
+                r.get::<_, Option<f64>>(8)?,
             ))
         })
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?
         .into_iter()
-        .filter_map(|(spec, model, state, attempts, message, task_id)| {
+        .filter_map(|(spec, model, state, attempts, message, task_id, output, x, y)| {
             Some(GraphNode {
                 task: serde_json::from_str(&spec).ok()?,
                 model,
@@ -483,6 +509,9 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                 attempts,
                 message,
                 task_id,
+                output,
+                x,
+                y,
             })
         })
         .collect();

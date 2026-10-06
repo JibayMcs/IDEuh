@@ -7,9 +7,9 @@ import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
+import { api, type AlertKind, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
 import { claudeStatus, submitToClaude } from "./claude";
-import { closeClaude, openClaude } from "./conversations";
+import { closeClaude, conversationTitle, openClaude } from "./conversations";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
 import { addTerminal, closeTerminal, refreshGit } from "./project";
@@ -258,6 +258,11 @@ export async function verifyTask(task: TaskInfo, opts: { auto?: boolean; repair?
       );
     } else if (out.needsHuman) {
       notify(t("tasks.verify.needsHuman", { title: task.title, max: out.maxAttempts }));
+      desktopAlert(
+        "error",
+        t("alerts.taskBlocked"),
+        t("tasks.verify.needsHuman", { title: task.title, max: out.maxAttempts }),
+      );
     } else {
       notify(t("tasks.verify.failed", { title: task.title, gates: failed.join(", ") }));
     }
@@ -306,6 +311,25 @@ export async function editGates() {
     reportError(e);
   }
 }
+
+/** Alerte de bureau (le backend décide selon les réglages et le focus de la fenêtre). */
+export function desktopAlert(kind: AlertKind, title: string, body: string) {
+  void api.desktopAlert(kind, title, body).catch(() => {});
+}
+
+// Sessions Claude interactives : alerte quand Claude attend une réponse ou a fini son tour.
+// Les sessions pilotées par l'orchestrateur ont leurs propres alertes (côté backend).
+const working = new Set<string>();
+listen<{ sessionId: string; event: string; message?: string }>("claude:hook", ({ payload }) => {
+  const { sessionId: id, event, message } = payload;
+  if (taskBySession(id)?.graph) return;
+  if (event === "UserPromptSubmit" || event === "PreToolUse") working.add(id);
+  else if (event === "Notification") {
+    desktopAlert("action", t("alerts.claudeWaiting", { title: conversationTitle(id) }), message ?? "");
+  } else if (event === "Stop" && working.delete(id)) {
+    desktopAlert("done", t("alerts.claudeDone", { title: conversationTitle(id) }), t("alerts.claudeDoneBody"));
+  } else if (event === "SessionEnd") working.delete(id);
+});
 
 // L'agent d'une tâche a fini son tour : vérification automatique (et réparation au besoin).
 listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {

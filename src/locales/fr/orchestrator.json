@@ -47,7 +47,12 @@
   "kind": {
     "agent": "agent",
     "shell": "commande",
-    "human": "décision humaine"
+    "human": "décision humaine",
+    "approval": "validation",
+    "check": "vérification",
+    "review": "relecture",
+    "explore": "exploration",
+    "notify": "notification"
   },
   "risk": {
     "low": "risque faible",
@@ -68,7 +73,8 @@
     "paths": "Fichiers prévus",
     "locks": "Verrous",
     "command": "Commande",
-    "log": "Journal de l'agent ({count})"
+    "log": "Journal de l'agent ({count})",
+    "output": "Résultat"
   },
   "config": {
     "agentModel": "Modèle des agents",
@@ -101,6 +107,9 @@
     "followHint": "Modifications, branche et historique sur le worktree de la tâche",
     "session": "Ouvrir la session",
     "sessionHint": "Reprendre la session de l'agent dans un onglet Claude",
-    "sessionBusy": "L'agent travaille : sa session s'ouvrira une fois le nœud arrêté"
+    "sessionBusy": "L'agent travaille : sa session s'ouvrira une fois le nœud arrêté",
+    "approve": "Valider",
+    "reject": "Refuser",
+    "seeChanges": "Voir les changements du run"
   }
 }

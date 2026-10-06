@@ -1,3 +1,4 @@
+mod alerts;
 mod claude_cli;
 mod conversations;
 mod error;
@@ -39,6 +40,7 @@ pub fn install_cli(language: &str) -> i32 {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
         .manage(guard::ProjectRoot::default())
@@ -144,6 +146,7 @@ pub fn run() {
             orchestrator::graph_set_config,
             orchestrator::graph_delete,
             scheduler::graph_run,
+            alerts::desktop_alert,
             scheduler::graph_pause,
             scheduler::graph_cancel,
             scheduler::graph_node_action,

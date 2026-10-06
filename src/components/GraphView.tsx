@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { api, type Autonomy, type GraphNode } from "../lib/api";
+import { api, type Autonomy, type GraphNode, type NodeKind } from "../lib/api";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../lib/graphLayout";
 import { locale, t } from "../lib/i18n";
 import {
@@ -20,7 +20,16 @@ import { focusTask, openTaskSession } from "../lib/tasks";
 import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
 
-const KIND_ICON = { agent: "✳", shell: "›_", human: "⚑" } as const;
+export const KIND_ICON: Record<NodeKind, string> = {
+  agent: "✳",
+  shell: "›_",
+  human: "⚑",
+  approval: "☑",
+  check: "✔",
+  review: "◉",
+  explore: "⌕",
+  notify: "♪",
+};
 const AUTONOMIES: Autonomy[] = ["auto", "edits", "bypass"];
 const MODELS = ["opus", "sonnet", "haiku", "fable"];
 /** États où un fil de l'ordonnanceur travaille sur le nœud. */
@@ -156,7 +165,21 @@ function NodeDetails(props: { graph: number; node: GraphNode; onClose: () => voi
             {t("orchestrator.node.done")}
           </button>
         </Show>
-        <Show when={n().state === "blocked" && n().kind !== "human"}>
+        <Show when={n().state === "blocked" && n().kind === "approval"}>
+          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
+            {t("orchestrator.node.approve")}
+          </button>
+          <button class="danger-btn" onClick={() => void nodeAction(props.graph, n().id, "reject")}>
+            {t("orchestrator.node.reject")}
+          </button>
+          <Show when={state.run}>
+            <button onClick={openRunReview}>{t("orchestrator.node.seeChanges")}</button>
+          </Show>
+        </Show>
+        <Show when={n().state === "failed"}>
+          <button onClick={() => void nodeAction(props.graph, n().id, "retry")}>{t("orchestrator.node.retry")}</button>
+        </Show>
+        <Show when={n().state === "blocked" && n().kind !== "human" && n().kind !== "approval"}>
           <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "retry")}>
             {t("orchestrator.node.retry")}
           </button>
@@ -205,6 +228,12 @@ function NodeDetails(props: { graph: number; node: GraphNode; onClose: () => voi
         </button>
       </div>
       <div class="graph-detail-goal">{n().goal}</div>
+      <Show when={n().output}>
+        <details class="graph-log" open={n().kind !== "agent"}>
+          <summary class="graph-detail-label">{t("orchestrator.detail.output")}</summary>
+          <pre class="gate-output graph-output">{n().output}</pre>
+        </details>
+      </Show>
       <NodeLog graph={props.graph} node={n()} />
       <List title={t("orchestrator.detail.acceptance")} items={n().acceptance} />
       <List title={t("orchestrator.detail.checks")} items={n().checks} code />

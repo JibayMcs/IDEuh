@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type GraphConfig, type Planned } from "./api";
+import { api, type GraphConfig, type NodeAction, type Planned } from "./api";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
@@ -176,5 +176,5 @@ export async function cancelGraph(id: number) {
   if (ok) await graphCall((root) => api.graphCancel(root, id), id);
 }
 
-export const nodeAction = (id: number, node: string, action: "retry" | "done" | "skip") =>
+export const nodeAction = (id: number, node: string, action: NodeAction) =>
   graphCall((root) => api.graphNodeAction(root, id, node, action), id);

@@ -244,6 +244,33 @@ impl Default for Tasks {
     }
 }
 
+/// Alertes de bureau.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Notifications {
+    pub desktop: bool,
+    /// Travail terminé : graphe intégré, tour de Claude fini.
+    pub on_done: bool,
+    /// Échecs : vérifications, agents, commandes.
+    pub on_error: bool,
+    /// Action attendue : validation, décision, Claude qui attend une réponse.
+    pub on_action: bool,
+    /// Seulement quand IDEuh n'a pas le focus.
+    pub only_unfocused: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            desktop: true,
+            on_done: true,
+            on_error: true,
+            on_action: true,
+            only_unfocused: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Files {
@@ -262,6 +289,7 @@ pub struct Settings {
     pub security: Security,
     pub git: Git,
     pub tasks: Tasks,
+    pub notifications: Notifications,
     pub files: Files,
     /// Analyse du code : quand les serveurs de langage tournent.
     pub analysis: Analysis,
@@ -509,6 +537,16 @@ parallel_gates = {parallel_gates}
 review = "{review}"
 review_model = {review_model}
 
+[notifications]
+# Alertes de bureau : graphe terminé (on_done), échec (on_error), action attendue de votre
+# part : validation, décision, Claude qui attend une réponse (on_action)
+desktop = {notif_desktop}
+on_done = {notif_done}
+on_error = {notif_error}
+on_action = {notif_action}
+# Seulement quand IDEuh n'a pas le focus
+only_unfocused = {notif_unfocused}
+
 [analysis]
 # Serveurs de langage (diagnostics, complétion, indexation) :
 #   "on-demand" = démarrés seulement quand vous cliquez ou tapez dans un fichier
@@ -548,6 +586,11 @@ watch_exclude = [{excludes}]
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),
+        notif_desktop = s.notifications.desktop,
+        notif_done = s.notifications.on_done,
+        notif_error = s.notifications.on_error,
+        notif_action = s.notifications.on_action,
+        notif_unfocused = s.notifications.only_unfocused,
         auto_verify = s.tasks.auto_verify,
         auto_repair = s.tasks.auto_repair,
         max_attempts = s.tasks.max_attempts,

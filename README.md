@@ -154,6 +154,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `gates.rs` : vérifications des tâches (détection, `.ideuh/gates.toml`, exécution bornée et annulable, rapport).
   - `reviewer.rs` : relecture des tâches par un second Claude en lecture seule, sortie structurée.
   - `orchestrator.rs` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
+  - `alerts.rs` : alertes de bureau (`tauri-plugin-notification`) selon les réglages et le focus.
   - `scheduler.rs` : ordonnanceur des graphes (dépendances, parallélisme, verrous, pause au seuil de quota) et fil de chaque nœud (agent sans interface, gates, réparation, relecture, intégration), reprise après fermeture.
   - `integration.rs` : file d'intégration (`ideuh/run-N` dans son worktree, fusion et gates une tâche à la fois, en tâche de fond), relecture et fusion du run.
   - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.
@@ -245,12 +246,24 @@ Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un gra
 - **Exécution** (« Exécuter le graphe approuvé ») : l'ordonnanceur (Rust) lance les nœuds dont les dépendances sont intégrées, dans la limite du parallélisme, jamais deux nœuds dont les verrous exclusifs se recouvrent. Chaque nœud agent devient une tâche (branche, worktree) partie de la branche d'intégration `ideuh/run-N`, donc du travail déjà intégré de ses dépendances, et suit son fil : agent Claude sans interface (`claude -p --output-format stream-json`, activité en direct sur la carte, journal dans `.ideuh/logs/`), gates du projet et vérifications propres au nœud, réparation (rapport transmis, 3 tentatives), relecture si activée, file d'intégration, réparation des conflits (l'agent fusionne `ideuh/run-N` dans sa branche). Tentatives épuisées : nœud « à vous » (relancer, valider tel quel, ignorer, ouvrir la session de l'agent dans un onglet Claude).
 - **Agents sans interface** : personne ne peut accorder de permission, donc « auto + bac à sable » devient `acceptEdits` (modifications acceptées dans le worktree) et bac à sable pour les commandes. Ils ne committent pas : IDEuh committe leur travail avant de l'intégrer.
 - **Verrous appliqués** : un agent qui tente d'écrire dans une zone verrouillée en exclusif par un autre nœud en cours est refusé par le hook `PreToolUse` d'IDEuh (`IDEUH_DENY_PATHS`), avec la raison.
-- **Nœuds commande** (`shell`) : lancés dans le worktree du run, résultat commité sur `ideuh/run-N`. **Nœuds humains** : attendent votre « C'est fait ».
+- **Types de nœuds** :
+  - **agent** : un agent Claude dans sa tâche (branche, worktree), avec tout le cycle vérifications, réparation, relecture, intégration ;
+  - **exploration** : un Claude en lecture seule répond à une question sur le code ; son rapport est joint à la consigne des agents qui en dépendent (même indirectement) ;
+  - **commande** (`shell`) : lancée dans le worktree du run, résultat commité sur `ideuh/run-N` ;
+  - **vérification** : jalon de CI sur l'état intégré (ses commandes, sinon les gates du projet), rapport en résultat ;
+  - **relecture** : un Claude en lecture seule relit tout le travail intégré (diff du run) ; des points bloquants ou majeurs vous rendent la main ;
+  - **validation** : attend que vous validiez (ou refusiez) les changements du run ;
+  - **action humaine** : attend votre « C'est fait » ;
+  - **notification** : alerte de bureau à cette étape, puis le graphe continue.
 - **Quota** : au-delà du seuil réglé (90 % par défaut), plus aucun tour d'agent ne démarre ; reprise automatique quand la limite redescend (vérifiée toutes les 5 min).
 - **Pause, reprise, annulation**. IDEuh fermé en cours d'exécution : le graphe passe en pause, les nœuds interrompus reprennent par une vérification de leur travail. À la fin, « Relire et fusionner » ouvre la relecture du run.
 - Les tâches pilotées par un graphe sont marquées ◇ dans le panneau Tâches ; tant que l'orchestrateur y travaille, leur session ne s'ouvre pas (deux Claude sur une même session) et elles ne se fusionnent ni ne se suppriment à la main.
 
 - **Confiance des dossiers** : Claude Code demande « Do you trust this folder? » à la première session dans un dossier qu'il ne connaît pas, et la réponse vaut pour ses sous-dossiers. IDEuh note le projet ouvert comme dossier de confiance dans `~/.claude.json` avant d'y lancer une session (réglage `[claude] trust_projects`, actif par défaut) : la question ne bloque plus les conversations ni les tâches (leurs worktrees sont dans le projet). Jamais pour `/` ni le dossier personnel, dont la confiance couvrirait tout. Les agents sans interface de l'orchestrateur (`claude -p`) ne posent jamais la question.
+
+## Alertes de bureau
+
+Notifications du système (Préférences > Notifications, `[notifications]`) : graphe terminé, échec (vérifications, agent, commande, tentatives épuisées), action attendue (validation, décision, relecture à trancher, quota en pause, nœud de notification), et pour les sessions Claude interactives : Claude attend votre réponse, Claude a terminé son tour. Par défaut seulement quand IDEuh n'a pas le focus ; la fenêtre est aussi signalée dans la barre des tâches.
 
 ## Dépannage
 
