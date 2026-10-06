@@ -1,5 +1,6 @@
 {
   "title": "Orchestrateur",
+  "createdAgo": "créé {ago}",
   "open": "Orchestrer",
   "dialogTitle": "Orchestrer : objectifs",
   "intro": "Décrivez ce que vous voulez obtenir. Le Planner explore le dépôt en lecture seule puis propose un graphe de tâches, que vous relisez et réglez avant de lancer quoi que ce soit.",
@@ -59,6 +60,8 @@
   },
   "detail": {
     "goal": "Consigne",
+    "copyGoal": "Copier la consigne",
+    "goalCopied": "Consigne copiée",
     "acceptance": "Critères d'acceptation",
     "checks": "Vérifications propres",
     "depends": "Dépend de",
