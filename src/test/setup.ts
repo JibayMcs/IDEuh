@@ -8,7 +8,19 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: unknown = null;
   },
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+// Écouteurs enregistrés par les modules à leur chargement, pour simuler les événements
+// du backend (voir test/backend.ts) ; conservés malgré `vi.clearAllMocks()`.
+const listeners = vi.hoisted(() => {
+  const map = new Map<string, ((e: { payload: unknown }) => unknown)[]>();
+  (globalThis as { __tauriListeners?: typeof map }).__tauriListeners = map;
+  return map;
+});
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((event: string, handler: (e: { payload: unknown }) => unknown) => {
+    listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+    return Promise.resolve(() => {});
+  }),
+}));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ isFocused: async () => true, requestUserAttention: async () => {} }),
   UserAttentionType: { Informational: 2 },

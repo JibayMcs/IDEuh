@@ -7,7 +7,7 @@ import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type AlertKind, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
+import { ACTIVE_STATES, api, type AlertKind, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
 import { claudeStatus, submitToClaude } from "./claude";
 import { closeClaude, conversationTitle, openClaude } from "./conversations";
 import { t } from "./i18n";
@@ -77,10 +77,9 @@ export async function createTask(task: NewTask): Promise<boolean> {
   }
 }
 
-/** États d'un nœud de graphe où son agent (sans interface) peut être en train de travailler. */
-const GRAPH_BUSY = ["running", "verifying", "repairing", "reviewing", "queued", "integrating"];
-/** La tâche est pilotée par l'orchestrateur, qui travaille dessus en ce moment. */
-export const graphBusy = (task: TaskInfo) => !!task.graph && GRAPH_BUSY.includes(task.graph.state);
+/** La tâche est pilotée par l'orchestrateur, qui travaille dessus en ce moment (son agent sans
+ *  interface peut être en plein tour). */
+export const graphBusy = (task: TaskInfo) => !!task.graph && ACTIVE_STATES.includes(task.graph.state);
 
 /** Ouvre la session de la tâche et la suit : Git (branche, Modifications) porte sur son worktree.
  *  Une tâche sur laquelle l'orchestrateur travaille n'ouvre pas sa session (deux Claude sur une

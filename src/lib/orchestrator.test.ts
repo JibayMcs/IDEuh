@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Graph, GraphNode, Planned } from "./api";
+import { emit, mockBackend } from "../test/backend";
+import { setState, state } from "./store";
+import * as orch from "./orchestrator";
+
+const node = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({
+  id,
+  title: `Nœud ${id}`,
+  goal: "faire",
+  kind: "agent",
+  command: null,
+  depends: [],
+  paths: [],
+  locks: [],
+  acceptance: [],
+  checks: [],
+  risk: "low",
+  model: null,
+  state: "pending",
+  attempts: 0,
+  message: null,
+  taskId: null,
+  output: null,
+  x: null,
+  y: null,
+  ...extra,
+});
+
+const planned = (id: number, nodes: GraphNode[], status: Graph["status"] = "draft"): Planned => ({
+  graph: {
+    id,
+    title: `Graphe ${id}`,
+    objective: "o",
+    summary: "s",
+    status,
+    config: { plannerModel: "opus", agentModel: "sonnet", parallelism: 2, autonomy: "auto", pauseAt: 90 },
+    createdAt: 0,
+    message: null,
+    nodes,
+  },
+  errors: [],
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setState({ project: { root: "/p", name: "p" }, tabs: [], activeTab: null, graphs: [] });
+});
+
+afterEach(() => vi.useRealTimers());
+
+describe("édition permise", () => {
+  it("brouillon en entier, pause pour les nœuds pas encore démarrés", () => {
+    expect(orch.canEdit("draft")).toBe(true);
+    expect(orch.canEdit("paused")).toBe(true);
+    expect(orch.canEdit("running")).toBe(false);
+    expect(orch.nodeEditable("draft", "merged")).toBe(true);
+    expect(orch.nodeEditable("paused", "ready")).toBe(true);
+    expect(orch.nodeEditable("paused", "blocked")).toBe(false);
+    expect(orch.nodeEditable("running", "pending")).toBe(false);
+  });
+});
+
+describe("onglets de graphe", () => {
+  it("un seul onglet par graphe, chargé à l'ouverture", async () => {
+    const backend = mockBackend({ graph_get: ({ id }) => planned(id as number, [node("t1")]) });
+    orch.openGraph(7);
+    orch.openGraph(7);
+    expect(state.tabs.map((t) => t.id)).toEqual(["graph:7"]);
+    expect(state.activeTab).toBe("graph:7");
+    expect(orch.graphIdOf(orch.graphTabId(7))).toBe(7);
+    await vi.waitFor(() => expect(orch.graphs[7]?.graph.nodes[0].id).toBe("t1"));
+    expect(backend.argsOf("graph_get")[0]).toEqual({ root: "/p", id: 7 });
+  });
+});
+
+describe("éditeur", () => {
+  it("affiche aussitôt, enregistre peu après et reprend les problèmes du plan", async () => {
+    vi.useFakeTimers();
+    orch.setGraphs(1, planned(1, [node("t1", { state: "merged", attempts: 2 })], "paused"));
+    const backend = mockBackend({
+      graph_save: () => ({ ...planned(1, []), errors: ["t2 : dépendance inconnue"] }),
+    });
+    orch.editNodes(1, (nodes) => [...nodes, { ...nodes[0], id: "t2", title: "Nouveau", depends: ["zz"] }]);
+    const nodes = orch.graphs[1].graph.nodes;
+    // L'état d'exécution des nœuds existants est conservé ; le nouveau nœud attend.
+    expect(nodes.map((n) => [n.id, n.state, n.attempts])).toEqual([
+      ["t1", "merged", 2],
+      ["t2", "pending", 0],
+    ]);
+    // Rafale de modifications : un seul enregistrement.
+    orch.editNodes(1, (n) => n);
+    expect(backend.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(backend.argsOf("graph_save")).toHaveLength(1);
+    const saved = backend.argsOf("graph_save")[0].nodes as { id: string; state?: string }[];
+    expect(saved.map((n) => n.id)).toEqual(["t1", "t2"]);
+    expect(saved[0].state).toBeUndefined();
+    expect(orch.graphs[1].errors).toEqual(["t2 : dépendance inconnue"]);
+  });
+
+  it("déplacement : position affichée et enregistrée", () => {
+    orch.setGraphs(2, planned(2, [node("a"), node("b")]));
+    const backend = mockBackend({ graph_positions: () => null });
+    orch.moveNode(2, "b", 40, 80);
+    expect(orch.graphs[2].graph.nodes[1]).toMatchObject({ x: 40, y: 80 });
+    expect(backend.argsOf("graph_positions")[0]).toEqual({ root: "/p", id: 2, positions: [["b", 40, 80]] });
+    orch.resetLayout(2);
+    expect(orch.graphs[2].graph.nodes.every((n) => n.x === null && n.y === null)).toBe(true);
+  });
+});
+
+describe("exécution", () => {
+  it("activité des agents, par graphe et par nœud", () => {
+    emit("graph:activity", { graphId: 3, nodeId: "t1", text: "Edit math.ts" });
+    expect(orch.nodeActivity(3, "t1")).toBe("Edit math.ts");
+    expect(orch.nodeActivity(4, "t1")).toBeUndefined();
+  });
+
+  it("changements du backend : rechargement groupé du graphe ouvert et de la liste", async () => {
+    vi.useFakeTimers();
+    orch.setGraphs(5, planned(5, [node("t1")], "running"));
+    const backend = mockBackend({
+      graph_get: () => planned(5, [node("t1", { state: "running" })], "running"),
+      graph_list: () => [{ id: 5, title: "G", status: "running", createdAt: 0, nodes: 1, merged: 0 }],
+      task_list: () => [],
+      run_status: () => null,
+    });
+    emit("graph:changed", { graphId: 5 });
+    emit("graph:changed", { graphId: 5 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(backend.argsOf("graph_get")).toHaveLength(1);
+    expect(orch.graphs[5].graph.nodes[0].state).toBe("running");
+    expect(state.graphs.map((g) => g.id)).toEqual([5]);
+  });
+
+  it("décision sur un nœud : envoyée puis graphe rechargé", async () => {
+    const backend = mockBackend({
+      graph_node_action: () => null,
+      graph_get: () => planned(6, [node("t1", { state: "skipped" })], "running"),
+      graph_list: () => [],
+    });
+    await orch.nodeAction(6, "t1", "skip");
+    expect(backend.argsOf("graph_node_action")[0]).toEqual({ root: "/p", id: 6, node: "t1", action: "skip" });
+    expect(orch.graphs[6].graph.nodes[0].state).toBe("skipped");
+  });
+});

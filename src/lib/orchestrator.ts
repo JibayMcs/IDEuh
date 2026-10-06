@@ -5,7 +5,16 @@ import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, type GraphConfig, type NodeAction, type Planned, type TemplateInfo, type TemplateScope } from "./api";
+import {
+  api,
+  type Graph,
+  type GraphConfig,
+  type NodeAction,
+  type NodeState,
+  type Planned,
+  type TemplateInfo,
+  type TemplateScope,
+} from "./api";
 import { editable, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
@@ -188,9 +197,9 @@ export const nodeAction = (id: number, node: string, action: NodeAction) =>
 export const [editingGraph, setEditingGraph] = createSignal<number | null>(null);
 
 /** Un graphe se modifie en brouillon, ou en pause pour ses nœuds pas encore démarrés. */
-export const canEdit = (status: string) => status === "draft" || status === "paused";
+export const canEdit = (status: Graph["status"]) => status === "draft" || status === "paused";
 /** États d'un nœud encore modifiable. */
-export const nodeEditable = (graphStatus: string, nodeState: string) =>
+export const nodeEditable = (graphStatus: Graph["status"], nodeState: NodeState) =>
   graphStatus === "draft" || (graphStatus === "paused" && (nodeState === "pending" || nodeState === "ready"));
 
 const saveTimers = new Map<number, number>();

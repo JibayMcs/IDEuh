@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { ACTIVE_STATES, type GraphNode } from "../../lib/api";
+import { ACTIVE_STATES, type Graph, type GraphNode } from "../../lib/api";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
@@ -97,7 +97,7 @@ const port = (p: { x: number; y: number }, side: "out" | "in") => ({
 export default function Canvas(props: {
   graphId: number;
   nodes: GraphNode[];
-  status: string;
+  status: Graph["status"];
   editing: boolean;
   invalid: Set<string>;
   selected: string | null;
