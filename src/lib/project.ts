@@ -11,6 +11,7 @@ import { closeDocument, openPaths, reloadFromDisk } from "./documents";
 import { invalidateProjectFiles } from "./explorer";
 import { t } from "./i18n";
 import { lspFilesChanged, startLsp } from "./lsp/manager";
+import { refreshIndexStatus, registerIndexProviders } from "./symbolIndex";
 import { checkMcp, resetMcp } from "./mcp";
 import { refreshGraphs } from "./orchestrator";
 import { refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
@@ -121,7 +122,9 @@ export async function openProject(path: string) {
     resetMcp();
     resetTasks();
     void checkMcp(project.root);
+    registerIndexProviders();
     await Promise.all([
+      refreshIndexStatus(),
       refreshGit(),
       refreshConversations(),
       refreshTasks(),

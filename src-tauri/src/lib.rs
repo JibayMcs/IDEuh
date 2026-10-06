@@ -11,6 +11,7 @@ mod git;
 mod git_cli;
 mod guard;
 mod hooks;
+mod index;
 mod integration;
 mod lsp;
 mod orchestrator;
@@ -54,6 +55,7 @@ pub fn run() {
         .manage(guard::ProjectRoot::default())
         .manage(lsp::LspManager::default())
         .manage(dap::DapManager::default())
+        .manage(index::IndexState::default())
         .manage(toolchain::Installing::default())
         .manage(conversations::TitleCache::default())
         .setup(|app| {
@@ -119,6 +121,10 @@ pub fn run() {
             dap::debug_dotnet_build,
             dap::debug_find_program,
             dap::debug_paths_exist,
+            index::index_status,
+            index::index_search,
+            index::index_definitions,
+            index::index_outline,
             toolchain::debugger_status,
             toolchain::debugger_install,
             run::run_configs_save,
@@ -220,6 +226,7 @@ pub fn run() {
                 app.state::<pty::PtyManager>().kill_all();
                 app.state::<lsp::LspManager>().kill_all();
                 app.state::<dap::DapManager>().kill_all();
+                index::shutdown(app);
                 scheduler::shutdown();
                 if let Some(socket) = app.try_state::<hooks::HookSocket>() {
                     let _ = std::fs::remove_file(&socket.0);

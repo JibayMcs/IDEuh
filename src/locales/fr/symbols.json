@@ -1,10 +1,12 @@
 {
   "placeholder": "Rechercher un symbole dans le projet…",
   "hint": {
-    "off": "Analyse du code désactivée : la recherche de symboles a besoin des serveurs de langage.",
-    "noServer": "Aucun serveur de langage actif : ouvrez ou cliquez dans un fichier pour démarrer l'analyse.",
     "typeName": "Tapez le nom d'une classe, méthode ou fonction…",
     "searching": "Recherche…",
     "none": "Aucun symbole trouvé."
+  },
+  "index": {
+    "ready": "Index : {symbols} symboles dans {files} fichiers",
+    "indexing": "Indexation du projet : {done} / {total} fichiers…"
   }
 }

@@ -47,6 +47,7 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
     let watchers = vec![watch_project(&app, &root)?, watch_claude_sessions(&app, &root)?];
     *state.watchers.lock().unwrap() = watchers;
     crate::tasks::storage::watching(&root);
+    crate::index::open(&app, &root);
     // Ménage (journaux des agents, dossier de build partagé), sans retarder l'ouverture.
     let (r, settings) = (root.clone(), app.state::<crate::settings::SettingsState>().get());
     std::thread::spawn(move || crate::tasks::storage::maintenance(&r, &settings));
@@ -155,6 +156,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                 }
                 paths.push(p.to_string_lossy().into_owned());
             }
+            crate::index::files_changed(&app, &repo_root, &paths);
             if git || tasks || !paths.is_empty() {
                 let _ = app.emit("fs:changed", FsChanged { paths, git, tasks });
             }

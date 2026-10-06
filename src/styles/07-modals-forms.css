@@ -193,6 +193,11 @@
   overflow: auto;
   padding: 4px;
 }
+.qo-footer {
+  border-top: 1px solid var(--border-soft);
+  padding: 5px 14px;
+  font-size: 11px;
+}
 .qo-item {
   display: flex;
   align-items: baseline;

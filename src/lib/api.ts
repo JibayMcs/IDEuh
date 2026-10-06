@@ -477,6 +477,48 @@ export interface TaskLaunch extends LaunchSpec {
   env: [string, string][];
 }
 
+/** Genre d'une définition de l'index de projet. */
+export type IndexKind =
+  | "class"
+  | "struct"
+  | "enum"
+  | "enummember"
+  | "interface"
+  | "function"
+  | "method"
+  | "constructor"
+  | "module"
+  | "macro"
+  | "type"
+  | "constant"
+  | "variable"
+  | "field"
+  | "property"
+  | "event";
+
+/** Définition trouvée par l'index (ligne et colonnes à partir de 1, comme Monaco). */
+export interface IndexSymbol {
+  name: string;
+  kind: IndexKind;
+  container?: string;
+  line: number;
+  col: number;
+  endCol: number;
+}
+
+export interface IndexHit extends IndexSymbol {
+  path: string;
+  language: string;
+}
+
+export interface IndexStatus {
+  indexing: boolean;
+  done: number;
+  total: number;
+  files: number;
+  symbols: number;
+}
+
 export const api = {
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
@@ -486,6 +528,12 @@ export const api = {
   readFile: (path: string) => invoke<FileContent>("read_file", { path }),
   writeFile: (path: string, content: string) => invoke<void>("write_file", { path, content }),
   pathsExist: (paths: string[]) => invoke<boolean[]>("paths_exist", { paths }),
+  indexStatus: (root: string) => invoke<IndexStatus>("index_status", { root }),
+  indexSearch: (root: string, query: string, limit?: number) =>
+    invoke<IndexHit[]>("index_search", { root, query, limit }),
+  indexDefinitions: (root: string, name: string, language?: string) =>
+    invoke<IndexHit[]>("index_definitions", { root, name, language }),
+  indexOutline: (path: string, text: string) => invoke<IndexSymbol[]>("index_outline", { path, text }),
   fsCreate: (dir: string, name: string, isDir: boolean) => invoke<string>("fs_create", { dir, name, isDir }),
   fsRename: (path: string, newName: string) => invoke<string>("fs_rename", { path, newName }),
   fsTrash: (path: string) => invoke<void>("fs_trash", { path }),

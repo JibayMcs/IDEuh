@@ -1,14 +1,14 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { basename } from "../lib/api";
-import type { ProjectSymbol } from "../lib/lsp/client";
+import { api, basename, type IndexHit } from "../lib/api";
 import type { CancellationToken } from "../lib/lsp/jsonrpc";
-import { activateFor, lsp, searchSymbols } from "../lib/lsp/manager";
+import { activateFor, searchSymbols } from "../lib/lsp/manager";
 import { monaco } from "../lib/monaco";
 import { t } from "../lib/i18n";
-import { settings } from "../lib/settings";
 import { state } from "../lib/store";
 import { openAt } from "../lib/tabs";
 import { dismissOnOutside } from "../lib/popover";
+import { indexStatus } from "../lib/symbolIndex";
+import { fromIndex, mergeSymbols, type FoundSymbol } from "../lib/symbols";
 
 const [open, setOpen] = createSignal(false);
 export const openSymbolSearch = () => setOpen(true);
@@ -61,7 +61,7 @@ function cancellable(): CancellationToken & { cancel(): void } {
   return token;
 }
 
-type Result = ProjectSymbol & { language: string };
+type Result = FoundSymbol;
 
 function SymbolDialog() {
   const [query, setQuery] = createSignal("");
@@ -93,9 +93,12 @@ function SymbolDialog() {
     setLoading(true);
     timer = window.setTimeout(async () => {
       const token = (current = cancellable());
-      const found = await searchSymbols(q.trim(), token);
+      const [servers, indexed] = await Promise.all([
+        searchSymbols(q.trim(), token),
+        api.indexSearch(root, q.trim(), 200).catch(() => [] as IndexHit[]),
+      ]);
       if (token.isCancellationRequested) return;
-      setResults(found.slice(0, 200));
+      setResults(mergeSymbols(indexed.map(fromIndex), servers).slice(0, 200));
       setSelected(0);
       setLoading(false);
     }, 150);
@@ -125,14 +128,17 @@ function SymbolDialog() {
   });
 
   const rel = (p: string) => (p.startsWith(root + "/") ? p.slice(root.length + 1) : p);
-  const active = () => Object.values(lsp.status).some((s) => s?.state === "ready" || s?.state === "starting");
-
   const hint = () => {
-    if (settings.analysis.mode === "off") return t("symbols.hint.off");
-    if (!active()) return t("symbols.hint.noServer");
     if (!query().trim()) return t("symbols.hint.typeName");
     return loading() ? t("symbols.hint.searching") : t("symbols.hint.none");
   };
+  const status = () =>
+    indexStatus.indexing
+      ? t("symbols.index.indexing", { done: indexStatus.done, total: indexStatus.total })
+      : t("symbols.index.ready", {
+          symbols: indexStatus.symbols.toLocaleString(),
+          files: indexStatus.files.toLocaleString(),
+        });
 
   return (
     <div class="quick-open">
@@ -175,6 +181,7 @@ function SymbolDialog() {
           )}
         </For>
       </div>
+      <div class="qo-footer tree-dim">{status()}</div>
     </div>
   );
 }

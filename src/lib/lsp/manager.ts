@@ -95,6 +95,12 @@ export function languageForMonaco(monacoId: string): LanguageStatus | undefined 
   return lsp.languages.find((l) => l.monaco.includes(monacoId));
 }
 
+/** Un serveur de langage répond-il pour ce langage Monaco ? (sinon, l'index prend le relais) */
+export function serverActiveFor(monacoId: string): boolean {
+  const l = languageForMonaco(monacoId);
+  return !!l && clients.has(l.id) && lsp.status[l.id]?.state === "ready";
+}
+
 /** Le serveur peut-il démarrer (copie gérée installée, ou serveur du système choisi et trouvé) ? */
 export function canStart(l: LanguageStatus): boolean {
   return l.useSystem ? !!(settings.lsp?.[l.id]?.systemPath || l.systemServer) : l.installed;
