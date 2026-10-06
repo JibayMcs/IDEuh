@@ -12,9 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
+use crate::claude_cli::{Oneshot, Tools};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
-use crate::process::{Cancel, Run};
+use crate::process::Cancel;
 use crate::settings::SettingsState;
 use crate::tasks::{Autonomy, open_db, sql};
 
@@ -332,46 +333,26 @@ l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le préve
     p
 }
 
-/// Sortie de `claude -p --output-format json --json-schema` : le plan est dans `structured_output`.
 fn parse_plan(stdout: &str) -> Result<Plan> {
-    let v: serde_json::Value =
-        serde_json::from_str(stdout.trim()).map_err(|e| Error::msg(format!("Planner : réponse illisible ({e})")))?;
-    if v["is_error"].as_bool() == Some(true) {
-        return Err(Error::msg(format!(
-            "Planner : {}",
-            v["result"].as_str().unwrap_or("échec de Claude")
-        )));
-    }
-    let structured = if v["structured_output"].is_object() {
-        v["structured_output"].clone()
-    } else {
-        serde_json::from_str(v["result"].as_str().unwrap_or("")).map_err(|_| Error::msg("Planner : plan absent"))?
-    };
-    serde_json::from_value(structured).map_err(|e| Error::msg(format!("Planner : plan mal formé ({e})")))
+    crate::claude_cli::reply_structured(stdout, "Planner")
 }
 
 static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = LazyLock::new(Default::default);
 
 fn run_planner(root: &Path, settings: &crate::settings::Settings, model: &str, prompt: &str) -> Result<Plan> {
-    crate::conversations::claude_program(&settings.claude.binary)?;
-    let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, root);
-    cmd.args(["-p", "--model", model])
-        .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])
-        .args([
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "",
-        ])
-        .args(["--output-format", "json", "--json-schema", PLAN_SCHEMA]);
     let cancel = Arc::new(Cancel::new());
     PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
-    let out = Run::new("Planner", PLANNER_TIMEOUT)
-        .stdin(prompt.as_bytes())
-        .cancel(&cancel)
-        .exec(cmd);
+    let out = Oneshot {
+        what: "Planner",
+        model,
+        tools: Tools::ReadOnly,
+        schema: Some(PLAN_SCHEMA),
+        timeout: PLANNER_TIMEOUT,
+        cancel: Some(&cancel),
+    }
+    .run(settings, root, prompt);
     PLANNING.lock().unwrap().remove(root);
-    parse_plan(&out?.stdout)
+    parse_plan(&out?)
 }
 
 // ---------------------------------------------------------------------------

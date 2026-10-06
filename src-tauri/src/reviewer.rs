@@ -12,9 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
+use crate::claude_cli::{Oneshot, Tools};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
-use crate::process::{Cancel, Run};
+use crate::process::Cancel;
 use crate::settings::{ReviewMode, SettingsState};
 use crate::tasks::{TaskInfo, find, fingerprint, info, last_verification, open_db, repo_paths, sql};
 
@@ -360,25 +361,19 @@ pub fn run_reviewer(
     settings: &crate::settings::Settings,
     key: &str,
 ) -> Result<Review> {
-    crate::conversations::claude_program(&settings.claude.binary)?;
-    let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, cwd);
-    cmd.args(["-p", "--model", model])
-        .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])
-        .args([
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "",
-        ])
-        .args(["--output-format", "json", "--json-schema", SCHEMA]);
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(key.to_string(), cancel.clone());
-    let out = Run::new("relecture", REVIEW_TIMEOUT)
-        .stdin(input.as_bytes())
-        .cancel(&cancel)
-        .exec(cmd);
+    let out = Oneshot {
+        what: "relecture",
+        model,
+        tools: Tools::ReadOnly,
+        schema: Some(SCHEMA),
+        timeout: REVIEW_TIMEOUT,
+        cancel: Some(&cancel),
+    }
+    .run(settings, cwd, input);
     RUNNING.lock().unwrap().remove(key);
-    parse(&out?.stdout)
+    parse(&out?)
 }
 
 /// Règles du projet (CLAUDE.md, AGENTS.md) vues depuis `cwd`.
@@ -401,22 +396,8 @@ pub fn report_text(title: &str, review: &Review) -> String {
     out
 }
 
-/// Sortie de `claude -p --output-format json` : la revue est dans `structured_output`.
 fn parse(stdout: &str) -> Result<Review> {
-    let v: serde_json::Value =
-        serde_json::from_str(stdout.trim()).map_err(|e| Error::msg(format!("relecture : réponse illisible ({e})")))?;
-    if v["is_error"].as_bool() == Some(true) {
-        return Err(Error::msg(format!(
-            "relecture : {}",
-            v["result"].as_str().unwrap_or("échec de Claude")
-        )));
-    }
-    let structured = if v["structured_output"].is_object() {
-        v["structured_output"].clone()
-    } else {
-        serde_json::from_str(v["result"].as_str().unwrap_or("")).map_err(|_| Error::msg("relecture : revue absente"))?
-    };
-    serde_json::from_value(structured).map_err(|e| Error::msg(format!("relecture : revue mal formée ({e})")))
+    crate::claude_cli::reply_structured(stdout, "relecture")
 }
 
 fn repair_message(task: &TaskInfo, review: &Review, label: &str) -> Result<String> {

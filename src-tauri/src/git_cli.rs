@@ -459,22 +459,16 @@ pub async fn git_generate_message(
             prompt += "\n(diff tronqué : seul le début est montré, le résumé --stat couvre tout)";
         }
 
-        let mut cmd = crate::claude_cli::claude_command(&settings.claude.binary, &workdir);
-        cmd.args(["-p", "--model", settings.git.commit_model.trim()])
-            .args([
-                "--tools",
-                "",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "",
-            ])
-            .args(["--output-format", "text"]);
-        let out = Run::new("claude", GENERATE_TIMEOUT)
-            .stdin(prompt.as_bytes())
-            .cancel(&GENERATION)
-            .exec(cmd)?;
-        let message = clean_message(&out.stdout);
+        let out = crate::claude_cli::Oneshot {
+            what: "claude",
+            model: settings.git.commit_model.trim(),
+            tools: crate::claude_cli::Tools::None,
+            schema: None,
+            timeout: GENERATE_TIMEOUT,
+            cancel: Some(&GENERATION),
+        }
+        .run(&settings, &workdir, &prompt)?;
+        let message = clean_message(&out);
         Ok(Generated { message, truncated })
     })
     .await

@@ -629,26 +629,21 @@ complet, pas de spéculation.
         graph.title
     );
     let model = node.model.clone().unwrap_or_else(|| graph.config.agent_model.clone());
-    let mut cmd = crate::claude_cli::claude_command(&ctx.settings.claude.binary, &cwd);
-    cmd.args(["-p", "--model", &model])
-        .args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"])
-        .args([
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--setting-sources",
-            "",
-        ])
-        .args(["--output-format", "json"]);
     ctx.activity(&node.id, "exploration".into());
-    let out = crate::process::Run::new("exploration", EXPLORE_TIMEOUT)
-        .stdin(prompt.as_bytes())
-        .exec(cmd)?;
-    let v: serde_json::Value = serde_json::from_str(out.stdout.trim())
-        .map_err(|e| Error::msg(format!("exploration : réponse illisible ({e})")))?;
-    let text = v["result"].as_str().unwrap_or("").trim().to_string();
-    if v["is_error"].as_bool() == Some(true) || text.is_empty() {
-        return ctx.block(&node.id, AlertKind::Error, &format!("Exploration en échec : {text}"));
+    let out = crate::claude_cli::Oneshot {
+        what: "exploration",
+        model: &model,
+        tools: crate::claude_cli::Tools::ReadOnly,
+        schema: Some(""),
+        timeout: EXPLORE_TIMEOUT,
+        cancel: None,
     }
+    .run(&ctx.settings, &cwd, &prompt)?;
+    let text = match crate::claude_cli::reply_text(&out, "exploration") {
+        Ok(text) if !text.is_empty() => text,
+        Ok(_) => return ctx.block(&node.id, AlertKind::Error, "Exploration en échec : réponse vide"),
+        Err(e) => return ctx.block(&node.id, AlertKind::Error, &format!("Exploration en échec : {e}")),
+    };
     ctx.set_output(&node.id, &text)?;
     ctx.set(&node.id, "merged", None)
 }

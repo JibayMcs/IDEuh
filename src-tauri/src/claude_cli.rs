@@ -86,6 +86,100 @@ pub fn claude_command(binary: &str, root: &Path) -> Command {
     cmd
 }
 
+// ---------------------------------------------------------------------------
+// Appels ponctuels `claude -p`
+// ---------------------------------------------------------------------------
+
+/// Outils accordés à un appel ponctuel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tools {
+    /// Aucun outil : le modèle ne voit que la consigne.
+    None,
+    /// Lecture du dépôt (Read, Grep, Glob), sans écriture ni shell.
+    ReadOnly,
+}
+
+/// Appel `claude -p` sans session, sans MCP ni réglages utilisateur : consigne sur stdin,
+/// réponse sur stdout (texte brut, ou JSON avec `schema` pour une sortie structurée).
+pub struct Oneshot<'a> {
+    /// Nom de l'appel dans les messages d'erreur (« Planner », « relecture »…).
+    pub what: &'a str,
+    pub model: &'a str,
+    pub tools: Tools,
+    /// `Some` : `--output-format json`, avec `--json-schema` si non vide.
+    pub schema: Option<&'a str>,
+    pub timeout: Duration,
+    pub cancel: Option<&'a crate::process::Cancel>,
+}
+
+impl Oneshot<'_> {
+    /// Lance l'appel dans `cwd` et rend la sortie standard.
+    pub fn run(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        crate::conversations::claude_program(&settings.claude.binary)?;
+        let mut cmd = claude_command(&settings.claude.binary, cwd);
+        cmd.args(["-p", "--model", self.model]);
+        match self.tools {
+            Tools::None => cmd.args(["--tools", ""]),
+            Tools::ReadOnly => cmd.args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"]),
+        };
+        cmd.args([
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ]);
+        match self.schema {
+            None => cmd.args(["--output-format", "text"]),
+            Some("") => cmd.args(["--output-format", "json"]),
+            Some(schema) => cmd.args(["--output-format", "json", "--json-schema", schema]),
+        };
+        let mut run = Run::new(self.what, self.timeout).stdin(prompt.as_bytes());
+        if let Some(cancel) = self.cancel {
+            run = run.cancel(cancel);
+        }
+        Ok(run.exec(cmd)?.stdout)
+    }
+}
+
+/// Réponse JSON de `claude -p --output-format json` ; erreur si Claude signale un échec.
+fn json_reply(stdout: &str, what: &str) -> Result<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|e| {
+        Error::msg(format!(
+            "{what} : réponse illisible ({e}) : {}",
+            stdout.trim().chars().take(200).collect::<String>()
+        ))
+    })?;
+    if v["is_error"].as_bool() == Some(true) {
+        return Err(Error::msg(format!(
+            "{what} : {}",
+            v["result"].as_str().unwrap_or("échec de Claude")
+        )));
+    }
+    Ok(v)
+}
+
+/// Texte final (`result`) d'une réponse JSON.
+pub fn reply_text(stdout: &str, what: &str) -> Result<String> {
+    Ok(json_reply(stdout, what)?["result"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
+
+/// Sortie structurée (`--json-schema`) d'une réponse JSON : `structured_output`, ou à défaut
+/// le texte final s'il est lui-même du JSON.
+pub fn reply_structured<T: serde::de::DeserializeOwned>(stdout: &str, what: &str) -> Result<T> {
+    let v = json_reply(stdout, what)?;
+    let structured = if v["structured_output"].is_object() {
+        v["structured_output"].clone()
+    } else {
+        serde_json::from_str(v["result"].as_str().unwrap_or(""))
+            .map_err(|_| Error::msg(format!("{what} : sortie structurée absente")))?
+    };
+    serde_json::from_value(structured).map_err(|e| Error::msg(format!("{what} : sortie mal formée ({e})")))
+}
+
 /// État des serveurs MCP vus par Claude depuis le projet (≈ 4 s : chaque serveur est lancé).
 #[tauri::command]
 pub async fn mcp_list(
@@ -177,17 +271,8 @@ pub fn read_usage(binary: &str) -> Result<Usage> {
         cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
             .args(["--strict-mcp-config", "--setting-sources", ""]);
         let out = Run::new("claude /usage", Duration::from_secs(30)).exec(cmd)?.stdout;
-        let json: serde_json::Value = serde_json::from_str(out.trim()).map_err(|_| {
-            Error::msg(format!(
-                "claude /usage : réponse inattendue : {}",
-                out.chars().take(200).collect::<String>()
-            ))
-        })?;
-        let text = json.get("result").and_then(|r| r.as_str()).unwrap_or_default();
-        if json.get("is_error").and_then(|e| e.as_bool()) == Some(true) {
-            return Err(Error::msg(format!("claude /usage : {text}")));
-        }
-        let usage = parse_usage(text);
+        let text = reply_text(&out, "claude /usage")?;
+        let usage = parse_usage(&text);
         if usage.limits.is_empty() {
             return Err(Error::msg(format!(
                 "claude /usage : aucune limite trouvée ({})",
@@ -440,6 +525,18 @@ pub async fn claude_custom_commands(root: String, app: AppHandle) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_oneshot_replies() {
+        assert_eq!(reply_text(r#"{"is_error":false,"result":" ok\n"}"#, "x").unwrap(), "ok");
+        let err = reply_text(r#"{"is_error":true,"result":"quota"}"#, "x").unwrap_err();
+        assert_eq!(err.to_string(), "x : quota");
+        assert!(reply_text("Error: boom", "x").unwrap_err().to_string().contains("boom"));
+        // Sortie structurée absente : repli sur le texte final, s'il est du JSON.
+        let v: serde_json::Value = reply_structured(r#"{"result":"{\"a\":1}"}"#, "x").unwrap();
+        assert_eq!(v["a"], 1);
+        assert!(reply_structured::<serde_json::Value>(r#"{"result":"non"}"#, "x").is_err());
+    }
 
     #[test]
     fn trusts_projects_once() {
