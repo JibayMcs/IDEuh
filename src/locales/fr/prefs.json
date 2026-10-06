@@ -49,7 +49,9 @@
     "bypassArgs": "Options du mode Bypass",
     "bypassArgsHint": "ajoutées en plus quand le switch Bypass de la barre de titre est actif",
     "note": "IDEuh gère lui-même --session-id, --resume et --settings (suivi de l'état des sessions). Les sessions ouvertes proposent d'être relancées après un changement.",
-    "resetBypass": "Options Bypass par défaut"
+    "resetBypass": "Options Bypass par défaut",
+    "trustProjects": "Faire confiance aux projets ouverts",
+    "trustProjectsHint": "Claude Code ne demande plus « Do you trust this folder? » pour le projet ni pour les worktrees de ses tâches (noté dans ~/.claude.json, comme en répondant oui). Jamais pour / ni votre dossier personnel."
   },
   "security": {
     "bypass": "Bypass des permissions",

@@ -22,7 +22,7 @@ export interface Settings {
   };
   terminal: { fontSize: number; shell: string; webgl: boolean; scrollback: number };
   /** Options de lancement de Claude : une option (et sa valeur) par entrée. */
-  claude: { binary: string; args: string[]; bypassArgs: string[] };
+  claude: { binary: string; args: string[]; bypassArgs: string[]; trustProjects: boolean };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   security: { bypassPermissions: boolean };
@@ -73,7 +73,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     minimap: false,
   },
   terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
-  claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS] },
+  claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS], trustProjects: true },
   lsp: {},
   security: { bypassPermissions: false },
   git: { commitModel: "sonnet", commitPrompt: "" },

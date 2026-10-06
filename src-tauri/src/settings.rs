@@ -74,6 +74,9 @@ pub struct Claude {
     pub args: Vec<String>,
     /// Options ajoutées quand le mode Bypass est actif.
     pub bypass_args: Vec<String>,
+    /// Marquer les projets ouverts dans IDEuh comme dossiers de confiance pour Claude Code
+    /// (sans quoi chaque nouveau projet demande « Do you trust this folder? »).
+    pub trust_projects: bool,
 }
 
 /// Options du mode Bypass par défaut.
@@ -88,6 +91,7 @@ impl Default for Claude {
             binary: String::new(),
             args: Vec::new(),
             bypass_args: DEFAULT_BYPASS_ARGS.map(String::from).to_vec(),
+            trust_projects: true,
         }
     }
 }
@@ -473,6 +477,10 @@ binary = {binary}
 args = [{args}]
 # Options ajoutées en mode Bypass (switch de la barre de titre)
 bypass_args = [{bypass_args}]
+# true = les projets ouverts dans IDEuh sont marqués comme dossiers de confiance pour Claude
+# Code (~/.claude.json), comme en répondant « Yes, I trust this folder » : la question ne
+# revient plus, ni pour les worktrees des tâches. Jamais pour / ni le dossier personnel.
+trust_projects = {trust_projects}
 
 [security]
 # true = aucune restriction : accès aux fichiers hors du projet, et Claude lancé avec
@@ -536,6 +544,7 @@ watch_exclude = [{excludes}]
         binary = q(&s.claude.binary),
         args = list(&s.claude.args),
         bypass_args = list(&s.claude.bypass_args),
+        trust_projects = s.claude.trust_projects,
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),

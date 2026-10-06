@@ -430,6 +430,7 @@ pub async fn conversation_launch(
     })?;
 
     let settings = settings.get();
+    crate::claude_cli::ensure_trusted(&root, &settings);
     let flag = if has_transcript { "--resume" } else { "--session-id" };
     let mut args = vec![flag.into(), id];
     let bypass = settings.security.bypass_permissions;

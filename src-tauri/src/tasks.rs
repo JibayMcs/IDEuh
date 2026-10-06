@@ -1029,6 +1029,8 @@ pub async fn task_launch(
 }
 
 pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Result<TaskLaunch> {
+    // Confiance au projet : couvre aussi les worktrees des tâches, qui sont dedans.
+    crate::claude_cli::ensure_trusted(root, settings);
     let (workdir, sub) = repo_paths(root)?;
     let db = open_db(root)?;
     let row = find(&db, id)?;

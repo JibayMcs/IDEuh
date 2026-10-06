@@ -247,6 +247,13 @@ function PreferencesDialog() {
             </Show>
 
             <Show when={section() === "claude"}>
+              <Row label={t("prefs.claude.trustProjects")} hint={t("prefs.claude.trustProjectsHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.claude.trustProjects}
+                  onChange={(e) => setDraft("claude", "trustProjects", e.currentTarget.checked)}
+                />
+              </Row>
               <Row label={t("prefs.claude.binary")} hint={t("prefs.claude.binaryHint")}>
                 <input
                   type="text"

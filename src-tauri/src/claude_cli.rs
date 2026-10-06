@@ -199,6 +199,72 @@ pub fn read_usage(binary: &str) -> Result<Usage> {
 }
 
 // ---------------------------------------------------------------------------
+// Confiance accordée aux projets
+// ---------------------------------------------------------------------------
+
+/// Fichier de configuration globale de Claude Code (`~/.claude.json`, ou dans
+/// `CLAUDE_CONFIG_DIR`), où il note les dossiers auxquels l'utilisateur fait confiance.
+fn global_config() -> Option<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) => Some(PathBuf::from(dir).join(".claude.json")),
+        None => dirs::home_dir().map(|h| h.join(".claude.json")),
+    }
+}
+
+/// Marque `root` comme dossier de confiance pour Claude Code, comme le ferait « Yes, I trust
+/// this folder » : la question ne revient plus pour le projet ni ses sous-dossiers (dont les
+/// worktrees des tâches). Rien n'est fait si un dossier parent est déjà de confiance, ni pour
+/// la racine ou le dossier personnel, dont la confiance couvrirait tout le reste.
+/// Renvoie vrai si le fichier a été modifié.
+pub fn trust_in(config: &Path, root: &Path, home: Option<&Path>) -> Result<bool> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if root.parent().is_none() || home.is_some_and(|h| root == h || h.starts_with(&root)) {
+        return Ok(false);
+    }
+    let text = match std::fs::read_to_string(config) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+        Err(e) => return Err(e.into()),
+    };
+    let mut json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} illisible : {e}", config.display())))?;
+    let trusted = |p: &Path| json["projects"][p.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true;
+    if root.ancestors().any(trusted) {
+        return Ok(false);
+    }
+    let Some(obj) = json.as_object_mut() else {
+        return Err(Error::msg(format!("{} : format inattendu", config.display())));
+    };
+    let projects = obj
+        .entry("projects")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| Error::msg("projets de Claude : format inattendu"))?;
+    let entry = projects
+        .entry(root.to_string_lossy().into_owned())
+        .or_insert_with(|| serde_json::json!({ "allowedTools": [] }));
+    entry["hasTrustDialogAccepted"] = serde_json::Value::Bool(true);
+    // Écriture atomique : Claude relit ce fichier à tout moment.
+    let tmp = config.with_extension(format!("json.ideuh-{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string_pretty(&json)? + "\n")?;
+    std::fs::rename(&tmp, config)?;
+    Ok(true)
+}
+
+/// Confiance au projet ouvert avant d'y lancer une session interactive (réglage
+/// `[claude] trust_projects`) ; un échec n'empêche pas la session (Claude posera la question).
+pub fn ensure_trusted(root: &Path, settings: &crate::settings::Settings) {
+    if !settings.claude.trust_projects {
+        return;
+    }
+    if let Some(config) = global_config()
+        && let Err(e) = trust_in(&config, root, dirs::home_dir().as_deref())
+    {
+        eprintln!("[ideuh] confiance de Claude pour {} : {e}", root.display());
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Commandes slash personnalisées
 // ---------------------------------------------------------------------------
 
@@ -374,6 +440,34 @@ pub async fn claude_custom_commands(root: String, app: AppHandle) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusts_projects_once() {
+        let dir = std::env::temp_dir().join(format!("ideuh-trust-{}", uuid::Uuid::new_v4()));
+        let (home, project) = (dir.join("home"), dir.join("home/code/projet"));
+        std::fs::create_dir_all(project.join("sous")).unwrap();
+        let config = dir.join(".claude.json");
+        std::fs::write(
+            &config,
+            r#"{"numStartups": 3, "projects": {"/autre": {"hasTrustDialogAccepted": false}}}"#,
+        )
+        .unwrap();
+
+        assert!(trust_in(&config, &project, Some(&home)).unwrap());
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let key = project.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(json["projects"][&key]["hasTrustDialogAccepted"], true);
+        // Le reste du fichier est conservé, dans le même ordre.
+        assert_eq!(json["numStartups"], 3);
+        assert_eq!(json.as_object().unwrap().keys().next().unwrap(), "numStartups");
+        // Déjà de confiance (lui ou un parent) : rien à écrire.
+        assert!(!trust_in(&config, &project, Some(&home)).unwrap());
+        assert!(!trust_in(&config, &project.join("sous"), Some(&home)).unwrap());
+        // Dossier personnel ou racine : jamais automatiquement.
+        assert!(!trust_in(&config, &home, Some(&home)).unwrap());
+        assert!(!trust_in(&config, Path::new("/"), Some(&home)).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn parses_mcp_list() {
