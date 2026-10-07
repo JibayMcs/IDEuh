@@ -31,6 +31,7 @@ import { activeConversation, useTouchedFiles } from "./Conversations";
 import { openPreferences } from "./Preferences";
 import FileIcon from "./FileIcon";
 import { dismissOnOutside } from "../lib/popover";
+import { copyText } from "../lib/clipboard";
 
 const KIND_LETTER: Record<ChangeKind, string> = {
   modified: "M",
@@ -86,7 +87,7 @@ export function Changes() {
       ...(c.kind === "deleted" ? [] : [{ label: t("git.changes.openFile"), action: () => openFile(c.path) }]),
       { label: t("git.changes.sendToClaude"), action: () => void mentionInClaude(c.path) },
       "separator",
-      { label: t("common.actions.copyRelativePath"), action: () => void navigator.clipboard.writeText(c.relPath) },
+      { label: t("common.actions.copyRelativePath"), action: () => void copyText(c.relPath) },
       "separator",
       {
         label: t("git.changes.rollback"),

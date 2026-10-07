@@ -10,6 +10,7 @@ import { showContextMenu, type MenuItem } from "./ContextMenu";
 import { commitGraph, graphWidth, type GraphRow } from "../lib/commitGraph";
 import { openRebase } from "./RebaseDialog";
 import FileIcon from "./FileIcon";
+import { copyText } from "../lib/clipboard";
 
 const PAGE = 300;
 /** Valeur du sélecteur de branche : toutes les branches (graphe complet). */
@@ -167,8 +168,8 @@ export function HistoryBody() {
 
   const menu = (e: MouseEvent, c: CommitInfo) =>
     showContextMenu(e, [
-      { label: t("history.copyHash"), action: () => void navigator.clipboard.writeText(c.id) },
-      { label: t("history.copyMessage"), action: () => void navigator.clipboard.writeText(c.message) },
+      { label: t("history.copyHash"), action: () => void copyText(c.id) },
+      { label: t("history.copyMessage"), action: () => void copyText(c.message) },
       "separator",
       {
         label: t("history.newBranchHere"),
@@ -345,11 +346,7 @@ function CommitDetails(props: { commit: CommitInfo; focus: string | null }) {
   return (
     <div class="history-details">
       <div class="history-meta">
-        <span
-          class="history-hash"
-          title={t("history.copyHash")}
-          onClick={() => void navigator.clipboard.writeText(props.commit.id)}
-        >
+        <span class="history-hash" title={t("history.copyHash")} onClick={() => void copyText(props.commit.id)}>
           {props.commit.short}
         </span>
         <span>

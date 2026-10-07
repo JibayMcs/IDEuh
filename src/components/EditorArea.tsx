@@ -45,6 +45,7 @@ import { startTabDrag } from "../lib/drag";
 import FileIcon from "./FileIcon";
 import { type MenuItem, showContextMenu } from "./ContextMenu";
 import { renameSymbol } from "../lib/refactor/commands";
+import { copyText } from "../lib/clipboard";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -704,8 +705,8 @@ function tabMenu(e: MouseEvent, tab: Tab) {
       action: () => void mentionInClaude(tab.path),
     },
     "separator",
-    { label: t("common.actions.copyPath"), action: () => void navigator.clipboard.writeText(tab.path) },
-    { label: t("common.actions.copyRelativePath"), action: () => void navigator.clipboard.writeText(rel) },
+    { label: t("common.actions.copyPath"), action: () => void copyText(tab.path) },
+    { label: t("common.actions.copyRelativePath"), action: () => void copyText(rel) },
   ]);
 }
 

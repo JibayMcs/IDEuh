@@ -8,6 +8,7 @@ import { t } from "../lib/i18n";
 import { effectiveTheme, monoFontStack, settings } from "../lib/settings";
 import { reportError, shortcutLabel } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
+import { readClipboard, copyText } from "../lib/clipboard";
 
 export interface TerminalProps {
   /** Commande à lancer (rappelée à chaque relance). `program` absent = shell utilisateur ;
@@ -256,12 +257,12 @@ export default function Terminal(props: TerminalProps) {
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown" || !ev.ctrlKey || !ev.shiftKey) return true;
       if (ev.code === "KeyC" && term.hasSelection()) {
-        void navigator.clipboard.writeText(term.getSelection());
+        void copyText(term.getSelection());
         return false;
       }
       if (ev.code === "KeyV") {
         ev.preventDefault();
-        navigator.clipboard.readText().then((t) => term.paste(t), reportError);
+        readClipboard().then((t) => term.paste(t), reportError);
         return false;
       }
       return true;
@@ -323,12 +324,12 @@ export default function Terminal(props: TerminalProps) {
         label: t("menu.terminal.copy"),
         hint: shortcutLabel("Ctrl+Shift+C"),
         disabled: !term.hasSelection(),
-        action: () => void navigator.clipboard.writeText(term.getSelection()),
+        action: () => void copyText(term.getSelection()),
       },
       {
         label: t("menu.terminal.paste"),
         hint: shortcutLabel("Ctrl+Shift+V"),
-        action: () => navigator.clipboard.readText().then((text) => term.paste(text), reportError),
+        action: () => readClipboard().then((text) => term.paste(text), reportError),
       },
       "separator",
       { label: t("menu.terminal.selectAll"), action: () => term.selectAll() },

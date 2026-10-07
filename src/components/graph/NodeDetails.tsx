@@ -6,6 +6,7 @@ import { notify, state } from "../../lib/store";
 import { focusTask, openTaskSession } from "../../lib/tasks";
 import { openRunReview } from "../RunReview";
 import { KIND_ICON } from "./kinds";
+import { copyText } from "../../lib/clipboard";
 
 /** Journal de l'agent du nœud (outils appelés, messages, fins de tour), rechargé quand son
  *  état change. Déplié tant que l'agent travaille. */
@@ -137,7 +138,7 @@ export default function NodeDetails(props: { graph: number; node: GraphNode; onC
         <button
           class="link-btn"
           onClick={() =>
-            navigator.clipboard.writeText(n().goal).then(
+            copyText(n().goal).then(
               () => notify(t("orchestrator.detail.goalCopied"), "info"),
               (e) => notify(String(e)),
             )

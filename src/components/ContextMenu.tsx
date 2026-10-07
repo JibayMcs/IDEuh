@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import { reportError } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
+import { readClipboard } from "../lib/clipboard";
 
 export type MenuItem =
   { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void } | "separator";
@@ -69,7 +70,7 @@ function textFieldMenu(e: MouseEvent, field: HTMLInputElement | HTMLTextAreaElem
       disabled: !editable,
       action: () => {
         field.focus();
-        navigator.clipboard.readText().then((text) => document.execCommand("insertText", false, text), reportError);
+        readClipboard().then((text) => document.execCommand("insertText", false, text), reportError);
       },
     },
     "separator",

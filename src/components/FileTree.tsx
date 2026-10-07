@@ -20,6 +20,7 @@ import { changeByPath, notify, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
 import FileIcon from "./FileIcon";
+import { copyText } from "../lib/clipboard";
 
 function DirChildren(props: { path: string; depth: number }) {
   const [entries, setEntries] = createStore<DirEntry[]>([]);
@@ -100,7 +101,7 @@ function NameInput(props: { value: string }) {
 }
 
 function copy(text: string) {
-  navigator.clipboard.writeText(text).then(
+  copyText(text).then(
     () => notify(t("files.copied", { text })),
     () => notify(t("files.copyFailed")),
   );

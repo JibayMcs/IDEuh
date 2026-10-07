@@ -38,6 +38,7 @@ import {
   VerifyBadge,
   VerifyDetails,
 } from "./tasks/TaskStatus";
+import { copyText } from "../lib/clipboard";
 
 /** Gates du projet (celles de `.ideuh/gates.toml`, ou détectées), sous le bouton de la barre. */
 function GatesMenu(props: { anchor: DOMRect; onClose: () => void }) {
@@ -179,12 +180,12 @@ function taskMenu(e: MouseEvent, task: TaskInfo) {
       action: () => void mergeTask(task),
     },
     "separator",
-    { label: t("tasks.actions.copyBranch"), action: () => void navigator.clipboard.writeText(task.branch) },
-    { label: t("common.actions.copyPath"), action: () => void navigator.clipboard.writeText(task.cwd) },
+    { label: t("tasks.actions.copyBranch"), action: () => void copyText(task.branch) },
+    { label: t("common.actions.copyPath"), action: () => void copyText(task.cwd) },
     {
       label: t("tasks.actions.copyPrompt"),
       disabled: !task.prompt,
-      action: () => void navigator.clipboard.writeText(task.prompt),
+      action: () => void copyText(task.prompt),
     },
     "separator",
     { label: t("tasks.actions.remove"), danger: true, action: () => void removeTask(task) },

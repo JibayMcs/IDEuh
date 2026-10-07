@@ -23,6 +23,7 @@ import { ConversationsList } from "./Conversations";
 import ResizeHandle from "./ResizeHandle";
 import SlashCommandsButton from "./SlashCommands";
 import Terminal from "./Terminal";
+import { copyText } from "../lib/clipboard";
 
 /** Pastille d'activité : tourne quand Claude travaille, orange quand il attend une réponse. */
 export function ActivityDot(props: { id: string }) {
@@ -72,7 +73,7 @@ function sessionMenu(e: MouseEvent, id: string) {
     { label: t("menu.tabs.closeRight"), disabled: i >= tabs.length - 1, action: () => closeAll(tabs.slice(i + 1)) },
     "separator",
     { label: t("menu.claude.relaunch"), action: () => relaunch([id]) },
-    { label: t("menu.claude.copyId"), action: () => void navigator.clipboard.writeText(id) },
+    { label: t("menu.claude.copyId"), action: () => void copyText(id) },
     {
       label: t("menu.claude.newConversation"),
       hint: shortcutLabel(keyOf("claude.new")),
