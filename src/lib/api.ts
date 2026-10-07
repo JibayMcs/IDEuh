@@ -393,6 +393,13 @@ export interface RunItem {
   sha: string | null;
 }
 
+/** Issue de la fusion d'un run : faite, refusée (fichiers locaux modifiés qui seraient
+ *  écrasés), ou faite avec conflits entre le run et ces modifications remises en place. */
+export type MergeOutcome =
+  | { kind: "merged"; summary: string }
+  | { kind: "localChanges"; files: string[] }
+  | { kind: "conflicts"; summary: string; files: string[] };
+
 /** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
 export interface RunInfo {
   number: number;
@@ -682,7 +689,8 @@ export const api = {
   taskDequeue: (root: string, id: string) => invoke<void>("task_dequeue", { root, id }),
   runStatus: (root: string) => invoke<RunInfo | null>("run_status", { root }),
   runFiles: (root: string) => invoke<CommitFile[]>("run_files", { root }),
-  runMerge: (root: string, cleanup: boolean) => invoke<string>("run_merge", { root, cleanup }),
+  runMerge: (root: string, cleanup: boolean, stash = false) =>
+    invoke<MergeOutcome>("run_merge", { root, cleanup, stash }),
   runAbandon: (root: string) => invoke<void>("run_abandon", { root }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),

@@ -592,9 +592,112 @@ pub async fn run_files(root: String, app: AppHandle) -> Result<Vec<CommitFile>> 
     .await
 }
 
+/// Fin d'une fusion du run dans la branche de l'utilisateur.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum MergeOutcome {
+    Merged {
+        summary: String,
+    },
+    /// Fichiers modifiés (ou non suivis) chez l'utilisateur que le run modifie aussi : Git
+    /// refuserait de les écraser. Rien n'est fait ; à mettre de côté d'abord.
+    LocalChanges {
+        files: Vec<String>,
+    },
+    /// Fusionné, mais les modifications remises après coup sont en conflit avec le run :
+    /// à résoudre (elles restent aussi dans la remise, par sécurité).
+    Conflicts {
+        summary: String,
+        files: Vec<String>,
+    },
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Fichiers modifiés chez l'utilisateur (suivis, puis non suivis) que `branch` modifie aussi
+/// depuis leur base commune.
+pub(crate) fn local_overlap(workdir: &Path, branch: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let incoming = lines(&git(
+        workdir,
+        &["diff", "--name-only", "--no-renames", &format!("HEAD...{branch}")],
+        LOCAL_TIMEOUT,
+    )?);
+    let modified = lines(&git(
+        workdir,
+        &["diff", "--name-only", "--no-renames", "HEAD"],
+        LOCAL_TIMEOUT,
+    )?);
+    let untracked = lines(&git(
+        workdir,
+        &["ls-files", "--others", "--exclude-standard"],
+        LOCAL_TIMEOUT,
+    )?);
+    let keep = |list: Vec<String>| -> Vec<String> { list.into_iter().filter(|f| incoming.contains(f)).collect() };
+    Ok((keep(modified), keep(untracked)))
+}
+
+/// Fusionne `branch` (sans avance rapide). Les fichiers locaux qui gêneraient sont refusés,
+/// ou, avec `stash`, mis de côté (eux seuls), puis remis après la fusion.
+pub(crate) fn merge_branch(workdir: &Path, branch: &str, msg: &str, stash: bool) -> Result<MergeOutcome> {
+    let (modified, untracked) = local_overlap(workdir, branch)?;
+    let blocking: Vec<String> = modified.iter().chain(&untracked).cloned().collect();
+    if !blocking.is_empty() && !stash {
+        return Ok(MergeOutcome::LocalChanges { files: blocking });
+    }
+    let stashed = !blocking.is_empty();
+    if stashed {
+        let mut args = vec!["stash", "push"];
+        if !untracked.is_empty() {
+            args.push("--include-untracked");
+        }
+        let label = format!("IDEuh : avant la fusion de {branch}");
+        args.extend(["-m", &label, "--"]);
+        args.extend(blocking.iter().map(String::as_str));
+        git(workdir, &args, LOCAL_TIMEOUT)?;
+    }
+    if let Err(e) = git(workdir, &["merge", "--no-ff", "-m", msg, branch], LOCAL_TIMEOUT) {
+        let _ = git(workdir, &["merge", "--abort"], LOCAL_TIMEOUT);
+        if stashed {
+            let _ = git(workdir, &["stash", "pop"], LOCAL_TIMEOUT);
+        }
+        return Err(e);
+    }
+    let summary = git(workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT)?
+        .trim()
+        .to_string();
+    if !stashed {
+        return Ok(MergeOutcome::Merged { summary });
+    }
+    let mut pop = crate::git_cli::git_cmd(workdir);
+    pop.args(["stash", "pop"]);
+    let out = crate::process::Run::new("git stash pop", LOCAL_TIMEOUT).finish(pop)?;
+    if out.success {
+        return Ok(MergeOutcome::Merged { summary });
+    }
+    let files = lines(&git(
+        workdir,
+        &["diff", "--name-only", "--diff-filter=U"],
+        LOCAL_TIMEOUT,
+    )?);
+    if files.is_empty() {
+        return Err(Error::msg(format!(
+            "fusion faite, mais vos modifications n'ont pas pu être remises (elles sont dans la remise) : {}",
+            out.stderr.trim()
+        )));
+    }
+    Ok(MergeOutcome::Conflicts { summary, files })
+}
+
 /// Fusionne le run dans la branche de l'utilisateur, puis le ferme ; `cleanup` supprime les
-/// tâches intégrées (worktree et branche).
-pub fn merge_run(root: &Path, cleanup: bool) -> Result<String> {
+/// tâches intégrées (worktree et branche) ; `stash` met de côté les fichiers locaux qui
+/// gêneraient (voir `merge_branch`).
+pub fn merge_run(root: &Path, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
     let (workdir, _) = repo_paths(root)?;
     let db = open_db(root)?;
     let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
@@ -629,7 +732,10 @@ pub fn merge_run(root: &Path, cleanup: bool) -> Result<String> {
     drop(repo);
     let titles: Vec<&str> = integrated.iter().map(|(_, t)| t.as_str()).collect();
     let msg = format!("Run {} : {}", run.number, titles.join(", "));
-    git(&workdir, &["merge", "--no-ff", "-m", &msg, &run.branch], LOCAL_TIMEOUT)?;
+    let outcome = merge_branch(&workdir, &run.branch, &msg, stash)?;
+    if matches!(outcome, MergeOutcome::LocalChanges { .. }) {
+        return Ok(outcome);
+    }
     close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
     if cleanup {
         for (id, _) in &integrated {
@@ -637,7 +743,7 @@ pub fn merge_run(root: &Path, cleanup: bool) -> Result<String> {
             let _ = crate::tasks::remove(root, id, false);
         }
     }
-    git(&workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT).map(|s| s.trim().to_string())
+    Ok(outcome)
 }
 
 fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
@@ -663,13 +769,14 @@ fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status:
 pub async fn run_merge(
     root: String,
     cleanup: bool,
+    stash: Option<bool>,
     app: AppHandle,
     settings: State<'_, SettingsState>,
-) -> Result<String> {
+) -> Result<MergeOutcome> {
     let root = guard::check(&app, &root)?;
     let tasks = settings.get().tasks;
     let r = root.clone();
-    let out = blocking(move || merge_run(&r, cleanup)).await;
+    let out = blocking(move || merge_run(&r, cleanup, stash.unwrap_or(false))).await;
     // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
     std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
     let _ = app.emit("tasks:queue", ());
@@ -783,6 +890,73 @@ pub fn run_lock(root: &Path) -> Arc<Mutex<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_around_local_changes() {
+        let dir = std::env::temp_dir().join(format!("ideuh-mergestash-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args, LOCAL_TIMEOUT).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        g(&["config", "commit.gpgsign", "false"]);
+        let write = |f: &str, text: &str| std::fs::write(dir.join(f), text).unwrap();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        write("a.txt", "1\n2\n3\n4\n5\n");
+        write("b.txt", "b\n");
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "init"]);
+        // Le run modifie la ligne 1 de a.txt et crée new.txt.
+        g(&["checkout", "-qb", "run"]);
+        write("a.txt", "UN\n2\n3\n4\n5\n");
+        write("new.txt", "du run\n");
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "run"]);
+        g(&["checkout", "-q", "main"]);
+        // Chez l'utilisateur : a.txt ligne 5, new.txt non suivi, et b.txt (sans rapport).
+        write("a.txt", "1\n2\n3\n4\nCINQ\n");
+        write("new.txt", "à moi\n");
+        write("b.txt", "b modifié\n");
+
+        // Sans mise de côté : refus, rien ne bouge.
+        let refused = merge_branch(&dir, "run", "Run", false).unwrap();
+        assert_eq!(
+            refused,
+            MergeOutcome::LocalChanges {
+                files: vec!["a.txt".into(), "new.txt".into()]
+            }
+        );
+        assert_eq!(read("a.txt"), "1\n2\n3\n4\nCINQ\n");
+
+        // Fichier non suivi en conflit avec le run : on le déplace avant (cas compatible d'abord).
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        let merged = merge_branch(&dir, "run", "Run", true).unwrap();
+        assert!(matches!(merged, MergeOutcome::Merged { .. }), "{merged:?}");
+        assert_eq!(read("a.txt"), "UN\n2\n3\n4\nCINQ\n", "les deux changements");
+        assert_eq!(read("b.txt"), "b modifié\n", "fichier sans rapport intact");
+        assert_eq!(read("new.txt"), "du run\n");
+        assert!(g(&["stash", "list"]).trim().is_empty());
+
+        // Conflit : le run suivant change la ligne 5, l'utilisateur aussi.
+        g(&["commit", "-qam", "local"]);
+        g(&["checkout", "-qb", "run2"]);
+        write("a.txt", "UN\n2\n3\n4\nFIVE\n");
+        g(&["commit", "-qam", "run2"]);
+        g(&["checkout", "-q", "main"]);
+        write("a.txt", "UN\n2\n3\n4\ncinq à moi\n");
+        let outcome = merge_branch(&dir, "run2", "Run 2", true).unwrap();
+        let MergeOutcome::Conflicts { files, .. } = outcome else {
+            panic!("conflit attendu : {outcome:?}");
+        };
+        assert_eq!(files, ["a.txt"]);
+        assert!(read("a.txt").contains("<<<<<<<"));
+        assert!(g(&["log", "-1", "--format=%s"]).contains("Run 2"), "fusion faite");
+        assert!(
+            !g(&["stash", "list"]).trim().is_empty(),
+            "version locale gardée dans la remise"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     use crate::tasks::{Autonomy, NewTask, create};
 
     fn repo() -> PathBuf {
@@ -881,7 +1055,9 @@ mod tests {
             .collect();
         assert_eq!(files, ["a.txt", "b.txt"]);
 
-        let summary = merge_run(&root, true).unwrap();
+        let MergeOutcome::Merged { summary } = merge_run(&root, true, false).unwrap() else {
+            panic!("fusion attendue");
+        };
         assert!(summary.contains("Run 1 : Nouveau fichier, Modifier a"), "{summary}");
         assert!(root.join("b.txt").exists());
         assert!(run_info(&root).unwrap().is_none());

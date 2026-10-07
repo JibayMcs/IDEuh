@@ -459,9 +459,23 @@ export async function mergeRun(cleanup: boolean): Promise<boolean> {
       for (const task of state.tasks.filter((x) => runItemOf(x.id)?.status === "integrated")) closeTaskViews(task);
     // Onglets ouverts sur le worktree du run, qui disparaît.
     setState("tabs", (tabs) => tabs.filter((x) => !x.wt));
-    const summary = await api.runMerge(root, cleanup);
-    notify(t("tasks.run.merged", { summary }), "info");
-    return true;
+    let outcome = await api.runMerge(root, cleanup);
+    if (outcome.kind === "localChanges") {
+      const files = outcome.files;
+      const ok = await ask(t("tasks.run.localChanges", { count: files.length, files: files.slice(0, 10).join("\n") }), {
+        title: t("tasks.run.title"),
+        kind: "warning",
+        okLabel: t("tasks.run.stashAndMerge"),
+        cancelLabel: t("common.actions.cancel"),
+      });
+      if (!ok) return false;
+      outcome = await api.runMerge(root, cleanup, true);
+    }
+    if (outcome.kind === "conflicts") {
+      notify(t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") }));
+      showView("changes");
+    } else if (outcome.kind === "merged") notify(t("tasks.run.merged", { summary: outcome.summary }), "info");
+    return outcome.kind !== "localChanges";
   } catch (e) {
     reportError(e);
     return false;
