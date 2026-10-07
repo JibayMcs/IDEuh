@@ -439,7 +439,7 @@ function reportOutcome(outcome: RebaseOutcome | undefined, done: string) {
   if (outcome === "done") notify(done, "info");
   else
     notify(
-      [t("git.conflictsToResolve", { view: t("common.views.changes") }), outcome.stopped.message]
+      [t("git.continue.conflicts", { view: t("common.views.changes") }), outcome.stopped.message]
         .filter(Boolean)
         .join("\n"),
     );
@@ -456,7 +456,8 @@ export async function continueOperation() {
   const operation = state.git.operation;
   if (!operation || !OPERATIONS.includes(operation)) return;
   const outcome = await op(t("git.busy.continue"), (root) => api.gitContinue(root, operation));
-  reportOutcome(outcome, t("git.continue.done", { op: operationLabel(operation) }));
+  const label = operationLabel(operation);
+  reportOutcome(outcome, t("git.continue.done", { op: label.charAt(0).toUpperCase() + label.slice(1) }));
 }
 
 /** Opérations abandonnables ; libellés dans git.operations.* et git.banner.*. */

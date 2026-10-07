@@ -50,7 +50,7 @@
     "message": "Abort {op} in progress? The repository returns to its previous state.",
     "title": "Abort",
     "ok": "Abort",
-    "cancel": "Continue",
+    "cancel": "Don't abort",
     "done": "Operation aborted"
   },
   "changes": {
@@ -211,7 +211,8 @@
   "continue": {
     "button": "Continue",
     "title": "Resume once conflicts are resolved and files marked resolved",
-    "done": "{op}: done."
+    "done": "{op}: done.",
+    "conflicts": "Conflicts to resolve: files marked C in {view}, mark them resolved, then “Continue” in the banner."
   },
   "rebase": {
     "done": "Rebase complete.",

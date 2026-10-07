@@ -84,6 +84,17 @@ fn todo(steps: &[Step], dir: &Path) -> Result<(String, Vec<(PathBuf, String)>)> 
     Ok((lines.join("\n") + "\n", messages))
 }
 
+/// Lignes utiles de la sortie de Git à l'arrêt : les conflits (pas les astuces ni le reste).
+fn conflict_lines(stdout: &str, stderr: &str) -> String {
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .filter(|l| l.contains("CONFLI"))
+        .take(8)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Commits concernés, du plus ancien au plus récent (`base` exclu ; sans base : depuis la racine).
 fn range(workdir: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let range = base.map_or_else(|| "HEAD".to_string(), |b| format!("{b}..HEAD"));
@@ -134,13 +145,9 @@ pub fn rebase(workdir: &Path, base: Option<&str>, steps: &[Step]) -> Result<Reba
         return Ok(RebaseOutcome::Done);
     }
     if git_dir.join("rebase-merge").exists() {
-        let message = format!("{}\n{}", out.stdout, out.stderr)
-            .lines()
-            .filter(|l| l.contains("CONFLI") || l.starts_with("error") || l.starts_with("Could not"))
-            .take(8)
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Ok(RebaseOutcome::Stopped { message });
+        return Ok(RebaseOutcome::Stopped {
+            message: conflict_lines(&out.stdout, &out.stderr),
+        });
     }
     Err(Error::msg(format!("rebase impossible : {}", out.stderr.trim())))
 }
@@ -179,7 +186,7 @@ pub fn continue_operation(workdir: &Path, operation: &str) -> Result<RebaseOutco
     if in_progress {
         // Nouveau conflit plus loin dans le rebase.
         return Ok(RebaseOutcome::Stopped {
-            message: format!("{}\n{}", out.stdout, out.stderr).trim().to_string(),
+            message: conflict_lines(&out.stdout, &out.stderr),
         });
     }
     Err(Error::msg(format!("impossible de continuer : {}", out.stderr.trim())))

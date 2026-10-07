@@ -50,7 +50,7 @@
     "message": "Abandonner {op} en cours ? Le dépôt revient à l'état d'avant.",
     "title": "Abandonner",
     "ok": "Abandonner",
-    "cancel": "Continuer",
+    "cancel": "Ne pas abandonner",
     "done": "Opération abandonnée"
   },
   "changes": {
@@ -211,7 +211,8 @@
   "continue": {
     "button": "Continuer",
     "title": "Reprendre une fois les conflits résolus et les fichiers marqués résolus",
-    "done": "{op} : terminé."
+    "done": "{op} : terminé.",
+    "conflicts": "Conflits à résoudre : fichiers marqués C dans {view}, à marquer résolus, puis « Continuer » dans le bandeau."
   },
   "rebase": {
     "done": "Rebase terminé.",

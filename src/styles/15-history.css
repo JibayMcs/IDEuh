@@ -224,6 +224,10 @@
 .rebase-moves {
   display: flex;
 }
+.rebase-line select {
+  flex: 0 0 auto;
+  width: 250px;
+}
 .rebase-summary {
   flex: 1;
   min-width: 0;
