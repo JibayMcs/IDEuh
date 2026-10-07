@@ -46,10 +46,6 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
         if name == ".git" {
             continue;
         }
-        // Worktrees des tâches parallèles : des copies du projet, suivies dans le panneau Tâches.
-        if name == crate::tasks::WORKTREES_DIR {
-            continue;
-        }
         let path = entry.path();
         // `file_type` ne suit pas les liens symboliques : on veut savoir si la cible est un dossier.
         let is_dir = std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
@@ -62,7 +58,7 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
                 .and_then(|rel| repo.is_path_ignored(rel).ok())
                 .unwrap_or(false),
             _ => false,
-        };
+        } || name == crate::tasks::WORKTREES_DIR; // worktrees des tâches : exclus de Git, grisés
         entries.push(DirEntry {
             name,
             path: path.to_string_lossy().into_owned(),
@@ -262,6 +258,20 @@ mod tests {
         std::fs::write(tmp.join(".gitignore"), "build/\n").unwrap();
         let list = list_dir(&tmp).unwrap();
         assert!(list.iter().find(|e| e.name == "build").unwrap().ignored);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn shows_task_worktrees_greyed() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-wt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join(crate::tasks::WORKTREES_DIR)).unwrap();
+        let list = list_dir(&tmp).unwrap();
+        assert!(
+            list.iter()
+                .find(|e| e.name == crate::tasks::WORKTREES_DIR)
+                .unwrap()
+                .ignored
+        );
         std::fs::remove_dir_all(tmp).unwrap();
     }
 }
