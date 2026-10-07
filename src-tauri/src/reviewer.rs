@@ -207,6 +207,10 @@ fichier (chemin relatif) et, si possible, une ligne. Sévérité : blocker (ne d
 major (à corriger avant intégration), minor (amélioration facultative). Verdict « approve » s'il n'y \
 a ni blocker ni major, sinon « changes ». Résumé en deux ou trois phrases, en français.
 
+Tu ne juges que ce qui est dans le dépôt. Ce que la consigne demande hors du dépôt (notes, \
+documents ou outils externes, déploiement, comptes, réglages d'un service) ne peut pas apparaître \
+dans le diff : ne le relève pas comme manquant.
+
 ## Tâche : {title}
 {consigne}
 "
@@ -399,6 +403,74 @@ pub fn report_text(title: &str, review: &Review) -> String {
     out
 }
 
+/// Position de la parenthèse ouvrante qui ferme le texte (`None` s'il ne finit pas par `)`).
+fn matching_open(text: &str) -> Option<usize> {
+    if !text.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0;
+    for (i, c) in text.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Relecture relue depuis son rapport (`report_text`) : nœuds relus avant que la relecture
+/// structurée soit enregistrée. `None` si le texte n'a pas ce format.
+pub fn parse_report(text: &str) -> Option<Review> {
+    let mut sections = text.split("\n## [");
+    let head = sections.next()?;
+    let summary = head
+        .lines()
+        .skip_while(|l| l.starts_with("# ") || l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+    let mut findings = Vec::new();
+    for section in sections {
+        let (heading, detail) = section.split_once('\n').unwrap_or((section, ""));
+        let (sev, rest) = heading.split_once("] ")?;
+        let severity = match sev {
+            "BLOQUANT" => Severity::Blocker,
+            "MAJEUR" => Severity::Major,
+            _ => Severity::Minor,
+        };
+        // « titre (fichier:ligne) » : le dernier groupe entre parenthèses (équilibrées, un
+        // chemin peut en contenir) donne l'emplacement.
+        let (title, at) = match matching_open(rest) {
+            Some(i) => (&rest[..i], &rest[i + 1..rest.len() - 1]),
+            None => (rest, ""),
+        };
+        let (file, line) = match at.rsplit_once(':') {
+            Some((f, l)) if l.parse::<u32>().is_ok() => (f.to_string(), l.parse().ok()),
+            _ => (at.to_string(), None),
+        };
+        findings.push(Finding {
+            severity,
+            file,
+            line,
+            title: title.trim().to_string(),
+            detail: detail.trim().to_string(),
+        });
+    }
+    let approved = findings.iter().all(|f| f.severity == Severity::Minor);
+    Some(Review {
+        verdict: if approved { "approve" } else { "changes" }.into(),
+        summary,
+        findings,
+    })
+}
+
 fn parse(stdout: &str) -> Result<Review> {
     crate::claude_cli::reply_structured(stdout, "relecture")
 }
@@ -454,6 +526,40 @@ pub async fn task_review_message(root: String, id: String, app: AppHandle) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_round_trips() {
+        let review = Review {
+            verdict: "changes".into(),
+            summary: "Deux problèmes.\nVoir ci-dessous.".into(),
+            findings: vec![
+                Finding {
+                    severity: Severity::Blocker,
+                    file: "src/a (copie).rs".into(),
+                    line: Some(12),
+                    title: "Panique sur entrée vide".into(),
+                    detail: "Détail\nsur deux lignes".into(),
+                },
+                Finding {
+                    severity: Severity::Minor,
+                    file: "docs/x.md".into(),
+                    line: None,
+                    title: "Roadmap absente (hors diff)".into(),
+                    detail: "D".into(),
+                },
+            ],
+        };
+        let back = parse_report(&report_text("Relecture globale", &review)).unwrap();
+        assert_eq!(back.summary, review.summary);
+        assert_eq!(back.findings.len(), 2);
+        assert_eq!(back.findings[0].file, "src/a (copie).rs");
+        assert_eq!(back.findings[0].line, Some(12));
+        assert_eq!(back.findings[0].severity, Severity::Blocker);
+        assert_eq!(back.findings[0].detail, "Détail\nsur deux lignes");
+        assert_eq!(back.findings[1].title, "Roadmap absente (hors diff)");
+        assert_eq!(back.findings[1].file, "docs/x.md");
+        assert!(!back.approved());
+    }
 
     #[test]
     fn parses_structured_output() {

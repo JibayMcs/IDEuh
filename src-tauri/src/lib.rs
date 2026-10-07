@@ -208,6 +208,8 @@ pub fn run() {
             scheduler::graph_pause,
             scheduler::graph_cancel,
             scheduler::graph_node_action,
+            scheduler::interact::graph_node_fix,
+            scheduler::interact::graph_node_instruct,
             scheduler::graph_node_log,
             turns::graph_stats_get,
             integration::task_enqueue,

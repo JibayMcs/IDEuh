@@ -83,9 +83,32 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     };
 
     let (row, task) = task_of(ctx, &task_id)?;
+    // Consigne de l'utilisateur (nœud arrêté) : consommée maintenant.
+    let instruction = node.instruction.clone().filter(|i| !i.trim().is_empty());
+    if instruction.is_some() {
+        ctx.db()?
+            .execute(
+                "UPDATE graph_nodes SET instruction = NULL WHERE graph_id = ?1 AND node_id = ?2",
+                params![ctx.graph, node.id],
+            )
+            .map_err(sql)?;
+    }
     if !agent_started(&row, &task) {
         ctx.set(&node.id, NodeState::Running, None)?;
-        agent_turn(ctx, &node.id, &task_id, &first_prompt(graph, node), TurnKind::Agent)?;
+        let mut prompt = first_prompt(graph, node);
+        if let Some(i) = &instruction {
+            prompt += &format!("\n\n## Consigne de l'utilisateur\n{}", i.trim());
+        }
+        agent_turn(ctx, &node.id, &task_id, &prompt, TurnKind::Agent)?;
+    } else if let Some(i) = &instruction {
+        // L'agent reprend sa session avec la consigne, puis vérifications et intégration.
+        ctx.set(&node.id, NodeState::Running, Some("Consigne de l'utilisateur"))?;
+        let prompt = format!(
+            "Consigne de l'utilisateur (ton travail s'était arrêté) :\n{}\n\nApplique-la dans ce \
+             worktree, puis termine le travail demandé.",
+            i.trim()
+        );
+        agent_turn(ctx, &node.id, &task_id, &prompt, TurnKind::Agent)?;
     } else if crate::turns::last_agent_interrupted(&ctx.db()?, ctx.graph, &node.id)? {
         // Tour coupé par la fermeture d'IDEuh : l'agent reprend sa session et termine.
         ctx.set(&node.id, NodeState::Running, Some("Reprise du tour interrompu"))?;
@@ -472,6 +495,8 @@ mod tests {
             output: None,
             x: None,
             y: None,
+            review: None,
+            instruction: None,
         }
     }
 
@@ -493,6 +518,7 @@ mod tests {
             config: Default::default(),
             created_at: 0,
             message: None,
+            dismissed: vec![],
             nodes: vec![ex, mid, leaf.clone()],
         };
         assert_eq!(explorations(&graph, &leaf), [("ex".to_string(), "rapport".to_string())]);

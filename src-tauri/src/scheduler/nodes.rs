@@ -103,7 +103,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         return ctx.set(&node.id, NodeState::Merged, None);
     }
     let cwd = Path::new(&run.cwd);
-    let consigne = if node.goal.trim().is_empty() {
+    let mut consigne = if node.goal.trim().is_empty() {
         format!(
             "Relis l'ensemble du travail intégré pour « {} ».",
             graph.objective.trim()
@@ -111,6 +111,13 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     } else {
         node.goal.trim().to_string()
     };
+    if !graph.dismissed.is_empty() {
+        consigne +=
+            "\n\nPoints écartés par l'utilisateur lors d'une relecture précédente : ne les relève pas à nouveau.";
+        for d in &graph.dismissed {
+            consigne += &format!("\n- {} ({}) : {}", d.title, d.file, d.reason);
+        }
+    }
     let input = crate::reviewer::prompt_for(
         &run.branch,
         &node.title,
@@ -127,8 +134,18 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = format!("graphe-{}-{}", ctx.graph, node.id);
     let turn = crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id));
-    let review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key, (&ctx.root, turn))?;
+    let mut review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key, (&ctx.root, turn))?;
+    // Un point écarté qui revient à l'identique ne bloque plus.
+    review
+        .findings
+        .retain(|f| !graph.dismissed.iter().any(|d| d.title == f.title && d.file == f.file));
     ctx.set_output(&node.id, &crate::reviewer::report_text(&node.title, &review))?;
+    ctx.db()?
+        .execute(
+            "UPDATE graph_nodes SET review = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+            params![serde_json::to_string(&review)?, ctx.graph, node.id],
+        )
+        .map_err(sql)?;
     if review.approved() {
         ctx.set(&node.id, NodeState::Merged, None)
     } else {
@@ -140,7 +157,10 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         ctx.block(
             &node.id,
             AlertKind::Action,
-            &format!("Relecture : {n} point(s) bloquant(s) ou majeur(s). Validez tel quel, ou corrigez puis relancez."),
+            &format!(
+                "Relecture : {n} point(s) bloquant(s) ou majeur(s). Cochez ceux à corriger (un nœud de \
+                 correction part, puis la relecture se relance), écartez les autres, ou validez tel quel."
+            ),
         )
     }
 }

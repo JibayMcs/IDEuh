@@ -109,8 +109,10 @@
     "sessionHint": "Resume the agent's session in a Claude tab",
     "sessionBusy": "The agent is working: its session can be opened once the node stops",
     "approve": "Approve",
-    "reject": "Reject",
-    "seeChanges": "See the run's changes"
+    "seeChanges": "See the run's changes",
+    "recheck": "Re-check",
+    "recheckHint": "Run the checks and integration again on the agent's current work, without a new instruction",
+    "retryHint": "Run this node again as is (useful if something changed in the meantime)"
   },
   "edit": "✎ Edit",
   "editDone": "Done",
@@ -217,5 +219,34 @@
     "local": "Local model",
     "inherit": "Graph's ({name})",
     "defaultModel": "executor default"
+  },
+  "help": {
+    "title": "What next?",
+    "review": "For each point: “Fix” sends it to a Fix node added to the graph, which starts right away; the review runs again by itself once the fix is integrated. “Dismiss” (with a reason: false positive, outside the repository, already done…): it won't be raised again. “Leave”: ignored this time. You can also accept as is or skip the review.",
+    "check": "“Fix”: a Fix node receives the failure report (and your optional instruction), then this node runs again by itself. “Retry”: run it again as is, if you fixed it yourself. “Accept as is” or “Skip”: the rest of the graph goes on.",
+    "agent": "The agent stopped (see the message above). Write it an instruction: it resumes its session with it, then checks and integration start again. “Re-check” only runs the checks again on its current work. “Open session” also lets you talk to it directly.",
+    "approval": "Review the run's changes. “Approve”: the rest goes on. If something is wrong, describe it then “Fix”: a Fix node starts, then you'll be asked to approve again. “Skip”: the rest goes on without approval.",
+    "human": "Do the action described above (it happens outside IDEuh), then “Done”. “Skip”: the rest goes on without it.",
+    "failed": "This node was rejected: its dependents are waiting. Describe what's wrong then “Fix” (a Fix node starts, then this node comes back), “Retry” to run it again, or “Skip” to let the rest go on without it.",
+    "other": "“Retry” runs this node again, “Accept as is” treats it as done, “Skip” lets the rest go on without it."
+  },
+  "fix": {
+    "choiceHint": "Fix, dismiss (never raise again) or leave this point",
+    "choice": {
+      "fix": "Fix",
+      "dismiss": "Dismiss",
+      "leave": "Leave"
+    },
+    "reasonPlaceholder": "Reason: false positive, outside the repository, already done…",
+    "extraPlaceholder": "Extra instruction for the fix (optional)",
+    "instructionPlaceholder": "What to fix (optional for a failed check: its report is passed on)",
+    "agentPlaceholder": "Instruction for the agent: what to do or fix",
+    "fixCount": "Fix ({count})",
+    "fix": "Fix",
+    "fixHint": "Adds a Fix node that starts right away; this node runs again once the fix is integrated",
+    "rerun": "Dismiss and run again",
+    "send": "Send instruction",
+    "sendHint": "The agent resumes its session with this instruction, then checks and integration start again",
+    "dismissed": "Dismissed points ({count})"
   }
 }

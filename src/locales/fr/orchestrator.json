@@ -109,8 +109,10 @@
     "sessionHint": "Reprendre la session de l'agent dans un onglet Claude",
     "sessionBusy": "L'agent travaille : sa session s'ouvrira une fois le nœud arrêté",
     "approve": "Valider",
-    "reject": "Refuser",
-    "seeChanges": "Voir les changements du run"
+    "seeChanges": "Voir les changements du run",
+    "recheck": "Revérifier",
+    "recheckHint": "Relancer les vérifications et l'intégration sur le travail actuel de l'agent, sans nouvelle consigne",
+    "retryHint": "Refaire ce nœud à l'identique (utile si quelque chose a changé entre-temps)"
   },
   "edit": "✎ Modifier",
   "editDone": "Terminer",
@@ -217,5 +219,34 @@
     "local": "Modèle local",
     "inherit": "Celui du graphe ({name})",
     "defaultModel": "défaut de l'exécuteur"
+  },
+  "help": {
+    "title": "Que faire ?",
+    "review": "Pour chaque point : « Corriger » l'envoie à un nœud Correction ajouté au graphe, qui part tout de suite ; la relecture se relancera seule une fois la correction intégrée. « Écarter » (avec une raison : faux positif, hors du dépôt, déjà fait…) : il ne sera plus relevé. « Laisser » : ignoré cette fois. Vous pouvez aussi valider tel quel ou ignorer la relecture.",
+    "check": "« Corriger » : un nœud Correction reçoit le rapport d'échec (et votre consigne, facultative), puis ce nœud se relance seul. « Relancer » : refaire à l'identique, si vous avez corrigé vous-même. « Valider tel quel » ou « Ignorer » : la suite du graphe part sans attendre.",
+    "agent": "L'agent s'est arrêté (voir le message ci-dessus). Écrivez-lui une consigne : il reprend sa session avec, puis vérifications et intégration repartent. « Revérifier » relance seulement les vérifications sur son travail actuel. « Ouvrir la session » permet aussi de discuter avec lui directement.",
+    "approval": "Relisez les changements du run. « Valider » : la suite part. Si quelque chose ne va pas, décrivez-le puis « Corriger » : un nœud Correction part, puis la validation vous sera redemandée. « Ignorer » : la suite part sans validation.",
+    "human": "Faites l'action décrite ci-dessus (elle se fait hors d'IDEuh), puis « C'est fait ». « Ignorer » : la suite part sans elle.",
+    "failed": "Ce nœud a été refusé : ses dépendants attendent. Décrivez ce qui ne va pas puis « Corriger » (un nœud Correction part, puis ce nœud revient), « Relancer » pour le refaire, ou « Ignorer » pour que la suite parte sans lui.",
+    "other": "« Relancer » refait ce nœud, « Valider tel quel » le considère comme terminé, « Ignorer » laisse la suite partir sans lui."
+  },
+  "fix": {
+    "choiceHint": "Corriger, écarter (ne plus relever) ou laisser ce point",
+    "choice": {
+      "fix": "Corriger",
+      "dismiss": "Écarter",
+      "leave": "Laisser"
+    },
+    "reasonPlaceholder": "Raison : faux positif, hors du dépôt, déjà fait…",
+    "extraPlaceholder": "Consigne supplémentaire pour la correction (facultatif)",
+    "instructionPlaceholder": "Ce qu'il faut corriger (facultatif pour une vérification en échec : son rapport est transmis)",
+    "agentPlaceholder": "Consigne pour l'agent : ce qu'il doit faire ou corriger",
+    "fixCount": "Corriger ({count})",
+    "fix": "Corriger",
+    "fixHint": "Ajoute un nœud Correction qui part tout de suite ; ce nœud se relancera une fois la correction intégrée",
+    "rerun": "Écarter et relancer",
+    "send": "Envoyer la consigne",
+    "sendHint": "L'agent reprend sa session avec cette consigne, puis vérifications et intégration repartent",
+    "dismissed": "Points écartés ({count})"
   }
 }

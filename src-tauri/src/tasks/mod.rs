@@ -200,7 +200,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -311,6 +311,11 @@ const MIGRATIONS: [&str; 8] = [
     "ALTER TABLE graph_nodes ADD COLUMN executor TEXT;
      ALTER TABLE tasks ADD COLUMN executor TEXT NOT NULL DEFAULT 'claude';
      ALTER TABLE tasks ADD COLUMN executor_session TEXT;",
+    // Interactivité des nœuds : relecture structurée (points à cocher), consigne de
+    // l'utilisateur en attente pour un agent, points écartés (relectures suivantes).
+    "ALTER TABLE graph_nodes ADD COLUMN review TEXT;
+     ALTER TABLE graph_nodes ADD COLUMN instruction TEXT;
+     ALTER TABLE graphs ADD COLUMN dismissed TEXT NOT NULL DEFAULT '[]';",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {

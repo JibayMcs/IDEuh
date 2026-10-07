@@ -119,6 +119,11 @@ une relecture globale du travail intégré (`goal` : ce qu'il faut regarder) ; `
 l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul \
 l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape \
 (`goal` : le message). N'en ajoute que s'ils servent vraiment.
+- Hors du dépôt : les agents et la relecture ne travaillent que sur les fichiers du dépôt. Une \
+étape qui se fait ailleurs (note ou roadmap dans un outil de notes, ticket, déploiement, réglage \
+d'un service, compte) est un nœud `human` (`goal` : ce que l'utilisateur doit faire), jamais une \
+partie de la consigne d'un agent. Si l'utilisateur veut un document que des agents rédigent, fais-le \
+écrire dans le dépôt (par exemple `docs/`), qu'il recopiera ensuite.
 - `risk` : `high` si la tâche touche des zones sensibles ou mal couvertes par les tests.
 - Identifiants courts (`t1`, `t2`…). Titres et consignes en français, comme ces objectifs.
 

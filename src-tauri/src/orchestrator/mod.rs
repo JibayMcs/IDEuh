@@ -351,6 +351,10 @@ pub struct GraphNode {
     /// Position choisie dans l'éditeur (sinon disposition automatique).
     pub x: Option<f64>,
     pub y: Option<f64>,
+    /// Relecture structurée d'un nœud `review` (points à cocher pour la correction).
+    pub review: Option<crate::reviewer::Review>,
+    /// Consigne de l'utilisateur, transmise à l'agent au prochain lancement du nœud.
+    pub instruction: Option<String>,
 }
 
 impl GraphNode {
@@ -393,6 +397,18 @@ pub struct Graph {
     pub created_at: i64,
     pub message: Option<String>,
     pub nodes: Vec<GraphNode>,
+    /// Points de relecture écartés par l'utilisateur : les relectures suivantes ne les
+    /// relèvent plus.
+    pub dismissed: Vec<Dismissed>,
+}
+
+/// Point de relecture écarté (faux positif, hors du dépôt, déjà fait…).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Dismissed {
+    pub title: String,
+    pub file: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize)]

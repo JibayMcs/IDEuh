@@ -1,10 +1,10 @@
 import { createEffect, createResource, For, on, Show } from "solid-js";
 import { ACTIVE_STATES, api, type GraphNode } from "../../lib/api";
 import { t } from "../../lib/i18n";
-import { nodeAction, nodeActivity } from "../../lib/orchestrator";
+import { graphs, nodeAction, nodeActivity } from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
 import { focusTask, openTaskSession } from "../../lib/tasks";
-import { openRunReview } from "../RunReview";
+import NodeActions from "./NodeActions";
 import { KIND_ICON } from "./kinds";
 import { copyText } from "../../lib/clipboard";
 
@@ -49,6 +49,7 @@ export default function NodeDetails(props: { graph: number; node: GraphNode; onC
   const n = () => props.node;
   const task = () => state.tasks.find((x) => x.id === n().taskId);
   const active = () => ACTIVE_STATES.includes(n().state);
+  const graph = () => graphs[props.graph]?.graph;
   const List = (p: { title: string; items: string[]; code?: boolean }) => (
     <Show when={p.items.length}>
       <div class="graph-detail-label">{p.title}</div>
@@ -79,35 +80,9 @@ export default function NodeDetails(props: { graph: number; node: GraphNode; onC
           <span class="spin" /> {nodeActivity(props.graph, n().id)}
         </div>
       </Show>
+      <NodeActions graph={props.graph} node={n()} />
       <div class="verify-actions">
-        <Show when={n().state === "blocked" && n().kind === "human"}>
-          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
-            {t("orchestrator.node.done")}
-          </button>
-        </Show>
-        <Show when={n().state === "blocked" && n().kind === "approval"}>
-          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
-            {t("orchestrator.node.approve")}
-          </button>
-          <button class="danger-btn" onClick={() => void nodeAction(props.graph, n().id, "reject")}>
-            {t("orchestrator.node.reject")}
-          </button>
-          <Show when={state.run}>
-            <button onClick={openRunReview}>{t("orchestrator.node.seeChanges")}</button>
-          </Show>
-        </Show>
-        <Show when={n().state === "failed"}>
-          <button onClick={() => void nodeAction(props.graph, n().id, "retry")}>{t("orchestrator.node.retry")}</button>
-        </Show>
-        <Show when={n().state === "blocked" && n().kind !== "human" && n().kind !== "approval"}>
-          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "retry")}>
-            {t("orchestrator.node.retry")}
-          </button>
-          <button onClick={() => void nodeAction(props.graph, n().id, "done")} title={t("orchestrator.node.doneHint")}>
-            {t("orchestrator.node.markDone")}
-          </button>
-        </Show>
-        <Show when={["blocked", "pending", "ready"].includes(n().state)}>
+        <Show when={["pending", "ready"].includes(n().state)}>
           <button onClick={() => void nodeAction(props.graph, n().id, "skip")} title={t("orchestrator.node.skipHint")}>
             {t("orchestrator.node.skip")}
           </button>
@@ -148,8 +123,28 @@ export default function NodeDetails(props: { graph: number; node: GraphNode; onC
         </button>
       </div>
       <div class="graph-detail-goal">{n().goal}</div>
+      <Show when={n().kind === "review" && graph()?.dismissed.length}>
+        <details class="graph-log">
+          <summary class="graph-detail-label">
+            {t("orchestrator.fix.dismissed", { count: graph()!.dismissed.length })}
+          </summary>
+          <ul class="graph-detail-list">
+            <For each={graph()!.dismissed}>
+              {(d) => (
+                <li>
+                  {d.title} <span class="tree-dim">({d.file})</span>
+                  <Show when={d.reason}> : {d.reason}</Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </details>
+      </Show>
       <Show when={n().output}>
-        <details class="graph-log" open={n().kind !== "agent"}>
+        <details
+          class="graph-log"
+          open={n().kind !== "agent" && !(n().state === "blocked" && n().review?.findings.length)}
+        >
           <summary class="graph-detail-label">{t("orchestrator.detail.output")}</summary>
           <pre class="gate-output graph-output">{n().output}</pre>
         </details>

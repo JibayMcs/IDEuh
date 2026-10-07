@@ -23,7 +23,7 @@ pub struct Planned {
 }
 
 pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
-    let (title, objective, summary, status, config, created_at, message): (
+    let (title, objective, summary, status, config, created_at, message, dismissed): (
         String,
         String,
         String,
@@ -31,9 +31,11 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         String,
         i64,
         Option<String>,
+        String,
     ) = db
         .query_row(
-            "SELECT title, objective, summary, status, config, created_at, message FROM graphs WHERE id = ?1",
+            "SELECT title, objective, summary, status, config, created_at, message, dismissed
+             FROM graphs WHERE id = ?1",
             [id],
             |r| {
                 Ok((
@@ -44,6 +46,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )
@@ -52,8 +55,8 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         .ok_or_else(|| Error::msg("graphe introuvable"))?;
     let mut stmt = db
         .prepare(
-            "SELECT spec, model, state, attempts, message, task_id, output, x, y, executor FROM graph_nodes
-             WHERE graph_id = ?1 ORDER BY position",
+            "SELECT spec, model, state, attempts, message, task_id, output, x, y, executor, review, instruction
+             FROM graph_nodes WHERE graph_id = ?1 ORDER BY position",
         )
         .map_err(sql)?;
     let nodes = stmt
@@ -69,15 +72,24 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                 r.get::<_, Option<f64>>(7)?,
                 r.get::<_, Option<f64>>(8)?,
                 r.get::<_, Option<Executor>>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, Option<String>>(11)?,
             ))
         })
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?
         .into_iter()
         .filter_map(
-            |(spec, model, state, attempts, message, task_id, output, x, y, executor)| {
+            |(spec, model, state, attempts, message, task_id, output, x, y, executor, review, instruction)| {
+                let task: PlannedTask = serde_json::from_str(&spec).ok()?;
+                // Relectures d'avant la version 9 : points relus depuis le rapport.
+                let review = review.and_then(|r| serde_json::from_str(&r).ok()).or_else(|| {
+                    (task.kind == NodeKind::Review)
+                        .then(|| output.as_deref().and_then(crate::reviewer::parse_report))
+                        .flatten()
+                });
                 Some(GraphNode {
-                    task: serde_json::from_str(&spec).ok()?,
+                    task,
                     model,
                     executor,
                     state,
@@ -87,6 +99,8 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                     output,
                     x,
                     y,
+                    review,
+                    instruction,
                 })
             },
         )
@@ -101,6 +115,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         created_at,
         message,
         nodes,
+        dismissed: serde_json::from_str(&dismissed).unwrap_or_default(),
     })
 }
 

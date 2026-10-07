@@ -266,6 +266,7 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
 
 mod agent;
 mod executors;
+pub(crate) mod interact;
 mod nodes;
 
 use nodes::{node_of, run_node};
@@ -736,6 +737,8 @@ mod tests {
             output: None,
             x: None,
             y: None,
+            review: None,
+            instruction: None,
         }
     }
 
@@ -767,6 +770,7 @@ mod tests {
             config: Default::default(),
             created_at: 0,
             message: None,
+            dismissed: vec![],
             nodes: vec![
                 GraphNode {
                     state: states[0],

@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import {
   ACTIVE_STATES,
-  AUTONOMIES,
   EXECUTORS,
   modelSuggestions,
   type Executor,
@@ -50,6 +49,7 @@ import { KIND_ICON } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
 import NodeDetails from "./graph/NodeDetails";
 import GraphStats from "./graph/GraphStats";
+import AutonomyIcons from "./AutonomyIcons";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
 function TemplateForm(props: { graph: number; name: string; onDone: () => void }) {
@@ -367,20 +367,7 @@ export default function GraphView(props: { id: number }) {
             </label>
             <div class="task-field">
               <span>{t("orchestrator.config.autonomy")}</span>
-              <div class="task-autonomy">
-                <For each={AUTONOMIES}>
-                  {(a) => (
-                    <button
-                      classList={{ on: config().autonomy === a, danger: a === "bypass" }}
-                      disabled={!draft()}
-                      title={t(`orchestrator.autonomy.${a}`)}
-                      onClick={() => update({ autonomy: a })}
-                    >
-                      {t(`tasks.autonomy.${a}`)}
-                    </button>
-                  )}
-                </For>
-              </div>
+              <AutonomyIcons value={config().autonomy} disabled={!draft()} onChange={(a) => update({ autonomy: a })} />
             </div>
             <div class="task-field graph-planner-model">
               <span>{t("orchestrator.planner")}</span>

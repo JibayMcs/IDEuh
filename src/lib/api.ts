@@ -287,6 +287,24 @@ export interface GraphNode extends PlannedTask {
   /** Position choisie dans l'éditeur (sinon disposition automatique). */
   x: number | null;
   y: number | null;
+  /** Relecture structurée d'un nœud `review` (points à cocher). */
+  review: Review | null;
+  /** Consigne de l'utilisateur en attente pour l'agent. */
+  instruction: string | null;
+}
+
+/** Point de relecture écarté par l'utilisateur. */
+export interface Dismissed {
+  title: string;
+  file: string;
+  reason: string;
+}
+
+/** Correction d'un nœud arrêté : points cochés, points écartés (indice, raison), consigne. */
+export interface FixRequest {
+  findings: number[];
+  dismiss: [number, string][];
+  instruction: string;
 }
 
 export interface GraphConfig {
@@ -309,6 +327,8 @@ export interface Graph {
   createdAt: number;
   message: string | null;
   nodes: GraphNode[];
+  /** Points de relecture écartés (les relectures suivantes ne les relèvent plus). */
+  dismissed: Dismissed[];
 }
 
 export interface GraphSummary {
@@ -701,6 +721,10 @@ export const api = {
   graphNodeLog: (root: string, id: number, node: string) =>
     invoke<{ kind: "tool" | "text" | "result" | "error"; text: string }[]>("graph_node_log", { root, id, node }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
+  graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>
+    invoke<string | null>("graph_node_fix", { root, id, node, request }),
+  graphNodeInstruct: (root: string, id: number, node: string, text: string) =>
+    invoke<void>("graph_node_instruct", { root, id, node, text }),
   graphNodeAction: (root: string, id: number, node: string, action: NodeAction) =>
     invoke<void>("graph_node_action", { root, id, node, action }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),

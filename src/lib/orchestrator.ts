@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   api,
+  type FixRequest,
   type Graph,
   type GraphConfig,
   type NodeAction,
@@ -161,16 +162,20 @@ listen<{ graphId: number }>("graph:changed", ({ payload }) => {
   );
 });
 
-async function graphCall(run: (root: string) => Promise<void>, id: number) {
+/** Appel au backend puis rechargement du graphe ; false si l'appel a échoué (erreur affichée). */
+async function graphCall(run: (root: string) => Promise<unknown>, id: number): Promise<boolean> {
   const root = state.project?.root;
-  if (!root) return;
+  if (!root) return false;
+  let ok = true;
   try {
     await run(root);
   } catch (e) {
+    ok = false;
     reportError(e);
   }
   await loadGraph(id);
   await refreshGraphs();
+  return ok;
 }
 
 export const runGraph = (id: number) => graphCall((root) => api.graphRun(root, id), id);
@@ -188,6 +193,14 @@ export async function cancelGraph(id: number) {
 
 export const nodeAction = (id: number, node: string, action: NodeAction) =>
   graphCall((root) => api.graphNodeAction(root, id, node, action), id);
+
+/** Corrige un nœud arrêté : un nœud « Correction » part, le nœud se relancera après. */
+export const fixNode = (id: number, node: string, request: FixRequest) =>
+  graphCall((root) => api.graphNodeFix(root, id, node, request), id);
+
+/** Consigne pour l'agent d'un nœud arrêté (il reprend sa session avec). */
+export const instructNode = (id: number, node: string, text: string) =>
+  graphCall((root) => api.graphNodeInstruct(root, id, node, text), id);
 
 // ---------------------------------------------------------------------------
 // Éditeur de graphe
@@ -226,6 +239,8 @@ export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[])
           attempts: old?.attempts ?? 0,
           message: old?.message ?? null,
           taskId: old?.taskId ?? null,
+          review: old?.review ?? null,
+          instruction: old?.instruction ?? null,
           output: old?.output ?? null,
         };
       }),

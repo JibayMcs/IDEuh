@@ -25,6 +25,8 @@ const node = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({
   output: null,
   x: null,
   y: null,
+  review: null,
+  instruction: null,
   ...extra,
 });
 
@@ -46,6 +48,7 @@ const planned = (id: number, nodes: GraphNode[], status: Graph["status"] = "draf
     createdAt: 0,
     message: null,
     nodes,
+    dismissed: [],
   },
   errors: [],
 });
