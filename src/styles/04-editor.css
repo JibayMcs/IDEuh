@@ -89,6 +89,8 @@
   display: grid;
   place-items: center;
   color: var(--text-dim);
+  /* Zone d'édition réduite : les raccourcis ne débordent pas sur les panneaux voisins. */
+  overflow: hidden;
 }
 .shortcuts {
   display: grid;

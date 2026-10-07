@@ -19,7 +19,9 @@
     "stash": "Mise de côté…",
     "applying": "Application…",
     "cherryPick": "Cherry-pick…",
-    "tag": "Tag…"
+    "tag": "Tag…",
+    "rebase": "Rebase…",
+    "continue": "Reprise…"
   },
   "kinds": {
     "modified": "modifié",
@@ -201,5 +203,31 @@
     "excludedHint": "Bloc écarté du prochain commit (clic : l'inclure)",
     "partial_one": "Commit partiel : {count} bloc écarté",
     "partial_other": "Commit partiel : {count} blocs écartés"
+  },
+  "autoFetch": {
+    "last": "Dernière récupération : {when}",
+    "failed": "Échec de la dernière récupération automatique : {error}"
+  },
+  "continue": {
+    "button": "Continuer",
+    "title": "Reprendre une fois les conflits résolus et les fichiers marqués résolus",
+    "done": "{op} : terminé."
+  },
+  "rebase": {
+    "done": "Rebase terminé.",
+    "title": "Rebase interactif ({count} commits)",
+    "hint": "Du plus ancien (en haut) au plus récent. Les modifications non commitées sont mises de côté puis restaurées.",
+    "pushedWarning": "Certains de ces commits sont déjà poussés : il faudra forcer le push, ce qui réécrit l'historique distant.",
+    "up": "Plus tôt",
+    "down": "Plus tard",
+    "invalid": "Le premier commit gardé ne peut pas être fusionné avec le précédent, et un message reformulé ne peut pas être vide.",
+    "start": "Lancer le rebase",
+    "actions": {
+      "pick": "Garder",
+      "reword": "Reformuler",
+      "squash": "Fusionner (messages réunis)",
+      "fixup": "Fusionner (garder le message précédent)",
+      "drop": "Supprimer"
+    }
   }
 }

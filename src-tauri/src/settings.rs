@@ -187,6 +187,8 @@ pub struct Git {
     pub commit_model: String,
     /// Consignes données à Claude ; IDEuh y ajoute les commits récents et le diff.
     pub commit_prompt: String,
+    /// Récupération (`git fetch`) en arrière-plan toutes les N minutes ; 0 = jamais.
+    pub auto_fetch_minutes: u32,
 }
 
 pub const DEFAULT_COMMIT_PROMPT: &str = "Rédige le message de commit Git des modifications ci-dessous.
@@ -200,6 +202,7 @@ impl Default for Git {
         Self {
             commit_model: "sonnet".into(),
             commit_prompt: DEFAULT_COMMIT_PROMPT.into(),
+            auto_fetch_minutes: 10,
         }
     }
 }
@@ -553,6 +556,10 @@ bypass_permissions = {bypass}
 # les derniers commits du dépôt et le diff des fichiers cochés.
 commit_model = {commit_model}
 commit_prompt = {commit_prompt}
+# Récupération des branches distantes (git fetch) en arrière-plan toutes les N minutes, sans
+# demande de mot de passe ; le nombre de commits à récupérer s'affiche à côté de la branche.
+# 0 = jamais.
+auto_fetch_minutes = {auto_fetch}
 
 [tasks]
 # Tâches parallèles : vérifications (gates de .ideuh/gates.toml) lancées quand l'agent
@@ -639,6 +646,7 @@ disabled = [{plugins_disabled}]
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),
+        auto_fetch = s.git.auto_fetch_minutes,
         notif_desktop = s.notifications.desktop,
         notif_done = s.notifications.on_done,
         notif_error = s.notifications.on_error,

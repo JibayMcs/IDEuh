@@ -45,6 +45,9 @@
   padding: 3px 10px;
   font-size: 12px;
 }
+.branch-remote-actions button.fetch-failed {
+  color: var(--warning);
+}
 .branch-remote-actions .spacer {
   flex: 1;
 }

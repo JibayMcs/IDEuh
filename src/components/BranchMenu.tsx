@@ -10,11 +10,13 @@ import {
   pull,
   pushBranch,
   renameBranch,
+  autoFetch,
 } from "../lib/git";
 import { t } from "../lib/i18n";
 import { focusedTask, gitRoot, state } from "../lib/store";
 import { focusTask } from "../lib/tasks";
 import { dismissOnOutside } from "../lib/popover";
+import { relativeTime } from "../lib/time";
 
 type Form = { kind: "create"; from: string | null } | { kind: "rename"; old: string };
 
@@ -200,7 +202,21 @@ function Menu(props: { onClose: () => void }) {
         )}
       </Show>
       <div class="branch-remote-actions">
-        <button disabled={!!gitBusy()} onClick={act(fetchAll)} title={t("git.branchMenu.fetchTitle")}>
+        <button
+          disabled={!!gitBusy()}
+          onClick={act(fetchAll)}
+          title={[
+            t("git.branchMenu.fetchTitle"),
+            autoFetch.at
+              ? autoFetch.error
+                ? t("git.autoFetch.failed", { error: autoFetch.error })
+                : t("git.autoFetch.last", { when: relativeTime(Math.floor(autoFetch.at / 1000)) })
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n")}
+          classList={{ "fetch-failed": !!autoFetch.error }}
+        >
           {t("git.branchMenu.fetch")}
         </button>
         <button

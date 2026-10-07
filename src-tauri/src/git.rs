@@ -341,7 +341,10 @@ pub fn log(root: &Path, skip: usize, limit: usize, path: Option<&Path>) -> Resul
     log_from(root, skip, limit, path, None)
 }
 
-/// Comme `log`, depuis une autre branche (`rev`) que la courante.
+/// Valeur de `rev` pour l'historique de toutes les branches.
+pub const ALL_BRANCHES: &str = "--all";
+
+/// Comme `log`, depuis une autre branche (`rev`) que la courante, ou toutes (`--all`).
 pub fn log_from(
     root: &Path,
     skip: usize,
@@ -353,9 +356,11 @@ pub fn log_from(
     let Some(head) = repo.head().ok().and_then(|h| h.target()) else {
         return Ok(vec![]);
     };
+    // `--all` : toutes les branches, locales et distantes (graphe complet).
+    let all = rev == Some(ALL_BRANCHES);
     let start = match rev {
-        Some(r) => repo.revparse_single(r)?.peel_to_commit()?.id(),
-        None => head,
+        Some(r) if !all => repo.revparse_single(r)?.peel_to_commit()?.id(),
+        _ => head,
     };
     let mut refs: HashMap<Oid, Vec<String>> = HashMap::new();
     let mut tags: HashMap<Oid, Vec<String>> = HashMap::new();
@@ -419,6 +424,10 @@ pub fn log_from(
             let mut walk = repo.revwalk()?;
             walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
             walk.push(start)?;
+            if all {
+                walk.push_glob("refs/heads")?;
+                walk.push_glob("refs/remotes")?;
+            }
             walk.skip(skip).take(limit).collect::<std::result::Result<_, _>>()?
         }
     };
@@ -661,6 +670,49 @@ mod tests {
         let head = head_content(&tmp, &tmp.join("a.txt")).unwrap();
         assert!(matches!(head, Some(FileContent::Text { ref content }) if content == "1"));
 
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn logs_all_branches() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-gitall-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .current_dir(&tmp)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "sur feature"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "sur main"]);
+        let summaries = |rev: Option<&str>| -> Vec<String> {
+            log_from(&tmp, 0, 50, None, rev)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.summary)
+                .collect()
+        };
+        assert_eq!(summaries(None), ["sur main", "base"]);
+        let all = summaries(Some(ALL_BRANCHES));
+        assert_eq!(all.len(), 3);
+        assert!(all.contains(&"sur feature".to_string()));
+        assert_eq!(all.last().unwrap(), "base");
         std::fs::remove_dir_all(tmp).unwrap();
     }
 

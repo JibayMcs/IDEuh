@@ -65,7 +65,9 @@
     "commitModelHint": "alias (haiku, sonnet, opus) ou identifiant complet ; haiku est le plus rapide",
     "prompt": "Consignes données à Claude",
     "promptHint": "IDEuh ajoute les derniers commits du dépôt (pour le style) et le diff des fichiers cochés. Génération par claude -p, sans outils ni MCP, sans conversation enregistrée.",
-    "resetPrompt": "Consignes par défaut"
+    "resetPrompt": "Consignes par défaut",
+    "autoFetch": "Récupération automatique",
+    "autoFetchHint": "git fetch en arrière-plan toutes les N minutes, sans demande de mot de passe ; ↓N à côté de la branche indique les commits à récupérer (0 = jamais)"
   },
   "files": {
     "watchExclude": "Exclusions du watcher",

@@ -65,7 +65,9 @@
     "commitModelHint": "alias (haiku, sonnet, opus) or full model ID; haiku is the fastest",
     "prompt": "Instructions for Claude",
     "promptHint": "IDEuh adds the latest commits of the repository (for style) and the diff of the checked files. Generated with claude -p, without tools or MCP, and no conversation is saved.",
-    "resetPrompt": "Restore default instructions"
+    "resetPrompt": "Restore default instructions",
+    "autoFetch": "Automatic fetch",
+    "autoFetchHint": "Background git fetch every N minutes, never asking for a password; ↓N next to the branch shows commits to pull (0 = never)"
   },
   "files": {
     "watchExclude": "Watcher exclusions",

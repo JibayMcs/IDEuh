@@ -467,6 +467,16 @@ function PreferencesDialog() {
                   <option value="fable" />
                 </datalist>
               </Row>
+              <Row label={t("prefs.git.autoFetch")} hint={t("prefs.git.autoFetchHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  value={draft.git.autoFetchMinutes}
+                  onInput={(e) =>
+                    setDraft("git", "autoFetchMinutes", Math.max(0, parseInt(e.currentTarget.value, 10) || 0))
+                  }
+                />
+              </Row>
               <div class="pref-block">
                 <div class="pref-label">
                   {t("prefs.git.prompt")}

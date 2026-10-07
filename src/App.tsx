@@ -5,6 +5,7 @@ import RunReview from "./components/RunReview";
 import Preferences from "./components/Preferences";
 import QuickOpen from "./components/QuickOpen";
 import RefactorPreview from "./components/RefactorPreview";
+import RebaseDialog from "./components/RebaseDialog";
 import CommandPalette from "./components/CommandPalette";
 import SymbolSearch from "./components/SymbolSearch";
 import TitleBar from "./components/TitleBar";
@@ -43,6 +44,7 @@ export default function App() {
       <SymbolSearch />
       <CommandPalette />
       <RefactorPreview />
+      <RebaseDialog />
       <Show when={state.toast}>
         <div class="toast" classList={{ info: state.toastKind === "info" }} onClick={() => setState("toast", null)}>
           {state.toast}

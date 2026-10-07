@@ -9,6 +9,7 @@ mod fs;
 mod gates;
 mod git;
 mod git_cli;
+mod git_rebase;
 mod guard;
 mod hooks;
 mod index;
@@ -102,6 +103,9 @@ pub fn run() {
             git_cli::git_push,
             git_cli::git_pull,
             git_cli::git_fetch,
+            git_cli::git_fetch_background,
+            git_rebase::git_rebase_interactive,
+            git_rebase::git_continue,
             git_cli::git_checkout,
             git_cli::git_branch_create,
             git_cli::git_branch_rename,

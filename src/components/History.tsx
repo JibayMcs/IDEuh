@@ -7,9 +7,51 @@ import { gitRoot, reportError, state } from "../lib/store";
 import { openCommitDiff } from "../lib/tabs";
 import { relativeTime } from "../lib/time";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
+import { commitGraph, graphWidth, type GraphRow } from "../lib/commitGraph";
+import { openRebase } from "./RebaseDialog";
 import FileIcon from "./FileIcon";
 
 const PAGE = 300;
+/** Valeur du sélecteur de branche : toutes les branches (graphe complet). */
+const ALL = "--all";
+
+/** Dessin du graphe : largeur d'une voie, hauteur d'une ligne (celle de .history-row). */
+const LANE = 12;
+const ROW = 24;
+const LANE_COLORS = ["#548af7", "#5fb865", "#e5a54b", "#c77dbb", "#4cb8b8", "#e06c75", "#b3ae60", "#9a8cf2"];
+const laneColor = (k: number) => LANE_COLORS[k % LANE_COLORS.length];
+
+/** Une ligne du graphe : voies qui passent, enfants qui convergent, départs vers les parents. */
+function GraphCell(props: { row: GraphRow; width: number; unpushed: boolean; merge: boolean }) {
+  const x = (k: number) => k * LANE + LANE / 2;
+  const mid = ROW / 2;
+  const curve = (x1: number, y1: number, x2: number, y2: number) =>
+    x1 === x2 ? `M${x1} ${y1}L${x2} ${y2}` : `M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}`;
+  const passing = () =>
+    props.row.top.flatMap((id, k) => {
+      if (id === null || props.row.incoming.includes(k)) return [];
+      const j = props.row.bottom.indexOf(id);
+      return [{ d: curve(x(k), 0, x(j < 0 ? k : j), ROW), color: laneColor(k) }];
+    });
+  return (
+    <svg class="history-graph" width={props.width * LANE} height={ROW}>
+      <For each={passing()}>{(p) => <path d={p.d} stroke={p.color} />}</For>
+      <For each={props.row.incoming}>
+        {(k) => <path d={curve(x(k), 0, x(props.row.col), mid)} stroke={laneColor(k)} />}
+      </For>
+      <For each={props.row.parents}>
+        {(j) => <path d={curve(x(props.row.col), mid, x(j), ROW)} stroke={laneColor(j)} />}
+      </For>
+      <circle
+        cx={x(props.row.col)}
+        cy={mid}
+        r={props.merge ? 3 : 4}
+        fill={props.unpushed ? "var(--git-added)" : props.merge ? "var(--bg)" : laneColor(props.row.col)}
+        stroke={props.unpushed ? "var(--git-added)" : laneColor(props.row.col)}
+      />
+    </svg>
+  );
+}
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
 
@@ -104,6 +146,25 @@ export function HistoryBody() {
     );
   });
 
+  // Graphe sur la liste complète chargée ; masqué pendant un filtre ou l'historique d'un fichier.
+  const graph = createMemo(() => {
+    if (filter().trim() || filePath()) return null;
+    const rows = commitGraph(commits());
+    return { rows, width: Math.min(graphWidth(rows), 12) };
+  });
+
+  /** Rebase interactif des commits de HEAD jusqu'à `c` compris (branche courante, sans fusion). */
+  const rebaseItem = (c: CommitInfo): MenuItem => {
+    const at = commits().findIndex((x) => x.id === c.id);
+    const range = commits().slice(0, at + 1);
+    const merges = range.some((x) => x.parents.length > 1);
+    return {
+      label: merges ? t("history.rebaseMerges") : t("history.rebaseFromHere"),
+      disabled: merges || at < 0 || !!state.git.operation,
+      action: () => openRebase(range, c.parents[0] ?? null),
+    };
+  };
+
   const menu = (e: MouseEvent, c: CommitInfo) =>
     showContextMenu(e, [
       { label: t("history.copyHash"), action: () => void navigator.clipboard.writeText(c.id) },
@@ -124,6 +185,7 @@ export function HistoryBody() {
         },
       },
       ...(branch() ? [{ label: t("history.cherryPick"), action: () => void cherryPick(c.id, c.summary) }] : []),
+      ...(branch() || filePath() ? [] : [rebaseItem(c)]),
       { label: t("history.revert"), disabled: !!branch(), action: () => void revertCommit(c.id, c.summary) },
       ...c.tags.flatMap((name): MenuItem[] => [
         "separator",
@@ -153,6 +215,7 @@ export function HistoryBody() {
             onChange={(e) => setBranch(e.currentTarget.value || null)}
           >
             <option value="">{t("history.current", { name: state.git.branch ?? "HEAD" })}</option>
+            <option value={ALL}>{t("history.allBranches")}</option>
             <For each={(branches() ?? []).filter((b) => !b.current)}>
               {(b) => <option value={b.name}>{b.name}</option>}
             </For>
@@ -177,7 +240,7 @@ export function HistoryBody() {
               </div>
             }
           >
-            {(c) => (
+            {(c, i) => (
               <>
                 <div
                   class="history-row"
@@ -186,11 +249,25 @@ export function HistoryBody() {
                   onContextMenu={(e) => menu(e, c)}
                   title={`${c.short} · ${c.author} <${c.email}>\n${new Date(c.time * 1000).toLocaleString(locale())}\n\n${c.message}`}
                 >
-                  <span
-                    class="history-dot"
-                    classList={{ unpushed: c.unpushed }}
-                    title={c.unpushed ? t("history.unpushed") : undefined}
-                  />
+                  <Show
+                    when={graph()}
+                    fallback={
+                      <span
+                        class="history-dot"
+                        classList={{ unpushed: c.unpushed }}
+                        title={c.unpushed ? t("history.unpushed") : undefined}
+                      />
+                    }
+                  >
+                    {(g) => (
+                      <GraphCell
+                        row={g().rows[i()]}
+                        width={g().width}
+                        unpushed={c.unpushed}
+                        merge={c.parents.length > 1}
+                      />
+                    )}
+                  </Show>
                   <span class="history-summary">{c.summary}</span>
                   <For each={c.refs}>
                     {(r) => (

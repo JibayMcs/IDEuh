@@ -31,7 +31,7 @@ export interface Settings {
   plugins: { disabled: string[] };
   security: { bypassPermissions: boolean };
   /** Messages de commit générés par Claude : modèle et consignes. */
-  git: { commitModel: string; commitPrompt: string };
+  git: { commitModel: string; commitPrompt: string; autoFetchMinutes: number };
   /** Tâches parallèles : vérification automatique et réparation par l'agent. */
   tasks: {
     autoVerify: boolean;
@@ -89,7 +89,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   keys: {},
   plugins: { disabled: [] },
   security: { bypassPermissions: false },
-  git: { commitModel: "sonnet", commitPrompt: "" },
+  git: { commitModel: "sonnet", commitPrompt: "", autoFetchMinutes: 10 },
   tasks: {
     autoVerify: true,
     autoRepair: true,

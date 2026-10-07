@@ -63,7 +63,7 @@ fn git_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<String> {
         .stdout)
 }
 
-fn workdir(root: &Path) -> Result<PathBuf> {
+pub(crate) fn workdir(root: &Path) -> Result<PathBuf> {
     let repo = Repository::open(root)?;
     Ok(repo.workdir().unwrap_or(root).to_path_buf())
 }
@@ -488,6 +488,27 @@ pub async fn git_pull(root: String, app: AppHandle) -> Result<String> {
 pub async fn git_fetch(root: String, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     blocking(move || git(&workdir(&root)?, &["fetch", "--all", "--prune"], NETWORK_TIMEOUT).map(|_| ())).await
+}
+
+/// Récupération en arrière-plan : sans aucune demande (mot de passe, phrase de passe SSH,
+/// hôte inconnu), délai court. Renvoie false si le dépôt n'a pas de dépôt distant.
+#[tauri::command]
+pub async fn git_fetch_background(root: String, app: AppHandle) -> Result<bool> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        let workdir = workdir(&root)?;
+        if git(&workdir, &["remote"], LOCAL_TIMEOUT)?.trim().is_empty() {
+            return Ok(false);
+        }
+        let mut cmd = git_cmd(&workdir);
+        cmd.args(["fetch", "--all", "--prune", "--quiet"]);
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15");
+        }
+        Run::new("git fetch", Duration::from_secs(120)).exec(cmd)?;
+        Ok(true)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------

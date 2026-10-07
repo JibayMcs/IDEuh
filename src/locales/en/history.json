@@ -21,5 +21,8 @@
   "tagFormHint": "Enter: create · Escape: cancel",
   "pushTag": "Push tag {name}",
   "deleteTag": "Delete tag {name}…",
-  "fileHistoryMenu": "File history"
+  "fileHistoryMenu": "File history",
+  "allBranches": "All branches",
+  "rebaseFromHere": "Interactive rebase down to this commit…",
+  "rebaseMerges": "Interactive rebase: not possible across a merge"
 }

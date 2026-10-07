@@ -21,5 +21,8 @@
   "tagFormHint": "Entrée : créer · Échap : annuler",
   "pushTag": "Pousser le tag {name}",
   "deleteTag": "Supprimer le tag {name}…",
-  "fileHistoryMenu": "Historique du fichier"
+  "fileHistoryMenu": "Historique du fichier",
+  "allBranches": "Toutes les branches",
+  "rebaseFromHere": "Rebase interactif jusqu'à ce commit…",
+  "rebaseMerges": "Rebase interactif : impossible à travers une fusion"
 }

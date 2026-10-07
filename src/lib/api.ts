@@ -524,6 +524,18 @@ export interface IndexStatus {
   symbols: number;
 }
 
+export type RebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
+
+export interface RebaseStep {
+  action: RebaseAction;
+  id: string;
+  /** Nouveau message (reword). */
+  message?: string;
+}
+
+/** Fin d'un rebase : terminé, ou arrêté sur un conflit. */
+export type RebaseOutcome = "done" | { stopped: { message: string } };
+
 export const api = {
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
@@ -577,6 +589,7 @@ export const api = {
   gitPush: (root: string, force = false) => invoke<string>("git_push", { root, force }),
   gitPull: (root: string) => invoke<string>("git_pull", { root }),
   gitFetch: (root: string) => invoke<void>("git_fetch", { root }),
+  gitFetchBackground: (root: string) => invoke<boolean>("git_fetch_background", { root }),
   gitCheckout: (root: string, name: string, remote: boolean) => invoke<void>("git_checkout", { root, name, remote }),
   gitBranchCreate: (root: string, name: string, start: string | null, checkout: boolean) =>
     invoke<void>("git_branch_create", { root, name, start, checkout }),
@@ -592,6 +605,9 @@ export const api = {
   gitTagDelete: (root: string, name: string) => invoke<void>("git_tag_delete", { root, name }),
   gitTagPush: (root: string, name: string) => invoke<void>("git_tag_push", { root, name }),
   gitAbort: (root: string, operation: string) => invoke<void>("git_abort", { root, operation }),
+  gitContinue: (root: string, operation: string) => invoke<RebaseOutcome>("git_continue", { root, operation }),
+  gitRebaseInteractive: (root: string, base: string | null, steps: RebaseStep[]) =>
+    invoke<RebaseOutcome>("git_rebase_interactive", { root, base, steps }),
   gitStashPush: (root: string, message: string, includeUntracked: boolean) =>
     invoke<void>("git_stash_push", { root, message, includeUntracked }),
   gitStashAction: (root: string, index: number, action: "apply" | "pop" | "drop") =>

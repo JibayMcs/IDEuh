@@ -11,6 +11,7 @@ import {
   generating,
   gitBusy,
   isChecked,
+  continueOperation,
   operationBanner,
   rollback,
   setAmend,
@@ -110,6 +111,14 @@ export function Changes() {
             <div class="banner changes-banner">
               <span>{operationBanner(op())}</span>
               <Show when={op() !== "bisect"}>
+                <button
+                  class="primary"
+                  disabled={state.git.changes.some((c) => c.kind === "conflicted")}
+                  title={t("git.continue.title")}
+                  onClick={() => void continueOperation()}
+                >
+                  {t("git.continue.button")}
+                </button>
                 <button onClick={() => void abortOperation()}>{t("git.abort.button")}</button>
               </Show>
             </div>

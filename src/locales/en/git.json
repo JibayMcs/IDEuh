@@ -19,7 +19,9 @@
     "stash": "Stashing…",
     "applying": "Applying…",
     "cherryPick": "Cherry-pick…",
-    "tag": "Tag…"
+    "tag": "Tag…",
+    "rebase": "Rebasing…",
+    "continue": "Continuing…"
   },
   "kinds": {
     "modified": "modified",
@@ -201,5 +203,31 @@
     "excludedHint": "Block excluded from the next commit (click to include it)",
     "partial_one": "Partial commit: {count} block excluded",
     "partial_other": "Partial commit: {count} blocks excluded"
+  },
+  "autoFetch": {
+    "last": "Last fetch: {when}",
+    "failed": "Last automatic fetch failed: {error}"
+  },
+  "continue": {
+    "button": "Continue",
+    "title": "Resume once conflicts are resolved and files marked resolved",
+    "done": "{op}: done."
+  },
+  "rebase": {
+    "done": "Rebase complete.",
+    "title": "Interactive rebase ({count} commits)",
+    "hint": "Oldest (top) to newest. Uncommitted changes are stashed then restored.",
+    "pushedWarning": "Some of these commits are already pushed: you will have to force push, which rewrites the remote history.",
+    "up": "Earlier",
+    "down": "Later",
+    "invalid": "The first kept commit cannot be squashed into a previous one, and a reworded message cannot be empty.",
+    "start": "Start rebase",
+    "actions": {
+      "pick": "Pick",
+      "reword": "Reword",
+      "squash": "Squash (messages combined)",
+      "fixup": "Fixup (keep previous message)",
+      "drop": "Drop"
+    }
   }
 }

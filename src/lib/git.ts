@@ -4,10 +4,11 @@
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, basename, type Hunk } from "./api";
+import { api, basename, type Hunk, type RebaseOutcome, type RebaseStep } from "./api";
 import { docState } from "./documents";
 import { t } from "./i18n";
 import { refreshGit } from "./project";
+import { settings } from "./settings";
 import { gitRoot, notify, reportError, state } from "./store";
 
 // ---------------------------------------------------------------------------
@@ -237,9 +238,41 @@ export const pull = () =>
 export const fetchAll = () =>
   op(
     t("git.busy.fetch"),
-    (root) => api.gitFetch(root),
+    async (root) => {
+      await api.gitFetch(root);
+      lastFetch = Date.now();
+      setAutoFetch({ at: Date.now(), error: null });
+    },
     () => t("git.remote.fetchDone"),
   );
+
+// ---------------------------------------------------------------------------
+// Récupération automatique (`[git] auto_fetch_minutes`)
+// ---------------------------------------------------------------------------
+
+/** Dernière récupération (automatique ou non) et erreur éventuelle (menu Git). */
+export const [autoFetch, setAutoFetch] = createStore<{ at: number | null; error: string | null }>({
+  at: null,
+  error: null,
+});
+let lastFetch = Date.now();
+
+/**
+ * Toutes les minutes : si le délai réglé est écoulé, `git fetch` silencieux (jamais de
+ * demande de mot de passe). Les références distantes changent, le watcher met à jour ↓N.
+ */
+async function backgroundFetch() {
+  const minutes = settings.git.autoFetchMinutes;
+  const root = gitRoot();
+  if (!minutes || !root || !state.git.isRepo || gitBusy() || Date.now() - lastFetch < minutes * 60_000) return;
+  lastFetch = Date.now();
+  try {
+    if (await api.gitFetchBackground(root)) setAutoFetch({ at: Date.now(), error: null });
+  } catch (e) {
+    setAutoFetch({ at: Date.now(), error: String(e) });
+  }
+}
+setInterval(() => void backgroundFetch(), 60_000);
 
 // ---------------------------------------------------------------------------
 // Branches
@@ -399,6 +432,32 @@ export const pushTag = (name: string) =>
     (root) => api.gitTagPush(root, name),
     () => t("git.tag.pushed", { name }),
   );
+
+/** Arrêt sur conflit : la suite se fait depuis le panneau Changes (Continuer / Abandonner). */
+function reportOutcome(outcome: RebaseOutcome | undefined, done: string) {
+  if (!outcome) return;
+  if (outcome === "done") notify(done, "info");
+  else
+    notify(
+      [t("git.conflictsToResolve", { view: t("common.views.changes") }), outcome.stopped.message]
+        .filter(Boolean)
+        .join("\n"),
+    );
+}
+
+/** Rebase interactif des commits choisis (du plus ancien au plus récent) sur `base`. */
+export async function rebaseInteractive(base: string | null, steps: RebaseStep[]) {
+  const outcome = await op(t("git.busy.rebase"), (root) => api.gitRebaseInteractive(root, base, steps));
+  reportOutcome(outcome, t("git.rebase.done"));
+}
+
+/** Reprend l'opération arrêtée, une fois les conflits résolus. */
+export async function continueOperation() {
+  const operation = state.git.operation;
+  if (!operation || !OPERATIONS.includes(operation)) return;
+  const outcome = await op(t("git.busy.continue"), (root) => api.gitContinue(root, operation));
+  reportOutcome(outcome, t("git.continue.done", { op: operationLabel(operation) }));
+}
 
 /** Opérations abandonnables ; libellés dans git.operations.* et git.banner.*. */
 const OPERATIONS = ["merge", "rebase", "cherry-pick", "revert"];
