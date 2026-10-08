@@ -80,6 +80,11 @@ struct Changed {
     graph_id: i64,
 }
 
+/// Prévient l'interface qu'un graphe a changé (elle le recharge).
+pub(crate) fn emit_changed(app: &AppHandle, id: i64) {
+    let _ = app.emit("graph:changed", Changed { graph_id: id });
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Activity {
@@ -272,6 +277,8 @@ mod nodes;
 use nodes::{node_of, run_node};
 
 pub use agent::cleanup_logs;
+pub(crate) use agent::node_log;
+pub(crate) use interact::{FixRequest, fix, instruct};
 
 // ---------------------------------------------------------------------------
 // Boucle d'ordonnancement
@@ -605,23 +612,23 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 }
 
 /// Pause : plus aucun nœud ne démarre ; les agents en cours finissent leur tour.
+pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
+    if let Some(runner) = existing_runner(root, id) {
+        runner.stop.store(true, Ordering::SeqCst);
+        runner.quota_paused.store(false, Ordering::SeqCst);
+    }
+    set_status(
+        &open_db(root)?,
+        id,
+        GraphStatus::Paused,
+        Some("En pause : aucun nouveau tour d'agent ne démarre."),
+    )
+}
+
 #[tauri::command]
 pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
-    let r = root.clone();
-    blocking(move || {
-        if let Some(runner) = existing_runner(&r, id) {
-            runner.stop.store(true, Ordering::SeqCst);
-            runner.quota_paused.store(false, Ordering::SeqCst);
-        }
-        set_status(
-            &open_db(&r)?,
-            id,
-            GraphStatus::Paused,
-            Some("En pause : aucun nouveau tour d'agent ne démarre."),
-        )
-    })
-    .await?;
+    blocking(move || pause(&root, id)).await?;
     let _ = app.emit("graph:changed", Changed { graph_id: id });
     Ok(())
 }
@@ -663,41 +670,42 @@ crate::sql_enum::sql_enum! {
     }
 }
 
+/// Décision sur un nœud arrêté (refusée si le nœud tourne encore).
+pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<()> {
+    if existing_runner(root, id).is_some_and(|run| run.active.lock().unwrap().contains(node)) {
+        return Err(Error::msg("ce nœud est en cours d'exécution"));
+    }
+    let db = open_db(root)?;
+    let graph = load_graph(&db, id)?;
+    let n = node_of(&graph, node)?;
+    let state = match action {
+        NodeAction::Retry => {
+            if let Some(t) = &n.task_id {
+                crate::tasks::set_attempts(&db, t, 0, false)?;
+            }
+            db.execute(
+                "UPDATE graph_nodes SET attempts = 0 WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, node],
+            )
+            .map_err(sql)?;
+            NodeState::Ready
+        }
+        NodeAction::Done => NodeState::Merged,
+        NodeAction::Skip => NodeState::Skipped,
+        NodeAction::Reject => NodeState::Failed,
+    };
+    db.execute(
+        "UPDATE graph_nodes SET state = ?1, message = NULL WHERE graph_id = ?2 AND node_id = ?3",
+        params![state, id, node],
+    )
+    .map_err(sql)?;
+    log_event(&db, id, Some(node), action.as_str(), "décision de l'utilisateur")
+}
+
 #[tauri::command]
 pub async fn graph_node_action(root: String, id: i64, node: String, action: NodeAction, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
-    let r = root.clone();
-    blocking(move || {
-        if existing_runner(&r, id).is_some_and(|run| run.active.lock().unwrap().contains(&node)) {
-            return Err(Error::msg("ce nœud est en cours d'exécution"));
-        }
-        let db = open_db(&r)?;
-        let graph = load_graph(&db, id)?;
-        let n = node_of(&graph, &node)?;
-        let state = match action {
-            NodeAction::Retry => {
-                if let Some(t) = &n.task_id {
-                    crate::tasks::set_attempts(&db, t, 0, false)?;
-                }
-                db.execute(
-                    "UPDATE graph_nodes SET attempts = 0 WHERE graph_id = ?1 AND node_id = ?2",
-                    params![id, node],
-                )
-                .map_err(sql)?;
-                NodeState::Ready
-            }
-            NodeAction::Done => NodeState::Merged,
-            NodeAction::Skip => NodeState::Skipped,
-            NodeAction::Reject => NodeState::Failed,
-        };
-        db.execute(
-            "UPDATE graph_nodes SET state = ?1, message = NULL WHERE graph_id = ?2 AND node_id = ?3",
-            params![state, id, node],
-        )
-        .map_err(sql)?;
-        log_event(&db, id, Some(&node), action.as_str(), "décision de l'utilisateur")
-    })
-    .await?;
+    blocking(move || node_action(&root, id, &node, action)).await?;
     let _ = app.emit("graph:changed", Changed { graph_id: id });
     Ok(())
 }

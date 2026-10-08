@@ -80,26 +80,8 @@ fn rules(root: &Path) -> String {
         .join("\n\n")
 }
 
-fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option<(&Plan, &str)>) -> String {
-    let gates = crate::gates::load(root)
-        .map(|c| {
-            c.gates
-                .iter()
-                .filter(|g| g.enabled)
-                .map(|g| format!("- {} : `{}`", g.name, g.command))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    let mut p = format!(
-        "Tu es le Planner d'IDEuh. Tu découpes des objectifs en un graphe de tâches exécutées par \
-des agents Claude en parallèle, chacun dans sa propre branche Git et son propre worktree ; les \
-tâches terminées sont fusionnées une à une dans une branche d'intégration, puis vérifiées. Explore \
-le dépôt (dossier courant) en lecture seule (Read, Grep, Glob) avant de planifier.
-
-Règles du découpage :
-- Au plus {max_tasks} tâches. Chacune est réalisable par un agent seul, de bout en bout, et \
-vérifiable ; ni trop grosse (un agent s'y perdrait) ni trop fine (chaque tâche coûte un worktree et \
+/// Règles de découpage d'un graphe, communes au Planner et au MCP d'IDEuh (mcp.rs).
+pub(crate) const GRAPH_RULES: &str = "- Chaque tâche est réalisable par un agent seul, de bout en bout, et vérifiable ; ni trop grosse (un agent s'y perdrait) ni trop fine (chaque tâche coûte un worktree et \
 une intégration).
 - Maximise le parallélisme : une dépendance (`depends`) seulement si la tâche a réellement besoin \
 du résultat d'une autre (elle partira de l'état intégré de ses dépendances).
@@ -125,7 +107,28 @@ d'un service, compte) est un nœud `human` (`goal` : ce que l'utilisateur doit f
 partie de la consigne d'un agent. Si l'utilisateur veut un document que des agents rédigent, fais-le \
 écrire dans le dépôt (par exemple `docs/`), qu'il recopiera ensuite.
 - `risk` : `high` si la tâche touche des zones sensibles ou mal couvertes par les tests.
-- Identifiants courts (`t1`, `t2`…). Titres et consignes en français, comme ces objectifs.
+- Identifiants courts (`t1`, `t2`…). Titres et consignes dans la langue des objectifs.";
+
+fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option<(&Plan, &str)>) -> String {
+    let gates = crate::gates::load(root)
+        .map(|c| {
+            c.gates
+                .iter()
+                .filter(|g| g.enabled)
+                .map(|g| format!("- {} : `{}`", g.name, g.command))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let mut p = format!(
+        "Tu es le Planner d'IDEuh. Tu découpes des objectifs en un graphe de tâches exécutées par \
+des agents Claude en parallèle, chacun dans sa propre branche Git et son propre worktree ; les \
+tâches terminées sont fusionnées une à une dans une branche d'intégration, puis vérifiées. Explore \
+le dépôt (dossier courant) en lecture seule (Read, Grep, Glob) avant de planifier.
+
+Règles du découpage :
+- Au plus {max_tasks} tâches.
+{GRAPH_RULES}
 
 ## Objectifs
 {objective}

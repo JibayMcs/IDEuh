@@ -7,6 +7,11 @@ fn main() {
         ideuh_lib::hook_relay();
         return;
     }
+    // Serveur MCP des conversations (`ideuh --mcp`) : relaie les appels d'outils à l'application.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        ideuh_lib::mcp_serve();
+        return;
+    }
     // Installation d'un langage en console : `ideuh --install php`.
     if std::env::args().nth(1).as_deref() == Some("--install") {
         let lang = std::env::args().nth(2).unwrap_or_default();

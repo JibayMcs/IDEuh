@@ -718,6 +718,7 @@ export const api = {
     id: number,
     nodes: (PlannedTask & { model: string | null; x: number | null; y: number | null })[],
   ) => invoke<Planned>("graph_save", { root, id, nodes }),
+  mcpReply: (id: number, ok: boolean, message: string) => invoke<void>("mcp_reply", { id, ok, message }),
   graphPositions: (root: string, id: number, positions: [string, number | null, number | null][]) =>
     invoke<void>("graph_positions", { root, id, positions }),
   graphRename: (root: string, id: number, title: string, objective: string) =>

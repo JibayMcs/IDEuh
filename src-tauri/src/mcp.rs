@@ -1,0 +1,848 @@
+//! MCP d'IDEuh : depuis une conversation, Claude construit, lance et mène les graphes de
+//! l'orchestrateur, avec tout le contexte de la discussion.
+//!
+//! `ideuh --mcp` est un serveur MCP (stdio) branché par `--mcp-config` sur les conversations
+//! lancées par IDEuh, et seulement elles (pas les agents des tâches). Il relaie chaque appel
+//! d'outil à l'IDEuh ouvert par le socket local des hooks (hooks.rs) ; l'application l'exécute
+//! avec les fonctions de l'interface, qui se met donc à jour en direct. Lancer un graphe et
+//! fusionner le run demandent une confirmation à l'utilisateur.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::error::{Error, Result};
+use crate::orchestrator::{GraphConfig, NodeEdit, Plan, PlannedTask, load_graph, save_graph, validate};
+use crate::orchestrator::{GraphStatus, NodeState, store};
+use crate::scheduler::NodeAction;
+use crate::settings::SettingsState;
+use crate::tasks::open_db;
+
+/// Projet de la conversation, passé au serveur par `--mcp-config`.
+const PROJECT_ENV: &str = "IDEUH_PROJECT";
+/// Réponse de l'utilisateur à une confirmation, ou fusion menée par l'interface.
+const ASK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Attente maximale de `graph_wait`.
+const WAIT_MAX: u64 = 15 * 60;
+/// Sorties des nœuds (rapports) au-delà : tronquées dans `graph_get`.
+const OUTPUT_CHARS: usize = 6_000;
+
+// ---------------------------------------------------------------------------
+// Configuration passée à Claude
+// ---------------------------------------------------------------------------
+
+/// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
+/// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
+pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
+    let socket = app.try_state::<crate::hooks::HookSocket>()?;
+    let exe = std::env::current_exe().ok()?;
+    let mut env = json!({
+        PROJECT_ENV: root.to_string_lossy(),
+        crate::hooks::SOCKET_ENV: socket.0.to_string_lossy(),
+    });
+    if std::env::var_os("APPDIR").is_some()
+        && let Ok(libs) = std::env::var("LD_LIBRARY_PATH")
+    {
+        env["LD_LIBRARY_PATH"] = json!(libs);
+    }
+    let config = json!({
+        "mcpServers": { "ideuh": { "type": "stdio", "command": exe, "args": ["--mcp"], "env": env } }
+    });
+    Some(config.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Serveur stdio (`ideuh --mcp`)
+// ---------------------------------------------------------------------------
+
+const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+fn instructions() -> String {
+    format!(
+        "Outils de l'orchestrateur d'IDEuh, l'éditeur où tourne cette conversation. Un graphe \
+découpe un objectif en nœuds exécutés par des agents en parallèle, chacun dans sa branche et son \
+worktree ; le travail terminé est fusionné une tâche à la fois dans une branche d'intégration (le \
+run), vérifié, puis fusionné dans la branche de l'utilisateur à la fin.
+
+Quand l'utilisateur te demande d'orchestrer un travail :
+1. Explore le dépôt si besoin, puis crée un brouillon (graph_create) avec tous les nœuds. Il \
+s'ouvre dans l'éditeur de graphe de l'utilisateur. Corrige les problèmes renvoyés (`errors`) avec \
+graph_update_nodes jusqu'à ce qu'il n'y en ait plus, et présente le plan en quelques lignes.
+2. Lance-le (graph_run) : l'utilisateur confirme dans IDEuh ; un refus n'est pas une erreur à \
+contourner, demande-lui ce qu'il veut changer.
+3. Suis l'avancement avec graph_wait (il rend la main quand un nœud attend une décision, quand le \
+graphe s'arrête, ou au bout du délai). Un nœud `blocked` ou `failed` : lis son `message`, sa \
+relecture (`review.findings`, numérotés) ou son journal (node_log), puis node_fix (corriger des \
+points, en écarter d'autres avec une raison, consigne libre), node_instruct (consigne à l'agent \
+d'un nœud agent arrêté) ou node_action (retry, done, skip). N'écarte un point de relecture que s'il \
+est vraiment faux ou hors sujet, et dis-le à l'utilisateur.
+4. Graphe terminé : résume ce qui a été fait, puis propose la fusion (run_merge, confirmée par \
+l'utilisateur).
+
+Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
+{}
+
+Un nœud se modifie tant qu'il n'a pas démarré (graphe en brouillon, ou en pause pour ses nœuds \
+en attente). Les modèles des agents : `opus`, `sonnet`, `haiku` (config.agentModel, ou `model` \
+par nœud).",
+        crate::orchestrator::planner::GRAPH_RULES
+    )
+}
+
+fn node_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Nœud du graphe. À la création, `id` et `title` sont obligatoires ; à la modification d'un nœud existant, seuls les champs donnés changent.",
+        "properties": {
+            "id": { "type": "string", "description": "Identifiant court et stable (t1, t2…)." },
+            "title": { "type": "string" },
+            "goal": { "type": "string", "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)." },
+            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "review", "explore", "notify"], "description": "agent par défaut." },
+            "command": { "type": "string", "description": "Commande d'un nœud shell." },
+            "depends": { "type": "array", "items": { "type": "string" }, "description": "Identifiants des nœuds dont celui-ci a besoin." },
+            "paths": { "type": "array", "items": { "type": "string" }, "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt." },
+            "locks": { "type": "array", "items": { "type": "object", "properties": {
+                "pattern": { "type": "string" },
+                "mode": { "type": "string", "enum": ["exclusive", "shared"] }
+            }, "required": ["pattern", "mode"] } },
+            "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Critères d'acceptation vérifiables." },
+            "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud." },
+            "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
+            "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe)." }
+        },
+        "required": ["id"]
+    })
+}
+
+fn config_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Réglages d'exécution (seuls les champs donnés changent).",
+        "properties": {
+            "agentModel": { "type": "string", "description": "Modèle des agents : opus, sonnet, haiku." },
+            "parallelism": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Tâches menées de front." },
+            "autonomy": { "type": "string", "enum": ["auto", "edits", "bypass"], "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)." },
+            "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota Claude (0 = jamais)." }
+        }
+    })
+}
+
+fn tools() -> Value {
+    let graph_id = json!({ "type": "integer", "description": "Identifiant du graphe." });
+    let node_id = json!({ "type": "string", "description": "Identifiant du nœud." });
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": { "type": "object", "properties": properties, "required": required },
+        })
+    };
+    json!([
+        tool(
+            "graph_list",
+            "Graphes du projet : identifiant, titre, état, avancement, coût.",
+            json!({}),
+            &[]
+        ),
+        tool(
+            "graph_get",
+            "Graphe complet : réglages, nœuds (état, consigne, dépendances, message, relecture numérotée, rapport) et problèmes du plan.",
+            json!({ "graphId": graph_id }),
+            &["graphId"],
+        ),
+        tool(
+            "graph_create",
+            "Crée un graphe en brouillon (ouvert dans l'éditeur de l'utilisateur) avec ses nœuds. Renvoie le graphe et les problèmes du plan à corriger.",
+            json!({
+                "title": { "type": "string", "description": "Titre court." },
+                "objective": { "type": "string", "description": "Objectif du graphe, en quelques phrases." },
+                "nodes": { "type": "array", "items": node_schema() },
+                "config": config_schema(),
+            }),
+            &["title", "objective", "nodes"],
+        ),
+        tool(
+            "graph_update_nodes",
+            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Seuls les nœuds pas encore démarrés se modifient. Renvoie le graphe et les problèmes du plan.",
+            json!({
+                "graphId": graph_id,
+                "upsert": { "type": "array", "items": node_schema() },
+                "remove": { "type": "array", "items": { "type": "string" }, "description": "Nœuds à supprimer (retirés aussi des dépendances des autres)." },
+            }),
+            &["graphId"],
+        ),
+        tool(
+            "graph_update",
+            "Change le titre, l'objectif ou les réglages d'exécution d'un graphe.",
+            json!({
+                "graphId": graph_id,
+                "title": { "type": "string" },
+                "objective": { "type": "string" },
+                "config": config_schema(),
+            }),
+            &["graphId"],
+        ),
+        tool(
+            "graph_run",
+            "Lance (ou relance après une pause) un graphe sans problème de plan. L'utilisateur confirme dans IDEuh.",
+            json!({ "graphId": graph_id }),
+            &["graphId"],
+        ),
+        tool(
+            "graph_pause",
+            "Met un graphe en pause : plus aucun nœud ne démarre, les agents en cours finissent leur tour.",
+            json!({ "graphId": graph_id }),
+            &["graphId"],
+        ),
+        tool(
+            "graph_wait",
+            "Attend qu'un nœud ait besoin d'une décision (blocked, failed), que le graphe s'arrête (terminé, en pause, annulé) ou que le délai passe, puis renvoie l'état des nœuds. Rend la main tout de suite si c'est déjà le cas.",
+            json!({
+                "graphId": graph_id,
+                "timeoutSeconds": { "type": "integer", "minimum": 10, "maximum": WAIT_MAX, "description": "Délai maximal (300 par défaut)." },
+            }),
+            &["graphId"],
+        ),
+        tool(
+            "node_log",
+            "Journal de l'agent d'un nœud : outils appelés, messages, fins de tour (les dernières étapes).",
+            json!({
+                "graphId": graph_id,
+                "nodeId": node_id,
+                "limit": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Étapes (60 par défaut)." },
+            }),
+            &["graphId", "nodeId"],
+        ),
+        tool(
+            "node_fix",
+            "Nœud arrêté (relecture, vérification, commande, validation…) : un nœud de correction part avec les points choisis et la consigne, puis le nœud se relance. Les points écartés ne seront plus relevés par les relectures suivantes.",
+            json!({
+                "graphId": graph_id,
+                "nodeId": node_id,
+                "fix": { "type": "array", "items": { "type": "integer" }, "description": "Numéros des points de relecture à corriger (review.findings[].index)." },
+                "dismiss": { "type": "array", "items": { "type": "object", "properties": {
+                    "index": { "type": "integer" },
+                    "reason": { "type": "string" }
+                }, "required": ["index", "reason"] }, "description": "Points écartés, avec leur raison." },
+                "instruction": { "type": "string", "description": "Consigne libre pour la correction." },
+            }),
+            &["graphId", "nodeId"],
+        ),
+        tool(
+            "node_instruct",
+            "Agent d'un nœud arrêté : il reprend sa session avec cette consigne.",
+            json!({ "graphId": graph_id, "nodeId": node_id, "text": { "type": "string" } }),
+            &["graphId", "nodeId", "text"],
+        ),
+        tool(
+            "node_action",
+            "Décision sur un nœud arrêté : retry (nouvelle série de tentatives), done (fait ou validé à la main), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués).",
+            json!({
+                "graphId": graph_id,
+                "nodeId": node_id,
+                "action": { "type": "string", "enum": ["retry", "done", "skip", "reject"] },
+            }),
+            &["graphId", "nodeId", "action"],
+        ),
+        tool(
+            "run_status",
+            "Run d'intégration ouvert : branche, branche cible, tâches intégrées ou en file, résultats des vérifications.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "run_merge",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises).",
+            json!({ "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." } }),
+            &[],
+        ),
+    ])
+}
+
+/// Point d'entrée de `ideuh --mcp`.
+pub fn serve() {
+    let out = std::sync::Arc::new(Mutex::new(std::io::stdout()));
+    let send = |out: &Mutex<std::io::Stdout>, msg: Value| {
+        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(out, "{msg}");
+        let _ = out.flush();
+    };
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = msg.get("id").cloned() else {
+            continue; // notification
+        };
+        let method = msg["method"].as_str().unwrap_or("");
+        let reply = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        match method {
+            "initialize" => {
+                let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
+                let version = PROTOCOL_VERSIONS
+                    .iter()
+                    .find(|v| **v == asked)
+                    .unwrap_or(&PROTOCOL_VERSIONS[0]);
+                send(
+                    &out,
+                    reply(json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "ideuh", "version": env!("CARGO_PKG_VERSION") },
+                        "instructions": instructions(),
+                    })),
+                );
+            }
+            "ping" => send(&out, reply(json!({}))),
+            "tools/list" => send(&out, reply(json!({ "tools": tools() }))),
+            "tools/call" => {
+                // Un appel peut durer (confirmation, attente) : les autres messages continuent.
+                let out = out.clone();
+                let params = msg["params"].clone();
+                std::thread::spawn(move || {
+                    let tool = params["name"].as_str().unwrap_or("").to_string();
+                    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                    let (text, is_error) = match relay(&tool, args) {
+                        Ok(Value::String(s)) => (s, false),
+                        Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
+                        Err(e) => (e, true),
+                    };
+                    send(
+                        &out,
+                        json!({ "jsonrpc": "2.0", "id": id, "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": is_error,
+                        }}),
+                    );
+                });
+            }
+            _ => send(
+                &out,
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("méthode inconnue : {method}") } }),
+            ),
+        }
+    }
+}
+
+/// Transmet un appel d'outil à IDEuh et attend sa réponse.
+fn relay(tool: &str, args: Value) -> std::result::Result<Value, String> {
+    let (Some(socket), Ok(root)) = (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) else {
+        return Err("serveur MCP d'IDEuh mal configuré (socket ou projet absent)".into());
+    };
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|_| "IDEuh n'est plus ouvert : impossible de joindre l'éditeur".to_string())?;
+    let _ = stream.set_read_timeout(Some(ASK_TIMEOUT + Duration::from_secs(60)));
+    let request = json!({ "mcp": { "root": root, "tool": tool, "args": args } });
+    writeln!(stream, "{request}").map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut line)
+        .map_err(|e| format!("pas de réponse d'IDEuh : {e}"))?;
+    let reply: Value = serde_json::from_str(&line).map_err(|_| "réponse d'IDEuh illisible".to_string())?;
+    match reply.get("error").and_then(Value::as_str) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(reply.get("ok").cloned().unwrap_or(Value::Null)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Côté application : exécution des outils
+// ---------------------------------------------------------------------------
+
+/// Appel d'outil reçu sur le socket des hooks.
+#[derive(Deserialize)]
+pub struct Call {
+    pub root: String,
+    pub tool: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+/// Exécute l'appel et écrit la réponse sur le socket.
+pub fn answer(app: &AppHandle, call: Call, mut stream: UnixStream) {
+    let reply = match call_tool(app, &call) {
+        Ok(v) => json!({ "ok": v }),
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    let _ = writeln!(stream, "{reply}");
+}
+
+fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
+    let root = crate::guard::check(app, &call.root)?;
+    let root = root.as_path();
+    let a = &call.args;
+    let graph = || a["graphId"].as_i64().ok_or_else(|| Error::msg("graphId manquant"));
+    let node = || {
+        a["nodeId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::msg("nodeId manquant"))
+    };
+    match call.tool.as_str() {
+        "graph_list" => Ok(serde_json::to_value(store::list_graphs(root)?)?),
+        "graph_get" => view(root, graph()?),
+        "graph_create" => create(app, root, a),
+        "graph_update_nodes" => {
+            let id = graph()?;
+            let upsert = a["upsert"].as_array().cloned().unwrap_or_default();
+            let remove: Vec<String> = serde_json::from_value(a["remove"].clone()).unwrap_or_default();
+            update_nodes(root, id, &upsert, &remove)?;
+            changed(app, id);
+            view(root, id)
+        }
+        "graph_update" => {
+            let id = graph()?;
+            update(root, id, a)?;
+            changed(app, id);
+            view(root, id)
+        }
+        "graph_run" => run(app, root, graph()?),
+        "graph_pause" => {
+            let id = graph()?;
+            crate::scheduler::pause(root, id)?;
+            changed(app, id);
+            Ok(json!("Graphe en pause : aucun nouveau nœud ne démarre."))
+        }
+        "graph_wait" => wait(root, graph()?, a["timeoutSeconds"].as_u64().unwrap_or(300)),
+        "node_log" => {
+            let limit = a["limit"].as_u64().unwrap_or(60).clamp(1, 300) as usize;
+            let log = crate::scheduler::node_log(root, graph()?, &node()?, limit)?;
+            Ok(json!(
+                log.iter()
+                    .map(|e| format!("[{}] {}", e.kind, e.text))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ))
+        }
+        "node_fix" => {
+            let id = graph()?;
+            let request = crate::scheduler::FixRequest {
+                findings: serde_json::from_value(a["fix"].clone()).unwrap_or_default(),
+                dismiss: a["dismiss"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| Some((d["index"].as_u64()? as usize, d["reason"].as_str()?.to_string())))
+                    .collect(),
+                instruction: a["instruction"].as_str().unwrap_or("").to_string(),
+            };
+            let created = crate::scheduler::fix(root, id, &node()?, &request)?;
+            changed(app, id);
+            Ok(json!(match created {
+                Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
+                None => "Points écartés ; le nœud se relance.".to_string(),
+            }))
+        }
+        "node_instruct" => {
+            let id = graph()?;
+            crate::scheduler::instruct(root, id, &node()?, a["text"].as_str().unwrap_or(""))?;
+            changed(app, id);
+            Ok(json!("Consigne transmise : l'agent reprend sa session avec."))
+        }
+        "node_action" => {
+            let id = graph()?;
+            let action = NodeAction::parse(a["action"].as_str().unwrap_or(""))
+                .ok_or_else(|| Error::msg("action inconnue (retry, done, skip ou reject)"))?;
+            crate::scheduler::node_action(root, id, &node()?, action)?;
+            changed(app, id);
+            Ok(json!(format!("Nœud : {}.", action.as_str())))
+        }
+        "run_status" => Ok(match crate::integration::run_info(root)? {
+            Some(run) => serde_json::to_value(run)?,
+            None => json!("Aucun run ouvert : rien n'a encore été intégré."),
+        }),
+        "run_merge" => merge(app, root, a["cleanup"].as_bool().unwrap_or(true)),
+        other => Err(Error::msg(format!("outil inconnu : {other}"))),
+    }
+}
+
+fn changed(app: &AppHandle, id: i64) {
+    crate::scheduler::emit_changed(app, id);
+}
+
+/// Graphe lisible par Claude : champs vides omis, relecture numérotée, rapports tronqués.
+fn view(root: &Path, id: i64) -> Result<Value> {
+    crate::scheduler::recover(root)?;
+    let graph = load_graph(&open_db(root)?, id)?;
+    let errors = if graph.status.is_editable() {
+        validate(&store::plan_of(&graph))
+    } else {
+        vec![]
+    };
+    let nodes: Vec<Value> = graph
+        .nodes
+        .iter()
+        .map(|n| {
+            let mut v = serde_json::to_value(n).unwrap_or_default();
+            if let Some(o) = v.as_object_mut() {
+                for k in ["x", "y", "taskId"] {
+                    o.remove(k);
+                }
+                if let Some(text) = &n.output
+                    && text.chars().count() > OUTPUT_CHARS
+                {
+                    let cut: String = text.chars().take(OUTPUT_CHARS).collect();
+                    o.insert("output".into(), json!(format!("{cut}\n[… tronqué]")));
+                }
+                if let Some(review) = &n.review {
+                    let findings: Vec<Value> = review
+                        .findings
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let mut f = serde_json::to_value(f).unwrap_or_default();
+                            f["index"] = json!(i);
+                            f
+                        })
+                        .collect();
+                    o.insert(
+                        "review".into(),
+                        json!({ "verdict": review.verdict, "summary": review.summary, "findings": findings }),
+                    );
+                }
+            }
+            prune(v)
+        })
+        .collect();
+    Ok(prune(json!({
+        "id": graph.id,
+        "title": graph.title,
+        "objective": graph.objective,
+        "status": graph.status,
+        "message": graph.message,
+        "config": graph.config,
+        "errors": errors,
+        "dismissed": graph.dismissed,
+        "nodes": nodes,
+    })))
+}
+
+/// Retire les champs nuls ou vides (moins de jetons pour Claude).
+fn prune(v: Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .filter(|(_, v)| match v {
+                    Value::Null => false,
+                    Value::Array(a) => !a.is_empty(),
+                    Value::String(s) => !s.is_empty(),
+                    _ => true,
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Réglages : ceux donnés remplacent les actuels.
+fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
+    let mut v = serde_json::to_value(current)?;
+    if let (Some(base), Some(patch)) = (v.as_object_mut(), patch.as_object()) {
+        for (k, val) in patch {
+            if ["agentModel", "parallelism", "autonomy", "pauseAt"].contains(&k.as_str()) {
+                base.insert(k.clone(), val.clone());
+            }
+        }
+    }
+    serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))
+}
+
+fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
+    let title = a["title"].as_str().unwrap_or("");
+    let objective = a["objective"].as_str().unwrap_or("");
+    let id = store::create_graph(root, title, objective, &[])?.graph.id;
+    if a["config"].is_object() {
+        store::set_config(root, id, &merged_config(&GraphConfig::default(), &a["config"])?)?;
+    }
+    let nodes = a["nodes"].as_array().cloned().unwrap_or_default();
+    if let Err(e) = update_nodes(root, id, &nodes, &[]) {
+        // Graphe vide inutile : on ne laisse pas de brouillon orphelin.
+        let _ = open_db(root)?.execute("UPDATE graphs SET status = 'deleted' WHERE id = ?1", [id]);
+        return Err(e);
+    }
+    let _ = app.emit("graph:open", json!({ "graphId": id }));
+    changed(app, id);
+    view(root, id)
+}
+
+/// Ajouts, modifications partielles et suppressions de nœuds, enregistrés comme depuis
+/// l'éditeur (mêmes règles : seuls les nœuds pas encore démarrés changent).
+fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Result<()> {
+    let graph = load_graph(&open_db(root)?, id)?;
+    let mut edits: Vec<NodeEdit> = graph
+        .nodes
+        .iter()
+        .filter(|n| !remove.contains(&n.id))
+        .map(|n| NodeEdit {
+            task: n.task.clone(),
+            model: n.model.clone(),
+            executor: n.executor,
+            x: n.x,
+            y: n.y,
+        })
+        .collect();
+    if !remove.is_empty() {
+        for e in &mut edits {
+            e.task.depends.retain(|d| !remove.contains(d));
+        }
+    }
+    for patch in upsert {
+        let Some(node_id) = patch["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(Error::msg("nœud sans identifiant (`id`)"));
+        };
+        let existing = edits.iter_mut().find(|e| e.task.id == node_id);
+        let base = match &existing {
+            Some(e) => serde_json::to_value(&e.task)?,
+            None => json!({ "goal": "", "kind": "agent", "risk": "low" }),
+        };
+        let mut v = base;
+        if let (Some(o), Some(p)) = (v.as_object_mut(), patch.as_object()) {
+            for (k, val) in p {
+                if k != "model" && !val.is_null() {
+                    o.insert(k.clone(), val.clone());
+                }
+            }
+        }
+        let task: PlannedTask =
+            serde_json::from_value(v).map_err(|e| Error::msg(format!("nœud « {node_id} » invalide : {e}")))?;
+        let model = patch["model"].as_str().map(str::to_string);
+        match existing {
+            Some(e) => {
+                e.task = task;
+                if model.is_some() {
+                    e.model = model;
+                }
+            }
+            None => edits.push(NodeEdit {
+                task,
+                model,
+                executor: None,
+                x: None,
+                y: None,
+            }),
+        }
+    }
+    save_graph(root, id, &edits)?;
+    Ok(())
+}
+
+fn update(root: &Path, id: i64, a: &Value) -> Result<()> {
+    let graph = load_graph(&open_db(root)?, id)?;
+    if a["title"].is_string() || a["objective"].is_string() {
+        if !graph.status.is_editable() {
+            return Err(Error::msg("titre et objectif ne changent qu'en brouillon ou en pause"));
+        }
+        store::rename_graph(
+            root,
+            id,
+            a["title"].as_str().unwrap_or(&graph.title),
+            a["objective"].as_str().unwrap_or(&graph.objective),
+        )?;
+    }
+    if a["config"].is_object() {
+        store::set_config(root, id, &merged_config(&graph.config, &a["config"])?)?;
+    }
+    Ok(())
+}
+
+fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
+    let graph = load_graph(&open_db(root)?, id)?;
+    let errors = validate(&Plan {
+        title: graph.title.clone(),
+        summary: graph.summary.clone(),
+        tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
+    });
+    if !errors.is_empty() {
+        return Err(Error::msg(format!(
+            "le plan a des problèmes, à corriger avant de lancer :\n- {}",
+            errors.join("\n- ")
+        )));
+    }
+    if graph.status == GraphStatus::Running {
+        return Ok(json!("Le graphe tourne déjà."));
+    }
+    let (ok, _) = ask_ui(
+        app,
+        "Claude veut lancer un graphe",
+        json!({ "kind": "run", "graphId": id, "title": graph.title, "nodes": graph.nodes.len(),
+                "parallelism": graph.config.parallelism, "autonomy": graph.config.autonomy }),
+    )?;
+    if !ok {
+        return Err(Error::msg(
+            "l'utilisateur a refusé le lancement : demande-lui ce qu'il veut changer",
+        ));
+    }
+    let settings = app.state::<SettingsState>().get();
+    crate::scheduler::start(Some(app.clone()), root, id, &settings)?;
+    changed(app, id);
+    Ok(json!(
+        "Graphe lancé. Suis-le avec graph_wait (il rend la main quand une décision est attendue)."
+    ))
+}
+
+fn merge(app: &AppHandle, root: &Path, cleanup: bool) -> Result<Value> {
+    let run = crate::integration::run_info(root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let (ok, message) = ask_ui(
+        app,
+        "Claude veut fusionner le run",
+        json!({ "kind": "merge", "cleanup": cleanup, "branch": run.branch, "target": run.target }),
+    )?;
+    if ok {
+        Ok(json!(message))
+    } else if message.is_empty() {
+        Err(Error::msg("l'utilisateur a refusé la fusion"))
+    } else {
+        Err(Error::msg(message))
+    }
+}
+
+/// Graphe à l'arrêt, ou nœuds qui attendent une décision.
+fn needs_attention(status: GraphStatus, states: &[(String, NodeState)]) -> bool {
+    status != GraphStatus::Running
+        || states
+            .iter()
+            .any(|(_, s)| matches!(s, NodeState::Blocked | NodeState::Failed))
+}
+
+fn wait(root: &Path, id: i64, timeout: u64) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(timeout.clamp(10, WAIT_MAX));
+    loop {
+        crate::scheduler::recover(root)?;
+        let graph = load_graph(&open_db(root)?, id)?;
+        let states: Vec<(String, NodeState)> = graph.nodes.iter().map(|n| (n.id.clone(), n.state)).collect();
+        let attention = needs_attention(graph.status, &states);
+        if attention || Instant::now() >= deadline {
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for (_, s) in &states {
+                *counts.entry(s.as_str()).or_default() += 1;
+            }
+            let nodes: Vec<Value> = graph
+                .nodes
+                .iter()
+                .map(|n| prune(json!({ "id": n.id, "title": n.title, "state": n.state, "message": n.message })))
+                .collect();
+            return Ok(json!({
+                "status": graph.status,
+                "message": graph.message,
+                "timedOut": !attention,
+                "counts": counts,
+                "nodes": nodes,
+            }));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Confirmations dans l'interface
+// ---------------------------------------------------------------------------
+
+static NEXT_ASK: AtomicU64 = AtomicU64::new(1);
+/// Réponse de l'interface : accord, et message (résultat de la fusion, raison d'un refus).
+type Reply = mpsc::Sender<(bool, String)>;
+static PENDING: LazyLock<Mutex<HashMap<u64, Reply>>> = LazyLock::new(Default::default);
+
+/// Demande à l'interface (confirmation, fusion menée par elle) et attend sa réponse.
+fn ask_ui(app: &AppHandle, alert: &str, mut payload: Value) -> Result<(bool, String)> {
+    let id = NEXT_ASK.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = mpsc::channel();
+    PENDING.lock().unwrap().insert(id, tx);
+    payload["id"] = json!(id);
+    let _ = app.emit("mcp:ask", payload);
+    crate::alerts::alert(app, crate::alerts::AlertKind::Action, "IDEuh", alert);
+    let answer = rx.recv_timeout(ASK_TIMEOUT);
+    PENDING.lock().unwrap().remove(&id);
+    answer.map_err(|_| Error::msg("pas de réponse de l'utilisateur dans IDEuh (15 min)"))
+}
+
+/// Réponse de l'interface à une demande du MCP.
+#[tauri::command]
+pub fn mcp_reply(id: u64, ok: bool, message: String) {
+    if let Some(tx) = PENDING.lock().unwrap().remove(&id) {
+        let _ = tx.send((ok, message));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_are_well_formed() {
+        let tools = tools();
+        let tools = tools.as_array().unwrap();
+        assert_eq!(tools.len(), 14);
+        for t in tools {
+            assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
+            assert_eq!(t["inputSchema"]["type"], "object");
+            for r in t["inputSchema"]["required"].as_array().unwrap() {
+                let r = r.as_str().unwrap();
+                assert!(t["inputSchema"]["properties"][r].is_object(), "{} : {r}", t["name"]);
+            }
+        }
+        assert!(instructions().contains("Maximise le parallélisme"));
+    }
+
+    #[test]
+    fn prunes_empty_fields() {
+        let v = prune(json!({ "a": null, "b": [], "c": "", "d": 0, "e": [1], "f": "x" }));
+        assert_eq!(v, json!({ "d": 0, "e": [1], "f": "x" }));
+    }
+
+    #[test]
+    fn attention_when_blocked_or_stopped() {
+        let s = |st: NodeState| vec![("t1".to_string(), st)];
+        assert!(!needs_attention(GraphStatus::Running, &s(NodeState::Running)));
+        assert!(needs_attention(GraphStatus::Running, &s(NodeState::Blocked)));
+        assert!(needs_attention(GraphStatus::Running, &s(NodeState::Failed)));
+        assert!(needs_attention(GraphStatus::Done, &s(NodeState::Merged)));
+        assert!(needs_attention(GraphStatus::Paused, &s(NodeState::Ready)));
+    }
+
+    #[test]
+    fn nodes_are_created_patched_and_removed() {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        update_nodes(
+            &root,
+            id,
+            &[
+                json!({ "id": "t1", "title": "Explorer", "kind": "explore", "goal": "où ?" }),
+                json!({ "id": "t2", "title": "Faire", "goal": "faire", "depends": ["t1"], "model": "haiku" }),
+                json!({ "id": "t3", "title": "Vérifier", "kind": "check", "depends": ["t2"] }),
+            ],
+            &[],
+        )
+        .unwrap();
+        // Modification partielle : seul le titre change.
+        update_nodes(&root, id, &[json!({ "id": "t2", "title": "Faire mieux" })], &[]).unwrap();
+        let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        let t2 = g.nodes.iter().find(|n| n.id == "t2").unwrap();
+        assert_eq!(
+            (t2.title.as_str(), t2.goal.as_str(), t2.model.as_deref()),
+            ("Faire mieux", "faire", Some("haiku"))
+        );
+        assert_eq!(t2.depends, ["t1"]);
+        // Suppression : retiré aussi des dépendances.
+        update_nodes(&root, id, &[], &["t1".into()]).unwrap();
+        let v = view(&root, id).unwrap();
+        assert_eq!(v["nodes"].as_array().unwrap().len(), 2);
+        assert!(v["nodes"][0].get("depends").is_none(), "{v}");
+        assert!(v.get("errors").is_none(), "{v}");
+        // Nœud nouveau sans titre : erreur lisible.
+        let err = update_nodes(&root, id, &[json!({ "id": "t9" })], &[]).unwrap_err();
+        assert!(err.to_string().contains("« t9 »"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

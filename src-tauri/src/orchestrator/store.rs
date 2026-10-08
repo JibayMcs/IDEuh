@@ -194,19 +194,20 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
     .await
 }
 
+pub(crate) fn set_config(root: &Path, id: i64, config: &GraphConfig) -> Result<()> {
+    open_db(root)?
+        .execute(
+            "UPDATE graphs SET config = ?1 WHERE id = ?2",
+            params![serde_json::to_string(config)?, id],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn graph_set_config(root: String, id: i64, config: GraphConfig, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
-    blocking(move || {
-        open_db(&root)?
-            .execute(
-                "UPDATE graphs SET config = ?1 WHERE id = ?2",
-                params![serde_json::to_string(&config)?, id],
-            )
-            .map_err(sql)?;
-        Ok(())
-    })
-    .await
+    blocking(move || set_config(&root, id, &config)).await
 }
 
 /// Supprime un graphe qui ne tourne pas (ses tâches éventuelles restent dans le panneau Tâches).
@@ -343,7 +344,7 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     Ok(Planned { graph, errors })
 }
 
-fn plan_of(graph: &Graph) -> Plan {
+pub(crate) fn plan_of(graph: &Graph) -> Plan {
     Plan {
         title: graph.title.clone(),
         summary: graph.summary.clone(),
@@ -419,45 +420,46 @@ pub async fn graph_positions(
 }
 
 /// Titre et objectifs d'un graphe en brouillon ou en pause.
+pub(crate) fn rename_graph(root: &Path, id: i64, title: &str, objective: &str) -> Result<()> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(Error::msg("titre vide"));
+    }
+    let db = open_db(root)?;
+    db.execute(
+        "UPDATE graphs SET title = ?1, objective = ?2 WHERE id = ?3 AND status IN ('draft', 'paused')",
+        params![title, objective.trim(), id],
+    )
+    .map_err(sql)?;
+    // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}.
+    if !objective.trim().is_empty() {
+        let graph = load_graph(&db, id)?;
+        for n in graph.nodes.iter().filter(|n| n.state.is_editable()) {
+            let spec = serde_json::to_string(&n.task)?;
+            if spec.contains(crate::templates::PLACEHOLDER) {
+                let mut task = n.task.clone();
+                task.title = crate::templates::fill_placeholder(&task.title, objective.trim());
+                task.goal = crate::templates::fill_placeholder(&task.goal, objective.trim());
+                task.acceptance = task
+                    .acceptance
+                    .iter()
+                    .map(|a| crate::templates::fill_placeholder(a, objective.trim()))
+                    .collect();
+                db.execute(
+                    "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                    params![serde_json::to_string(&task)?, id, n.id],
+                )
+                .map_err(sql)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn graph_rename(root: String, id: i64, title: String, objective: String, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
-    blocking(move || {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err(Error::msg("titre vide"));
-        }
-        let db = open_db(&root)?;
-        db.execute(
-            "UPDATE graphs SET title = ?1, objective = ?2 WHERE id = ?3 AND status IN ('draft', 'paused')",
-            params![title, objective.trim(), id],
-        )
-        .map_err(sql)?;
-        // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}.
-        if !objective.trim().is_empty() {
-            let graph = load_graph(&db, id)?;
-            for n in graph.nodes.iter().filter(|n| n.state.is_editable()) {
-                let spec = serde_json::to_string(&n.task)?;
-                if spec.contains(crate::templates::PLACEHOLDER) {
-                    let mut task = n.task.clone();
-                    task.title = crate::templates::fill_placeholder(&task.title, objective.trim());
-                    task.goal = crate::templates::fill_placeholder(&task.goal, objective.trim());
-                    task.acceptance = task
-                        .acceptance
-                        .iter()
-                        .map(|a| crate::templates::fill_placeholder(a, objective.trim()))
-                        .collect();
-                    db.execute(
-                        "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
-                        params![serde_json::to_string(&task)?, id, n.id],
-                    )
-                    .map_err(sql)?;
-                }
-            }
-        }
-        Ok(())
-    })
-    .await
+    blocking(move || rename_graph(&root, id, &title, &objective)).await
 }
 
 #[tauri::command]

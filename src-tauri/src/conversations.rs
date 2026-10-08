@@ -468,6 +468,11 @@ pub async fn conversation_launch(
     let mut args = vec![flag.into(), id];
     let bypass = settings.security.bypass_permissions;
     args.extend(settings.claude.launch_args(bypass)?);
+    // Orchestrateur pilotable depuis la conversation (outils mcp__ideuh__*), en plus des
+    // serveurs MCP de l'utilisateur.
+    if let Some(mcp) = crate::mcp::config_json(&app, &root) {
+        args.extend(["--mcp-config".to_string(), mcp]);
+    }
     // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
     if let Some(hooks) = crate::hooks::settings_json() {
         args.extend(["--settings".to_string(), hooks]);

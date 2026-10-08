@@ -20,7 +20,7 @@ import { editable, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
-import { scheduleTasksRefresh } from "./tasks";
+import { mergeRunResult, scheduleTasksRefresh } from "./tasks";
 
 /** Graphes chargés, par identifiant (graphe et problèmes de son plan). */
 export const [graphs, setGraphs] = createStore<Record<number, Planned>>({});
@@ -147,6 +147,44 @@ export const nodeActivity = (graph: number, node: string) => activity[activityKe
 listen<{ graphId: number; nodeId: string; text: string }>("graph:activity", ({ payload }) =>
   setActivity(activityKey(payload.graphId, payload.nodeId), payload.text),
 );
+
+// Graphe créé par Claude depuis une conversation (MCP) : ouvert pour suivre sa construction.
+listen<{ graphId: number }>("graph:open", ({ payload }) => openGraph(payload.graphId));
+
+type McpAsk = { id: number } & (
+  | { kind: "run"; graphId: number; title: string; nodes: number; parallelism: number }
+  | { kind: "merge"; cleanup: boolean; branch: string; target: string }
+);
+
+/** Demandes de Claude par le MCP : lancer un graphe, fusionner le run (toujours confirmées). */
+listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
+  const reply = (ok: boolean, message = "") => void api.mcpReply(p.id, ok, message).catch(reportError);
+  try {
+    if (p.kind === "run") {
+      openGraph(p.graphId);
+      const ok = await ask(
+        t("orchestrator.mcp.runConfirm", { title: p.title, count: p.nodes, parallelism: p.parallelism }),
+        {
+          title: t("orchestrator.mcp.title"),
+          okLabel: t("orchestrator.mcp.run"),
+          cancelLabel: t("orchestrator.mcp.refuse"),
+        },
+      );
+      reply(ok);
+    } else {
+      const ok = await ask(t("orchestrator.mcp.mergeConfirm", { branch: p.branch, target: p.target }), {
+        title: t("orchestrator.mcp.title"),
+        okLabel: t("orchestrator.mcp.merge"),
+        cancelLabel: t("orchestrator.mcp.refuse"),
+      });
+      if (!ok) return reply(false);
+      const result = await mergeRunResult(p.cleanup);
+      reply(result.ok, result.message);
+    }
+  } catch (e) {
+    reply(false, String(e));
+  }
+});
 
 const reloadTimers = new Map<number, number>();
 listen<{ graphId: number }>("graph:changed", ({ payload }) => {

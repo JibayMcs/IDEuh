@@ -46,6 +46,11 @@ pub struct HookEvent {
     pub message: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct McpRequest {
+    mcp: crate::mcp::Call,
+}
+
 /// Chemin du socket de cette instance d'IDEuh.
 pub struct HookSocket(pub PathBuf);
 
@@ -75,10 +80,15 @@ pub fn start(app: &AppHandle) -> Option<HookSocket> {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut line = String::new();
-                if BufReader::new(stream).read_line(&mut line).is_ok()
-                    && let Ok(event) = serde_json::from_str::<HookEvent>(&line)
-                {
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                if let Ok(event) = serde_json::from_str::<HookEvent>(&line) {
                     let _ = app.emit("claude:hook", event);
+                } else if let Ok(McpRequest { mcp }) = serde_json::from_str(&line) {
+                    // Appel d'outil du MCP (mcp.rs) : il peut attendre l'utilisateur.
+                    let app = app.clone();
+                    std::thread::spawn(move || crate::mcp::answer(&app, mcp, stream));
                 }
             }
         })
