@@ -16,6 +16,7 @@ mod index;
 mod integration;
 mod lsp;
 mod mcp;
+mod media;
 mod orchestrator;
 mod plugins;
 mod process;
@@ -159,6 +160,10 @@ pub fn run() {
             pty::pty_spawn,
             pty::pty_write,
             mcp::mcp_reply,
+            media::graph_media,
+            media::graph_media_seen,
+            media::graph_media_delete,
+            media::graph_media_scan,
             pty::pty_resize,
             pty::pty_kill,
             conversations::conversations_list,

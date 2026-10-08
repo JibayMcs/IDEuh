@@ -281,7 +281,9 @@
     "window": "Node · {title}",
     "follow": "Follow the selection",
     "noNode": "Select a node in the graph.",
-    "followHint": "Show the node selected in the graph; unchecked, the window stays on this node"
+    "followHint": "Show the node selected in the graph; unchecked, the window stays on this node",
+    "media_one": "Media ({count})",
+    "media_other": "Media ({count})"
   },
   "chat": {
     "goal": "Goal given to the agent",
@@ -289,5 +291,35 @@
     "turn": "New turn · {model}",
     "done": "End of turn",
     "failed": "Turn failed"
+  },
+  "media": {
+    "title": "Output",
+    "outputHint": "Media from this graph's agents (screenshots…): viewer, deletion",
+    "written": "written",
+    "writtenHint": "Produced by one of the agent's commands",
+    "read": "read",
+    "readHint": "Viewed by the agent (Read tool)",
+    "received": "received",
+    "receivedHint": "Returned by a tool (MCP)",
+    "openTab": "Open in a tab",
+    "delete": "Delete this media (Del)",
+    "fromTool": "Returned by the {tool} tool",
+    "allNodes": "All nodes",
+    "scan": "Read the logs again",
+    "scanHint": "Find media from agents run before tracking (images still present, images returned by tools)",
+    "none": "No media yet: the agents' screenshots will show up here.",
+    "pickAll": "Select all",
+    "deletePicked_one": "Delete ({count})",
+    "deletePicked_other": "Delete ({count})",
+    "clean": "Clean all",
+    "cleanConfirm_one": "Delete {count} media file? The copy in .ideuh/media is erased.",
+    "cleanConfirm_other": "Delete the {count} media files? The copies in .ideuh/media are erased.",
+    "cleanNodeConfirm": "Delete all media from \"{title}\"?",
+    "scanned_one": "{count} media file found in the logs",
+    "scanned_other": "{count} media files found in the logs",
+    "fresh_one": "{count} new media file from the agent",
+    "fresh_other": "{count} new media files from the agent",
+    "count_one": "{count} media file from the agent",
+    "count_other": "{count} media files from the agent"
   }
 }

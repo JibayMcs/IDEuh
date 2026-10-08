@@ -281,7 +281,9 @@
     "window": "Nœud · {title}",
     "follow": "Suivre la sélection",
     "noNode": "Sélectionnez un nœud dans le graphe.",
-    "followHint": "Afficher le nœud sélectionné dans le graphe ; décoché, la fenêtre reste sur ce nœud"
+    "followHint": "Afficher le nœud sélectionné dans le graphe ; décoché, la fenêtre reste sur ce nœud",
+    "media_one": "Médias ({count})",
+    "media_other": "Médias ({count})"
   },
   "chat": {
     "goal": "Consigne donnée à l'agent",
@@ -289,5 +291,35 @@
     "turn": "Nouveau tour · {model}",
     "done": "Fin du tour",
     "failed": "Tour en échec"
+  },
+  "media": {
+    "title": "Sortie",
+    "outputHint": "Médias des agents de ce graphe (captures d'écran…) : visionneuse, suppression",
+    "written": "écrit",
+    "writtenHint": "Produit par une commande de l'agent",
+    "read": "lu",
+    "readHint": "Regardé par l'agent (outil Read)",
+    "received": "reçu",
+    "receivedHint": "Renvoyé par un outil (MCP)",
+    "openTab": "Ouvrir dans un onglet",
+    "delete": "Supprimer ce média (Suppr)",
+    "fromTool": "Renvoyé par l'outil {tool}",
+    "allNodes": "Tous les nœuds",
+    "scan": "Relire les journaux",
+    "scanHint": "Retrouver les médias des agents lancés avant le suivi (images encore présentes, images reçues des outils)",
+    "none": "Aucun média pour l'instant : les captures d'écran des agents apparaîtront ici.",
+    "pickAll": "Tout sélectionner",
+    "deletePicked_one": "Supprimer ({count})",
+    "deletePicked_other": "Supprimer ({count})",
+    "clean": "Tout nettoyer",
+    "cleanConfirm_one": "Supprimer {count} média ? Le fichier copié dans .ideuh/media est effacé.",
+    "cleanConfirm_other": "Supprimer les {count} médias ? Les fichiers copiés dans .ideuh/media sont effacés.",
+    "cleanNodeConfirm": "Supprimer tous les médias de « {title} » ?",
+    "scanned_one": "{count} média retrouvé dans les journaux",
+    "scanned_other": "{count} médias retrouvés dans les journaux",
+    "fresh_one": "{count} nouveau média de l'agent",
+    "fresh_other": "{count} nouveaux médias de l'agent",
+    "count_one": "{count} média de l'agent",
+    "count_other": "{count} médias de l'agent"
   }
 }

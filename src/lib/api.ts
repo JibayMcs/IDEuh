@@ -295,6 +295,23 @@ export interface GraphNode extends PlannedTask {
   since?: number | null;
 }
 
+/** Média d'un agent (capture d'écran…), copié dans `.ideuh/media`. */
+export interface GraphMedia {
+  id: number;
+  nodeId: string;
+  at: number;
+  /** Copie dans le projet. */
+  path: string;
+  /** Fichier d'origine, ou outil qui l'a renvoyé. */
+  source: string;
+  tool: string;
+  size: number;
+  read: boolean;
+  written: boolean;
+  received: boolean;
+  seen: boolean;
+}
+
 /** Message de la conversation d'un agent. */
 export interface ChatEntry {
   kind: "start" | "assistant" | "tool" | "result" | "error";
@@ -743,6 +760,12 @@ export const api = {
   graphCancel: (root: string, id: number) => invoke<void>("graph_cancel", { root, id }),
   graphNodeLog: (root: string, id: number, node: string) =>
     invoke<{ kind: "tool" | "text" | "result" | "error"; text: string }[]>("graph_node_log", { root, id, node }),
+  graphMedia: (root: string, id: number) => invoke<GraphMedia[]>("graph_media", { root, id }),
+  graphMediaSeen: (root: string, id: number, node: string | null) =>
+    invoke<void>("graph_media_seen", { root, id, node }),
+  graphMediaDelete: (root: string, id: number, node: string | null, ids: number[]) =>
+    invoke<number>("graph_media_delete", { root, id, node, ids }),
+  graphMediaScan: (root: string, id: number) => invoke<number>("graph_media_scan", { root, id }),
   graphNodeChat: (root: string, id: number, node: string) => invoke<ChatEntry[]>("graph_node_chat", { root, id, node }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>

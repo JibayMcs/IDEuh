@@ -1,8 +1,10 @@
-import { createSignal, For, type JSX, Show } from "solid-js";
+import { createEffect, For, type JSX, Show } from "solid-js";
 import { ACTIVE_STATES, type GraphNode } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { t } from "../../lib/i18n";
-import { sectionOpen, setSectionOpen } from "../../lib/nodeView";
+import { panelTab, type PanelTab, sectionOpen, setPanelTab, setSectionOpen } from "../../lib/nodeView";
+import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
+import MediaThumb from "./MediaThumb";
 import { graphs, nodeAction, nodeActivity } from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
 import { askMainWindow } from "../../lib/nodeWindow";
@@ -82,7 +84,8 @@ export default function NodePanel(props: {
   onClose?: () => void;
 }) {
   const n = () => props.node;
-  const [tab, setTab] = createSignal<"detail" | "chat">("detail");
+  const tab = panelTab;
+  const setTab = setPanelTab;
   // Fenêtre détachée : la liste des tâches est dans la fenêtre principale, qui agit pour elle.
   const task = () => n().taskId ?? undefined;
   const follow = (id: string) => {
@@ -101,7 +104,14 @@ export default function NodePanel(props: {
   const live = () => (active() ? nodeActivity(props.graph, n().id) : undefined);
   const full = () => props.mode !== "compact";
   const hasChat = () => n().kind === "agent";
-  const show = (which: "detail" | "chat") => {
+  const media = () => nodeMedia(props.graph, n().id);
+  // Fenêtre détachée, ou graphe pas encore ouvert : les médias se chargent ici.
+  if (!mediaByGraph[props.graph]) void loadMedia(props.graph);
+  /** Onglet affiché : un onglet sans objet pour ce nœud revient au détail. */
+  const shown = (): PanelTab =>
+    (tab() === "chat" && !hasChat()) || (tab() === "media" && !media().length) ? "detail" : tab();
+  createEffect(() => shown() === "media" && full() && markSeen(props.graph, n().id));
+  const show = (which: PanelTab) => {
     setTab(which);
     if (props.mode === "compact") props.onMode?.("expanded");
   };
@@ -186,6 +196,11 @@ export default function NodePanel(props: {
           <Show when={hasChat()}>
             <button onClick={() => show("chat")}>{t("orchestrator.panel.chat")}</button>
           </Show>
+          <Show when={media().length}>
+            <button classList={{ "np-has-new": unseenCount(props.graph, n().id) > 0 }} onClick={() => show("media")}>
+              📷 {media().length}
+            </button>
+          </Show>
           <Show when={task()}>
             {(tk) => (
               <button title={t("orchestrator.node.followHint")} onClick={() => follow(tk())}>
@@ -197,20 +212,39 @@ export default function NodePanel(props: {
       </Show>
 
       <Show when={full()}>
-        <Show when={hasChat()}>
+        <Show when={hasChat() || media().length}>
           <div class="np-tabs">
-            <button classList={{ on: tab() === "detail" }} onClick={() => setTab("detail")}>
+            <button classList={{ on: shown() === "detail" }} onClick={() => setTab("detail")}>
               {t("orchestrator.panel.details")}
             </button>
-            <button classList={{ on: tab() === "chat" }} onClick={() => setTab("chat")}>
-              {t("orchestrator.panel.chat")}
-            </button>
+            <Show when={hasChat()}>
+              <button classList={{ on: shown() === "chat" }} onClick={() => setTab("chat")}>
+                {t("orchestrator.panel.chat")}
+              </button>
+            </Show>
+            <Show when={media().length}>
+              <button
+                classList={{ on: shown() === "media", "np-has-new": unseenCount(props.graph, n().id) > 0 }}
+                onClick={() => setTab("media")}
+              >
+                {t("orchestrator.panel.media", { count: media().length })}
+              </button>
+            </Show>
           </div>
         </Show>
-        <Show when={tab() === "chat" && hasChat()}>
+        <Show when={shown() === "chat"}>
           <AgentChat graph={props.graph} node={n()} />
         </Show>
-        <Show when={tab() === "detail" || !hasChat()}>
+        <Show when={shown() === "media"}>
+          <div class="np-media">
+            <For each={media()}>
+              {(m, i) => (
+                <MediaThumb media={m} onClick={() => setViewer({ graph: props.graph, items: media(), index: i() })} />
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={shown() === "detail"}>
           <div class="np-body">
             <Show when={waiting()}>
               <div class="np-decision">

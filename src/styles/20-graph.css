@@ -1427,3 +1427,243 @@
 .node-window .agent-chat {
   max-height: none;
 }
+
+/* ---------------------------------------------------------------------------
+   Médias des agents : pastille, galerie, visionneuse, sortie du graphe
+   --------------------------------------------------------------------------- */
+.graph-node-media {
+  margin-left: auto;
+  padding: 0 6px;
+  border: none;
+  border-radius: 9px;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--text-dim) 14%, transparent);
+  cursor: pointer;
+}
+.graph-node-timer + .graph-node-media,
+.graph-node-media + .graph-node-fold {
+  margin-left: 4px;
+}
+.graph-node-media.fresh {
+  color: #fff;
+  background: var(--claude);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--claude) 35%, transparent);
+  animation: media-fresh 1.6s ease-in-out infinite;
+}
+@keyframes media-fresh {
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--claude) 15%, transparent);
+  }
+}
+.np-has-new {
+  position: relative;
+}
+.np-has-new::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--claude);
+}
+.np-media {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.node-panel.mode-expanded .np-media {
+  max-height: 60vh;
+}
+.media-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+  cursor: zoom-in;
+}
+.media-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.media-thumb:hover {
+  border-color: var(--accent);
+}
+.media-thumb.unseen {
+  border-color: var(--claude);
+  box-shadow: 0 0 0 1px var(--claude);
+}
+.media-tile {
+  font-size: 22px;
+  color: var(--text-dim);
+}
+.media-flags {
+  display: inline-flex;
+  gap: 3px;
+}
+.chip.flag-written {
+  color: var(--git-added);
+  background: color-mix(in srgb, var(--git-added) 14%, transparent);
+}
+.chip.flag-read {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.chip.flag-received {
+  color: var(--claude);
+  background: color-mix(in srgb, var(--claude) 14%, transparent);
+}
+
+/* Visionneuse */
+.media-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, #000 70%, transparent);
+}
+.media-lightbox-frame {
+  display: flex;
+  flex-direction: column;
+  width: min(1400px, 100%);
+  height: min(900px, 100%);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-panel);
+  box-shadow: 0 20px 60px #0008;
+}
+.media-lightbox-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.media-lightbox-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.media-lightbox-foot {
+  padding: 5px 12px;
+  border-top: 1px solid var(--border);
+  font: 11px var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.media-nav {
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  z-index: 2;
+  width: 40px;
+  height: 64px;
+  border: none;
+  border-radius: 8px;
+  font-size: 30px;
+  color: #fff;
+  background: color-mix(in srgb, #000 45%, transparent);
+  cursor: pointer;
+}
+.media-nav:hover {
+  background: color-mix(in srgb, #000 65%, transparent);
+}
+.media-nav.prev {
+  left: 12px;
+}
+.media-nav.next {
+  right: 12px;
+}
+
+/* Sortie du graphe */
+.media-output {
+  width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.media-output-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.media-output-tools select {
+  flex: 1;
+  min-width: 0;
+}
+.media-empty {
+  padding: 16px 0;
+  text-align: center;
+  line-height: 1.45;
+}
+.media-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  min-height: 0;
+}
+.media-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  border-radius: 6px;
+}
+.media-row:hover,
+.media-row.picked {
+  background: var(--bg-hover);
+}
+.media-row .media-thumb {
+  width: 84px;
+  flex-shrink: 0;
+}
+.media-row-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.media-row-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.media-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 11px;
+}
+/* En-tête d'une carte sur une ligne : l'identifiant cède la place en premier. */
+.graph-node-head {
+  white-space: nowrap;
+  min-width: 0;
+}
+.graph-node-head > * {
+  flex-shrink: 0;
+}
+.graph-node-head > .graph-node-id {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -314,6 +314,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         .open(log_dir.join(format!("graph-{}-{node}.jsonl", ctx.graph)))
         .ok();
     let mut parser = executors::Parser::default();
+    let mut media = crate::media::Collector::new(&ctx.root, ctx.graph, node, Path::new(&task.cwd));
     let mut result: Option<(bool, String)> = None;
     let mut usage = Usage::default();
     for line in BufReader::new(child.stdout.take().unwrap())
@@ -326,6 +327,10 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
+        let added = media.feed(&db, &v);
+        if !added.is_empty() {
+            ctx.media_added(node, &added);
+        }
         for event in parser.feed(&v) {
             match event {
                 Event::Activity(text) => ctx.activity(node, text),
@@ -392,7 +397,7 @@ fn agent_started(row: &crate::tasks::TaskRow, task: &TaskInfo) -> bool {
 /// Journaux gardés au plus ce temps après leur dernière écriture.
 const LOG_RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
 
-pub(super) fn logs_dir(root: &Path) -> PathBuf {
+pub(crate) fn logs_dir(root: &Path) -> PathBuf {
     root.join(crate::tasks::STATE_DIR).join("logs")
 }
 
@@ -432,6 +437,7 @@ pub fn cleanup_logs(root: &Path) -> Result<usize> {
             removed += 1;
         }
     }
+    crate::media::cleanup(root, &live.keys().copied().collect::<Vec<_>>());
     Ok(removed)
 }
 
@@ -491,7 +497,7 @@ fn clip(text: &str) -> String {
 }
 
 /// Texte du résultat d'un outil (chaîne, ou liste de blocs de texte).
-fn tool_output(content: &serde_json::Value) -> String {
+pub(crate) fn tool_output(content: &serde_json::Value) -> String {
     match content {
         serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Array(items) => items
