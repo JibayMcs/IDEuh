@@ -16,6 +16,7 @@ import { checkMcp, resetMcp } from "./mcp";
 import { refreshGraphs } from "./orchestrator";
 import { refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
 import { gitRoot, notify, reportError, setState, state, type Tab } from "./store";
+import { isMainWindow } from "./windowRole";
 
 /** Ce qu'on retrouve en rouvrant un projet. */
 interface Session {
@@ -193,7 +194,7 @@ export function closeTerminal(id: number) {
 
 listen<FsChanged>("fs:changed", ({ payload }) => {
   const root = state.project?.root;
-  if (!root) return;
+  if (!root || !isMainWindow) return;
   const open = new Set(openPaths());
   setState(
     produce((s) => {

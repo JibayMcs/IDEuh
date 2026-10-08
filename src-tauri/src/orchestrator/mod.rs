@@ -355,6 +355,8 @@ pub struct GraphNode {
     pub review: Option<crate::reviewer::Review>,
     /// Consigne de l'utilisateur, transmise à l'agent au prochain lancement du nœud.
     pub instruction: Option<String>,
+    /// Dernier changement d'état (secondes Unix) : chronos de l'interface.
+    pub since: Option<i64>,
 }
 
 impl GraphNode {

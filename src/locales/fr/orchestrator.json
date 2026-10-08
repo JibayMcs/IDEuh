@@ -26,7 +26,7 @@
   "objective": "Objectif",
   "merge": "Fusion",
   "mergeHint": "Branche d'intégration, relue puis fusionnée dans la vôtre",
-  "fit": "Tout afficher",
+  "fit": "Tout afficher (F)",
   "replan": "Replanifier…",
   "replanSubmit": "Replanifier avec ces remarques",
   "replanning": "Le Planner revoit le graphe…",
@@ -82,7 +82,6 @@
     "paths": "Fichiers prévus",
     "locks": "Verrous",
     "command": "Commande",
-    "log": "Journal de l'agent ({count})",
     "output": "Résultat"
   },
   "config": {
@@ -257,5 +256,38 @@
     "send": "Envoyer la consigne",
     "sendHint": "L'agent reprend sa session avec cette consigne, puis vérifications et intégration repartent",
     "dismissed": "Points écartés ({count})"
+  },
+  "steps": {
+    "agent": "Agent",
+    "verify": "Vérifications",
+    "review": "Relecture",
+    "integrate": "Intégration"
+  },
+  "card": {
+    "fold": "Replier la carte",
+    "unfold": "Déplier la carte (consigne, activité)",
+    "resize": "Redimensionner",
+    "attempts": "Tentatives"
+  },
+  "panel": {
+    "compact": "Replier le panneau",
+    "expand": "Déplier le panneau",
+    "detach": "Ouvrir dans une fenêtre à part",
+    "attach": "Remettre dans le graphe",
+    "decide": "Décision attendue",
+    "details": "Détail",
+    "chat": "Conversation",
+    "dismissed": "Points écartés",
+    "window": "Nœud · {title}",
+    "follow": "Suivre la sélection",
+    "noNode": "Sélectionnez un nœud dans le graphe.",
+    "followHint": "Afficher le nœud sélectionné dans le graphe ; décoché, la fenêtre reste sur ce nœud"
+  },
+  "chat": {
+    "goal": "Consigne donnée à l'agent",
+    "empty": "Pas encore de conversation : l'agent n'a pas démarré.",
+    "turn": "Nouveau tour · {model}",
+    "done": "Fin du tour",
+    "failed": "Tour en échec"
   }
 }

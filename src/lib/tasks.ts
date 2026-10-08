@@ -16,6 +16,7 @@ import { addTerminal, closeTerminal, refreshGit } from "./project";
 import { settings } from "./settings";
 import { notify, reportError, setState, state, tabId } from "./store";
 import { openFile } from "./tabs";
+import { isMainWindow } from "./windowRole";
 
 let loaded: Promise<void> | null = null;
 
@@ -320,6 +321,7 @@ export function desktopAlert(kind: AlertKind, title: string, body: string) {
 // Les sessions pilotées par l'orchestrateur ont leurs propres alertes (côté backend).
 const working = new Set<string>();
 listen<{ sessionId: string; event: string; message?: string }>("claude:hook", ({ payload }) => {
+  if (!isMainWindow) return;
   const { sessionId: id, event, message } = payload;
   if (taskBySession(id)?.graph) return;
   if (event === "UserPromptSubmit" || event === "PreToolUse") working.add(id);
@@ -332,7 +334,7 @@ listen<{ sessionId: string; event: string; message?: string }>("claude:hook", ({
 
 // L'agent d'une tâche a fini son tour : vérification automatique (et réparation au besoin).
 listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
-  if (payload.event !== "Stop" || !settings.tasks.autoVerify) return;
+  if (!isMainWindow || payload.event !== "Stop" || !settings.tasks.autoVerify) return;
   const task = taskBySession(payload.sessionId);
   // Tâche d'un graphe : l'ordonnanceur vérifie et répare lui-même.
   if (task?.exists && !task.graph) void verifyTask(task, { auto: true, repair: settings.tasks.autoRepair });

@@ -1,0 +1,322 @@
+import { createSignal, For, type JSX, Show } from "solid-js";
+import { ACTIVE_STATES, type GraphNode } from "../../lib/api";
+import { copyText } from "../../lib/clipboard";
+import { t } from "../../lib/i18n";
+import { sectionOpen, setSectionOpen } from "../../lib/nodeView";
+import { graphs, nodeAction, nodeActivity } from "../../lib/orchestrator";
+import { notify, state } from "../../lib/store";
+import { askMainWindow } from "../../lib/nodeWindow";
+import { focusTask, openTaskSession } from "../../lib/tasks";
+import { isMainWindow } from "../../lib/windowRole";
+import AgentChat from "./AgentChat";
+import { agentLabel, stateTone } from "./Canvas";
+import { KIND_ICON } from "./kinds";
+import NodeActions from "./NodeActions";
+import { NodeProgress, nodeTimer } from "./NodeProgress";
+
+export type PanelMode = "compact" | "expanded" | "window";
+
+/** Section repliable du panneau ; repliée, elle peut montrer un aperçu (début de la consigne). */
+function Section(props: {
+  id: string;
+  title: string;
+  count?: number;
+  open?: boolean;
+  preview?: string;
+  tone?: string;
+  action?: JSX.Element;
+  children: JSX.Element;
+}) {
+  const open = () => sectionOpen(props.id, props.open ?? false);
+  return (
+    <section class={`np-section ${props.tone ?? ""}`} classList={{ open: open() }}>
+      <header class="np-section-head" onClick={() => setSectionOpen(props.id, !open())}>
+        <span class="np-chevron">{open() ? "▾" : "▸"}</span>
+        <span class="np-section-title">{props.title}</span>
+        <Show when={props.count}>
+          <span class="np-count">{props.count}</span>
+        </Show>
+        <span class="spacer" />
+        <span onClick={(e) => e.stopPropagation()}>{props.action}</span>
+      </header>
+      <Show
+        when={open()}
+        fallback={
+          <Show when={props.preview}>
+            <div class="np-preview" onClick={() => setSectionOpen(props.id, true)}>
+              {props.preview}
+            </div>
+          </Show>
+        }
+      >
+        <div class="np-section-body">{props.children}</div>
+      </Show>
+    </section>
+  );
+}
+
+const Chips = (p: { items: string[]; mono?: boolean }) => (
+  <div class="np-chips">
+    <For each={p.items}>
+      {(i) => (
+        <span class="chip" classList={{ mono: p.mono }}>
+          {i}
+        </span>
+      )}
+    </For>
+  </div>
+);
+
+/**
+ * Panneau d'un nœud : en-tête coloré selon l'état (pastilles, chrono, avancement), activité de
+ * l'agent, puis replié l'essentiel et les raccourcis, déplié le détail en sections repliables
+ * ou la conversation de l'agent. Accroché au nœud dans le graphe, ou dans sa propre fenêtre.
+ */
+export default function NodePanel(props: {
+  graph: number;
+  node: GraphNode;
+  mode: PanelMode;
+  onMode?: (mode: PanelMode) => void;
+  onDetach?: () => void;
+  onAttach?: () => void;
+  onClose?: () => void;
+}) {
+  const n = () => props.node;
+  const [tab, setTab] = createSignal<"detail" | "chat">("detail");
+  // Fenêtre détachée : la liste des tâches est dans la fenêtre principale, qui agit pour elle.
+  const task = () => n().taskId ?? undefined;
+  const follow = (id: string) => {
+    const tk = state.tasks.find((x) => x.id === id);
+    if (!isMainWindow) void askMainWindow({ kind: "follow", taskId: id });
+    else if (tk) focusTask(tk, true);
+  };
+  const session = (id: string) => {
+    const tk = state.tasks.find((x) => x.id === id);
+    if (!isMainWindow) void askMainWindow({ kind: "session", taskId: id });
+    else if (tk) openTaskSession(tk);
+  };
+  const active = () => ACTIVE_STATES.includes(n().state);
+  const waiting = () => n().state === "blocked" || n().state === "failed";
+  const graph = () => graphs[props.graph]?.graph;
+  const live = () => (active() ? nodeActivity(props.graph, n().id) : undefined);
+  const full = () => props.mode !== "compact";
+  const hasChat = () => n().kind === "agent";
+  const show = (which: "detail" | "chat") => {
+    setTab(which);
+    if (props.mode === "compact") props.onMode?.("expanded");
+  };
+  const copyGoal = () =>
+    copyText(n().goal).then(
+      () => notify(t("orchestrator.detail.goalCopied"), "info"),
+      (e) => notify(String(e)),
+    );
+
+  return (
+    <div class={`node-panel tone-${stateTone(n().state)} mode-${props.mode}`}>
+      <header class="np-head">
+        <span class="np-icon">{KIND_ICON[n().kind]}</span>
+        <div class="np-titles">
+          <div class="np-title" title={n().title}>
+            {n().title || t(`orchestrator.kind.${n().kind}`)}
+          </div>
+          <div class="np-chips">
+            <span class="chip np-state">{t(`orchestrator.state.${n().state}`)}</span>
+            <span class="chip mono">{n().id}</span>
+            <Show when={n().kind === "agent"} fallback={<span class="chip">{t(`orchestrator.kind.${n().kind}`)}</span>}>
+              <Show when={graph()}>{(g) => <span class="chip">{agentLabel(n(), g().config)}</span>}</Show>
+            </Show>
+            <Show when={n().risk !== "low"}>
+              <span class={`chip risk-${n().risk}`}>{t(`orchestrator.risk.${n().risk}`)}</span>
+            </Show>
+            <Show when={n().attempts > 1}>
+              <span class="chip" title={t("orchestrator.card.attempts")}>
+                ↻ {n().attempts}
+              </span>
+            </Show>
+          </div>
+        </div>
+        <div class="np-tools">
+          <Show when={nodeTimer(n())}>{(time) => <span class="np-timer">{time()}</span>}</Show>
+          <Show when={props.mode !== "window"}>
+            <button
+              class="icon-btn"
+              title={full() ? t("orchestrator.panel.compact") : t("orchestrator.panel.expand")}
+              onClick={() => props.onMode?.(full() ? "compact" : "expanded")}
+            >
+              {full() ? "⤡" : "⤢"}
+            </button>
+          </Show>
+          <Show when={props.onDetach}>
+            <button class="icon-btn" title={t("orchestrator.panel.detach")} onClick={() => props.onDetach!()}>
+              ⧉
+            </button>
+          </Show>
+          <Show when={props.onAttach}>
+            <button class="icon-btn" title={t("orchestrator.panel.attach")} onClick={() => props.onAttach!()}>
+              ⇲
+            </button>
+          </Show>
+          <Show when={props.onClose}>
+            <button class="icon-btn" title={t("common.actions.close")} onClick={() => props.onClose!()}>
+              ×
+            </button>
+          </Show>
+        </div>
+      </header>
+      <NodeProgress node={n()} />
+      <Show when={live()}>
+        <div class="np-activity" title={live()}>
+          <span class="spin" /> {live()}
+        </div>
+      </Show>
+      <Show when={n().message}>
+        <div class="np-message" classList={{ clamp: !full() }}>
+          {n().message}
+        </div>
+      </Show>
+
+      <Show when={!full()}>
+        <div class="np-quick">
+          <Show when={waiting()}>
+            <button class="primary" onClick={() => show("detail")}>
+              {t("orchestrator.panel.decide")}
+            </button>
+          </Show>
+          <button onClick={() => show("detail")}>{t("orchestrator.panel.details")}</button>
+          <Show when={hasChat()}>
+            <button onClick={() => show("chat")}>{t("orchestrator.panel.chat")}</button>
+          </Show>
+          <Show when={task()}>
+            {(tk) => (
+              <button title={t("orchestrator.node.followHint")} onClick={() => follow(tk())}>
+                {t("orchestrator.node.follow")}
+              </button>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={full()}>
+        <Show when={hasChat()}>
+          <div class="np-tabs">
+            <button classList={{ on: tab() === "detail" }} onClick={() => setTab("detail")}>
+              {t("orchestrator.panel.details")}
+            </button>
+            <button classList={{ on: tab() === "chat" }} onClick={() => setTab("chat")}>
+              {t("orchestrator.panel.chat")}
+            </button>
+          </div>
+        </Show>
+        <Show when={tab() === "chat" && hasChat()}>
+          <AgentChat graph={props.graph} node={n()} />
+        </Show>
+        <Show when={tab() === "detail" || !hasChat()}>
+          <div class="np-body">
+            <Show when={waiting()}>
+              <div class="np-decision">
+                <NodeActions graph={props.graph} node={n()} />
+              </div>
+            </Show>
+            <Section
+              id="goal"
+              title={t("orchestrator.detail.goal")}
+              preview={n().goal}
+              action={
+                <button class="link-btn" onClick={copyGoal}>
+                  {t("orchestrator.detail.copyGoal")}
+                </button>
+              }
+            >
+              <div class="np-goal">{n().goal}</div>
+            </Section>
+            <Show when={n().command}>
+              <Section id="command" title={t("orchestrator.detail.command")} open>
+                <pre class="gate-output">{n().command}</pre>
+              </Section>
+            </Show>
+            <Show when={n().output}>
+              <Section id={`output-${n().kind}`} title={t("orchestrator.detail.output")} open={n().kind !== "agent"}>
+                <pre class="gate-output graph-output">{n().output}</pre>
+              </Section>
+            </Show>
+            <Show when={n().kind === "review" && graph()?.dismissed.length}>
+              <Section id="dismissed" title={t("orchestrator.panel.dismissed")} count={graph()!.dismissed.length}>
+                <ul class="graph-detail-list">
+                  <For each={graph()!.dismissed}>
+                    {(d) => (
+                      <li>
+                        {d.title} <span class="tree-dim">({d.file})</span>
+                        <Show when={d.reason}> : {d.reason}</Show>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Section>
+            </Show>
+            <Show when={n().acceptance.length}>
+              <Section id="acceptance" title={t("orchestrator.detail.acceptance")} count={n().acceptance.length} open>
+                <ul class="np-checklist">
+                  <For each={n().acceptance}>{(a) => <li>{a}</li>}</For>
+                </ul>
+              </Section>
+            </Show>
+            <Show when={n().checks.length}>
+              <Section id="checks" title={t("orchestrator.detail.checks")} count={n().checks.length}>
+                <Chips items={n().checks} mono />
+              </Section>
+            </Show>
+            <Show when={n().depends.length}>
+              <Section id="depends" title={t("orchestrator.detail.depends")} count={n().depends.length} open>
+                <Chips items={n().depends} mono />
+              </Section>
+            </Show>
+            <Show when={n().paths.length}>
+              <Section id="paths" title={t("orchestrator.detail.paths")} count={n().paths.length}>
+                <Chips items={n().paths} mono />
+              </Section>
+            </Show>
+            <Show when={n().locks.length}>
+              <Section id="locks" title={t("orchestrator.detail.locks")} count={n().locks.length}>
+                <div class="np-chips">
+                  <For each={n().locks}>
+                    {(l) => (
+                      <span class={`chip mono lock-${l.mode}`} title={t(`orchestrator.lock.${l.mode}`)}>
+                        {l.mode === "exclusive" ? "🔒" : "👁"} {l.pattern}
+                      </span>
+                    )}
+                  </For>
+                </div>
+              </Section>
+            </Show>
+          </div>
+        </Show>
+        <footer class="np-foot">
+          <Show when={task()}>
+            {(tk) => (
+              <>
+                <button title={t("orchestrator.node.followHint")} onClick={() => follow(tk())}>
+                  {t("orchestrator.node.follow")}
+                </button>
+                <button
+                  disabled={active()}
+                  title={active() ? t("orchestrator.node.sessionBusy") : t("orchestrator.node.sessionHint")}
+                  onClick={() => session(tk())}
+                >
+                  {t("orchestrator.node.session")}
+                </button>
+              </>
+            )}
+          </Show>
+          <Show when={["pending", "ready"].includes(n().state)}>
+            <button
+              onClick={() => void nodeAction(props.graph, n().id, "skip")}
+              title={t("orchestrator.node.skipHint")}
+            >
+              {t("orchestrator.node.skip")}
+            </button>
+          </Show>
+        </footer>
+      </Show>
+    </div>
+  );
+}

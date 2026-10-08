@@ -4,6 +4,7 @@
 import { createStore } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
+import { isMainWindow } from "./windowRole";
 
 export type ClaudeActivity = "idle" | "working" | "waiting";
 
@@ -83,6 +84,7 @@ const activityFor: Record<string, ClaudeActivity | undefined> = {
 const appWindow = getCurrentWindow();
 
 listen<{ sessionId: string; event: string; message?: string }>("claude:hook", async ({ payload }) => {
+  if (!isMainWindow) return;
   const { sessionId: id, event, message } = payload;
   if (event === "SessionEnd") {
     setClaudeStatus(id, undefined!);

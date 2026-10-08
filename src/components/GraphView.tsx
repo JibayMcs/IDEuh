@@ -40,14 +40,18 @@ import {
   replanGraph,
   runGraph,
   setGraphConfig,
+  selection,
+  setSelection,
 } from "../lib/orchestrator";
+import { detachNode, isDetached, selectInWindow } from "../lib/nodeWindow";
 import { notify, state } from "../lib/store";
 import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import { KIND_ICON } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
-import NodeDetails from "./graph/NodeDetails";
+import NodePanel from "./graph/NodePanel";
+import { sectionOpen, setSectionOpen } from "../lib/nodeView";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
 
@@ -89,7 +93,11 @@ function TemplateForm(props: { graph: number; name: string; onDone: () => void }
 /** Onglet d'un graphe : en-tête d'approbation (réglages du run), graphe, détail du nœud. */
 export default function GraphView(props: { id: number }) {
   const data = () => graphs[props.id];
-  const [selected, setSelected] = createSignal<string | null>(null);
+  const selected = () => selection[props.id] ?? null;
+  const setSelected = (id: string | null) => {
+    setSelection(props.id, id);
+    void selectInWindow(props.id, id);
+  };
   const [feedback, setFeedback] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
   onMount(() => !data() && void loadGraph(props.id));
@@ -102,6 +110,14 @@ export default function GraphView(props: { id: number }) {
   const draft = () => g().status === "draft";
   const node = () => g().nodes.find((n) => n.id === selected());
   const editing = () => editingGraph() === props.id && canEdit(g().status);
+  /** Nœud modifiable en édition : formulaire sur le côté, sinon panneau accroché au nœud. */
+  const formNode = () => {
+    const n = node();
+    return n && editing() && nodeEditable(g().status, n.state) ? n : undefined;
+  };
+  const panelNode = () => (formNode() || isDetached(props.id) ? undefined : node());
+  const expanded = () => sectionOpen("panel:expanded", false);
+  const count = (pred: (s: string) => boolean) => g().nodes.filter((n) => pred(n.state)).length;
   // Calculé avant même le chargement du graphe : rien à signaler tant qu'il n'est pas là.
   const invalid = createMemo(() => {
     const d = data();
@@ -248,6 +264,12 @@ export default function GraphView(props: { id: number }) {
           <Show when={saving()}>
             <TemplateForm graph={props.id} name={g().title} onDone={() => setSaving(false)} />
           </Show>
+          <div class="graph-progress-bar">
+            <span class="ok" style={{ flex: count((s) => s === "merged" || s === "skipped") }} />
+            <span class="run" style={{ flex: count((s) => ACTIVE_STATES.includes(s as never)) }} />
+            <span class="wait" style={{ flex: count((s) => s === "blocked" || s === "failed") }} />
+            <span class="idle" style={{ flex: count((s) => s === "pending" || s === "ready") }} />
+          </div>
           <div class="graph-progress tree-dim">
             {t("orchestrator.progress", {
               merged: g().nodes.filter((n) => n.state === "merged" || n.state === "skipped").length,
@@ -390,22 +412,31 @@ export default function GraphView(props: { id: number }) {
             onUnlink={unlink}
             onDeleteNode={(id) => void deleteNode(id)}
             register={(c) => (canvas = c)}
-          />
-          <Show when={node()}>
-            {(n) => (
-              <Show
-                when={editing() && nodeEditable(g().status, n().state)}
-                fallback={<NodeDetails graph={props.id} node={n()} onClose={() => setSelected(null)} />}
-              >
-                <GraphNodeForm
-                  graph={props.id}
-                  node={n()}
-                  config={config()}
-                  onDuplicate={() => duplicate(n().id)}
-                  onDelete={() => void deleteNode(n().id)}
-                  onClose={() => setSelected(null)}
-                />
+            panel={
+              <Show when={panelNode()}>
+                {(n) => (
+                  <NodePanel
+                    graph={props.id}
+                    node={n()}
+                    mode={expanded() ? "expanded" : "compact"}
+                    onMode={(m) => setSectionOpen("panel:expanded", m === "expanded")}
+                    onDetach={() => void detachNode(props.id, n().id, g().title)}
+                    onClose={() => setSelected(null)}
+                  />
+                )}
               </Show>
+            }
+          />
+          <Show when={formNode()}>
+            {(n) => (
+              <GraphNodeForm
+                graph={props.id}
+                node={n()}
+                config={config()}
+                onDuplicate={() => duplicate(n().id)}
+                onDelete={() => void deleteNode(n().id)}
+                onClose={() => setSelected(null)}
+              />
             )}
           </Show>
         </div>

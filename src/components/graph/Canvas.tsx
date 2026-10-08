@@ -1,10 +1,12 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { children, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
+import { nodeOpen, nodeSize, resizeNode, toggleNodeOpen } from "../../lib/nodeView";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { KIND_ICON } from "./kinds";
+import { NodeProgress, nodeTimer } from "./NodeProgress";
 
 /** Exécuteur et modèle d'un agent, tels qu'ils seront lancés (« Codex · gpt-5-codex »). */
 export function agentLabel(node: GraphNode, config: GraphConfig) {
@@ -13,7 +15,16 @@ export function agentLabel(node: GraphNode, config: GraphConfig) {
   return executor === "claude" ? model : `${t(`orchestrator.executor.${executor}`)} · ${model}`;
 }
 
-/** Carte d'un nœud de tâche. */
+/** Couleur d'un état : en cours, à vous, fait, en échec, en attente. */
+export function stateTone(state: GraphNode["state"]): "run" | "wait" | "ok" | "err" | "idle" {
+  if (ACTIVE_STATES.includes(state)) return "run";
+  if (state === "blocked") return "wait";
+  if (state === "merged") return "ok";
+  if (state === "failed") return "err";
+  return "idle";
+}
+
+/** Carte d'un nœud de tâche : repliée (titre, avancement) ou dépliée (consigne, activité). */
 function NodeCard(props: {
   graph: number;
   node: GraphNode;
@@ -23,39 +34,64 @@ function NodeCard(props: {
   editing: boolean;
   config: GraphConfig;
   onPointerDown: (e: PointerEvent) => void;
+  onDoubleClick: () => void;
   onLinkStart: (e: PointerEvent) => void;
+  onResizeStart: (e: PointerEvent) => void;
 }) {
   const n = () => props.node;
   const live = () => (ACTIVE_STATES.includes(n().state) ? nodeActivity(props.graph, n().id) : undefined);
+  const open = () => nodeOpen(props.graph, n().id);
   return (
     <div
-      class={`graph-node kind-${n().kind} state-${n().state} risk-${n().risk}`}
-      classList={{ selected: props.selected, invalid: props.invalid, locked: props.editing && props.locked }}
+      class={`graph-node kind-${n().kind} state-${n().state} tone-${stateTone(n().state)} risk-${n().risk}`}
+      classList={{
+        selected: props.selected,
+        invalid: props.invalid,
+        locked: props.editing && props.locked,
+        open: open(),
+      }}
       data-node={n().id}
       onPointerDown={(e) => props.onPointerDown(e)}
-      title={n().goal}
+      onDblClick={(e) => {
+        e.stopPropagation();
+        props.onDoubleClick();
+      }}
     >
       <div class="graph-node-head">
         <span class="graph-node-icon">{KIND_ICON[n().kind]}</span>
         <span class="graph-node-id">{n().id}</span>
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
+        <Show when={nodeTimer(n())}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
+        <button
+          class="graph-node-fold"
+          title={open() ? t("orchestrator.card.fold") : t("orchestrator.card.unfold")}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => toggleNodeOpen(props.graph, n().id)}
+        >
+          {open() ? "▴" : "▾"}
+        </button>
       </div>
-      <div class="graph-node-title">{n().title || t(`orchestrator.kind.${n().kind}`)}</div>
+      <div class="graph-node-title" title={n().title}>
+        {n().title || t(`orchestrator.kind.${n().kind}`)}
+      </div>
+      <Show when={open() && n().goal}>
+        <div class="graph-node-goal">{n().goal}</div>
+      </Show>
       <Show when={live()}>
         <div class="graph-node-activity" title={live()}>
           <span class="spin" /> {live()}
         </div>
       </Show>
       <div class="graph-node-foot">
-        <span>{t(`orchestrator.kind.${n().kind}`)}</span>
         <Show when={n().kind === "agent"}>
-          <span>{agentLabel(n(), props.config)}</span>
+          <span class="chip">{agentLabel(n(), props.config)}</span>
         </Show>
         <Show when={n().kind === "shell"}>
           <code>{n().command}</code>
         </Show>
         <Show when={n().locks.length}>
           <span
+            class="chip"
             title={n()
               .locks.map((l) => `${l.pattern} (${l.mode})`)
               .join("\n")}
@@ -63,10 +99,13 @@ function NodeCard(props: {
             🔒 {n().locks.length}
           </span>
         </Show>
-        <Show when={n().attempts}>
-          <span>↻ {n().attempts}</span>
+        <Show when={n().attempts > 1}>
+          <span class="chip" title={t("orchestrator.card.attempts")}>
+            ↻ {n().attempts}
+          </span>
         </Show>
       </div>
+      <NodeProgress node={n()} />
       <Show when={props.editing}>
         <span
           class="graph-handle"
@@ -77,6 +116,14 @@ function NodeCard(props: {
           }}
         />
       </Show>
+      <span
+        class="graph-resize"
+        title={t("orchestrator.card.resize")}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          props.onResizeStart(e);
+        }}
+      />
     </div>
   );
 }
@@ -88,19 +135,19 @@ export interface CanvasApi {
 }
 
 const SNAP = 8;
+/** Sensibilité du zoom : un cran de molette (~100 px) zoome d'environ 9 %. */
+const ZOOM_SPEED = 0.0009;
+const Z_MIN = 0.2;
+const Z_MAX = 2;
 
 const snap = (v: number) => Math.round(v / SNAP) * SNAP;
 
-/** Point d'attache d'un lien : bord droit (sortie) ou gauche (entrée) d'un nœud. */
-const port = (p: { x: number; y: number }, side: "out" | "in") => ({
-  x: side === "out" ? p.x + NODE_W : p.x,
-  y: p.y + NODE_H / 2,
-});
-
 /**
- * Zone du graphe : déplacement de la vue au glisser du fond, zoom à la molette, nœuds
- * déplaçables (positions enregistrées). En édition : liens tirés depuis la poignée d'un nœud
- * jusqu'à un autre, liens et nœuds sélectionnables et supprimables (touche Suppr).
+ * Zone du graphe : déplacement de la vue au glisser du fond, zoom progressif à la molette
+ * (vers le curseur), double-clic sur un nœud pour le centrer, touche F pour tout afficher.
+ * Nœuds déplaçables, dépliables et redimensionnables. En édition : liens tirés depuis la
+ * poignée d'un nœud jusqu'à un autre, liens et nœuds supprimables (touche Suppr). Le panneau
+ * du nœud sélectionné (`panel`) s'accroche à côté de lui et le suit.
  */
 export default function Canvas(props: {
   graphId: number;
@@ -116,22 +163,62 @@ export default function Canvas(props: {
   onUnlink: (from: string, to: string) => void;
   onDeleteNode: (id: string) => void;
   register: (canvas: CanvasApi) => void;
+  /** Panneau du nœud sélectionné, accroché à lui. */
+  panel?: JSX.Element;
 }) {
   let host!: HTMLDivElement;
+  // Résolu une fois : relire `props.panel` recréerait le panneau.
+  const panel = children(() => props.panel);
   const layout = createMemo(() =>
     layoutGraph(props.nodes.map((n) => ({ id: n.id, depends: n.depends, x: n.x, y: n.y }))),
   );
   const [view, setView] = createSignal({ x: 24, y: 24, z: 1 });
   /** Position en cours de déplacement (avant enregistrement). */
   const [drag, setDrag] = createSignal<{ id: string; x: number; y: number } | null>(null);
+  /** Taille en cours de modification. */
+  const [sizing, setSizing] = createSignal<{ id: string; w: number; h: number } | null>(null);
   /** Lien en train d'être tiré : nœud de départ et point visé (coordonnées du monde). */
   const [pulling, setPulling] = createSignal<{ from: string; x: number; y: number } | null>(null);
   const [edge, setEdge] = createSignal<{ from: string; to: string } | null>(null);
+  const [hostSize, setHostSize] = createSignal({ w: 0, h: 0 });
   const byId = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
   const pos = (id: string) => {
     const d = drag();
     return d && d.id === id ? d : layout().nodes.get(id)!;
   };
+  const size = (id: string) => {
+    const s = sizing();
+    if (s && s.id === id) return { w: s.w, h: s.h };
+    return byId().has(id) ? nodeSize(props.graphId, id) : { w: NODE_W, h: NODE_H };
+  };
+
+  // Vue animée : le zoom et le centrage glissent vers leur cible au lieu de sauter.
+  let target: { x: number; y: number; z: number } | null = null;
+  let frame = 0;
+  const step = () => {
+    frame = 0;
+    if (!target) return;
+    const v = view();
+    const k = 0.28;
+    const next = { x: v.x + (target.x - v.x) * k, y: v.y + (target.y - v.y) * k, z: v.z + (target.z - v.z) * k };
+    if (Math.abs(next.z - target.z) < 0.001 && Math.abs(next.x - target.x) < 0.5 && Math.abs(next.y - target.y) < 0.5) {
+      setView(target);
+      target = null;
+      return;
+    }
+    setView(next);
+    frame = requestAnimationFrame(step);
+  };
+  const animateTo = (v: { x: number; y: number; z: number }) => {
+    target = v;
+    if (!frame) frame = requestAnimationFrame(step);
+  };
+  const stopAnimation = () => {
+    target = null;
+    cancelAnimationFrame(frame);
+    frame = 0;
+  };
+  onCleanup(stopAnimation);
 
   /** Coordonnées du monde d'un point de l'écran. */
   const world = (clientX: number, clientY: number) => {
@@ -148,20 +235,40 @@ export default function Canvas(props: {
   });
 
   /** Tout afficher si possible ; sinon un zoom lisible, calé en haut à gauche. */
-  const fit = () => {
+  const fitView = () => {
     const l = layout();
     const w = host.clientWidth - 48;
     const h = host.clientHeight - 48;
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0) return null;
     const z = Math.max(0.7, Math.min(1, w / l.width, h / l.height));
     const x = (l.width * z <= w ? (host.clientWidth - l.width * z) / 2 : 24) - l.minX * z;
     const y = (l.height * z <= h ? (host.clientHeight - l.height * z) / 2 : 24) - l.minY * z;
-    setView({ z, x, y });
+    return { z, x, y };
   };
-  onMount(() => requestAnimationFrame(fit));
+  const fit = () => {
+    const v = fitView();
+    if (v) animateTo(v);
+  };
+  /** Le nœud au centre de la vue, au zoom actuel. */
+  const centerOn = (id: string) => {
+    const p = pos(id);
+    const s = size(id);
+    const z = view().z;
+    animateTo({ z, x: host.clientWidth / 2 - (p.x + s.w / 2) * z, y: host.clientHeight / 2 - (p.y + s.h / 2) * z });
+  };
+  onMount(() => {
+    requestAnimationFrame(() => {
+      const v = fitView();
+      if (v) setView(v);
+    });
+    const ro = new ResizeObserver(() => setHostSize({ w: host.clientWidth, h: host.clientHeight }));
+    ro.observe(host);
+    onCleanup(() => ro.disconnect());
+  });
 
   const onBackgroundDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    stopAnimation();
     host.focus();
     const start = { x: e.clientX, y: e.clientY, v: view() };
     let moved = false;
@@ -212,6 +319,25 @@ export default function Canvas(props: {
     window.addEventListener("pointerup", up);
   };
 
+  /** Poignée en bas à droite d'une carte : nouvelle taille, enregistrée au relâchement. */
+  const onResizeStart = (id: string, e: PointerEvent) => {
+    if (e.button !== 0) return;
+    const s0 = size(id);
+    const start = { x: e.clientX, y: e.clientY };
+    const z = view().z;
+    const move = (ev: PointerEvent) =>
+      setSizing({ id, w: s0.w + (ev.clientX - start.x) / z, h: s0.h + (ev.clientY - start.y) / z });
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const s = sizing();
+      if (s) resizeNode(props.graphId, id, s.w, s.h);
+      setSizing(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   /** Lien tiré depuis la poignée d'un nœud, déposé sur un autre nœud. */
   const onLinkStart = (from: string, e: PointerEvent) => {
     setPulling({ from, ...world(e.clientX, e.clientY) });
@@ -228,6 +354,12 @@ export default function Canvas(props: {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if ((e.target as HTMLElement).closest("input, textarea, select, .node-panel")) return;
+    if (e.key === "f" || e.key === "F") {
+      fit();
+      e.preventDefault();
+      return;
+    }
     if (!props.editing || (e.key !== "Delete" && e.key !== "Backspace")) return;
     const sel = edge();
     if (sel) {
@@ -238,8 +370,39 @@ export default function Canvas(props: {
     e.preventDefault();
   };
 
+  const onWheel = (e: WheelEvent) => {
+    // Le panneau du nœud défile normalement.
+    if ((e.target as HTMLElement).closest(".node-panel")) return;
+    e.preventDefault();
+    const r = host.getBoundingClientRect();
+    const base = target ?? view();
+    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const z = Math.min(Z_MAX, Math.max(Z_MIN, base.z * Math.exp(-delta * ZOOM_SPEED)));
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    animateTo({ z, x: px - ((px - base.x) * z) / base.z, y: py - ((py - base.y) * z) / base.z });
+  };
+
   /** Liens réels (pas ceux de l'objectif ni de la fusion), modifiables en édition. */
   const real = (e: { from: string; to: string }) => e.from !== OBJECTIVE && e.to !== MERGE;
+
+  // Panneau accroché au nœud sélectionné : à sa droite, sinon à sa gauche, dans la zone.
+  const [panelSize, setPanelSize] = createSignal({ w: 320, h: 200 });
+  const panelStyle = () => {
+    const id = props.selected;
+    if (!id || !layout().nodes.has(id)) return { display: "none" };
+    const v = view();
+    const p = pos(id);
+    const s = size(id);
+    const { w: hw, h: hh } = hostSize();
+    const ps = panelSize();
+    const gap = 14;
+    const right = v.x + (p.x + s.w) * v.z + gap;
+    const left = v.x + p.x * v.z - gap - ps.w;
+    const x = right + ps.w <= hw - 8 ? right : left >= 8 ? left : Math.max(8, hw - ps.w - 8);
+    const y = Math.min(Math.max(8, v.y + p.y * v.z), Math.max(8, hh - ps.h - 8));
+    return { left: `${x}px`, top: `${y}px`, "max-height": `${Math.max(160, hh - 16)}px` };
+  };
 
   return (
     <div
@@ -248,27 +411,26 @@ export default function Canvas(props: {
       ref={host}
       tabIndex={0}
       onPointerDown={onBackgroundDown}
-      onWheel={(e) => {
-        e.preventDefault();
-        const r = host.getBoundingClientRect();
-        const v = view();
-        const z = Math.min(2, Math.max(0.25, v.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
-        const px = e.clientX - r.left;
-        const py = e.clientY - r.top;
-        setView({ z, x: px - ((px - v.x) * z) / v.z, y: py - ((py - v.y) * z) / v.z });
-      }}
+      onWheel={onWheel}
       onKeyDown={onKeyDown}
     >
       <div class="graph-world" style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().z})` }}>
         <svg class="graph-edges" width="1" height="1">
           <For each={layout().edges}>
             {(e) => {
-              const d = () => edgePath(pos(e.from), pos(e.to));
-              const done = () => byId().get(e.from)?.state === "merged";
+              const d = () => edgePath(pos(e.from), pos(e.to), size(e.from).w);
+              const from = () => byId().get(e.from)?.state;
               const selected = () => edge()?.from === e.from && edge()?.to === e.to;
               return (
                 <g>
-                  <path d={d()} classList={{ done: done(), selected: selected() }} />
+                  <path
+                    d={d()}
+                    classList={{
+                      done: from() === "merged",
+                      flowing: !!from() && ACTIVE_STATES.includes(from()!),
+                      selected: selected(),
+                    }}
+                  />
                   <Show when={props.editing && real(e)}>
                     <path
                       class="edge-hit"
@@ -287,7 +449,10 @@ export default function Canvas(props: {
           </For>
           <Show when={pulling()}>
             {(p) => {
-              const from = () => port(pos(p().from), "out");
+              const from = () => {
+                const a = pos(p().from);
+                return { x: a.x + size(p().from).w, y: a.y + NODE_H / 2 };
+              };
               return (
                 <path
                   class="edge-pulling"
@@ -300,9 +465,12 @@ export default function Canvas(props: {
         <Show when={edge()}>
           {(sel) => {
             const mid = () => {
-              const a = port(pos(sel().from), "out");
-              const b = port(pos(sel().to), "in");
-              return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+              const a = pos(sel().from);
+              const b = pos(sel().to);
+              return {
+                x: (a.x + size(sel().from).w + b.x) / 2,
+                y: (a.y + b.y) / 2 + NODE_H / 2,
+              };
             };
             return (
               <button
@@ -324,8 +492,13 @@ export default function Canvas(props: {
           {(id) => (
             <div
               class="graph-slot"
-              classList={{ dragging: drag()?.id === id }}
-              style={{ left: `${pos(id).x}px`, top: `${pos(id).y}px`, width: `${NODE_W}px`, height: `${NODE_H}px` }}
+              classList={{ dragging: drag()?.id === id || sizing()?.id === id }}
+              style={{
+                left: `${pos(id).x}px`,
+                top: `${pos(id).y}px`,
+                width: `${size(id).w}px`,
+                height: `${size(id).h}px`,
+              }}
             >
               <Show
                 when={byId().get(id)}
@@ -353,7 +526,9 @@ export default function Canvas(props: {
                     editing={props.editing}
                     config={props.config}
                     onPointerDown={(e) => onNodeDown(node().id, e)}
+                    onDoubleClick={() => centerOn(node().id)}
                     onLinkStart={(e) => onLinkStart(node().id, e)}
+                    onResizeStart={(e) => onResizeStart(node().id, e)}
                   />
                 )}
               </Show>
@@ -361,6 +536,21 @@ export default function Canvas(props: {
           )}
         </For>
       </div>
+      <Show when={panel()}>
+        <div
+          class="node-panel-anchor"
+          ref={(el) => {
+            const ro = new ResizeObserver(() => setPanelSize({ w: el.offsetWidth, h: el.offsetHeight }));
+            ro.observe(el);
+            onCleanup(() => ro.disconnect());
+          }}
+          style={panelStyle()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          {panel()}
+        </div>
+      </Show>
       <div class="graph-zoom">
         <button class="icon-btn" title={t("orchestrator.fit")} onPointerDown={(e) => e.stopPropagation()} onClick={fit}>
           ⤢

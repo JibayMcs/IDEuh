@@ -53,6 +53,15 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         .optional()
         .map_err(sql)?
         .ok_or_else(|| Error::msg("graphe introuvable"))?;
+    let since: HashMap<String, i64> = db
+        .prepare(
+            "SELECT node_id, MAX(at) FROM graph_events WHERE graph_id = ?1 AND node_id IS NOT NULL GROUP BY node_id",
+        )
+        .and_then(|mut s| {
+            s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()
+        })
+        .map_err(sql)?;
     let mut stmt = db
         .prepare(
             "SELECT spec, model, state, attempts, message, task_id, output, x, y, executor, review, instruction
@@ -89,6 +98,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                         .flatten()
                 });
                 Some(GraphNode {
+                    since: since.get(&task.id).copied(),
                     task,
                     model,
                     executor,

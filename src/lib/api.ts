@@ -291,6 +291,18 @@ export interface GraphNode extends PlannedTask {
   review: Review | null;
   /** Consigne de l'utilisateur en attente pour l'agent. */
   instruction: string | null;
+  /** Dernier changement d'état (secondes Unix). */
+  since?: number | null;
+}
+
+/** Message de la conversation d'un agent. */
+export interface ChatEntry {
+  kind: "start" | "assistant" | "tool" | "result" | "error";
+  text: string;
+  tool?: string;
+  input?: string;
+  output?: string;
+  failed?: boolean;
 }
 
 /** Point de relecture écarté par l'utilisateur. */
@@ -355,6 +367,8 @@ export interface NodeStats {
 
 /** Statistiques d'un graphe : temps d'exécution (pauses exclues), coût, jetons, par nœud. */
 export interface GraphStats {
+  /** Instant du calcul (secondes Unix) : les durées avancent à partir de là. */
+  at?: number;
   runningSecs: number;
   costUsd: number;
   plannerCostUsd: number;
@@ -729,6 +743,7 @@ export const api = {
   graphCancel: (root: string, id: number) => invoke<void>("graph_cancel", { root, id }),
   graphNodeLog: (root: string, id: number, node: string) =>
     invoke<{ kind: "tool" | "text" | "result" | "error"; text: string }[]>("graph_node_log", { root, id, node }),
+  graphNodeChat: (root: string, id: number, node: string) => invoke<ChatEntry[]>("graph_node_chat", { root, id, node }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>
     invoke<string | null>("graph_node_fix", { root, id, node, request }),

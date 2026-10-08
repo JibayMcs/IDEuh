@@ -5,6 +5,8 @@ import { render } from "solid-js/web";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles/index.css";
 import App from "./App";
+import NodeWindow from "./components/NodeWindow";
+import { isMainWindow } from "./lib/windowRole";
 import { loadSettings } from "./lib/settings";
 
 // Erreurs non rattrapées : visibles dans le terminal de `tauri dev` (Vite relaie la console).
@@ -18,4 +20,5 @@ await Promise.all([
   document.fonts.load("13px 'JetBrains Mono Variable'").catch(() => undefined),
 ]);
 
-render(() => <App />, document.getElementById("root") as HTMLElement);
+// Fenêtre détachée du panneau d'un nœud : seulement ce panneau (voir lib/windowRole.ts).
+render(() => (isMainWindow ? <App /> : <NodeWindow />), document.getElementById("root") as HTMLElement);

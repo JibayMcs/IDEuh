@@ -140,9 +140,10 @@ function withPositions(layout: Layout, input: LayoutInput[]): Layout {
   };
 }
 
-/** Courbe d'un lien, du bord droit de `a` au bord gauche de `b`. */
-export function edgePath(a: { x: number; y: number }, b: { x: number; y: number }): string {
-  const x1 = a.x + NODE_W;
+/** Courbe d'un lien, du bord droit de `a` (large de `aw`) au bord gauche de `b`. Les liens
+ *  partent à mi-hauteur d'une carte repliée, qu'elle soit dépliée ou non. */
+export function edgePath(a: { x: number; y: number }, b: { x: number; y: number }, aw = NODE_W): string {
+  const x1 = a.x + aw;
   const y1 = a.y + NODE_H / 2;
   const x2 = b.x;
   const y2 = b.y + NODE_H / 2;
