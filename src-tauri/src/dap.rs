@@ -152,6 +152,7 @@ pub fn dap_start(
             let liblldb = toolchain::installed_path("codelldb", "lldb/lib/liblldb.so")?;
             let mut cmd = Command::new(program);
             cmd.arg("--liblldb").arg(liblldb);
+            crate::process::child_env(&mut cmd);
             spawn_stdio(cmd, "CodeLLDB", &root, on_event, app, &state)
         }
         "netcoredbg" => {
@@ -159,13 +160,14 @@ pub fn dap_start(
             // PATH complet : le programme débogué (`dotnet x.dll`, Godot) en hérite.
             cmd.arg("--interpreter=vscode")
                 .env("PATH", toolchain::server_path_env(&[]));
+            crate::process::child_env(&mut cmd);
             spawn_stdio(cmd, "netcoredbg", &root, on_event, app, &state)
         }
         "js-debug" => {
             let node = toolchain::installed_path("node", "bin/node")?;
             let server = toolchain::installed_path("js-debug", "src/dapDebugServer.js")?;
             let port = free_port()?;
-            let mut child = Command::new(node)
+            let mut child = crate::process::child_env(&mut Command::new(node))
                 .arg(server)
                 .arg(port.to_string())
                 .arg("127.0.0.1")

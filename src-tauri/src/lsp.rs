@@ -306,6 +306,7 @@ pub async fn lsp_start(
     for (k, v) in &launch.env {
         cmd.env(k, v);
     }
+    crate::process::child_env(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::msg(format!("lancement de {} impossible : {e}", launch.server)))?;

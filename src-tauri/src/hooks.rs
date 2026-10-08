@@ -104,7 +104,14 @@ pub fn settings_json() -> Option<String> {
 /// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
 pub fn settings_value() -> Option<serde_json::Value> {
     let exe = std::env::current_exe().ok()?;
-    let command = format!("{} --hook", shell_quote(&exe.to_string_lossy()));
+    let mut command = format!("{} --hook", shell_quote(&exe.to_string_lossy()));
+    // Dans une AppImage, la session Claude ne reçoit pas les bibliothèques embarquées
+    // (process::child_env) : le binaire du hook les retrouve par ce préfixe.
+    if std::env::var_os("APPDIR").is_some()
+        && let Ok(libs) = std::env::var("LD_LIBRARY_PATH")
+    {
+        command = format!("LD_LIBRARY_PATH={} {command}", shell_quote(&libs));
+    }
     let hook =
         serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
     let hooks: serde_json::Map<String, serde_json::Value> =

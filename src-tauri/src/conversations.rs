@@ -159,7 +159,7 @@ pub fn resolve_claude(configured: &str) -> String {
     if let Ok(p) = std::env::var("IDEUH_CLAUDE_BIN") {
         return p;
     }
-    if let Some(paths) = std::env::var_os("PATH") {
+    if let Some(paths) = crate::process::user_path() {
         for dir in std::env::split_paths(&paths) {
             let candidate = dir.join("claude");
             if candidate.is_file() {
