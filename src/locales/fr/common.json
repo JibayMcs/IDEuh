@@ -9,7 +9,8 @@
     "search": "Recherche",
     "tasks": "Tâches",
     "debug": "Débogage",
-    "extensions": "Extensions"
+    "extensions": "Extensions",
+    "node": "Nœud"
   },
   "zones": {
     "left": "gauche",

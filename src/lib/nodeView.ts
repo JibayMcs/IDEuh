@@ -18,12 +18,21 @@ interface CardView {
 
 const KEY = "ideuh.graphView";
 
-function load(): { cards: Record<string, CardView>; sections: Record<string, boolean> } {
+interface PanelSize {
+  w: number;
+  h: number;
+}
+
+function load(): {
+  cards: Record<string, CardView>;
+  sections: Record<string, boolean>;
+  panels: Record<string, PanelSize>;
+} {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return { cards: v.cards ?? {}, sections: v.sections ?? {} };
+    return { cards: v.cards ?? {}, sections: v.sections ?? {}, panels: v.panels ?? {} };
   } catch {
-    return { cards: {}, sections: {} };
+    return { cards: {}, sections: {}, panels: {} };
   }
 }
 
@@ -76,3 +85,22 @@ export type PanelTab = "detail" | "chat" | "media";
 
 /** Onglet du panneau d'un nœud (la pastille des médias d'une carte ouvre « Médias »). */
 export const [panelTab, setPanelTab] = createRoot(() => createSignal<PanelTab>("detail"));
+
+/** Taille choisie à la main pour le panneau flottant (replié ou déplié), sinon `undefined`. */
+export const panelSize = (mode: string): PanelSize | undefined => view.panels[mode];
+
+export function setPanelSize(mode: string, w: number, h: number) {
+  setView("panels", mode, {
+    w: Math.round(Math.min(1100, Math.max(260, w))),
+    h: Math.round(Math.min(1400, Math.max(140, h))),
+  });
+  save();
+}
+
+export const resetPanelSize = (mode: string) => {
+  setView("panels", mode, undefined!);
+  save();
+};
+
+/** Redimensionnement en cours : le panneau garde son côté du nœud au lieu de basculer. */
+export const [panelResizing, setPanelResizing] = createRoot(() => createSignal(false));

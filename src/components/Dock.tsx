@@ -30,6 +30,7 @@ import { ProblemsActions, ProblemsBody, problemsBadge } from "./Problems";
 import { SearchActions, SearchBody } from "./Search";
 import { TasksActions, TasksBody } from "./TasksPanel";
 import { TerminalBody, TerminalTabs } from "./TerminalPanel";
+import { NodeSection, NodeSectionActions } from "./graph/NodeSection";
 
 interface ViewDef {
   count?: () => number | undefined;
@@ -71,6 +72,7 @@ const DEFS: Record<ViewId, ViewDef> = {
   search: { bar: SearchActions, body: () => <SearchBody /> },
   debug: { bar: DebugActions, body: () => <DebugBody /> },
   extensions: { bar: ExtensionsActions, body: () => <ExtensionsBody /> },
+  node: { bar: NodeSectionActions, body: () => <NodeSection /> },
 };
 
 /** Titre d'un panneau, dans la langue courante. */

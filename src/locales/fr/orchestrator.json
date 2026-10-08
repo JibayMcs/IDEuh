@@ -283,7 +283,10 @@
     "noNode": "Sélectionnez un nœud dans le graphe.",
     "followHint": "Afficher le nœud sélectionné dans le graphe ; décoché, la fenêtre reste sur ce nœud",
     "media_one": "Médias ({count})",
-    "media_other": "Médias ({count})"
+    "media_other": "Médias ({count})",
+    "dock": "Ancrer dans la barre latérale (panneau « Nœud »)",
+    "float": "Faire flotter le détail près du nœud",
+    "resize": "Redimensionner (double-clic : taille par défaut)"
   },
   "chat": {
     "goal": "Consigne donnée à l'agent",

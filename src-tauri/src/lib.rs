@@ -73,6 +73,13 @@ pub fn run() {
             if let Some(socket) = hooks::start(app.handle()) {
                 app.manage(socket);
             }
+            // Au premier plan et en plein écran dès l'ouverture (sinon GNOME affiche
+            // « IDEuh est prêt » et laisse une petite fenêtre en arrière-plan).
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.maximize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :

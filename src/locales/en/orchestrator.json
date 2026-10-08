@@ -283,7 +283,10 @@
     "noNode": "Select a node in the graph.",
     "followHint": "Show the node selected in the graph; unchecked, the window stays on this node",
     "media_one": "Media ({count})",
-    "media_other": "Media ({count})"
+    "media_other": "Media ({count})",
+    "dock": "Dock in the sidebar (\"Node\" panel)",
+    "float": "Float the details next to the node",
+    "resize": "Resize (double-click: default size)"
   },
   "chat": {
     "goal": "Goal given to the agent",

@@ -23,7 +23,9 @@ describe("normalizeLayout", () => {
     const layout = normalizeLayout(ancien);
     const placed = Object.values(layout.zones).flat();
     expect([...placed].sort()).toEqual([...VIEWS].sort());
-    expect(layout.zones.left).toEqual(["files"]);
+    // Détail d'un nœud : dans la zone gauche, masqué tant qu'il n'est pas ancré.
+    expect(layout.zones.left).toEqual(["files", "node"]);
+    expect(layout.hidden.node).toBe(true);
     expect(layout.collapsed.changes).toBe(true);
     // Tâches : en tête de la zone droite, au-dessus de Claude ; Extensions à la fin.
     expect(layout.zones.right).toEqual(["tasks", "claude", "extensions"]);

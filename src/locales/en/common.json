@@ -9,7 +9,8 @@
     "search": "Search",
     "tasks": "Tasks",
     "debug": "Debug",
-    "extensions": "Extensions"
+    "extensions": "Extensions",
+    "node": "Node"
   },
   "zones": {
     "left": "left",
