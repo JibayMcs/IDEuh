@@ -79,7 +79,8 @@ const lightTheme = {
   brightWhite: "#1e1f22",
 };
 
-/** Le rendu WebGL est bien plus rapide, mais pas toujours fiable sous WebKitGTK (réglage `terminal.webgl`). */
+/** Rendu WebGL, sur option (`terminal.webgl_renderer`) : sous WebKitGTK, mesuré à 0,1-0,65 s
+ *  d'affichage figé sur les premières frappes, contre ~20 ms régulières pour le rendu DOM. */
 function loadWebgl(term: XTerm): WebglAddon | null {
   try {
     const webgl = new WebglAddon();
@@ -212,7 +213,7 @@ export default function Terminal(props: TerminalProps) {
     fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    if (settings.terminal.webgl) webgl = loadWebgl(term);
+    if (settings.terminal.webglRenderer) webgl = loadWebgl(term);
 
     const blink = (on: boolean) => () => (term.options.cursorBlink = on);
     const [onFocus, onBlur] = [blink(true), blink(false)];
@@ -241,7 +242,7 @@ export default function Terminal(props: TerminalProps) {
     );
     createEffect(
       on(
-        () => settings.terminal.webgl,
+        () => settings.terminal.webglRenderer,
         (enabled) => {
           if (enabled && !webgl) webgl = loadWebgl(term);
           if (!enabled && webgl) {

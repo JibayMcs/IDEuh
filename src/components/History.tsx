@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
-import { api, basename, dirname, type CommitInfo } from "../lib/api";
+import { api, basename, dirname, type BranchInfo, type CommitInfo } from "../lib/api";
 import { cherryPick, createBranch, createTag, deleteTag, pushTag, revertCommit } from "../lib/git";
 import { locale, t } from "../lib/i18n";
 import { showView, viewVisible } from "../lib/layout";
@@ -115,8 +115,9 @@ export function HistoryBody() {
   const [tagOn, setTagOn] = createSignal<string | null>(null);
   const [tagName, setTagName] = createSignal("");
   const [branches] = createResource(
-    () => [gitRoot(), state.gitRevision] as const,
-    ([root]) => (root ? api.gitBranches(root) : Promise.resolve([])),
+    // Dépôt en cours de création (git init) : une erreur lue par l'interface la ferait tomber.
+    () => [gitRoot(), state.gitRevision, state.git.isRepo] as const,
+    ([root, , repo]) => (root && repo ? api.gitBranches(root).catch((): BranchInfo[] => []) : Promise.resolve([])),
   );
   const rel = (p: string) => {
     const root = gitRoot();
