@@ -15,6 +15,10 @@
     "keep": "Keep My Changes"
   },
   "diffUnavailable": "Diff unavailable (binary or too large file)",
+  "mediaError": "This media can't be played: format or codec not supported by the web engine.",
+  "mediaFit": "Fit to view",
+  "mediaActual": "Actual size",
+  "mediaTooLarge": "File too large to preview (over {size} MB).",
   "binary": "Binary file - not shown",
   "tooLarge": "File too large ({size} MB)",
   "loading": "Loading…",

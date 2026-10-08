@@ -45,7 +45,7 @@ const APPIMAGE_ONLY: [&str; 6] = [
     "PYTHONDONTWRITEBYTECODE",
 ];
 /// Listes de chemins (ou chemin seul) : on n'en retire que ce qui est dans l'AppImage.
-const APPIMAGE_PATHS: [&str; 17] = [
+const APPIMAGE_PATHS: [&str; 21] = [
     "PATH",
     "LD_LIBRARY_PATH",
     "XDG_DATA_DIRS",
@@ -63,6 +63,10 @@ const APPIMAGE_PATHS: [&str; 17] = [
     "GTK_IM_MODULE_FILE",
     "GST_PLUGIN_SYSTEM_PATH",
     "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SCANNER",
+    "GST_PLUGIN_SCANNER_1_0",
 ];
 
 /// Environnement des enfants d'une AppImage : (variable, nouvelle valeur ou retrait).
