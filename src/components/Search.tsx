@@ -9,6 +9,7 @@ import { docState } from "../lib/documents";
 import { notify, reportError, state } from "../lib/store";
 import { openAt, selectedText } from "../lib/tabs";
 import FileIcon from "./FileIcon";
+import { ChevronDown, ChevronRight, Close, CollapseAll, Refresh, Replace, ReplaceAll, Undo } from "./Icon";
 
 interface SearchMatch {
   line: number;
@@ -150,7 +151,7 @@ export function SearchActions() {
   return (
     <span class="bar-actions">
       <button class="icon-btn" title={t("search.rerun")} onClick={() => run()}>
-        ⟳
+        <Refresh />
       </button>
       <button
         class="icon-btn"
@@ -161,7 +162,7 @@ export function SearchActions() {
           setFolded(Object.fromEntries(files.map((f) => [f.path, !allFolded])));
         }}
       >
-        ⊟
+        <CollapseAll />
       </button>
     </span>
   );
@@ -188,7 +189,7 @@ export function SearchBody() {
               run();
             }}
           >
-            {replaceOpen() ? "▾" : "▸"}
+            {replaceOpen() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           </button>
           <input
             ref={input}
@@ -233,7 +234,7 @@ export function SearchBody() {
               disabled={!result()?.total}
               onClick={() => void replaceIn(result()?.files ?? [])}
             >
-              ⇉
+              <ReplaceAll />
             </button>
           </div>
         </Show>
@@ -274,7 +275,9 @@ export function SearchBody() {
                 onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })}
                 title={f.relPath}
               >
-                <span class="tree-chevron">{folded()[f.path] ? "▸" : "▾"}</span>
+                <span class="tree-chevron">
+                  {folded()[f.path] ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                </span>
                 <FileIcon path={f.relPath} />
                 <span class="tree-name">{basename(f.relPath)}</span>
                 <span class="tree-dim">{f.relPath.includes("/") ? dirname(f.relPath) : ""}</span>
@@ -288,7 +291,7 @@ export function SearchBody() {
                       void replaceIn([f], false);
                     }}
                   >
-                    ⇉
+                    <Replace />
                   </button>
                 </Show>
               </div>
@@ -329,7 +332,7 @@ export function SearchBody() {
                               void replaceIn([{ ...f, matches: [m] }], false);
                             }}
                           >
-                            ⇉
+                            <Replace />
                           </button>
                           <button
                             class="icon-btn"
@@ -346,7 +349,7 @@ export function SearchBody() {
                               setExcluded(next);
                             }}
                           >
-                            {excluded().has(matchKey(f.path, m)) ? "↺" : "×"}
+                            {excluded().has(matchKey(f.path, m)) ? <Undo size={12} /> : <Close size={12} />}
                           </button>
                         </span>
                       </Show>

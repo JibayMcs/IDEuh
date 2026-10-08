@@ -10,6 +10,7 @@ import {
 import { agentExecutor, agentModel, formatLocks, parseLocks, removeLink, type EditNode } from "../lib/graphEdit";
 import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
+import { Close } from "./Icon";
 
 export const NODE_KINDS: NodeKind[] = ["agent", "explore", "shell", "check", "review", "approval", "human", "notify"];
 
@@ -75,7 +76,7 @@ export default function GraphNodeForm(props: {
         <strong>{t("orchestrator.form.title", { id: n().id })}</strong>
         <span class="spacer" />
         <button class="icon-btn" onClick={props.onClose}>
-          ×
+          <Close />
         </button>
       </div>
 
@@ -195,7 +196,7 @@ export default function GraphNodeForm(props: {
                   title={t("orchestrator.form.unlink")}
                   onClick={() => editNodes(props.graph, (nodes) => removeLink(nodes, d, n().id))}
                 >
-                  ×
+                  <Close />
                 </button>
               </span>
             )}

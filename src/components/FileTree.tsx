@@ -21,6 +21,7 @@ import { openFile } from "../lib/tabs";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
 import FileIcon from "./FileIcon";
 import { copyText } from "../lib/clipboard";
+import { ChevronDown, ChevronRight } from "./Icon";
 
 function DirChildren(props: { path: string; depth: number }) {
   const [entries, setEntries] = createStore<DirEntry[]>([]);
@@ -160,7 +161,9 @@ function Node(props: { entry: DirEntry; depth: number }) {
         }}
         title={props.entry.path}
       >
-        <span class="tree-chevron">{props.entry.isDir ? (expanded() ? "▾" : "▸") : ""}</span>
+        <span class="tree-chevron">
+          <Show when={props.entry.isDir}>{expanded() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</Show>
+        </span>
         <FileIcon path={props.entry.name} dir={props.entry.isDir} ignored={props.entry.ignored} />
         <Show
           when={state.treeEdit?.kind === "rename" && state.treeEdit.path === props.entry.path}

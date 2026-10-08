@@ -5,16 +5,17 @@ import { attachFrame, loadPlugins, pluginCode, pluginErrors, plugins } from "../
 import { currentTheme, pluginDocument } from "../lib/plugins/srcdoc";
 import { reportError } from "../lib/store";
 import { openPreferences } from "./Preferences";
+import { Retry, Settings } from "./Icon";
 
 /** Barre du panneau Extensions : recharger, gérer. */
 export function ExtensionsActions() {
   return (
     <span class="bar-actions">
       <button class="icon-btn" title={t("plugins.reload")} onClick={() => void loadPlugins()}>
-        ⟳
+        <Retry />
       </button>
       <button class="icon-btn" title={t("plugins.manage")} onClick={() => openPreferences("plugins")}>
-        ⚙
+        <Settings />
       </button>
     </span>
   );

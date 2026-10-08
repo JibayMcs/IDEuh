@@ -17,6 +17,8 @@ import {
   stopConfig,
 } from "../lib/run";
 import { reportError } from "../lib/store";
+import { Close } from "./Icon";
+import { ChevronDown } from "./Icon";
 
 const KIND_ORDER = ["saved", "npm", "cargo", "godot", "dotnet", "make", "composer", "go", "python", "script"];
 
@@ -86,7 +88,9 @@ export default function RunToolbar() {
     <span class="run-toolbar">
       <button class="run-select" classList={{ on: menu() }} onClick={() => setMenu(!menu())} title={config()?.command}>
         <span class="run-select-name">{config()?.name ?? t("run.choose")}</span>
-        <span class="caret">▾</span>
+        <span class="caret">
+          <ChevronDown size={12} />
+        </span>
       </button>
       <Show when={menu()}>
         <ConfigMenu onClose={() => setMenu(false)} />
@@ -171,7 +175,7 @@ function RunConfigsDialog() {
         <header class="modal-header">
           <span>{t("run.dialogTitle")}</span>
           <button class="icon-btn" onClick={close}>
-            ×
+            <Close />
           </button>
         </header>
         <div class="run-dialog-body">
@@ -189,7 +193,7 @@ function RunConfigsDialog() {
                       setCurrent(Math.max(0, current() - (current() >= i ? 1 : 0)));
                     }}
                   >
-                    ×
+                    <Close />
                   </button>
                 </div>
               )}

@@ -8,6 +8,7 @@ import { moveItem, setState, shortcutLabel, state } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
 import Terminal from "./Terminal";
 import { markRunning, running, trackRun } from "../lib/run";
+import { GitFork, Play, Stop } from "./Icon";
 
 /** Clic droit sur un onglet de terminal. */
 function terminalMenu(e: MouseEvent, id: number) {
@@ -38,8 +39,7 @@ function terminalMenu(e: MouseEvent, id: number) {
 /** Nom de l'onglet : numéro, ou titre de la tâche pour un terminal dans son worktree. */
 const terminalLabel = (id: number, i: number) => {
   const info = state.terminalInfo[id];
-  if (info?.run) return `${running[info.run] ? "▶" : "■"} ${info.title}`;
-  return info ? `⑂ ${info.title}` : t("terminal.tab", { n: i + 1 });
+  return info ? info.title : t("terminal.tab", { n: i + 1 });
 };
 
 /** Onglets des terminaux, dans la barre du panneau ; réordonnables au glisser. */
@@ -66,6 +66,19 @@ export function TerminalTabs() {
               onContextMenu={(e) => terminalMenu(e, id)}
               title={state.terminalInfo[id]?.cwd}
             >
+              <Show when={state.terminalInfo[id]}>
+                {(info) =>
+                  info().run ? (
+                    running[info().run!] ? (
+                      <Play size={11} class="run-on" />
+                    ) : (
+                      <Stop size={11} />
+                    )
+                  ) : (
+                    <GitFork size={12} />
+                  )
+                }
+              </Show>
               <span class="tab-name">{terminalLabel(id, i())}</span>
               <span
                 class="tab-close"

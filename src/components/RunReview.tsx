@@ -1,9 +1,13 @@
 import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import type { JSX } from "solid-js";
 import { api, basename, dirname, type RunItem } from "../lib/api";
 import { t } from "../lib/i18n";
 import { reportError, state } from "../lib/store";
 import { abandonRun, focusTask, mergeRun, openRunDiff } from "../lib/tasks";
 import FileIcon from "./FileIcon";
+import { Close } from "./Icon";
+import { Check, CircleX, Clock, Refresh, ScanEye, Warning, type IconProps } from "./Icon";
+import { Dynamic } from "solid-js/web";
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
 
@@ -15,15 +19,18 @@ export const openRunReview = () => {
   setOpen(true);
 };
 
-export const STATUS_ICON: Record<RunItem["status"], string> = {
-  queued: "…",
-  merging: "⟳",
-  verifying: "⟳",
-  integrated: "✓",
-  conflict: "⚠",
-  failed: "✗",
-  blocked: "◉",
+const STATUS_ICON: Record<RunItem["status"], (p: IconProps) => JSX.Element> = {
+  queued: Clock,
+  merging: Refresh,
+  verifying: Refresh,
+  integrated: Check,
+  conflict: Warning,
+  failed: CircleX,
+  blocked: ScanEye,
 };
+
+/** Icône de l'état d'une tâche dans la file du run. */
+export const StatusIcon = (p: { status: RunItem["status"] }) => <Dynamic component={STATUS_ICON[p.status]} />;
 
 /** Relecture finale du run : tâches intégrées et leurs rapports, fichiers modifiés, fusion. */
 function RunReviewDialog() {
@@ -54,18 +61,23 @@ function RunReviewDialog() {
     const task = () => state.tasks.find((x) => x.id === p.item.taskId);
     return (
       <div class={`run-item run-${p.item.status}`}>
-        <span class="run-icon">{STATUS_ICON[p.item.status]}</span>
+        <span class="run-icon">
+          <StatusIcon status={p.item.status} />
+        </span>
         <span class="run-title">{p.item.title}</span>
         <span class="tree-dim">{t(`tasks.run.status.${p.item.status}`)}</span>
         <Show when={task()?.review}>
           {(r) => (
             <span class="task-stat" classList={{ ok: r().approved, warn: !r().approved }}>
-              ◉ {r().approved ? t("tasks.review.ok") : t("tasks.review.points", { count: r().blockers + r().majors })}
+              <ScanEye size={12} />{" "}
+              {r().approved ? t("tasks.review.ok") : t("tasks.review.points", { count: r().blockers + r().majors })}
             </span>
           )}
         </Show>
         <Show when={p.item.results?.length}>
-          <span class="task-stat ok">{t("tasks.run.gatesPassed", { count: p.item.results!.length })}</span>
+          <span class="task-stat ok">
+            <Check size={12} /> {t("tasks.run.gatesPassed", { count: p.item.results!.length })}
+          </span>
         </Show>
         <Show when={p.item.message}>
           <div class="run-message">{p.item.message}</div>
@@ -82,7 +94,7 @@ function RunReviewDialog() {
             {t("tasks.run.reviewTitle", { number: run().number, branch: run().branch, target: run().target })}
           </span>
           <button class="icon-btn" onClick={() => setOpen(false)}>
-            ×
+            <Close />
           </button>
         </header>
         <div class="run-review-body">

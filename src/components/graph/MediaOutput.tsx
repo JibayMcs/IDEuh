@@ -7,6 +7,7 @@ import { graphs } from "../../lib/orchestrator";
 import { notify } from "../../lib/store";
 import { relativeTime } from "../../lib/time";
 import MediaThumb, { MediaFlags, mediaName } from "./MediaThumb";
+import { Close } from "../Icon";
 
 /**
  * Sortie du graphe : tous les médias des agents (captures d'écran…), du plus récent au plus
@@ -59,7 +60,7 @@ export default function MediaOutput(props: { graph: number; onClose: () => void 
         <span class="tree-dim">{items().length}</span>
         <span class="spacer" />
         <button class="icon-btn" onClick={props.onClose} title={t("common.actions.close")}>
-          ×
+          <Close />
         </button>
       </div>
       <div class="media-output-tools">

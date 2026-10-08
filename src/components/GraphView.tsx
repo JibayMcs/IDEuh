@@ -50,7 +50,7 @@ import { notify, state } from "../lib/store";
 import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
-import { KIND_ICON } from "./graph/kinds";
+import { KindIcon } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
 import NodePanel from "./graph/NodePanel";
 import MediaOutput from "./graph/MediaOutput";
@@ -58,6 +58,8 @@ import { loadMedia, mediaByGraph, unseenCount } from "../lib/graphMedia";
 import { sectionOpen, setSectionOpen } from "../lib/nodeView";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
+import { Camera } from "./Icon";
+import { Pencil } from "./Icon";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
 function TemplateForm(props: { graph: number; name: string; onDone: () => void }) {
@@ -228,7 +230,9 @@ export default function GraphView(props: { id: number }) {
                 title={t("orchestrator.editHint")}
                 onClick={() => setEditingGraph(editing() ? null : props.id)}
               >
-                {editing() ? t("orchestrator.editDone") : t("orchestrator.edit")}
+                <Show when={!editing()} fallback={t("orchestrator.editDone")}>
+                  <Pencil /> <span>{t("orchestrator.edit")}</span>
+                </Show>
               </button>
             </Show>
             <Show when={draft()}>
@@ -264,7 +268,7 @@ export default function GraphView(props: { id: number }) {
               title={t("orchestrator.media.outputHint")}
               onClick={() => setOutput(!output())}
             >
-              📷 {t("orchestrator.media.title")} ({mediaByGraph[props.id]?.length ?? 0})
+              <Camera /> {t("orchestrator.media.title")} ({mediaByGraph[props.id]?.length ?? 0})
             </button>
             <button title={t("orchestrator.templates.saveHint")} onClick={() => setSaving(!saving())}>
               {t("orchestrator.templates.save")}
@@ -317,7 +321,7 @@ export default function GraphView(props: { id: number }) {
               <For each={NODE_KINDS}>
                 {(k) => (
                   <button title={t(`orchestrator.kindHint.${k}`)} onClick={() => addNode(k)}>
-                    <span class="graph-node-icon">{KIND_ICON[k]}</span> {t(`orchestrator.kind.${k}`)}
+                    <KindIcon kind={k} /> {t(`orchestrator.kind.${k}`)}
                   </button>
                 )}
               </For>

@@ -4,13 +4,14 @@ import { setViewHidden } from "../../lib/layout";
 import { detachNode } from "../../lib/nodeWindow";
 import { focusedNode, graphs } from "../../lib/orchestrator";
 import NodePanel from "./NodePanel";
+import { Undock } from "../Icon";
 
 /** Barre du panneau « Nœud » : le remettre à flotter près du nœud. */
 export function NodeSectionActions() {
   return (
     <span class="bar-actions">
       <button class="icon-btn" title={t("orchestrator.panel.float")} onClick={() => setViewHidden("node", true)}>
-        ⇥
+        <Undock />
       </button>
     </span>
   );

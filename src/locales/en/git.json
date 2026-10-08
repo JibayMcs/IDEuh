@@ -76,7 +76,7 @@
     "amend": "Amend",
     "amendTitle": "Amend the last commit (message and/or checked files)",
     "stopGenerating": "Stop generating",
-    "generate": "✳ Generate",
+    "generate": "Generate",
     "generateTitle": "Write the message with Claude from the diff of the checked files",
     "settingsTitle": "Generation model and instructions (Preferences > Git)",
     "commitAndPush": "Commit and Push",

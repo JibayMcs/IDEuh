@@ -31,6 +31,7 @@ import { SearchActions, SearchBody } from "./Search";
 import { TasksActions, TasksBody } from "./TasksPanel";
 import { TerminalBody, TerminalTabs } from "./TerminalPanel";
 import { NodeSection, NodeSectionActions } from "./graph/NodeSection";
+import { ChevronDown, ChevronRight, CollapseAll } from "./Icon";
 
 interface ViewDef {
   count?: () => number | undefined;
@@ -51,7 +52,7 @@ function FilesActions() {
         title={t("layout.files.collapseAll")}
         onClick={() => setState("expanded", { [root()]: true })}
       >
-        ⊟
+        <CollapseAll />
       </button>
     </span>
   );
@@ -241,7 +242,7 @@ function Section(props: { view: ViewId; horizontal: boolean }) {
         onContextMenu={(e) => panelMenu(e, props.view)}
       >
         <span class="bar-toggle" title={t("layout.sectionToggle")} onClick={() => toggleCollapsed(props.view)}>
-          <span class="tree-chevron">{collapsed() ? "▸" : "▾"}</span>
+          <span class="tree-chevron">{collapsed() ? <ChevronRight size={12} /> : <ChevronDown size={12} />}</span>
           <span class="bar-title">{viewTitle(props.view)}</span>
           <Show when={def.count?.()}>
             <span class="badge">{def.count!()}</span>

@@ -22,9 +22,23 @@ import { focusTask, openTaskSession } from "../../lib/tasks";
 import { isMainWindow } from "../../lib/windowRole";
 import AgentChat from "./AgentChat";
 import { agentLabel, stateTone } from "./Canvas";
-import { KIND_ICON } from "./kinds";
+import { KindIcon } from "./kinds";
 import NodeActions from "./NodeActions";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
+import {
+  Attach,
+  Camera,
+  ChevronDown,
+  ChevronRight,
+  Close,
+  Compact,
+  Detach,
+  DockLeft,
+  Expand,
+  Eye,
+  Lock,
+  Retry,
+} from "../Icon";
 
 /** Replié ou déplié (accroché au nœud), dans sa fenêtre, ou ancré dans une barre latérale. */
 export type PanelMode = "compact" | "expanded" | "window" | "dock";
@@ -44,7 +58,7 @@ function Section(props: {
   return (
     <section class={`np-section ${props.tone ?? ""}`} classList={{ open: open() }}>
       <header class="np-section-head" onClick={() => setSectionOpen(props.id, !open())}>
-        <span class="np-chevron">{open() ? "▾" : "▸"}</span>
+        <span class="np-chevron">{open() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
         <span class="np-section-title">{props.title}</span>
         <Show when={props.count}>
           <span class="np-count">{props.count}</span>
@@ -162,7 +176,9 @@ export default function NodePanel(props: {
       style={size() ? { width: `${size()!.w}px`, height: `${size()!.h}px` } : undefined}
     >
       <header class="np-head">
-        <span class="np-icon">{KIND_ICON[n().kind]}</span>
+        <span class="np-icon">
+          <KindIcon kind={n().kind} size={17} />
+        </span>
         <div class="np-titles">
           <div class="np-title" title={n().title}>
             {n().title || t(`orchestrator.kind.${n().kind}`)}
@@ -178,7 +194,7 @@ export default function NodePanel(props: {
             </Show>
             <Show when={n().attempts > 1}>
               <span class="chip" title={t("orchestrator.card.attempts")}>
-                ↻ {n().attempts}
+                <Retry size={11} /> {n().attempts}
               </span>
             </Show>
           </div>
@@ -191,27 +207,27 @@ export default function NodePanel(props: {
               title={full() ? t("orchestrator.panel.compact") : t("orchestrator.panel.expand")}
               onClick={() => props.onMode?.(full() ? "compact" : "expanded")}
             >
-              {full() ? "⤡" : "⤢"}
+              {full() ? <Compact /> : <Expand />}
             </button>
           </Show>
           <Show when={props.onDock}>
             <button class="icon-btn" title={t("orchestrator.panel.dock")} onClick={() => props.onDock!()}>
-              ⇤
+              <DockLeft />
             </button>
           </Show>
           <Show when={props.onDetach}>
             <button class="icon-btn" title={t("orchestrator.panel.detach")} onClick={() => props.onDetach!()}>
-              ⧉
+              <Detach />
             </button>
           </Show>
           <Show when={props.onAttach}>
             <button class="icon-btn" title={t("orchestrator.panel.attach")} onClick={() => props.onAttach!()}>
-              ⇲
+              <Attach />
             </button>
           </Show>
           <Show when={props.onClose}>
             <button class="icon-btn" title={t("common.actions.close")} onClick={() => props.onClose!()}>
-              ×
+              <Close />
             </button>
           </Show>
         </div>
@@ -241,7 +257,7 @@ export default function NodePanel(props: {
           </Show>
           <Show when={media().length}>
             <button classList={{ "np-has-new": unseenCount(props.graph, n().id) > 0 }} onClick={() => show("media")}>
-              📷 {media().length}
+              <Camera /> {media().length}
             </button>
           </Show>
           <Show when={task()}>
@@ -358,7 +374,7 @@ export default function NodePanel(props: {
                   <For each={n().locks}>
                     {(l) => (
                       <span class={`chip mono lock-${l.mode}`} title={t(`orchestrator.lock.${l.mode}`)}>
-                        {l.mode === "exclusive" ? "🔒" : "👁"} {l.pattern}
+                        {l.mode === "exclusive" ? <Lock size={11} /> : <Eye size={11} />} {l.pattern}
                       </span>
                     )}
                   </For>

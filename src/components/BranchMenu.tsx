@@ -17,6 +17,7 @@ import { focusedTask, gitRoot, state } from "../lib/store";
 import { focusTask } from "../lib/tasks";
 import { dismissOnOutside } from "../lib/popover";
 import { relativeTime } from "../lib/time";
+import { ArrowDown, ArrowUp, Circle, GitBranch, GitFork, Refresh } from "./Icon";
 
 type Form = { kind: "create"; from: string | null } | { kind: "rename"; old: string };
 
@@ -26,12 +27,14 @@ function Divergence(props: { ahead?: number; behind?: number }) {
     <>
       <Show when={props.ahead}>
         <span class="git-ahead" title={t("git.branchMenu.ahead", { count: props.ahead ?? 0 })}>
-          ↑{props.ahead}
+          <ArrowUp size={11} />
+          {props.ahead}
         </span>
       </Show>
       <Show when={props.behind}>
         <span class="git-behind" title={t("git.branchMenu.behind", { count: props.behind ?? 0 })}>
-          ↓{props.behind}
+          <ArrowDown size={11} />
+          {props.behind}
         </span>
       </Show>
     </>
@@ -59,7 +62,10 @@ export default function BranchMenu() {
             : t("git.branchMenu.currentNoUpstream")
         }
       >
-        <Show when={gitBusy()} fallback={<span class="branch-icon">{focusedTask() ? "⑂" : "⎇"}</span>}>
+        <Show
+          when={gitBusy()}
+          fallback={<span class="branch-icon">{focusedTask() ? <GitFork /> : <GitBranch />}</span>}
+        >
           <span class="spin" />
         </Show>
         <Show when={state.git.detached} fallback={state.git.branch}>
@@ -178,9 +184,15 @@ function Menu(props: { onClose: () => void }) {
         }}
         title={`${p.b.name}${p.b.upstream ? ` → ${p.b.upstream}` : ""}\n${p.b.summary}`}
       >
-        <span class="branch-mark">{p.b.current ? "●" : ""}</span>
+        <span class="branch-mark">
+          <Show when={p.b.current}>
+            <Circle size={8} class="icon-fill" />
+          </Show>
+        </span>
         <span class="branch-name">
-          <Show when={taskOf(p.b)}>⑂ </Show>
+          <Show when={taskOf(p.b)}>
+            <GitFork size={12} />{" "}
+          </Show>
           {p.b.name}
         </span>
         <Divergence ahead={p.b.ahead} behind={p.b.behind} />
@@ -230,7 +242,11 @@ function Menu(props: { onClose: () => void }) {
           }
         >
           {t("git.branchMenu.pull")}
-          {state.git.behind ? ` ↓${state.git.behind}` : ""}
+          <Show when={state.git.behind}>
+            {" "}
+            <ArrowDown size={11} />
+            {state.git.behind}
+          </Show>
         </button>
         <button
           disabled={!!gitBusy() || !!state.git.detached}
@@ -242,7 +258,11 @@ function Menu(props: { onClose: () => void }) {
           }
         >
           {state.git.upstream ? t("git.branchMenu.push") : t("git.branchMenu.publish")}
-          {state.git.ahead ? ` ↑${state.git.ahead}` : ""}
+          <Show when={state.git.ahead}>
+            {" "}
+            <ArrowUp size={11} />
+            {state.git.ahead}
+          </Show>
         </button>
         <Show when={state.git.ahead && state.git.behind}>
           <button
@@ -305,7 +325,7 @@ function Menu(props: { onClose: () => void }) {
           onInput={(e) => setFilter(e.currentTarget.value)}
         />
         <button class="icon-btn" title={t("common.actions.refresh")} onClick={() => void refetch()}>
-          ⟳
+          <Refresh />
         </button>
       </div>
       <div class="branch-list">

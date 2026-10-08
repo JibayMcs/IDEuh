@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import { levelOf, limitLabel, refreshUsage, refreshUsageIfOlder, resetsLabel, usage, worstLimit } from "../lib/usage";
 import { dismissOnOutside } from "../lib/popover";
+import { Claude } from "./Icon";
 
 function Bar(props: { percent: number; small?: boolean }) {
   return (
@@ -52,7 +53,9 @@ export default function UsageBadge() {
           refreshUsageIfOlder(30_000);
         }}
       >
-        <span class="usage-logo">✳</span>
+        <span class="usage-logo">
+          <Claude size={13} />
+        </span>
         <Show when={worst()} fallback={<span class="tree-dim">{usage.loading ? "…" : t("usage.short")}</span>}>
           {(w) => (
             <>

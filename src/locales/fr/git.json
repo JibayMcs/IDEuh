@@ -76,7 +76,7 @@
     "amend": "Amend",
     "amendTitle": "Modifier le dernier commit (message et/ou fichiers cochés)",
     "stopGenerating": "Arrêter la génération",
-    "generate": "✳ Générer",
+    "generate": "Générer",
     "generateTitle": "Rédiger le message avec Claude à partir du diff des fichiers cochés",
     "settingsTitle": "Modèle et consignes de génération (Préférences > Git)",
     "commitAndPush": "Commit et push",

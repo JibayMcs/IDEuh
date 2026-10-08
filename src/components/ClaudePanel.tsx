@@ -9,6 +9,7 @@ import { claudeOptions, settings } from "../lib/settings";
 import {
   closeClaude,
   conversationTitle,
+  isTaskSession,
   hideConversation,
   newConversation,
   openClaude,
@@ -24,6 +25,8 @@ import ResizeHandle from "./ResizeHandle";
 import SlashCommandsButton from "./SlashCommands";
 import Terminal from "./Terminal";
 import { copyText } from "../lib/clipboard";
+import { Claude, List } from "./Icon";
+import { GitFork } from "./Icon";
 
 /** Pastille d'activité : tourne quand Claude travaille, orange quand il attend une réponse. */
 export function ActivityDot(props: { id: string }) {
@@ -118,6 +121,9 @@ export function ClaudeTabs() {
                   bypass
                 </span>
               </Show>
+              <Show when={isTaskSession(id)}>
+                <GitFork size={12} />
+              </Show>
               <span class="tab-name">{conversationTitle(id)}</span>
               <span
                 class="tab-close"
@@ -138,7 +144,7 @@ export function ClaudeTabs() {
         onPointerDown={(e) => e.stopPropagation()}
         onClick={toggleConversations}
       >
-        ☰
+        <List />
         <Show when={visibleConversations().length}>
           <span class="history-count">{visibleConversations().length}</span>
         </Show>
@@ -235,7 +241,9 @@ export function ClaudeBody() {
         </For>
         <Show when={!state.claudeTabs.length}>
           <div class="claude-empty">
-            <div class="claude-logo">✳</div>
+            <div class="claude-logo">
+              <Claude size={44} />
+            </div>
             <p>{t("claude.empty.noSession")}</p>
             <button class="primary" onClick={() => void newConversation()}>
               {t("claude.newConversation")}

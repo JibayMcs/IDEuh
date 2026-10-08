@@ -14,7 +14,8 @@ import {
   planning,
 } from "../lib/orchestrator";
 import { shortcutLabel, state } from "../lib/store";
-import { KIND_ICON } from "./graph/kinds";
+import { KindIcon } from "./graph/kinds";
+import { Close } from "./Icon";
 
 const PLANNER_KEY = "ideuh.plannerModel";
 
@@ -46,7 +47,7 @@ function Dialog() {
         <header class="modal-header">
           <span>{t("orchestrator.dialogTitle")}</span>
           <button class="icon-btn" onClick={closeOrchestrate}>
-            ×
+            <Close />
           </button>
         </header>
         <div class="orchestrate-body">
@@ -113,7 +114,7 @@ function Dialog() {
                             void deleteTemplate(tpl);
                           }}
                         >
-                          ×
+                          <Close />
                         </button>
                       </Show>
                     </div>
@@ -122,7 +123,7 @@ function Dialog() {
                       <For each={tpl.kinds}>
                         {(k) => (
                           <span class="graph-node-icon" title={t(`orchestrator.kind.${k}`)}>
-                            {KIND_ICON[k]}
+                            <KindIcon kind={k} />
                           </span>
                         )}
                       </For>

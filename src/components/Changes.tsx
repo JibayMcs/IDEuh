@@ -32,6 +32,7 @@ import { openPreferences } from "./Preferences";
 import FileIcon from "./FileIcon";
 import { dismissOnOutside } from "../lib/popover";
 import { copyText } from "../lib/clipboard";
+import { Claude, Close, Partial } from "./Icon";
 
 const KIND_LETTER: Record<ChangeKind, string> = {
   modified: "M",
@@ -169,7 +170,7 @@ export function Changes() {
                   <span class="tree-dim">{c.relPath.includes("/") ? dirname(c.relPath) : ""}</span>
                   <Show when={isChecked(c.path) && draft.hunks[c.path]?.length}>
                     <span class="change-partial" title={t("git.hunks.partial", { count: draft.hunks[c.path]!.length })}>
-                      ◐
+                      <Partial size={12} />
                     </span>
                   </Show>
                 </div>
@@ -221,7 +222,7 @@ function CommitBox(props: { checked: number }) {
             onClick={() => void generateMessage()}
             title={t("git.commit.generateTitle")}
           >
-            {t("git.commit.generate")}
+            <Claude /> <span>{t("git.commit.generate")}</span>
           </button>
         </Show>
         <button class="icon-btn" title={t("git.commit.settingsTitle")} onClick={() => openPreferences("git")}>
@@ -266,7 +267,7 @@ export function ChangesActions() {
           localStorage.setItem("ideuh.changesFilter", v ? "on" : "off");
         }}
       >
-        ✳
+        <Claude />
       </button>
     </span>
   );
@@ -356,7 +357,7 @@ function StashMenu(props: { onClose: () => void }) {
               title={t("common.actions.delete")}
               onClick={() => void stashAction(s.index, "drop")}
             >
-              ×
+              <Close />
             </button>
           </div>
         )}

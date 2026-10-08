@@ -5,6 +5,8 @@ import { rebaseInteractive } from "../lib/git";
 import { t } from "../lib/i18n";
 import { state } from "../lib/store";
 import { relativeTime } from "../lib/time";
+import { Close } from "./Icon";
+import { ArrowDown, ArrowUp } from "./Icon";
 
 interface Row {
   commit: CommitInfo;
@@ -67,7 +69,7 @@ export default function RebaseDialog() {
           <header class="modal-header">
             <span>{t("git.rebase.title", { count: rows.length })}</span>
             <button class="icon-btn" onClick={() => setOpen(false)}>
-              ×
+              <Close />
             </button>
           </header>
           <div class="rebase-hint tree-dim">{t("git.rebase.hint")}</div>
@@ -86,7 +88,7 @@ export default function RebaseDialog() {
                         title={t("git.rebase.up")}
                         onClick={() => move(i(), -1)}
                       >
-                        ↑
+                        <ArrowUp size={12} />
                       </button>
                       <button
                         class="icon-btn"
@@ -94,7 +96,7 @@ export default function RebaseDialog() {
                         title={t("git.rebase.down")}
                         onClick={() => move(i(), 1)}
                       >
-                        ↓
+                        <ArrowDown size={12} />
                       </button>
                     </span>
                     <select

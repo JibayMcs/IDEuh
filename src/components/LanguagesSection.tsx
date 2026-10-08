@@ -4,6 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { formatSize, installLanguage, lsp, refreshToolchain, uninstallLanguage } from "../lib/lsp/manager";
 import { t } from "../lib/i18n";
 import { reportError } from "../lib/store";
+import { Circle, CircleCheck } from "./Icon";
 
 interface Props {
   useSystem: (id: string) => boolean;
@@ -78,7 +79,7 @@ export default function LanguagesSection(props: Props) {
                   {(c) => (
                     <div class="lang-component">
                       <span class="lang-check" classList={{ ok: c.installed }}>
-                        {c.installed ? "✓" : "○"}
+                        {c.installed ? <CircleCheck size={13} /> : <Circle size={13} />}
                       </span>
                       <span>{c.name}</span>
                       <span class="tree-dim">{c.version}</span>

@@ -8,6 +8,7 @@ import { state, tabId } from "../lib/store";
 import { openReview } from "../lib/tabs";
 import { ActivityDot } from "./ClaudePanel";
 import FileIcon from "./FileIcon";
+import { ChevronDown, ChevronRight, Circle, Close, GitBranch, Pencil } from "./Icon";
 
 /** Fichiers modifiés par une conversation, rechargés quand son transcript avance. */
 export function useTouchedFiles(conv: () => Conversation | undefined) {
@@ -83,13 +84,15 @@ function ConversationRow(props: { conv: Conversation }) {
             if (props.conv.hasTranscript) setShowFiles(!showFiles());
           }}
         >
-          {props.conv.hasTranscript ? (showFiles() ? "▾" : "▸") : ""}
+          <Show when={props.conv.hasTranscript}>
+            {showFiles() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </Show>
         </span>
         <Show
           when={claudeStatus[props.conv.id]}
           fallback={
             <span class="conv-dot" classList={{ live: isOpen() }}>
-              ●
+              <Circle size={8} class="icon-fill" />
             </span>
           }
         >
@@ -114,7 +117,9 @@ function ConversationRow(props: { conv: Conversation }) {
           <div class="conv-meta">
             {relativeTime(Date.parse(props.conv.lastActivity) / 1000)}
             <Show when={props.conv.branch}>
-              <span class="conv-branch">⎇ {props.conv.branch}</span>
+              <span class="conv-branch">
+                <GitBranch size={11} /> {props.conv.branch}
+              </span>
             </Show>
           </div>
         </div>
@@ -127,7 +132,7 @@ function ConversationRow(props: { conv: Conversation }) {
               setEditing(true);
             }}
           >
-            ✎
+            <Pencil size={12} />
           </button>
           <button
             class="icon-btn"
@@ -137,7 +142,7 @@ function ConversationRow(props: { conv: Conversation }) {
               void hideConversation(props.conv.id);
             }}
           >
-            ×
+            <Close size={12} />
           </button>
         </span>
       </div>

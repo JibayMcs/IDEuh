@@ -4,6 +4,8 @@ import { applyPlan } from "../lib/refactor/apply";
 import { closePreview as close, preview, setPreview } from "../lib/refactor/preview";
 import { editKey, selectPlan, stepKey, type EditPreview, type Step } from "../lib/refactor/plan";
 import { reportError, state } from "../lib/store";
+import { Close } from "./Icon";
+import { ChevronDown, ChevronRight } from "./Icon";
 
 const rel = (path: string) => {
   const root = state.project?.root ?? "";
@@ -74,7 +76,7 @@ function StepBlock(props: { step: Step; index: number }) {
           class="tree-chevron clickable"
           onClick={() => setPreview("collapsed", props.index, !preview.collapsed[props.index])}
         >
-          {preview.collapsed[props.index] ? "▸" : "▾"}
+          {preview.collapsed[props.index] ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
         </span>
         <span class="refactor-path">{stepLabel(props.step)}</span>
         <span class="tree-dim">{t("refactor.count", { count: edits().length })}</span>
@@ -120,7 +122,7 @@ export default function RefactorPreview() {
             <header class="modal-header">
               <span>{plan().title}</span>
               <button class="icon-btn" onClick={() => close(false)}>
-                ×
+                <Close />
               </button>
             </header>
             <Show when={plan().textual}>

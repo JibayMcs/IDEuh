@@ -7,6 +7,7 @@ import { openFile } from "../lib/tabs";
 import { isMainWindow } from "../lib/windowRole";
 import MediaView from "./MediaView";
 import { MediaFlags, mediaName } from "./graph/MediaThumb";
+import { ChevronLeft, ChevronRight, Close, ExternalLink, Trash } from "./Icon";
 
 /**
  * Visionneuse des médias d'un agent : en grand, précédent / suivant (flèches du clavier),
@@ -73,14 +74,14 @@ export default function MediaLightbox() {
                     close();
                   }}
                 >
-                  ⧉
+                  <ExternalLink />
                 </button>
               </Show>
               <button class="icon-btn" title={t("orchestrator.media.delete")} onClick={() => void remove()}>
-                🗑
+                <Trash />
               </button>
               <button class="icon-btn" title={t("common.actions.close")} onClick={close}>
-                ×
+                <Close />
               </button>
             </header>
             <div class="media-lightbox-body">
@@ -89,10 +90,10 @@ export default function MediaLightbox() {
               </Show>
               <Show when={v()!.items.length > 1}>
                 <button class="media-nav prev" title="←" onClick={() => move(-1)}>
-                  ‹
+                  <ChevronLeft size={28} />
                 </button>
                 <button class="media-nav next" title="→" onClick={() => move(1)}>
-                  ›
+                  <ChevronRight size={28} />
                 </button>
               </Show>
             </div>

@@ -16,6 +16,7 @@ import {
 } from "../lib/lsp/manager";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
+import { Check, Close } from "./Icon";
 
 /** Taille totale à télécharger pour un langage (composants non installés). */
 function pendingDownload(id: string): string {
@@ -112,7 +113,7 @@ function LogViewer() {
         <header class="modal-header">
           <span>{t("lsp.log.title", { name: l()?.name ?? "" })}</span>
           <button class="icon-btn" onClick={() => setLogsFor(null)}>
-            ×
+            <Close />
           </button>
         </header>
         <pre ref={pre}>{(lsp.logs[logsFor()!] ?? [t("lsp.log.empty")]).join("\n")}</pre>
@@ -223,7 +224,11 @@ export function LspStatusChip(props: { language?: string }) {
                     title={t(`lsp.modes.${key}Hint`)}
                     onClick={act(() => void updateSettings((s) => (s.analysis.mode = m)).catch(reportError))}
                   >
-                    <span class="lsp-check">{mode() === m ? "✓" : ""}</span>
+                    <span class="lsp-check">
+                      <Show when={mode() === m}>
+                        <Check size={12} />
+                      </Show>
+                    </span>
                     <span>{t(`lsp.modes.${key}`)}</span>
                   </div>
                 )}

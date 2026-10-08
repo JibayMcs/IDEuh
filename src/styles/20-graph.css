@@ -1234,13 +1234,18 @@
   line-height: 1.4;
 }
 .np-checklist li::before {
-  content: "◇";
-  margin-right: 6px;
-  color: var(--accent);
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 7px;
+  vertical-align: -1px;
+  background: var(--accent);
+  mask: var(--icon-diamond) center / contain no-repeat;
 }
 .state-merged .np-checklist li::before {
-  content: "✓";
-  color: var(--git-added);
+  background: var(--git-added);
+  mask-image: var(--icon-check);
 }
 .chip.lock-exclusive {
   color: var(--danger);

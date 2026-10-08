@@ -7,6 +7,7 @@ import { settings } from "../lib/settings";
 import { state } from "../lib/store";
 import { openAt } from "../lib/tabs";
 import FileIcon from "./FileIcon";
+import { ChevronDown, ChevronRight } from "./Icon";
 
 type Severity = 1 | 2 | 3 | 4;
 const SEVERITY_ICON: Record<Severity, string> = {
@@ -129,7 +130,9 @@ export function ProblemsBody() {
               onClick={() => setFolded({ ...folded(), [f.path]: !folded()[f.path] })}
               title={f.path}
             >
-              <span class="tree-chevron">{folded()[f.path] ? "▸" : "▾"}</span>
+              <span class="tree-chevron">
+                {folded()[f.path] ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              </span>
               <FileIcon path={f.path} />
               <span class="tree-name">{basename(f.path)}</span>
               <span class="tree-dim">{rel(f.path).includes("/") ? dirname(rel(f.path)) : ""}</span>
