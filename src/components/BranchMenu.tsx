@@ -76,8 +76,9 @@ export default function BranchMenu() {
 
 function Menu(props: { onClose: () => void }) {
   const [branches, { refetch }] = createResource(
-    () => [gitRoot(), state.gitRevision] as const,
-    ([root]) => (root ? api.gitBranches(root) : Promise.resolve([])),
+    () => [gitRoot(), state.gitRevision, state.git.isRepo] as const,
+    ([root, , repo]) =>
+      root && repo ? api.gitBranches(root).catch((e): BranchInfo[] => (reportError(e), [])) : Promise.resolve([]),
   );
   const [filter, setFilter] = createSignal("");
   const [expanded, setExpanded] = createSignal<string | null>(null);

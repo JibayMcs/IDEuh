@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js";
-import { api, basename, dirname, type ChangeKind, type FileChange } from "../lib/api";
+import { api, basename, dirname, type ChangeKind, type FileChange, type StashInfo } from "../lib/api";
 import {
   markResolved,
   takeSide,
@@ -299,8 +299,9 @@ function StashButton() {
 
 function StashMenu(props: { onClose: () => void }) {
   const [list, { refetch }] = createResource(
-    () => [gitRoot(), state.gitRevision] as const,
-    ([root]) => (root ? api.gitStashList(root) : Promise.resolve([])),
+    () => [gitRoot(), state.gitRevision, state.git.isRepo] as const,
+    ([root, , repo]) =>
+      root && repo ? api.gitStashList(root).catch((e): StashInfo[] => (reportError(e), [])) : Promise.resolve([]),
   );
   const [message, setMessage] = createSignal("");
   const [untracked, setUntracked] = createSignal(true);

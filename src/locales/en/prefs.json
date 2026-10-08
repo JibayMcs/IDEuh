@@ -42,7 +42,7 @@
     "scrollback": "Scrollback",
     "scrollbackHint": "lines kept",
     "webgl": "WebGL rendering",
-    "webglHint": "turn off if the display is broken"
+    "webglHint": "not recommended: typing stutters under WebKitGTK"
   },
   "claude": {
     "binary": "claude binary",

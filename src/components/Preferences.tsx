@@ -389,8 +389,8 @@ function PreferencesDialog() {
               <Row label={t("prefs.terminal.webgl")} hint={t("prefs.terminal.webglHint")}>
                 <input
                   type="checkbox"
-                  checked={draft.terminal.webgl}
-                  onChange={(e) => setDraft("terminal", "webgl", e.currentTarget.checked)}
+                  checked={draft.terminal.webglRenderer}
+                  onChange={(e) => setDraft("terminal", "webglRenderer", e.currentTarget.checked)}
                 />
               </Row>
             </Show>

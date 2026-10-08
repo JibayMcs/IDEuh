@@ -42,7 +42,7 @@
     "scrollback": "Historique",
     "scrollbackHint": "lignes conservées",
     "webgl": "Rendu WebGL",
-    "webglHint": "à désactiver si l'affichage est cassé"
+    "webglHint": "déconseillé : à-coups pendant la frappe sous WebKitGTK"
   },
   "claude": {
     "binary": "Binaire claude",

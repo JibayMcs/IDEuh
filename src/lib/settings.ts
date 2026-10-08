@@ -20,7 +20,7 @@ export interface Settings {
     wordWrap: boolean;
     minimap: boolean;
   };
-  terminal: { fontSize: number; shell: string; webgl: boolean; scrollback: number };
+  terminal: { fontSize: number; shell: string; webglRenderer: boolean; scrollback: number };
   /** Options de lancement de Claude : une option (et sa valeur) par entrée. */
   claude: { binary: string; args: string[]; bypassArgs: string[]; trustProjects: boolean };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
@@ -83,7 +83,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     wordWrap: false,
     minimap: false,
   },
-  terminal: { fontSize: 13, shell: "", webgl: true, scrollback: 10000 },
+  terminal: { fontSize: 13, shell: "", webglRenderer: false, scrollback: 10000 },
   claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS], trustProjects: true },
   lsp: {},
   keys: {},

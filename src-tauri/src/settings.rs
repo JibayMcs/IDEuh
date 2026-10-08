@@ -60,7 +60,9 @@ pub struct Terminal {
     pub font_size: u32,
     /// Vide = `$SHELL`.
     pub shell: String,
-    pub webgl: bool,
+    /// Rendu WebGL de xterm. Nouvelle clé (l'ancienne `webgl`, vraie par défaut, est ignorée) :
+    /// sous WebKitGTK il provoque des à-coups de plusieurs centaines de ms à la frappe.
+    pub webgl_renderer: bool,
     pub scrollback: u32,
 }
 
@@ -386,7 +388,7 @@ impl Default for Terminal {
         Self {
             font_size: 13,
             shell: String::new(),
-            webgl: true,
+            webgl_renderer: false,
             scrollback: 10_000,
         }
     }
@@ -528,8 +530,9 @@ minimap = {minimap}
 font_size = {term_font_size}
 # Shell des terminaux ; vide = $SHELL
 shell = {shell}
-# Rendu WebGL (plus rapide) ; à désactiver si l'affichage est cassé sous WebKitGTK
-webgl = {webgl}
+# Rendu WebGL des terminaux : sous WebKitGTK, il fige l'affichage jusqu'à une demi-seconde
+# pendant la frappe ; le rendu par défaut (DOM) reste réactif
+webgl_renderer = {webgl}
 scrollback = {scrollback}
 
 [claude]
@@ -637,7 +640,7 @@ disabled = [{plugins_disabled}]
         minimap = s.editor.minimap,
         term_font_size = s.terminal.font_size,
         shell = q(&s.terminal.shell),
-        webgl = s.terminal.webgl,
+        webgl = s.terminal.webgl_renderer,
         scrollback = s.terminal.scrollback,
         binary = q(&s.claude.binary),
         args = list(&s.claude.args),
