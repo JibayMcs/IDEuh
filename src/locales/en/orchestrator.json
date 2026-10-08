@@ -1,4 +1,13 @@
 {
+  "mcp": {
+    "title": "Claude drives the orchestrator",
+    "runConfirm_one": "Claude wants to run the graph \"{title}\" ({count} node, {parallelism} in parallel). The agents will work and use quota.",
+    "runConfirm_other": "Claude wants to run the graph \"{title}\" ({count} nodes, {parallelism} in parallel). The agents will work and use quota.",
+    "mergeConfirm": "Claude wants to merge the run {branch} into {target}.",
+    "run": "Run",
+    "merge": "Merge",
+    "refuse": "Refuse"
+  },
   "title": "Orchestrator",
   "createdAgo": "created {ago}",
   "open": "Orchestrate",

@@ -1,4 +1,13 @@
 {
+  "mcp": {
+    "title": "Claude pilote l'orchestrateur",
+    "runConfirm_one": "Claude veut lancer le graphe « {title} » ({count} nœud, {parallelism} en parallèle). Les agents vont travailler et consommer du quota.",
+    "runConfirm_other": "Claude veut lancer le graphe « {title} » ({count} nœuds, {parallelism} en parallèle). Les agents vont travailler et consommer du quota.",
+    "mergeConfirm": "Claude veut fusionner le run {branch} dans {target}.",
+    "run": "Lancer",
+    "merge": "Fusionner",
+    "refuse": "Refuser"
+  },
   "title": "Orchestrateur",
   "createdAgo": "créé {ago}",
   "open": "Orchestrer",

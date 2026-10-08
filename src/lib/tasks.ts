@@ -451,9 +451,12 @@ export const cancelRun = () => state.project && void api.runCancel(state.project
 export const resumeRun = () => state.project && void api.runResume(state.project.root).catch(reportError);
 
 /** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. */
-export async function mergeRun(cleanup: boolean): Promise<boolean> {
+export const mergeRun = async (cleanup: boolean) => (await mergeRunResult(cleanup)).ok;
+
+/** Fusion du run, avec ce qu'il en est (rendu à Claude quand il l'a demandée par le MCP). */
+export async function mergeRunResult(cleanup: boolean): Promise<{ ok: boolean; message: string }> {
   const root = state.project?.root;
-  if (!root) return false;
+  if (!root) return { ok: false, message: "" };
   try {
     if (cleanup)
       for (const task of state.tasks.filter((x) => runItemOf(x.id)?.status === "integrated")) closeTaskViews(task);
@@ -468,17 +471,22 @@ export async function mergeRun(cleanup: boolean): Promise<boolean> {
         okLabel: t("tasks.run.stashAndMerge"),
         cancelLabel: t("common.actions.cancel"),
       });
-      if (!ok) return false;
+      if (!ok) return { ok: false, message: "" };
       outcome = await api.runMerge(root, cleanup, true);
     }
+    let message = "";
     if (outcome.kind === "conflicts") {
-      notify(t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") }));
+      message = t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") });
+      notify(message);
       showView("changes");
-    } else if (outcome.kind === "merged") notify(t("tasks.run.merged", { summary: outcome.summary }), "info");
-    return outcome.kind !== "localChanges";
+    } else if (outcome.kind === "merged") {
+      message = t("tasks.run.merged", { summary: outcome.summary });
+      notify(message, "info");
+    }
+    return { ok: outcome.kind !== "localChanges", message };
   } catch (e) {
     reportError(e);
-    return false;
+    return { ok: false, message: String(e) };
   } finally {
     await Promise.all([refreshGit(), refreshTasks()]);
   }

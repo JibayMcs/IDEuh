@@ -15,6 +15,7 @@ mod hooks;
 mod index;
 mod integration;
 mod lsp;
+mod mcp;
 mod orchestrator;
 mod plugins;
 mod process;
@@ -39,6 +40,11 @@ use tauri::{Manager, RunEvent};
 /// Point d'entrée de `ideuh --hook` (voir hooks.rs).
 pub fn hook_relay() {
     hooks::relay();
+}
+
+/// Point d'entrée de `ideuh --mcp` : serveur MCP de l'orchestrateur (voir mcp.rs).
+pub fn mcp_serve() {
+    mcp::serve();
 }
 
 /// Point d'entrée de `ideuh --install <langage>` (voir toolchain.rs).
@@ -152,6 +158,7 @@ pub fn run() {
             git_cli::git_generate_cancel,
             pty::pty_spawn,
             pty::pty_write,
+            mcp::mcp_reply,
             pty::pty_resize,
             pty::pty_kill,
             conversations::conversations_list,
