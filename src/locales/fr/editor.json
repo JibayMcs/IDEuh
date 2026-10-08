@@ -15,6 +15,10 @@
     "keep": "Garder mes modifications"
   },
   "diffUnavailable": "Diff indisponible (fichier binaire ou trop volumineux)",
+  "mediaError": "Ce média ne peut pas être lu : format ou codec non pris en charge par le moteur web.",
+  "mediaFit": "Ajuster à la zone",
+  "mediaActual": "Taille réelle",
+  "mediaTooLarge": "Fichier trop volumineux pour l'aperçu (plus de {size} Mo).",
   "binary": "Fichier binaire - non affiché",
   "tooLarge": "Fichier trop volumineux ({size} Mo)",
   "loading": "Chargement…",

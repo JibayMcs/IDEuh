@@ -43,6 +43,11 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
     }
 
     app.state::<crate::guard::ProjectRoot>().set(root.clone());
+    // Images, vidéos et sons du projet lus par l'aperçu (protocole asset, lectures partielles
+    // pour se déplacer dans une vidéo).
+    if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
+        eprintln!("[ideuh] aperçu des médias indisponible : {e}");
+    }
     conversations::init(&root)?;
     let watchers = vec![watch_project(&app, &root)?, watch_claude_sessions(&app, &root)?];
     *state.watchers.lock().unwrap() = watchers;

@@ -23,7 +23,11 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
   "bundle": {
@@ -37,6 +41,11 @@
       "icons/icon.ico"
     ],
     "category": "DeveloperTool",
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    },
     "shortDescription": "IDE léger : Git, terminaux et Claude Code"
   }
 }

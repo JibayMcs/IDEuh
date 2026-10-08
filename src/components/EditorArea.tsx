@@ -3,6 +3,8 @@ import { debug } from "../lib/debug/session";
 import { breakpoints, toggleBreakpoint } from "../lib/debug/breakpoints";
 import { installConflictSupport } from "../lib/conflictEditor";
 import MergeView from "./MergeView";
+import MediaView from "./MediaView";
+import { mediaKind } from "../lib/media";
 import { showFileHistory } from "./History";
 import { hunkExcluded, revertHunk, toggleHunk } from "../lib/git";
 import { BLAME_WIDTH, blameDecorations, blamed, loadBlame, setBlamed, toggleBlame } from "../lib/blame";
@@ -91,7 +93,7 @@ export default function EditorArea() {
   const originalModels = new Map<string, monaco.editor.ITextModel>();
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
-  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "merge" | "none">("none");
+  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "merge" | "media" | "none">("none");
   /** Fichier de l'éditeur simple, suivi pour les annotations (blame). */
   const [shown, setShown] = createSignal<string | null>(null);
   /** Fichier du diff de travail (HEAD / disque) : ses blocs se choisissent pour le commit. */
@@ -302,6 +304,12 @@ export default function EditorArea() {
   }
 
   async function showFile(tab: Tab) {
+    // Image, vidéo, son : aperçu plutôt que texte.
+    if (mediaKind(tab.path)) {
+      setPlaceholder({ kind: "none" });
+      setMode("media");
+      return;
+    }
     const model = await openDocument(tab.path);
     if (state.activeTab !== tab.id) return; // L'utilisateur a changé d'onglet pendant le chargement.
     const status = docState.status[tab.path];
@@ -617,6 +625,9 @@ export default function EditorArea() {
         </Show>
         <Show when={mode() === "merge" && activeTab()?.kind === "merge" ? activeTab() : undefined} keyed>
           {(tab) => <MergeView path={tab.path} />}
+        </Show>
+        <Show when={mode() === "media" && activeTab()?.kind === "file" ? activeTab() : undefined} keyed>
+          {(tab) => <MediaView path={tab.path} />}
         </Show>
         <Switch>
           <Match when={placeholder().kind === "message"}>
