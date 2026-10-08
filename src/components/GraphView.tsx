@@ -42,7 +42,9 @@ import {
   setGraphConfig,
   selection,
   setSelection,
+  setFocusedNode,
 } from "../lib/orchestrator";
+import { showView } from "../lib/layout";
 import { detachNode, isDetached, selectInWindow } from "../lib/nodeWindow";
 import { notify, state } from "../lib/store";
 import { relativeTime } from "../lib/time";
@@ -96,9 +98,14 @@ function TemplateForm(props: { graph: number; name: string; onDone: () => void }
 export default function GraphView(props: { id: number }) {
   const data = () => graphs[props.id];
   const selected = () => selection[props.id] ?? null;
+  const docked = () => !state.layout.hidden.node;
   const setSelected = (id: string | null) => {
     setSelection(props.id, id);
     void selectInWindow(props.id, id);
+    if (!id) return;
+    setFocusedNode({ graph: props.id, node: id });
+    // Détail ancré dans la barre latérale : il s'affiche (zone ouverte, panneau déplié).
+    if (docked()) showView("node");
   };
   const [feedback, setFeedback] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
@@ -121,7 +128,7 @@ export default function GraphView(props: { id: number }) {
     const n = node();
     return n && editing() && nodeEditable(g().status, n.state) ? n : undefined;
   };
-  const panelNode = () => (formNode() || isDetached(props.id) ? undefined : node());
+  const panelNode = () => (formNode() || isDetached(props.id) || docked() ? undefined : node());
   const expanded = () => sectionOpen("panel:expanded", false);
   const count = (pred: (s: string) => boolean) => g().nodes.filter((n) => pred(n.state)).length;
   // Calculé avant même le chargement du graphe : rien à signaler tant qu'il n'est pas là.
@@ -434,6 +441,10 @@ export default function GraphView(props: { id: number }) {
                     mode={expanded() ? "expanded" : "compact"}
                     onMode={(m) => setSectionOpen("panel:expanded", m === "expanded")}
                     onDetach={() => void detachNode(props.id, n().id, g().title)}
+                    onDock={() => {
+                      setFocusedNode({ graph: props.id, node: n().id });
+                      showView("node");
+                    }}
                     onClose={() => setSelected(null)}
                   />
                 )}

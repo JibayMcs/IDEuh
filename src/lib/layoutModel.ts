@@ -5,7 +5,17 @@
 export type ZoneId = "left" | "right" | "bottom";
 /** Panneaux déplaçables d'une zone à l'autre. */
 export type ViewId =
-  "files" | "changes" | "claude" | "tasks" | "terminal" | "problems" | "history" | "search" | "debug" | "extensions";
+  | "files"
+  | "changes"
+  | "claude"
+  | "tasks"
+  | "terminal"
+  | "problems"
+  | "history"
+  | "search"
+  | "debug"
+  | "extensions"
+  | "node";
 export const VIEWS: ViewId[] = [
   "files",
   "changes",
@@ -17,9 +27,12 @@ export const VIEWS: ViewId[] = [
   "search",
   "debug",
   "extensions",
+  "node",
 ];
 /** Zone d'arrivée des panneaux ajoutés depuis l'enregistrement d'une disposition (en bas sinon). */
-const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right", extensions: "right" };
+const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right", extensions: "right", node: "left" };
+/** Panneaux qui arrivent masqués : le détail d'un nœud ne s'affiche là qu'une fois ancré. */
+const NEW_VIEW_HIDDEN: ViewId[] = ["node"];
 /** Parmi eux, ceux qui se placent en tête de leur zone (les autres à la fin). */
 const NEW_VIEW_FIRST: ViewId[] = ["tasks"];
 export const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
@@ -54,11 +67,11 @@ export const defaultLayout = (): Layout => ({
   showBottom: true,
   showCenter: true,
   zones: {
-    left: ["files", "changes", "search"],
+    left: ["files", "changes", "search", "node"],
     right: ["tasks", "claude", "extensions"],
     bottom: ["terminal", "debug", "problems", "history"],
   },
-  hidden: {},
+  hidden: { node: true },
   collapsed: { problems: true, history: true, search: true, debug: true, extensions: true },
   weights: { files: 2, changes: 1, tasks: 2, claude: 3 },
   conversationsHeight: 180,
@@ -85,7 +98,8 @@ export function normalizeLayout(saved: unknown): Layout {
           : NEW_VIEW_FIRST.includes(v)
             ? { ...layout.zones, [zone]: [v, ...layout.zones[zone]] }
             : { ...layout.zones, [zone]: [...layout.zones[zone], v] };
-        layout.collapsed = { ...layout.collapsed, [v]: true };
+        if (NEW_VIEW_HIDDEN.includes(v)) layout.hidden = { ...layout.hidden, [v]: true };
+        else layout.collapsed = { ...layout.collapsed, [v]: true };
       }
     }
     return layout;

@@ -2,7 +2,17 @@ import { createEffect, For, type JSX, Show } from "solid-js";
 import { ACTIVE_STATES, type GraphNode } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { t } from "../../lib/i18n";
-import { panelTab, type PanelTab, sectionOpen, setPanelTab, setSectionOpen } from "../../lib/nodeView";
+import {
+  panelSize,
+  panelTab,
+  type PanelTab,
+  resetPanelSize,
+  sectionOpen,
+  setPanelResizing,
+  setPanelSize,
+  setPanelTab,
+  setSectionOpen,
+} from "../../lib/nodeView";
 import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
 import MediaThumb from "./MediaThumb";
 import { graphs, nodeAction, nodeActivity } from "../../lib/orchestrator";
@@ -16,7 +26,8 @@ import { KIND_ICON } from "./kinds";
 import NodeActions from "./NodeActions";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
 
-export type PanelMode = "compact" | "expanded" | "window";
+/** Replié ou déplié (accroché au nœud), dans sa fenêtre, ou ancré dans une barre latérale. */
+export type PanelMode = "compact" | "expanded" | "window" | "dock";
 
 /** Section repliable du panneau ; repliée, elle peut montrer un aperçu (début de la consigne). */
 function Section(props: {
@@ -81,6 +92,8 @@ export default function NodePanel(props: {
   onMode?: (mode: PanelMode) => void;
   onDetach?: () => void;
   onAttach?: () => void;
+  /** Ancrer dans la barre latérale (panneau « Nœud »). */
+  onDock?: () => void;
   onClose?: () => void;
 }) {
   const n = () => props.node;
@@ -103,6 +116,26 @@ export default function NodePanel(props: {
   const graph = () => graphs[props.graph]?.graph;
   const live = () => (active() ? nodeActivity(props.graph, n().id) : undefined);
   const full = () => props.mode !== "compact";
+  const floating = () => props.mode === "compact" || props.mode === "expanded";
+  const size = () => (floating() ? panelSize(props.mode) : undefined);
+  let root!: HTMLDivElement;
+  /** Poignée en bas à droite : taille libre, mémorisée (double-clic : taille par défaut). */
+  const onResize = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const start = { x: e.clientX, y: e.clientY, w: root.offsetWidth, h: root.offsetHeight };
+    setPanelResizing(true);
+    const move = (ev: PointerEvent) =>
+      setPanelSize(props.mode, start.w + ev.clientX - start.x, start.h + ev.clientY - start.y);
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setPanelResizing(false);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const hasChat = () => n().kind === "agent";
   const media = () => nodeMedia(props.graph, n().id);
   // Fenêtre détachée, ou graphe pas encore ouvert : les médias se chargent ici.
@@ -122,7 +155,12 @@ export default function NodePanel(props: {
     );
 
   return (
-    <div class={`node-panel tone-${stateTone(n().state)} mode-${props.mode}`}>
+    <div
+      class={`node-panel tone-${stateTone(n().state)} mode-${props.mode}`}
+      classList={{ sized: !!size() }}
+      ref={root}
+      style={size() ? { width: `${size()!.w}px`, height: `${size()!.h}px` } : undefined}
+    >
       <header class="np-head">
         <span class="np-icon">{KIND_ICON[n().kind]}</span>
         <div class="np-titles">
@@ -147,13 +185,18 @@ export default function NodePanel(props: {
         </div>
         <div class="np-tools">
           <Show when={nodeTimer(n())}>{(time) => <span class="np-timer">{time()}</span>}</Show>
-          <Show when={props.mode !== "window"}>
+          <Show when={floating()}>
             <button
               class="icon-btn"
               title={full() ? t("orchestrator.panel.compact") : t("orchestrator.panel.expand")}
               onClick={() => props.onMode?.(full() ? "compact" : "expanded")}
             >
               {full() ? "⤡" : "⤢"}
+            </button>
+          </Show>
+          <Show when={props.onDock}>
+            <button class="icon-btn" title={t("orchestrator.panel.dock")} onClick={() => props.onDock!()}>
+              ⇤
             </button>
           </Show>
           <Show when={props.onDetach}>
@@ -350,6 +393,14 @@ export default function NodePanel(props: {
             </button>
           </Show>
         </footer>
+      </Show>
+      <Show when={floating()}>
+        <span
+          class="np-resize"
+          title={t("orchestrator.panel.resize")}
+          onPointerDown={onResize}
+          onDblClick={() => resetPanelSize(props.mode)}
+        />
       </Show>
     </div>
   );

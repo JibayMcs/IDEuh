@@ -3,7 +3,15 @@ import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
-import { nodeOpen, nodeSize, resizeNode, setPanelTab, setSectionOpen, toggleNodeOpen } from "../../lib/nodeView";
+import {
+  nodeOpen,
+  nodeSize,
+  panelResizing,
+  resizeNode,
+  setPanelTab,
+  setSectionOpen,
+  toggleNodeOpen,
+} from "../../lib/nodeView";
 import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { KIND_ICON } from "./kinds";
@@ -407,6 +415,7 @@ export default function Canvas(props: {
 
   // Panneau accroché au nœud sélectionné : à sa droite, sinon à sa gauche, dans la zone.
   const [panelSize, setPanelSize] = createSignal({ w: 320, h: 200 });
+  let lastSide: "right" | "left" | "fit" = "right";
   const panelStyle = () => {
     const id = props.selected;
     if (!id || !layout().nodes.has(id)) return { display: "none" };
@@ -418,7 +427,10 @@ export default function Canvas(props: {
     const gap = 14;
     const right = v.x + (p.x + s.w) * v.z + gap;
     const left = v.x + p.x * v.z - gap - ps.w;
-    const x = right + ps.w <= hw - 8 ? right : left >= 8 ? left : Math.max(8, hw - ps.w - 8);
+    // Pendant un redimensionnement, le panneau reste du côté où il était.
+    const side = panelResizing() ? lastSide : right + ps.w <= hw - 8 ? "right" : left >= 8 ? "left" : "fit";
+    lastSide = side;
+    const x = side === "right" ? right : side === "left" ? left : Math.max(8, hw - ps.w - 8);
     const y = Math.min(Math.max(8, v.y + p.y * v.z), Math.max(8, hh - ps.h - 8));
     return { left: `${x}px`, top: `${y}px`, "max-height": `${Math.max(160, hh - 16)}px` };
   };

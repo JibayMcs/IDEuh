@@ -56,6 +56,9 @@ export async function loadGraph(id: number) {
   }
 }
 
+/** Dernier nœud cliqué, tous graphes confondus : le panneau « Nœud » ancré le suit. */
+export const [focusedNode, setFocusedNode] = createSignal<{ graph: number; node: string } | null>(null);
+
 /** Nœud sélectionné dans chaque graphe (partagé avec la fenêtre détachée du panneau). */
 export const [selection, setSelection] = createStore<Record<number, string | null>>({});
 
