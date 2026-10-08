@@ -2,6 +2,7 @@ import { Match, Show, Switch } from "solid-js";
 import type { GraphMedia } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { mediaKind, mediaSrc } from "../../lib/media";
+import { Film, Music } from "../Icon";
 
 /** Ce que l'agent a fait du média : lu, écrit, reçu d'un outil. */
 export function MediaFlags(props: { media: GraphMedia }) {
@@ -38,12 +39,20 @@ export default function MediaThumb(props: { media: GraphMedia; onClick?: () => v
       title={props.media.source}
       onClick={() => props.onClick?.()}
     >
-      <Switch fallback={<span class="media-tile">♪</span>}>
+      <Switch
+        fallback={
+          <span class="media-tile">
+            <Music size={22} />
+          </span>
+        }
+      >
         <Match when={kind() === "image"}>
           <img src={mediaSrc(props.media.path)} alt="" loading="lazy" />
         </Match>
         <Match when={kind() === "video"}>
-          <span class="media-tile">▶</span>
+          <span class="media-tile">
+            <Film size={22} />
+          </span>
         </Match>
       </Switch>
     </button>

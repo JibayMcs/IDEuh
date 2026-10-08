@@ -6,6 +6,7 @@ import { cancelRun, resumeRun } from "../../lib/tasks";
 import { deleteGraph, graphTabId, openGraph, planning } from "../../lib/orchestrator";
 import { openRunReview } from "../RunReview";
 import { showContextMenu } from "../ContextMenu";
+import { Workflow } from "../Icon";
 
 /** Graphes de l'orchestrateur : un clic ouvre le graphe dans l'éditeur. */
 export function GraphList() {
@@ -29,7 +30,9 @@ export function GraphList() {
               ])
             }
           >
-            <span class="tab-graph">◇</span>
+            <span class="tab-graph">
+              <Workflow size={12} />
+            </span>
             <span class="graph-list-title">{g.title}</span>
             <span class={`graph-status status-${g.status}`}>{t(`orchestrator.status.${g.status}`)}</span>
             <span class="tree-dim">

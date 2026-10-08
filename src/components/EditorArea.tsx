@@ -48,6 +48,7 @@ import FileIcon from "./FileIcon";
 import { type MenuItem, showContextMenu } from "./ContextMenu";
 import { renameSymbol } from "../lib/refactor/commands";
 import { copyText } from "../lib/clipboard";
+import { Claude, Diff, GitFork, Workflow } from "./Icon";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -558,7 +559,7 @@ export default function EditorArea() {
                 </Show>
                 <Show when={tab.kind === "merge"}>
                   <span class="tab-review" title={t("conflicts.title")}>
-                    ⇄
+                    <Diff size={12} />
                   </span>
                 </Show>
                 <Show when={tab.kind === "task"}>
@@ -568,12 +569,12 @@ export default function EditorArea() {
                       title: (tab.task && taskById(tab.task)?.title) || (state.run?.branch ?? ""),
                     })}
                   >
-                    ⑂
+                    <GitFork size={12} />
                   </span>
                 </Show>
                 <Show when={tab.kind === "review"}>
                   <span class="tab-review" title={t("editor.tab.review", { title: conversationTitle(tab.conv!) })}>
-                    ✳
+                    <Claude size={12} />
                   </span>
                 </Show>
                 <Show
@@ -585,7 +586,9 @@ export default function EditorArea() {
                     </>
                   }
                 >
-                  <span class="tab-graph">◇</span>
+                  <span class="tab-graph">
+                    <Workflow size={12} />
+                  </span>
                   <span class="tab-name">
                     {state.graphs.find((g) => g.id === graphIdOf(tab.path))?.title ?? t("orchestrator.title")}
                   </span>

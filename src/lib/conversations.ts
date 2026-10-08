@@ -90,9 +90,12 @@ export function visibleConversations(): Conversation[] {
   return state.conversations.filter((c) => !c.empty || state.claudeTabs.includes(c.id));
 }
 
+/** Session d'une tâche parallèle (onglet marqué d'une icône de branche). */
+export const isTaskSession = (id: string) => state.tasks.some((x) => x.sessionId === id);
+
 export function conversationTitle(id: string): string {
   const task = state.tasks.find((x) => x.sessionId === id);
-  if (task) return `⑂ ${task.title}`;
+  if (task) return task.title;
   return state.conversations.find((c) => c.id === id)?.title ?? t("app.newConversation");
 }
 

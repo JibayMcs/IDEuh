@@ -75,3 +75,26 @@ body.resizing-v,
 body.resizing-v * {
   cursor: row-resize !important;
 }
+
+/* Icônes SVG (composant Icon) : alignées sur le texte, couleur du texte. */
+.icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+button .icon + span,
+button span + .icon {
+  margin-left: 4px;
+}
+
+/* Icônes dessinées en CSS (pseudo-éléments) : masques SVG Lucide, couleur du texte. */
+:root {
+  --icon-x: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18'/%3E%3Cpath d='m6 6 12 12'/%3E%3C/svg%3E");
+  --icon-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+  --icon-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E");
+  --icon-diamond: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 21 12 12 21 3 12z'/%3E%3C/svg%3E");
+}
+/* Icône pleine (pastille d'état) : le cercle est rempli de la couleur du texte. */
+.icon.icon-fill {
+  fill: currentColor;
+}

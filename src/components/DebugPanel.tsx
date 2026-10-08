@@ -19,6 +19,7 @@ import {
 import { t } from "../lib/i18n";
 import { openAt } from "../lib/tabs";
 import { state } from "../lib/store";
+import { ChevronDown, ChevronRight, Close, Pause, Play, Refresh, StepInto, StepOut, StepOver, Stop } from "./Icon";
 
 /** Barre du panneau Débogage : continuer / pause, pas à pas, relancer, arrêter. */
 export function DebugActions() {
@@ -30,22 +31,22 @@ export function DebugActions() {
         when={stopped()}
         fallback={
           <button class="icon-btn" disabled={!live()} title={t("debug.actions.pause")} onClick={pause}>
-            ❚❚
+            <Pause />
           </button>
         }
       >
         <button class="icon-btn debug-continue" title={t("debug.actions.continue")} onClick={continueRun}>
-          ▶
+          <Play />
         </button>
       </Show>
       <button class="icon-btn" disabled={!stopped()} title={t("debug.actions.stepOver")} onClick={stepOver}>
-        ⤼
+        <StepOver />
       </button>
       <button class="icon-btn" disabled={!stopped()} title={t("debug.actions.stepIn")} onClick={stepIn}>
-        ⤓
+        <StepInto />
       </button>
       <button class="icon-btn" disabled={!stopped()} title={t("debug.actions.stepOut")} onClick={stepOut}>
-        ⤒
+        <StepOut />
       </button>
       <button
         class="icon-btn"
@@ -53,7 +54,7 @@ export function DebugActions() {
         title={t("debug.actions.restart")}
         onClick={() => void restartDebug()}
       >
-        ⟳
+        <Refresh />
       </button>
       <button
         class="icon-btn debug-stop"
@@ -61,7 +62,7 @@ export function DebugActions() {
         title={t("debug.actions.stop")}
         onClick={() => void stopDebug()}
       >
-        ■
+        <Stop />
       </button>
     </span>
   );
@@ -81,7 +82,11 @@ function VariableRow(props: { v: Variable; depth: number }) {
         }
         title={props.v.type}
       >
-        <span class="tree-chevron">{props.v.variablesReference ? (open() ? "▾" : "▸") : ""}</span>
+        <span class="tree-chevron">
+          <Show when={props.v.variablesReference}>
+            {open() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </Show>
+        </span>
         <span class="debug-var-name">{props.v.name}</span>
         <span class="debug-var-value">{props.v.value}</span>
       </div>
@@ -130,7 +135,7 @@ function BreakpointList() {
                 toggleBreakpoint(b.path, b.line);
               }}
             >
-              ×
+              <Close size={12} />
             </button>
           </div>
         )}
@@ -197,7 +202,8 @@ export function DebugBody() {
                       : void expandVariables(s.variablesReference)
                   }
                 >
-                  {debug.children[s.variablesReference] ? "▾" : "▸"} {s.name}
+                  {debug.children[s.variablesReference] ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{" "}
+                  {s.name}
                 </div>
                 <For each={debug.children[s.variablesReference]}>{(v) => <VariableRow v={v} depth={0} />}</For>
               </>

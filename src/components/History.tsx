@@ -11,6 +11,7 @@ import { commitGraph, graphWidth, type GraphRow } from "../lib/commitGraph";
 import { openRebase } from "./RebaseDialog";
 import FileIcon from "./FileIcon";
 import { copyText } from "../lib/clipboard";
+import { Close, Refresh } from "./Icon";
 
 const PAGE = 300;
 /** Valeur du sélecteur de branche : toutes les branches (graphe complet). */
@@ -98,7 +99,7 @@ export function HistoryActions() {
   return (
     <span class="bar-actions">
       <button class="icon-btn" title={t("common.actions.refresh")} onClick={() => void load()}>
-        ⟳
+        <Refresh />
       </button>
     </span>
   );
@@ -204,7 +205,7 @@ export function HistoryBody() {
             <div class="history-file-banner">
               <span>{t("history.fileHistory", { path: rel(path()) })}</span>
               <button class="icon-btn" title={t("history.clearFile")} onClick={() => setFilePath(null)}>
-                ×
+                <Close />
               </button>
             </div>
           )}

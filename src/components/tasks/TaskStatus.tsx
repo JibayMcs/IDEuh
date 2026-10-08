@@ -18,8 +18,9 @@ import {
   verifyTask,
 } from "../../lib/tasks";
 import { openAt } from "../../lib/tabs";
-import { STATUS_ICON } from "../RunReview";
+import { StatusIcon } from "../RunReview";
 import FileIcon from "../FileIcon";
+import { Check, CircleX, Flag, ScanEye } from "../Icon";
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
 
@@ -70,7 +71,7 @@ export function VerifyBadge(props: { task: TaskInfo; onClick: () => void }) {
     >
       <Show when={props.task.needsHuman}>
         <span class="task-stat warn" onClick={click} title={t("tasks.verify.needsHumanTitle")}>
-          ⚑ {t("tasks.verify.human")}
+          <Flag size={12} /> {t("tasks.verify.human")}
         </span>
       </Show>
       <Show when={!props.task.needsHuman && v()}>
@@ -81,9 +82,10 @@ export function VerifyBadge(props: { task: TaskInfo; onClick: () => void }) {
             onClick={click}
             title={v().current ? t("tasks.verify.detailsTitle") : t("tasks.verify.staleTitle")}
           >
+            {v().passed ? <Check size={12} /> : <CircleX size={12} />}{" "}
             {v().passed
-              ? `✓ ${t("tasks.verify.ok")}`
-              : `✗ ${v().failed.join(", ")}${props.task.attempts ? ` (${props.task.attempts}/${settings.tasks.maxAttempts})` : ""}`}
+              ? t("tasks.verify.ok")
+              : `${v().failed.join(", ")}${props.task.attempts ? ` (${props.task.attempts}/${settings.tasks.maxAttempts})` : ""}`}
           </span>
         )}
       </Show>
@@ -104,7 +106,7 @@ export function VerifyDetails(props: { task: TaskInfo }) {
         {(r) => (
           <details class="gate-result" open={!r.passed}>
             <summary classList={{ ok: r.passed, warn: !r.passed }}>
-              <span>{r.passed ? "✓" : "✗"}</span>
+              <span>{r.passed ? <Check size={12} /> : <CircleX size={12} />}</span>
               <span class="gate-name">{r.name}</span>
               <span class="tree-dim">{seconds(r.durationMs)}</span>
               <Show when={!r.passed && r.code !== null}>
@@ -159,9 +161,8 @@ export function ReviewBadge(props: { task: TaskInfo; onClick: () => void }) {
             onClick={click}
             title={r().current ? t("tasks.review.detailsTitle") : t("tasks.review.staleTitle")}
           >
-            {r().approved
-              ? `◉ ${t("tasks.review.ok")}`
-              : `◉ ${t("tasks.review.points", { count: r().blockers + r().majors })}`}
+            <ScanEye size={12} />{" "}
+            {r().approved ? t("tasks.review.ok") : t("tasks.review.points", { count: r().blockers + r().majors })}
           </span>
         )}
       </Show>
@@ -241,7 +242,7 @@ export function RunBadge(props: { task: TaskInfo }) {
           }}
           title={i().message ?? t(`tasks.run.status.${i().status}`)}
         >
-          {STATUS_ICON[i().status]} {t(`tasks.run.status.${i().status}`)}
+          <StatusIcon status={i().status} /> {t(`tasks.run.status.${i().status}`)}
         </span>
       )}
     </Show>

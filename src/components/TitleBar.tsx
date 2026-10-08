@@ -14,6 +14,7 @@ import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
+import { Check, ChevronDown } from "./Icon";
 
 const appWindow = getCurrentWindow();
 
@@ -192,13 +193,20 @@ function ViewMenu() {
         onClick={() => setOpen(!open())}
         title={t("titlebar.viewMenu.tooltip")}
       >
-        {t("titlebar.viewMenu.button")} <span class="caret">▾</span>
+        {t("titlebar.viewMenu.button")}{" "}
+        <span class="caret">
+          <ChevronDown size={12} />
+        </span>
       </button>
       <Show when={open()}>
         <div class="menu view-menu">
           <div class="menu-label">{t("titlebar.viewMenu.center")}</div>
           <div class="menu-item view-item" onClick={toggleEditor}>
-            <span class="view-check">{state.layout.showCenter ? "✓" : ""}</span>
+            <span class="view-check">
+              <Show when={state.layout.showCenter}>
+                <Check size={12} />
+              </Show>
+            </span>
             <span class="view-name">{t("titlebar.viewMenu.editor")}</span>
           </div>
           <For each={zones}>
@@ -208,7 +216,11 @@ function ViewMenu() {
                 <For each={state.layout.zones[zone]}>
                   {(view) => (
                     <div class="menu-item view-item" onClick={() => setViewHidden(view, !state.layout.hidden[view])}>
-                      <span class="view-check">{state.layout.hidden[view] ? "" : "✓"}</span>
+                      <span class="view-check">
+                        <Show when={!state.layout.hidden[view]}>
+                          <Check size={12} />
+                        </Show>
+                      </span>
                       <span class="view-name">{viewName(view)}</span>
                       <Show when={viewKey(view)}>
                         <kbd>{shortcutLabel(viewKey(view)!)}</kbd>
@@ -261,7 +273,9 @@ export default function TitleBar() {
           <button class="project-btn" onClick={() => setMenu(!menu())} title={state.project?.root}>
             <span class="project-badge">{state.project?.name.slice(0, 2).toUpperCase()}</span>
             {state.project?.name}
-            <span class="caret">▾</span>
+            <span class="caret">
+              <ChevronDown size={12} />
+            </span>
           </button>
           <Show when={menu()}>
             <ProjectMenu onClose={() => setMenu(false)} />

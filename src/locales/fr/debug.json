@@ -33,7 +33,7 @@
   "breakpoints": "Points d'arrêt",
   "noBreakpoints": "Cliquez dans la marge de l'éditeur, à gauche des numéros de ligne.",
   "clearBreakpoints": "Tout retirer",
-  "idleHint": "Choisissez une configuration puis 🐞 dans la barre de titre.",
+  "idleHint": "Choisissez une configuration puis le bouton Déboguer dans la barre de titre.",
   "evalPlaceholder": "Expression à évaluer (Entrée)",
   "evalWhenStopped": "Évaluation possible quand le programme est arrêté",
   "noSession": "Aucune session de débogage.",

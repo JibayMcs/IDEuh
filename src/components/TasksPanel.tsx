@@ -39,6 +39,8 @@ import {
   VerifyDetails,
 } from "./tasks/TaskStatus";
 import { copyText } from "../lib/clipboard";
+import { Close } from "./Icon";
+import { ChevronDown, ChevronRight, Circle, GitFork, GitMerge, ListChecks, Terminal, Workflow } from "./Icon";
 
 /** Gates du projet (celles de `.ideuh/gates.toml`, ou détectées), sous le bouton de la barre. */
 function GatesMenu(props: { anchor: DOMRect; onClose: () => void }) {
@@ -105,7 +107,7 @@ export function TasksActions() {
         onPointerDown={(e) => e.stopPropagation()}
         onClick={openOrchestrate}
       >
-        ◇
+        <Workflow />
       </button>
       <button
         class="icon-btn gates-btn"
@@ -114,7 +116,7 @@ export function TasksActions() {
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => setGates(gates() ? null : e.currentTarget.getBoundingClientRect())}
       >
-        ✓
+        <ListChecks />
       </button>
       <Show when={gates()}>
         {(a) => (
@@ -216,13 +218,13 @@ function TaskCard(props: { task: TaskInfo }) {
             setShowFiles(!showFiles());
           }}
         >
-          {showFiles() ? "▾" : "▸"}
+          {showFiles() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </span>
         <Show
           when={claudeStatus[task().sessionId]}
           fallback={
             <span class="conv-dot" classList={{ live: isOpen() }}>
-              ●
+              <Circle size={8} class="icon-fill" />
             </span>
           }
         >
@@ -240,7 +242,7 @@ function TaskCard(props: { task: TaskInfo }) {
               class="conv-branch"
               title={t("tasks.card.base", { base: task().baseBranch ?? task().baseSha.slice(0, 7) })}
             >
-              ⑂ {task().branch}
+              <GitFork size={11} /> {task().branch}
             </span>
             <Show when={!task().exists}>
               <span class="task-stat warn">{t("tasks.card.gone")}</span>
@@ -270,7 +272,7 @@ function TaskCard(props: { task: TaskInfo }) {
                     openGraph(g().graphId);
                   }}
                 >
-                  ◇ {g().nodeId} · {t(`orchestrator.state.${g().state}`)}
+                  <Workflow size={11} /> {g().nodeId} · {t(`orchestrator.state.${g().state}`)}
                 </span>
               )}
             </Show>
@@ -290,7 +292,7 @@ function TaskCard(props: { task: TaskInfo }) {
               void verifyTask(task());
             }}
           >
-            ✓
+            <ListChecks size={13} />
           </button>
           <button
             class="icon-btn"
@@ -301,7 +303,7 @@ function TaskCard(props: { task: TaskInfo }) {
               openTaskTerminal(task());
             }}
           >
-            ›_
+            <Terminal size={13} />
           </button>
           <button
             class="icon-btn"
@@ -312,7 +314,7 @@ function TaskCard(props: { task: TaskInfo }) {
               void enqueueTask(task());
             }}
           >
-            ⤵
+            <GitMerge size={13} />
           </button>
           <button
             class="icon-btn"
@@ -322,7 +324,7 @@ function TaskCard(props: { task: TaskInfo }) {
               void removeTask(task());
             }}
           >
-            ×
+            <Close />
           </button>
         </span>
       </div>

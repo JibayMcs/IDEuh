@@ -26,6 +26,7 @@ import { reportError, shortcutLabel, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
+import { Close } from "./Icon";
 
 const [open, setOpen] = createSignal(false);
 const [initialSection, setInitialSection] = createSignal("appearance");
@@ -258,7 +259,7 @@ function PreferencesDialog() {
         <header class="modal-header">
           <span>{t("prefs.title")}</span>
           <button class="icon-btn" onClick={() => setOpen(false)} title={t("prefs.closeHint")}>
-            ×
+            <Close />
           </button>
         </header>
         <div class="prefs-body">

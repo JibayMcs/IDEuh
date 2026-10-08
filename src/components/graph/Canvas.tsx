@@ -14,8 +14,9 @@ import {
 } from "../../lib/nodeView";
 import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
-import { KIND_ICON } from "./kinds";
+import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
+import { Camera, ChevronDown, ChevronUp, Close, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
 
 /** Exécuteur et modèle d'un agent, tels qu'ils seront lancés (« Codex · gpt-5-codex »). */
 export function agentLabel(node: GraphNode, config: GraphConfig) {
@@ -70,7 +71,9 @@ function NodeCard(props: {
       }}
     >
       <div class="graph-node-head">
-        <span class="graph-node-icon">{KIND_ICON[n().kind]}</span>
+        <span class="graph-node-icon">
+          <KindIcon kind={n().kind} size={12} />
+        </span>
         <span class="graph-node-id">{n().id}</span>
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
         <Show when={nodeTimer(n(), true)}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
@@ -86,7 +89,7 @@ function NodeCard(props: {
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => props.onMedia()}
           >
-            📷 {media()}
+            <Camera size={12} /> {media()}
           </button>
         </Show>
         <button
@@ -95,7 +98,7 @@ function NodeCard(props: {
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => toggleNodeOpen(props.graph, n().id)}
         >
-          {open() ? "▴" : "▾"}
+          {open() ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
         </button>
       </div>
       <div class="graph-node-title" title={n().title}>
@@ -123,12 +126,12 @@ function NodeCard(props: {
               .locks.map((l) => `${l.pattern} (${l.mode})`)
               .join("\n")}
           >
-            🔒 {n().locks.length}
+            <Lock size={11} /> {n().locks.length}
           </span>
         </Show>
         <Show when={n().attempts > 1}>
           <span class="chip" title={t("orchestrator.card.attempts")}>
-            ↻ {n().attempts}
+            <Retry size={11} /> {n().attempts}
           </span>
         </Show>
       </div>
@@ -514,7 +517,7 @@ export default function Canvas(props: {
                   setEdge(null);
                 }}
               >
-                ×
+                <Close size={12} />
               </button>
             );
           }}
@@ -536,7 +539,9 @@ export default function Canvas(props: {
                 fallback={
                   <div class="graph-node graph-endpoint" onPointerDown={(e) => e.stopPropagation()}>
                     <div class="graph-node-head">
-                      <span class="graph-node-icon">{id === OBJECTIVE ? "◎" : "⤵"}</span>
+                      <span class="graph-node-icon">
+                        {id === OBJECTIVE ? <Target size={12} /> : <GitMerge size={12} />}
+                      </span>
                       <span class="graph-node-id">
                         {id === MERGE ? t("orchestrator.merge") : t("orchestrator.objective")}
                       </span>
@@ -589,7 +594,7 @@ export default function Canvas(props: {
       </Show>
       <div class="graph-zoom">
         <button class="icon-btn" title={t("orchestrator.fit")} onPointerDown={(e) => e.stopPropagation()} onClick={fit}>
-          ⤢
+          <Fit />
         </button>
       </div>
     </div>
