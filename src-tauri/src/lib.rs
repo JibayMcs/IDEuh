@@ -218,6 +218,7 @@ pub fn run() {
             scheduler::interact::graph_node_fix,
             scheduler::interact::graph_node_instruct,
             scheduler::graph_node_log,
+            scheduler::graph_node_chat,
             turns::graph_stats_get,
             integration::task_enqueue,
             integration::task_dequeue,
@@ -237,6 +238,16 @@ pub fn run() {
         .expect("erreur au démarrage de l'application")
         .run(|app, event| {
             // Ne laisse aucun shell ni session Claude orphelin derrière nous.
+            // Fenêtre principale fermée : les fenêtres détachées (panneaux de nœuds) partent avec.
+            if let RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } = &event
+                && label == "main"
+            {
+                app.exit(0);
+            }
             if let RunEvent::Exit = event {
                 app.state::<pty::PtyManager>().kill_all();
                 app.state::<lsp::LspManager>().kill_all();

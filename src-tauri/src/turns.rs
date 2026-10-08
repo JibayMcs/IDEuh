@@ -201,6 +201,8 @@ pub struct NodeStats {
 #[derive(Debug, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphStats {
+    /// Instant du calcul (secondes Unix) : l'interface fait avancer les durées à partir de là.
+    pub at: i64,
     /// Temps d'exécution du graphe (pauses exclues).
     pub running_secs: i64,
     pub cost_usd: f64,
@@ -287,6 +289,7 @@ pub fn graph_stats(root: &Path, graph: i64) -> Result<GraphStats> {
         );
     }
     let mut stats = GraphStats {
+        at: now,
         running_secs,
         ..Default::default()
     };

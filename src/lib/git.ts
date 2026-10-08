@@ -10,6 +10,7 @@ import { t } from "./i18n";
 import { refreshGit } from "./project";
 import { settings } from "./settings";
 import { gitRoot, notify, reportError, state } from "./store";
+import { isMainWindow } from "./windowRole";
 
 // ---------------------------------------------------------------------------
 // Opération en cours
@@ -272,7 +273,7 @@ async function backgroundFetch() {
     setAutoFetch({ at: Date.now(), error: String(e) });
   }
 }
-setInterval(() => void backgroundFetch(), 60_000);
+if (isMainWindow) setInterval(() => void backgroundFetch(), 60_000);
 
 // ---------------------------------------------------------------------------
 // Branches

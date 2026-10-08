@@ -20,7 +20,10 @@ import { editable, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
-import { mergeRunResult, scheduleTasksRefresh } from "./tasks";
+import { focusTask, mergeRunResult, openTaskSession, scheduleTasksRefresh } from "./tasks";
+import { isMainWindow } from "./windowRole";
+import { onWindowRequest } from "./nodeWindow";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 /** Graphes chargés, par identifiant (graphe et problèmes de son plan). */
 export const [graphs, setGraphs] = createStore<Record<number, Planned>>({});
@@ -52,6 +55,9 @@ export async function loadGraph(id: number) {
     reportError(e);
   }
 }
+
+/** Nœud sélectionné dans chaque graphe (partagé avec la fenêtre détachée du panneau). */
+export const [selection, setSelection] = createStore<Record<number, string | null>>({});
 
 /** Ouvre le graphe dans un onglet de l'éditeur. */
 export function openGraph(id: number) {
@@ -149,7 +155,7 @@ listen<{ graphId: number; nodeId: string; text: string }>("graph:activity", ({ p
 );
 
 // Graphe créé par Claude depuis une conversation (MCP) : ouvert pour suivre sa construction.
-listen<{ graphId: number }>("graph:open", ({ payload }) => openGraph(payload.graphId));
+listen<{ graphId: number }>("graph:open", ({ payload }) => isMainWindow && openGraph(payload.graphId));
 
 type McpAsk = { id: number } & (
   | { kind: "run"; graphId: number; title: string; nodes: number; parallelism: number }
@@ -158,6 +164,7 @@ type McpAsk = { id: number } & (
 
 /** Demandes de Claude par le MCP : lancer un graphe, fusionner le run (toujours confirmées). */
 listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
+  if (!isMainWindow) return;
   const reply = (ok: boolean, message = "") => void api.mcpReply(p.id, ok, message).catch(reportError);
   try {
     if (p.kind === "run") {
@@ -184,6 +191,20 @@ listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
   } catch (e) {
     reply(false, String(e));
   }
+});
+
+// Demandes de la fenêtre détachée d'un nœud : agir dans l'espace de travail principal.
+onWindowRequest((r) => {
+  void getCurrentWindow().setFocus();
+  if (r.kind === "attach") {
+    openGraph(r.graph);
+    setSelection(r.graph, r.node);
+    return;
+  }
+  const task = state.tasks.find((x) => x.id === r.taskId);
+  if (!task) return;
+  if (r.kind === "follow") focusTask(task, true);
+  else openTaskSession(task);
 });
 
 const reloadTimers = new Map<number, number>();

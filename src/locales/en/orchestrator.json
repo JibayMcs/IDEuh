@@ -26,7 +26,7 @@
   "objective": "Goal",
   "merge": "Merge",
   "mergeHint": "Integration branch, reviewed then merged into yours",
-  "fit": "Fit to view",
+  "fit": "Show all (F)",
   "replan": "Replan…",
   "replanSubmit": "Replan with these remarks",
   "replanning": "The Planner is revising the graph…",
@@ -82,7 +82,6 @@
     "paths": "Planned files",
     "locks": "Locks",
     "command": "Command",
-    "log": "Agent log ({count})",
     "output": "Result"
   },
   "config": {
@@ -257,5 +256,38 @@
     "send": "Send instruction",
     "sendHint": "The agent resumes its session with this instruction, then checks and integration start again",
     "dismissed": "Dismissed points ({count})"
+  },
+  "steps": {
+    "agent": "Agent",
+    "verify": "Checks",
+    "review": "Review",
+    "integrate": "Integration"
+  },
+  "card": {
+    "fold": "Fold the card",
+    "unfold": "Unfold the card (goal, activity)",
+    "resize": "Resize",
+    "attempts": "Attempts"
+  },
+  "panel": {
+    "compact": "Fold the panel",
+    "expand": "Unfold the panel",
+    "detach": "Open in a separate window",
+    "attach": "Put back in the graph",
+    "decide": "Decision needed",
+    "details": "Details",
+    "chat": "Conversation",
+    "dismissed": "Dismissed points",
+    "window": "Node · {title}",
+    "follow": "Follow the selection",
+    "noNode": "Select a node in the graph.",
+    "followHint": "Show the node selected in the graph; unchecked, the window stays on this node"
+  },
+  "chat": {
+    "goal": "Goal given to the agent",
+    "empty": "No conversation yet: the agent hasn't started.",
+    "turn": "New turn · {model}",
+    "done": "End of turn",
+    "failed": "Turn failed"
   }
 }

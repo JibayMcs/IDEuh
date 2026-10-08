@@ -252,12 +252,6 @@
 .graph-node.selected {
   outline: 2px solid var(--accent);
 }
-.graph-node.risk-medium {
-  border-left-color: var(--warning);
-}
-.graph-node.risk-high {
-  border-left-color: var(--danger);
-}
 .graph-endpoint {
   cursor: default;
   border-style: dashed;
@@ -368,16 +362,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.graph-node.state-running,
-.graph-node.state-repairing {
-  border-color: var(--accent);
-}
-.graph-node.state-blocked {
-  border-color: var(--danger);
-}
-.graph-node.state-merged {
-  opacity: 0.75;
 }
 .graph-progress {
   font-size: 12px;
@@ -765,4 +749,681 @@
 .node-instruction {
   margin: 6px 0 0;
   resize: vertical;
+}
+
+/* ---------------------------------------------------------------------------
+   Couleurs d'état : en cours (bleu), à vous (orange), fait (vert), échec (rouge)
+   --------------------------------------------------------------------------- */
+.tone-run {
+  --tone: var(--accent);
+}
+.tone-wait {
+  --tone: var(--warning);
+}
+.tone-ok {
+  --tone: var(--git-added);
+}
+.tone-err {
+  --tone: var(--danger);
+}
+.tone-idle {
+  --tone: var(--text-dim);
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--text-dim) 14%, transparent);
+}
+.chip.mono {
+  font-family: var(--mono);
+}
+.chip.risk-medium {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.chip.risk-high {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+/* Cartes des nœuds */
+.graph-node {
+  border: 1px solid color-mix(in srgb, var(--tone, var(--border-soft)) 45%, var(--border-soft));
+  border-top: 3px solid var(--tone, var(--border-soft));
+  border-left-width: 1px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tone, transparent) 6%, var(--bg-panel));
+  padding: 6px 10px 8px;
+  height: 100%;
+}
+.graph-node.tone-run {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent),
+    0 4px 16px color-mix(in srgb, var(--accent) 22%, var(--shadow));
+}
+.graph-node.tone-wait {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--warning) 40%, transparent),
+    0 4px 16px color-mix(in srgb, var(--warning) 22%, var(--shadow));
+  animation: node-call 2.4s ease-in-out infinite;
+}
+@keyframes node-call {
+  50% {
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--warning) 45%, transparent),
+      0 4px 16px color-mix(in srgb, var(--warning) 30%, var(--shadow));
+  }
+}
+.graph-node.state-merged {
+  opacity: 0.85;
+}
+.graph-node.selected {
+  outline: 2px solid var(--tone, var(--accent));
+  outline-offset: 2px;
+}
+.graph-node .graph-node-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--tone, var(--claude));
+  background: color-mix(in srgb, var(--tone, var(--claude)) 16%, transparent);
+  font-size: 11px;
+}
+.graph-node .graph-state {
+  margin-left: 0;
+  color: var(--tone);
+}
+.graph-node-timer {
+  margin-left: auto;
+  font: 600 11px var(--mono);
+  color: var(--tone);
+  font-variant-numeric: tabular-nums;
+}
+.graph-node-fold {
+  margin-left: auto;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 11px;
+}
+.graph-node-timer + .graph-node-fold {
+  margin-left: 4px;
+}
+.graph-node-fold:hover {
+  color: var(--text);
+}
+.graph-node-title {
+  font-size: 13px;
+}
+.graph-node-goal {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.graph-node-foot {
+  gap: 4px;
+  align-items: center;
+}
+.graph-node-foot .chip {
+  flex-shrink: 1;
+}
+.graph-resize {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
+  opacity: 0;
+  background: linear-gradient(135deg, transparent 50%, var(--text-dim) 50%);
+  border-bottom-right-radius: 6px;
+}
+.graph-node:hover .graph-resize {
+  opacity: 0.6;
+}
+
+/* Avancement d'un nœud : une barre par étape (agent), ou une seule */
+.node-progress {
+  display: flex;
+  gap: 3px;
+  height: 4px;
+  flex-shrink: 0;
+}
+.node-progress > span {
+  flex: 1;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-dim) 22%, transparent);
+}
+.node-progress > .done {
+  background: var(--git-added);
+}
+.node-progress > .current,
+.node-progress.single.current > span {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 40%, transparent) 0%,
+    var(--accent) 50%,
+    color-mix(in srgb, var(--accent) 40%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  animation: progress-flow 1.4s linear infinite;
+}
+.node-progress.single.done > span {
+  background: var(--git-added);
+}
+.node-progress > .stopped,
+.node-progress.single.stopped > span {
+  background: var(--warning);
+}
+.state-failed .node-progress > .stopped,
+.state-failed .node-progress.single.stopped > span {
+  background: var(--danger);
+}
+.node-progress > .skipped,
+.node-progress.single.skipped > span {
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--text-dim) 30%, transparent) 0 4px,
+    transparent 4px 8px
+  );
+}
+@keyframes progress-flow {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* Liens : le travail en cours « coule » vers ses dépendants */
+.graph-edges path.flowing {
+  stroke: var(--accent);
+  opacity: 0.9;
+  stroke-dasharray: 6 5;
+  animation: edge-flow 0.9s linear infinite;
+}
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: -11;
+  }
+}
+
+/* Avancement du graphe */
+.graph-progress-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text-dim) 18%, transparent);
+}
+.graph-progress-bar .ok {
+  background: var(--git-added);
+}
+.graph-progress-bar .run {
+  background: var(--accent);
+}
+.graph-progress-bar .wait {
+  background: var(--warning);
+}
+.graph-progress-bar .idle {
+  background: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+   Panneau d'un nœud (accroché au nœud ou dans sa fenêtre)
+   --------------------------------------------------------------------------- */
+.node-panel-anchor {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  cursor: auto;
+  transition:
+    left 0.08s linear,
+    top 0.08s linear;
+}
+.node-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  width: 320px;
+  border: 1px solid color-mix(in srgb, var(--tone) 50%, var(--border-soft));
+  border-radius: 10px;
+  background: var(--bg-panel);
+  box-shadow: 0 10px 32px var(--shadow);
+  overflow: hidden;
+  user-select: text;
+}
+.node-panel.mode-expanded {
+  width: 460px;
+}
+.node-panel.mode-window {
+  width: auto;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.np-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 10px 8px 12px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--tone) 22%, var(--bg-panel)),
+    color-mix(in srgb, var(--tone) 6%, var(--bg-panel))
+  );
+}
+.np-icon {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 15px;
+  color: var(--bg);
+  background: var(--tone);
+}
+.np-titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.np-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  line-height: 1.3;
+}
+.node-panel.mode-compact .np-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.np-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.np-state {
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 10px;
+  color: var(--bg) !important;
+  background: var(--tone) !important;
+}
+.np-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.np-timer {
+  margin-right: 4px;
+  font: 700 12px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--tone);
+}
+.node-panel > .node-progress {
+  height: 3px;
+  margin: 0 12px;
+}
+.np-activity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 12px 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font: 11.5px var(--mono);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.np-message {
+  margin: 8px 12px 0;
+  padding: 7px 9px;
+  border-left: 3px solid var(--tone);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+}
+.np-message.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.np-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 12px;
+}
+.np-tabs {
+  display: flex;
+  gap: 2px;
+  margin: 10px 12px 0;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg);
+}
+.np-tabs button {
+  flex: 1;
+  border: none;
+  background: none;
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.np-tabs button.on {
+  color: var(--text);
+  background: var(--bg-hover);
+  font-weight: 600;
+}
+.np-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 12px 4px;
+}
+.np-decision {
+  margin: 4px 0 8px;
+  padding: 2px 10px 4px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 6%, transparent);
+}
+.np-section {
+  border-bottom: 1px solid var(--border);
+  padding: 2px 0;
+}
+.np-section:last-child {
+  border-bottom: none;
+}
+.np-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  cursor: pointer;
+  user-select: none;
+}
+.np-chevron {
+  width: 10px;
+  color: var(--text-dim);
+  font-size: 10px;
+}
+.np-section-title {
+  font: 700 10.5px var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.np-section.open .np-section-title {
+  color: var(--text);
+}
+.np-count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font: 600 10px var(--mono);
+  text-align: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.np-section-body {
+  padding: 0 0 8px 16px;
+}
+.np-preview {
+  margin: 0 0 6px 16px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+.np-goal {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  font-size: 12.5px;
+}
+.np-checklist {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.np-checklist li::before {
+  content: "◇";
+  margin-right: 6px;
+  color: var(--accent);
+}
+.state-merged .np-checklist li::before {
+  content: "✓";
+  color: var(--git-added);
+}
+.chip.lock-exclusive {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.np-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+}
+
+/* Conversation de l'agent */
+.agent-chat {
+  flex: 1;
+  min-height: 160px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+}
+.node-panel.mode-expanded .agent-chat {
+  max-height: 60vh;
+}
+.chat-msg {
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.chat-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-user {
+  align-self: flex-end;
+  max-width: 92%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-bottom-right-radius: 3px;
+}
+.chat-user summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+}
+.chat-user .chat-text {
+  margin-top: 4px;
+}
+.chat-assistant {
+  align-self: flex-start;
+  max-width: 96%;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-bottom-left-radius: 3px;
+}
+.chat-turn {
+  align-self: center;
+  font: 600 10px var(--mono);
+  text-transform: uppercase;
+  color: var(--claude);
+  padding: 4px 0;
+}
+.chat-tool {
+  align-self: flex-start;
+  max-width: 100%;
+  border-left: 2px solid var(--border-soft);
+  padding-left: 8px;
+  font-size: 12px;
+}
+.chat-tool summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.chat-tool-name {
+  font: 600 11px var(--mono);
+  color: var(--claude);
+}
+.chat-tool-detail {
+  font: 11px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-tool.failed {
+  border-left-color: var(--danger);
+}
+.chat-tool.failed .chat-tool-name {
+  color: var(--danger);
+}
+.chat-io {
+  margin: 4px 0;
+  padding: 6px 8px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  font: 11px/1.45 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-output {
+  color: var(--text-dim);
+}
+.chat-tool.failed .chat-output {
+  color: var(--danger);
+}
+.chat-end {
+  align-self: stretch;
+  border: 1px solid color-mix(in srgb, var(--git-added) 40%, transparent);
+  background: color-mix(in srgb, var(--git-added) 7%, transparent);
+}
+.chat-end.failed {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
+}
+.chat-end-head {
+  font-weight: 600;
+  font-size: 12px;
+}
+.chat-end .chat-text {
+  margin-top: 4px;
+}
+.chat-empty {
+  padding: 12px 0;
+  text-align: center;
+}
+.chat-text .md-p:empty {
+  height: 0.6em;
+}
+.chat-text .md-li {
+  padding-left: 14px;
+  position: relative;
+}
+.chat-text .md-li::before {
+  content: "•";
+  position: absolute;
+  left: 3px;
+  color: var(--text-dim);
+}
+.chat-text .md-h {
+  font-weight: 700;
+  margin-top: 4px;
+}
+.chat-text code {
+  font: 11.5px var(--mono);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text-dim) 16%, transparent);
+}
+.chat-text {
+  white-space: normal;
+}
+.chat-text .md-p,
+.chat-text .md-li {
+  white-space: pre-wrap;
+}
+
+/* Fenêtre détachée du panneau d'un nœud */
+.node-window {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+}
+.node-window-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.node-window .node-panel {
+  flex: 1;
+  min-height: 0;
+}
+.node-window .agent-chat {
+  max-height: none;
 }

@@ -486,6 +486,13 @@ pub fn shutdown() {
     }
 }
 
+/// Conversation de l'agent d'un nœud (messages, outils et leurs résultats).
+#[tauri::command]
+pub async fn graph_node_chat(root: String, id: i64, node: String, app: AppHandle) -> Result<Vec<agent::ChatEntry>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || agent::node_chat(&root, id, &node, 600)).await
+}
+
 #[tauri::command]
 pub async fn graph_node_log(root: String, id: i64, node: String, app: AppHandle) -> Result<Vec<agent::LogEntry>> {
     let root = guard::check(&app, &root)?;
@@ -747,6 +754,7 @@ mod tests {
             y: None,
             review: None,
             instruction: None,
+            since: None,
         }
     }
 

@@ -460,10 +460,184 @@ pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec
     Ok(out.into_iter().skip(skip).collect())
 }
 
+/// Un message de la conversation d'un agent : ce qu'il dit, chaque outil appelé (paramètres
+/// et résultat), fins de tour et erreurs.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatEntry {
+    /// `assistant`, `tool`, `result`, `error` ou `start` (nouveau tour).
+    pub kind: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Paramètres de l'outil (JSON lisible).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// Résultat de l'outil.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+}
+
+const CHAT_TEXT: usize = 8_000;
+
+fn clip(text: &str) -> String {
+    let mut out: String = text.chars().take(CHAT_TEXT).collect();
+    if text.chars().count() > CHAT_TEXT {
+        out.push_str("\n[… tronqué]");
+    }
+    out
+}
+
+/// Texte du résultat d'un outil (chaîne, ou liste de blocs de texte).
+fn tool_output(content: &serde_json::Value) -> String {
+    match content {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Conversation d'un agent d'après son journal (sortie `stream-json` de Claude ; pour Codex,
+/// les étapes résumées). Les `limit` derniers messages.
+pub fn node_chat(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec<ChatEntry>> {
+    let path = logs_dir(root).join(format!("graph-{graph}-{node}.jsonl"));
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(vec![]);
+    };
+    Ok(chat_entries(&text, limit))
+}
+
+fn chat_entries(text: &str, limit: usize) -> Vec<ChatEntry> {
+    let entry = |kind: &str, text: String| ChatEntry {
+        kind: kind.into(),
+        text,
+        tool: None,
+        input: None,
+        output: None,
+        failed: false,
+    };
+    let mut out: Vec<ChatEntry> = Vec::new();
+    // Appel d'outil → position de son message, pour y ranger le résultat.
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    for v in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+    {
+        match (v["type"].as_str().unwrap_or(""), v["subtype"].as_str()) {
+            ("system", Some("init")) => out.push(entry(
+                "start",
+                v["model"].as_str().map(str::to_string).unwrap_or_default(),
+            )),
+            ("assistant", _) => {
+                for item in v["message"]["content"].as_array().into_iter().flatten() {
+                    match item["type"].as_str() {
+                        Some("text") => {
+                            let t = item["text"].as_str().unwrap_or("").trim();
+                            if !t.is_empty() {
+                                out.push(entry("assistant", clip(t)));
+                            }
+                        }
+                        Some("tool_use") => {
+                            if let Some(id) = item["id"].as_str() {
+                                calls.insert(id.to_string(), out.len());
+                            }
+                            out.push(ChatEntry {
+                                tool: item["name"].as_str().map(str::to_string),
+                                input: serde_json::to_string_pretty(&item["input"]).ok().map(|s| clip(&s)),
+                                ..entry("tool", executors::describe_tool(item).unwrap_or_default())
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ("user", _) => {
+                for item in v["message"]["content"].as_array().into_iter().flatten() {
+                    if item["type"] != "tool_result" {
+                        continue;
+                    }
+                    let at = item["tool_use_id"].as_str().and_then(|id| calls.get(id)).copied();
+                    if let Some(e) = at.and_then(|i| out.get_mut(i)) {
+                        e.output = Some(clip(tool_output(&item["content"]).trim()));
+                        e.failed = item["is_error"].as_bool() == Some(true);
+                    }
+                }
+            }
+            ("result", _) => {
+                let failed = v["is_error"].as_bool() == Some(true);
+                let mut text = v["result"].as_str().map(clip).unwrap_or_default();
+                // Le message final répète d'ordinaire la dernière réponse : pas deux fois.
+                if out
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "assistant")
+                    .is_some_and(|e| e.text == text.trim())
+                {
+                    text.clear();
+                }
+                let mut e = entry(if failed { "error" } else { "result" }, text);
+                e.output = Some(format!(
+                    "{} échange(s){}",
+                    v["num_turns"].as_u64().unwrap_or(0),
+                    v["total_cost_usd"]
+                        .as_f64()
+                        .map(|c| format!(", {c:.2} $"))
+                        .unwrap_or_default()
+                ));
+                e.failed = failed;
+                out.push(e);
+            }
+            // Codex : étapes résumées.
+            _ => out.extend(executors::log_entries(&v).into_iter().map(|l| {
+                let kind = match l.kind.as_str() {
+                    "text" => "assistant",
+                    k => k,
+                };
+                entry(kind, l.text)
+            })),
+        }
+    }
+    let skip = out.len().saturating_sub(limit);
+    out.into_iter().skip(skip).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::orchestrator::{Lock, PlannedTask, Risk};
+
+    #[test]
+    fn chat_pairs_tools_with_results() {
+        let log = [
+            r#"{"type":"system","subtype":"init","model":"claude-haiku"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"Je regarde."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt\nb.txt"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/x/c.rs"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":[{"type":"text","text":"introuvable"}]}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Bilan."}]}}"#,
+            r#"{"type":"result","is_error":false,"result":"Bilan.","num_turns":3,"total_cost_usd":0.05}"#,
+            "pas du json",
+        ]
+        .join("\n");
+        let chat = chat_entries(&log, 100);
+        let kinds: Vec<&str> = chat.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["start", "assistant", "tool", "tool", "assistant", "result"]);
+        assert_eq!(chat[0].text, "claude-haiku");
+        assert_eq!(chat[2].tool.as_deref(), Some("Bash"));
+        assert!(chat[2].input.as_deref().unwrap().contains("\"ls\""));
+        assert_eq!(chat[2].output.as_deref(), Some("a.txt\nb.txt"));
+        assert!(!chat[2].failed);
+        assert_eq!((chat[3].output.as_deref(), chat[3].failed), (Some("introuvable"), true));
+        assert_eq!(chat[5].text, "", "réponse finale déjà affichée");
+        assert_eq!(chat[5].output.as_deref(), Some("3 échange(s), 0.05 $"));
+        assert_eq!(chat_entries(&log, 2).len(), 2);
+    }
 
     fn node(id: &str, locks: &[(&str, LockMode)]) -> GraphNode {
         GraphNode {
@@ -497,6 +671,7 @@ mod tests {
             y: None,
             review: None,
             instruction: None,
+            since: None,
         }
     }
 

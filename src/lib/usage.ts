@@ -5,6 +5,7 @@ import { createStore } from "solid-js/store";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Usage } from "./api";
 import { locale, t } from "./i18n";
+import { isMainWindow } from "./windowRole";
 
 export const [usage, setUsage] = createStore<{
   data?: Usage;
@@ -33,12 +34,14 @@ export function refreshUsageIfOlder(age: number) {
   if (!usage.checkedAt || Date.now() - usage.checkedAt > age) void refreshUsage();
 }
 
-void refreshUsage();
-setInterval(() => refreshUsageIfOlder(PERIOD - 5000), PERIOD);
+if (isMainWindow) {
+  void refreshUsage();
+  setInterval(() => refreshUsageIfOlder(PERIOD - 5000), PERIOD);
+}
 
 let stopTimer: number | undefined;
 listen<{ event: string }>("claude:hook", ({ payload }) => {
-  if (payload.event !== "Stop") return;
+  if (!isMainWindow || payload.event !== "Stop") return;
   clearTimeout(stopTimer);
   stopTimer = window.setTimeout(() => refreshUsageIfOlder(MIN_GAP), 3000);
 });
