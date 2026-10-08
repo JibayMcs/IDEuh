@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::process::{Cancel, Run, without_parent_session};
+use crate::process::{Cancel, Run, child_env};
 
 pub const GATES_FILE: &str = "gates.toml";
 const DEFAULT_TIMEOUT: u64 = 900;
@@ -312,7 +312,7 @@ pub fn run_all(
         for (k, v) in env {
             cmd.env(k, v);
         }
-        without_parent_session(&mut cmd);
+        child_env(&mut cmd);
         let started = Instant::now();
         let finished = Run::new(&gate.name, Duration::from_secs(gate.timeout.max(1)))
             .cancel(cancel)

@@ -277,7 +277,7 @@ pub(super) fn command(
             let shared = crate::tasks::storage::shared_target_for(&ctx.root, &ctx.settings.tasks);
             let mut cmd = Command::new(codex_program(&ctx.settings.tasks.codex_binary)?);
             cmd.current_dir(cwd);
-            crate::process::without_parent_session(&mut cmd);
+            crate::process::child_env(&mut cmd);
             cmd.arg("exec");
             let resume = row.executor_session.as_deref().filter(|_| started);
             if let Some(session) = resume {

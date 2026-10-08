@@ -11,7 +11,7 @@ use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
-use crate::process::{Run, without_parent_session};
+use crate::process::{Run, child_env};
 
 // ---------------------------------------------------------------------------
 // Serveurs MCP
@@ -82,7 +82,7 @@ pub fn parse_mcp_list(output: &str) -> Vec<McpServer> {
 pub fn claude_command(binary: &str, root: &Path) -> Command {
     let mut cmd = Command::new(crate::conversations::resolve_claude(binary));
     cmd.current_dir(root).env("NO_COLOR", "1");
-    without_parent_session(&mut cmd);
+    child_env(&mut cmd);
     cmd
 }
 

@@ -15,7 +15,7 @@ use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
-use crate::process::{Cancel, Run, without_parent_session};
+use crate::process::{Cancel, Run, child_env};
 use crate::settings::SettingsState;
 
 pub(crate) const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -36,7 +36,7 @@ pub(crate) fn git_cmd(root: &Path) -> Command {
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
-    without_parent_session(&mut cmd);
+    child_env(&mut cmd);
     cmd
 }
 

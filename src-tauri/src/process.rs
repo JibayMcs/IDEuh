@@ -32,10 +32,88 @@ pub const PARENT_SESSION_VARS: [&str; 15] = [
     "CLAUDE_USE_STDIN",
 ];
 
-/// Retire les variables d'une session Claude parente.
-pub fn without_parent_session(cmd: &mut Command) -> &mut Command {
-    for var in PARENT_SESSION_VARS {
-        cmd.env_remove(var);
+/// Variables posées par le lanceur de l'AppImage pour IDEuh lui-même (AppRun et greffon GTK
+/// de linuxdeploy), retirées des enfants. Héritées, elles cassent les programmes de
+/// l'utilisateur : un `python3` lancé par un hook de Claude prenait la bibliothèque standard
+/// de l'AppImage (PYTHONHOME) et s'arrêtait sur « No module named 'encodings' ».
+const APPIMAGE_ONLY: [&str; 6] = [
+    "APPDIR",
+    "APPIMAGE",
+    "ARGV0",
+    "OWD",
+    "GTK_THEME",
+    "PYTHONDONTWRITEBYTECODE",
+];
+/// Listes de chemins (ou chemin seul) : on n'en retire que ce qui est dans l'AppImage.
+const APPIMAGE_PATHS: [&str; 17] = [
+    "PATH",
+    "LD_LIBRARY_PATH",
+    "XDG_DATA_DIRS",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PERLLIB",
+    "QT_PLUGIN_PATH",
+    "GSETTINGS_SCHEMA_DIR",
+    "GI_TYPELIB_PATH",
+    "GIO_MODULE_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GTK_DATA_PREFIX",
+    "GTK_EXE_PREFIX",
+    "GTK_PATH",
+    "GTK_IM_MODULE_FILE",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+];
+
+/// Environnement des enfants d'une AppImage : (variable, nouvelle valeur ou retrait).
+/// Vide hors AppImage (`APPDIR` absent).
+fn appimage_fixes(appdir: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, Option<String>)> {
+    let Some(appdir) = appdir.map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) else {
+        return Vec::new();
+    };
+    let inside = |e: &str| e == appdir || e.starts_with(&format!("{appdir}/"));
+    let mut fixes: Vec<_> = APPIMAGE_ONLY.iter().map(|v| (*v, None)).collect();
+    for var in APPIMAGE_PATHS {
+        let Some(value) = get(var) else { continue };
+        let kept: Vec<&str> = value.split(':').filter(|e| !e.is_empty() && !inside(e)).collect();
+        fixes.push((var, (!kept.is_empty()).then(|| kept.join(":"))));
+    }
+    fixes
+}
+
+/// Corrections d'environnement pour tout processus lancé par IDEuh : variables d'une
+/// session Claude parente et de l'AppImage.
+pub fn child_env_fixes() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    static FIXES: std::sync::OnceLock<Vec<(&'static str, Option<String>)>> = std::sync::OnceLock::new();
+    let fixes =
+        FIXES.get_or_init(|| appimage_fixes(std::env::var("APPDIR").ok().as_deref(), |k| std::env::var(k).ok()));
+    PARENT_SESSION_VARS
+        .iter()
+        .map(|v| (*v, None))
+        .chain(fixes.iter().map(|(k, v)| (*k, v.as_deref())))
+}
+
+/// PATH de l'utilisateur, sans les dossiers de l'AppImage.
+pub fn user_path() -> Option<std::ffi::OsString> {
+    match child_env_fixes().find(|(k, _)| *k == "PATH") {
+        Some((_, value)) => value.map(Into::into),
+        None => std::env::var_os("PATH"),
+    }
+}
+
+/// Environnement de l'utilisateur pour un processus lancé par IDEuh (voir [`child_env_fixes`]).
+/// Une variable de l'AppImage déjà fixée sur la commande (PATH des serveurs…) est laissée.
+pub fn child_env(cmd: &mut Command) -> &mut Command {
+    let set: Vec<std::ffi::OsString> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+    for (var, value) in child_env_fixes() {
+        // Les variables de session Claude ne sont jamais voulues ; les autres peuvent l'être.
+        if !PARENT_SESSION_VARS.contains(&var) && set.iter().any(|k| k == var) {
+            continue;
+        }
+        match value {
+            Some(v) => cmd.env(var, v),
+            None => cmd.env_remove(var),
+        };
     }
     cmd
 }
@@ -154,6 +232,7 @@ impl<'a> Run<'a> {
     /// des erreurs.
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
+        child_env(&mut cmd);
         cmd.stdin(if self.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -234,6 +313,34 @@ mod tests {
     }
 
     #[test]
+    fn appimage_env_is_removed_for_children() {
+        let app = "/tmp/.mount_ideuhX";
+        let env = |k: &str| {
+            Some(match k {
+                "PATH" => format!("{app}/usr/bin/:{app}/bin/:/home/u/.cargo/bin:/usr/bin"),
+                "PYTHONHOME" => format!("{app}/usr/"),
+                "PERLLIB" => format!("{app}/usr/share/perl5/:"),
+                "XDG_DATA_DIRS" => format!("{app}/usr/share/:/usr/share:/usr/local/share"),
+                "LD_LIBRARY_PATH" => format!("{app}/usr/lib/:/opt/cuda/lib64"),
+                _ => return None,
+            })
+        };
+        let fixes = appimage_fixes(Some(app), env);
+        let get = |k: &str| fixes.iter().find(|(v, _)| *v == k).map(|(_, v)| v.clone());
+        assert_eq!(get("PATH"), Some(Some("/home/u/.cargo/bin:/usr/bin".into())));
+        assert_eq!(get("PYTHONHOME"), Some(None));
+        assert_eq!(get("PERLLIB"), Some(None));
+        assert_eq!(get("XDG_DATA_DIRS"), Some(Some("/usr/share:/usr/local/share".into())));
+        assert_eq!(get("LD_LIBRARY_PATH"), Some(Some("/opt/cuda/lib64".into())));
+        assert_eq!(get("APPIMAGE"), Some(None));
+        assert_eq!(get("PYTHONPATH"), None, "absente : rien à faire");
+        assert!(
+            appimage_fixes(None, env).is_empty(),
+            "hors AppImage : environnement intact"
+        );
+    }
+
+    #[test]
     fn captures_output_and_stdin() {
         let out = Run::new("cat", Duration::from_secs(5))
             .stdin(b"bonjour")
@@ -293,7 +400,7 @@ mod tests {
     fn strips_parent_session_vars() {
         let mut cmd = sh("echo \"[$CLAUDECODE][$HOME]\"");
         cmd.env("CLAUDECODE", "1");
-        without_parent_session(&mut cmd);
+        child_env(&mut cmd);
         let out = Run::new("env", Duration::from_secs(5)).exec(cmd).unwrap();
         assert!(out.stdout.starts_with("[]["), "{}", out.stdout);
     }

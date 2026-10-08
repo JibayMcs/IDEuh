@@ -494,7 +494,7 @@ fn dir_size(path: &Path) -> u64 {
 /// Dossiers où chercher un outil du système : PATH, puis emplacements utilisateur courants
 /// (une app lancée depuis le bureau n'hérite pas toujours du PATH du shell).
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let mut dirs: Vec<PathBuf> = crate::process::user_path()
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     if let Some(home) = dirs::home_dir() {
@@ -935,7 +935,7 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Resu
             std::fs::write(rc, "")?;
         }
     }
-    let mut child = Command::new(node_dir.join("bin/node"))
+    let mut child = crate::process::child_env(&mut Command::new(node_dir.join("bin/node")))
         .arg(node_dir.join("lib/node_modules/npm/bin/npm-cli.js"))
         .args([
             "install",

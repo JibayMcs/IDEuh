@@ -110,8 +110,11 @@ pub fn pty_spawn(
         }
     };
     cmd.cwd(guard::check(&app, &req.cwd)?);
-    for var in crate::process::PARENT_SESSION_VARS {
-        cmd.env_remove(var);
+    for (var, value) in crate::process::child_env_fixes() {
+        match value {
+            Some(v) => cmd.env(var, v),
+            None => cmd.env_remove(var),
+        }
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");

@@ -216,7 +216,7 @@ pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
     let user_dirs = dirs::home_dir()
         .map(|h| vec![h.join(".cargo/bin"), h.join(".local/bin")])
         .unwrap_or_default();
-    std::env::var_os("PATH")
+    crate::process::user_path()
         .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
