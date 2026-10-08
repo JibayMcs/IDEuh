@@ -3,7 +3,8 @@ import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
-import { nodeOpen, nodeSize, resizeNode, toggleNodeOpen } from "../../lib/nodeView";
+import { nodeOpen, nodeSize, resizeNode, setPanelTab, setSectionOpen, toggleNodeOpen } from "../../lib/nodeView";
+import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { KIND_ICON } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
@@ -37,8 +38,11 @@ function NodeCard(props: {
   onDoubleClick: () => void;
   onLinkStart: (e: PointerEvent) => void;
   onResizeStart: (e: PointerEvent) => void;
+  onMedia: () => void;
 }) {
   const n = () => props.node;
+  const media = () => nodeMedia(props.graph, n().id).length;
+  const fresh = () => unseenCount(props.graph, n().id);
   const live = () => (ACTIVE_STATES.includes(n().state) ? nodeActivity(props.graph, n().id) : undefined);
   const open = () => nodeOpen(props.graph, n().id);
   return (
@@ -61,7 +65,22 @@ function NodeCard(props: {
         <span class="graph-node-icon">{KIND_ICON[n().kind]}</span>
         <span class="graph-node-id">{n().id}</span>
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
-        <Show when={nodeTimer(n())}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
+        <Show when={nodeTimer(n(), true)}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
+        <Show when={media()}>
+          <button
+            class="graph-node-media"
+            classList={{ fresh: fresh() > 0 }}
+            title={
+              fresh()
+                ? t("orchestrator.media.fresh", { count: fresh() })
+                : t("orchestrator.media.count", { count: media() })
+            }
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => props.onMedia()}
+          >
+            📷 {media()}
+          </button>
+        </Show>
         <button
           class="graph-node-fold"
           title={open() ? t("orchestrator.card.fold") : t("orchestrator.card.unfold")}
@@ -529,6 +548,11 @@ export default function Canvas(props: {
                     onDoubleClick={() => centerOn(node().id)}
                     onLinkStart={(e) => onLinkStart(node().id, e)}
                     onResizeStart={(e) => onResizeStart(node().id, e)}
+                    onMedia={() => {
+                      setPanelTab("media");
+                      setSectionOpen("panel:expanded", true);
+                      props.onSelect(node().id);
+                    }}
                   />
                 )}
               </Show>

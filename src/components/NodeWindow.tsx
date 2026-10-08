@@ -8,6 +8,7 @@ import { graphs, loadGraph } from "../lib/orchestrator";
 import { setState } from "../lib/store";
 import { windowParams } from "../lib/windowRole";
 import NodePanel from "./graph/NodePanel";
+import MediaLightbox from "./MediaLightbox";
 
 /**
  * Fenêtre détachée du panneau d'un nœud : suit la sélection du graphe dans la fenêtre
@@ -45,6 +46,7 @@ export default function NodeWindow() {
       <Show when={node()} fallback={<div class="editor-placeholder">{t("orchestrator.panel.noNode")}</div>}>
         {(n) => <NodePanel graph={graph} node={n()} mode="window" onAttach={() => attach(n().id)} />}
       </Show>
+      <MediaLightbox />
     </div>
   );
 }

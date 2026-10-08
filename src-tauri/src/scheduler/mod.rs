@@ -115,6 +115,32 @@ impl Ctx {
         }
     }
 
+    /// Médias ajoutés par l'agent d'un nœud : l'interface les liste ; alerte de bureau si la
+    /// fenêtre n'est pas au premier plan (une par nœud et par minute au plus).
+    fn media_added(&self, node: &str, names: &[String]) {
+        static LAST: std::sync::LazyLock<Mutex<HashMap<(i64, String), Instant>>> =
+            std::sync::LazyLock::new(Default::default);
+        let Some(app) = &self.app else { return };
+        let _ = app.emit("graph:media", Changed { graph_id: self.graph });
+        let key = (self.graph, node.to_string());
+        let mut last = LAST.lock().unwrap();
+        if last.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        last.insert(key, Instant::now());
+        let title = self
+            .graph()
+            .ok()
+            .and_then(|g| g.nodes.into_iter().find(|n| n.id == node).map(|n| n.title.clone()))
+            .unwrap_or_else(|| node.to_string());
+        crate::alerts::alert(
+            app,
+            AlertKind::Action,
+            &format!("IDEuh : média de « {title} »"),
+            &names.join(", "),
+        );
+    }
+
     fn activity(&self, node: &str, text: String) {
         if let Some(app) = &self.app {
             let _ = app.emit(
@@ -278,6 +304,7 @@ use nodes::{node_of, run_node};
 
 pub use agent::cleanup_logs;
 pub(crate) use agent::node_log;
+pub(crate) use agent::{logs_dir as logs_path, tool_output as tool_output_text};
 pub(crate) use interact::{FixRequest, fix, instruct};
 
 // ---------------------------------------------------------------------------

@@ -200,7 +200,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -316,6 +316,23 @@ const MIGRATIONS: [&str; 9] = [
     "ALTER TABLE graph_nodes ADD COLUMN review TEXT;
      ALTER TABLE graph_nodes ADD COLUMN instruction TEXT;
      ALTER TABLE graphs ADD COLUMN dismissed TEXT NOT NULL DEFAULT '[]';",
+    // Médias des agents (captures d'écran…), copiés dans .ideuh/media (media.rs).
+    "CREATE TABLE graph_media (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         graph_id INTEGER NOT NULL,
+         node_id TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         file TEXT NOT NULL,
+         source TEXT NOT NULL,
+         tool TEXT NOT NULL,
+         size INTEGER NOT NULL,
+         hash TEXT NOT NULL,
+         read INTEGER NOT NULL DEFAULT 0,
+         written INTEGER NOT NULL DEFAULT 0,
+         received INTEGER NOT NULL DEFAULT 0,
+         seen INTEGER NOT NULL DEFAULT 0
+     );
+     CREATE INDEX graph_media_graph ON graph_media (graph_id, node_id);",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {

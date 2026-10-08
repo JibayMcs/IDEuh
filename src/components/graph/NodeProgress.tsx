@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import { ACTIVE_STATES, type GraphNode, type NodeState } from "../../lib/api";
 import { nowSecs } from "../../lib/clock";
-import { formatDuration } from "../../lib/format";
+import { formatClock, formatDuration } from "../../lib/format";
 import { t } from "../../lib/i18n";
 
 /** Étapes d'un nœud agent, dans l'ordre : agent, vérifications, relecture, intégration. */
@@ -54,8 +54,11 @@ export function NodeProgress(props: { node: GraphNode }) {
   );
 }
 
-/** Temps passé dans l'état actuel, pour un nœud qui tourne ou qui attend : « 2 min 05 s ». */
-export function nodeTimer(node: Pick<GraphNode, "state" | "since">): string | null {
+/** Temps passé dans l'état actuel, pour un nœud qui tourne ou qui attend : « 2 min 05 s »
+ *  (« 2:05 » en version courte, pour les cartes). */
+export function nodeTimer(node: Pick<GraphNode, "state" | "since">, short = false): string | null {
   const waiting = ACTIVE_STATES.includes(node.state) || node.state === "blocked";
-  return waiting && node.since ? formatDuration(nowSecs() - node.since) : null;
+  if (!waiting || !node.since) return null;
+  const secs = nowSecs() - node.since;
+  return short ? formatClock(secs) : formatDuration(secs);
 }

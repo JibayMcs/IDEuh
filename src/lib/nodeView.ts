@@ -1,6 +1,6 @@
 // Présentation des nœuds dans l'éditeur de graphe : taille et dépliage de chaque carte,
 // sections repliées du panneau de détail. Préférences d'affichage gardées localement.
-import { createRoot } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { NODE_H, NODE_W } from "./graphLayout";
 import { state } from "./store";
@@ -71,3 +71,8 @@ export function setSectionOpen(id: string, open: boolean) {
   setView("sections", id, open);
   save();
 }
+
+export type PanelTab = "detail" | "chat" | "media";
+
+/** Onglet du panneau d'un nœud (la pastille des médias d'une carte ouvre « Médias »). */
+export const [panelTab, setPanelTab] = createRoot(() => createSignal<PanelTab>("detail"));

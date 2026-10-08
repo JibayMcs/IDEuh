@@ -18,3 +18,13 @@ describe("messages d'agent", () => {
     expect(blocks("## Bilan\n- un\n2. deux\ntexte").map((b) => b.kind)).toEqual(["h", "li", "li", "p"]);
   });
 });
+
+import { formatClock } from "./format";
+
+describe("chronos des cartes", () => {
+  it("abrège les durées", () => {
+    expect(formatClock(42)).toBe("42 s");
+    expect(formatClock(125)).toBe("2:05");
+    expect(formatClock(3725)).toBe("1:02:05");
+  });
+});

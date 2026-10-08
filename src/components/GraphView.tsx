@@ -51,6 +51,8 @@ import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import { KIND_ICON } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
 import NodePanel from "./graph/NodePanel";
+import MediaOutput from "./graph/MediaOutput";
+import { loadMedia, mediaByGraph, unseenCount } from "../lib/graphMedia";
 import { sectionOpen, setSectionOpen } from "../lib/nodeView";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
@@ -100,7 +102,11 @@ export default function GraphView(props: { id: number }) {
   };
   const [feedback, setFeedback] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
-  onMount(() => !data() && void loadGraph(props.id));
+  onMount(() => {
+    if (!data()) void loadGraph(props.id);
+    void loadMedia(props.id);
+  });
+  const [output, setOutput] = createSignal(false);
   const [clock, setClock] = createSignal(Date.now());
   const tick = setInterval(() => setClock(Date.now()), 30_000);
   onCleanup(() => clearInterval(tick));
@@ -246,6 +252,13 @@ export default function GraphView(props: { id: number }) {
                 {t("tasks.run.review")}
               </button>
             </Show>
+            <button
+              classList={{ on: output(), "np-has-new": unseenCount(props.id) > 0 }}
+              title={t("orchestrator.media.outputHint")}
+              onClick={() => setOutput(!output())}
+            >
+              📷 {t("orchestrator.media.title")} ({mediaByGraph[props.id]?.length ?? 0})
+            </button>
             <button title={t("orchestrator.templates.saveHint")} onClick={() => setSaving(!saving())}>
               {t("orchestrator.templates.save")}
             </button>
@@ -427,6 +440,9 @@ export default function GraphView(props: { id: number }) {
               </Show>
             }
           />
+          <Show when={output()}>
+            <MediaOutput graph={props.id} onClose={() => setOutput(false)} />
+          </Show>
           <Show when={formNode()}>
             {(n) => (
               <GraphNodeForm
