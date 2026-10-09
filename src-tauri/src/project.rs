@@ -43,6 +43,8 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
     }
 
     app.state::<crate::guard::ProjectRoot>().set(root.clone());
+    // Annoncé aux serveurs MCP lancés à part (Claude dans un autre terminal).
+    crate::mcp::announce(&app, std::slice::from_ref(&root));
     // Images, vidéos et sons du projet lus par l'aperçu (protocole asset, lectures partielles
     // pour se déplacer dans une vidéo).
     if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {

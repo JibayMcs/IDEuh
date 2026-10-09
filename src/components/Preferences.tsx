@@ -9,7 +9,7 @@ import {
   settings,
   settingsPath,
 } from "../lib/settings";
-import { CLAUDE_MODELS } from "../lib/api";
+import { api, CLAUDE_MODELS } from "../lib/api";
 import { invoke } from "@tauri-apps/api/core";
 import { loadPlugins, pluginErrors, plugins } from "../lib/plugins/host";
 import {
@@ -22,7 +22,7 @@ import {
   type CommandId,
 } from "../lib/keymap";
 import { t } from "../lib/i18n";
-import { reportError, shortcutLabel, state } from "../lib/store";
+import { notify, reportError, shortcutLabel, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
@@ -404,6 +404,18 @@ function PreferencesDialog() {
             </Show>
 
             <Show when={section() === "claude"}>
+              <Row label={t("prefs.claude.mcp")} hint={t("prefs.claude.mcpHint")}>
+                <button
+                  onClick={() =>
+                    void api.mcpInstall().then(
+                      (cmd) => notify(t("prefs.claude.mcpInstalled", { cmd }), "info"),
+                      (e) => notify(String(e)),
+                    )
+                  }
+                >
+                  {t("prefs.claude.mcpInstall")}
+                </button>
+              </Row>
               <Row label={t("prefs.claude.trustProjects")} hint={t("prefs.claude.trustProjectsHint")}>
                 <input
                   type="checkbox"

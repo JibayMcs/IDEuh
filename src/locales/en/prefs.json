@@ -56,7 +56,11 @@
     "note": "IDEuh manages --session-id, --resume and --settings itself (session state tracking). Open sessions offer to restart after a change.",
     "resetBypass": "Restore default Bypass options",
     "trustProjects": "Trust projects opened in IDEuh",
-    "trustProjectsHint": "Claude Code no longer asks \"Do you trust this folder?\" for the project or its tasks' worktrees (recorded in ~/.claude.json, as if you answered yes). Never for / or your home folder."
+    "trustProjectsHint": "Claude Code no longer asks \"Do you trust this folder?\" for the project or its tasks' worktrees (recorded in ~/.claude.json, as if you answered yes). Never for / or your home folder.",
+    "mcp": "IDEuh MCP outside IDEuh",
+    "mcpHint": "A Claude started in any terminal drives the orchestrator of the IDEuh open on its project (claude mcp add, for all folders)",
+    "mcpInstall": "Install for Claude",
+    "mcpInstalled": "\"ideuh\" MCP server installed for Claude ({cmd} --mcp). New Claude sessions see it."
   },
   "security": {
     "bypass": "Bypass permissions",
