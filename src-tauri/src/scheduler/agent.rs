@@ -355,7 +355,10 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         "UPDATE graph_nodes SET pid = NULL WHERE graph_id = ?1 AND node_id = ?2",
         params![ctx.graph, node],
     );
+    let taken = ctx.runner.taken.lock().unwrap().contains(node);
     let outcome = match (killed.load(Ordering::SeqCst), &result) {
+        // Pris en main : la session continue avec l'utilisateur, pas de reprise automatique.
+        _ if taken => Outcome::Cancelled,
         (1, _) if ctx.runner.closing.load(Ordering::SeqCst) => Outcome::Interrupted,
         (1, _) => Outcome::Cancelled,
         (0, Some((false, _))) if status.success() => Outcome::Done,
@@ -484,6 +487,9 @@ pub struct ChatEntry {
     pub output: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// Coût du tour (équivalent API), affiché selon les réglages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 const CHAT_TEXT: usize = 8_000;
@@ -527,6 +533,7 @@ fn chat_entries(text: &str, limit: usize) -> Vec<ChatEntry> {
         input: None,
         output: None,
         failed: false,
+        cost_usd: None,
     };
     let mut out: Vec<ChatEntry> = Vec::new();
     // Appel d'outil → position de son message, pour y ranger le résultat.
@@ -588,14 +595,8 @@ fn chat_entries(text: &str, limit: usize) -> Vec<ChatEntry> {
                     text.clear();
                 }
                 let mut e = entry(if failed { "error" } else { "result" }, text);
-                e.output = Some(format!(
-                    "{} échange(s){}",
-                    v["num_turns"].as_u64().unwrap_or(0),
-                    v["total_cost_usd"]
-                        .as_f64()
-                        .map(|c| format!(", {c:.2} $"))
-                        .unwrap_or_default()
-                ));
+                e.output = Some(format!("{} échange(s)", v["num_turns"].as_u64().unwrap_or(0)));
+                e.cost_usd = v["total_cost_usd"].as_f64();
                 e.failed = failed;
                 out.push(e);
             }
@@ -641,7 +642,8 @@ mod tests {
         assert!(!chat[2].failed);
         assert_eq!((chat[3].output.as_deref(), chat[3].failed), (Some("introuvable"), true));
         assert_eq!(chat[5].text, "", "réponse finale déjà affichée");
-        assert_eq!(chat[5].output.as_deref(), Some("3 échange(s), 0.05 $"));
+        assert_eq!(chat[5].output.as_deref(), Some("3 échange(s)"));
+        assert_eq!(chat[5].cost_usd, Some(0.05));
         assert_eq!(chat_entries(&log, 2).len(), 2);
     }
 

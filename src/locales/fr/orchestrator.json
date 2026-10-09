@@ -120,7 +120,13 @@
     "seeChanges": "Voir les changements du run",
     "recheck": "Revérifier",
     "recheckHint": "Relancer les vérifications et l'intégration sur le travail actuel de l'agent, sans nouvelle consigne",
-    "retryHint": "Refaire ce nœud à l'identique (utile si quelque chose a changé entre-temps)"
+    "retryHint": "Refaire ce nœud à l'identique (utile si quelque chose a changé entre-temps)",
+    "watch": "Voir la conversation",
+    "watchHint": "L'agent travaille : sa conversation en direct",
+    "takeOver": "Prendre la main",
+    "takeOverHint": "Arrêter le tour de l'agent et ouvrir sa session Claude pour lui répondre ; à la fermeture, le nœud reprend",
+    "takeOverConfirm": "Arrêter le tour en cours de l'agent et ouvrir sa session dans un terminal ? Son travail reste dans le worktree ; quand vous fermerez la session, le nœud reprendra (vérifications puis intégration).",
+    "takenBack": "Session fermée : le nœud reprend (vérifications puis intégration)."
   },
   "edit": "Modifier",
   "editDone": "Terminer",
@@ -324,5 +330,11 @@
     "fresh_other": "{count} nouveaux médias de l'agent",
     "count_one": "{count} média de l'agent",
     "count_other": "{count} médias de l'agent"
+  },
+  "list": {
+    "title_one": "Graphes ({count})",
+    "title_other": "Graphes ({count})",
+    "running_one": "{count} en cours",
+    "running_other": "{count} en cours"
   }
 }

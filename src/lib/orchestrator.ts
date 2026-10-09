@@ -15,6 +15,7 @@ import {
   type Planned,
   type TemplateInfo,
   type TemplateScope,
+  ACTIVE_STATES,
 } from "./api";
 import { editable, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
@@ -22,6 +23,8 @@ import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
 import { focusTask, mergeRunResult, openTaskSession, scheduleTasksRefresh } from "./tasks";
 import { isMainWindow } from "./windowRole";
+import { setPanelTab, setSectionOpen } from "./nodeView";
+import { openClaude } from "./conversations";
 import { onWindowRequest } from "./nodeWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -255,6 +258,58 @@ export async function cancelGraph(id: number) {
 
 export const nodeAction = (id: number, node: string, action: NodeAction) =>
   graphCall((root) => api.graphNodeAction(root, id, node, action), id);
+
+/** Sessions reprises en main par l'utilisateur : à leur fermeture, le nœud reprend. */
+const takeovers = new Map<string, { graph: number; node: string }>();
+
+/** Regarder l'agent d'une tâche au travail : graphe ouvert, nœud choisi, sa conversation. */
+export function watchAgent(graph: number, node: string) {
+  openGraph(graph);
+  setSelection(graph, node);
+  setFocusedNode({ graph, node });
+  setPanelTab("chat");
+  setSectionOpen("panel:expanded", true);
+}
+
+/**
+ * Prendre la main sur l'agent d'un nœud : son tour est arrêté, puis sa vraie session Claude
+ * s'ouvre dans un terminal pour lui répondre. À la fermeture de la session, le nœud reprend
+ * (vérifications puis intégration de ce qui a été fait).
+ */
+export async function takeOverAgent(graph: number, node: string, sessionId: string) {
+  const root = state.project?.root;
+  if (!root) return;
+  const ok = await ask(t("orchestrator.node.takeOverConfirm"), {
+    title: t("orchestrator.title"),
+    kind: "warning",
+    okLabel: t("orchestrator.node.takeOver"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (!ok) return;
+  try {
+    await api.graphNodeTakeover(root, graph, node);
+    // Le tour s'arrête en quelques instants : la session ne s'ouvre qu'une fois libre.
+    for (let i = 0; i < 30; i++) {
+      await loadGraph(graph);
+      const n = graphs[graph]?.graph.nodes.find((x) => x.id === node);
+      if (!n || !ACTIVE_STATES.includes(n.state)) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    takeovers.set(sessionId, { graph, node });
+    openClaude(sessionId);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
+  if (!isMainWindow || payload.event !== "SessionEnd") return;
+  const t0 = takeovers.get(payload.sessionId);
+  if (!t0) return;
+  takeovers.delete(payload.sessionId);
+  notify(t("orchestrator.node.takenBack"), "info");
+  void nodeAction(t0.graph, t0.node, "retry");
+});
 
 /** Corrige un nœud arrêté : un nœud « Correction » part, le nœud se relancera après. */
 export const fixNode = (id: number, node: string, request: FixRequest) =>

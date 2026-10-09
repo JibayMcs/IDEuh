@@ -87,8 +87,9 @@ export const graphBusy = (task: TaskInfo) => !!task.graph && ACTIVE_STATES.inclu
  *  même session) : on la suit seulement. */
 export function openTaskSession(task: TaskInfo) {
   focusTask(task, true);
+  // L'agent du graphe travaille : on le regarde (prendre la main se fait depuis son nœud).
   if (graphBusy(task)) {
-    notify(t("tasks.graphBusy", { title: task.title }), "info");
+    void import("./orchestrator").then((o) => o.watchAgent(task.graph!.graphId, task.graph!.nodeId));
     return;
   }
   openClaude(task.sessionId);

@@ -41,6 +41,8 @@ pub struct Appearance {
     pub theme: Theme,
     pub ui_font_size: u32,
     pub language: Language,
+    /// Coûts (équivalent API) et jetons affichés dans l'interface.
+    pub show_costs: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -366,6 +368,7 @@ impl Default for Appearance {
             theme: Theme::Dark,
             ui_font_size: 13,
             language: Language::Auto,
+            show_costs: true,
         }
     }
 }
@@ -517,6 +520,8 @@ theme = "{theme}"
 ui_font_size = {ui_font_size}
 # Langue de l'interface : "auto" (celle du système), "fr" ou "en"
 language = "{language}"
+# Coûts (équivalent API) et nombres de jetons dans l'interface ; false les masque partout
+show_costs = {show_costs}
 
 [editor]
 font_family = {font_family}
@@ -627,6 +632,7 @@ disabled = [{plugins_disabled}]
 # boîte à outils, runtimes compris). Le serveur du système ne sert que sur option.
 {lsp}"#,
         ui_font_size = s.appearance.ui_font_size,
+        show_costs = s.appearance.show_costs,
         language = match s.appearance.language {
             Language::Auto => "auto",
             Language::Fr => "fr",

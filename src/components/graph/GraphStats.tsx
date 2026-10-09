@@ -6,11 +6,13 @@ import { nowSecs } from "../../lib/clock";
 import { ACTIVE_STATES } from "../../lib/api";
 import { graphs } from "../../lib/orchestrator";
 import { state } from "../../lib/store";
+import { settings } from "../../lib/settings";
 
 /** Statistiques d'un graphe : temps d'exécution, coût, jetons, puis le détail par nœud.
  *  Rechargées à chaque changement d'état et toutes les 10 s pendant l'exécution ; les durées
  *  avancent à la seconde entre deux chargements. */
 export default function GraphStats(props: { id: number }) {
+  const costs = () => settings.appearance.showCosts;
   const running = () => graphs[props.id]?.graph.status === "running";
   const version = () => {
     const g = graphs[props.id]?.graph;
@@ -37,7 +39,8 @@ export default function GraphStats(props: { id: number }) {
           {(s) => (
             <span class="tree-dim">
               {" "}
-              · {formatDuration(s().runningSecs + elapsed())} · {formatCost(s().costUsd)}
+              · {formatDuration(s().runningSecs + elapsed())}
+              <Show when={costs()}> · {formatCost(s().costUsd)}</Show>
             </span>
           )}
         </Show>
@@ -49,19 +52,23 @@ export default function GraphStats(props: { id: number }) {
               <span>
                 {t("orchestrator.stats.running")} <strong>{formatDuration(s().runningSecs + elapsed())}</strong>
               </span>
-              <span title={t("orchestrator.stats.costHint")}>
-                {t("orchestrator.stats.cost")} <strong>{formatCost(s().costUsd)}</strong>
-                <Show when={s().plannerCostUsd > 0}>
-                  <span class="tree-dim">
-                    {" "}
-                    ({t("orchestrator.stats.planner", { cost: formatCost(s().plannerCostUsd) })})
-                  </span>
-                </Show>
-              </span>
+              <Show when={costs()}>
+                <span title={t("orchestrator.stats.costHint")}>
+                  {t("orchestrator.stats.cost")} <strong>{formatCost(s().costUsd)}</strong>
+                  <Show when={s().plannerCostUsd > 0}>
+                    <span class="tree-dim">
+                      {" "}
+                      ({t("orchestrator.stats.planner", { cost: formatCost(s().plannerCostUsd) })})
+                    </span>
+                  </Show>
+                </span>
+              </Show>
               <span>{t("orchestrator.stats.calls", { count: s().calls })}</span>
-              <span>
-                {t("orchestrator.stats.tokens")} {formatTokens(s().inputTokens)} / {formatTokens(s().outputTokens)}
-              </span>
+              <Show when={costs()}>
+                <span>
+                  {t("orchestrator.stats.tokens")} {formatTokens(s().inputTokens)} / {formatTokens(s().outputTokens)}
+                </span>
+              </Show>
             </div>
             <table class="graph-stats-table">
               <thead>
@@ -69,8 +76,10 @@ export default function GraphStats(props: { id: number }) {
                   <th>{t("orchestrator.stats.node")}</th>
                   <th>{t("orchestrator.stats.time")}</th>
                   <th />
-                  <th>{t("orchestrator.stats.cost")}</th>
-                  <th>{t("orchestrator.stats.tokens")}</th>
+                  <Show when={costs()}>
+                    <th>{t("orchestrator.stats.cost")}</th>
+                    <th>{t("orchestrator.stats.tokens")}</th>
+                  </Show>
                 </tr>
               </thead>
               <tbody>
@@ -88,10 +97,12 @@ export default function GraphStats(props: { id: number }) {
                           </span>
                         </Show>
                       </td>
-                      <td>{n.costUsd > 0 ? formatCost(n.costUsd) : "-"}</td>
-                      <td>
-                        {formatTokens(n.inputTokens)} / {formatTokens(n.outputTokens)}
-                      </td>
+                      <Show when={costs()}>
+                        <td>{n.costUsd > 0 ? formatCost(n.costUsd) : "-"}</td>
+                        <td>
+                          {formatTokens(n.inputTokens)} / {formatTokens(n.outputTokens)}
+                        </td>
+                      </Show>
                     </tr>
                   )}
                 </For>
