@@ -45,31 +45,46 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
             ctx.set(id, NodeState::Merged, None)
         }
         NodeKind::Shell => run_shell(ctx, &node),
-        NodeKind::Check => run_check(ctx, &node),
+        NodeKind::Check | NodeKind::Test => run_check(ctx, &node),
         NodeKind::Review => run_review(ctx, &graph, &node),
         NodeKind::Explore => run_explore(ctx, &graph, &node),
         NodeKind::Agent => run_agent(ctx, &graph, &node),
     }
 }
 
-/// Jalon de vérification : commandes du nœud (sinon gates du projet) sur l'état intégré.
+/// Jalon de vérification ou nœud de tests : commandes du nœud (sinon gates du projet) sur
+/// l'état intégré, dans la file des vérifications.
 fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Verifying, None)?;
     let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
-    let gates: Vec<Gate> = if node.checks.is_empty() {
+    let label = if node.kind == NodeKind::Test {
+        "test"
+    } else {
+        "vérification"
+    };
+    let mut commands = node.checks.clone();
+    if commands.is_empty()
+        && node.kind == NodeKind::Test
+        && let Some(c) = node.command.as_deref().filter(|c| !c.trim().is_empty())
+    {
+        commands.push(c.to_string());
+    }
+    let gates: Vec<Gate> = if commands.is_empty() {
         crate::gates::load(&ctx.root)?.gates
     } else {
-        node.checks
+        commands
             .iter()
             .enumerate()
-            .map(|(i, c)| Gate::new(&format!("vérification {}", i + 1), c, ""))
+            .map(|(i, c)| Gate::new(&format!("{label} {}", i + 1), c, ""))
             .collect()
     };
     let results = {
         let lock = crate::integration::run_lock(&ctx.root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _slot = crate::tasks::SLOTS.acquire(ctx.settings.tasks.parallel_gates as usize);
+        let _slot = crate::tasks::SLOTS.acquire_with(ctx.settings.tasks.test_slots(), || {
+            ctx.activity(&node.id, crate::tasks::WAITING.to_string())
+        });
         crate::gates::run_all(
             &cwd,
             &gates,
@@ -86,7 +101,15 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         ctx.block(
             &node.id,
             AlertKind::Error,
-            &format!("Vérifications en échec sur l'état intégré : {}", failed.join(", ")),
+            &format!(
+                "{} en échec sur l'état intégré : {}",
+                if node.kind == NodeKind::Test {
+                    "Tests"
+                } else {
+                    "Vérifications"
+                },
+                failed.join(", ")
+            ),
         )
     }
 }

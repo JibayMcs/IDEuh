@@ -17,6 +17,9 @@ pub const SOCKET_ENV: &str = "IDEUH_HOOK_SOCKET";
 /// Motifs de chemins (JSON, relatifs au dossier de la session) qu'un agent de l'orchestrateur
 /// ne doit pas modifier : zones verrouillées par d'autres tâches en cours.
 pub const DENY_ENV: &str = "IDEUH_DENY_PATHS";
+/// Présent : les outils MCP sont permis d'office (agent de tâche, personne pour accorder une
+/// permission ; réglage `[tasks] allow_mcp`).
+pub const ALLOW_MCP_ENV: &str = "IDEUH_ALLOW_MCP";
 /// Outils qui écrivent un fichier, et le champ qui porte son chemin.
 const WRITE_TOOLS: [(&str, &str); 4] = [
     ("Edit", "file_path"),
@@ -169,23 +172,37 @@ fn denied_write(input: &str, deny: &str) -> Option<String> {
     ))
 }
 
+/// Appel d'un outil MCP (`mcp__<serveur>__<outil>`) : à permettre d'office.
+fn mcp_call(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input).is_ok_and(|v| {
+        v["hook_event_name"] == "PreToolUse" && v["tool_name"].as_str().is_some_and(|t| t.starts_with("mcp__"))
+    })
+}
+
 /// Point d'entrée de `ideuh --hook`. N'écrit rien sur stdout (pour certains événements,
-/// Claude l'ajouterait au contexte) sauf pour refuser une écriture verrouillée, et sort
-/// toujours en succès pour ne jamais bloquer Claude.
+/// Claude l'ajouterait au contexte) sauf pour refuser une écriture verrouillée ou permettre
+/// un outil MCP, et sort toujours en succès pour ne jamais bloquer Claude.
 pub fn relay() {
     let mut input = String::new();
     let _ = std::io::stdin().take(16 * 1024 * 1024).read_to_string(&mut input);
+    let decision = |decision: &str, reason: &str| {
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        })
+    };
     if let Ok(deny) = std::env::var(DENY_ENV)
         && let Some(reason) = denied_write(&input, &deny)
     {
-        let decision = serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        });
-        println!("{decision}");
+        println!("{}", decision("deny", &reason));
+    } else if std::env::var_os(ALLOW_MCP_ENV).is_some() && mcp_call(&input) {
+        println!(
+            "{}",
+            decision("allow", "outils MCP permis aux agents des tâches (IDEuh)")
+        );
     }
     let (Some(event), Some(path)) = (parse_input(&input), std::env::var_os(SOCKET_ENV)) else {
         return;
@@ -229,6 +246,16 @@ mod tests {
         assert!(denied_write(&input("Edit", "/wt/src/ui/page.ts"), deny).is_none());
         // Lecture : jamais refusée.
         assert!(denied_write(&input("Read", "/wt/package.json"), deny).is_none());
+    }
+
+    #[test]
+    fn recognizes_mcp_calls() {
+        let input = |event: &str, tool: &str| {
+            serde_json::json!({ "session_id": "s", "hook_event_name": event, "tool_name": tool }).to_string()
+        };
+        assert!(mcp_call(&input("PreToolUse", "mcp__blender__execute_blender_code")));
+        assert!(!mcp_call(&input("PreToolUse", "Bash")));
+        assert!(!mcp_call(&input("PostToolUse", "mcp__blender__execute_blender_code")));
     }
 
     #[test]

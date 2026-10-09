@@ -79,6 +79,8 @@ pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
 static RUNNING: LazyLock<Mutex<HashMap<String, Arc<Cancel>>>> = LazyLock::new(Default::default);
 /// Vérifications simultanées, toutes tâches confondues.
 pub(crate) static SLOTS: Slots = Slots::new();
+/// Étape affichée pendant l'attente d'une place dans la file des vérifications.
+pub(crate) const WAITING: &str = "en file d'attente (une autre vérification tourne)";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,7 +202,8 @@ pub fn verify_with(
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
     let results = {
-        let _slot = SLOTS.acquire(cfg.parallel_gates as usize);
+        let mut progress = progress;
+        let _slot = SLOTS.acquire_with(cfg.test_slots(), || progress(WAITING));
         gates::run_all(Path::new(&task.cwd), &all, &build_env(root, cfg), &cancel, progress)
     };
     RUNNING.lock().unwrap().remove(id);

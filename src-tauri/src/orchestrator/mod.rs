@@ -31,6 +31,9 @@ pub enum NodeKind {
     Approval,
     /// Vérifications sur l'état intégré (`checks`, sinon les gates du projet) : un jalon de CI.
     Check,
+    /// Suite de tests lourde sur l'état intégré (`checks`, sinon `command`, sinon les gates du
+    /// projet) : les tests passent un par un, jamais en même temps que d'autres vérifications.
+    Test,
     /// Relecture de tout le travail intégré par un Claude en lecture seule (`goal` : ce qu'il
     /// doit regarder en priorité).
     Review,

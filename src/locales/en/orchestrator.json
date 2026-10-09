@@ -59,6 +59,7 @@
     "human": "human decision",
     "approval": "approval",
     "check": "check",
+    "test": "tests",
     "review": "review",
     "explore": "exploration",
     "notify": "notification"
@@ -140,6 +141,7 @@
     "explore": "A read-only Claude answers a question; its report is given to the agents that depend on it.",
     "shell": "A command run on the integrated state, result committed.",
     "check": "Check milestone on the integrated state: its commands, otherwise the project gates.",
+    "test": "Heavy test suite on the integrated state (dotnet test, cargo test…): its commands, otherwise the project gates. Tests run one at a time, never together.",
     "review": "A read-only Claude reviews all the integrated work.",
     "approval": "You approve (or reject) the integrated changes before going on.",
     "human": "An action only you can do; the graph waits for your \"Done\".",
@@ -150,6 +152,7 @@
     "explore": "Question",
     "shell": "Description",
     "check": "Description",
+    "test": "Description",
     "review": "What to look at first",
     "approval": "What to approve",
     "human": "What you need to do",
@@ -160,6 +163,7 @@
     "explore": "New exploration",
     "shell": "New command",
     "check": "Check",
+    "test": "Tests",
     "review": "Review",
     "approval": "Approval",
     "human": "Human action",
@@ -172,6 +176,7 @@
     "model": "Model",
     "reviewModel": "the review model",
     "checkCommands": "Check commands (empty: project gates)",
+    "testCommands": "Test commands (empty: project gates)",
     "risk": "Risk",
     "noDeps": "none",
     "unlink": "Remove this link",
@@ -335,6 +340,8 @@
     "title_one": "Graphs ({count})",
     "title_other": "Graphs ({count})",
     "running_one": "{count} running",
-    "running_other": "{count} running"
+    "running_other": "{count} running",
+    "total": "Total: {cost}",
+    "totalHint": "Cost of all the graphs in the list (API equivalent)"
   }
 }

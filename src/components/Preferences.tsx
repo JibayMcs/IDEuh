@@ -553,13 +553,28 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("tasks", "maxAttempts", num(e.currentTarget.value, 3))}
                 />
               </Row>
+              <Row label={t("prefs.tasks.serialTests")} hint={t("prefs.tasks.serialTestsHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.serialTests}
+                  onChange={(e) => setDraft("tasks", "serialTests", e.currentTarget.checked)}
+                />
+              </Row>
               <Row label={t("prefs.tasks.parallelGates")} hint={t("prefs.tasks.parallelGatesHint")}>
                 <input
                   type="number"
                   min="1"
                   max="8"
+                  disabled={draft.tasks.serialTests}
                   value={draft.tasks.parallelGates}
                   onInput={(e) => setDraft("tasks", "parallelGates", num(e.currentTarget.value, 2))}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.allowMcp")} hint={t("prefs.tasks.allowMcpHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.allowMcp}
+                  onChange={(e) => setDraft("tasks", "allowMcp", e.currentTarget.checked)}
                 />
               </Row>
               <Row label={t("prefs.tasks.review")} hint={t("prefs.tasks.reviewHint")}>

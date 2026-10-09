@@ -1,6 +1,6 @@
 import { Dynamic } from "solid-js/web";
 import type { NodeKind } from "../../lib/api";
-import { BadgeCheck, Bell, Bot, Flag, type IconProps, ListChecks, ScanEye, Telescope, Terminal } from "../Icon";
+import { BadgeCheck, Bell, Bot, Flag, Flask, type IconProps, ListChecks, ScanEye, Telescope, Terminal } from "../Icon";
 
 const KIND_ICON: Record<NodeKind, (p: IconProps) => ReturnType<typeof Bot>> = {
   agent: Bot,
@@ -8,6 +8,7 @@ const KIND_ICON: Record<NodeKind, (p: IconProps) => ReturnType<typeof Bot>> = {
   human: Flag,
   approval: BadgeCheck,
   check: ListChecks,
+  test: Flask,
   review: ScanEye,
   explore: Telescope,
   notify: Bell,

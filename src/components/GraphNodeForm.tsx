@@ -12,7 +12,17 @@ import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
 import { Close } from "./Icon";
 
-export const NODE_KINDS: NodeKind[] = ["agent", "explore", "shell", "check", "review", "approval", "human", "notify"];
+export const NODE_KINDS: NodeKind[] = [
+  "agent",
+  "explore",
+  "shell",
+  "check",
+  "test",
+  "review",
+  "approval",
+  "human",
+  "notify",
+];
 
 /** Une valeur par ligne, lignes vides ignorées. */
 const toLines = (v: string) =>
@@ -149,10 +159,16 @@ export default function GraphNodeForm(props: {
           </datalist>
         </label>
       </Show>
-      <Show when={has("agent", "check")}>
+      <Show when={has("agent", "check", "test")}>
         <label class="graph-form-field">
-          <span>{has("check") ? t("orchestrator.form.checkCommands") : t("orchestrator.detail.checks")}</span>
-          <LinesInput {...lines("checks")} placeholder={"npm test\ncargo test"} />
+          <span>
+            {has("check")
+              ? t("orchestrator.form.checkCommands")
+              : has("test")
+                ? t("orchestrator.form.testCommands")
+                : t("orchestrator.detail.checks")}
+          </span>
+          <LinesInput {...lines("checks")} placeholder={has("agent") ? "cargo build" : "dotnet test\ncargo test"} />
         </label>
       </Show>
       <Show when={has("agent")}>

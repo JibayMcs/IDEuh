@@ -245,7 +245,7 @@ export interface TaskInfo {
   executor: Executor;
 }
 
-export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "review" | "explore" | "notify";
+export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "test" | "review" | "explore" | "notify";
 export type NodeAction = "retry" | "done" | "skip" | "reject";
 export type AlertKind = "done" | "error" | "action";
 

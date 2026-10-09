@@ -36,7 +36,7 @@ const PLAN_SCHEMA: &str = r#"{
           "id": { "type": "string" },
           "title": { "type": "string" },
           "goal": { "type": "string" },
-          "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "review", "explore", "notify"] },
+          "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify"] },
           "command": { "type": "string" },
           "depends": { "type": "array", "items": { "type": "string" } },
           "paths": { "type": "array", "items": { "type": "string" } },
@@ -92,11 +92,17 @@ modifie (deux tâches dont les verrous exclusifs se recouvrent ne tournent jamai
 partagés très demandés (package.json, fichier de routes, index d'exports) méritent un verrou exclusif.
 - `goal` : consigne complète et autonome pour l'agent (contexte utile, ce qu'il faut faire, ce qu'il \
 ne faut pas toucher). `acceptance` : critères vérifiables. `checks` : commandes de vérification \
-propres à la tâche, seulement si elles ajoutent quelque chose aux vérifications du projet.
+propres à la tâche, seulement si elles ajoutent quelque chose aux vérifications du projet, et \
+rapides (compilation, test ciblé).
+- Tests lourds (dotnet test, cargo test, suites d'intégration ou end-to-end…) : dans des nœuds \
+`test` (`checks` : les commandes, sinon `command`, sinon les vérifications du projet), placés après \
+les tâches qu'ils couvrent. IDEuh les lance un par un sur l'état intégré, jamais en parallèle : \
+plusieurs nœuds `test` peuvent se suivre (une suite par nœud) sans saturer la machine.
 - `kind` : `agent` en général (un agent qui modifie le code) ; et au besoin : `explore` pour une \
 exploration en lecture seule dont le rapport est transmis aux tâches qui en dépendent (`goal` : la \
 question) ; `shell` pour une commande déterministe (champ `command`) ; `check` pour un jalon de \
-vérification sur l'état intégré (`checks` : les commandes, sinon celles du projet) ; `review` pour \
+vérification sur l'état intégré (`checks` : les commandes, sinon celles du projet) ; `test` pour \
+une suite de tests lourde ; `review` pour \
 une relecture globale du travail intégré (`goal` : ce qu'il faut regarder) ; `approval` quand \
 l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul \
 l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape \

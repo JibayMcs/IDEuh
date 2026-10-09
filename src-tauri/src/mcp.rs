@@ -109,8 +109,8 @@ fn node_schema() -> Value {
             "id": { "type": "string", "description": "Identifiant court et stable (t1, t2…)." },
             "title": { "type": "string" },
             "goal": { "type": "string", "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)." },
-            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "review", "explore", "notify"], "description": "agent par défaut." },
-            "command": { "type": "string", "description": "Commande d'un nœud shell." },
+            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify"], "description": "agent par défaut." },
+            "command": { "type": "string", "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)." },
             "depends": { "type": "array", "items": { "type": "string" }, "description": "Identifiants des nœuds dont celui-ci a besoin." },
             "paths": { "type": "array", "items": { "type": "string" }, "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt." },
             "locks": { "type": "array", "items": { "type": "object", "properties": {
@@ -118,7 +118,7 @@ fn node_schema() -> Value {
                 "mode": { "type": "string", "enum": ["exclusive", "shared"] }
             }, "required": ["pattern", "mode"] } },
             "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Critères d'acceptation vérifiables." },
-            "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud." },
+            "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)." },
             "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe)." }
         },
