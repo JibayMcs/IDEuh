@@ -2,7 +2,7 @@
 // par nœud, visionneuse, suppression. Rechargés quand un agent en ajoute (« graph:media »).
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { api, type GraphMedia } from "./api";
 import { reportError, state } from "./store";
 

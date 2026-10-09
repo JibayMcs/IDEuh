@@ -17,13 +17,15 @@ import { initLayout } from "./lib/layout";
 import { openProject } from "./lib/project";
 import { t } from "./lib/i18n";
 import { setState, state } from "./lib/store";
+import { thisTab } from "./lib/projectTabs";
 
 export default function App() {
   onMount(async () => {
     // Disposition des panneaux (layout.json) avant d'afficher l'espace de travail.
     await initLayout();
-    // Dossier passé en argument, sinon on rouvre le dernier projet (comme JetBrains).
-    const startup = (await api.startupProject()) ?? (await api.recentProjects())[0];
+    // Onglet : son projet (aucun = accueil) ; sinon dossier passé en argument, ou le dernier
+    // projet ouvert (comme JetBrains).
+    const startup = thisTab ? thisTab.project : ((await api.startupProject()) ?? (await api.recentProjects())[0]);
     if (startup) await openProject(startup);
   });
 

@@ -1,5 +1,5 @@
 import { createResource, createSignal, Match, onCleanup, Show, Switch } from "solid-js";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "../lib/events";
 import type { FsChanged } from "../lib/api";
 import { t } from "../lib/i18n";
 import { mediaKind, mediaSrc, MEDIA_MAX_BYTES } from "../lib/media";

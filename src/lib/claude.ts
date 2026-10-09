@@ -2,9 +2,10 @@
 // État des sessions Claude ouvertes dans IDEuh, alimenté par les hooks (src-tauri/src/hooks.rs),
 // et canal pour leur envoyer du texte (mentions de fichiers).
 import { createStore } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isMainWindow } from "./windowRole";
+import { ownsSession } from "./conversations";
 
 export type ClaudeActivity = "idle" | "working" | "waiting";
 
@@ -84,7 +85,7 @@ const activityFor: Record<string, ClaudeActivity | undefined> = {
 const appWindow = getCurrentWindow();
 
 listen<{ sessionId: string; event: string; message?: string }>("claude:hook", async ({ payload }) => {
-  if (!isMainWindow) return;
+  if (!isMainWindow || !ownsSession(payload.sessionId)) return;
   const { sessionId: id, event, message } = payload;
   if (event === "SessionEnd") {
     setClaudeStatus(id, undefined!);

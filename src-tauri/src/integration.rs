@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use git2::Repository;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
 use crate::gates::{self, GateResult};
@@ -430,7 +430,7 @@ pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
     };
     std::thread::spawn(move || {
         let changed = || {
-            let _ = app.emit("tasks:queue", ());
+            crate::tabs::emit_project(&app, &root, "tasks:queue", ());
         };
         loop {
             if let Err(e) = process(&root, &settings, &worker, &changed) {
@@ -450,11 +450,12 @@ pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
 #[tauri::command]
 pub async fn task_enqueue(root: String, id: String, app: AppHandle, settings: State<'_, SettingsState>) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     let settings = settings.get();
     let r = root.clone();
     blocking(move || enqueue(&r, &id)).await?;
     spawn_worker(app.clone(), root, settings);
-    let _ = app.emit("tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
     Ok(())
 }
 
@@ -479,6 +480,7 @@ pub fn run_cancel(root: String, app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     blocking(move || {
         let db = open_db(&root)?;
         if let Some(run) = open_run(&db)? {
@@ -491,7 +493,7 @@ pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()
         Ok(())
     })
     .await?;
-    let _ = app.emit("tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
     Ok(())
 }
 
@@ -774,12 +776,13 @@ pub async fn run_merge(
     settings: State<'_, SettingsState>,
 ) -> Result<MergeOutcome> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     let tasks = settings.get().tasks;
     let r = root.clone();
     let out = blocking(move || merge_run(&r, cleanup, stash.unwrap_or(false))).await;
     // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
     std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
-    let _ = app.emit("tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
     out
 }
 
@@ -801,7 +804,7 @@ pub async fn run_abandon(root: String, app: AppHandle) -> Result<()> {
         close_run(&r, &db, &workdir, &run, RunStatus::Abandoned)
     })
     .await;
-    let _ = app.emit("tasks:queue", ());
+    crate::tabs::emit_project(&app, &root, "tasks:queue", ());
     out
 }
 

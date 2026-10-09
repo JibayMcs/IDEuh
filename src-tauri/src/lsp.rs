@@ -65,6 +65,7 @@ struct Server {
 pub struct LspManager {
     next_id: AtomicU32,
     servers: Mutex<HashMap<u32, Arc<Mutex<Server>>>>,
+    owners: Mutex<HashMap<u32, String>>,
 }
 
 /// Diagnostic : `IDEUH_TRACE_LSP=1` affiche les messages échangés avec les serveurs.
@@ -91,6 +92,32 @@ fn kill_group(pgid: i32) {
 }
 
 impl LspManager {
+    /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
+    pub fn own(&self, id: u32, label: &str) {
+        self.owners.lock().unwrap().insert(id, label.to_string());
+    }
+
+    /// Arrête les processus lancés par un onglet.
+    pub fn kill_owned(&self, label: &str) {
+        let ids: Vec<u32> = {
+            let mut owners = self.owners.lock().unwrap();
+            let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
+            for id in &ids {
+                owners.remove(id);
+            }
+            ids
+        };
+        for id in ids {
+            self.kill_one(id);
+        }
+    }
+
+    fn kill_one(&self, id: u32) {
+        if let Some(s) = self.servers.lock().unwrap().remove(&id) {
+            kill_group(s.lock().unwrap().pgid);
+        }
+    }
+
     pub fn kill_all(&self) {
         for (_, s) in self.servers.lock().unwrap().drain() {
             kill_group(s.lock().unwrap().pgid);
@@ -281,6 +308,7 @@ pub async fn lsp_start(
     language: String,
     on_event: Channel<LspEvent>,
     app: AppHandle,
+    webview: tauri::Webview,
     state: State<'_, LspManager>,
     settings: State<'_, SettingsState>,
 ) -> Result<LspStarted> {
@@ -344,6 +372,7 @@ pub async fn lsp_start(
         let _ = on_event.send(LspEvent::Exit { code });
     })?;
 
+    state.own(id, webview.label());
     Ok(LspStarted {
         id,
         server: launch.server,

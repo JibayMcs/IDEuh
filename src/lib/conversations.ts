@@ -1,7 +1,7 @@
 /* @refresh reload */
 // Conversations Claude du projet et sessions ouvertes dans le panneau Claude.
 import { reconcile } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { api, type Conversation } from "./api";
 import { sendToClaude } from "./claude";
 import { t } from "./i18n";
@@ -89,6 +89,13 @@ export async function hideConversation(id: string) {
 export function visibleConversations(): Conversation[] {
   return state.conversations.filter((c) => !c.empty || state.claudeTabs.includes(c.id));
 }
+
+/** Session Claude de ce projet (onglet ouvert, conversation connue ou tâche) : les autres
+ *  onglets de projets reçoivent aussi ses événements et les ignorent. */
+export const ownsSession = (id: string) =>
+  state.claudeTabs.includes(id) ||
+  state.conversations.some((c) => c.id === id) ||
+  state.tasks.some((x) => x.sessionId === id);
 
 /** Session d'une tâche parallèle (onglet marqué d'une icône de branche). */
 export const isTaskSession = (id: string) => state.tasks.some((x) => x.sessionId === id);

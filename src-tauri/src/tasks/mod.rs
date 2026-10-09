@@ -341,11 +341,17 @@ pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
         .map_err(sql)?;
-    let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(sql)?;
-    for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
-        let tx = db.transaction().map_err(sql)?;
-        tx.execute_batch(step).map_err(sql)?;
-        tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))
+    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0));
+    if version(&db).map_err(sql)? < MIGRATIONS.len() {
+        // Plusieurs connexions s'ouvrent en même temps (onglets, commandes en parallèle) :
+        // la version se relit sous le verrou d'écriture, sinon deux migrations se doublent.
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        for step in MIGRATIONS.iter().skip(version(&tx).map_err(sql)?) {
+            tx.execute_batch(step).map_err(sql)?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version = {}", MIGRATIONS.len()))
             .map_err(sql)?;
         tx.commit().map_err(sql)?;
     }

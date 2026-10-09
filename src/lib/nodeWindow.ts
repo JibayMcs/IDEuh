@@ -2,13 +2,18 @@
 // transmet la sélection du graphe, et fait pour elle ce qui touche à l'espace de travail
 // (suivre la tâche, ouvrir la session, remettre le panneau dans le graphe).
 import { createSignal } from "solid-js";
-import { emit, emitTo, listen } from "@tauri-apps/api/event";
+import { emit, emitTo } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "./i18n";
 import { reportError, state } from "./store";
 import { isMainWindow } from "./windowRole";
 
-const label = (graph: number) => `node-${graph}`;
+import { myLabel } from "./projectTabs";
+import { windowParams } from "./windowRole";
+
+/** Fenêtre d'un graphe, propre à l'onglet (deux projets peuvent avoir un graphe n° 1). */
+const label = (graph: number) => `node-${myLabel || "main"}-${graph}`;
 
 /** Graphes dont le panneau est dans une fenêtre à part (pas de panneau accroché alors). */
 const [detached, setDetached] = createSignal<ReadonlySet<number>>(new Set());
@@ -22,7 +27,12 @@ export async function detachNode(graph: number, node: string, title: string) {
     await selectInWindow(graph, node);
     return;
   }
-  const params = new URLSearchParams({ nodeWindow: String(graph), node, root: state.project?.root ?? "" });
+  const params = new URLSearchParams({
+    nodeWindow: String(graph),
+    node,
+    root: state.project?.root ?? "",
+    tab: myLabel,
+  });
   const win = new WebviewWindow(label(graph), {
     url: `index.html?${params}`,
     title: t("orchestrator.panel.window", { title }),
@@ -50,7 +60,12 @@ export function selectInWindow(graph: number, node: string | null) {
 export type WindowRequest =
   { kind: "follow" | "session"; taskId: string } | { kind: "attach"; graph: number; node: string };
 
-export const askMainWindow = (request: WindowRequest) => emit("node-window:request", request);
+export const askMainWindow = (request: WindowRequest) => {
+  const tab = windowParams.get("tab");
+  return tab
+    ? emitTo({ kind: "Webview", label: tab }, "node-window:request", request)
+    : emit("node-window:request", request);
+};
 
 /** Fenêtre principale : branche les demandes (le traitement vient de l'onglet du graphe). */
 export function onWindowRequest(handle: (request: WindowRequest) => void) {

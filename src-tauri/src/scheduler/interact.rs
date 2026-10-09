@@ -246,16 +246,18 @@ pub async fn graph_node_fix(
     app: AppHandle,
 ) -> Result<Option<String>> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     let created = blocking(move || fix(&root, id, &node, &request)).await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(created)
 }
 
 #[tauri::command]
 pub async fn graph_node_instruct(root: String, id: i64, node: String, text: String, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     blocking(move || instruct(&root, id, &node, &text)).await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
 

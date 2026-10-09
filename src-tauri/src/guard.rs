@@ -2,26 +2,11 @@
 //! visant le projet ouvert (et le dossier des réglages) sont acceptées.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::RwLock;
 
 use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result};
 use crate::settings::{SettingsState, settings_path};
-
-/// Racine du projet ouvert, partagée par toutes les commandes.
-#[derive(Default)]
-pub struct ProjectRoot(RwLock<Option<PathBuf>>);
-
-impl ProjectRoot {
-    pub fn set(&self, root: PathBuf) {
-        *self.0.write().unwrap() = Some(root);
-    }
-
-    pub fn get(&self) -> Option<PathBuf> {
-        self.0.read().unwrap().clone()
-    }
-}
 
 /// Résout `..`, `.` et les liens symboliques sans exiger que le chemin existe
 /// (création de fichier) : on canonicalise le plus long ancêtre existant.
@@ -63,10 +48,8 @@ pub fn check(app: &AppHandle, path: impl AsRef<Path>) -> Result<PathBuf> {
         return Ok(path.to_path_buf());
     }
     let resolved = resolve(path)?;
-    let mut roots = Vec::new();
-    if let Some(root) = app.state::<ProjectRoot>().get() {
-        roots.push(root);
-    }
+    // Projets ouverts dans les onglets.
+    let mut roots = crate::tabs::roots(app);
     if let Some(dir) = settings_path().ok().and_then(|p| p.parent().map(Path::to_path_buf))
         && let Ok(dir) = dir.canonicalize()
     {

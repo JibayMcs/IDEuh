@@ -3,7 +3,7 @@
 // serveurs de langage dans l'éditeur. Quand aucun serveur ne répond pour un langage,
 // « aller à la définition » (F12, Ctrl+clic) et le plan du fichier (Ctrl+Maj+O, fil
 // d'Ariane) s'appuient sur l'index ; sinon, seuls les serveurs répondent (pas de doublons).
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { createStore } from "solid-js/store";
 import { api, type IndexHit, type IndexStatus } from "./api";
 import { serverActiveFor } from "./lsp/manager";

@@ -52,6 +52,7 @@ struct Session {
 pub struct DapManager {
     next_id: AtomicU32,
     sessions: Mutex<HashMap<u32, Arc<Mutex<Session>>>>,
+    owners: Mutex<HashMap<u32, String>>,
 }
 
 fn kill_group(pgid: i32) {
@@ -66,6 +67,34 @@ fn kill_group(pgid: i32) {
 }
 
 impl DapManager {
+    /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
+    pub fn own(&self, id: u32, label: &str) {
+        self.owners.lock().unwrap().insert(id, label.to_string());
+    }
+
+    /// Arrête les processus lancés par un onglet.
+    pub fn kill_owned(&self, label: &str) {
+        let ids: Vec<u32> = {
+            let mut owners = self.owners.lock().unwrap();
+            let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
+            for id in &ids {
+                owners.remove(id);
+            }
+            ids
+        };
+        for id in ids {
+            self.kill_one(id);
+        }
+    }
+
+    fn kill_one(&self, id: u32) {
+        if let Some(s) = self.sessions.lock().unwrap().remove(&id)
+            && let Some(pgid) = s.lock().unwrap().pgid
+        {
+            kill_group(pgid);
+        }
+    }
+
     pub fn kill_all(&self) {
         for (_, s) in self.sessions.lock().unwrap().drain() {
             if let Some(pgid) = s.lock().unwrap().pgid {
@@ -139,6 +168,19 @@ fn connect(port: u16, timeout: Duration) -> Result<TcpStream> {
 /// Lance l'adaptateur d'un débogueur et ouvre une session.
 #[tauri::command]
 pub fn dap_start(
+    root: String,
+    adapter: String,
+    on_event: Channel<DapEvent>,
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, DapManager>,
+) -> Result<u32> {
+    let id = start(root, adapter, on_event, app, state.clone())?;
+    state.own(id, webview.label());
+    Ok(id)
+}
+
+fn start(
     root: String,
     adapter: String,
     on_event: Channel<DapEvent>,
@@ -238,6 +280,7 @@ pub fn dap_connect(
     parent: u32,
     on_event: Channel<DapEvent>,
     app: AppHandle,
+    webview: tauri::Webview,
     state: State<'_, DapManager>,
 ) -> Result<u32> {
     let port = state
@@ -254,6 +297,7 @@ pub fn dap_connect(
         stream: Some(stream.try_clone()?),
     });
     pump(id, app, stream, on_event, None)?;
+    state.own(id, webview.label());
     Ok(id)
 }
 

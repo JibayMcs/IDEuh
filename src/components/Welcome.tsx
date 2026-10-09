@@ -1,7 +1,8 @@
 import { createResource, For, Show } from "solid-js";
 import { api, basename } from "../lib/api";
 import { t } from "../lib/i18n";
-import { openProject, pickProject } from "../lib/project";
+import { pickProject } from "../lib/project";
+import { openInTab } from "../lib/projectTabs";
 
 export default function Welcome() {
   const [recents] = createResource(api.recentProjects);
@@ -18,7 +19,7 @@ export default function Welcome() {
             <div class="menu-label">{t("app.welcome.recent")}</div>
             <For each={recents()}>
               {(p) => (
-                <div class="menu-item" onClick={() => void openProject(p)} title={p}>
+                <div class="menu-item" onClick={() => void openInTab(p)} title={p}>
                   <span>{basename(p)}</span>
                   <span class="tree-dim">{p}</span>
                 </div>

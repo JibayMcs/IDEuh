@@ -3,7 +3,7 @@
 // onglet de l'éditeur, approuvé puis exécuté par l'ordonnanceur du backend.
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   api,
@@ -56,7 +56,16 @@ export async function loadGraph(id: number) {
     setGraphs(id, reconcile(planned));
   } catch (e) {
     reportError(e);
+    // Graphe introuvable (supprimé, ou onglet restauré d'un autre projet) : son onglet
+    // resterait sur « Chargement… ».
+    if (!graphs[id]) closeGraphTab(id);
   }
+}
+
+function closeGraphTab(id: number) {
+  const tab = graphTabId(id);
+  const remaining = state.tabs.filter((x) => x.id !== tab);
+  setState({ tabs: remaining, activeTab: state.activeTab === tab ? (remaining[0]?.id ?? null) : state.activeTab });
 }
 
 /** Dernier nœud cliqué, tous graphes confondus : le panneau « Nœud » ancré le suit. */
@@ -131,9 +140,7 @@ export async function deleteGraph(id: number) {
   if (!ok) return;
   try {
     await api.graphDelete(root, id);
-    const tab = graphTabId(id);
-    const remaining = state.tabs.filter((x) => x.id !== tab);
-    setState({ tabs: remaining, activeTab: state.activeTab === tab ? (remaining[0]?.id ?? null) : state.activeTab });
+    closeGraphTab(id);
     notify(t("orchestrator.deleted", { title: g.title }), "info");
   } catch (e) {
     reportError(e);

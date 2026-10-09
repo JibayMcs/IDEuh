@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use git2::{Repository, StatusOptions};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 use super::*;
 use crate::error::{Error, Result, blocking};
@@ -123,7 +123,9 @@ pub async fn task_verify(
     let cfg = settings.get().tasks;
     blocking(move || {
         let emit = |gate: Option<&str>| {
-            let _ = app.emit(
+            crate::tabs::emit_project(
+                &app,
+                &root,
                 "tasks:gate",
                 GateProgress {
                     task_id: id.clone(),
