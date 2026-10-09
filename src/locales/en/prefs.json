@@ -23,7 +23,9 @@
     "themeSystem": "System",
     "language": "Language",
     "languageHint": "Langue",
-    "uiFontSize": "UI font size"
+    "uiFontSize": "UI font size",
+    "showCosts": "Costs and tokens",
+    "showCostsHint": "Amounts (API equivalent) and token counts of tasks, graphs and agents; unchecked, they are hidden everywhere"
   },
   "editor": {
     "fontFamily": "Font",

@@ -23,7 +23,9 @@
     "themeSystem": "Système",
     "language": "Langue",
     "languageHint": "Language",
-    "uiFontSize": "Taille du texte de l'interface"
+    "uiFontSize": "Taille du texte de l'interface",
+    "showCosts": "Coûts et jetons",
+    "showCostsHint": "Montants (équivalent API) et nombres de jetons des tâches, graphes et agents ; décoché, ils sont masqués partout"
   },
   "editor": {
     "fontFamily": "Police",

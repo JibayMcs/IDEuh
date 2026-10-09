@@ -15,7 +15,7 @@ import {
 } from "../../lib/nodeView";
 import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
 import MediaThumb from "./MediaThumb";
-import { graphs, nodeAction, nodeActivity } from "../../lib/orchestrator";
+import { graphs, nodeAction, nodeActivity, takeOverAgent } from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
 import { askMainWindow } from "../../lib/nodeWindow";
 import { focusTask, openTaskSession } from "../../lib/tasks";
@@ -115,6 +115,8 @@ export default function NodePanel(props: {
   const setTab = setPanelTab;
   // Fenêtre détachée : la liste des tâches est dans la fenêtre principale, qui agit pour elle.
   const task = () => n().taskId ?? undefined;
+  /** Session Claude de l'agent (pour prendre la main). */
+  const sessionId = () => state.tasks.find((x) => x.id === n().taskId)?.sessionId;
   const follow = (id: string) => {
     const tk = state.tasks.find((x) => x.id === id);
     if (!isMainWindow) void askMainWindow({ kind: "follow", taskId: id });
@@ -390,13 +392,31 @@ export default function NodePanel(props: {
                 <button title={t("orchestrator.node.followHint")} onClick={() => follow(tk())}>
                   {t("orchestrator.node.follow")}
                 </button>
-                <button
-                  disabled={active()}
-                  title={active() ? t("orchestrator.node.sessionBusy") : t("orchestrator.node.sessionHint")}
-                  onClick={() => session(tk())}
+                <Show
+                  when={active()}
+                  fallback={
+                    <button title={t("orchestrator.node.sessionHint")} onClick={() => session(tk())}>
+                      {t("orchestrator.node.session")}
+                    </button>
+                  }
                 >
-                  {t("orchestrator.node.session")}
-                </button>
+                  <Show when={hasChat() && tab() !== "chat"}>
+                    <button title={t("orchestrator.node.watchHint")} onClick={() => setTab("chat")}>
+                      {t("orchestrator.node.watch")}
+                    </button>
+                  </Show>
+                  <Show when={isMainWindow && sessionId()}>
+                    {(sid) => (
+                      <button
+                        class="danger-btn"
+                        title={t("orchestrator.node.takeOverHint")}
+                        onClick={() => void takeOverAgent(props.graph, n().id, sid())}
+                      >
+                        {t("orchestrator.node.takeOver")}
+                      </button>
+                    )}
+                  </Show>
+                </Show>
               </>
             )}
           </Show>

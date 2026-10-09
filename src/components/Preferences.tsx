@@ -307,6 +307,13 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("appearance", "uiFontSize", num(e.currentTarget.value, 13))}
                 />
               </Row>
+              <Row label={t("prefs.appearance.showCosts")} hint={t("prefs.appearance.showCostsHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.appearance.showCosts}
+                  onChange={(e) => setDraft("appearance", "showCosts", e.currentTarget.checked)}
+                />
+              </Row>
             </Show>
 
             <Show when={section() === "editor"}>

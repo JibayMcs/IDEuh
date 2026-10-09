@@ -44,6 +44,8 @@ pub struct Runner {
     active: Mutex<HashSet<String>>,
     /// Groupes de processus des agents en cours, par nœud.
     pids: Mutex<HashMap<String, u32>>,
+    /// Nœuds dont l'utilisateur a pris la main : leur tour arrêté n'est pas une erreur.
+    taken: Mutex<HashSet<String>>,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -482,7 +484,10 @@ fn spawn_node(ctx: &Ctx, node: String) {
         .name(format!("noeud-{node}"))
         .spawn(move || {
             let result = run_node(&ctx, &node);
-            if let Err(e) = result {
+            let taken = ctx.runner.taken.lock().unwrap().remove(&node);
+            if taken {
+                let _ = ctx.block(&node, AlertKind::Action, TAKEN_OVER);
+            } else if let Err(e) = result {
                 let msg = e.to_string();
                 if msg != "annulé" {
                     let _ = ctx.block(&node, AlertKind::Error, &msg);
@@ -493,6 +498,32 @@ fn spawn_node(ctx: &Ctx, node: String) {
             release(&ctx.root, ctx.graph);
             ctx.changed();
         });
+}
+
+const TAKEN_OVER: &str = "Vous avez pris la main sur la session de l'agent. Une fois la session \
+fermée, le nœud reprend : vérifications puis intégration du travail.";
+
+/// Prendre la main sur l'agent d'un nœud : son tour en cours est arrêté (le nœud attend
+/// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien.
+pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
+    let Some(runner) = existing_runner(root, id) else {
+        return Ok(false);
+    };
+    let Some(pid) = runner.pids.lock().unwrap().get(node).copied() else {
+        return Ok(false);
+    };
+    runner.taken.lock().unwrap().insert(node.to_string());
+    // SAFETY: groupe de processus de l'agent (setsid).
+    unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn graph_node_takeover(root: String, id: i64, node: String, app: AppHandle) -> Result<bool> {
+    let root = guard::check(&app, &root)?;
+    let stopped = blocking(move || take_over(&root, id, &node)).await?;
+    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    Ok(stopped)
 }
 
 /// Fermeture d'IDEuh : les agents en cours sont arrêtés (leur travail reste dans les

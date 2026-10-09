@@ -4,6 +4,8 @@ import { t } from "../../lib/i18n";
 import { nodeActivity } from "../../lib/orchestrator";
 import { state } from "../../lib/store";
 import ChatText from "./ChatText";
+import { settings } from "../../lib/settings";
+import { formatCost } from "../../lib/format";
 
 /**
  * Conversation réelle de l'agent d'un nœud : ses messages, chaque outil appelé (paramètres et
@@ -74,6 +76,9 @@ export default function AgentChat(props: { graph: number; node: GraphNode }) {
                     {e.kind === "error" ? t("orchestrator.chat.failed") : t("orchestrator.chat.done")}
                     <Show when={e.output}>
                       <span class="tree-dim"> · {e.output}</span>
+                    </Show>
+                    <Show when={settings.appearance.showCosts && e.costUsd}>
+                      <span class="tree-dim"> · {formatCost(e.costUsd!)}</span>
                     </Show>
                   </div>
                   <Show when={e.text}>

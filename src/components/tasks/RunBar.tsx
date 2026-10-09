@@ -6,18 +6,33 @@ import { cancelRun, resumeRun } from "../../lib/tasks";
 import { deleteGraph, graphTabId, openGraph, planning } from "../../lib/orchestrator";
 import { openRunReview } from "../RunReview";
 import { showContextMenu } from "../ContextMenu";
-import { Workflow } from "../Icon";
+import { ChevronDown, ChevronRight, Workflow } from "../Icon";
+import { sectionOpen, setSectionOpen } from "../../lib/nodeView";
+import { settings } from "../../lib/settings";
 
-/** Graphes de l'orchestrateur : un clic ouvre le graphe dans l'éditeur. */
+/** Graphes de l'orchestrateur : un clic ouvre le graphe dans l'éditeur. La liste se replie
+ *  (choix mémorisé) sans toucher au run en cours affiché en dessous. */
 export function GraphList() {
+  const graphs = () => state.graphs.filter((g) => g.status !== "cancelled");
+  const open = () => sectionOpen("tasks:graphs", true);
+  const running = () => graphs().filter((g) => g.status === "running").length;
   return (
     <div class="graph-list">
-      <Show when={planning()}>
+      <Show when={graphs().length}>
+        <div class="graph-list-head" onClick={() => setSectionOpen("tasks:graphs", !open())}>
+          {open() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span>{t("orchestrator.list.title", { count: graphs().length })}</span>
+          <Show when={!open() && running()}>
+            <span class="graph-status status-running">{t("orchestrator.list.running", { count: running() })}</span>
+          </Show>
+        </div>
+      </Show>
+      <Show when={open() && planning()}>
         <div class="graph-list-row tree-dim">
           <span class="spin" /> {t("orchestrator.planningShort")}
         </div>
       </Show>
-      <For each={state.graphs.filter((g) => g.status !== "cancelled")}>
+      <For each={open() ? graphs() : []}>
         {(g) => (
           <div
             class="graph-list-row"
@@ -37,7 +52,7 @@ export function GraphList() {
             <span class={`graph-status status-${g.status}`}>{t(`orchestrator.status.${g.status}`)}</span>
             <span class="tree-dim">
               {g.merged}/{g.nodes}
-              <Show when={g.costUsd > 0}> · {formatCost(g.costUsd)}</Show>
+              <Show when={settings.appearance.showCosts && g.costUsd > 0}> · {formatCost(g.costUsd)}</Show>
             </span>
           </div>
         )}

@@ -320,6 +320,7 @@ export interface ChatEntry {
   input?: string;
   output?: string;
   failed?: boolean;
+  costUsd?: number;
 }
 
 /** Point de relecture écarté par l'utilisateur. */
@@ -766,6 +767,8 @@ export const api = {
   graphMediaDelete: (root: string, id: number, node: string | null, ids: number[]) =>
     invoke<number>("graph_media_delete", { root, id, node, ids }),
   graphMediaScan: (root: string, id: number) => invoke<number>("graph_media_scan", { root, id }),
+  graphNodeTakeover: (root: string, id: number, node: string) =>
+    invoke<boolean>("graph_node_takeover", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string) => invoke<ChatEntry[]>("graph_node_chat", { root, id, node }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>

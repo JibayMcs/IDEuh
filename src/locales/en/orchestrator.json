@@ -120,7 +120,13 @@
     "seeChanges": "See the run's changes",
     "recheck": "Re-check",
     "recheckHint": "Run the checks and integration again on the agent's current work, without a new instruction",
-    "retryHint": "Run this node again as is (useful if something changed in the meantime)"
+    "retryHint": "Run this node again as is (useful if something changed in the meantime)",
+    "watch": "See the conversation",
+    "watchHint": "The agent is working: its live conversation",
+    "takeOver": "Take over",
+    "takeOverHint": "Stop the agent's turn and open its Claude session to answer it; when closed, the node resumes",
+    "takeOverConfirm": "Stop the agent's current turn and open its session in a terminal? Its work stays in the worktree; when you close the session, the node resumes (checks then integration).",
+    "takenBack": "Session closed: the node resumes (checks then integration)."
   },
   "edit": "Edit",
   "editDone": "Done",
@@ -324,5 +330,11 @@
     "fresh_other": "{count} new media files from the agent",
     "count_one": "{count} media file from the agent",
     "count_other": "{count} media files from the agent"
+  },
+  "list": {
+    "title_one": "Graphs ({count})",
+    "title_other": "Graphs ({count})",
+    "running_one": "{count} running",
+    "running_other": "{count} running"
   }
 }
