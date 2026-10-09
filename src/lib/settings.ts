@@ -38,6 +38,11 @@ export interface Settings {
     autoRepair: boolean;
     maxAttempts: number;
     parallelGates: number;
+    /** Toutes les vérifications dans une seule file ; les agents des graphes ne lancent pas
+     *  eux-mêmes les suites de tests. */
+    serialTests: boolean;
+    /** Outils MCP permis d'office aux agents des tâches. */
+    allowMcp: boolean;
     /** Relecture par un second Claude : jamais, à la demande, informative ou bloquante. */
     review: ReviewMode;
     reviewModel: string;
@@ -95,6 +100,8 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     autoRepair: true,
     maxAttempts: 3,
     parallelGates: 2,
+    serialTests: true,
+    allowMcp: true,
     review: "advisory",
     reviewModel: "sonnet",
     sharedBuildDir: true,

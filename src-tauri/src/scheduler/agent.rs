@@ -35,15 +35,23 @@ fn first_prompt(graph: &Graph, node: &GraphNode) -> String {
     p
 }
 
-fn system_extra(graph: &Graph) -> String {
-    format!(
+fn system_extra(graph: &Graph, cfg: &crate::settings::Tasks) -> String {
+    let mut extra = format!(
         "Cette tâche fait partie du graphe « {} », exécuté par l'orchestrateur d'IDEuh sans \
          interface : personne ne répondra à tes questions pendant ton tour, avance seul. Les \
          vérifications du projet sont lancées après ton tour ; en cas d'échec, tu recevras leur \
          rapport. Les fichiers verrouillés par d'autres tâches en cours te sont interdits en \
          écriture. Ne committe pas : IDEuh committe lui-même ton travail avant de l'intégrer.",
         graph.title
-    )
+    );
+    if cfg.serial_tests {
+        extra += " D'autres agents travaillent en même temps sur cette machine : ne lance pas \
+                   toi-même de suite de tests (dotnet test, cargo test, npm test, pytest, tests \
+                   d'intégration ou end-to-end…). IDEuh lance les tests un par un, après ton \
+                   tour et dans les nœuds de test du graphe. Compiler, ou lancer un seul test \
+                   ciblé et rapide, reste permis.";
+    }
+    extra
 }
 
 fn task_of(ctx: &Ctx, task_id: &str) -> Result<(crate::tasks::TaskRow, TaskInfo)> {
@@ -251,7 +259,16 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
     let started = agent_started(&row, &task);
-    let mut cmd = executors::command(ctx, &graph, node, &row, &task, prompt, started, &system_extra(&graph))?;
+    let mut cmd = executors::command(
+        ctx,
+        &graph,
+        node,
+        &row,
+        &task,
+        prompt,
+        started,
+        &system_extra(&graph, &ctx.settings.tasks),
+    )?;
     // SAFETY: setsid entre fork et exec, sans allocation ; le groupe sera tué d'un coup.
     unsafe {
         cmd.pre_exec(|| {

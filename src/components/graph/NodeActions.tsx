@@ -75,11 +75,12 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
   const blocked = () => n().state === "blocked";
   const failed = () => n().state === "failed";
   const kind = () => n().kind;
-  const report = () => (kind() === "check" || kind() === "shell") && blocked();
+  const report = () => ["check", "test", "shell"].includes(kind()) && blocked();
   const request = () => fixRequest(store.choices, store.reasons, instruction());
   const mode = () => fixMode(request(), report());
   const canFix = () =>
-    (blocked() && ["review", "check", "shell", "approval"].includes(kind())) || (failed() && kind() !== "agent");
+    (blocked() && ["review", "check", "test", "shell", "approval"].includes(kind())) ||
+    (failed() && kind() !== "agent");
 
   const run = async (action: () => Promise<boolean>) => {
     setBusy(true);
@@ -99,6 +100,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
       case "review":
         return n().review?.findings.length ? t("orchestrator.help.review") : t("orchestrator.help.other");
       case "check":
+      case "test":
       case "shell":
         return t("orchestrator.help.check");
       case "agent":

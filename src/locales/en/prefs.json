@@ -118,7 +118,11 @@
     "maxAttempts": "Repair attempts",
     "maxAttemptsHint": "Beyond that, the decision is yours.",
     "parallelGates": "Simultaneous checks",
-    "parallelGatesHint": "Across all tasks: builds and tests are heavy.",
+    "parallelGatesHint": "Across all tasks, when “Tests one at a time” is off: builds and tests are heavy.",
+    "serialTests": "Tests one at a time",
+    "serialTestsHint": "All checks (tasks, milestones, test nodes) go through a single queue, and graph agents don't run test suites themselves: the machine doesn't choke when several tasks run.",
+    "allowMcp": "MCP tools allowed for agents",
+    "allowMcpHint": "Task agents use the MCP servers configured in Claude (Blender, browser…) without any permission to grant.",
     "review": "Review",
     "reviewHint": "A second Claude reviews the diff, read-only, after successful checks.",
     "reviewModes": {

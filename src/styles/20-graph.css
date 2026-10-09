@@ -437,6 +437,14 @@
 .graph-node.kind-check .graph-node-icon {
   color: var(--git-added);
 }
+/* Nœuds de tests : couleur propre, ils passent un par un. */
+.graph-node.kind-test {
+  border-color: color-mix(in srgb, var(--test) 55%, transparent);
+  background: color-mix(in srgb, var(--test) 9%, var(--bg-panel));
+}
+.graph-node.kind-test .graph-node-icon {
+  color: var(--test);
+}
 .graph-node.kind-review .graph-node-icon,
 .graph-node.kind-explore .graph-node-icon {
   color: var(--accent);
@@ -1733,5 +1741,11 @@
   user-select: none;
 }
 .graph-list-head:hover {
+  color: var(--text);
+}
+.graph-list-total {
+  margin-left: auto;
+  text-transform: none;
+  font-weight: 500;
   color: var(--text);
 }

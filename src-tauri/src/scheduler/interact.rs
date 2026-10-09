@@ -59,13 +59,13 @@ pub(super) fn fix_prompt(graph: &Graph, node: &GraphNode, request: &FixRequest) 
         ));
     }
     // Vérifications ou commande en échec : leur rapport.
-    if matches!(node.kind, NodeKind::Check | NodeKind::Shell) {
+    if matches!(node.kind, NodeKind::Check | NodeKind::Test | NodeKind::Shell) {
         let report = node.output.as_deref().or(node.message.as_deref()).unwrap_or("").trim();
         if !report.is_empty() {
-            let title = if node.kind == NodeKind::Check {
-                "Vérifications en échec"
-            } else {
-                "Commande en échec"
+            let title = match node.kind {
+                NodeKind::Check => "Vérifications en échec",
+                NodeKind::Test => "Tests en échec",
+                _ => "Commande en échec",
             };
             let command = node
                 .command

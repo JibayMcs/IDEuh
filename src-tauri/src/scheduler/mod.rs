@@ -906,7 +906,8 @@ mod tests {
         let nodes = [
             t("gen", NodeKind::Shell, &[], Some("echo produit > gen.txt"), &[]),
             t("ok", NodeKind::Check, &["gen"], None, &["test -f gen.txt"]),
-            t("info", NodeKind::Notify, &["ok"], None, &[]),
+            t("tests", NodeKind::Test, &["ok"], Some("grep -q produit gen.txt"), &[]),
+            t("info", NodeKind::Notify, &["tests"], None, &[]),
             t("go", NodeKind::Approval, &["info"], None, &[]),
         ];
         let db = open_db(&root).unwrap();
@@ -949,6 +950,10 @@ mod tests {
         let (ok, report) = state("ok");
         assert_eq!(ok, "merged");
         assert!(report.unwrap().contains("OK : vérification 1"));
+        // Nœud de tests : sa commande, à défaut de `checks`.
+        let (tests, report) = state("tests");
+        assert_eq!(tests, "merged");
+        assert!(report.unwrap().contains("OK : test 1"));
         assert_eq!(state("info"), ("merged".into(), Some("Message info".into())));
         // Validation : attend l'utilisateur ; acceptée, le graphe se termine.
         assert_eq!(state("go").0, "blocked");

@@ -59,6 +59,7 @@
     "human": "décision humaine",
     "approval": "validation",
     "check": "vérification",
+    "test": "tests",
     "review": "relecture",
     "explore": "exploration",
     "notify": "notification"
@@ -140,6 +141,7 @@
     "explore": "Un Claude en lecture seule répond à une question ; son rapport est donné aux agents qui en dépendent.",
     "shell": "Une commande lancée sur l'état intégré, résultat commité.",
     "check": "Jalon de vérification sur l'état intégré : ses commandes, sinon les gates du projet.",
+    "test": "Suite de tests lourde sur l'état intégré (dotnet test, cargo test…) : ses commandes, sinon les gates du projet. Les tests passent un par un, jamais en même temps.",
     "review": "Un Claude en lecture seule relit tout le travail intégré.",
     "approval": "Vous validez (ou refusez) les changements intégrés avant la suite.",
     "human": "Une action que vous seul pouvez faire ; le graphe attend votre « C'est fait ».",
@@ -150,6 +152,7 @@
     "explore": "Question",
     "shell": "Description",
     "check": "Description",
+    "test": "Description",
     "review": "Points à regarder en priorité",
     "approval": "Ce qu'il faut valider",
     "human": "Ce que vous devez faire",
@@ -160,6 +163,7 @@
     "explore": "Nouvelle exploration",
     "shell": "Nouvelle commande",
     "check": "Vérification",
+    "test": "Tests",
     "review": "Relecture",
     "approval": "Validation",
     "human": "Action humaine",
@@ -172,6 +176,7 @@
     "model": "Modèle",
     "reviewModel": "celui des relectures",
     "checkCommands": "Commandes de vérification (vide : gates du projet)",
+    "testCommands": "Commandes de test (vide : gates du projet)",
     "risk": "Risque",
     "noDeps": "aucune",
     "unlink": "Retirer ce lien",
@@ -335,6 +340,8 @@
     "title_one": "Graphes ({count})",
     "title_other": "Graphes ({count})",
     "running_one": "{count} en cours",
-    "running_other": "{count} en cours"
+    "running_other": "{count} en cours",
+    "total": "Total : {cost}",
+    "totalHint": "Coût de tous les graphes de la liste (équivalent API)"
   }
 }

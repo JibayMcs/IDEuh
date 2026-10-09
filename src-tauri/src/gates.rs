@@ -273,6 +273,14 @@ impl Slots {
         *used += 1;
         SlotGuard(self)
     }
+
+    /// Comme `acquire`, en prévenant `on_wait` si une autre vérification occupe la place.
+    pub fn acquire_with(&self, max: usize, on_wait: impl FnOnce()) -> SlotGuard<'_> {
+        if *self.used.lock().unwrap() >= max.max(1) {
+            on_wait();
+        }
+        self.acquire(max)
+    }
 }
 
 pub struct SlotGuard<'a>(&'a Slots);

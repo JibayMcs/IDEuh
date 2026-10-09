@@ -358,7 +358,7 @@ fn process_item(
     changed();
     let config = gates::load(root)?;
     let results = {
-        let _slot = crate::tasks::SLOTS.acquire(settings.tasks.parallel_gates as usize);
+        let _slot = crate::tasks::SLOTS.acquire(settings.tasks.test_slots());
         gates::run_all(
             &run_cwd(&run_wt, &sub),
             &config.gates,

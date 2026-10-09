@@ -118,7 +118,11 @@
     "maxAttempts": "Tentatives de réparation",
     "maxAttemptsHint": "Au-delà, la décision vous revient.",
     "parallelGates": "Vérifications simultanées",
-    "parallelGatesHint": "Toutes tâches confondues : builds et tests sont lourds.",
+    "parallelGatesHint": "Toutes tâches confondues, quand « Tests un par un » est désactivé : builds et tests sont lourds.",
+    "serialTests": "Tests un par un",
+    "serialTestsHint": "Toutes les vérifications (tâches, jalons, nœuds de tests) passent dans une seule file, et les agents des graphes ne lancent pas eux-mêmes les suites de tests : la machine ne sature pas quand plusieurs tâches tournent.",
+    "allowMcp": "Outils MCP permis aux agents",
+    "allowMcpHint": "Les agents des tâches utilisent les serveurs MCP configurés dans Claude (Blender, navigateur…) sans permission à accorder.",
     "review": "Relecture",
     "reviewHint": "Un second Claude relit le diff en lecture seule après des vérifications réussies.",
     "reviewModes": {

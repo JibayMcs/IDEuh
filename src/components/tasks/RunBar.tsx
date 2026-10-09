@@ -16,6 +16,8 @@ export function GraphList() {
   const graphs = () => state.graphs.filter((g) => g.status !== "cancelled");
   const open = () => sectionOpen("tasks:graphs", true);
   const running = () => graphs().filter((g) => g.status === "running").length;
+  /** Coût de tous les graphes de la liste (somme des tours de leurs agents). */
+  const total = () => graphs().reduce((sum, g) => sum + g.costUsd, 0);
   return (
     <div class="graph-list">
       <Show when={graphs().length}>
@@ -24,6 +26,11 @@ export function GraphList() {
           <span>{t("orchestrator.list.title", { count: graphs().length })}</span>
           <Show when={!open() && running()}>
             <span class="graph-status status-running">{t("orchestrator.list.running", { count: running() })}</span>
+          </Show>
+          <Show when={settings.appearance.showCosts && total() > 0}>
+            <span class="graph-list-total" title={t("orchestrator.list.totalHint")}>
+              {t("orchestrator.list.total", { cost: formatCost(total()) })}
+            </span>
           </Show>
         </div>
       </Show>

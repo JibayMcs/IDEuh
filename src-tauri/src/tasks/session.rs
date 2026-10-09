@@ -60,7 +60,10 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     if !task.started && !row.prompt.is_empty() && row.executor == Executor::Claude {
         args.push(row.prompt.clone());
     }
-    let env = build_env(root, &settings.tasks);
+    let mut env = build_env(root, &settings.tasks);
+    if settings.tasks.allow_mcp {
+        env.push((crate::hooks::ALLOW_MCP_ENV.to_string(), "1".to_string()));
+    }
     Ok(TaskLaunch {
         program: crate::conversations::claude_program(&settings.claude.binary)?,
         args,

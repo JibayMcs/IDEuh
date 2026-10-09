@@ -17,6 +17,7 @@
   --danger: #f75464;
   --warning: #e0bb65;
   --git-conflicted: #e55765;
+  --test: #3fb7c4;
   --mono: "JetBrains Mono Variable", "JetBrains Mono", "DejaVu Sans Mono", monospace;
   --button-hover: #43454a;
   --accent-hover: #4682fa;
@@ -51,6 +52,7 @@
   --danger: #c4392c;
   --warning: #a67f00;
   --git-conflicted: #c4392c;
+  --test: #0f7d88;
   --button-hover: #ebecf0;
   --accent-hover: #2f66d6;
   --close-hover: #dfe1e5;

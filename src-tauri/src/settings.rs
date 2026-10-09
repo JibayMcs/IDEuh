@@ -239,6 +239,11 @@ pub struct Tasks {
     pub max_attempts: u32,
     /// Vérifications simultanées (builds et tests sont lourds).
     pub parallel_gates: u32,
+    /// Tests un par un : toutes les vérifications (tâches, jalons, nœuds de test) passent par
+    /// une seule file, et les agents des graphes ne lancent pas eux-mêmes les suites de tests.
+    pub serial_tests: bool,
+    /// Outils MCP permis d'office aux agents des tâches (aucune permission à accorder).
+    pub allow_mcp: bool,
     pub review: ReviewMode,
     /// Modèle du relecteur.
     pub review_model: String,
@@ -251,6 +256,17 @@ pub struct Tasks {
     pub codex_binary: String,
 }
 
+impl Tasks {
+    /// Vérifications qui tournent en même temps.
+    pub fn test_slots(&self) -> usize {
+        if self.serial_tests {
+            1
+        } else {
+            self.parallel_gates.max(1) as usize
+        }
+    }
+}
+
 impl Default for Tasks {
     fn default() -> Self {
         Self {
@@ -258,6 +274,8 @@ impl Default for Tasks {
             auto_repair: true,
             max_attempts: 3,
             parallel_gates: 2,
+            serial_tests: true,
+            allow_mcp: true,
             review: ReviewMode::Advisory,
             review_model: "sonnet".into(),
             shared_build_dir: true,

@@ -268,6 +268,9 @@ pub(super) fn command(
             if let Some(socket) = ctx.app.as_ref().and_then(|a| a.try_state::<crate::hooks::HookSocket>()) {
                 cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
             }
+            if ctx.settings.tasks.allow_mcp {
+                cmd.env(crate::hooks::ALLOW_MCP_ENV, "1");
+            }
             cmd
         }
         Executor::Codex | Executor::Local => {
