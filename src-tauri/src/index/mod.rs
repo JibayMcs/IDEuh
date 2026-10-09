@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tree_sitter_tags::TagsContext;
 
 use crate::error::{Error, Result, blocking};
@@ -62,16 +62,17 @@ pub struct ProjectIndex {
     truncated: AtomicBool,
 }
 
+/// Index de chaque projet ouvert (un par projet, partagé par ses onglets).
 #[derive(Default)]
-pub struct IndexState(Mutex<Option<Arc<ProjectIndex>>>);
+pub struct IndexState(Mutex<HashMap<PathBuf, Arc<ProjectIndex>>>);
 
 impl IndexState {
     fn current(&self, root: &Path) -> Result<Arc<ProjectIndex>> {
         self.0
             .lock()
             .unwrap()
-            .clone()
-            .filter(|i| i.root == root)
+            .get(root)
+            .cloned()
             .ok_or_else(|| Error::msg("index du projet indisponible"))
     }
 }
@@ -338,7 +339,7 @@ impl ProjectIndex {
 }
 
 fn emit_status(app: &AppHandle, index: &ProjectIndex) {
-    let _ = app.emit("index:status", index.status());
+    crate::tabs::emit_project(app, &index.root, "index:status", index.status());
 }
 
 fn disabled_status() -> IndexStatus {
@@ -371,15 +372,19 @@ pub fn open(app: &AppHandle, root: &Path) {
             truncated: AtomicBool::new(false),
         })
     });
-    let previous = std::mem::replace(&mut *app.state::<IndexState>().0.lock().unwrap(), index.clone());
-    if let Some(previous) = previous {
-        previous.closed.store(true, Ordering::Relaxed);
-        if !previous.indexing.load(Ordering::Relaxed) {
-            std::thread::spawn(move || previous.save());
+    let previous = {
+        let state = app.state::<IndexState>();
+        let mut map = state.0.lock().unwrap();
+        match &index {
+            Some(i) => map.insert(root.to_path_buf(), i.clone()),
+            None => map.remove(root),
         }
+    };
+    if let Some(previous) = previous {
+        stop(previous);
     }
     let Some(index) = index else {
-        let _ = app.emit("index:status", disabled_status());
+        crate::tabs::emit_project(app, root, "index:status", disabled_status());
         return;
     };
     let app = app.clone();
@@ -388,13 +393,32 @@ pub fn open(app: &AppHandle, root: &Path) {
         .spawn(move || index.build(&app));
 }
 
-/// Réglages modifiés : l'index est relancé, ou arrêté, s'il le faut.
+fn stop(index: Arc<ProjectIndex>) {
+    index.closed.store(true, Ordering::Relaxed);
+    if !index.indexing.load(Ordering::Relaxed) {
+        std::thread::spawn(move || index.save());
+    }
+}
+
+/// Projet fermé (onglet fermé ou autre projet ouvert à sa place) : son index s'arrête s'il
+/// n'est plus ouvert dans aucun onglet.
+pub fn release(app: &AppHandle, root: &Path) {
+    if crate::tabs::roots(app).iter().any(|r| r == root) {
+        return;
+    }
+    let index = app.state::<IndexState>().0.lock().unwrap().remove(root);
+    if let Some(index) = index {
+        stop(index);
+    }
+}
+
+/// Réglages modifiés : les index sont relancés, ou arrêtés, s'il le faut.
 pub fn settings_changed(app: &AppHandle, old: &crate::settings::Settings, new: &crate::settings::Settings) {
     let (a, b) = (&old.analysis, &new.analysis);
-    if (a.index, a.index_max_files) != (b.index, b.index_max_files)
-        && let Some(root) = app.state::<guard::ProjectRoot>().get()
-    {
-        open(app, &root);
+    if (a.index, a.index_max_files) != (b.index, b.index_max_files) {
+        for root in crate::tabs::roots(app) {
+            open(app, &root);
+        }
     }
 }
 
@@ -417,7 +441,15 @@ pub fn files_changed(app: &AppHandle, root: &Path, paths: &[String]) {
 
 /// Instantané à jour en quittant.
 pub fn shutdown(app: &AppHandle) {
-    if let Some(index) = app.state::<IndexState>().0.lock().unwrap().take() {
+    let all: Vec<Arc<ProjectIndex>> = app
+        .state::<IndexState>()
+        .0
+        .lock()
+        .unwrap()
+        .drain()
+        .map(|(_, i)| i)
+        .collect();
+    for index in all {
         index.closed.store(true, Ordering::Relaxed);
         if !index.indexing.load(Ordering::Relaxed) {
             index.save();

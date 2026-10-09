@@ -41,5 +41,10 @@
     "center": "Center"
   },
   "preferences": "Preferences ({shortcut})",
-  "editorToggle": "Editor: show / hide (shown again when you open a file)"
+  "editorToggle": "Editor: show / hide (shown again when you open a file)",
+  "tabs": {
+    "empty": "Home",
+    "new": "New tab (project)",
+    "close": "Close the tab (terminals and sessions of this project)"
+  }
 }

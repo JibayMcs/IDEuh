@@ -10,20 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "IDEuh",
-        "width": 1440,
-        "height": 900,
-        "minWidth": 900,
-        "minHeight": 560,
-        "center": true,
-        "decorations": false,
-        "maximized": true,
-        "focus": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null,
       "assetProtocol": {

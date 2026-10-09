@@ -50,9 +50,36 @@ pub struct PtyManager {
     next_id: AtomicU32,
     // Un verrou par session : une écriture bloquante sur un PTY ne gèle pas les autres.
     sessions: Mutex<HashMap<u32, Arc<Mutex<PtySession>>>>,
+    owners: Mutex<HashMap<u32, String>>,
 }
 
 impl PtyManager {
+    /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
+    pub fn own(&self, id: u32, label: &str) {
+        self.owners.lock().unwrap().insert(id, label.to_string());
+    }
+
+    /// Arrête les processus lancés par un onglet.
+    pub fn kill_owned(&self, label: &str) {
+        let ids: Vec<u32> = {
+            let mut owners = self.owners.lock().unwrap();
+            let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
+            for id in &ids {
+                owners.remove(id);
+            }
+            ids
+        };
+        for id in ids {
+            self.kill_one(id);
+        }
+    }
+
+    fn kill_one(&self, id: u32) {
+        if let Some(s) = self.sessions.lock().unwrap().remove(&id) {
+            let _ = s.lock().unwrap().killer.kill();
+        }
+    }
+
     pub fn kill_all(&self) {
         let mut sessions = self.sessions.lock().unwrap();
         for (_, s) in sessions.drain() {
@@ -84,6 +111,7 @@ pub fn pty_spawn(
     req: SpawnRequest,
     on_event: Channel<PtyEvent>,
     app: AppHandle,
+    webview: tauri::Webview,
     state: State<'_, PtyManager>,
     settings: State<'_, SettingsState>,
 ) -> Result<u32> {
@@ -165,7 +193,7 @@ pub fn pty_spawn(
         app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
         let _ = on_event.send(PtyEvent::Exit { code });
     })?;
-
+    state.own(id, webview.label());
     Ok(id)
 }
 

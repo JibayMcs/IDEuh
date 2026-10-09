@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use notify::RecursiveMode;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::conversations;
 use crate::error::{Error, Result};
@@ -14,8 +15,9 @@ const MAX_RECENTS: usize = 12;
 
 #[derive(Default)]
 pub struct ProjectState {
-    /// Les watchers vivent tant que le projet est ouvert ; les remplacer arrête les anciens.
-    watchers: Mutex<Vec<Watcher>>,
+    /// Watchers de chaque onglet : ils vivent tant que son projet est ouvert ; les remplacer
+    /// arrête les anciens.
+    watchers: Mutex<HashMap<String, Vec<Watcher>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,15 +38,25 @@ pub struct FsChanged {
 }
 
 #[tauri::command]
-pub async fn project_open(path: String, app: AppHandle, state: State<'_, ProjectState>) -> Result<ProjectInfo> {
+pub async fn project_open(
+    path: String,
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, ProjectState>,
+) -> Result<ProjectInfo> {
     let root = PathBuf::from(&path).canonicalize()?;
     if !root.is_dir() {
         return Err(Error::msg(format!("{} n'est pas un dossier", root.display())));
     }
-
-    app.state::<crate::guard::ProjectRoot>().set(root.clone());
+    let label = webview.label().to_string();
+    let previous = crate::tabs::root_of(&app, &label);
+    crate::tabs::set_root(&app, &label, &root);
+    // Projet remplacé dans cet onglet : son index s'arrête s'il n'est ouvert nulle part ailleurs.
+    if let Some(old) = previous.filter(|o| o != &root) {
+        crate::index::release(&app, &old);
+    }
     // Annoncé aux serveurs MCP lancés à part (Claude dans un autre terminal).
-    crate::mcp::announce(&app, std::slice::from_ref(&root));
+    crate::mcp::announce(&app, &crate::tabs::roots(&app));
     // Images, vidéos et sons du projet lus par l'aperçu (protocole asset, lectures partielles
     // pour se déplacer dans une vidéo).
     if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
@@ -52,7 +64,7 @@ pub async fn project_open(path: String, app: AppHandle, state: State<'_, Project
     }
     conversations::init(&root)?;
     let watchers = vec![watch_project(&app, &root)?, watch_claude_sessions(&app, &root)?];
-    *state.watchers.lock().unwrap() = watchers;
+    state.watchers.lock().unwrap().insert(label, watchers);
     crate::tasks::storage::watching(&root);
     crate::index::open(&app, &root);
     // Ménage (journaux des agents, dossier de build partagé), sans retarder l'ouverture.
@@ -165,7 +177,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
             }
             crate::index::files_changed(&app, &repo_root, &paths);
             if git || tasks || !paths.is_empty() {
-                let _ = app.emit("fs:changed", FsChanged { paths, git, tasks });
+                crate::tabs::emit_project(&app, &repo_root, "fs:changed", FsChanged { paths, git, tasks });
             }
         },
     )
@@ -178,9 +190,10 @@ fn watch_claude_sessions(app: &AppHandle, root: &Path) -> Result<Watcher> {
     // Créer le dossier nous-mêmes est sans risque : Claude le créerait de toute façon.
     std::fs::create_dir_all(&dir)?;
     let app = app.clone();
+    let root = root.to_path_buf();
     // Délai long : pendant qu'il répond, Claude écrit en continu dans le transcript.
     watch::watch(&dir, RecursiveMode::NonRecursive, Duration::from_secs(2), move |_| {
-        let _ = app.emit("conversations:changed", ());
+        crate::tabs::emit_project(&app, &root, "conversations:changed", ());
     })
 }
 
@@ -207,6 +220,15 @@ fn push_recent(app: &AppHandle, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Projets récents qui existent encore.
+pub fn recents(app: &AppHandle) -> Vec<String> {
+    load_recents(app)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| Path::new(p).is_dir())
+        .collect()
+}
+
 #[tauri::command]
 pub fn recent_projects(app: AppHandle) -> Result<Vec<String>> {
     Ok(load_recents(&app)?
@@ -221,4 +243,16 @@ pub fn startup_project() -> Option<String> {
     std::env::args()
         .skip(1)
         .find(|a| !a.starts_with('-') && Path::new(a).is_dir())
+}
+
+/// Onglet fermé : ses watchers et ses processus (terminaux, sessions, serveurs de langage,
+/// débogueurs) s'arrêtent ; l'index de son projet aussi s'il n'est ouvert nulle part ailleurs.
+pub fn closed(app: &AppHandle, label: &str, root: Option<&Path>) {
+    app.state::<ProjectState>().watchers.lock().unwrap().remove(label);
+    app.state::<crate::pty::PtyManager>().kill_owned(label);
+    app.state::<crate::lsp::LspManager>().kill_owned(label);
+    app.state::<crate::dap::DapManager>().kill_owned(label);
+    if let Some(root) = root {
+        crate::index::release(app, root);
+    }
 }

@@ -6,7 +6,7 @@ import { api, basename } from "../lib/api";
 import { t } from "../lib/i18n";
 import { settings, updateSettings } from "../lib/settings";
 import { resetLayout, setViewHidden, toggleEditor, togglePanel, visibleViews, zoneShown } from "../lib/layout";
-import { openProject, pickProject } from "../lib/project";
+import { pickProject } from "../lib/project";
 import { reportError, shortcutLabel, state, type ViewId, type ZoneId } from "../lib/store";
 import BranchMenu from "./BranchMenu";
 import RunToolbar from "./RunToolbar";
@@ -14,14 +14,15 @@ import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
-import { Check, ChevronDown } from "./Icon";
+import { Check, ChevronDown, Close, Plus } from "./Icon";
+import { activateTab, closeTab, myLabel, newTab, openInTab, tabsInfo, thisTab } from "../lib/projectTabs";
 
 const appWindow = getCurrentWindow();
 
 function ProjectMenu(props: { onClose: () => void }) {
   const [recents] = createResource(api.recentProjects);
   let el!: HTMLDivElement;
-  dismissOnOutside(props.onClose, () => [el, ".project-btn"]);
+  dismissOnOutside(props.onClose, () => [el, ".project-tab.mine"]);
   const others = () => recents()?.filter((p) => p !== state.project?.root) ?? [];
 
   return (
@@ -45,7 +46,7 @@ function ProjectMenu(props: { onClose: () => void }) {
               title={p}
               onClick={() => {
                 props.onClose();
-                void openProject(p);
+                void openInTab(p);
               }}
             >
               <span>{basename(p)}</span>
@@ -254,6 +255,54 @@ function ViewMenu() {
 }
 
 /**
+ * Onglets de projets (un par vue web) : un clic sur un autre onglet l'affiche ; sur le sien,
+ * le menu du projet (dossiers récents, ouvrir) ; molette ou croix : fermer ; + : nouvel onglet.
+ */
+function ProjectTabs() {
+  const [menu, setMenu] = createSignal(false);
+  const title = (root: string | null) => (root ? basename(root) : t("titlebar.tabs.empty"));
+  return (
+    <div class="project-tabs" data-tauri-drag-region>
+      <For each={tabsInfo().tabs}>
+        {(tab) => (
+          <div
+            class="project-tab"
+            classList={{ mine: tab.label === myLabel, unloaded: !tab.loaded }}
+            title={tab.root ?? t("titlebar.tabs.empty")}
+            onClick={() => (tab.label === myLabel ? setMenu(!menu()) : activateTab(tab.label))}
+            onMouseDown={(e) => e.button === 1 && (e.preventDefault(), closeTab(tab.label))}
+          >
+            <Show when={tab.root}>
+              <span class="project-badge">{title(tab.root).slice(0, 2).toUpperCase()}</span>
+            </Show>
+            <span class="project-tab-name">{title(tab.root)}</span>
+            <Show when={tab.label === myLabel && state.project}>
+              <ChevronDown size={12} />
+            </Show>
+            <span
+              class="project-tab-close"
+              title={t("titlebar.tabs.close")}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeTab(tab.label);
+              }}
+            >
+              <Close size={11} />
+            </span>
+          </div>
+        )}
+      </For>
+      <button class="icon-btn" title={t("titlebar.tabs.new")} onClick={newTab}>
+        <Plus />
+      </button>
+      <Show when={menu() && state.project}>
+        <ProjectMenu onClose={() => setMenu(false)} />
+      </Show>
+    </div>
+  );
+}
+
+/**
  * Barre de titre personnalisée (fenêtre sans décorations). Les zones marquées
  * `data-tauri-drag-region` déplacent la fenêtre ; double-clic = agrandir/restaurer.
  */
@@ -263,23 +312,32 @@ export default function TitleBar() {
     <header class="titlebar" data-tauri-drag-region>
       <div class="titlebar-left" data-tauri-drag-region>
         <Show
-          when={state.project}
+          when={thisTab}
           fallback={
-            <span class="app-name" data-tauri-drag-region>
-              IDEuh
-            </span>
+            <Show
+              when={state.project}
+              fallback={
+                <span class="app-name" data-tauri-drag-region>
+                  IDEuh
+                </span>
+              }
+            >
+              <button class="project-btn" onClick={() => setMenu(!menu())} title={state.project?.root}>
+                <span class="project-badge">{state.project?.name.slice(0, 2).toUpperCase()}</span>
+                {state.project?.name}
+                <span class="caret">
+                  <ChevronDown size={12} />
+                </span>
+              </button>
+              <Show when={menu()}>
+                <ProjectMenu onClose={() => setMenu(false)} />
+              </Show>
+            </Show>
           }
         >
-          <button class="project-btn" onClick={() => setMenu(!menu())} title={state.project?.root}>
-            <span class="project-badge">{state.project?.name.slice(0, 2).toUpperCase()}</span>
-            {state.project?.name}
-            <span class="caret">
-              <ChevronDown size={12} />
-            </span>
-          </button>
-          <Show when={menu()}>
-            <ProjectMenu onClose={() => setMenu(false)} />
-          </Show>
+          <ProjectTabs />
+        </Show>
+        <Show when={state.project}>
           <ViewMenu />
           <Show when={state.git.isRepo && state.git.branch}>
             <BranchMenu />

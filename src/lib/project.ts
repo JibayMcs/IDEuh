@@ -3,7 +3,7 @@
 // restaurée, statut Git, terminaux du panneau bas, événements du backend.
 import { createEffect, createRoot } from "solid-js";
 import { produce, reconcile } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, dirname, type FsChanged } from "./api";
 import { refreshConversations } from "./conversations";
@@ -140,7 +140,7 @@ export async function openProject(path: string) {
 
 export async function pickProject() {
   const dir = await openDialog({ directory: true, multiple: false, title: t("app.openFolder") });
-  if (typeof dir === "string") await openProject(dir);
+  if (typeof dir === "string") await (await import("./projectTabs")).openInTab(dir);
 }
 
 // ---------------------------------------------------------------------------

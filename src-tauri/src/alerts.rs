@@ -32,7 +32,7 @@ pub fn wanted(settings: &crate::settings::Notifications, kind: AlertKind, focuse
 pub fn alert(app: &AppHandle, kind: AlertKind, title: &str, body: &str) {
     let settings = app.state::<SettingsState>().get().notifications;
     let focused = app
-        .get_webview_window("main")
+        .get_window("main")
         .and_then(|w| w.is_focused().ok())
         .unwrap_or(false);
     if !wanted(&settings, kind, focused) {
@@ -42,7 +42,7 @@ pub fn alert(app: &AppHandle, kind: AlertKind, title: &str, body: &str) {
         eprintln!("[ideuh] alerte de bureau : {e}");
     }
     // La fenêtre est aussi signalée dans la barre des tâches.
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_window("main") {
         let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
     }
 }

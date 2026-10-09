@@ -5,11 +5,11 @@
 // rapport lui est transmis, quelques tentatives, puis la main revient à l'utilisateur).
 import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ACTIVE_STATES, api, type AlertKind, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
 import { claudeStatus, submitToClaude } from "./claude";
-import { closeClaude, conversationTitle, openClaude } from "./conversations";
+import { closeClaude, conversationTitle, openClaude, ownsSession } from "./conversations";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
 import { addTerminal, closeTerminal, refreshGit } from "./project";
@@ -322,7 +322,7 @@ export function desktopAlert(kind: AlertKind, title: string, body: string) {
 // Les sessions pilotées par l'orchestrateur ont leurs propres alertes (côté backend).
 const working = new Set<string>();
 listen<{ sessionId: string; event: string; message?: string }>("claude:hook", ({ payload }) => {
-  if (!isMainWindow) return;
+  if (!isMainWindow || !ownsSession(payload.sessionId)) return;
   const { sessionId: id, event, message } = payload;
   if (taskBySession(id)?.graph) return;
   if (event === "UserPromptSubmit" || event === "PreToolUse") working.add(id);

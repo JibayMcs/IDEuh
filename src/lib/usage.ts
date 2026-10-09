@@ -2,10 +2,12 @@
 // Quota de l'abonnement Claude (`claude -p "/usage"` : local, ≈ 1 s, sans coût).
 // Actualisé au démarrage, toutes les 5 minutes, et peu après la fin d'une réponse de Claude.
 import { createStore } from "solid-js/store";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 import { api, type Usage } from "./api";
 import { locale, t } from "./i18n";
 import { isMainWindow } from "./windowRole";
+import { isActiveTab, thisTab } from "./projectTabs";
+import { createEffect, createRoot, on } from "solid-js";
 
 export const [usage, setUsage] = createStore<{
   data?: Usage;
@@ -34,14 +36,18 @@ export function refreshUsageIfOlder(age: number) {
   if (!usage.checkedAt || Date.now() - usage.checkedAt > age) void refreshUsage();
 }
 
-if (isMainWindow) {
-  void refreshUsage();
-  setInterval(() => refreshUsageIfOlder(PERIOD - 5000), PERIOD);
-}
+// Quota du compte : mesuré par l'onglet affiché seulement (les autres onglets de projets
+// recevraient les mêmes événements).
+const measures = () => isMainWindow && (!thisTab || isActiveTab());
+if (measures()) void refreshUsage();
+setInterval(() => measures() && refreshUsageIfOlder(PERIOD - 5000), PERIOD);
+createRoot(() =>
+  createEffect(on(isActiveTab, (active) => active && refreshUsageIfOlder(PERIOD - 5000), { defer: true })),
+);
 
 let stopTimer: number | undefined;
 listen<{ event: string }>("claude:hook", ({ payload }) => {
-  if (!isMainWindow || payload.event !== "Stop") return;
+  if (!measures() || payload.event !== "Stop") return;
   clearTimeout(stopTimer);
   stopTimer = window.setTimeout(() => refreshUsageIfOlder(MIN_GAP), 3000);
 });

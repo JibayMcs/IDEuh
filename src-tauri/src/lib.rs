@@ -29,6 +29,7 @@ mod scheduler;
 mod search;
 mod settings;
 mod sql_enum;
+mod tabs;
 mod tasks;
 mod templates;
 mod toolchain;
@@ -61,7 +62,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
-        .manage(guard::ProjectRoot::default())
+        .manage(tabs::TabState::default())
         .manage(lsp::LspManager::default())
         .manage(dap::DapManager::default())
         .manage(index::IndexState::default())
@@ -73,26 +74,26 @@ pub fn run() {
             if let Some(socket) = hooks::start(app.handle()) {
                 app.manage(socket);
             }
-            // Au premier plan et en plein écran dès l'ouverture (sinon GNOME affiche
-            // « IDEuh est prêt » et laisse une petite fenêtre en arrière-plan).
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.maximize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            // Fenêtre principale et onglets de projets (plein écran, au premier plan).
+            tabs::create_window(app.handle())?;
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
         // on les tue pour ne pas laisser de shells ni de sessions Claude orphelins.
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
-                webview.state::<pty::PtyManager>().kill_all();
-                webview.state::<lsp::LspManager>().kill_all();
-                webview.state::<dap::DapManager>().kill_all();
+                let label = webview.label();
+                webview.state::<pty::PtyManager>().kill_owned(label);
+                webview.state::<lsp::LspManager>().kill_owned(label);
+                webview.state::<dap::DapManager>().kill_owned(label);
             }
         })
         .invoke_handler(tauri::generate_handler![
             project::project_open,
+            tabs::tabs_list,
+            tabs::tab_new,
+            tabs::tab_activate,
+            tabs::tab_close,
             project::recent_projects,
             project::startup_project,
             fs::read_dir,

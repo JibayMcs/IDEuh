@@ -1,6 +1,12 @@
 // Façade typée sur les commandes Rust (src-tauri/src/*.rs).
 import { Channel, invoke } from "@tauri-apps/api/core";
 
+/** Onglets de projets de la fenêtre. */
+export interface TabsInfo {
+  tabs: { label: string; root: string | null; loaded: boolean }[];
+  active: string;
+}
+
 export interface ProjectInfo {
   root: string;
   name: string;
@@ -598,6 +604,10 @@ export type RebaseOutcome = "done" | { stopped: { message: string } };
 export const api = {
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
+  tabsList: () => invoke<TabsInfo>("tabs_list"),
+  tabNew: (path: string | null) => invoke<string>("tab_new", { path }),
+  tabActivate: (label: string) => invoke<void>("tab_activate", { label }),
+  tabClose: (label: string) => invoke<void>("tab_close", { label }),
   startupProject: () => invoke<string | null>("startup_project"),
 
   readDir: (path: string) => invoke<DirEntry[]>("read_dir", { path }),

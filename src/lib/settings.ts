@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./events";
 
 export type ThemeSetting = "dark" | "light" | "system";
 /** « auto » = langue du système. */

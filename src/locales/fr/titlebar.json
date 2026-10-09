@@ -41,5 +41,10 @@
     "center": "Zone centrale"
   },
   "preferences": "Préférences ({shortcut})",
-  "editorToggle": "Éditeur : afficher / masquer (réaffiché à l'ouverture d'un fichier)"
+  "editorToggle": "Éditeur : afficher / masquer (réaffiché à l'ouverture d'un fichier)",
+  "tabs": {
+    "empty": "Accueil",
+    "new": "Nouvel onglet (projet)",
+    "close": "Fermer l'onglet (terminaux et sessions de ce projet)"
+  }
 }

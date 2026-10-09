@@ -2,6 +2,7 @@
 // guise d'icône. Taille et trait communs ; la couleur suit le texte (currentColor).
 import type { Component } from "solid-js";
 import type { LucideProps } from "lucide-solid";
+import PlusSvg from "lucide-solid/icons/plus";
 import CollapseAllSvg from "lucide-solid/icons/list-collapse";
 import ArrowDownSvg from "lucide-solid/icons/arrow-down";
 import ArrowUpSvg from "lucide-solid/icons/arrow-up";
@@ -133,3 +134,4 @@ export const Refresh = icon(RefreshSvg);
 export const ArrowUp = icon(ArrowUpSvg);
 export const ArrowDown = icon(ArrowDownSvg);
 export const CollapseAll = icon(CollapseAllSvg);
+export const Plus = icon(PlusSvg);

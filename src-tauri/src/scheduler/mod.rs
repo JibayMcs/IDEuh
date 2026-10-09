@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 use crate::alerts::AlertKind;
 use crate::error::{Error, Result, blocking};
@@ -83,8 +83,8 @@ struct Changed {
 }
 
 /// Prévient l'interface qu'un graphe a changé (elle le recharge).
-pub(crate) fn emit_changed(app: &AppHandle, id: i64) {
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+pub(crate) fn emit_changed(app: &AppHandle, root: &Path, id: i64) {
+    crate::tabs::emit_project(app, root, "graph:changed", Changed { graph_id: id });
 }
 
 #[derive(Clone, Serialize)]
@@ -112,8 +112,8 @@ impl Ctx {
 
     fn changed(&self) {
         if let Some(app) = &self.app {
-            let _ = app.emit("graph:changed", Changed { graph_id: self.graph });
-            let _ = app.emit("tasks:queue", ());
+            crate::tabs::emit_project(app, &self.root, "graph:changed", Changed { graph_id: self.graph });
+            crate::tabs::emit_project(app, &self.root, "tasks:queue", ());
         }
     }
 
@@ -123,7 +123,7 @@ impl Ctx {
         static LAST: std::sync::LazyLock<Mutex<HashMap<(i64, String), Instant>>> =
             std::sync::LazyLock::new(Default::default);
         let Some(app) = &self.app else { return };
-        let _ = app.emit("graph:media", Changed { graph_id: self.graph });
+        crate::tabs::emit_project(app, &self.root, "graph:media", Changed { graph_id: self.graph });
         let key = (self.graph, node.to_string());
         let mut last = LAST.lock().unwrap();
         if last.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
@@ -145,7 +145,9 @@ impl Ctx {
 
     fn activity(&self, node: &str, text: String) {
         if let Some(app) = &self.app {
-            let _ = app.emit(
+            crate::tabs::emit_project(
+                app,
+                &self.root,
                 "graph:activity",
                 Activity {
                     graph_id: self.graph,
@@ -521,8 +523,9 @@ pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
 #[tauri::command]
 pub async fn graph_node_takeover(root: String, id: i64, node: String, app: AppHandle) -> Result<bool> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     let stopped = blocking(move || take_over(&root, id, &node)).await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(stopped)
 }
 
@@ -669,10 +672,11 @@ pub fn recover(root: &Path) -> Result<()> {
 #[tauri::command]
 pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_, SettingsState>) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     let settings = settings.get();
     let a = app.clone();
     blocking(move || start(Some(a), &root, id, &settings)).await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
 
@@ -693,8 +697,9 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
 #[tauri::command]
 pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     blocking(move || pause(&root, id)).await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
 
@@ -702,6 +707,7 @@ pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn graph_cancel(root: String, id: i64, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     let r = root.clone();
     blocking(move || {
         if let Some(runner) = existing_runner(&r, id) {
@@ -717,7 +723,7 @@ pub async fn graph_cancel(root: String, id: i64, app: AppHandle) -> Result<()> {
         set_status(&db, id, GraphStatus::Cancelled, Some("Exécution annulée."))
     })
     .await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
 
@@ -770,8 +776,9 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
 #[tauri::command]
 pub async fn graph_node_action(root: String, id: i64, node: String, action: NodeAction, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    let target = root.clone();
     blocking(move || node_action(&root, id, &node, action)).await?;
-    let _ = app.emit("graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
 
