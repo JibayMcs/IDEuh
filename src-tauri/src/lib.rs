@@ -167,6 +167,7 @@ pub fn run() {
             pty::pty_spawn,
             pty::pty_write,
             mcp::mcp_reply,
+            mcp::mcp_install,
             media::graph_media,
             media::graph_media_seen,
             media::graph_media_delete,
@@ -262,6 +263,7 @@ pub fn run() {
                 app.exit(0);
             }
             if let RunEvent::Exit = event {
+                mcp::withdraw();
                 app.state::<pty::PtyManager>().kill_all();
                 app.state::<lsp::LspManager>().kill_all();
                 app.state::<dap::DapManager>().kill_all();

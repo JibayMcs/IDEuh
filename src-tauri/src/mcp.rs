@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
 use crate::orchestrator::{GraphConfig, NodeEdit, Plan, PlannedTask, load_graph, save_graph, validate};
 use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::scheduler::NodeAction;
@@ -67,10 +67,14 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 fn instructions() -> String {
     format!(
-        "Outils de l'orchestrateur d'IDEuh, l'éditeur où tourne cette conversation. Un graphe \
+        "Outils de l'orchestrateur d'IDEuh, l'éditeur de l'utilisateur. Un graphe \
 découpe un objectif en nœuds exécutés par des agents en parallèle, chacun dans sa branche et son \
 worktree ; le travail terminé est fusionné une tâche à la fois dans une branche d'intégration (le \
 run), vérifié, puis fusionné dans la branche de l'utilisateur à la fin.
+
+Plusieurs projets peuvent être ouverts (onglets ou fenêtres d'IDEuh) : par défaut les outils \
+visent celui de cette conversation ou du dossier courant ; project_list les liste, et le paramètre \
+`project` de chaque outil en vise un autre.
 
 Quand l'utilisateur te demande d'orchestrer un travail :
 1. Explore le dépôt si besoin, puis crée un brouillon (graph_create) avec tous les nœuds. Il \
@@ -145,7 +149,13 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": properties, "required": required },
         })
     };
-    json!([
+    let mut list = json!([
+        tool(
+            "project_list",
+            "Projets ouverts dans IDEuh (une ou plusieurs fenêtres) : chemin et nom, à passer en `project` aux autres outils.",
+            json!({}),
+            &[],
+        ),
         tool(
             "graph_list",
             "Graphes du projet : identifiant, titre, état, avancement, coût.",
@@ -264,7 +274,17 @@ fn tools() -> Value {
             json!({ "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." } }),
             &[],
         ),
-    ])
+    ]);
+    // Chaque outil peut viser un autre projet ouvert que celui du dossier courant.
+    for t in list.as_array_mut().into_iter().flatten() {
+        if t["name"] != "project_list" {
+            t["inputSchema"]["properties"]["project"] = json!({
+                "type": "string",
+                "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+            });
+        }
+    }
+    list
 }
 
 /// Point d'entrée de `ideuh --mcp`.
@@ -334,10 +354,24 @@ pub fn serve() {
 }
 
 /// Transmet un appel d'outil à IDEuh et attend sa réponse.
-fn relay(tool: &str, args: Value) -> std::result::Result<Value, String> {
-    let (Some(socket), Ok(root)) = (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) else {
-        return Err("serveur MCP d'IDEuh mal configuré (socket ou projet absent)".into());
-    };
+fn relay(tool: &str, mut args: Value) -> std::result::Result<Value, String> {
+    if tool == "project_list" {
+        return Ok(json!(
+            instances()
+                .iter()
+                .flat_map(|i| i.roots.iter().map(move |r| json!({
+                    "project": r,
+                    "name": Path::new(r).file_name().map(|n| n.to_string_lossy().into_owned()),
+                    "pid": i.pid,
+                })))
+                .collect::<Vec<_>>()
+        ));
+    }
+    let wanted = args
+        .as_object_mut()
+        .and_then(|o| o.remove("project"))
+        .and_then(|p| p.as_str().map(str::to_string));
+    let (socket, root) = target(wanted.as_deref())?;
     let mut stream = UnixStream::connect(socket)
         .map_err(|_| "IDEuh n'est plus ouvert : impossible de joindre l'éditeur".to_string())?;
     let _ = stream.set_read_timeout(Some(ASK_TIMEOUT + Duration::from_secs(60)));
@@ -352,6 +386,155 @@ fn relay(tool: &str, args: Value) -> std::result::Result<Value, String> {
         Some(e) => Err(e.to_string()),
         None => Ok(reply.get("ok").cloned().unwrap_or(Value::Null)),
     }
+}
+
+// ---------------------------------------------------------------------------
+// IDEuh ouverts : un Claude lancé à part trouve l'éditeur du projet de son dossier
+// ---------------------------------------------------------------------------
+
+/// Une instance d'IDEuh ouverte : son socket et ses projets.
+#[derive(Debug, Clone, serde::Serialize, Deserialize, PartialEq)]
+struct Instance {
+    pid: u32,
+    socket: String,
+    roots: Vec<String>,
+}
+
+fn registry_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ideuh")
+        .join("instances")
+}
+
+/// Projets ouverts dans cette instance (annonce lue par les serveurs MCP lancés à part).
+pub fn announce(app: &AppHandle, roots: &[PathBuf]) {
+    let Some(socket) = app.try_state::<crate::hooks::HookSocket>() else {
+        return;
+    };
+    let me = Instance {
+        pid: std::process::id(),
+        socket: socket.0.to_string_lossy().into_owned(),
+        roots: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
+    };
+    let dir = registry_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join(format!(".{}.json", me.pid));
+    if std::fs::write(&tmp, serde_json::to_string(&me).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(format!("{}.json", me.pid)));
+    }
+}
+
+/// Fermeture d'IDEuh : l'annonce disparaît.
+pub fn withdraw() {
+    let _ = std::fs::remove_file(registry_dir().join(format!("{}.json", std::process::id())));
+}
+
+/// Instances encore en vie (une annonce restée après un plantage est ignorée et retirée).
+fn instances() -> Vec<Instance> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(registry_dir()).into_iter().flatten().flatten() {
+        let Ok(text) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
+        let Ok(i) = serde_json::from_str::<Instance>(&text) else {
+            continue;
+        };
+        // SAFETY: signal 0 = simple test d'existence du processus.
+        if unsafe { libc::kill(i.pid as i32, 0) } == 0 && Path::new(&i.socket).exists() {
+            out.push(i);
+        } else {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    out
+}
+
+/// Projet visé par un appel : celui demandé (chemin ou nom), sinon celui de la conversation
+/// lancée par IDEuh, sinon celui qui contient le dossier courant.
+fn target(wanted: Option<&str>) -> std::result::Result<(String, String), String> {
+    let all = instances();
+    let pairs: Vec<(String, String)> = all
+        .iter()
+        .flat_map(|i| i.roots.iter().map(|r| (i.socket.clone(), r.clone())))
+        .collect();
+    if let Some(w) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
+        let w = w.trim_end_matches('/');
+        return pairs
+            .iter()
+            .find(|(_, r)| r == w || Path::new(r).file_name().is_some_and(|n| n.to_string_lossy() == w))
+            .cloned()
+            .ok_or_else(|| no_project(&pairs, &format!("aucun IDEuh ouvert sur « {w} »")));
+    }
+    if let (Some(socket), Ok(root)) = (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) {
+        return Ok((socket.to_string_lossy().into_owned(), root));
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    pairs
+        .iter()
+        .filter(|(_, r)| cwd.starts_with(r))
+        .max_by_key(|(_, r)| r.len())
+        .cloned()
+        .ok_or_else(|| {
+            no_project(
+                &pairs,
+                &format!("aucun IDEuh ouvert sur ce dossier ({})", cwd.display()),
+            )
+        })
+}
+
+fn no_project(pairs: &[(String, String)], why: &str) -> String {
+    if pairs.is_empty() {
+        return format!("{why} : ouvrez le projet dans IDEuh.");
+    }
+    let list: Vec<&str> = pairs.iter().map(|(_, r)| r.as_str()).collect();
+    format!(
+        "{why}. Projets ouverts : {} (paramètre `project` de chaque outil).",
+        list.join(", ")
+    )
+}
+
+/// Installe le serveur `ideuh` pour Claude, dans tous les dossiers (`claude mcp add --scope
+/// user`) : un Claude lancé dans un terminal pilote alors l'IDEuh ouvert sur son projet.
+#[tauri::command]
+pub async fn mcp_install(app: AppHandle) -> Result<String> {
+    let settings = app.state::<SettingsState>().get();
+    blocking(move || {
+        let program = launcher();
+        let claude = crate::conversations::resolve_claude(&settings.claude.binary);
+        let run = |args: &[&str]| {
+            let mut cmd = std::process::Command::new(&claude);
+            cmd.args(args);
+            crate::process::Run::new("claude mcp", Duration::from_secs(60)).finish(cmd)
+        };
+        // Déjà installé (autre chemin) : remplacé.
+        let _ = run(&["mcp", "remove", "--scope", "user", "ideuh"]);
+        let out = run(&["mcp", "add", "--scope", "user", "ideuh", "--", &program, "--mcp"])?;
+        if out.success {
+            Ok(program)
+        } else {
+            Err(Error::msg(format!("claude mcp add : {}", out.stderr.trim())))
+        }
+    })
+    .await
+}
+
+/// Commande stable pour relancer IDEuh : `ideuh` du PATH (lien vers l'AppImage installée),
+/// sinon l'AppImage elle-même, sinon ce binaire.
+fn launcher() -> String {
+    if let Some(p) = crate::process::user_path() {
+        for dir in std::env::split_paths(&p) {
+            let c = dir.join("ideuh");
+            if c.is_file() {
+                return c.to_string_lossy().into_owned();
+            }
+        }
+    }
+    std::env::var("APPIMAGE")
+        .ok()
+        .or_else(|| std::env::current_exe().ok().map(|e| e.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "ideuh".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -780,7 +963,7 @@ mod tests {
     fn tools_are_well_formed() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert_eq!(t["inputSchema"]["type"], "object");
