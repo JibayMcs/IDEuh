@@ -16,11 +16,12 @@ import {
   trashPath,
   treeCursor as cursor,
 } from "../lib/explorer";
-import { changeByPath, notify, state } from "../lib/store";
+import { changeByPath, notify, reportError, shortcutLabel, state } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
 import FileIcon from "./FileIcon";
-import { copyText } from "../lib/clipboard";
+import { copyFiles, copyImage, copyText, pasteInto } from "../lib/clipboard";
+import { mediaKind } from "../lib/media";
 import { ChevronDown, ChevronRight } from "./Icon";
 
 function DirChildren(props: { path: string; depth: number }) {
@@ -108,6 +109,16 @@ function copy(text: string) {
   );
 }
 
+/** Copie l'élément comme fichier, à coller ici (Ctrl+V) ou dans le gestionnaire de fichiers. */
+function copyEntry(path: string) {
+  copyFiles([path]).then(() => notify(t("files.copiedFiles", { count: 1 })), reportError);
+}
+
+/** Colle dans `dir` les fichiers copiés (ici ou ailleurs) ou l'image du presse-papiers. */
+function pasteIn(dir: string) {
+  pasteInto(dir).then((created) => notify(t("files.pasted", { count: created.length })), reportError);
+}
+
 function entryMenu(entry: DirEntry): MenuItem[] {
   const dir = entry.isDir ? entry.path : dirname(entry.path);
   const root = state.project!.root;
@@ -117,6 +128,17 @@ function entryMenu(entry: DirEntry): MenuItem[] {
     "separator",
     { label: t("files.menu.mention"), action: () => void mentionInClaude(entry.path) },
     { label: t("files.menu.rename"), hint: "F2", action: () => startRename(entry.path) },
+    "separator",
+    { label: t("files.menu.copy"), hint: shortcutLabel("Ctrl+C"), action: () => copyEntry(entry.path) },
+    { label: t("files.menu.paste"), hint: shortcutLabel("Ctrl+V"), action: () => pasteIn(dir) },
+    ...(mediaKind(entry.path) === "image"
+      ? [
+          {
+            label: t("files.menu.copyImage"),
+            action: () => copyImage(entry.path).then(() => notify(t("files.imageCopied")), reportError),
+          },
+        ]
+      : []),
     ...(entry.isDir || !state.git.isRepo
       ? []
       : [{ label: t("history.fileHistoryMenu"), action: () => showFileHistory(entry.path) }]),
@@ -208,6 +230,17 @@ function onTreeKey(e: KeyboardEvent, tree: HTMLElement) {
       handled();
       return move(index < 0 ? 0 : index - 1);
   }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    const key = e.key.toLowerCase();
+    if (key === "c" && path) {
+      handled();
+      return copyEntry(path);
+    }
+    if (key === "v") {
+      handled();
+      return pasteIn(path ? (isDir ? path : dirname(path)) : state.project!.root);
+    }
+  }
   if (!path) return;
   switch (e.key) {
     case "ArrowRight":
@@ -244,6 +277,8 @@ export default function FileTree(props: { root: string }) {
         showContextMenu(e, [
           { label: t("files.menu.newFile"), action: () => startCreate(props.root, false) },
           { label: t("files.menu.newFolder"), action: () => startCreate(props.root, true) },
+          "separator",
+          { label: t("files.menu.paste"), hint: shortcutLabel("Ctrl+V"), action: () => pasteIn(props.root) },
         ])
       }
     >

@@ -13,6 +13,17 @@ import { loadSettings } from "./lib/settings";
 window.addEventListener("error", (e) => console.error("[ideuh] erreur non gérée", e.error ?? e.message));
 window.addEventListener("unhandledrejection", (e) => console.error("[ideuh] promesse rejetée", e.reason));
 
+// Animations (pastilles, spinners, liens du graphe) en pause quand la fenêtre n'a pas le
+// focus ou que l'onglet de projet est caché : sous WebKitGTK sans accélération, chacune
+// repeint la page 60 fois par seconde, et l'IDE reste souvent ouvert des heures derrière
+// d'autres fenêtres.
+const syncAnimations = () =>
+  document.documentElement.classList.toggle("anim-paused", document.hidden || !document.hasFocus());
+window.addEventListener("focus", syncAnimations);
+window.addEventListener("blur", syncAnimations);
+document.addEventListener("visibilitychange", syncAnimations);
+syncAnimations();
+
 // Réglages avant le premier rendu (thème, polices), et police chargée avant xterm
 // qui ne mesure les glyphes qu'une fois, à l'ouverture.
 await Promise.all([

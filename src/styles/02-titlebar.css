@@ -137,7 +137,8 @@
 }
 .bypass-switch.on .bypass-dot {
   background: #fff;
-  animation: pulse 1.6s ease-in-out infinite;
+  /* Quelques battements pour attirer l'œil, puis fixe : le fond rouge suffit à rappeler le mode. */
+  animation: pulse 1.6s ease-in-out 4;
 }
 @keyframes pulse {
   50% {

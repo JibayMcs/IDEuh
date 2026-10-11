@@ -34,5 +34,12 @@
     "newTerminal": "Nouveau terminal",
     "preferences": "Préférences"
   },
-  "taskGone": "Tâche introuvable (supprimée ?)"
+  "taskGone": "Tâche introuvable (supprimée ?)",
+  "mediaZoomIn": "Zoom avant (+, molette)",
+  "mediaZoomOut": "Zoom arrière (-, molette)",
+  "mediaFitKey": "Ajuster à la zone (0)",
+  "mediaActualKey": "Taille réelle (1)",
+  "mediaCopy": "Copier l'image (Ctrl+C)",
+  "mediaCopied": "Image copiée",
+  "mediaHint": "Molette : zoom · glisser : déplacer · double-clic : ajuster / taille réelle"
 }

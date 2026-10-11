@@ -13,9 +13,17 @@
     "newFile": "Nouveau fichier",
     "newFolder": "Nouveau dossier",
     "mention": "Mentionner dans Claude",
-    "rename": "Renommer…"
+    "rename": "Renommer…",
+    "copy": "Copier",
+    "paste": "Coller",
+    "copyImage": "Copier l'image"
   },
   "keys": {
     "delete": "Suppr"
-  }
+  },
+  "pasted_one": "{count} élément collé",
+  "pasted_other": "{count} éléments collés",
+  "copiedFiles_one": "{count} élément copié",
+  "copiedFiles_other": "{count} éléments copiés",
+  "imageCopied": "Image copiée"
 }

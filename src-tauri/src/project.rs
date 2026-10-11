@@ -167,10 +167,14 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         continue;
                     }
                 } else if let Ok(rel) = p.strip_prefix(&repo_root)
-                    && rel
-                        .components()
-                        .any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str()))
+                    && (rel.starts_with(crate::tasks::STATE_DIR)
+                        || rel.starts_with(crate::tasks::WORKTREES_DIR)
+                        || rel
+                            .components()
+                            .any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str())))
                 {
+                    // Hors Git : l'état d'IDEuh (base SQLite, journaux des agents) est écrit en
+                    // continu ; le signaler relancerait l'arbre, le LSP… à chaque écriture.
                     continue;
                 }
                 paths.push(p.to_string_lossy().into_owned());

@@ -12,6 +12,11 @@ use crate::error::{Error, Result};
 use crate::guard;
 use crate::settings::SettingsState;
 
+/// Fenêtre de regroupement de la sortie d'un PTY (latence ajoutée à l'écho, imperceptible).
+const PTY_BATCH: std::time::Duration = std::time::Duration::from_millis(6);
+/// Au-delà, le lot part sans attendre la fin de la fenêtre (gros débit : `cat`, compilation).
+const PTY_BATCH_MAX: usize = 256 * 1024;
+
 /// Message poussé vers le frontend pour un PTY donné.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "event", content = "data")]
@@ -41,7 +46,9 @@ pub struct SpawnRequest {
 
 struct PtySession {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Vers le thread d'écriture de la session : l'ordre des frappes est conservé et un
+    /// processus qui ne lit plus son entrée ne bloque jamais le thread principal.
+    input: std::sync::mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
@@ -162,7 +169,15 @@ pub fn pty_spawn(
     drop(pair.slave);
 
     let mut reader = pair.master.try_clone_reader().map_err(|e| Error::msg(e.to_string()))?;
-    let writer = pair.master.take_writer().map_err(|e| Error::msg(e.to_string()))?;
+    let mut writer = pair.master.take_writer().map_err(|e| Error::msg(e.to_string()))?;
+    let (input, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new().name("pty-in".into()).spawn(move || {
+        for data in input_rx {
+            if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+                break;
+            }
+        }
+    })?;
     let killer = child.clone_killer();
 
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
@@ -170,29 +185,56 @@ pub fn pty_spawn(
         id,
         Arc::new(Mutex::new(PtySession {
             master: pair.master,
-            writer,
+            input,
             killer,
         })),
     );
 
+    // Lecture et envoi séparés : chaque message vers la page est un script que WebKit doit
+    // compiler, et l'interface de Claude Code redessine son état par petits morceaux, en
+    // continu. Les lectures arrivées pendant `PTY_BATCH` partent en un seul message.
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || {
         let mut buf = [0u8; 64 * 1024];
-        let mut decoder = Utf8Stream::default();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let text = decoder.push(&buf[..n]);
-                    if !text.is_empty() && on_event.send(PtyEvent::Output(text)).is_err() {
+                    if tx.send(buf[..n].to_vec()).is_err() {
                         break;
                     }
                 }
             }
         }
-        let code = child.wait().ok().map(|s| s.exit_code());
-        app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
-        let _ = on_event.send(PtyEvent::Exit { code });
     })?;
+    std::thread::Builder::new()
+        .name(format!("pty-{id}-out"))
+        .spawn(move || {
+            let mut decoder = Utf8Stream::default();
+            let mut open = true;
+            while open {
+                let Ok(first) = rx.recv() else { break };
+                let mut bytes = first;
+                let deadline = std::time::Instant::now() + PTY_BATCH;
+                while bytes.len() < PTY_BATCH_MAX {
+                    match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                        Ok(more) => bytes.extend_from_slice(&more),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            open = false;
+                            break;
+                        }
+                    }
+                }
+                let text = decoder.push(&bytes);
+                if !text.is_empty() && on_event.send(PtyEvent::Output(text)).is_err() {
+                    break;
+                }
+            }
+            let code = child.wait().ok().map(|s| s.exit_code());
+            app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
+            let _ = on_event.send(PtyEvent::Exit { code });
+        })?;
     state.own(id, webview.label());
     Ok(id)
 }
@@ -204,9 +246,9 @@ pub fn pty_write(id: u32, data: String, state: State<'_, PtyManager>) -> Result<
         eprintln!("[pty {id}] <- {data:?}");
     }
     state.with_session(id, |s| {
-        s.writer.write_all(data.as_bytes())?;
-        s.writer.flush()?;
-        Ok(())
+        s.input
+            .send(data.into_bytes())
+            .map_err(|_| Error::msg(format!("PTY {id} fermé")))
     })
 }
 

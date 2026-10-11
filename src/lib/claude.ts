@@ -84,33 +84,48 @@ const activityFor: Record<string, ClaudeActivity | undefined> = {
 
 const appWindow = getCurrentWindow();
 
-listen<{ sessionId: string; event: string; message?: string }>("claude:hook", async ({ payload }) => {
-  if (!isMainWindow || !ownsSession(payload.sessionId)) return;
-  const { sessionId: id, event, message } = payload;
-  if (event === "SessionEnd") {
-    setClaudeStatus(id, undefined!);
-    return;
-  }
-  const activity = activityFor[event];
-  if (!activity) return;
-  const previous = claudeStatus[id]?.activity;
-  setClaudeStatus(id, { activity, message: activity === "waiting" ? message : undefined });
+/**
+ * Rappel envoyé par Claude Code une minute après la fin d'un tour (« Claude is waiting for
+ * your input ») : la session est au repos, ce n'est pas une demande de permission. Pris pour
+ * une attente, il laissait la pastille clignoter jusqu'au prompt suivant, parfois des heures.
+ */
+export const isIdleReminder = (p: { notificationType?: string; message?: string }) =>
+  p.notificationType === "idle_prompt" || /waiting for your input/i.test(p.message ?? "");
 
-  if (event === "SessionStart" && pending.has(id)) {
-    const text = pending.get(id)!;
-    pending.delete(id);
-    // Laisse l'interface de Claude finir de s'afficher avant de taper.
-    setTimeout(() => sendToClaude(id, text), 400);
-  }
-  if (event === "SessionStart" && pendingSubmit.has(id)) {
-    const messages = pendingSubmit.get(id)!;
-    pendingSubmit.delete(id);
-    setTimeout(() => messages.forEach((m) => submitToClaude(id, m)), 400);
-  }
+listen<{ sessionId: string; event: string; message?: string; notificationType?: string }>(
+  "claude:hook",
+  async ({ payload }) => {
+    if (!isMainWindow || !ownsSession(payload.sessionId)) return;
+    const { sessionId: id, event, message } = payload;
+    if (event === "Notification" && isIdleReminder(payload)) {
+      if (claudeStatus[id]) setClaudeStatus(id, { activity: "idle", message: undefined });
+      return;
+    }
+    if (event === "SessionEnd") {
+      setClaudeStatus(id, undefined!);
+      return;
+    }
+    const activity = activityFor[event];
+    if (!activity) return;
+    const previous = claudeStatus[id]?.activity;
+    setClaudeStatus(id, { activity, message: activity === "waiting" ? message : undefined });
 
-  // Claude a besoin de nous (ou a fini) alors que la fenêtre est en arrière-plan : on la signale.
-  const needsUser = activity === "waiting" || (activity === "idle" && previous === "working");
-  if (needsUser && !(await appWindow.isFocused())) {
-    void appWindow.requestUserAttention(UserAttentionType.Informational);
-  }
-});
+    if (event === "SessionStart" && pending.has(id)) {
+      const text = pending.get(id)!;
+      pending.delete(id);
+      // Laisse l'interface de Claude finir de s'afficher avant de taper.
+      setTimeout(() => sendToClaude(id, text), 400);
+    }
+    if (event === "SessionStart" && pendingSubmit.has(id)) {
+      const messages = pendingSubmit.get(id)!;
+      pendingSubmit.delete(id);
+      setTimeout(() => messages.forEach((m) => submitToClaude(id, m)), 400);
+    }
+
+    // Claude a besoin de nous (ou a fini) alors que la fenêtre est en arrière-plan : on la signale.
+    const needsUser = activity === "waiting" || (activity === "idle" && previous === "working");
+    if (needsUser && !(await appWindow.isFocused())) {
+      void appWindow.requestUserAttention(UserAttentionType.Informational);
+    }
+  },
+);

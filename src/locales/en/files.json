@@ -13,9 +13,17 @@
     "newFile": "New File",
     "newFolder": "New Folder",
     "mention": "Mention in Claude",
-    "rename": "Rename…"
+    "rename": "Rename…",
+    "copy": "Copy",
+    "paste": "Paste",
+    "copyImage": "Copy Image"
   },
   "keys": {
     "delete": "Del"
-  }
+  },
+  "pasted_one": "{count} item pasted",
+  "pasted_other": "{count} items pasted",
+  "copiedFiles_one": "{count} item copied",
+  "copiedFiles_other": "{count} items copied",
+  "imageCopied": "Image copied"
 }
