@@ -1,8 +1,11 @@
 import { onCleanup, onMount, Show } from "solid-js";
+import { copyImage } from "../lib/clipboard";
 import { formatBytes } from "../lib/format";
 import { deleteMedia, setViewer, viewer } from "../lib/graphMedia";
 import { locale, t } from "../lib/i18n";
+import { mediaKind } from "../lib/media";
 import { graphs } from "../lib/orchestrator";
+import { notify, reportError } from "../lib/store";
 import { openFile } from "../lib/tabs";
 import { isMainWindow } from "../lib/windowRole";
 import MediaView from "./MediaView";
@@ -38,7 +41,11 @@ export default function MediaLightbox() {
     else if (e.key === "ArrowRight") move(1);
     else if (e.key === "ArrowLeft") move(-1);
     else if (e.key === "Delete") void remove();
-    else return;
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && mediaKind(current()?.path ?? "") === "image") {
+      // Copie de l'image, sauf si du texte de la visionneuse est sélectionné.
+      if (window.getSelection()?.toString()) return;
+      copyImage(current()!.path).then(() => notify(t("editor.mediaCopied")), reportError);
+    } else return;
     e.preventDefault();
     e.stopPropagation();
   };

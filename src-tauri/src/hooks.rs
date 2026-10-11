@@ -47,6 +47,10 @@ pub struct HookEvent {
     /// Texte des notifications (« Claude needs your permission to use Bash »…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Nature d'une notification (`permission_prompt`, `idle_prompt`…), selon la version de
+    /// Claude Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,12 +143,14 @@ fn parse_input(input: &str) -> Option<HookEvent> {
         session_id: String,
         hook_event_name: String,
         message: Option<String>,
+        notification_type: Option<String>,
     }
     let i: Input = serde_json::from_str(input).ok()?;
     Some(HookEvent {
         session_id: i.session_id,
         event: i.hook_event_name,
         message: i.message,
+        notification_type: i.notification_type,
     })
 }
 
@@ -281,6 +287,7 @@ mod tests {
             session_id: "s1".into(),
             event: "Stop".into(),
             message: None,
+            notification_type: None,
         };
         let mut client = UnixStream::connect(&path).unwrap();
         writeln!(client, "{}", serde_json::to_string(&event).unwrap()).unwrap();

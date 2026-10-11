@@ -205,9 +205,12 @@ listen<FsChanged>("fs:changed", ({ payload }) => {
     }),
   );
   for (const p of payload.paths) if (open.has(p)) void reloadFromDisk(p);
-  if (payload.paths.length) invalidateProjectFiles();
-  void lspFilesChanged(payload.paths);
-  scheduleGitRefresh();
+  if (payload.paths.length) {
+    invalidateProjectFiles();
+    void lspFilesChanged(payload.paths);
+  }
+  // Le travail des agents (worktrees, exclus du dépôt) ne change pas le statut du projet.
+  if (payload.git || payload.paths.length) scheduleGitRefresh();
   // Commit ou fusion (refs) et travail des agents : avancement des tâches.
   if (payload.tasks || payload.git) scheduleTasksRefresh();
 });

@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import { reportError } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
-import { readClipboard } from "../lib/clipboard";
+import { readClipboardForInsert } from "../lib/clipboard";
 
 export type MenuItem =
   { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void } | "separator";
@@ -70,7 +70,7 @@ function textFieldMenu(e: MouseEvent, field: HTMLInputElement | HTMLTextAreaElem
       disabled: !editable,
       action: () => {
         field.focus();
-        readClipboard().then((text) => document.execCommand("insertText", false, text), reportError);
+        readClipboardForInsert().then((text) => text && document.execCommand("insertText", false, text), reportError);
       },
     },
     "separator",
@@ -102,8 +102,32 @@ function blockNativeMenu(e: MouseEvent) {
     textFieldMenu(e, field);
 }
 
+/**
+ * Coller une image ou des fichiers dans un champ de saisie (consigne d'un agent, message…) :
+ * le moteur web n'y mettrait rien ; on insère leur chemin, l'image étant enregistrée en PNG.
+ */
+function pasteFilesAsPaths(e: ClipboardEvent) {
+  const target = e.target as HTMLElement | null;
+  if (target?.closest?.(".monaco-editor, .xterm")) return;
+  const field = target?.closest?.("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
+  if (!field || field.readOnly || field.disabled) return;
+  if (e.clipboardData?.getData("text/plain")) return;
+  e.preventDefault();
+  readClipboardForInsert().then((text) => {
+    if (!text) return;
+    field.focus();
+    document.execCommand("insertText", false, text);
+  }, reportError);
+}
+
 export default function ContextMenuHost() {
-  onMount(() => window.addEventListener("contextmenu", blockNativeMenu));
-  onCleanup(() => window.removeEventListener("contextmenu", blockNativeMenu));
+  onMount(() => {
+    window.addEventListener("contextmenu", blockNativeMenu);
+    window.addEventListener("paste", pasteFilesAsPaths, true);
+  });
+  onCleanup(() => {
+    window.removeEventListener("contextmenu", blockNativeMenu);
+    window.removeEventListener("paste", pasteFilesAsPaths, true);
+  });
   return <Show when={menu()}>{(m) => <Menu {...m()} />}</Show>;
 }

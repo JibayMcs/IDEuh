@@ -232,12 +232,14 @@
 .activity-waiting {
   background: #e0a030;
   box-shadow: 0 0 0 3px #e0a03033;
-  animation: pulse 1.2s ease-in-out infinite;
+  /* Clignote le temps d'être vu, puis reste orange : une attente peut durer des heures. */
+  animation: pulse 1.2s ease-in-out 8;
 }
 .activity-working {
   border: 2px solid var(--claude);
   border-right-color: transparent;
-  animation: spin 0.8s linear infinite;
+  /* Par crans : une douzaine d'images par seconde au lieu de 60, sans différence à cette taille. */
+  animation: spin 0.8s steps(10) infinite;
 }
 @keyframes spin {
   to {

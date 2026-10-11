@@ -1,5 +1,6 @@
 mod alerts;
 mod claude_cli;
+mod clipboard;
 mod conversations;
 mod dap;
 mod dotnet;
@@ -100,6 +101,10 @@ pub fn run() {
             fs::read_file,
             fs::write_file,
             fs::paths_exist,
+            clipboard::clipboard_read,
+            clipboard::clipboard_copy_files,
+            clipboard::clipboard_copy_image,
+            clipboard::clipboard_paste_into,
             fs::fs_create,
             fs::fs_rename,
             fs::fs_move,

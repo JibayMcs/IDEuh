@@ -34,6 +34,9 @@ pub(crate) fn git_cmd(root: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         // Les chemins passés sont des noms de fichiers, pas des motifs.
         .env("GIT_LITERAL_PATHSPECS", "1")
+        // Les lectures (status, diff…) ne réécrivent pas l'index au passage : le watcher le
+        // verrait changer et relancerait un rafraîchissement, qui relancerait ces lectures.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE");
     child_env(&mut cmd);

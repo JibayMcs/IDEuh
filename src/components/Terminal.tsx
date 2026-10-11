@@ -8,7 +8,7 @@ import { t } from "../lib/i18n";
 import { effectiveTheme, monoFontStack, settings } from "../lib/settings";
 import { reportError, shortcutLabel } from "../lib/store";
 import { showContextMenu } from "./ContextMenu";
-import { readClipboard, copyText } from "../lib/clipboard";
+import { readClipboardForInsert, copyText } from "../lib/clipboard";
 
 export interface TerminalProps {
   /** Commande à lancer (rappelée à chaque relance). `program` absent = shell utilisateur ;
@@ -254,7 +254,8 @@ export default function Terminal(props: TerminalProps) {
       ),
     );
 
-    // Copier/coller façon terminal Linux : Ctrl+Maj+C / Ctrl+Maj+V.
+    // Copier/coller façon terminal Linux : Ctrl+Maj+C / Ctrl+Maj+V. Fichiers copiés et images
+    // sont collés par leur chemin (Claude Code joint alors l'image au message).
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown" || !ev.ctrlKey || !ev.shiftKey) return true;
       if (ev.code === "KeyC" && term.hasSelection()) {
@@ -263,7 +264,7 @@ export default function Terminal(props: TerminalProps) {
       }
       if (ev.code === "KeyV") {
         ev.preventDefault();
-        readClipboard().then((t) => term.paste(t), reportError);
+        readClipboardForInsert().then((t) => t && term.paste(t), reportError);
         return false;
       }
       return true;
@@ -330,7 +331,7 @@ export default function Terminal(props: TerminalProps) {
       {
         label: t("menu.terminal.paste"),
         hint: shortcutLabel("Ctrl+Shift+V"),
-        action: () => readClipboard().then((text) => term.paste(text), reportError),
+        action: () => readClipboardForInsert().then((text) => text && term.paste(text), reportError),
       },
       "separator",
       { label: t("menu.terminal.selectAll"), action: () => term.selectAll() },

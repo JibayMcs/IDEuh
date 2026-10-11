@@ -64,6 +64,9 @@ import MusicSvg from "lucide-solid/icons/music";
 import CircleXSvg from "lucide-solid/icons/circle-x";
 import BugSvg from "lucide-solid/icons/bug";
 import SparklesSvg from "lucide-solid/icons/sparkles";
+import ZoomInSvg from "lucide-solid/icons/zoom-in";
+import ZoomOutSvg from "lucide-solid/icons/zoom-out";
+import CopySvg from "lucide-solid/icons/copy";
 
 export interface IconProps {
   /** Côté en pixels (14 par défaut, comme le texte de l'interface). */
@@ -137,3 +140,6 @@ export const ArrowUp = icon(ArrowUpSvg);
 export const ArrowDown = icon(ArrowDownSvg);
 export const CollapseAll = icon(CollapseAllSvg);
 export const Plus = icon(PlusSvg);
+export const ZoomIn = icon(ZoomInSvg);
+export const ZoomOut = icon(ZoomOutSvg);
+export const Copy = icon(CopySvg);

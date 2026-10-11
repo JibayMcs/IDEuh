@@ -34,5 +34,12 @@
     "newTerminal": "New Terminal",
     "preferences": "Preferences"
   },
-  "taskGone": "Task not found (deleted?)"
+  "taskGone": "Task not found (deleted?)",
+  "mediaZoomIn": "Zoom in (+, wheel)",
+  "mediaZoomOut": "Zoom out (-, wheel)",
+  "mediaFitKey": "Fit to view (0)",
+  "mediaActualKey": "Actual size (1)",
+  "mediaCopy": "Copy image (Ctrl+C)",
+  "mediaCopied": "Image copied",
+  "mediaHint": "Wheel: zoom · drag: pan · double-click: fit / actual size"
 }
