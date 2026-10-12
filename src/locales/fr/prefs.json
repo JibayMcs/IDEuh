@@ -139,7 +139,13 @@
     "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "Pour les agents de graphe sous Codex ou un modèle local (Ollama).",
-    "codexBinaryAuto": "détection automatique"
+    "codexBinaryAuto": "détection automatique",
+    "agentModel": "Modèle des agents",
+    "agentModelHint": "Pour les nouveaux graphes : un alias (opus, sonnet, haiku) ou un identifiant complet (claude-opus-5-5…).",
+    "plannerModel": "Modèle du Planner",
+    "plannerModelHint": "Pour les nouveaux graphes : le modèle qui explore le dépôt et découpe le travail.",
+    "autonomy": "Autonomie des agents",
+    "autonomyHint": "Pour les nouveaux graphes. « Auto » demande un bac à sable fonctionnel (bubblewrap) ; sinon, choisissez « Bypass »."
   },
   "notifications": {
     "desktop": "Alertes de bureau",

@@ -91,6 +91,25 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     };
 
     let (row, task) = task_of(ctx, &task_id)?;
+    // Worktree préparé (worktree.toml : copies, liens physiques, setup) avant tout tour.
+    let vars = crate::tasks::task_vars(&ctx.root, &row, &task);
+    crate::tasks::ensure_prepared(
+        &ctx.root,
+        Path::new(&task.worktree),
+        Path::new(&task.cwd),
+        &vars,
+        &ctx.settings.tasks,
+    )
+    .map_err(|e| Error::msg(format!("Environnement : {e}")))?;
+    // Autonomie du graphe, éventuellement changée depuis la création de la tâche.
+    if row.autonomy != graph.config.autonomy {
+        ctx.db()?
+            .execute(
+                "UPDATE tasks SET autonomy = ?1 WHERE id = ?2",
+                params![graph.config.autonomy.as_str(), task_id],
+            )
+            .map_err(sql)?;
+    }
     // Consigne de l'utilisateur (nœud arrêté) : consommée maintenant.
     let instruction = node.instruction.clone().filter(|i| !i.trim().is_empty());
     if instruction.is_some() {
@@ -142,8 +161,20 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             ctx.activity(&id, format!("gate : {g}"))
         })?;
         if !out.passed {
+            if out.env_error {
+                return ctx.block(
+                    &node.id,
+                    AlertKind::Error,
+                    &crate::tasks::env_error_message(&out.results),
+                );
+            }
             match out.repair {
                 Some(message) => {
+                    // Graphe en pause : la réparation attend la reprise (l'état le montre).
+                    if ctx.paused() {
+                        ctx.activity(&node.id, "en pause : la réparation attend la reprise".into());
+                    }
+                    ctx.wait_running()?;
                     repair(ctx, &node.id, &task_id, &message)?;
                     continue;
                 }
@@ -334,6 +365,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
     let mut media = crate::media::Collector::new(&ctx.root, ctx.graph, node, Path::new(&task.cwd));
     let mut result: Option<(bool, String)> = None;
     let mut usage = Usage::default();
+    let mut sandbox_error: Option<String> = None;
     for line in BufReader::new(child.stdout.take().unwrap())
         .lines()
         .map_while(|l| l.ok())
@@ -344,6 +376,9 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
+        if sandbox_error.is_none() {
+            sandbox_error = sandbox_failure(&v);
+        }
         let added = media.feed(&db, &v);
         if !added.is_empty() {
             ctx.media_added(node, &added);
@@ -372,7 +407,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         "UPDATE graph_nodes SET pid = NULL WHERE graph_id = ?1 AND node_id = ?2",
         params![ctx.graph, node],
     );
-    let taken = ctx.runner.taken.lock().unwrap().contains(node);
+    let taken = ctx.runner.taken.lock().unwrap().contains(node) || ctx.runner.stopped.lock().unwrap().contains(node);
     let outcome = match (killed.load(Ordering::SeqCst), &result) {
         // Pris en main : la session continue avec l'utilisateur, pas de reprise automatique.
         _ if taken => Outcome::Cancelled,
@@ -387,6 +422,15 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         1 => return Err(Error::msg("annulé")),
         2 => return Err(Error::msg("tour de l'agent trop long : arrêté")),
         _ => {}
+    }
+    if let Some(line) = sandbox_error {
+        return Err(Error::msg(format!(
+            "Environnement : le bac à sable de l'autonomie « auto » a empêché les commandes de \
+             l'agent ({line}). Son travail n'a pas pu être vérifié par lui-même. Passez le graphe \
+             en autonomie « bypass » (réglages du graphe), ou rendez bubblewrap \
+             utilisable (Ubuntu : sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0), \
+             puis relancez le nœud."
+        )));
     }
     match result {
         Some((false, text)) if status.success() => Ok(text),
@@ -403,6 +447,33 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
             )))
         }
     }
+}
+
+/// Résultat d'outil de Claude montrant l'échec du bac à sable (`bwrap: …`) : sa première ligne.
+fn sandbox_failure(v: &serde_json::Value) -> Option<String> {
+    if v["type"] != "user" {
+        return None;
+    }
+    let text_of = |c: &serde_json::Value| -> String {
+        match c {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        }
+    };
+    v["message"]["content"].as_array()?.iter().find_map(|c| {
+        if c["type"] != "tool_result" {
+            return None;
+        }
+        let text = text_of(&c["content"]);
+        text.lines()
+            .find(|l| l.trim_start().starts_with("bwrap:"))
+            .map(|l| l.trim().chars().take(160).collect())
+    })
 }
 
 /// L'agent de la tâche a déjà une session à reprendre (Claude : un transcript ; autre
@@ -635,6 +706,24 @@ fn chat_entries(text: &str, limit: usize) -> Vec<ChatEntry> {
 mod tests {
     use super::*;
     use crate::orchestrator::{Lock, PlannedTask, Risk};
+
+    #[test]
+    fn spots_sandbox_failures() {
+        let result = |content: serde_json::Value| {
+            serde_json::json!({ "type": "user", "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": content }
+            ] } })
+        };
+        assert_eq!(
+            sandbox_failure(&result(serde_json::json!(
+                "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
+            )))
+            .as_deref(),
+            Some("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted")
+        );
+        assert!(sandbox_failure(&result(serde_json::json!([{ "type": "text", "text": "Exit code 1\nbwrap: setting up uid map: Permission denied" }]))).is_some());
+        assert!(sandbox_failure(&result(serde_json::json!("FAILED tests/unit"))).is_none());
+    }
 
     #[test]
     fn chat_pairs_tools_with_results() {

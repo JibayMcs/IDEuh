@@ -246,7 +246,7 @@ export interface TaskInfo {
 }
 
 export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "test" | "review" | "explore" | "notify";
-export type NodeAction = "retry" | "done" | "skip" | "reject";
+export type NodeAction = "retry" | "done" | "skip" | "reject" | "reset";
 export type AlertKind = "done" | "error" | "action";
 
 export interface PlannedTask {
@@ -484,6 +484,7 @@ export interface ReviewOutcome {
   approved: boolean;
   repair: string | null;
   needsHuman: boolean;
+  envError?: boolean;
 }
 
 export interface VerifySummary {
@@ -516,6 +517,12 @@ export interface GateResult {
   code: number | null;
   durationMs: number;
   output: string;
+  /** La commande n'a pas pu tourner (introuvable, non exécutable) : problème d'environnement. */
+  envError?: boolean;
+  /** Tests en échec d'après le rapport JUnit. */
+  failures?: string[];
+  /** Échecs tolérés (déjà présents sur la base du run), ou nouveaux échecs. */
+  note?: string | null;
 }
 
 export interface VerifyOutcome {
@@ -749,7 +756,7 @@ export const api = {
   graphStats: (root: string, id: number) => invoke<GraphStats>("graph_stats_get", { root, id }),
   graphSetConfig: (root: string, id: number, config: GraphConfig) =>
     invoke<void>("graph_set_config", { root, id, config }),
-  graphDelete: (root: string, id: number) => invoke<void>("graph_delete", { root, id }),
+  graphDelete: (root: string, id: number, cleanup = false) => invoke<void>("graph_delete", { root, id, cleanup }),
   graphRun: (root: string, id: number) => invoke<void>("graph_run", { root, id }),
   templateList: (root: string) => invoke<TemplateInfo[]>("template_list", { root }),
   templateSave: (root: string, graph: number, name: string, description: string, scope: TemplateScope) =>
@@ -772,7 +779,7 @@ export const api = {
   graphCreate: (root: string, title: string, objective: string) =>
     invoke<Planned>("graph_create", { root, title, objective }),
   graphPause: (root: string, id: number) => invoke<void>("graph_pause", { root, id }),
-  graphCancel: (root: string, id: number) => invoke<void>("graph_cancel", { root, id }),
+  graphCancel: (root: string, id: number, cleanup = false) => invoke<void>("graph_cancel", { root, id, cleanup }),
   graphNodeLog: (root: string, id: number, node: string) =>
     invoke<{ kind: "tool" | "text" | "result" | "error"; text: string }[]>("graph_node_log", { root, id, node }),
   graphMedia: (root: string, id: number) => invoke<GraphMedia[]>("graph_media", { root, id }),
@@ -783,6 +790,7 @@ export const api = {
   graphMediaScan: (root: string, id: number) => invoke<number>("graph_media_scan", { root, id }),
   graphNodeTakeover: (root: string, id: number, node: string) =>
     invoke<boolean>("graph_node_takeover", { root, id, node }),
+  graphNodeStop: (root: string, id: number, node: string) => invoke<boolean>("graph_node_stop", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string) => invoke<ChatEntry[]>("graph_node_chat", { root, id, node }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>

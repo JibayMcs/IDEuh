@@ -252,6 +252,30 @@ pub struct GraphConfig {
     pub executor: Executor,
 }
 
+impl GraphConfig {
+    /// Réglages d'un nouveau graphe : modèles et autonomie des préférences (`[tasks]`).
+    pub fn defaults() -> Self {
+        #[cfg(not(test))]
+        if let Ok(s) = crate::settings::load_or_create() {
+            let pick = |v: &str, d: &str| {
+                if v.trim().is_empty() {
+                    d.to_string()
+                } else {
+                    v.trim().to_string()
+                }
+            };
+            let d = Self::default();
+            return Self {
+                agent_model: pick(&s.tasks.agent_model, &d.agent_model),
+                planner_model: pick(&s.tasks.planner_model, &d.planner_model),
+                autonomy: s.tasks.autonomy,
+                ..d
+            };
+        }
+        Self::default()
+    }
+}
+
 impl Default for GraphConfig {
     fn default() -> Self {
         Self {

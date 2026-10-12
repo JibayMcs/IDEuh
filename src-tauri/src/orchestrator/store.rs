@@ -222,9 +222,15 @@ pub async fn graph_set_config(root: String, id: i64, config: GraphConfig, app: A
 
 /// Supprime un graphe qui ne tourne pas (ses tâches éventuelles restent dans le panneau Tâches).
 #[tauri::command]
-pub async fn graph_delete(root: String, id: i64, app: AppHandle) -> Result<()> {
+pub async fn graph_delete(root: String, id: i64, cleanup: Option<bool>, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
-    blocking(move || {
+    blocking(move || delete(&root, id, cleanup.unwrap_or(false))).await
+}
+
+/// Supprime un graphe (masqué) ; `cleanup` : avec les worktrees et branches de ses nœuds.
+pub(crate) fn delete(root: &Path, id: i64, cleanup: bool) -> Result<()> {
+    let root = root.to_path_buf();
+    {
         let db = open_db(&root)?;
         let status: GraphStatus = db
             .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
@@ -232,12 +238,14 @@ pub async fn graph_delete(root: String, id: i64, app: AppHandle) -> Result<()> {
         if status == GraphStatus::Running {
             return Err(Error::msg("mettez le graphe en pause avant de le supprimer"));
         }
+        if cleanup {
+            crate::scheduler::cleanup_graph(&root, id)?;
+        }
         db.execute("UPDATE graphs SET status = 'deleted' WHERE id = ?1", [id])
             .map_err(sql)?;
         crate::scheduler::cleanup_logs(&root)?;
         Ok(())
-    })
-    .await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +384,7 @@ pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedT
         params![
             title,
             objective.trim(),
-            serde_json::to_string(&GraphConfig::default())?,
+            serde_json::to_string(&GraphConfig::defaults())?,
             chrono::Utc::now().timestamp()
         ],
     )

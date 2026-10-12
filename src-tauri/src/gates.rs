@@ -31,6 +31,13 @@ pub struct Gate {
     pub timeout: u64,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    /// Tests qui échouent déjà sur la base du run : seuls les nouveaux échecs comptent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub baseline: bool,
+    /// Rapport JUnit écrit par la commande (relatif au dossier de la gate) : avec `baseline`,
+    /// la comparaison se fait test par test.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub junit: String,
 }
 
 fn default_timeout() -> u64 {
@@ -48,6 +55,17 @@ impl Gate {
             dir: dir.into(),
             timeout: DEFAULT_TIMEOUT,
             enabled: true,
+            baseline: false,
+            junit: String::new(),
+        }
+    }
+
+    /// Commande avec les variables du worktree remplacées (`{worktree}`, `{slug}`…).
+    pub fn expanded(&self, vars: &crate::tasks::WorktreeVars) -> Self {
+        Self {
+            command: vars.expand(&self.command),
+            junit: vars.expand(&self.junit),
+            ..self.clone()
         }
     }
 }
@@ -112,6 +130,15 @@ fn render(gates: &[Gate]) -> String {
 # dir = \"\"                  # sous-dossier du projet (vide = racine)
 # timeout = 900             # délai maximal, en secondes
 # enabled = true
+# baseline = false          # true : les échecs déjà présents sur la base du run sont tolérés
+# junit = \"\"                # rapport JUnit écrit par la commande, pour comparer test par test
+#
+# Variables utilisables dans les commandes (et dans .ideuh/worktree.toml) : {worktree},
+# {slug}, {task_id}, {root} ; aussi en variables d'environnement IDEUH_WORKTREE, IDEUH_SLUG,
+# IDEUH_TASK_ID, IDEUH_ROOT. Exemple : DB_DATABASE=app_wt_{slug} php artisan test
+#
+# Attention aux ressources partagées : des tests lancés dans plusieurs worktrees en même
+# temps sur la même base de données se marchent dessus.
 ",
     );
     if gates.is_empty() {
@@ -126,8 +153,30 @@ fn render(gates: &[Gate]) -> String {
             g.timeout,
             g.enabled
         ));
+        if g.baseline {
+            out.push_str("baseline = true\n");
+        }
+        if !g.junit.is_empty() {
+            out.push_str(&format!("junit = {}\n", q(&g.junit)));
+        }
     }
     out
+}
+
+/// Écrit `.ideuh/gates.toml` (gates déclarées par l'utilisateur ou par Claude).
+pub fn save(root: &Path, gates: &[Gate]) -> Result<PathBuf> {
+    for g in gates {
+        if g.name.trim().is_empty() || g.command.trim().is_empty() {
+            return Err(Error::msg("chaque gate a un nom et une commande"));
+        }
+        if g.dir.starts_with('/') || g.dir.split('/').any(|p| p == "..") {
+            return Err(Error::msg(format!("gate « {} » : dossier hors du projet", g.name)));
+        }
+    }
+    crate::tasks::ensure_state_dir(root)?;
+    let path = gates_path(root);
+    std::fs::write(&path, render(gates))?;
+    Ok(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +298,57 @@ pub struct GateResult {
     pub duration_ms: u64,
     /// Fin de la sortie (stdout et stderr mêlés), ou la raison de l'échec du lancement.
     pub output: String,
+    /// La commande n'a pas pu tourner (introuvable, non exécutable, lancement impossible) :
+    /// un problème d'environnement, que l'agent ne peut pas corriger.
+    #[serde(default)]
+    pub env_error: bool,
+    /// Tests en échec d'après le rapport JUnit (`classe::test`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+    /// Échecs tolérés car déjà présents sur la base du run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Codes de sortie du shell pour une commande introuvable (127) ou non exécutable (126).
+pub fn env_exit_code(code: Option<i32>) -> bool {
+    matches!(code, Some(126 | 127))
+}
+
+/// Tests en échec (`classe::test`) d'un rapport JUnit : `<testcase>` contenant `<failure>` ou
+/// `<error>`. Lecture tolérante, sans dépendance XML.
+pub fn junit_failures(xml: &str) -> Vec<String> {
+    let attr = |tag: &str, name: &str| -> String {
+        // Espace devant : « name= » ne doit pas trouver « classname= ».
+        let key = format!(" {name}=\"");
+        tag.find(&key)
+            .and_then(|i| {
+                let rest = &tag[i + key.len()..];
+                rest.find('"').map(|j| rest[..j].to_string())
+            })
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = xml[pos..].find("<testcase") {
+        let start = pos + i;
+        let Some(gt) = xml[start..].find('>') else { break };
+        let tag = &xml[start..start + gt];
+        let after = start + gt + 1;
+        if tag.ends_with('/') {
+            pos = after;
+            continue;
+        }
+        let close = xml[after..].find("</testcase>").map_or(xml.len(), |j| after + j);
+        let body = &xml[after..close];
+        if body.contains("<failure") || body.contains("<error") {
+            out.push(format!("{}::{}", attr(tag, "classname"), attr(tag, "name")));
+        }
+        pos = close;
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Limite le nombre de vérifications simultanées (builds et tests sont lourds).
@@ -334,6 +434,15 @@ pub fn run_all(
                 code: f.code,
                 duration_ms,
                 output: tail(&f.stdout),
+                env_error: !f.success && env_exit_code(f.code),
+                failures: if gate.junit.is_empty() || f.success {
+                    vec![]
+                } else {
+                    std::fs::read_to_string(dir.join(&gate.junit))
+                        .map(|x| junit_failures(&x))
+                        .unwrap_or_default()
+                },
+                note: None,
             },
             Err(e) if e.to_string() == "annulé" => return Err(e),
             Err(e) => GateResult {
@@ -343,6 +452,9 @@ pub fn run_all(
                 code: None,
                 duration_ms,
                 output: e.to_string(),
+                env_error: true,
+                failures: vec![],
+                note: None,
             },
         };
         results.push(result);
@@ -370,6 +482,9 @@ pub fn report(title: &str, results: &[GateResult]) -> String {
     for r in results {
         let mark = if r.passed { "OK" } else { "ÉCHEC" };
         out.push_str(&format!("- {mark} : {} (`{}`)\n", r.name, r.command));
+        if let Some(note) = &r.note {
+            out.push_str(&format!("  ({note})\n"));
+        }
     }
     for r in results.iter().filter(|r| !r.passed) {
         let code = r.code.map_or("aucun".to_string(), |c| c.to_string());
@@ -389,6 +504,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ideuh-gates-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn reads_junit_failures() {
+        let xml = r#"<testsuites><testsuite name="s">
+            <testcase classname="Tests\Feature\A" name="ok" time="0.1"/>
+            <testcase classname="Tests\Feature\A" name="ko"><failure message="x">boom</failure></testcase>
+            <testcase classname="B" name="err"><error>e</error></testcase>
+            <testcase classname="B" name="skip"><skipped/></testcase>
+        </testsuite></testsuites>"#;
+        assert_eq!(junit_failures(xml), ["B::err", "Tests\\Feature\\A::ko"]);
+        assert!(junit_failures("pas du xml").is_empty());
     }
 
     #[test]

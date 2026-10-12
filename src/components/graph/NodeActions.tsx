@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store";
 import type { GraphNode } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { defaultChoice, fixMode, fixRequest, type FindingChoice } from "../../lib/nodeFix";
-import { fixNode, instructNode, nodeAction } from "../../lib/orchestrator";
+import { fixNode, instructNode, nodeAction, resetNode } from "../../lib/orchestrator";
 import { state } from "../../lib/store";
 import { openRunReview } from "../RunReview";
 
@@ -186,6 +186,11 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
             title={kind() === "agent" ? t("orchestrator.node.recheckHint") : t("orchestrator.node.retryHint")}
           >
             {kind() === "agent" ? t("orchestrator.node.recheck") : t("orchestrator.node.retry")}
+          </button>
+        </Show>
+        <Show when={kind() === "agent" && n().taskId}>
+          <button onClick={() => void resetNode(props.graph, n().id)} title={t("orchestrator.node.resetHint")}>
+            {t("orchestrator.node.reset")}
           </button>
         </Show>
         <Show when={blocked() && !["human", "approval"].includes(kind())}>

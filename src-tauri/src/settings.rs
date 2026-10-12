@@ -244,6 +244,12 @@ pub struct Tasks {
     pub serial_tests: bool,
     /// Outils MCP permis d'office aux agents des tâches (aucune permission à accorder).
     pub allow_mcp: bool,
+    /// Nouveaux graphes : modèle des agents (alias ou identifiant complet).
+    pub agent_model: String,
+    /// Nouveaux graphes : modèle du Planner.
+    pub planner_model: String,
+    /// Nouveaux graphes : autonomie des agents.
+    pub autonomy: crate::tasks::Autonomy,
     pub review: ReviewMode,
     /// Modèle du relecteur.
     pub review_model: String,
@@ -276,6 +282,9 @@ impl Default for Tasks {
             parallel_gates: 2,
             serial_tests: true,
             allow_mcp: true,
+            agent_model: "sonnet".into(),
+            planner_model: "opus".into(),
+            autonomy: crate::tasks::Autonomy::Auto,
             review: ReviewMode::Advisory,
             review_model: "sonnet".into(),
             shared_build_dir: true,
@@ -705,7 +714,7 @@ disabled = [{plugins_disabled}]
     )
 }
 
-fn load_or_create() -> Result<Settings> {
+pub(crate) fn load_or_create() -> Result<Settings> {
     let path = settings_path()?;
     match std::fs::read_to_string(&path) {
         Ok(text) => parse(&text),

@@ -316,7 +316,8 @@ pub(super) fn command(
         }
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for (k, v) in crate::tasks::build_env(&ctx.root, &ctx.settings.tasks) {
+    let vars = crate::tasks::task_vars(&ctx.root, row, task);
+    for (k, v) in crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars) {
         cmd.env(k, v);
     }
     Ok(cmd)

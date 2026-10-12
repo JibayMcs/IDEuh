@@ -57,7 +57,7 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
 fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Verifying, None)?;
-    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let (cwd, vars, base) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
     let label = if node.kind == NodeKind::Test {
         "test"
     } else {
@@ -85,15 +85,21 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         let _slot = crate::tasks::SLOTS.acquire_with(ctx.settings.tasks.test_slots(), || {
             ctx.activity(&node.id, crate::tasks::WAITING.to_string())
         });
-        crate::gates::run_all(
+        crate::tasks::baseline::run_gates(
+            &ctx.root,
             &cwd,
             &gates,
-            &crate::tasks::build_env(&ctx.root, &ctx.settings.tasks),
+            &vars,
+            &ctx.settings.tasks,
             &crate::process::Cancel::new(),
+            &base,
             |g| ctx.activity(&node.id, format!("gate : {g}")),
         )?
     };
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
+    if results.iter().any(|r| r.env_error) {
+        return ctx.block(&node.id, AlertKind::Error, &crate::tasks::env_error_message(&results));
+    }
     let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
     if failed.is_empty() {
         ctx.set(&node.id, NodeState::Merged, None)
@@ -264,10 +270,10 @@ pub(super) fn explorations(graph: &Graph, node: &GraphNode) -> Vec<(String, Stri
 fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Running, None)?;
-    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let command = node.command.clone().unwrap_or_default();
+    let command = vars.expand(node.command.as_deref().unwrap_or_default());
     let gate = Gate::new(&node.title, &command, "");
     let gate = Gate {
         timeout: SHELL_TIMEOUT.as_secs(),
@@ -276,7 +282,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let results = crate::gates::run_all(
         &cwd,
         &[gate],
-        &crate::tasks::build_env(&ctx.root, &ctx.settings.tasks),
+        &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
         &crate::process::Cancel::new(),
         |_| {},
     )?;

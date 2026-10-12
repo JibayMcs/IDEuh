@@ -103,6 +103,9 @@ pub struct VerifyOutcome {
     /// Message pour l'agent : corriger d'après le rapport écrit dans son worktree.
     pub repair: Option<String>,
     pub needs_human: bool,
+    /// Une gate n'a pas pu tourner (commande introuvable…) : pas de réparation par l'agent.
+    #[serde(default)]
+    pub env_error: bool,
 }
 
 /// Progression envoyée à l'interface : gate qui démarre, `None` à la fin.
@@ -186,6 +189,7 @@ pub fn verify_with(
         && let Some(last) = last_verification(&db, id)?
         && last.fingerprint == print
     {
+        let env_error = last.results.iter().any(|r| r.env_error);
         return Ok(VerifyOutcome {
             skipped: true,
             passed: last.passed,
@@ -194,21 +198,26 @@ pub fn verify_with(
             max_attempts,
             repair: None,
             needs_human: row.needs_human,
+            env_error,
         });
     }
 
+    let vars = task_vars(root, &row, &task);
+    super::ensure_prepared(root, &worktree, Path::new(&task.cwd), &vars, cfg)?;
     let mut all = gates::load(root)?.gates;
     all.extend_from_slice(extra);
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
+    let base = super::baseline::baseline_sha(root, &row.base_sha);
     let results = {
         let mut progress = progress;
         let _slot = SLOTS.acquire_with(cfg.test_slots(), || progress(WAITING));
-        gates::run_all(Path::new(&task.cwd), &all, &build_env(root, cfg), &cancel, progress)
+        super::baseline::run_gates(root, Path::new(&task.cwd), &all, &vars, cfg, &cancel, &base, progress)
     };
     RUNNING.lock().unwrap().remove(id);
     let results = results?;
     let passed = results.iter().all(|r| r.passed);
+    let env_error = results.iter().any(|r| r.env_error);
     db.execute(
         "INSERT INTO verifications (task_id, at, fingerprint, passed, results) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
@@ -224,6 +233,9 @@ pub fn verify_with(
     let (mut attempts, mut needs_human, mut repair) = (row.attempts, row.needs_human, None);
     if passed {
         (attempts, needs_human) = (0, false);
+    } else if env_error {
+        // L'agent ne peut rien y faire : la décision revient à l'utilisateur.
+        needs_human = true;
     } else if opts.repair {
         match next_attempt(&row, max_attempts) {
             Some(label) => {
@@ -242,7 +254,35 @@ pub fn verify_with(
         max_attempts,
         repair,
         needs_human,
+        env_error,
     })
+}
+
+/// Variables du worktree d'une tâche.
+pub(crate) fn task_vars(root: &Path, row: &TaskRow, task: &TaskInfo) -> super::WorktreeVars {
+    super::WorktreeVars::new(Path::new(&task.cwd), &row.slug, &row.id, root)
+}
+
+/// Message pour l'utilisateur quand des gates n'ont pas pu tourner.
+pub(crate) fn env_error_message(results: &[GateResult]) -> String {
+    let broken: Vec<String> = results
+        .iter()
+        .filter(|r| r.env_error)
+        .map(|r| {
+            let why = match r.code {
+                Some(127) => "commande introuvable (code 127)".to_string(),
+                Some(126) => "commande non exécutable (code 126)".to_string(),
+                _ => r.output.lines().last().unwrap_or("lancement impossible").to_string(),
+            };
+            format!("« {} » (`{}`) : {why}", r.name, r.command)
+        })
+        .collect();
+    format!(
+        "Environnement cassé, l'agent ne peut pas le corriger : {}. Vérifiez la préparation des \
+         worktrees (.ideuh/worktree.toml : dépendances, .env…) ou les commandes des gates \
+         (.ideuh/gates.toml), puis relancez.",
+        broken.join(" ; ")
+    )
 }
 
 /// Tentative de réparation suivante (« tentative 2/3 »), ou `None` si elles sont épuisées.

@@ -43,6 +43,10 @@ export interface Settings {
     serialTests: boolean;
     /** Outils MCP permis d'office aux agents des tâches. */
     allowMcp: boolean;
+    /** Nouveaux graphes : modèles (alias ou identifiant complet) et autonomie des agents. */
+    agentModel: string;
+    plannerModel: string;
+    autonomy: "auto" | "edits" | "bypass";
     /** Relecture par un second Claude : jamais, à la demande, informative ou bloquante. */
     review: ReviewMode;
     reviewModel: string;
@@ -102,6 +106,9 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     parallelGates: 2,
     serialTests: true,
     allowMcp: true,
+    agentModel: "sonnet",
+    plannerModel: "opus",
+    autonomy: "auto",
     review: "advisory",
     reviewModel: "sonnet",
     sharedBuildDir: true,

@@ -240,6 +240,7 @@ pub fn run() {
             scheduler::graph_node_log,
             scheduler::graph_node_chat,
             scheduler::graph_node_takeover,
+            scheduler::graph_node_stop,
             turns::graph_stats_get,
             integration::task_enqueue,
             integration::task_dequeue,

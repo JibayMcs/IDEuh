@@ -598,6 +598,32 @@ function PreferencesDialog() {
                   <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
                 </datalist>
               </Row>
+              <Row label={t("prefs.tasks.agentModel")} hint={t("prefs.tasks.agentModelHint")}>
+                <input
+                  type="text"
+                  list="ideuh-review-models"
+                  value={draft.tasks.agentModel}
+                  onInput={(e) => setDraft("tasks", "agentModel", e.currentTarget.value)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.plannerModel")} hint={t("prefs.tasks.plannerModelHint")}>
+                <input
+                  type="text"
+                  list="ideuh-review-models"
+                  value={draft.tasks.plannerModel}
+                  onInput={(e) => setDraft("tasks", "plannerModel", e.currentTarget.value)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.autonomy")} hint={t("prefs.tasks.autonomyHint")}>
+                <select
+                  value={draft.tasks.autonomy}
+                  onChange={(e) => setDraft("tasks", "autonomy", e.currentTarget.value as "auto" | "edits" | "bypass")}
+                >
+                  <For each={["auto", "edits", "bypass"] as const}>
+                    {(a) => <option value={a}>{t(`tasks.autonomy.${a}`)}</option>}
+                  </For>
+                </select>
+              </Row>
               <Row label={t("prefs.tasks.sharedBuildDir")} hint={t("prefs.tasks.sharedBuildDirHint")}>
                 <input
                   type="checkbox"
