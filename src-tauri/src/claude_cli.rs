@@ -560,8 +560,11 @@ mod tests {
     #[test]
     fn trusts_projects_once() {
         let dir = std::env::temp_dir().join(format!("ideuh-trust-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("home/code/projet/sous")).unwrap();
+        // Forme longue du dossier temporaire (sous Windows, il peut être en 8.3 : RUNNER~1), comme
+        // la racine d'un projet ouvert dans IDEuh.
+        let dir = dir.canonical().unwrap();
         let (home, project) = (dir.join("home"), dir.join("home/code/projet"));
-        std::fs::create_dir_all(project.join("sous")).unwrap();
         let config = dir.join(".claude.json");
         std::fs::write(
             &config,
