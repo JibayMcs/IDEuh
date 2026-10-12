@@ -101,9 +101,9 @@
   },
   "run": "Exécuter le graphe approuvé",
   "resume": "Reprendre",
-  "pause": "Pause",
-  "cancel": "Annuler l'exécution",
-  "cancelConfirm": "Annuler l'exécution ? Les agents en cours sont arrêtés ; les tâches et la branche d'intégration restent.",
+  "pause": "Pause : arrête tout de suite les agents et vérifications, reprise là où ils en étaient (vous pouvez éteindre la machine)",
+  "cancel": "Annuler définitivement l'exécution",
+  "cancelConfirm": "Annuler définitivement l'exécution ? Le graphe ne pourra plus être relancé (pour arrêter puis reprendre plus tard, utilisez plutôt la pause). Les agents en cours sont arrêtés ; les tâches et la branche d'intégration restent.",
   "progress": "{merged}/{total} intégrées · {active} en cours · {blocked} à vous",
   "node": {
     "done": "C'est fait",

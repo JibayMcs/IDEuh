@@ -101,9 +101,9 @@
   },
   "run": "Run the approved graph",
   "resume": "Resume",
-  "pause": "Pause",
-  "cancel": "Cancel the run",
-  "cancelConfirm": "Cancel the run? Running agents are stopped; tasks and the integration branch stay.",
+  "pause": "Pause: stops agents and checks right away; they resume where they left off (you can shut the machine down)",
+  "cancel": "Cancel the run for good",
+  "cancelConfirm": "Cancel the run for good? The graph can't be run again (to stop and resume later, use pause instead). Running agents are stopped; tasks and the integration branch stay.",
   "progress": "{merged}/{total} integrated · {active} running · {blocked} your call",
   "node": {
     "done": "Done",

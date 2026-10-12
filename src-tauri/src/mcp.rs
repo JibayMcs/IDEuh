@@ -235,7 +235,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_pause",
-            "Met un graphe en pause : plus aucun nœud ne démarre, les agents en cours finissent leur tour.",
+            "Met un graphe en pause tout de suite : agents et vérifications en cours arrêtés, ils reprendront là où ils en étaient (graph_run). À préférer à graph_cancel, qui termine le graphe définitivement.",
             json!({ "graphId": graph_id }),
             &["graphId"],
         ),
@@ -291,7 +291,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_cancel",
-            "Annule un graphe : les agents en cours sont arrêtés. cleanup : supprime aussi les worktrees et branches agent/* de ses nœuds (travail non intégré perdu).",
+            "Annule un graphe définitivement (il ne pourra plus être relancé ; pour arrêter puis reprendre, graph_pause) : les agents en cours sont arrêtés. cleanup : supprime aussi les worktrees et branches agent/* de ses nœuds (travail non intégré perdu).",
             json!({ "graphId": graph_id, "cleanup": { "type": "boolean", "description": "false par défaut." } }),
             &["graphId"],
         ),
@@ -667,7 +667,9 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let id = graph()?;
             crate::scheduler::pause(root, id)?;
             changed(app, root, id);
-            Ok(json!("Graphe en pause : aucun nouveau nœud ne démarre."))
+            Ok(json!(
+                "Graphe en pause : agents et vérifications arrêtés, reprise avec graph_run."
+            ))
         }
         "graph_wait" => wait(root, graph()?, a["timeoutSeconds"].as_u64().unwrap_or(300)),
         "node_log" => {

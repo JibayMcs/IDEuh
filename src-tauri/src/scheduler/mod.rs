@@ -377,6 +377,17 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     crate::integration::open_or_create(root)?;
     set_status(&db, id, GraphStatus::Running, None)?;
     let runner = runner(root, id);
+    // Une pause éventuelle doit être finie (nœuds remis en état) avant de repartir.
+    let t0 = Instant::now();
+    while runner.closing.load(Ordering::SeqCst)
+        && !runner.active.lock().unwrap().is_empty()
+        && t0.elapsed() < Duration::from_secs(60)
+    {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if runner.closing.swap(false, Ordering::SeqCst) {
+        db.execute(&interrupt_sql(), [id]).map_err(sql)?;
+    }
     runner.stop.store(false, Ordering::SeqCst);
     runner.cancelled.store(false, Ordering::SeqCst);
     if runner.scheduling.swap(true, Ordering::SeqCst) {
@@ -774,18 +785,53 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 }
 
 /// Pause : plus aucun nœud ne démarre ; les agents en cours finissent leur tour.
+/// Pause : tout s'arrête tout de suite (agents, vérifications), comme à la fermeture
+/// d'IDEuh, et reprend là où c'en était : chaque agent retrouve sa session, un travail déjà
+/// vérifié n'est pas revérifié. De quoi éteindre la machine entre-temps.
 pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
-    if let Some(runner) = existing_runner(root, id) {
-        runner.stop.store(true, Ordering::SeqCst);
-        runner.quota_paused.store(false, Ordering::SeqCst);
+    let db = open_db(root)?;
+    set_status(&db, id, GraphStatus::Paused, Some(PAUSED))?;
+    let Some(runner) = existing_runner(root, id) else {
+        return Ok(());
+    };
+    runner.stop.store(true, Ordering::SeqCst);
+    runner.quota_paused.store(false, Ordering::SeqCst);
+    // Tours arrêtés notés « interrompus » : ils reprendront, sans compter comme des échecs.
+    runner.closing.store(true, Ordering::SeqCst);
+    runner.cancelled.store(true, Ordering::SeqCst);
+    for pid in runner.pids.lock().unwrap().values() {
+        // SAFETY: groupe de processus de l'agent (setsid).
+        unsafe { libc::kill(-(*pid as i32), libc::SIGTERM) };
     }
-    set_status(
-        &open_db(root)?,
-        id,
-        GraphStatus::Paused,
-        Some("En pause : aucun nouveau tour d'agent ne démarre."),
-    )
+    // Vérifications en cours (gates des tâches) arrêtées aussi.
+    if let Ok(graph) = load_graph(&db, id) {
+        for t in graph.nodes.iter().filter_map(|n| n.task_id.clone()) {
+            crate::tasks::task_verify_cancel(t);
+        }
+    }
+    // Une fois les fils des nœuds sortis : leurs nœuds redeviennent prêts (à reprendre).
+    let (root, runner) = (root.to_path_buf(), runner.clone());
+    std::thread::spawn(move || {
+        let t0 = Instant::now();
+        while !runner.active.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if let Ok(db) = open_db(&root) {
+            let paused = db
+                .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| {
+                    r.get::<_, GraphStatus>(0)
+                })
+                .is_ok_and(|s| s == GraphStatus::Paused);
+            if paused {
+                let _ = db.execute(&interrupt_sql(), [id]);
+            }
+        }
+    });
+    Ok(())
 }
+
+const PAUSED: &str = "En pause : les agents et vérifications en cours sont arrêtés ; ils reprendront là \
+où ils en étaient (vous pouvez fermer IDEuh et éteindre la machine).";
 
 #[tauri::command]
 pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
@@ -1167,6 +1213,123 @@ mod tests {
     }
 
     /// Même parcours sous Claude (modèle haiku, peu coûteux).
+    /// Pause pendant que les agents travaillent : ils s'arrêtent tout de suite, leurs nœuds
+    /// redeviennent prêts, et la reprise relance leurs sessions jusqu'au bout.
+    #[test]
+    #[ignore]
+    fn pause_stops_agents_then_resumes() {
+        use crate::orchestrator::PlannedTask;
+        let root = std::env::temp_dir().join(format!("ideuh-pause-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(root.join("README.md"), "x\n").unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let task = |id: &str| PlannedTask {
+            id: id.into(),
+            title: format!("Fichier {id}"),
+            goal: format!("Lance d'abord la commande `sleep 25`, puis crée le fichier {id}.txt contenant le mot {id}."),
+            kind: NodeKind::Agent,
+            command: None,
+            depends: vec![],
+            paths: vec![format!("{id}.txt")],
+            locks: vec![],
+            acceptance: vec![],
+            checks: vec![],
+            risk: crate::orchestrator::Risk::Low,
+        };
+        let db = open_db(&root).unwrap();
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            agent_model: "haiku".into(),
+            parallelism: 3,
+            autonomy: crate::tasks::Autonomy::Bypass,
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        for (i, n) in ["a", "b", "c"].iter().enumerate() {
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+                params![id, n, i as i64, serde_json::to_string(&task(n)).unwrap()],
+            )
+            .unwrap();
+        }
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        let states = || -> Vec<(String, NodeState)> {
+            let db = open_db(&root).unwrap();
+            let mut s = db
+                .prepare("SELECT node_id, state FROM graph_nodes WHERE graph_id = ?1 ORDER BY position")
+                .unwrap();
+            s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        start(None, &root, id, &settings).unwrap();
+        let t0 = Instant::now();
+        while existing_runner(&root, id).is_none_or(|r| r.pids.lock().unwrap().len() < 3)
+            && t0.elapsed() < Duration::from_secs(120)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_secs(8));
+        let pids: Vec<u32> = existing_runner(&root, id)
+            .unwrap()
+            .pids
+            .lock()
+            .unwrap()
+            .values()
+            .copied()
+            .collect();
+        eprintln!("avant pause : {:?} / agents {pids:?}", states());
+        let paused_at = Instant::now();
+        pause(&root, id).unwrap();
+        // Agents arrêtés vite (pas d'attente de la fin de leur tour) ; nœuds prêts, pas bloqués.
+        while states().iter().any(|(_, s)| s.is_active()) && paused_at.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let stopped_in = paused_at.elapsed();
+        eprintln!("après pause ({stopped_in:?}) : {:?}", states());
+        // SAFETY: test d'existence.
+        assert!(
+            pids.iter().all(|p| unsafe { libc::kill(-(*p as i32), 0) } != 0),
+            "agents encore en vie"
+        );
+        assert!(states().iter().all(|(_, s)| *s == NodeState::Ready), "{:?}", states());
+        assert!(stopped_in < Duration::from_secs(20), "{stopped_in:?}");
+        start(None, &root, id, &settings).unwrap();
+        let t2 = Instant::now();
+        while !states().iter().all(|(_, s)| *s == NodeState::Merged) && t2.elapsed() < Duration::from_secs(600) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let interrupted: i64 = open_db(&root)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM turns WHERE graph_id = ?1 AND outcome = 'interrupted'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        eprintln!("fin : {:?} / tours interrompus {interrupted}", states());
+        assert!(states().iter().all(|(_, s)| *s == NodeState::Merged), "{:?}", states());
+        assert_eq!(interrupted, 3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Pause, fermeture d'IDEuh, réouverture puis reprise : les nœuds terminés ne repartent pas.
     #[test]
     #[ignore]
