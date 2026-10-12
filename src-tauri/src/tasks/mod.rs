@@ -689,7 +689,14 @@ mod tests {
             repair: true,
         };
         let mut seen = Vec::new();
-        let out = verify(&root, &t.id, &repair, &cfg, |g| seen.push(g.to_string())).unwrap();
+        // La file des vérifications est commune au processus : un autre test qui vérifie au même
+        // moment fait attendre celui-ci (étape `WAITING`), sans rapport avec les gates lancées.
+        let out = verify(&root, &t.id, &repair, &cfg, |g| {
+            if g != verify::WAITING {
+                seen.push(g.to_string())
+            }
+        })
+        .unwrap();
         assert_eq!(seen, ["présence"]);
         assert!(!out.passed && !out.skipped && out.attempts == 1);
         let msg = out.repair.unwrap();
