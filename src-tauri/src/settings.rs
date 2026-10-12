@@ -43,6 +43,8 @@ pub struct Appearance {
     pub language: Language,
     /// Coûts (équivalent API) et jetons affichés dans l'interface.
     pub show_costs: bool,
+    /// Ressources de la machine dans la barre de titre.
+    pub show_system: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -396,6 +398,7 @@ impl Default for Appearance {
             ui_font_size: 13,
             language: Language::Auto,
             show_costs: true,
+            show_system: true,
         }
     }
 }
@@ -549,6 +552,8 @@ ui_font_size = {ui_font_size}
 language = "{language}"
 # Coûts (équivalent API) et nombres de jetons dans l'interface ; false les masque partout
 show_costs = {show_costs}
+# Processeur et mémoire de la machine dans la barre de titre (et part des nœuds des graphes)
+show_system = {show_system}
 
 [editor]
 font_family = {font_family}
@@ -605,6 +610,16 @@ auto_repair = {auto_repair}
 max_attempts = {max_attempts}
 # Vérifications simultanées, toutes tâches confondues
 parallel_gates = {parallel_gates}
+# Tests un par un : toutes les vérifications passent dans une seule file (parallel_gates est
+# alors ignoré), et les agents des graphes ne lancent pas eux-mêmes les suites de tests
+serial_tests = {serial_tests}
+# Outils MCP (Blender, navigateur…) permis d'office aux agents des tâches
+allow_mcp = {allow_mcp}
+# Nouveaux graphes : modèle des agents et du Planner (alias ou identifiant complet), et
+# autonomie des agents ("auto" : bac à sable bubblewrap ; "edits" ; "bypass" : aucune restriction)
+agent_model = {agent_model}
+planner_model = {planner_model}
+autonomy = "{autonomy}"
 # Relecture par un second Claude en lecture seule, après des vérifications réussies :
 #   "off" = jamais, "manual" = à la demande, "advisory" = automatique, pour information,
 #   "blocking" = automatique, les points bloquants ou majeurs repartent à l'agent
@@ -660,6 +675,12 @@ disabled = [{plugins_disabled}]
 {lsp}"#,
         ui_font_size = s.appearance.ui_font_size,
         show_costs = s.appearance.show_costs,
+        show_system = s.appearance.show_system,
+        serial_tests = s.tasks.serial_tests,
+        allow_mcp = s.tasks.allow_mcp,
+        agent_model = q(&s.tasks.agent_model),
+        planner_model = q(&s.tasks.planner_model),
+        autonomy = s.tasks.autonomy.as_str(),
         language = match s.appearance.language {
             Language::Auto => "auto",
             Language::Fr => "fr",
@@ -876,6 +897,12 @@ mod tests {
         s.keys.insert("file.save".into(), "Ctrl+Alt+S".into());
         s.keys.insert("palette".into(), String::new());
         s.plugins.disabled = vec!["exemple".into()];
+        s.appearance.show_system = false;
+        s.tasks.serial_tests = false;
+        s.tasks.allow_mcp = false;
+        s.tasks.agent_model = "claude-opus-5-5".into();
+        s.tasks.planner_model = "sonnet".into();
+        s.tasks.autonomy = crate::tasks::Autonomy::Bypass;
         assert_eq!(parse(&render(&s)).unwrap(), s);
         for prompt in [
             "Une ligne",

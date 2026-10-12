@@ -510,6 +510,35 @@ export interface GatesConfig {
   fromFile: boolean;
 }
 
+export interface ProcUsage {
+  pid: number;
+  name: string;
+  /** Pourcentage d'un cœur (400 = quatre cœurs pleins). */
+  cpu: number;
+  mem: number;
+}
+
+export interface NodeUsage {
+  graphId: number;
+  nodeId: string;
+  cpu: number;
+  mem: number;
+  procs: number;
+  main: string;
+}
+
+export interface SystemStats {
+  cpu: number;
+  cores: number[];
+  memTotal: number;
+  memUsed: number;
+  swapTotal: number;
+  swapUsed: number;
+  load: [number, number, number];
+  top: ProcUsage[];
+  nodes: NodeUsage[];
+}
+
 export interface GateResult {
   name: string;
   command: string;
@@ -634,6 +663,12 @@ export const api = {
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
 
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
+  /** Ce qui tourne encore dans un onglet de projet (graphes, terminaux, sessions…). */
+  tabBusy: (label: string) => invoke<string[]>("tab_busy", { label }),
+  /** Ressources de la machine ; avec `root`, la part des nœuds en cours de ce projet. */
+  systemStats: (root: string | null) => invoke<SystemStats>("system_stats", { root }),
+  /** Logo d'un projet (data URL), s'il en a un. */
+  projectIcon: (path: string) => invoke<string | null>("project_icon", { path }),
   /** Ignore un chemin : `.gitignore` de la racine du dépôt, ou `.git/info/exclude` (`local`). */
   gitIgnorePath: (path: string, local: boolean) =>
     invoke<{ pattern: string; file: string; tracked: boolean }>("git_ignore_path", { path, local }),

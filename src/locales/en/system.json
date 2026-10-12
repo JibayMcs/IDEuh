@@ -1,0 +1,15 @@
+{
+  "title": "Machine resources",
+  "load": "load {a} · {b} · {c}",
+  "cpu_one": "CPU ({count} core)",
+  "cpu_other": "CPU ({count} cores)",
+  "core": "Core {n}",
+  "memory": "Memory",
+  "swap": "Swap",
+  "nodes": "Nodes of running graphs",
+  "nodeHint_one": "{count} process in its worktree (mostly {main})",
+  "nodeHint_other": "{count} processes in its worktree (mostly {main})",
+  "processes": "Processes",
+  "cpuShort": "CPU",
+  "memShort": "Mem."
+}

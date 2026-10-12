@@ -314,6 +314,13 @@ function PreferencesDialog() {
                   onChange={(e) => setDraft("appearance", "showCosts", e.currentTarget.checked)}
                 />
               </Row>
+              <Row label={t("prefs.appearance.showSystem")} hint={t("prefs.appearance.showSystemHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.appearance.showSystem}
+                  onChange={(e) => setDraft("appearance", "showSystem", e.currentTarget.checked)}
+                />
+              </Row>
             </Show>
 
             <Show when={section() === "editor"}>

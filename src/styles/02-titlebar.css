@@ -63,12 +63,18 @@
 .project-badge {
   display: inline-grid;
   place-items: center;
+  flex-shrink: 0;
   width: 20px;
   height: 20px;
   border-radius: 4px;
   font-size: 10px;
+  font-weight: 600;
   background: linear-gradient(135deg, #5f74e3, #a05ad6);
   color: white;
+}
+.project-logo {
+  object-fit: contain;
+  background: none;
 }
 .caret {
   color: var(--text-dim);

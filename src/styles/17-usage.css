@@ -110,3 +110,71 @@
   font: 11px var(--mono);
   user-select: text;
 }
+
+/* Ressources de la machine (barre de titre) */
+.sys-btn {
+  gap: 5px;
+}
+.sys-pct {
+  min-width: 30px;
+  text-align: right;
+}
+.sys-menu {
+  width: 420px;
+  max-height: 80vh;
+  overflow-y: auto;
+}
+.sys-cores {
+  display: flex;
+  gap: 2px;
+  height: 34px;
+  margin-top: 4px;
+}
+.sys-core {
+  position: relative;
+  flex: 1;
+  min-width: 3px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.sys-core-fill {
+  position: absolute;
+  inset: auto 0 0 0;
+  transition: height 0.4s ease;
+}
+.sys-core-fill.level-low {
+  background: var(--git-added);
+}
+.sys-core-fill.level-mid {
+  background: #e0a030;
+}
+.sys-core-fill.level-high {
+  background: var(--git-conflicted);
+}
+.sys-proc {
+  display: grid;
+  grid-template-columns: 1fr 64px 76px;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.sys-proc-head {
+  font-size: 10.5px;
+}
+.sys-proc-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sys-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sys-node {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.sys-node:hover {
+  background: var(--bg-hover);
+}

@@ -45,6 +45,8 @@
   "tabs": {
     "empty": "Home",
     "new": "New tab (project)",
-    "close": "Close the tab (terminals and sessions of this project)"
+    "close": "Close the tab (terminals and sessions of this project)",
+    "busyTitle": "Close the project?",
+    "busyConfirm": "This project still has work in progress:\n{list}\n\nThe tab's terminals and sessions will be stopped; graphs keep running in the background."
   }
 }

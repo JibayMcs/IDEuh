@@ -1,0 +1,352 @@
+//! Ressources de la machine (processeur, mémoire, processus), lues dans `/proc`, et leur part
+//! par nœud de graphe : un processus compte pour le nœud dont il occupe le worktree (agent,
+//! tests, build…). Un échantillon sert tous les appels d'un même instant (plusieurs onglets).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::AppHandle;
+
+use crate::error::{Result, blocking};
+
+/// Deux lectures plus rapprochées que ça renvoient le même échantillon.
+const FRESH: Duration = Duration::from_millis(1200);
+const TOP: usize = 12;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcUsage {
+    pub pid: u32,
+    pub name: String,
+    /// Pourcentage d'un cœur (400 % = quatre cœurs pleins).
+    pub cpu: f32,
+    /// Mémoire résidente, en octets.
+    pub mem: u64,
+    #[serde(skip)]
+    cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeUsage {
+    pub graph_id: i64,
+    pub node_id: String,
+    pub cpu: f32,
+    pub mem: u64,
+    pub procs: usize,
+    /// Processus le plus gourmand du nœud (`dotnet`, `claude`…).
+    pub main: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStats {
+    /// Processeur, toutes les unités (0-100).
+    pub cpu: f32,
+    pub cores: Vec<f32>,
+    pub mem_total: u64,
+    pub mem_used: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub load: [f32; 3],
+    /// Processus les plus gourmands en processeur.
+    pub top: Vec<ProcUsage>,
+    /// Part de chaque nœud en cours des graphes du projet demandé.
+    pub nodes: Vec<NodeUsage>,
+}
+
+struct Sample {
+    at: Instant,
+    cpu_times: Vec<(u64, u64)>,
+    proc_times: HashMap<u32, u64>,
+    stats: SystemStats,
+    procs: Vec<ProcUsage>,
+}
+
+static LAST: Mutex<Option<Arc<Sample>>> = Mutex::new(None);
+
+fn clock_ticks() -> f32 {
+    // SAFETY: simple lecture d'une constante du système.
+    let t = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if t > 0 { t as f32 } else { 100.0 }
+}
+
+fn page_size() -> u64 {
+    // SAFETY: simple lecture d'une constante du système.
+    let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if p > 0 { p as u64 } else { 4096 }
+}
+
+/// Temps (occupé, total) de chaque ligne `cpu` de `/proc/stat` : l'ensemble, puis chaque cœur.
+fn cpu_times(stat: &str) -> Vec<(u64, u64)> {
+    stat.lines()
+        .filter(|l| l.starts_with("cpu"))
+        .map(|l| {
+            let v: Vec<u64> = l.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+            let total: u64 = v.iter().take(8).sum();
+            let idle = v.get(3).copied().unwrap_or(0) + v.get(4).copied().unwrap_or(0);
+            (total.saturating_sub(idle), total)
+        })
+        .collect()
+}
+
+fn meminfo(text: &str) -> HashMap<String, u64> {
+    text.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            let kb: u64 = v.split_whitespace().next()?.parse().ok()?;
+            Some((k.to_string(), kb * 1024))
+        })
+        .collect()
+}
+
+/// Temps processeur cumulé d'un processus (utime + stime) depuis `/proc/<pid>/stat`.
+fn proc_ticks(stat: &str) -> Option<u64> {
+    // Le nom entre parenthèses peut contenir des espaces : on repart de la dernière `)`.
+    let rest = &stat[stat.rfind(')')? + 2..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
+}
+
+fn take_sample() -> Arc<Sample> {
+    let prev = LAST.lock().unwrap().clone();
+    let now = Instant::now();
+    let cpu_times = cpu_times(&std::fs::read_to_string("/proc/stat").unwrap_or_default());
+    let usage = |i: usize| -> f32 {
+        let Some(p) = prev.as_ref().and_then(|p| p.cpu_times.get(i).copied()) else {
+            return 0.0;
+        };
+        let (busy, total) = cpu_times.get(i).copied().unwrap_or((0, 0));
+        let dt = total.saturating_sub(p.1);
+        if dt == 0 {
+            0.0
+        } else {
+            busy.saturating_sub(p.0) as f32 * 100.0 / dt as f32
+        }
+    };
+    let cores = (1..cpu_times.len()).map(usage).collect();
+    let mem = meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
+    let get = |k: &str| mem.get(k).copied().unwrap_or(0);
+    let load: Vec<f32> = std::fs::read_to_string("/proc/loadavg")
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(3)
+        .filter_map(|x| x.parse().ok())
+        .collect();
+
+    let (ticks, page) = (clock_ticks(), page_size());
+    let elapsed = prev
+        .as_ref()
+        .map(|p| now.duration_since(p.at).as_secs_f32())
+        .unwrap_or(0.0);
+    let mut proc_times = HashMap::new();
+    let mut procs = Vec::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let dir = e.path();
+        let Some(t) = std::fs::read_to_string(dir.join("stat"))
+            .ok()
+            .and_then(|s| proc_ticks(&s))
+        else {
+            continue;
+        };
+        proc_times.insert(pid, t);
+        let cpu = match prev.as_ref().and_then(|p| p.proc_times.get(&pid)) {
+            Some(before) if elapsed > 0.0 => t.saturating_sub(*before) as f32 / ticks / elapsed * 100.0,
+            _ => 0.0,
+        };
+        let rss = std::fs::read_to_string(dir.join("statm"))
+            .ok()
+            .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .unwrap_or(0)
+            * page;
+        procs.push(ProcUsage {
+            pid,
+            name: std::fs::read_to_string(dir.join("comm"))
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            cpu,
+            mem: rss,
+            cwd: std::fs::read_link(dir.join("cwd")).ok(),
+        });
+    }
+    let mut top = procs.clone();
+    top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.mem.cmp(&a.mem)));
+    top.truncate(TOP);
+    let sample = Arc::new(Sample {
+        at: now,
+        stats: SystemStats {
+            cpu: usage(0),
+            cores,
+            mem_total: get("MemTotal"),
+            mem_used: get("MemTotal").saturating_sub(get("MemAvailable")),
+            swap_total: get("SwapTotal"),
+            swap_used: get("SwapTotal").saturating_sub(get("SwapFree")),
+            load: [
+                load.first().copied().unwrap_or(0.0),
+                load.get(1).copied().unwrap_or(0.0),
+                load.get(2).copied().unwrap_or(0.0),
+            ],
+            top,
+            nodes: vec![],
+        },
+        cpu_times,
+        proc_times,
+        procs,
+    });
+    *LAST.lock().unwrap() = Some(sample.clone());
+    sample
+}
+
+fn sample() -> Arc<Sample> {
+    if let Some(s) = LAST.lock().unwrap().clone()
+        && s.at.elapsed() < FRESH
+    {
+        return s;
+    }
+    take_sample()
+}
+
+/// Dossiers de travail des nœuds en cours des graphes d'un projet : worktree de la tâche d'un
+/// agent, worktree du run pour une vérification, des tests ou une commande.
+fn node_dirs(root: &Path) -> Vec<(PathBuf, i64, String)> {
+    let Ok(db) = crate::tasks::open_db(root) else {
+        return vec![];
+    };
+    let active: Vec<String> = crate::orchestrator::NodeState::ACTIVE
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect();
+    let sql = format!(
+        "SELECT n.graph_id, n.node_id, t.slug, n.spec FROM graph_nodes n
+         JOIN graphs g ON g.id = n.graph_id LEFT JOIN tasks t ON t.id = n.task_id
+         WHERE g.status IN ('running', 'paused') AND n.state IN ({})",
+        active.join(", ")
+    );
+    let Ok(mut stmt) = db.prepare(&sql) else { return vec![] };
+    let rows: Vec<(i64, String, Option<String>, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default();
+    let run = crate::integration::run_info(root)
+        .ok()
+        .flatten()
+        .map(|r| PathBuf::from(r.worktree));
+    rows.into_iter()
+        .filter_map(|(graph, node, slug, spec)| {
+            let agent = spec.contains("\"kind\":\"agent\"");
+            let dir = match slug {
+                Some(s) if agent => root.join(crate::tasks::WORKTREES_DIR).join(s),
+                _ => run.clone()?,
+            };
+            Some((dir, graph, node))
+        })
+        .collect()
+}
+
+fn node_usage(procs: &[ProcUsage], dirs: &[(PathBuf, i64, String)]) -> Vec<NodeUsage> {
+    let mut out: Vec<NodeUsage> = Vec::new();
+    for p in procs {
+        let Some(cwd) = &p.cwd else { continue };
+        // Le dossier le plus précis l'emporte (un worktree de tâche plutôt que la racine).
+        let Some((_, graph, node)) = dirs
+            .iter()
+            .filter(|(d, _, _)| cwd.starts_with(d))
+            .max_by_key(|(d, _, _)| d.as_os_str().len())
+        else {
+            continue;
+        };
+        let i = match out.iter().position(|u| u.graph_id == *graph && &u.node_id == node) {
+            Some(i) => i,
+            None => {
+                out.push(NodeUsage {
+                    graph_id: *graph,
+                    node_id: node.clone(),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let u = &mut out[i];
+        if u.main.is_empty() || p.cpu > procs.iter().find(|x| x.name == u.main).map_or(0.0, |x| x.cpu) {
+            u.main = p.name.clone();
+        }
+        u.cpu += p.cpu;
+        u.mem += p.mem;
+        u.procs += 1;
+    }
+    out
+}
+
+/// Ressources de la machine ; `root` : avec la part des nœuds en cours de ce projet.
+#[tauri::command]
+pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<SystemStats> {
+    let root = match root {
+        Some(r) => Some(crate::guard::check(&app, &r)?),
+        None => None,
+    };
+    blocking(move || {
+        let s = sample();
+        let mut stats = s.stats.clone();
+        if let Some(root) = root {
+            let dirs = node_dirs(&root);
+            if !dirs.is_empty() {
+                stats.nodes = node_usage(&s.procs, &dirs);
+            }
+        }
+        Ok(stats)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_proc_files() {
+        let stat = "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0\nintr 1";
+        assert_eq!(cpu_times(stat), [(200, 1000), (100, 500), (100, 500)]);
+        assert_eq!(proc_ticks("42 (mon (prog)) S 1 2 3 4 5 6 7 8 9 10 17 25 0 0"), Some(42));
+        let m = meminfo("MemTotal:       16000 kB\nMemAvailable:    4000 kB\n");
+        assert_eq!(m["MemTotal"], 16000 * 1024);
+    }
+
+    #[test]
+    fn attributes_processes_to_nodes() {
+        let p = |pid, cwd: &str, cpu| ProcUsage {
+            pid,
+            name: format!("p{pid}"),
+            cpu,
+            mem: 10,
+            cwd: Some(PathBuf::from(cwd)),
+        };
+        let procs = [
+            p(1, "/r/.agent-worktrees/a/src", 50.0),
+            p(2, "/r/.agent-worktrees/a", 150.0),
+            p(3, "/r", 10.0),
+        ];
+        let dirs = [(PathBuf::from("/r/.agent-worktrees/a"), 1, "t1".to_string())];
+        let u = node_usage(&procs, &dirs);
+        assert_eq!(u.len(), 1);
+        assert_eq!(
+            (u[0].cpu, u[0].mem, u[0].procs, u[0].main.as_str()),
+            (200.0, 20, 2, "p2")
+        );
+    }
+
+    #[test]
+    fn samples_this_machine() {
+        take_sample();
+        std::thread::sleep(Duration::from_millis(50));
+        let s = take_sample();
+        assert!(!s.stats.cores.is_empty() && s.stats.mem_total > 0);
+        assert!(s.procs.iter().any(|p| p.pid == std::process::id()));
+    }
+}

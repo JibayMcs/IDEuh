@@ -1,6 +1,9 @@
 // Onglets de projets : chaque onglet de la fenêtre est une vue web avec son propre projet
 // (voir tabs.rs). Ici : l'onglet de cette vue, la liste des onglets, et les actions.
 import { createRoot, createSignal } from "solid-js";
+import { createStore } from "solid-js/store";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { t } from "./i18n";
 import { listen } from "./events";
 import { api, type TabsInfo } from "./api";
 import { reportError, state } from "./store";
@@ -38,4 +41,37 @@ export async function openInTab(path: string) {
 
 export const newTab = () => void api.tabNew(null).catch(reportError);
 export const activateTab = (label: string) => void api.tabActivate(label).catch(reportError);
-export const closeTab = (label: string) => void api.tabClose(label).catch(reportError);
+/** Ferme un onglet, après confirmation si quelque chose y tourne encore. */
+export async function closeTab(label: string) {
+  const busy = await api.tabBusy(label).catch(() => [] as string[]);
+  if (busy.length) {
+    const ok = await ask(t("titlebar.tabs.busyConfirm", { list: busy.map((b) => `- ${b}`).join("\n") }), {
+      title: t("titlebar.tabs.busyTitle"),
+      kind: "warning",
+      okLabel: t("common.actions.close"),
+      cancelLabel: t("common.actions.cancel"),
+    });
+    if (!ok) return;
+  }
+  await api.tabClose(label).catch(reportError);
+}
+
+/** Couleur d'un projet, stable d'une session à l'autre (teinte tirée de son chemin). */
+export function projectColor(root: string): string {
+  let h = 0;
+  for (const c of root) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `hsl(${h % 360} 55% 46%)`;
+}
+
+const [icons, setIcons] = createRoot(() => createStore<Record<string, string | null>>({}));
+/** Logo du projet (chargé une fois), sinon `null`. */
+export function projectIcon(root: string): string | null {
+  if (!(root in icons)) {
+    setIcons(root, null);
+    void api.projectIcon(root).then(
+      (i) => setIcons(root, i),
+      () => {},
+    );
+  }
+  return icons[root];
+}

@@ -50,7 +50,26 @@ struct PtySession {
     /// processus qui ne lit plus son entrée ne bloque jamais le thread principal.
     input: std::sync::mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    pid: Option<u32>,
 }
+
+/// Nom du programme d'un processus (`/proc/<pid>/comm`).
+pub(crate) fn proc_name(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// Processus enfants directs.
+pub(crate) fn proc_children(pid: u32) -> Vec<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|p| p.parse().ok())
+        .collect()
+}
+
+const SHELLS: [&str; 6] = ["bash", "zsh", "fish", "sh", "dash", "nu"];
 
 #[derive(Default)]
 pub struct PtyManager {
@@ -64,6 +83,33 @@ impl PtyManager {
     /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
     pub fn own(&self, id: u32, label: &str) {
         self.owners.lock().unwrap().insert(id, label.to_string());
+    }
+
+    /// Ce qui tourne dans les terminaux d'un onglet : commande lancée dans un shell, ou
+    /// programme du terminal lui-même (session Claude…).
+    pub fn busy(&self, label: &str) -> Vec<String> {
+        let ids: Vec<u32> = self
+            .owners
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, l)| *l == label)
+            .map(|(id, _)| *id)
+            .collect();
+        let sessions = self.sessions.lock().unwrap();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(pid) = sessions.get(&id).and_then(|s| s.lock().ok()?.pid) else {
+                continue;
+            };
+            let Some(name) = proc_name(pid) else { continue };
+            if SHELLS.contains(&name.as_str()) {
+                out.extend(proc_children(pid).into_iter().filter_map(proc_name));
+            } else {
+                out.push(name);
+            }
+        }
+        out
     }
 
     /// Arrête les processus lancés par un onglet.
@@ -179,6 +225,7 @@ pub fn pty_spawn(
         }
     })?;
     let killer = child.clone_killer();
+    let pid = child.process_id();
 
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state.sessions.lock().unwrap().insert(
@@ -187,6 +234,7 @@ pub fn pty_spawn(
             master: pair.master,
             input,
             killer,
+            pid,
         })),
     );
 

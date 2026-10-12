@@ -67,6 +67,26 @@ fn existing_runner(root: &Path, id: i64) -> Option<Arc<Runner>> {
     RUNNERS.lock().unwrap().get(&(root.to_path_buf(), id)).cloned()
 }
 
+/// Graphes d'un projet qui tournent dans cette instance (titres).
+pub(crate) fn running_graphs(root: &Path) -> Vec<String> {
+    let ids: Vec<i64> = RUNNERS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|((r, _), run)| {
+            r == root && (run.scheduling.load(Ordering::SeqCst) || !run.active.lock().unwrap().is_empty())
+        })
+        .map(|((_, id), _)| *id)
+        .collect();
+    let Ok(db) = open_db(root) else { return vec![] };
+    ids.iter()
+        .filter_map(|id| {
+            db.query_row("SELECT title FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+                .ok()
+        })
+        .collect()
+}
+
 /// Libère l'exécution quand plus rien ne tourne.
 fn release(root: &Path, id: i64) {
     let mut runners = RUNNERS.lock().unwrap();
@@ -1147,6 +1167,142 @@ mod tests {
     }
 
     /// Même parcours sous Claude (modèle haiku, peu coûteux).
+    /// Pause, fermeture d'IDEuh, réouverture puis reprise : les nœuds terminés ne repartent pas.
+    #[test]
+    #[ignore]
+    fn resumes_after_restart_without_redoing_nodes() {
+        use crate::orchestrator::PlannedTask;
+        let root = std::env::temp_dir().join(format!("ideuh-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(root.join("README.md"), "x\n").unwrap();
+        // Gate lente : des nœuds attendent la file d'intégration à la fermeture.
+        std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            "[[gate]]\nname = \"lente\"\ncommand = \"sleep 3\"\n",
+        )
+        .unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let task = |id: &str| PlannedTask {
+            id: id.into(),
+            title: format!("Fichier {id}"),
+            goal: format!("Crée le fichier {id}.txt contenant le mot {id}, rien d'autre."),
+            kind: NodeKind::Agent,
+            command: None,
+            depends: vec![],
+            paths: vec![format!("{id}.txt")],
+            locks: vec![],
+            acceptance: vec![],
+            checks: vec![],
+            risk: crate::orchestrator::Risk::Low,
+        };
+        let db = open_db(&root).unwrap();
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            agent_model: "haiku".into(),
+            parallelism: 4,
+            autonomy: crate::tasks::Autonomy::Bypass,
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        let ids = ["a", "b", "c", "d", "e"];
+        for (i, n) in ids.iter().enumerate() {
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+                params![id, n, i as i64, serde_json::to_string(&task(n)).unwrap()],
+            )
+            .unwrap();
+        }
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        let states = || -> Vec<(String, NodeState)> {
+            let db = open_db(&root).unwrap();
+            let mut s = db
+                .prepare("SELECT node_id, state FROM graph_nodes WHERE graph_id = ?1 ORDER BY position")
+                .unwrap();
+            s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        let verifications = || -> i64 {
+            open_db(&root)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM verifications", [], |r| r.get(0))
+                .unwrap()
+        };
+        let turns = || -> Vec<(String, i64)> {
+            let db = open_db(&root).unwrap();
+            let mut s = db
+                .prepare("SELECT node_id, COUNT(*) FROM turns WHERE graph_id = ?1 AND kind = 'agent' GROUP BY node_id ORDER BY node_id")
+                .unwrap();
+            s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        start(None, &root, id, &settings).unwrap();
+        let t0 = Instant::now();
+        while states().iter().filter(|(_, s)| *s == NodeState::Merged).count() < 2
+            && t0.elapsed() < Duration::from_secs(600)
+        {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Pause, puis fermeture d'IDEuh pendant que des agents travaillent encore.
+        pause(&root, id).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        eprintln!("avant fermeture : {:?} / tours {:?}", states(), turns());
+        shutdown();
+        let t1 = Instant::now();
+        while existing_runner(&root, id).is_some_and(|r| !r.active.lock().unwrap().is_empty())
+            && t1.elapsed() < Duration::from_secs(60)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        RUNNERS.lock().unwrap().clear();
+        // Réouverture puis reprise.
+        recover(&root).unwrap();
+        let before = states();
+        let turns_before = turns();
+        let verified = verifications();
+        let queued = before.iter().filter(|(_, s)| *s == NodeState::Ready).count();
+        eprintln!("après réouverture : {before:?} / tours {turns_before:?}");
+        start(None, &root, id, &settings).unwrap();
+        let t2 = Instant::now();
+        while !states().iter().all(|(_, s)| *s == NodeState::Merged) && t2.elapsed() < Duration::from_secs(600) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let after = turns();
+        eprintln!(
+            "fin : {:?} / tours {after:?} / vérifications {verified} -> {} ({queued} nœuds repris)",
+            states(),
+            verifications()
+        );
+        for (node, state) in &before {
+            if *state == NodeState::Merged {
+                let count = |t: &[(String, i64)]| t.iter().find(|(n, _)| n == node).map_or(0, |x| x.1);
+                assert_eq!(count(&turns_before), count(&after), "nœud {node} relancé");
+            }
+        }
+        assert!(states().iter().all(|(_, s)| *s == NodeState::Merged), "{:?}", states());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     #[ignore]
     fn claude_agents_end_to_end() {

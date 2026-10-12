@@ -30,6 +30,7 @@ mod scheduler;
 mod search;
 mod settings;
 mod sql_enum;
+mod sysmon;
 mod tabs;
 mod tasks;
 mod templates;
@@ -94,6 +95,9 @@ pub fn run() {
             tabs::tabs_list,
             tabs::tab_new,
             tabs::tab_activate,
+            tabs::tab_busy,
+            sysmon::system_stats,
+            tabs::project_icon,
             tabs::tab_close,
             project::recent_projects,
             project::startup_project,

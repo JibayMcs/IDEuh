@@ -1752,3 +1752,23 @@
   font-weight: 500;
   color: var(--text);
 }
+
+/* Part du nœud dans les ressources de la machine (processus dans son worktree). */
+.graph-node-res {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+.graph-node-res.level-mid {
+  color: #e0a030;
+}
+.graph-node-res.level-high {
+  color: var(--git-conflicted);
+}
