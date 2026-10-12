@@ -753,7 +753,10 @@ mod tests {
         let joined = l.args.join(" ");
         assert!(joined.contains("--model sonnet"), "{joined}");
         assert!(joined.contains("--permission-mode auto"), "{joined}");
-        assert!(joined.contains("\"sandbox\""), "{joined}");
+        // Réglages (bac à sable compris) dans un fichier propre à la tâche, pas en JSON.
+        let file = &l.args[l.args.iter().position(|a| a == "--settings").unwrap() + 1];
+        assert!(file.ends_with(&format!("task-{}.json", t.id)), "{file}");
+        assert!(std::fs::read_to_string(file).unwrap().contains("\"sandbox\""));
         assert_eq!(l.args.last().unwrap(), "Fais quelque chose");
         assert!(!l.bypass);
         remove(&root, &t.id, true).unwrap();

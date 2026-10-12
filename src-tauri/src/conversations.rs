@@ -474,8 +474,8 @@ pub async fn conversation_launch(
         args.extend(["--mcp-config".to_string(), mcp]);
     }
     // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
-    if let Some(hooks) = crate::hooks::settings_json() {
-        args.extend(["--settings".to_string(), hooks]);
+    if let Some(hooks) = crate::hooks::settings_value() {
+        args.extend(["--settings".to_string(), crate::hooks::settings_arg("hooks", &hooks)]);
     }
     Ok(LaunchSpec {
         program: claude_program(&settings.claude.binary)?,
