@@ -1,7 +1,8 @@
 // Vue cinéma d'un graphe : l'usine pixel-art animée (scene.ts, render.ts) qui remplit la zone
 // du graphe, un HUD discret par-dessus (projet, graphe, avancement, durée, lignes, fichiers
-// récents) et le panneau du nœud choisi. Clic sur un ouvrier : sélection du nœud ; molette :
-// zoom ; glisser : déplacement ; double-clic : retour à la vue d'ensemble.
+// récents), les bulles d'activité des ouvriers actifs et le panneau du nœud choisi. Clic sur un
+// ouvrier : sélection du nœud ; molette : zoom ; glisser : déplacement ; double-clic : retour à
+// la vue d'ensemble. La caméra (camera.ts) ne laisse jamais voir le vide autour du sol.
 
 import { children, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { api, type GraphNode, type GraphStats, type NodeChanges } from "../../lib/api";
@@ -10,28 +11,26 @@ import { formatDuration } from "../../lib/format";
 import { MERGE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
 import { sectionOpen, setSectionOpen } from "../../lib/nodeView";
+import { nodeActivity } from "../../lib/orchestrator";
 import { isActiveTab, thisTab } from "../../lib/projectTabs";
 import { state } from "../../lib/store";
 import { nodeUsage, watchSystem } from "../../lib/sysmon";
-import { Eye, EyeOff, ExitFullscreen } from "../Icon";
-import { fitScale, render, screenToScene } from "./render";
+import { Eye, EyeOff, ExitFullscreen, MessageSquare, MessageSquareOff } from "../Icon";
+import { bubbleAlpha, type BubbleBox, drawBubble, layoutBubbles, shortActivity } from "./bubbles";
+import { clampView, fitView, panBy, toScene, type View, zoomAt, zoomStep } from "./camera";
+import { render } from "./render";
 import { buildScene, hitTest, type Scene } from "./scene";
 
 /** Environ 30 images par seconde : l'animation la plus vive en a 6. */
 const FRAME_MS = 1000 / 30;
-/** Échelle de la vue d'ensemble plafonnée (un graphe de deux nœuds n'a pas à remplir l'écran). */
-const MAX_FIT = 6;
-const MAX_SCALE = 16;
 /** Rafraîchissement des lignes modifiées et de la durée. */
 const STATS_EVERY = 8;
 const RECENT = 5;
 
-/** Placement de la scène dans le canvas, en pixels physiques. */
-interface Placement {
-  scale: number;
-  x: number;
-  y: number;
-}
+/** États dont l'ouvrier affiche sa dernière activité dans une bulle. */
+const TALKING = new Set(["running", "verifying", "repairing", "reviewing", "integrating"]);
+/** Taille du texte des bulles, en pixels CSS (indépendante du zoom). */
+const BUBBLE_FONT = 11;
 
 export default function CinemaView(props: {
   graphId: number;
@@ -69,27 +68,20 @@ export default function CinemaView(props: {
     ),
   );
 
-  // Vue d'ensemble tant que l'utilisateur n'a ni zoomé ni déplacé la scène.
-  let user: Placement | null = null;
+  // Vue d'ensemble (la scène remplit la vue) tant que l'utilisateur n'a ni zoomé ni déplacé la
+  // scène ; sa caméra est toujours ramenée dans les bornes (la scène peut changer de taille).
+  let user: View | null = null;
   const dpr = () => window.devicePixelRatio || 1;
-  const placement = (): Placement => {
-    if (user) return user;
-    const s = scene();
-    const scale = Math.min(MAX_FIT, fitScale(s, canvas.width, canvas.height));
-    return {
-      scale,
-      x: Math.round((canvas.width - s.width * scale) / 2),
-      y: Math.round((canvas.height - s.height * scale) / 2),
-    };
-  };
+  const viewSize = () => ({ width: canvas.width, height: canvas.height });
+  const placement = (): View => (user ? clampView(user, scene(), viewSize()) : fitView(scene(), viewSize()));
   /** Point d'un évènement souris en pixels physiques du canvas. */
   const at = (e: MouseEvent) => {
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * dpr(), y: (e.clientY - r.top) * dpr() };
   };
   const nodeAt = (e: MouseEvent) => {
-    const p = placement();
-    const { x, y } = screenToScene(at(e).x, at(e).y, { scale: p.scale, offsetX: p.x, offsetY: p.y });
+    const m = at(e);
+    const { x, y } = toScene(placement(), m.x, m.y);
     const id = hitTest(scene(), x, y);
     return id === MERGE ? null : id;
   };
@@ -109,14 +101,74 @@ export default function CinemaView(props: {
     ctx.restore();
   };
 
+  // Bulles : dernière activité connue de chaque ouvrier actif et l'instant où elle est apparue.
+  const bubbles = () => sectionOpen("cinema:bubbles", true);
+  const toggleBubbles = () => setSectionOpen("cinema:bubbles", !bubbles());
+  const said = new Map<string, { text: string; at: number }>();
+  let mono = "monospace";
+  const drawBubbles = (ctx: CanvasRenderingContext2D, s: Scene, v: View) => {
+    const d = dpr();
+    const now = Date.now() / 1000;
+    const fontPx = Math.round(BUBBLE_FONT * d);
+    const font = `${fontPx}px ${mono}`;
+    const u = Math.max(1, Math.round(1.5 * d));
+    const pad = 3 * u;
+    const boxes: BubbleBox[] = [];
+    const texts = new Map<string, { text: string; alpha: number }>();
+    ctx.font = font;
+    for (const st of s.stations) {
+      const raw = TALKING.has(st.state) ? nodeActivity(props.graphId, st.id) : undefined;
+      if (!raw) {
+        said.delete(st.id);
+        continue;
+      }
+      let last = said.get(st.id);
+      if (!last || last.text !== raw) said.set(st.id, (last = { text: raw, at: now }));
+      const alpha = bubbleAlpha(now - last.at);
+      // Ouvrier trop petit à l'écran : la bulle le couvrirait, elle est masquée.
+      if (alpha <= 0 || v.scale < 1.5 * d) continue;
+      const anchorX = v.x + (st.worker.x + 8) * v.scale;
+      const anchorY = v.y + st.worker.y * v.scale;
+      if (anchorX < 0 || anchorX > canvas.width || anchorY < 0 || anchorY > canvas.height) continue;
+      const text = shortActivity(raw);
+      const w = Math.ceil((ctx.measureText(text).width + 2 * pad) / u) * u;
+      const h = Math.ceil((fontPx + 2 * pad) / u) * u;
+      boxes.push({ id: st.id, anchorX, anchorY, w, h });
+      texts.set(st.id, { text, alpha });
+    }
+    for (const b of layoutBubbles(boxes, canvas.width, 3 * u, u)) {
+      const tx = texts.get(b.id)!;
+      drawBubble(ctx, b, tx.text, tx.alpha, u, font, pad);
+    }
+  };
+
   const [hover, setHover] = createSignal<string | null>(null);
+  // La scène est dessinée à sa taille dans un tampon, puis agrandie sans lissage : l'échelle
+  // peut ainsi être fractionnaire (cadrage qui remplit la vue) sans joints entre les pixels.
+  let buffer: HTMLCanvasElement | null = null;
   const draw = () => {
     const ctx = canvas.getContext("2d");
     if (!ctx || !canvas.width || !canvas.height) return;
+    const s = scene();
+    buffer ??= document.createElement("canvas");
+    if (buffer.width !== s.width || buffer.height !== s.height) {
+      buffer.width = s.width;
+      buffer.height = s.height;
+    }
+    const bctx = buffer.getContext("2d");
+    if (!bctx) return;
+    render(bctx, s, Date.now() / 1000 - base);
     const p = placement();
-    render(ctx, scene(), Date.now() / 1000 - base, { scale: p.scale, offsetX: p.x, offsetY: p.y });
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = p.scale < 1;
+    ctx.setTransform(p.scale, 0, 0, p.scale, p.x, p.y);
+    ctx.drawImage(buffer, 0, 0);
+    ctx.restore();
     outline(ctx, hover() !== props.selected ? hover() : null, "rgba(255, 255, 255, 0.35)");
     outline(ctx, props.selected, "#f5c542");
+    if (bubbles()) drawBubbles(ctx, s, p);
   };
 
   // Boucle d'animation, arrêtée quand l'onglet ou la fenêtre est caché.
@@ -143,9 +195,12 @@ export default function CinemaView(props: {
   onCleanup(() => cancelAnimationFrame(raf));
 
   onMount(() => {
+    mono = getComputedStyle(host).getPropertyValue("--mono").trim() || mono;
+    // Nouvelle taille (fenêtre, plein écran) : retour au cadrage qui remplit la vue.
     const ro = new ResizeObserver(() => {
       canvas.width = Math.round(host.clientWidth * dpr());
       canvas.height = Math.round(host.clientHeight * dpr());
+      user = null;
       draw();
     });
     ro.observe(host);
@@ -156,13 +211,11 @@ export default function CinemaView(props: {
     if ((e.target as HTMLElement).closest(".node-panel, .cinema-hud")) return;
     e.preventDefault();
     const p = placement();
-    const scale = Math.max(1, Math.min(MAX_SCALE, p.scale + (e.deltaY < 0 ? 1 : -1)));
+    const scale = zoomStep(p.scale, e.deltaY < 0 ? 1 : -1, scene(), viewSize());
     if (scale === p.scale) return;
-    // Le point sous le curseur reste en place.
+    // Le point sous le curseur reste en place (autant que les bornes le permettent).
     const m = at(e);
-    const sx = (m.x - p.x) / p.scale;
-    const sy = (m.y - p.y) / p.scale;
-    user = { scale, x: Math.round(m.x - sx * scale), y: Math.round(m.y - sy * scale) };
+    user = zoomAt(p, m.x, m.y, scale, scene(), viewSize());
   };
 
   const onPointerDown = (e: PointerEvent) => {
@@ -174,7 +227,7 @@ export default function CinemaView(props: {
       const dy = ev.clientY - start.y;
       if (!moved && Math.hypot(dx, dy) < 4) return;
       moved = true;
-      user = { ...start.p, x: Math.round(start.p.x + dx * dpr()), y: Math.round(start.p.y + dy * dpr()) };
+      user = panBy(start.p, dx * dpr(), dy * dpr(), scene(), viewSize());
     };
     const up = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", move);
@@ -201,6 +254,9 @@ export default function CinemaView(props: {
     } else if (e.key === "h" || e.key === "H") {
       e.preventDefault();
       toggleHud();
+    } else if (e.key === "b" || e.key === "B") {
+      e.preventDefault();
+      toggleBubbles();
     }
   };
   window.addEventListener("keydown", onKey);
@@ -289,6 +345,13 @@ export default function CinemaView(props: {
           onClick={toggleHud}
         >
           {hud() ? <EyeOff /> : <Eye />}
+        </button>
+        <button
+          class="icon-btn"
+          title={t(bubbles() ? "orchestrator.cinema.hideBubbles" : "orchestrator.cinema.showBubbles")}
+          onClick={toggleBubbles}
+        >
+          {bubbles() ? <MessageSquareOff /> : <MessageSquare />}
         </button>
         <Show when={props.fullscreen}>
           <button class="icon-btn" title={t("orchestrator.cinema.exitFullscreen")} onClick={props.onExitFullscreen}>
