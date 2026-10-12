@@ -351,5 +351,19 @@
     "totalHint": "Cost of all the graphs in the list (API equivalent)"
   },
   "deleteCleanup": "Delete, with its worktrees",
-  "deleteCleanupConfirm": "Delete the graph “{title}” along with its tasks' worktrees and branches? Unintegrated work is lost."
+  "deleteCleanupConfirm": "Delete the graph “{title}” along with its tasks' worktrees and branches? Unintegrated work is lost.",
+  "look": {
+    "title": "Layout",
+    "hint": "Graph direction, link shape, spacing",
+    "current": "current",
+    "horizontal": "Left to right",
+    "vertical": "Top to bottom",
+    "curve": "Curved links",
+    "step": "Right-angle links",
+    "normal": "Normal spacing",
+    "wide": "Wide spacing",
+    "fitCards": "Fit cards",
+    "fitCardsHint": "Each card sized to its content: full title, badges (media, resources)"
+  },
+  "runShort": "Run"
 }
