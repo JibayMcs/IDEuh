@@ -993,10 +993,14 @@ fn git_paths_args(workdir: &Path, args: &[&str], paths: &[String]) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Canonicalize;
 
     fn repo() -> (PathBuf, Repository) {
         let tmp = std::env::temp_dir().join(format!("ideuh-gitcli-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
+        // Forme longue du dossier temporaire (sous Windows, il peut être en 8.3 : RUNNER~1), comme
+        // la racine d'un projet ouvert dans IDEuh.
+        let tmp = tmp.canonical().unwrap();
         let repo = Repository::init(&tmp).unwrap();
         let mut cfg = repo.config().unwrap();
         cfg.set_str("user.name", "Test").unwrap();

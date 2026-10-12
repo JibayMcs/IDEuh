@@ -50,10 +50,10 @@ Différences avec Linux (tout est isolé dans `src-tauri/src/platform.rs` et `sr
 
 ```bash
 npm run release 0.2.0     # version mise à jour partout, commit « Version 0.2.0 » et tag v0.2.0
-git push --follow-tags    # la CI construit l'AppImage et la publie dans les Releases
+git push --follow-tags    # la CI construit l'AppImage et l'installateur Windows, et les publie dans les Releases
 ```
 
-La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne et tourne aussi sur les distributions récentes. Elle refuse un tag qui ne correspond pas à la version de l'application, et publie `IDEuh-<version>-x86_64.AppImage` avec `SHA256SUMS`, notes générées depuis les commits. Lancée à la main depuis l'onglet Actions, elle construit seulement l'AppImage (artefact du run), sans rien publier.
+La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne et tourne aussi sur les distributions récentes. Elle refuse un tag qui ne correspond pas à la version de l'application, et publie `IDEuh-<version>-x86_64.AppImage` avec `SHA256SUMS`, notes générées depuis les commits. En parallèle, un job Windows construit l'installateur `IDEuh-<version>-x64-setup.exe` (NSIS, par utilisateur), ajouté à la même release avec son empreinte dans `SHA256SUMS`. Lancée à la main depuis l'onglet Actions, elle construit seulement l'AppImage et l'installateur (artefacts du run), sans rien publier.
 
 ## Vérifications
 

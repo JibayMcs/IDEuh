@@ -202,6 +202,7 @@ pub fn paths_exist(paths: Vec<String>, app: AppHandle) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Canonicalize;
 
     #[test]
     fn detects_binary() {
@@ -250,6 +251,9 @@ mod tests {
     fn dir_only_ignore_patterns() {
         let tmp = std::env::temp_dir().join(format!("ideuh-ign-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(tmp.join("build")).unwrap();
+        // Forme longue du dossier temporaire (sous Windows, il peut être en 8.3 : RUNNER~1), comme
+        // la racine d'un projet ouvert dans IDEuh.
+        let tmp = tmp.canonical().unwrap();
         git2::Repository::init(&tmp).unwrap();
         std::fs::write(tmp.join(".gitignore"), "build/\n").unwrap();
         let list = list_dir(&tmp).unwrap();

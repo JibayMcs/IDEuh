@@ -718,6 +718,9 @@ mod tests {
     fn status_of_fresh_repo() {
         let tmp = std::env::temp_dir().join(format!("ideuh-git-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
+        // Forme longue du dossier temporaire (sous Windows, il peut être en 8.3 : RUNNER~1), comme
+        // la racine d'un projet ouvert dans IDEuh.
+        let tmp = tmp.canonical().unwrap();
         let repo = Repository::init(&tmp).unwrap();
         std::fs::write(tmp.join("a.txt"), "1").unwrap();
 
