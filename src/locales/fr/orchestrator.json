@@ -379,6 +379,8 @@
     "exitFullscreen": "Quitter le plein écran (Échap)",
     "showHud": "Afficher les informations (H)",
     "hideHud": "Masquer les informations (H)",
+    "showBubbles": "Afficher les bulles d'activité des agents (B)",
+    "hideBubbles": "Masquer les bulles d'activité des agents (B)",
     "progress": "{merged}/{total} intégrées",
     "durationHint": "Temps d'exécution du graphe, pauses exclues",
     "lines": "lignes",

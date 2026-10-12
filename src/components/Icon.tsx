@@ -76,6 +76,8 @@ import ClapperboardSvg from "lucide-solid/icons/clapperboard";
 import FullscreenSvg from "lucide-solid/icons/fullscreen";
 import ExitFullscreenSvg from "lucide-solid/icons/minimize";
 import EyeOffSvg from "lucide-solid/icons/eye-off";
+import MessageSquareSvg from "lucide-solid/icons/message-square";
+import MessageSquareOffSvg from "lucide-solid/icons/message-square-off";
 
 export interface IconProps {
   /** Côté en pixels (14 par défaut, comme le texte de l'interface). */
@@ -161,3 +163,5 @@ export const Clapperboard = icon(ClapperboardSvg);
 export const Fullscreen = icon(FullscreenSvg);
 export const ExitFullscreen = icon(ExitFullscreenSvg);
 export const EyeOff = icon(EyeOffSvg);
+export const MessageSquare = icon(MessageSquareSvg);
+export const MessageSquareOff = icon(MessageSquareOffSvg);
