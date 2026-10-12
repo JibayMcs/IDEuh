@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { GraphNode } from "../../lib/api";
 import { t } from "../../lib/i18n";
+import { decisionActions, hasReport, type NodeActionId } from "../../lib/nodeActions";
 import { defaultChoice, fixMode, fixRequest, type FindingChoice } from "../../lib/nodeFix";
 import { fixNode, instructNode, nodeAction, resetNode } from "../../lib/orchestrator";
 import { state } from "../../lib/store";
@@ -75,12 +76,11 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
   const blocked = () => n().state === "blocked";
   const failed = () => n().state === "failed";
   const kind = () => n().kind;
-  const report = () => ["check", "test", "shell"].includes(kind()) && blocked();
   const request = () => fixRequest(store.choices, store.reasons, instruction());
-  const mode = () => fixMode(request(), report());
-  const canFix = () =>
-    (blocked() && ["review", "check", "test", "shell", "approval"].includes(kind())) ||
-    (failed() && kind() !== "agent");
+  const mode = () => fixMode(request(), hasReport(n()));
+  // Règles partagées avec la bulle des ouvriers de la vue Cinéma (lib/nodeActions).
+  const actions = () => new Set(decisionActions(n(), { run: !!state.run }));
+  const has = (a: NodeActionId) => actions().has(a);
 
   const run = async (action: () => Promise<boolean>) => {
     setBusy(true);
@@ -129,7 +129,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
           setReason={(i, r) => setStore("reasons", i, r)}
         />
       </Show>
-      <Show when={canFix() || (blocked() && kind() === "agent")}>
+      <Show when={has("fix") || has("instruct")}>
         <textarea
           class="node-instruction"
           rows={3}
@@ -145,7 +145,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
         />
       </Show>
       <div class="verify-actions">
-        <Show when={canFix()}>
+        <Show when={has("fix")}>
           <button
             class="primary"
             disabled={busy() || mode() === "none"}
@@ -159,7 +159,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
                 : t("orchestrator.fix.fix")}
           </button>
         </Show>
-        <Show when={blocked() && kind() === "agent"}>
+        <Show when={has("instruct")}>
           <button
             class="primary"
             disabled={busy() || !instruction().trim()}
@@ -169,18 +169,18 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
             {t("orchestrator.fix.send")}
           </button>
         </Show>
-        <Show when={blocked() && kind() === "human"}>
+        <Show when={has("done")}>
           <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
             {t("orchestrator.node.done")}
           </button>
         </Show>
-        <Show when={blocked() && kind() === "approval"}>
+        <Show when={has("approve")}>
           <button onClick={() => void nodeAction(props.graph, n().id, "done")}>{t("orchestrator.node.approve")}</button>
-          <Show when={state.run}>
-            <button onClick={openRunReview}>{t("orchestrator.node.seeChanges")}</button>
-          </Show>
         </Show>
-        <Show when={(blocked() && !["human", "approval"].includes(kind())) || failed()}>
+        <Show when={has("seeChanges")}>
+          <button onClick={openRunReview}>{t("orchestrator.node.seeChanges")}</button>
+        </Show>
+        <Show when={has("retry")}>
           <button
             onClick={() => void nodeAction(props.graph, n().id, "retry")}
             title={kind() === "agent" ? t("orchestrator.node.recheckHint") : t("orchestrator.node.retryHint")}
@@ -188,19 +188,21 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
             {kind() === "agent" ? t("orchestrator.node.recheck") : t("orchestrator.node.retry")}
           </button>
         </Show>
-        <Show when={kind() === "agent" && n().taskId}>
+        <Show when={has("reset")}>
           <button onClick={() => void resetNode(props.graph, n().id)} title={t("orchestrator.node.resetHint")}>
             {t("orchestrator.node.reset")}
           </button>
         </Show>
-        <Show when={blocked() && !["human", "approval"].includes(kind())}>
+        <Show when={has("markDone")}>
           <button onClick={() => void nodeAction(props.graph, n().id, "done")} title={t("orchestrator.node.doneHint")}>
             {t("orchestrator.node.markDone")}
           </button>
         </Show>
-        <button onClick={() => void nodeAction(props.graph, n().id, "skip")} title={t("orchestrator.node.skipHint")}>
-          {t("orchestrator.node.skip")}
-        </button>
+        <Show when={has("skip")}>
+          <button onClick={() => void nodeAction(props.graph, n().id, "skip")} title={t("orchestrator.node.skipHint")}>
+            {t("orchestrator.node.skip")}
+          </button>
+        </Show>
       </div>
     </Show>
   );

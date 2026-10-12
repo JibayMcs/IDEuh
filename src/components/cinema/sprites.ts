@@ -585,6 +585,47 @@ function counter(ctx: Ctx, x: number, y: number, step: number, on: boolean, appr
   }
 }
 
+/** Écran des postes qui en ont un, relatif au coin du poste : la dernière capture du nœud s'y
+ *  affiche, réduite à cette résolution. */
+export const SCREENS: Partial<Record<NodeKind, { x: number; y: number; w: number; h: number }>> = {
+  agent: { x: 13, y: 3, w: 22, h: 12 },
+  shell: { x: 28, y: 6, w: 15, h: 10 },
+};
+
+/**
+ * Capture (déjà réduite à la taille de l'écran) sur l'écran du poste en (`x`, `y`), avec un
+ * reflet et des lignes de balayage ; `fresh` : petit voyant qui clignote sur le cadre tant que
+ * la capture n'a pas été regardée.
+ */
+export function drawScreenCapture(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  kind: NodeKind,
+  image: CanvasImageSource,
+  fresh: boolean,
+  step: number,
+  dim = false,
+) {
+  const s = SCREENS[kind];
+  if (!s) return;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (dim) ctx.globalAlpha = 0.45;
+  ctx.drawImage(image, x + s.x, y + s.y, s.w, s.h);
+  ctx.globalAlpha = dim ? 0.1 : 0.18;
+  for (let j = 1; j < s.h; j += 2) px(ctx, x + s.x, y + s.y + j, s.w, 1, PALETTE.outline);
+  ctx.globalAlpha = dim ? 0.15 : 0.3;
+  px(ctx, x + s.x, y + s.y, 3, 1, PALETTE.white);
+  px(ctx, x + s.x, y + s.y + 1, 1, 2, PALETTE.white);
+  ctx.restore();
+  if (fresh) {
+    // Voyant posé sur le coin haut droit du cadre.
+    px(ctx, x + s.x + s.w - 1, y + s.y - 2, 3, 3, PALETTE.outline);
+    px(ctx, x + s.x + s.w, y + s.y - 1, 1, 1, step % 2 ? PALETTE.yellow : PALETTE.claude);
+  }
+}
+
 /** Poste d'un nœud selon son kind (48 × 32), voyant en haut à droite. `step` : image
  *  d'animation de la machine. */
 export function drawMachine(ctx: Ctx, x: number, y: number, kind: NodeKind, step: number, opts: MachineOptions) {
