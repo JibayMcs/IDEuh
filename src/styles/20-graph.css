@@ -1878,3 +1878,126 @@
 .graph-edges .file-arrow {
   fill: var(--warning);
 }
+
+/* ---------------------------------------------------------------------------
+   Vue Cinéma : usine animée, HUD discret, plein écran
+   --------------------------------------------------------------------------- */
+.cinema-view {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: #11131a;
+}
+.cinema-view.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+.cinema-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  cursor: grab;
+  touch-action: none;
+}
+.cinema-canvas:active {
+  cursor: grabbing;
+}
+.cinema-canvas.pointing {
+  cursor: pointer;
+}
+.cinema-hud {
+  position: absolute;
+  z-index: 2;
+  max-width: min(420px, 45%);
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(10, 12, 20, 0.62);
+  color: #e6e8ef;
+  font-size: 11px;
+  line-height: 1.45;
+  pointer-events: none;
+  user-select: none;
+}
+.cinema-hud-top {
+  top: 10px;
+  left: 10px;
+}
+.cinema-hud-bottom {
+  bottom: 10px;
+  left: 10px;
+}
+.cinema-hud-title {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.cinema-hud-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cinema-hud-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cinema-hud-dim,
+.cinema-hud-sep {
+  color: rgba(230, 232, 239, 0.6);
+}
+.cinema-add {
+  color: #7ed491;
+}
+.cinema-del {
+  color: #f08a8a;
+}
+.cinema-hud-file {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.cinema-hud-path {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cinema-hud-file .cinema-hud-dim {
+  flex-shrink: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cinema-controls {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(10, 12, 20, 0.5);
+  color: #e6e8ef;
+}
+.cinema-controls .icon-btn {
+  color: inherit;
+}
+.cinema-panel {
+  position: absolute;
+  z-index: 4;
+  top: 44px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: flex-start;
+  pointer-events: none;
+}
+.cinema-panel > * {
+  pointer-events: auto;
+}
