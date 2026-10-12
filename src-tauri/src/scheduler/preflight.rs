@@ -142,8 +142,16 @@ fn missing_program(root: &Path, gate: &Gate) -> Option<String> {
 }
 
 /// Un chemin du projet sera présent dans les worktrees : copié, repris en liens physiques ou
-/// produit par `setup` (supposé), ou `vendor` repris d'office sans configuration.
+/// produit par `setup` (supposé), ou repris d'office : `node_modules` (toujours, tant que le
+/// verrou du gestionnaire de paquets est identique, voir `prepare_dependencies`) et `vendor`
+/// sans configuration.
 fn prepared(root: &Path, rel: &Path) -> bool {
+    let npm_lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"]
+        .iter()
+        .any(|l| root.join(l).is_file());
+    if rel.starts_with("node_modules") && npm_lock {
+        return true;
+    }
     match crate::tasks::setup::load(root) {
         Ok(Some(c)) => {
             !c.setup.trim().is_empty()
@@ -196,6 +204,13 @@ mod tests {
         );
         std::fs::write(root.join("composer.lock"), "{}").unwrap();
         assert!(missing_program(&root, &gate("vendor/bin/phpunit")).is_none());
+        // node_modules : repris d'office tant qu'un verrou npm existe.
+        std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+        std::fs::write(root.join("node_modules/.bin/tsc"), "").unwrap();
+        std::fs::write(root.join(".gitignore"), "/vendor/\n/node_modules/\n").unwrap();
+        assert!(missing_program(&root, &gate("./node_modules/.bin/tsc")).is_some());
+        std::fs::write(root.join("package-lock.json"), "{}").unwrap();
+        assert!(missing_program(&root, &gate("./node_modules/.bin/tsc")).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
