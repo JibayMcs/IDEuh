@@ -18,10 +18,10 @@ describe("fichiers partagés", () => {
       { id: "a4", depends: [], locks: [sh("routes/web.php")] },
     ]);
     expect(links).toEqual([
-      { a: "a1", b: "a2", patterns: ["routes/web.php"] },
-      { a: "a1", b: "a4", patterns: ["routes/web.php"] },
-      { a: "a2", b: "a3", patterns: ["routes/web.php"] },
-      { a: "a3", b: "a4", patterns: ["routes/web.php"] },
+      { a: "a1", b: "a2", patterns: ["routes/web.php"], dir: "ab" },
+      { a: "a1", b: "a4", patterns: ["routes/web.php"], dir: "ab" },
+      { a: "a2", b: "a3", patterns: ["routes/web.php"], dir: "ba" },
+      { a: "a3", b: "a4", patterns: ["routes/web.php"], dir: "ab" },
     ]);
   });
 });

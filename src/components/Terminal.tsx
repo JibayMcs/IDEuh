@@ -93,6 +93,12 @@ function loadWebgl(term: XTerm): WebglAddon | null {
   }
 }
 
+/** Un terminal caché depuis ce délai est déchargé (rechargé à l'affichage). */
+const UNLOAD_AFTER = 2 * 60_000;
+/** Sortie gardée pour le rechargement : bornée, la fin seulement. */
+const BACKLOG_MAX = 2_000_000;
+const BACKLOG_KEEP = 1_500_000;
+
 export default function Terminal(props: TerminalProps) {
   let host!: HTMLDivElement;
   let term: XTerm;
@@ -103,6 +109,14 @@ export default function Terminal(props: TerminalProps) {
   let started = false;
   let spawnedAt = 0;
   let disposed = false;
+  /** xterm créé : un terminal resté caché un moment est déchargé (sa mémoire et son DOM
+   *  libérés), son processus continue. */
+  let loaded = false;
+  /** Fin de la sortie brute du processus, rejouée au rechargement. */
+  let backlog = "";
+  let unloadTimer: number | undefined;
+  /** Accent en cours de composition (ibus) : la zone de saisie ne doit pas être touchée. */
+  let composing = false;
   /** Taille connue du PTY : xterm peut changer de taille pendant le lancement (attente du
    *  backend), et un programme plein écran comme Claude qui se croit dans une autre taille
    *  redessine au mauvais endroit (lignes dupliquées, texte mélangé à chaque frappe). */
@@ -131,13 +145,13 @@ export default function Terminal(props: TerminalProps) {
         },
         (ev) => {
           if (ev.event === "output") {
-            term.write(ev.data);
+            output(ev.data);
           } else {
             ptyId = null;
             exited = true;
             const code = ev.data.code;
             const message = code != null ? t("terminal.exitedCode", { code }) : t("terminal.exited");
-            term.write(`\r\n\x1b[90m${message}\x1b[0m\r\n`);
+            output(`\r\n\x1b[90m${message}\x1b[0m\r\n`);
             props.onExit?.(code);
           }
         },
@@ -154,12 +168,24 @@ export default function Terminal(props: TerminalProps) {
       syncPtySize();
     } catch (e) {
       exited = true;
-      term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n\x1b[90m${t("terminal.retry")}\x1b[0m\r\n`);
+      output(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n\x1b[90m${t("terminal.retry")}\x1b[0m\r\n`);
       reportError(e);
     }
   }
 
+  /** Sortie du processus : affichée si le terminal est chargé, toujours gardée (bornée). */
+  function output(data: string) {
+    backlog += data;
+    if (backlog.length > BACKLOG_MAX) {
+      // Coupe à une fin de ligne : le rejeu ne commence pas au milieu d'une séquence.
+      const cut = backlog.indexOf("\n", backlog.length - BACKLOG_KEEP);
+      backlog = backlog.slice(cut < 0 ? backlog.length - BACKLOG_KEEP : cut + 1);
+    }
+    if (loaded) term.write(data);
+  }
+
   function syncPtySize() {
+    if (!loaded) return;
     const size = `${term.cols}x${term.rows}`;
     if (ptyId != null && size !== ptySize) {
       ptySize = size;
@@ -169,13 +195,13 @@ export default function Terminal(props: TerminalProps) {
 
   function fitNow() {
     // Un panneau masqué (display: none) a une taille nulle : rien à ajuster.
-    if (!host.offsetWidth || !host.offsetHeight) return;
+    if (!loaded || !host.offsetWidth || !host.offsetHeight) return;
     fit.fit();
     syncPtySize();
     // Le rendu WebGL vide son canevas au redimensionnement (ou quand le panneau change de
     // zone) et n'attend que la prochaine sortie pour redessiner : on force le rendu.
     // Après le redimensionnement du canevas, qui a lieu à l'image suivante.
-    requestAnimationFrame(() => requestAnimationFrame(() => !disposed && term.refresh(0, term.rows - 1)));
+    requestAnimationFrame(() => requestAnimationFrame(() => !disposed && loaded && term.refresh(0, term.rows - 1)));
   }
 
   /**
@@ -199,7 +225,8 @@ export default function Terminal(props: TerminalProps) {
     });
   });
 
-  function init() {
+  /** Crée xterm dans l'hôte, avec ses raccourcis et sa saisie. */
+  function createTerm() {
     term = new XTerm({
       theme: effectiveTheme() === "light" ? lightTheme : darkTheme,
       fontFamily: monoFontStack(),
@@ -214,64 +241,14 @@ export default function Terminal(props: TerminalProps) {
     term.loadAddon(fit);
     term.open(host);
     if (settings.terminal.webglRenderer) webgl = loadWebgl(term);
+    loaded = true;
 
-    const blink = (on: boolean) => () => (term.options.cursorBlink = on);
-    const [onFocus, onBlur] = [blink(true), blink(false)];
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
-    onCleanup(() => {
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
+    // La zone de saisie cachée de xterm garde tout ce qui est tapé (WebKitGTK) : vidée après
+    // chaque frappe, sinon elle grossit sans fin et chaque saisie ralentit.
+    const area = term.textarea;
+    area?.addEventListener("input", () => {
+      if (!composing) setTimeout(() => !composing && area.value && (area.value = ""), 0);
     });
-
-    // Réglages appliqués à chaud.
-    createEffect(
-      on(
-        () => [effectiveTheme(), monoFontStack(), settings.terminal.fontSize, settings.terminal.scrollback] as const,
-        ([theme, fontFamily, fontSize, scrollback]) => {
-          term.options.theme = theme === "light" ? lightTheme : darkTheme;
-          term.options.fontFamily = fontFamily;
-          term.options.fontSize = fontSize;
-          term.options.scrollback = scrollback;
-          fitNow();
-          // Le rendu WebGL ne repeint qu'à la prochaine sortie : on force pour le changement de thème.
-          term.refresh(0, term.rows - 1);
-        },
-        { defer: true },
-      ),
-    );
-    createEffect(
-      on(
-        () => settings.terminal.webglRenderer,
-        (enabled) => {
-          if (enabled && !webgl) webgl = loadWebgl(term);
-          if (!enabled && webgl) {
-            webgl.dispose();
-            webgl = null;
-          }
-        },
-        { defer: true },
-      ),
-    );
-
-    // Touches mortes (^ puis e) avec ibus sous WebKitGTK : la composition se termine sans
-    // avoir commencé (pas de `compositionstart`). xterm relit alors sa zone de saisie depuis
-    // une position périmée (à la fin de composition comme à la touche 229) et envoie des
-    // caractères tapés plus tôt : « êé ê » pour « ê ». Dans ce cas, xterm ne voit ni la
-    // touche ni la fin de composition, et seul le caractère composé part.
-    let composing = false;
-    host.addEventListener("compositionstart", () => (composing = true), true);
-    host.addEventListener(
-      "compositionend",
-      (e) => {
-        const started = composing;
-        composing = false;
-        if (started) return;
-        e.stopPropagation();
-        if (e.data) term.input(e.data, true);
-      },
-      true,
-    );
 
     // Copier/coller façon terminal Linux : Ctrl+Maj+C / Ctrl+Maj+V. Fichiers copiés et images
     // sont collés par leur chemin (Claude Code joint alors l'image au message).
@@ -294,6 +271,7 @@ export default function Terminal(props: TerminalProps) {
       if (exited) {
         if (data === "\r") {
           term.reset();
+          backlog = "";
           void start();
         }
         return;
@@ -303,12 +281,75 @@ export default function Terminal(props: TerminalProps) {
       if ((data === "\x1b[I" || data === "\x1b[O") && Date.now() - spawnedAt < 1500) return;
       if (ptyId != null) void api.ptyWrite(ptyId, data);
     });
+  }
+
+  function init() {
+    createTerm();
+
+    const blink = (on: boolean) => () => loaded && (term.options.cursorBlink = on);
+    const [onFocus, onBlur] = [blink(true), blink(false)];
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    onCleanup(() => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    });
+
+    // Réglages appliqués à chaud.
+    createEffect(
+      on(
+        () => [effectiveTheme(), monoFontStack(), settings.terminal.fontSize, settings.terminal.scrollback] as const,
+        ([theme, fontFamily, fontSize, scrollback]) => {
+          if (!loaded) return;
+          term.options.theme = theme === "light" ? lightTheme : darkTheme;
+          term.options.fontFamily = fontFamily;
+          term.options.fontSize = fontSize;
+          term.options.scrollback = scrollback;
+          fitNow();
+          // Le rendu WebGL ne repeint qu'à la prochaine sortie : on force pour le changement de thème.
+          term.refresh(0, term.rows - 1);
+        },
+        { defer: true },
+      ),
+    );
+    createEffect(
+      on(
+        () => settings.terminal.webglRenderer,
+        (enabled) => {
+          if (!loaded) return;
+          if (enabled && !webgl) webgl = loadWebgl(term);
+          if (!enabled && webgl) {
+            webgl.dispose();
+            webgl = null;
+          }
+        },
+        { defer: true },
+      ),
+    );
+
+    // Touches mortes (^ puis e) avec ibus sous WebKitGTK : la composition se termine sans
+    // avoir commencé (pas de `compositionstart`). xterm relit alors sa zone de saisie depuis
+    // une position périmée (à la fin de composition comme à la touche 229) et envoie des
+    // caractères tapés plus tôt : « êé ê » pour « ê ». Dans ce cas, xterm ne voit ni la
+    // touche ni la fin de composition, et seul le caractère composé part.
+    host.addEventListener("compositionstart", () => (composing = true), true);
+    host.addEventListener(
+      "compositionend",
+      (e) => {
+        const started = composing;
+        composing = false;
+        if (started) return;
+        e.stopPropagation();
+        if (e.data && loaded) term.input(e.data, true);
+      },
+      true,
+    );
 
     props.expose?.({
       write: (text) => {
         if (ptyId != null) void api.ptyWrite(ptyId, text);
       },
-      focus: () => term.focus(),
+      focus: () => loaded && term.focus(),
       kill: () => {
         if (ptyId != null) void api.ptyKill(ptyId);
       },
@@ -323,24 +364,59 @@ export default function Terminal(props: TerminalProps) {
       props.expose?.(null);
       ro.disconnect();
       if (ptyId != null) void api.ptyKill(ptyId);
-      term.dispose();
+      if (loaded) term.dispose();
     };
     setReady(true);
   }
 
   createEffect(() => {
-    if (props.visible && ready()) {
+    if (!ready()) return;
+    if (props.visible) {
+      clearTimeout(unloadTimer);
+      unloadTimer = undefined;
       requestAnimationFrame(() => {
+        if (disposed) return;
+        if (!loaded) reload();
         fitNow();
         if (!started) void start();
         if (props.autoFocus) term.focus();
       });
+    } else if (loaded && unloadTimer === undefined) {
+      unloadTimer = window.setTimeout(unload, UNLOAD_AFTER);
     }
   });
+  onCleanup(() => clearTimeout(unloadTimer));
+
+  /** Caché depuis un moment : xterm (historique, DOM) libéré ; la sortie continue d'arriver
+   *  dans `backlog`. */
+  function unload() {
+    unloadTimer = undefined;
+    if (!loaded || props.visible || disposed) return;
+    loaded = false;
+    webgl = null;
+    term.dispose();
+    host.replaceChildren();
+  }
+
+  /** De nouveau affiché : xterm recréé, la sortie gardée rejouée, puis une taille un instant
+   *  différente fait redessiner les programmes plein écran (Claude). */
+  function reload() {
+    createTerm();
+    term.write(backlog);
+    if (ptyId != null && term.rows > 2) {
+      const id = ptyId;
+      void api.ptyResize(id, term.cols, term.rows - 1).then(() =>
+        setTimeout(() => {
+          ptySize = "";
+          syncPtySize();
+        }, 60),
+      );
+    }
+  }
 
   /** Clic droit : copier / coller façon terminal (le menu de WebKit est désactivé). */
   const onContextMenu = (e: MouseEvent) => {
-    if (!term) return;
+    if (!loaded) return;
     showContextMenu(e, [
       {
         label: t("menu.terminal.copy"),
