@@ -11,6 +11,8 @@ use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 use crate::process::{Run, child_env};
 
 // ---------------------------------------------------------------------------
@@ -319,7 +321,7 @@ fn global_config() -> Option<PathBuf> {
 /// la racine ou le dossier personnel, dont la confiance couvrirait tout le reste.
 /// Renvoie vrai si le fichier a été modifié.
 pub fn trust_in(config: &Path, root: &Path, home: Option<&Path>) -> Result<bool> {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
     if root.parent().is_none() || home.is_some_and(|h| root == h || h.starts_with(&root)) {
         return Ok(false);
     }
@@ -330,7 +332,7 @@ pub fn trust_in(config: &Path, root: &Path, home: Option<&Path>) -> Result<bool>
     };
     let mut json: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} illisible : {e}", config.display())))?;
-    let trusted = |p: &Path| json["projects"][p.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true;
+    let trusted = |p: &Path| json["projects"][p.slash().as_str()]["hasTrustDialogAccepted"] == true;
     if root.ancestors().any(trusted) {
         return Ok(false);
     }
@@ -343,7 +345,7 @@ pub fn trust_in(config: &Path, root: &Path, home: Option<&Path>) -> Result<bool>
         .as_object_mut()
         .ok_or_else(|| Error::msg("projets de Claude : format inattendu"))?;
     let entry = projects
-        .entry(root.to_string_lossy().into_owned())
+        .entry(root.slash())
         .or_insert_with(|| serde_json::json!({ "allowedTools": [] }));
     entry["hasTrustDialogAccepted"] = serde_json::Value::Bool(true);
     // Écriture atomique : Claude relit ce fichier à tout moment.
@@ -479,7 +481,7 @@ fn scan_skills(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomComma
         if !file.is_file() {
             continue;
         }
-        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let dir_name = entry.file_name().slash();
         let name = std::fs::read_to_string(&file)
             .ok()
             .and_then(|t| frontmatter(&t).0.get("name").cloned())
@@ -569,7 +571,7 @@ mod tests {
 
         assert!(trust_in(&config, &project, Some(&home)).unwrap());
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
-        let key = project.canonicalize().unwrap().to_string_lossy().into_owned();
+        let key = project.canonical().unwrap().slash();
         assert_eq!(json["projects"][&key]["hasTrustDialogAccepted"], true);
         // Le reste du fichier est conservé, dans le même ordre.
         assert_eq!(json["numStartups"], 3);
@@ -668,7 +670,7 @@ mod tests {
             user.join("plugins/installed_plugins.json"),
             &format!(
                 r#"{{"plugins":{{"p@m":[{{"installPath":"{}"}}]}}}}"#,
-                user.join("plugins/cache/p/1").display()
+                user.join("plugins/cache/p/1").slash()
             ),
         );
         let list = custom_commands(&project, Some(&user));

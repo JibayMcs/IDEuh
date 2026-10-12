@@ -63,6 +63,13 @@ tree-sitter-ruby = "0.23"
 tree-sitter-gdscript = "6"
 tree-sitter-kotlin-ng = "1"
 
+# Windows : socket Unix (AF_UNIX) des hooks et du MCP, processus et ressources de la machine
+# (ce que Linux donne par `/proc`). Voir platform.rs.
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+dunce = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+
 # Développement : informations de débogage réduites (sans elles pour les dépendances, lignes
 # seulement pour IDEuh, assez pour des traces lisibles). Le dossier target/ passe d'environ
 # 25 Go à quelques Go, et l'édition de liens est plus rapide.

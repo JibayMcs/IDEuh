@@ -4,10 +4,13 @@
 //! pas corriger.
 
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 use crate::gates::Gate;
 use crate::orchestrator::{Executor, Graph, NodeKind};
+use crate::platform::Canonicalize;
+#[cfg(unix)]
 use crate::process::Run;
 use crate::tasks::Autonomy;
 
@@ -24,6 +27,7 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
         && claude
         && let Err(e) = sandbox()
     {
+        #[cfg(unix)]
         problems.push(format!(
             "Le bac à sable de l'autonomie « auto » ne fonctionne pas sur cette machine ({e}) : \
              les commandes des agents échoueraient toutes. Choisissez l'autonomie « bypass » (sans bac \
@@ -31,6 +35,12 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
              ou rendez bubblewrap utilisable (paquets \
              bubblewrap et socat ; sur Ubuntu 23.10 et plus, AppArmor bloque les espaces de noms : \
              sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0)."
+        ));
+        #[cfg(windows)]
+        problems.push(format!(
+            "Le bac à sable de l'autonomie « auto » ne fonctionne pas sur cette machine ({e}) : \
+             les commandes des agents échoueraient toutes. Choisissez l'autonomie « bypass » (sans bac \
+             à sable ; « edits » refuse les commandes sans interface) dans les réglages du graphe."
         ));
     }
     let mut gates: Vec<Gate> = crate::gates::load(root).map(|c| c.gates).unwrap_or_default();
@@ -49,9 +59,16 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
     problems
 }
 
+/// Pas de bac à sable de Claude Code sous Windows (bubblewrap n'existe que sous Linux).
+#[cfg(windows)]
+fn sandbox() -> Result<(), String> {
+    Err("le bac à sable de Claude Code n'existe pas sous Windows".into())
+}
+
 /// Le bac à sable de Claude Code sous Linux : bubblewrap avec un espace de noms réseau (et
 /// socat pour son mandataire réseau). Un essai réel, l'erreur courante étant
 /// « loopback: Failed RTM_NEWADDR » quand les espaces de noms sont bloqués.
+#[cfg(unix)]
 fn sandbox() -> Result<(), String> {
     let bwrap = crate::tasks::find_in_path("bwrap").ok_or("bubblewrap (bwrap) introuvable")?;
     if crate::tasks::find_in_path("socat").is_none() {
@@ -124,8 +141,8 @@ fn missing_program(root: &Path, gate: &Gate) -> Option<String> {
     }
     let rel = path.strip_prefix(root).ok()?.to_path_buf();
     let repo = git2::Repository::discover(root).ok()?;
-    let workdir = repo.workdir()?.canonicalize().ok()?;
-    let in_repo = root.canonicalize().ok()?.join(&rel);
+    let workdir = repo.workdir()?.canonical().ok()?;
+    let in_repo = root.canonical().ok()?.join(&rel);
     let repo_rel = in_repo.strip_prefix(&workdir).ok()?;
     if !repo.is_path_ignored(repo_rel).unwrap_or(false) || prepared(root, &rel) {
         return None;

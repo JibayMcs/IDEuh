@@ -186,7 +186,7 @@ export class LanguageClient {
 
   private track(model: monaco.editor.ITextModel) {
     if (model.uri.scheme !== "file" || !this.def.monaco.includes(model.getLanguageId())) return;
-    const path = model.uri.path;
+    const path = cv.modelPath(model.uri);
     const uri = cv.pathToUri(path);
     if (this.opened.has(uri)) return;
     this.conn.notify("textDocument/didOpen", {
@@ -433,7 +433,7 @@ export class LanguageClient {
   // -------------------------------------------------------------------------
 
   private doc(model: monaco.editor.ITextModel) {
-    return { uri: cv.pathToUri(model.uri.path) };
+    return { uri: cv.pathToUri(cv.modelPath(model.uri)) };
   }
 
   private req<T = any>(method: string, params: unknown, token?: CancellationToken): Promise<T> {
@@ -445,7 +445,7 @@ export class LanguageClient {
 
   /** Crée les modèles des fichiers cibles (nécessaire à l'aperçu « peek » de Monaco). */
   private async withModels<T extends { uri: monaco.Uri }>(locs: T[]): Promise<T[]> {
-    const paths = [...new Set(locs.map((l) => l.uri.path))].slice(0, 30);
+    const paths = [...new Set(locs.map((l) => cv.modelPath(l.uri)))].slice(0, 30);
     await Promise.all(paths.map((p) => this.host.ensureModel(p)));
     return locs;
   }
@@ -771,7 +771,7 @@ export class LanguageClient {
           L.registerCodeActionProvider(lang, {
             provideCodeActions: async (model, range, context, token) => {
               const lspRange = cv.toRange(range);
-              const diagnostics = (this.diagnostics.get(model.uri.path) ?? []).filter(
+              const diagnostics = (this.diagnostics.get(cv.modelPath(model.uri)) ?? []).filter(
                 (d) => !(d.range.end.line < lspRange.start.line || d.range.start.line > lspRange.end.line),
               );
               const r = await this.req(
@@ -797,9 +797,9 @@ export class LanguageClient {
                   disabled: a.disabled?.reason,
                   command: toCommand(a.command),
                 };
-                if (a.edit) action = await withEdit(action, a.edit, a.command, model.uri.path);
+                if (a.edit) action = await withEdit(action, a.edit, a.command, cv.modelPath(model.uri));
                 action._lsp = a;
-                action._path = model.uri.path;
+                action._path = cv.modelPath(model.uri);
                 actions.push(action);
               }
               return { actions, dispose: () => {} };

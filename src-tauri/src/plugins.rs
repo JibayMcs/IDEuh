@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::error::{Error, Result};
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 use crate::settings::SettingsState;
 
 const MANIFEST: &str = "plugin.json";
@@ -88,7 +90,7 @@ pub fn list(dir: &Path, disabled: &[String]) -> Vec<PluginInfo> {
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
-            let id = e.file_name().to_string_lossy().into_owned();
+            let id = e.file_name().slash();
             checked_id(&id).ok()?;
             let (manifest, error) = match read_manifest(&e.path()) {
                 Ok(m) => (Some(m), None),
@@ -97,7 +99,7 @@ pub fn list(dir: &Path, disabled: &[String]) -> Vec<PluginInfo> {
             Some(PluginInfo {
                 enabled: !disabled.contains(&id),
                 id,
-                path: e.path().to_string_lossy().into_owned(),
+                path: e.path().slash(),
                 manifest,
                 error,
             })
@@ -114,9 +116,9 @@ pub fn code(dir: &Path, id: &str) -> Result<String> {
     let main = base.join(&manifest.main);
     // Le script doit rester dans le dossier de l'extension.
     let main = main
-        .canonicalize()
+        .canonical()
         .map_err(|_| Error::msg(format!("{} absent", manifest.main)))?;
-    if !main.starts_with(base.canonicalize()?) {
+    if !main.starts_with(base.canonical()?) {
         return Err(Error::msg("script hors du dossier de l'extension"));
     }
     if std::fs::metadata(&main)?.len() > MAX_CODE {
@@ -137,7 +139,7 @@ pub fn plugin_code(id: String) -> Result<String> {
 
 #[tauri::command]
 pub fn plugins_location() -> Result<String> {
-    Ok(plugins_dir()?.to_string_lossy().into_owned())
+    Ok(plugins_dir()?.slash())
 }
 
 const SAMPLE_MANIFEST: &str = r#"{

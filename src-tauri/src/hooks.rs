@@ -5,8 +5,8 @@
 //! par un socket Unix local, dont le chemin est passé dans `IDEUH_HOOK_SOCKET`.
 //! Les hooks de l'utilisateur restent actifs : Claude fusionne les sources de réglages.
 
+use crate::platform::net::{UnixListener, UnixStream};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -62,10 +62,7 @@ struct McpRequest {
 pub struct HookSocket(pub PathBuf);
 
 fn socket_path() -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("ideuh-{}.sock", std::process::id()))
+    crate::platform::runtime_dir().join(format!("ideuh-{}.sock", std::process::id()))
 }
 
 /// Démarre l'écoute. Un échec n'empêche pas l'application de fonctionner :
@@ -109,8 +106,16 @@ impl Drop for HookSocket {
     }
 }
 
+#[cfg(unix)]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Sous Windows, Claude Code passe la commande d'un hook au bash de Git pour Windows : chemin
+/// entre guillemets doubles, avec des `/` (compris aussi par cmd).
+#[cfg(windows)]
+fn shell_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "/"))
 }
 
 /// JSON à passer à `claude --settings` pour brancher nos hooks.
@@ -269,14 +274,27 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&settings_json().unwrap()).unwrap();
         for e in EVENTS {
             let cmd = json["hooks"][e][0]["hooks"][0]["command"].as_str().unwrap();
-            assert!(cmd.ends_with("' --hook"), "{cmd}");
+            assert!(
+                cmd.ends_with("' --hook") || cfg!(windows) && cmd.ends_with("\" --hook"),
+                "{cmd}"
+            );
         }
     }
 
     #[test]
+    #[cfg(unix)]
     fn quotes_paths_for_the_shell() {
         assert_eq!(shell_quote("/opt/my app/ideuh"), "'/opt/my app/ideuh'");
         assert_eq!(shell_quote("/it's"), r"'/it'\''s'");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn quotes_paths_for_the_shell() {
+        assert_eq!(
+            shell_quote(r"C:\Program Files\IDEuh\ideuh.exe"),
+            r#""C:/Program Files/IDEuh/ideuh.exe""#
+        );
     }
 
     #[test]

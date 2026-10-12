@@ -22,6 +22,7 @@ use crate::gates::{self, GateResult};
 use crate::git::CommitFile;
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
+use crate::platform::Slash;
 use crate::process::Cancel;
 use crate::settings::{ReviewMode, Settings, SettingsState};
 use crate::tasks::{TaskInfo, WORKTREES_DIR, find, info, open_db, repo_paths, sql};
@@ -573,8 +574,8 @@ pub fn run_info(root: &Path) -> Result<Option<RunInfo>> {
         number: run.number,
         branch: run.branch,
         target: run.target,
-        cwd: run_cwd(&worktree, &sub).to_string_lossy().into_owned(),
-        worktree: worktree.to_string_lossy().into_owned(),
+        cwd: run_cwd(&worktree, &sub).slash(),
+        worktree: worktree.slash(),
         base_sha: run.base_sha,
         created_at: run.created_at,
         items,
@@ -864,7 +865,7 @@ pub fn item_message(root: &Path, id: &str) -> Result<String> {
              Fusionne {} dans ta branche (git merge {}), résous les conflits ou corrige, relance les \
              vérifications, puis committe : la tâche pourra être remise dans la file.",
             run.branch,
-            shown.display(),
+            shown.slash(),
             run.branch,
             run.branch
         ))
@@ -927,6 +928,8 @@ mod tests {
         g(&["config", "user.email", "t@t"]);
         g(&["config", "user.name", "T"]);
         g(&["config", "commit.gpgsign", "false"]);
+        // Fins de ligne telles quelles (Git pour Windows convertit par défaut).
+        g(&["config", "core.autocrlf", "false"]);
         let write = |f: &str, text: &str| std::fs::write(dir.join(f), text).unwrap();
         let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
         write("a.txt", "1\n2\n3\n4\n5\n");
@@ -994,6 +997,8 @@ mod tests {
             &["config", "user.email", "t@t"],
             &["config", "user.name", "T"],
             &["config", "commit.gpgsign", "false"],
+            // Fins de ligne telles quelles (Git pour Windows convertit par défaut).
+            &["config", "core.autocrlf", "false"],
         ] {
             git(&tmp, args, LOCAL_TIMEOUT).unwrap();
         }

@@ -7,6 +7,8 @@
 //! réouverture immédiate : seuls les fichiers dont la date ou la taille ont changé sont
 //! réanalysés. Le watcher du projet le tient à jour ensuite.
 
+use crate::platform::Slash;
+
 mod languages;
 mod parse;
 mod search;
@@ -149,9 +151,7 @@ fn walk(root: &Path, max: usize) -> (Vec<PathBuf>, bool) {
 
 impl ProjectIndex {
     fn rel(&self, path: &Path) -> Option<String> {
-        path.strip_prefix(&self.root)
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
+        path.strip_prefix(&self.root).ok().map(|p| p.slash())
     }
 
     fn status(&self) -> IndexStatus {
@@ -616,7 +616,7 @@ mod tests {
         let mut found: Vec<String> = walk(&root, 100)
             .0
             .into_iter()
-            .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned())
+            .map(|p| p.strip_prefix(&root).unwrap().slash())
             .collect();
         found.sort();
         assert_eq!(found, ["src/a.rs", "src/b.ts"]);

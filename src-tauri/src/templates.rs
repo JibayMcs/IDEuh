@@ -11,6 +11,7 @@ use tauri::AppHandle;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::orchestrator::{Lock, LockMode, NodeKind, Planned, PlannedTask, Risk, load_graph};
+use crate::platform::Slash;
 use crate::tasks::{STATE_DIR, open_db, slugify};
 
 pub const PLACEHOLDER: &str = "{objectif}";
@@ -268,7 +269,7 @@ fn read_dir(dir: &Path, scope: Scope) -> Vec<(String, Scope, Template)> {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| {
-            let id = e.path().file_stem()?.to_string_lossy().into_owned();
+            let id = e.path().file_stem()?.slash();
             let t: Template = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
             Some((id, scope, t))
         })

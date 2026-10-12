@@ -11,6 +11,7 @@ use tauri::Manager;
 
 use super::*;
 use crate::orchestrator::Executor;
+use crate::platform::Slash;
 use crate::tasks::{TaskInfo, TaskRow};
 use crate::turns::Usage;
 
@@ -77,11 +78,7 @@ impl Parser {
                             .into_iter()
                             .flatten()
                             .filter_map(|c| c["path"].as_str())
-                            .map(|p| {
-                                Path::new(p)
-                                    .file_name()
-                                    .map_or(p.into(), |f| f.to_string_lossy().into_owned())
-                            })
+                            .map(|p| Path::new(p).file_name().map_or(p.into(), |f| f.slash()))
                             .collect();
                         out.push(Event::Activity(format!("Edit {}", files.join(", "))));
                     }
@@ -148,10 +145,7 @@ pub(super) fn describe_tool(item: &Value) -> Option<String> {
     .map(|d| {
         let d = d.lines().next().unwrap_or("");
         let base = if d.starts_with('/') {
-            Path::new(d)
-                .file_name()
-                .map(|f| f.to_string_lossy().into_owned())
-                .unwrap_or_default()
+            Path::new(d).file_name().map(|f| f.slash()).unwrap_or_default()
         } else {
             d.to_string()
         };

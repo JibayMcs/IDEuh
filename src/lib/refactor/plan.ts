@@ -3,6 +3,7 @@
 // (WorkspaceEdit) ou d'un renommage textuel. Il s'affiche en aperçu (cases à cocher) avant
 // d'être appliqué. Fonctions pures (testées) ; l'application est dans apply.ts.
 import type { LspPosition, LspTextEdit, LspWorkspaceEdit } from "../lsp/convert";
+import { fromUriPath } from "../platform";
 
 export type Step =
   | { kind: "edit"; path: string; edits: LspTextEdit[] }
@@ -19,7 +20,7 @@ export interface Plan {
 
 /** `file:///chemin%20avec%20espaces` → `/chemin avec espaces`. */
 export function uriToPath(uri: string): string {
-  return decodeURIComponent(uri.replace(/^file:\/\//, ""));
+  return fromUriPath(decodeURIComponent(uri.replace(/^file:\/\//, "")));
 }
 
 /** Plan d'une édition LSP, dans l'ordre (les créations précèdent les éditions qui s'y appliquent). */

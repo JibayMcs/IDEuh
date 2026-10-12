@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::platform::Slash;
 use crate::process::Run;
 
 pub const WORKTREE_FILE: &str = "worktree.toml";
@@ -32,10 +33,10 @@ pub struct WorktreeVars {
 impl WorktreeVars {
     pub fn new(worktree: &Path, slug: &str, task_id: &str, root: &Path) -> Self {
         Self {
-            worktree: worktree.to_string_lossy().into_owned(),
+            worktree: worktree.slash(),
             slug: slug.to_string(),
             task_id: task_id.to_string(),
-            root: root.to_string_lossy().into_owned(),
+            root: root.slash(),
         }
     }
 
@@ -151,6 +152,7 @@ pub fn worktree_env(root: &Path, cfg: &crate::settings::Tasks, vars: &WorktreeVa
     env
 }
 
+#[cfg(unix)]
 fn hardlink_copy(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
@@ -160,6 +162,7 @@ fn hardlink_copy(from: &Path, to: &Path) -> Result<()> {
     Run::new("cp", Duration::from_secs(600)).exec(cmd).map(|_| ())
 }
 
+#[cfg(unix)]
 fn copy_all(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
@@ -167,6 +170,16 @@ fn copy_all(from: &Path, to: &Path) -> Result<()> {
     let mut cmd = std::process::Command::new("cp");
     cmd.args(["-a", &from.to_string_lossy(), &to.to_string_lossy()]);
     Run::new("cp", Duration::from_secs(600)).exec(cmd).map(|_| ())
+}
+
+#[cfg(windows)]
+fn hardlink_copy(from: &Path, to: &Path) -> Result<()> {
+    Ok(crate::platform::copy_tree(from, to, true)?)
+}
+
+#[cfg(windows)]
+fn copy_all(from: &Path, to: &Path) -> Result<()> {
+    Ok(crate::platform::copy_tree(from, to, false)?)
 }
 
 /// Prépare un worktree une fois (copies, liens physiques, `setup`) ; renvoie ce qui a été fait.
@@ -220,7 +233,7 @@ fn prepare(root: &Path, target: &Path, vars: &WorktreeVars, cfg: &crate::setting
     }
     let setup = vars.expand(config.setup.trim());
     if !setup.is_empty() {
-        let mut cmd = std::process::Command::new("sh");
+        let mut cmd = crate::platform::sh();
         cmd.args(["-c", &format!("exec 2>&1\n{setup}")]).current_dir(target);
         crate::process::child_env(&mut cmd);
         for (k, v) in worktree_env(root, cfg, vars) {
@@ -278,11 +291,16 @@ mod tests {
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "APP=1");
         assert_eq!(std::fs::read_to_string(wt.join("setup.txt")).unwrap().trim(), "t1");
-        use std::os::unix::fs::MetadataExt;
-        assert_eq!(
-            std::fs::metadata(wt.join("vendor/pkg/a.php")).unwrap().ino(),
-            std::fs::metadata(root.join("vendor/pkg/a.php")).unwrap().ino()
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                std::fs::metadata(wt.join("vendor/pkg/a.php")).unwrap().ino(),
+                std::fs::metadata(root.join("vendor/pkg/a.php")).unwrap().ino()
+            );
+        }
+        #[cfg(windows)]
+        assert!(wt.join("vendor/pkg/a.php").is_file());
         let env = worktree_env(&root, &Default::default(), &vars);
         assert!(env.iter().any(|(k, v)| k == "DB" && v == "app_t1"));
         assert!(env.iter().any(|(k, v)| k == "IDEUH_SLUG" && v == "t1"));

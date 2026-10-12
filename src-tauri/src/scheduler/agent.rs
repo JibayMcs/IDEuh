@@ -2,7 +2,6 @@
 //! voir executors.rs), gates, relecture, file d'intégration et réparations ; journal des tours.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::sync::atomic::AtomicU32;
 
 use super::executors::{self, Event};
@@ -10,6 +9,7 @@ use super::nodes::explorations;
 use super::*;
 use crate::gates::Gate;
 use crate::orchestrator::Executor;
+use crate::platform::Slash;
 use crate::settings::ReviewMode;
 use crate::tasks::{NewTask, TaskInfo, find, info, repo_paths};
 use crate::turns::{Outcome, Turn, TurnKind, Usage};
@@ -325,13 +325,8 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         started,
         &system_extra(&graph, &ctx.settings.tasks),
     )?;
-    // SAFETY: setsid entre fork et exec, sans allocation ; le groupe sera tué d'un coup.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    // Groupe propre (setsid) : il sera tué d'un coup.
+    crate::platform::new_group(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
@@ -364,8 +359,7 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
                 let timeout = start.elapsed() > TURN_TIMEOUT;
                 if runner.cancelled.load(Ordering::SeqCst) || timeout {
                     killed.store(if timeout { 2 } else { 1 }, Ordering::SeqCst);
-                    // SAFETY: simple appel système sur le groupe créé par setsid.
-                    unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+                    crate::platform::terminate(pid);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(500));
@@ -543,7 +537,7 @@ pub fn cleanup_logs(root: &Path) -> Result<usize> {
         .map_err(sql)?;
     let mut removed = 0;
     for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
+        let name = e.file_name().slash();
         let Some(graph) = log_graph(&name) else { continue };
         let old = e
             .metadata()
@@ -862,11 +856,13 @@ mod tests {
         assert_eq!(cleanup_logs(&root).unwrap(), 2);
         let mut left: Vec<String> = std::fs::read_dir(logs_dir(&root))
             .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .map(|e| e.unwrap().file_name().slash())
             .collect();
         left.sort();
         assert_eq!(left, ["graph-1-t1.jsonl", "notes.txt"]);
         assert_eq!(log_graph("graph-12-a-b.jsonl"), Some(12));
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

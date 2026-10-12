@@ -558,8 +558,7 @@ pub(crate) fn stop_node(root: &Path, id: i64, node: &str) -> Result<bool> {
         return Ok(false);
     };
     runner.stopped.lock().unwrap().insert(node.to_string());
-    // SAFETY: groupe de processus de l'agent (setsid).
-    unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    crate::platform::terminate(pid);
     Ok(true)
 }
 
@@ -608,8 +607,7 @@ pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
         return Ok(false);
     };
     runner.taken.lock().unwrap().insert(node.to_string());
-    // SAFETY: groupe de processus de l'agent (setsid).
-    unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    crate::platform::terminate(pid);
     Ok(true)
 }
 
@@ -634,8 +632,7 @@ pub fn shutdown() {
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
         for pid in runner.pids.lock().unwrap().values() {
-            // SAFETY: groupe de processus de l'agent (setsid).
-            unsafe { libc::kill(-(*pid as i32), libc::SIGTERM) };
+            crate::platform::terminate(*pid);
         }
     }
 }
@@ -711,10 +708,9 @@ fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
         .map_err(sql)?;
     let worktrees = root.join(crate::tasks::WORKTREES_DIR);
     for pid in pids {
-        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
-        if cwd.is_ok_and(|c| c.starts_with(&worktrees)) {
-            // SAFETY: groupe de processus créé par setsid au lancement de l'agent.
-            unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+        let cwd = crate::platform::proc_cwd(pid);
+        if cwd.is_some_and(|c| c.starts_with(&worktrees)) {
+            crate::platform::terminate(pid);
         }
     }
     db.execute("UPDATE graph_nodes SET pid = NULL WHERE graph_id = ?1", [graph])
@@ -803,8 +799,7 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<()> {
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
         for pid in runner.pids.lock().unwrap().values() {
-            // SAFETY: groupe de processus de l'agent (setsid).
-            unsafe { libc::kill(-(*pid as i32), libc::SIGTERM) };
+            crate::platform::terminate(*pid);
         }
     }
     let db = open_db(root)?;
@@ -1098,6 +1093,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         }
         assert_eq!(status(), "done");
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1114,16 +1111,16 @@ mod tests {
         .unwrap();
         let id = db.last_insert_rowid();
         // Agent resté en vie (IDEuh planté) : processus dans le worktree, chef de son groupe.
+        #[cfg(unix)]
         let mut agent = std::process::Command::new("sleep");
-        agent.arg("60").current_dir(&wt);
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            agent.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        let mut agent = agent.spawn().unwrap();
+        #[cfg(unix)]
+        agent.arg("60");
+        #[cfg(windows)]
+        let mut agent = crate::platform::sh();
+        #[cfg(windows)]
+        agent.args(["-c", "sleep 60"]);
+        agent.current_dir(&wt);
+        let mut agent = crate::platform::new_group(&mut agent).spawn().unwrap();
         let spec = serde_json::to_string(&node("t1", &[]).task).unwrap();
         db.execute(
             "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, pid) VALUES (?1, 't1', 0, ?2, 'running', ?3)",
@@ -1156,6 +1153,8 @@ mod tests {
             .query_row("SELECT pid FROM graph_nodes WHERE graph_id = ?1", [id], |r| r.get(0))
             .unwrap();
         assert_eq!(pid, None);
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

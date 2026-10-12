@@ -3,7 +3,9 @@
 //! des worktrees mis en cache pour la liste des tâches (recalculé seulement quand le watcher
 //! du projet voit leur contenu changer).
 
+use crate::platform::Slash;
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -47,10 +49,10 @@ pub(crate) fn shared_target_for(root: &Path, cfg: &crate::settings::Tasks) -> Op
 pub(crate) fn build_env(root: &Path, cfg: &crate::settings::Tasks) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(sccache) = find_in_path("sccache") {
-        env.push(("RUSTC_WRAPPER".to_string(), sccache.to_string_lossy().into_owned()));
+        env.push(("RUSTC_WRAPPER".to_string(), sccache.slash()));
     }
     if let Some(dir) = shared_target_for(root, cfg) {
-        env.push(("CARGO_TARGET_DIR".to_string(), dir.to_string_lossy().into_owned()));
+        env.push(("CARGO_TARGET_DIR".to_string(), dir.slash()));
     }
     env
 }
@@ -60,8 +62,10 @@ pub(crate) fn build_env(root: &Path, cfg: &crate::settings::Tasks) -> Vec<(Strin
 // ---------------------------------------------------------------------------
 
 /// Place occupée par un dossier (blocs réellement alloués, liens physiques comptés une fois).
+/// Sous Windows : taille des fichiers.
 pub fn disk_usage(dir: &Path) -> u64 {
-    let mut seen = HashSet::new();
+    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -70,8 +74,15 @@ pub fn disk_usage(dir: &Path) -> u64 {
             let Ok(meta) = e.metadata() else { continue };
             if meta.is_dir() {
                 stack.push(e.path());
-            } else if meta.nlink() < 2 || seen.insert((meta.dev(), meta.ino())) {
-                total += meta.blocks() * 512;
+            } else {
+                #[cfg(unix)]
+                if meta.nlink() < 2 || seen.insert((meta.dev(), meta.ino())) {
+                    total += meta.blocks() * 512;
+                }
+                #[cfg(windows)]
+                {
+                    total += meta.len();
+                }
             }
         }
     }
@@ -88,12 +99,19 @@ fn building(target: &Path) -> bool {
         let Ok(file) = std::fs::File::open(&lock) else {
             return false;
         };
-        use std::os::fd::AsRawFd;
-        // SAFETY: descripteur valide le temps de l'appel ; verrou relâché aussitôt s'il est pris.
-        let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        if free {
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-        }
+        #[cfg(unix)]
+        let free = {
+            use std::os::fd::AsRawFd;
+            // SAFETY: descripteur valide le temps de l'appel ; verrou relâché aussitôt s'il est pris.
+            let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            if free {
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+            }
+            free
+        };
+        // Verrou de fichier natif (LockFileEx), celui que prend cargo sous Windows.
+        #[cfg(windows)]
+        let free = file.try_lock().is_ok();
         !free
     })
 }
@@ -251,8 +269,13 @@ mod tests {
         assert_eq!(trim_shared_target(&root, &unlimited), 0);
         // Build en cours (verrou de cargo tenu) : on attend la fin.
         let lock = std::fs::File::create(dir.join("debug/.cargo-lock")).unwrap();
-        use std::os::fd::AsRawFd;
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        }
+        #[cfg(windows)]
+        lock.lock().unwrap();
         assert_eq!(trim_over(&dir, 1 << 20), 0);
         drop(lock);
         // Un processus lancé par un autre test au même moment peut hériter un instant du

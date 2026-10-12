@@ -9,6 +9,8 @@ use tauri::AppHandle;
 use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
 use crate::guard;
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -75,13 +77,12 @@ pub fn status(root: &Path) -> Result<GitStatus> {
         .filter_map(|entry| {
             let rel = String::from_utf8_lossy(entry.path_bytes()).into_owned();
             let s = entry.status();
-            let old_path = entry.head_to_index().filter(|_| s.is_index_renamed()).and_then(|d| {
-                d.old_file()
-                    .path()
-                    .map(|p| workdir.join(p).to_string_lossy().into_owned())
-            });
+            let old_path = entry
+                .head_to_index()
+                .filter(|_| s.is_index_renamed())
+                .and_then(|d| d.old_file().path().map(|p| workdir.join(p).slash()));
             Some(FileChange {
-                path: workdir.join(&rel).to_string_lossy().into_owned(),
+                path: workdir.join(&rel).slash(),
                 rel_path: rel,
                 old_path,
                 kind: classify(s)?,
@@ -212,8 +213,8 @@ pub fn exclude_locally(root: &Path, dir: &str) -> Result<()> {
         return Ok(());
     };
     let rel = root
-        .canonicalize()?
-        .strip_prefix(workdir.canonicalize()?)
+        .canonical()?
+        .strip_prefix(workdir.canonical()?)
         .map(|p| p.join(dir))
         .unwrap_or_else(|_| std::path::PathBuf::from(dir));
     // `dossier/` : libgit2 n'applique ce motif qu'aux chemins finissant par `/`.
@@ -267,9 +268,9 @@ fn ignore_path(path: &Path, local: bool) -> Result<Ignored> {
     let workdir = repo
         .workdir()
         .ok_or_else(|| Error::msg("dépôt sans copie de travail"))?
-        .canonicalize()?;
+        .canonical()?;
     let rel = path
-        .canonicalize()?
+        .canonical()?
         .strip_prefix(&workdir)
         .map_err(|_| Error::msg("chemin hors du dépôt"))?
         .to_path_buf();
@@ -300,7 +301,7 @@ fn ignore_path(path: &Path, local: bool) -> Result<Ignored> {
     });
     Ok(Ignored {
         pattern,
-        file: file.to_string_lossy().into_owned(),
+        file: file.slash(),
         tracked,
     })
 }
@@ -477,11 +478,7 @@ pub fn log_from(
         // Historique d'un fichier : `git log --follow` suit ses renommages.
         Some(path) => {
             let workdir = repo.workdir().unwrap_or(root).to_path_buf();
-            let rel = path
-                .strip_prefix(&workdir)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned();
+            let rel = path.strip_prefix(&workdir).unwrap_or(path).slash();
             let start = start.to_string();
             let out = crate::git_cli::git(
                 &workdir,
@@ -558,7 +555,7 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
     let parent_tree = commit.parent(0).ok().map(|p| p.tree()).transpose()?;
     let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&commit.tree()?), None)?;
     diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
-    let abs = |p: &Path| workdir.join(p).to_string_lossy().into_owned();
+    let abs = |p: &Path| workdir.join(p).slash();
     let mut out: Vec<CommitFile> = diff
         .deltas()
         .filter_map(|d| {
@@ -571,7 +568,7 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
             };
             Some(CommitFile {
                 path: abs(new),
-                rel_path: new.to_string_lossy().into_owned(),
+                rel_path: new.slash(),
                 old_path: (kind == ChangeKind::Renamed)
                     .then(|| d.old_file().path().map(abs))
                     .flatten(),
@@ -667,11 +664,7 @@ pub async fn git_blame(root: String, path: String, app: AppHandle) -> Result<Bla
 pub fn blame(root: &Path, path: &Path) -> Result<Blame> {
     let repo = Repository::open(root)?;
     let workdir = repo.workdir().unwrap_or(root).to_path_buf();
-    let rel = path
-        .strip_prefix(&workdir)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned();
+    let rel = path.strip_prefix(&workdir).unwrap_or(path).slash();
     let out = crate::git_cli::git(
         &workdir,
         &["blame", "--porcelain", "--", &rel],
