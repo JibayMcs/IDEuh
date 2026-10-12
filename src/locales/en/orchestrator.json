@@ -378,6 +378,8 @@
     "exitFullscreen": "Exit full screen (Esc)",
     "showHud": "Show information (H)",
     "hideHud": "Hide information (H)",
+    "showBubbles": "Show agent activity bubbles (B)",
+    "hideBubbles": "Hide agent activity bubbles (B)",
     "progress": "{merged}/{total} integrated",
     "durationHint": "Graph run time, pauses excluded",
     "lines": "lines",
