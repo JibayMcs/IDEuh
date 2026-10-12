@@ -44,11 +44,39 @@ pub(crate) fn shared_target_for(root: &Path, cfg: &crate::settings::Tasks) -> Op
     Some(dir)
 }
 
+/// sccache, s'il répond : son serveur peut refuser de démarrer (« Operation not permitted »,
+/// serveur lancé depuis un bac à sable…), et tous les builds échoueraient alors. Essai gardé
+/// cinq minutes.
+fn usable_sccache() -> Option<PathBuf> {
+    static PROBE: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
+    let mut probe = PROBE.lock().unwrap();
+    if let Some((at, found)) = probe.as_ref()
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return found.clone();
+    }
+    let found = find_in_path("sccache").filter(|s| {
+        let mut cmd = std::process::Command::new(s);
+        cmd.arg("--start-server");
+        crate::process::child_env(&mut cmd);
+        // Déjà démarré : code non nul mais message connu ; le test qui compte est la réponse.
+        let _ = crate::process::Run::new("sccache", Duration::from_secs(10)).finish(cmd);
+        let mut stats = std::process::Command::new(s);
+        stats.arg("--show-stats");
+        crate::process::child_env(&mut stats);
+        crate::process::Run::new("sccache", Duration::from_secs(10))
+            .finish(stats)
+            .is_ok_and(|o| o.success)
+    });
+    *probe = Some((Instant::now(), found.clone()));
+    found
+}
+
 /// Environnement des builds lancés pour les tâches (gates, agents, sessions) : cache de
 /// compilation sccache et dossier de build Rust partagé.
 pub(crate) fn build_env(root: &Path, cfg: &crate::settings::Tasks) -> Vec<(String, String)> {
     let mut env = Vec::new();
-    if let Some(sccache) = find_in_path("sccache") {
+    if let Some(sccache) = usable_sccache() {
         env.push(("RUSTC_WRAPPER".to_string(), sccache.slash()));
     }
     if let Some(dir) = shared_target_for(root, cfg) {

@@ -118,7 +118,10 @@ pub(crate) fn agent_options(
             extra["sandbox"]["filesystem"] = serde_json::json!({ "allowWrite": [dir] });
         }
     }
-    args.extend(["--settings".to_string(), extra.to_string()]);
+    args.extend([
+        "--settings".to_string(),
+        crate::hooks::settings_arg(&format!("task-{}", row.id), &extra),
+    ]);
     let system = agent_system_prompt(row, task, shared.as_deref(), extra_prompt);
     args.extend(["--append-system-prompt".to_string(), system]);
     Ok((args, bypass))

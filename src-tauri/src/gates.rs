@@ -310,6 +310,12 @@ pub struct GateResult {
     pub note: Option<String>,
 }
 
+/// Sortie typique d'un outil cassé plutôt que d'un code en échec : cache de compilation qui
+/// refuse de démarrer, module Node introuvable (npx cassé…).
+pub fn env_failure_output(output: &str) -> bool {
+    output.contains("sccache: error:") || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
+}
+
 /// Codes de sortie du shell pour une commande introuvable (127) ou non exécutable (126).
 pub fn env_exit_code(code: Option<i32>) -> bool {
     matches!(code, Some(126 | 127))
@@ -434,7 +440,7 @@ pub fn run_all(
                 code: f.code,
                 duration_ms,
                 output: tail(&f.stdout),
-                env_error: !f.success && env_exit_code(f.code),
+                env_error: !f.success && (env_exit_code(f.code) || env_failure_output(&f.stdout)),
                 failures: if gate.junit.is_empty() || f.success {
                     vec![]
                 } else {
@@ -504,6 +510,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ideuh-gates-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn spots_broken_tools() {
+        assert!(env_failure_output(
+            "--- stderr\nsccache: error: Operation not permitted (os error 1)"
+        ));
+        assert!(env_failure_output(
+            "Error: Cannot find module '../lib/cli.js'\n  code: 'MODULE_NOT_FOUND'"
+        ));
+        assert!(!env_failure_output("test result: FAILED. 1 passed; 1 failed"));
     }
 
     #[test]

@@ -312,6 +312,11 @@ pub(super) fn command(
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let vars = crate::tasks::task_vars(&ctx.root, row, task);
     for (k, v) in crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars) {
+        // Dans le bac à sable (autonomie auto), le serveur de sccache ne démarre pas toujours
+        // et ses échecs cassent les builds de l'agent : compilation directe.
+        if k == "RUSTC_WRAPPER" && row.autonomy == crate::tasks::Autonomy::Auto {
+            continue;
+        }
         cmd.env(k, v);
     }
     Ok(cmd)

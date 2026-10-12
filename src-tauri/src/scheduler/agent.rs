@@ -310,7 +310,50 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
 const RESUME_PROMPT: &str = "Ton tour précédent a été interrompu (IDEuh a été fermé pendant que tu \
 travaillais). Vérifie l'état du worktree, puis termine le travail demandé.";
 
+/// Échec passager du bac à sable, à reprendre (préfixe du message d'erreur du tour).
+const SANDBOX_TRANSIENT: &str = "bac à sable (passager) : ";
+/// Reprises automatiques d'un tour après un échec passager du bac à sable.
+const SANDBOX_RETRIES: u32 = 2;
+const SANDBOX_RETRY_PROMPT: &str = "Certaines de tes commandes ont échoué à cause d'un incident \
+passager du bac à sable d'IDEuh (un fichier temporaire du dépôt, créé par un autre agent, a \
+disparu pendant le lancement) : ce n'est pas lié à ton travail. Relance les commandes qui ont \
+échoué, vérifie leur résultat, puis termine le travail demandé.";
+
+/// Tour d'agent, repris dans sa session si le bac à sable a échoué de façon passagère
+/// (fichier du dépôt partagé créé puis supprimé par un autre agent pendant le lancement).
 fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind) -> Result<String> {
+    let mut prompt = prompt.to_string();
+    let mut tries = 0;
+    loop {
+        match agent_turn_once(ctx, node, task_id, &prompt, kind) {
+            Err(e) if e.to_string().starts_with(SANDBOX_TRANSIENT) && tries < SANDBOX_RETRIES => {
+                tries += 1;
+                ctx.activity(
+                    node,
+                    format!("incident passager du bac à sable : reprise ({tries}/{SANDBOX_RETRIES})"),
+                );
+                prompt = SANDBOX_RETRY_PROMPT.to_string();
+            }
+            Err(e) if e.to_string().starts_with(SANDBOX_TRANSIENT) => {
+                return Err(Error::msg(format!(
+                    "Environnement : le bac à sable a échoué plusieurs fois de suite à cause de fichiers \
+                     temporaires qui disparaissaient ({}). Relancez le nœud.",
+                    &e.to_string()[SANDBOX_TRANSIENT.len()..]
+                )));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Un bwrap qui échoue parce qu'un fichier à protéger a disparu entre l'inventaire et le
+/// lancement (verrou Git, fichier temporaire d'un autre agent) : passager, contrairement à un
+/// bac à sable inutilisable (espaces de noms bloqués…).
+fn sandbox_transient(line: &str) -> bool {
+    line.contains("Can't get type of source") || line.contains("No such file or directory")
+}
+
+fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind) -> Result<String> {
     ctx.wait_running()?;
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
@@ -446,6 +489,9 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
         1 => return Err(Error::msg("annulé")),
         2 => return Err(Error::msg("tour de l'agent trop long : arrêté")),
         _ => {}
+    }
+    if let Some(line) = sandbox_error.as_deref().filter(|l| sandbox_transient(l)) {
+        return Err(Error::msg(format!("{SANDBOX_TRANSIENT}{line}")));
     }
     if let Some(line) = sandbox_error {
         return Err(Error::msg(format!(
@@ -747,6 +793,12 @@ mod tests {
         );
         assert!(sandbox_failure(&result(serde_json::json!([{ "type": "text", "text": "Exit code 1\nbwrap: setting up uid map: Permission denied" }]))).is_some());
         assert!(sandbox_failure(&result(serde_json::json!("FAILED tests/unit"))).is_none());
+        assert!(sandbox_transient(
+            "bwrap: Can't get type of source /p/.git/config.lock: No such file or directory"
+        ));
+        assert!(!sandbox_transient(
+            "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
+        ));
     }
 
     #[test]

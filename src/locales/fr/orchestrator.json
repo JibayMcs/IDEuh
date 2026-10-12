@@ -101,9 +101,9 @@
   },
   "run": "Exécuter le graphe approuvé",
   "resume": "Reprendre",
-  "pause": "Pause",
-  "cancel": "Annuler l'exécution",
-  "cancelConfirm": "Annuler l'exécution ? Les agents en cours sont arrêtés ; les tâches et la branche d'intégration restent.",
+  "pause": "Pause : arrête tout de suite les agents et vérifications, reprise là où ils en étaient (vous pouvez éteindre la machine)",
+  "cancel": "Annuler définitivement l'exécution",
+  "cancelConfirm": "Annuler définitivement l'exécution ? Le graphe ne pourra plus être relancé (pour arrêter puis reprendre plus tard, utilisez plutôt la pause). Les agents en cours sont arrêtés ; les tâches et la branche d'intégration restent.",
   "progress": "{merged}/{total} intégrées · {active} en cours · {blocked} à vous",
   "node": {
     "done": "C'est fait",
@@ -351,5 +351,54 @@
     "totalHint": "Coût de tous les graphes de la liste (équivalent API)"
   },
   "deleteCleanup": "Supprimer, avec ses worktrees",
-  "deleteCleanupConfirm": "Supprimer le graphe « {title} » avec les worktrees et branches de ses tâches ? Le travail non intégré est perdu."
+  "deleteCleanupConfirm": "Supprimer le graphe « {title} » avec les worktrees et branches de ses tâches ? Le travail non intégré est perdu.",
+  "look": {
+    "title": "Disposition",
+    "hint": "Sens du graphe, forme des liens, espacement",
+    "current": "actuel",
+    "horizontal": "De gauche à droite",
+    "vertical": "De haut en bas",
+    "curve": "Liens courbes",
+    "step": "Liens à angles droits",
+    "normal": "Espacement normal",
+    "wide": "Espacement aéré",
+    "fitCards": "Ajuster les cartes",
+    "fitCardsHint": "Chaque carte à la taille de son contenu : titre entier, pastilles (médias, ressources)",
+    "showFiles": "Afficher les fichiers partagés",
+    "hideFiles": "Masquer les fichiers partagés",
+    "legendDep": "dépendance : part après",
+    "legendFile": "fichiers partagés (flèche : modifie → lit) : jamais en même temps",
+    "fileLinkHint": "{reader} lit des fichiers que {writer} modifie ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini.",
+    "fileLinkBoth": "{a} et {b} modifient les mêmes fichiers ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini."
+  },
+  "runShort": "Exécuter",
+  "cinema": {
+    "toCinema": "Vue Cinéma : l'usine animée des agents (clic sur un ouvrier : son nœud)",
+    "toNodes": "Revenir à la vue Nœuds",
+    "fullscreen": "Plein écran",
+    "exitFullscreen": "Quitter le plein écran (Échap)",
+    "showHud": "Afficher les informations (H)",
+    "hideHud": "Masquer les informations (H)",
+    "showBubbles": "Afficher les bulles d'activité des agents (B)",
+    "hideBubbles": "Masquer les bulles d'activité des agents (B)",
+    "progress": "{merged}/{total} intégrées",
+    "durationHint": "Temps d'exécution du graphe, pauses exclues",
+    "lines": "lignes",
+    "linesHint": "Lignes ajoutées et retirées par l'ensemble des nœuds",
+    "recent": "Modifiés récemment",
+    "screenHint": "Dernière image de l'agent : ouvrir la galerie des médias du nœud",
+    "bubble": {
+      "close": "Fermer (Échap)",
+      "activity": "Dernière activité",
+      "idle": "Rien pour le moment",
+      "say": "Parler",
+      "sayHint": "Envoyer ce message au nœud",
+      "busy": "L'agent travaille : arrêtez-le ou prenez la main pour lui parler.",
+      "talk": {
+        "instruct": "Consigne pour l'agent",
+        "fix": "Ce qu'il faut corriger",
+        "busy": "Parler à l'agent"
+      }
+    }
+  }
 }

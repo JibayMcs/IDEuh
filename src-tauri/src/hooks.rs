@@ -5,6 +5,7 @@
 //! par un socket Unix local, dont le chemin est passé dans `IDEUH_HOOK_SOCKET`.
 //! Les hooks de l'utilisateur restent actifs : Claude fusionne les sources de réglages.
 
+use crate::platform::Slash;
 use crate::platform::net::{UnixListener, UnixStream};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -119,8 +120,31 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// JSON à passer à `claude --settings` pour brancher nos hooks.
+#[cfg(test)]
 pub fn settings_json() -> Option<String> {
     settings_value().map(|v| v.to_string())
+}
+
+/// Réglages pour `claude --settings`, écrits dans un fichier propre à `name` dont le chemin est
+/// renvoyé (le JSON lui-même en repli). Passé en JSON, Claude Code l'écrit dans un fichier
+/// temporaire nommé d'après son contenu et le supprime à la sortie : des agents aux réglages
+/// identiques partageaient ce fichier, et le premier qui finissait le retirait sous le bac à
+/// sable des autres (« bwrap: Can't get type of source …/claude-settings-….json »).
+pub fn settings_arg(name: &str, value: &serde_json::Value) -> String {
+    let text = value.to_string();
+    let dir = crate::platform::runtime_dir().join("ideuh").join("claude-settings");
+    let file = dir.join(format!("{name}.json"));
+    if std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str()) {
+        return file.slash();
+    }
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let written = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(&tmp, &text))
+        .and_then(|_| std::fs::rename(&tmp, &file));
+    match written {
+        Ok(()) => file.slash(),
+        Err(_) => text,
+    }
 }
 
 /// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
@@ -267,6 +291,20 @@ mod tests {
         assert!(mcp_call(&input("PreToolUse", "mcp__blender__execute_blender_code")));
         assert!(!mcp_call(&input("PreToolUse", "Bash")));
         assert!(!mcp_call(&input("PostToolUse", "mcp__blender__execute_blender_code")));
+    }
+
+    #[test]
+    fn settings_go_through_a_stable_file() {
+        let name = format!("test-{}", uuid::Uuid::new_v4());
+        let v = serde_json::json!({ "sandbox": { "enabled": true } });
+        let path = settings_arg(&name, &v);
+        assert!(path.ends_with(&format!("{name}.json")), "{path}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), v.to_string());
+        // Même contenu : même fichier, pas réécrit ; un autre agent a le sien.
+        assert_eq!(settings_arg(&name, &v), path);
+        assert_ne!(settings_arg(&format!("{name}-b"), &v), path);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.replace(".json", "-b.json"));
     }
 
     #[test]

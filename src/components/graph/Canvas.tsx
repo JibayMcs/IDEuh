@@ -1,13 +1,29 @@
-import { children, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { children, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { loadLevel, nodeUsage, system, watchSystem } from "../../lib/sysmon";
+import { type FileLink, fileLinks } from "../../lib/fileLinks";
 import { formatBytes } from "../../lib/format";
-import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
+import {
+  edgeEnds,
+  type EdgePorts,
+  edgeShape,
+  layoutGraph,
+  MERGE,
+  NODE_H,
+  NODE_W,
+  OBJECTIVE,
+} from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
 import {
+  autoSize,
+  fixOverflow,
+  graphLook,
+  hasManualSize,
+  graphViewState,
   nodeOpen,
   nodeSize,
+  setGraphViewState,
   panelResizing,
   resizeNode,
   setPanelTab,
@@ -174,6 +190,8 @@ function NodeCard(props: {
 export interface CanvasApi {
   center: () => { x: number; y: number };
   positions: () => Map<string, { x: number; y: number }>;
+  /** Chaque carte à la taille de son contenu (titre, pastilles). */
+  fitCards: () => void;
 }
 
 const SNAP = 8;
@@ -213,6 +231,7 @@ export default function Canvas(props: {
   let host!: HTMLDivElement;
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);
+  const look = () => graphLook(props.graphId);
   const layout = createMemo(() =>
     layoutGraph(
       props.nodes.map((n) => ({
@@ -222,9 +241,16 @@ export default function Canvas(props: {
         y: n.y,
         ...nodeSize(props.graphId, n.id, n.title),
       })),
+      { dir: look().dir, spacing: look().spacing },
     ),
   );
-  const [view, setView] = createSignal({ x: 24, y: 24, z: 1 });
+  // Zoom et position gardés d'un onglet à l'autre.
+  const saved = graphViewState(props.graphId).view;
+  const [view, setViewSignal] = createSignal(saved ?? { x: 24, y: 24, z: 1 });
+  const setView = (v: { x: number; y: number; z: number }) => {
+    setViewSignal(v);
+    setGraphViewState(props.graphId, { view: v });
+  };
   /** Position en cours de déplacement (avant enregistrement). */
   const [drag, setDrag] = createSignal<{ id: string; x: number; y: number } | null>(null);
   /** Taille en cours de modification. */
@@ -233,7 +259,106 @@ export default function Canvas(props: {
   const [pulling, setPulling] = createSignal<{ from: string; x: number; y: number } | null>(null);
   const [edge, setEdge] = createSignal<{ from: string; to: string } | null>(null);
   const [hostSize, setHostSize] = createSignal({ w: 0, h: 0 });
+  // Cartes de taille automatique dont le contenu déborde (titre coupé autrement que prévu) :
+  // agrandies d'après la mesure réelle, après l'affichage.
+  createEffect(() => {
+    void layout();
+    requestAnimationFrame(() => {
+      for (const card of host?.querySelectorAll<HTMLElement>(".graph-node[data-node]") ?? []) {
+        const extra = card.scrollHeight - card.clientHeight;
+        const id = card.dataset.node!;
+        // Carte dépliée : sa consigne peut déborder, c'est voulu.
+        if (card.classList.contains("open")) continue;
+        if (extra > 1 && !hasManualSize(props.graphId, id)) fixOverflow(props.graphId, id, extra + 2);
+      }
+    });
+  });
   const byId = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
+  /** Rang de chaque lien parmi les sorties de sa source et les entrées de sa cible, dans
+   *  l'ordre des cartes voisines : les liens ne partent plus tous du même point. */
+  const ports = createMemo(() => {
+    const l = layout();
+    const tb = look().dir === "tb";
+    const crossOf = (id: string) => {
+      const p = l.nodes.get(id);
+      return p ? (tb ? p.x : p.y) : 0;
+    };
+    const out = new Map<string, string[]>();
+    const inn = new Map<string, string[]>();
+    for (const e of l.edges) {
+      out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
+      inn.set(e.to, [...(inn.get(e.to) ?? []), e.from]);
+    }
+    for (const list of out.values()) list.sort((a, b) => crossOf(a) - crossOf(b));
+    for (const list of inn.values()) list.sort((a, b) => crossOf(a) - crossOf(b));
+    return (e: { from: string; to: string }): EdgePorts => {
+      const o = out.get(e.from) ?? [e.to];
+      const i = inn.get(e.to) ?? [e.from];
+      return { out: o.indexOf(e.to), outs: o.length, in: i.indexOf(e.from), ins: i.length };
+    };
+  });
+  /** Rang de chaque source parmi les sources de sa couche : chacune a sa voie entre deux
+   *  couches pour les liens orthogonaux. */
+  const sourceLane = createMemo(() => {
+    const l = layout();
+    const byLayer = new Map<number, string[]>();
+    for (const id of new Set(l.edges.map((e) => e.from))) {
+      const layer = l.nodes.get(id)?.layer ?? 0;
+      byLayer.set(layer, [...(byLayer.get(layer) ?? []), id]);
+    }
+    const lane = new Map<string, [number, number]>();
+    for (const ids of byLayer.values()) ids.forEach((id, i) => lane.set(id, [i, ids.length]));
+    return lane;
+  });
+  /** Nœuds qui partagent des fichiers (verrous incompatibles) : arcs en pointillés. */
+  const shared = createMemo(() => (look().files ? fileLinks(props.nodes) : []));
+  /** Arc entre deux cartes et son milieu. Dans une même couche, il passe par l'extérieur
+   *  (à droite des cartes en horizontal, sous elles en vertical) pour ne traverser aucune carte. */
+  const arc = (l: FileLink) => {
+    const [pa, sa, pb, sb] = [pos(l.a), size(l.a), pos(l.b), size(l.b)];
+    const ha = Math.min(sa.h, NODE_H);
+    const hb = Math.min(sb.h, NODE_H);
+    const tb = look().dir === "tb";
+    const sameLayer = layout().nodes.get(l.a)?.layer === layout().nodes.get(l.b)?.layer;
+    if (sameLayer && !tb) {
+      const a = { x: pa.x + sa.w, y: pa.y + ha * 0.82 };
+      const b = { x: pb.x + sb.w, y: pb.y + hb * 0.82 };
+      const cx = Math.max(a.x, b.x) + 34 + Math.abs(b.y - a.y) / 8;
+      return {
+        d: `M ${a.x} ${a.y} C ${cx} ${a.y}, ${cx} ${b.y}, ${b.x} ${b.y}`,
+        mid: { x: Math.max(a.x, b.x) + (cx - Math.max(a.x, b.x)) * 0.75, y: (a.y + b.y) / 2 },
+      };
+    }
+    if (sameLayer && tb) {
+      const a = { x: pa.x + sa.w * 0.82, y: pa.y + sa.h };
+      const b = { x: pb.x + sb.w * 0.18, y: pb.y + sb.h };
+      const cy = Math.max(a.y, b.y) + 30 + Math.abs(b.x - a.x) / 8;
+      return {
+        d: `M ${a.x} ${a.y} C ${a.x} ${cy}, ${b.x} ${cy}, ${b.x} ${b.y}`,
+        mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 8 + (cy * 3) / 4 },
+      };
+    }
+    const ca = { x: pa.x + sa.w / 2, y: pa.y + ha / 2 };
+    const cb = { x: pb.x + sb.w / 2, y: pb.y + hb / 2 };
+    const [dx, dy] = [cb.x - ca.x, cb.y - ca.y];
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const bulge = Math.min(120, 40 + len / 4);
+    const c = { x: (ca.x + cb.x) / 2 - (dy / len) * bulge, y: (ca.y + cb.y) / 2 + (dx / len) * bulge };
+    // Départ et arrivée au bord des cartes (vers le point de contrôle) : flèches visibles.
+    const border = (o: { x: number; y: number }, w: number, h: number) => {
+      const [vx, vy] = [c.x - o.x, c.y - o.y];
+      const k = Math.min(vx ? w / 2 / Math.abs(vx) : Infinity, vy ? h / 2 / Math.abs(vy) : Infinity, 1);
+      return { x: o.x + vx * k, y: o.y + vy * k };
+    };
+    const a = border(ca, sa.w, ha);
+    const b = border(cb, sb.w, hb);
+    return {
+      d: `M ${a.x} ${a.y} Q ${c.x} ${c.y}, ${b.x} ${b.y}`,
+      mid: { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 },
+    };
+  };
+  const ends = (e: { from: string; to: string }) =>
+    edgeEnds(pos(e.from), size(e.from), pos(e.to), size(e.to), ports()(e), look().dir);
   const pos = (id: string) => {
     const d = drag();
     return d && d.id === id ? d : layout().nodes.get(id)!;
@@ -285,6 +410,23 @@ export default function Canvas(props: {
       return world(r.left + r.width / 2 - NODE_W / 2, r.top + r.height / 2 - NODE_H / 2);
     },
     positions: () => new Map([...layout().nodes].map(([id, p]) => [id, { x: p.x, y: p.y }])),
+    fitCards: () => {
+      for (const n of props.nodes) {
+        const card = host.querySelector<HTMLElement>(`.graph-node[data-node="${CSS.escape(n.id)}"]`);
+        const head = card?.querySelector<HTMLElement>(".graph-node-head");
+        if (!card || !head) continue;
+        // Largeur naturelle de l'en-tête (état, chrono, pastilles), sans ses rétrécissements.
+        const style = getComputedStyle(head);
+        const gap = parseFloat(style.columnGap) || 0;
+        const kids = [...head.children] as HTMLElement[];
+        const natural = kids.reduce((s, k) => s + k.scrollWidth, 0) + gap * Math.max(0, kids.length - 1);
+        const pad = card.offsetWidth - card.clientWidth + 22;
+        const auto = autoSize(n.title);
+        // Contenu plus haut que la carte (titre plus long que prévu par la police) : visible.
+        const tall = card.scrollHeight > card.clientHeight + 1 ? card.scrollHeight + 2 : 0;
+        resizeNode(props.graphId, n.id, Math.max(auto.w, natural + pad), Math.max(auto.h, tall));
+      }
+    },
   });
 
   /** Tout afficher si possible ; sinon un zoom lisible, calé en haut à gauche. */
@@ -310,10 +452,11 @@ export default function Canvas(props: {
     animateTo({ z, x: host.clientWidth / 2 - (p.x + s.w / 2) * z, y: host.clientHeight / 2 - (p.y + s.h / 2) * z });
   };
   onMount(() => {
-    requestAnimationFrame(() => {
-      const v = fitView();
-      if (v) setView(v);
-    });
+    if (!saved)
+      requestAnimationFrame(() => {
+        const v = fitView();
+        if (v) setView(v);
+      });
     const ro = new ResizeObserver(() => setHostSize({ w: host.clientWidth, h: host.clientHeight }));
     ro.observe(host);
     onCleanup(() => ro.disconnect());
@@ -471,11 +614,33 @@ export default function Canvas(props: {
       onWheel={onWheel}
       onKeyDown={onKeyDown}
     >
+      <Show when={shared().length}>
+        <div class="graph-legend" onPointerDown={(e) => e.stopPropagation()}>
+          <span class="graph-legend-item">
+            <svg width="22" height="8">
+              <line x1="0" y1="4" x2="22" y2="4" class="legend-dep" />
+            </svg>
+            {t("orchestrator.look.legendDep")}
+          </span>
+          <span class="graph-legend-item">
+            <svg width="22" height="8">
+              <line x1="0" y1="4" x2="22" y2="4" class="legend-file" />
+            </svg>
+            {t("orchestrator.look.legendFile")}
+          </span>
+        </div>
+      </Show>
       <div class="graph-world" style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().z})` }}>
         <svg class="graph-edges" width="1" height="1">
           <For each={layout().edges}>
             {(e) => {
-              const d = () => edgePath(pos(e.from), pos(e.to), size(e.from).w);
+              const d = () => {
+                const p = ports()(e);
+                // Voie du segment du milieu : par source, puis par rang parmi ses sorties.
+                const [i, n] = sourceLane().get(e.from) ?? [0, 1];
+                const lane = (i + (p.out + 1) / (p.outs + 1)) / n;
+                return edgeShape(ends(e), look().edges, look().dir, lane);
+              };
               const from = () => byId().get(e.from)?.state;
               const selected = () => edge()?.from === e.from && edge()?.to === e.to;
               return (
@@ -504,6 +669,29 @@ export default function Canvas(props: {
               );
             }}
           </For>
+          <defs>
+            <marker
+              id="file-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0 L 10 5 L 0 10 z" class="file-arrow" />
+            </marker>
+          </defs>
+          <For each={shared()}>
+            {(l) => (
+              <path
+                class="file-link"
+                d={arc(l).d}
+                marker-end={l.dir !== "ba" ? "url(#file-arrow)" : undefined}
+                marker-start={l.dir !== "ab" ? "url(#file-arrow)" : undefined}
+              />
+            )}
+          </For>
           <Show when={pulling()}>
             {(p) => {
               const from = () => {
@@ -519,15 +707,37 @@ export default function Canvas(props: {
             }}
           </Show>
         </svg>
+        <For each={shared()}>
+          {(l) => (
+            <span
+              class="file-link-label"
+              style={{ left: `${arc(l).mid.x}px`, top: `${arc(l).mid.y}px` }}
+              title={
+                l.dir === "both"
+                  ? t("orchestrator.look.fileLinkBoth", { a: l.a, b: l.b, files: l.patterns.join(", ") })
+                  : t("orchestrator.look.fileLinkHint", {
+                      writer: l.dir === "ab" ? l.a : l.b,
+                      reader: l.dir === "ab" ? l.b : l.a,
+                      files: l.patterns.join(", "),
+                    })
+              }
+            >
+              <Lock size={10} />
+              <span class="file-link-name">
+                {l.patterns[0]
+                  .replace(/\/(\*\*?)?$/, "")
+                  .split("/")
+                  .pop()}
+              </span>
+              <Show when={l.patterns.length > 1}>+{l.patterns.length - 1}</Show>
+            </span>
+          )}
+        </For>
         <Show when={edge()}>
           {(sel) => {
             const mid = () => {
-              const a = pos(sel().from);
-              const b = pos(sel().to);
-              return {
-                x: (a.x + size(sel().from).w + b.x) / 2,
-                y: (a.y + b.y) / 2 + NODE_H / 2,
-              };
+              const e = ends(sel());
+              return { x: (e.x1 + e.x2) / 2, y: (e.y1 + e.y2) / 2 };
             };
             return (
               <button
