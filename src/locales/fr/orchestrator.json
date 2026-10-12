@@ -351,5 +351,19 @@
     "totalHint": "Coût de tous les graphes de la liste (équivalent API)"
   },
   "deleteCleanup": "Supprimer, avec ses worktrees",
-  "deleteCleanupConfirm": "Supprimer le graphe « {title} » avec les worktrees et branches de ses tâches ? Le travail non intégré est perdu."
+  "deleteCleanupConfirm": "Supprimer le graphe « {title} » avec les worktrees et branches de ses tâches ? Le travail non intégré est perdu.",
+  "look": {
+    "title": "Disposition",
+    "hint": "Sens du graphe, forme des liens, espacement",
+    "current": "actuel",
+    "horizontal": "De gauche à droite",
+    "vertical": "De haut en bas",
+    "curve": "Liens courbes",
+    "step": "Liens à angles droits",
+    "normal": "Espacement normal",
+    "wide": "Espacement aéré",
+    "fitCards": "Ajuster les cartes",
+    "fitCardsHint": "Chaque carte à la taille de son contenu : titre entier, pastilles (médias, ressources)"
+  },
+  "runShort": "Exécuter"
 }

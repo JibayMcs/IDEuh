@@ -3,11 +3,24 @@ import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { loadLevel, nodeUsage, system, watchSystem } from "../../lib/sysmon";
 import { formatBytes } from "../../lib/format";
-import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
+import {
+  edgeEnds,
+  type EdgePorts,
+  edgeShape,
+  layoutGraph,
+  MERGE,
+  NODE_H,
+  NODE_W,
+  OBJECTIVE,
+} from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
 import {
+  autoSize,
+  graphLook,
+  graphViewState,
   nodeOpen,
   nodeSize,
+  setGraphViewState,
   panelResizing,
   resizeNode,
   setPanelTab,
@@ -174,6 +187,8 @@ function NodeCard(props: {
 export interface CanvasApi {
   center: () => { x: number; y: number };
   positions: () => Map<string, { x: number; y: number }>;
+  /** Chaque carte à la taille de son contenu (titre, pastilles). */
+  fitCards: () => void;
 }
 
 const SNAP = 8;
@@ -213,6 +228,7 @@ export default function Canvas(props: {
   let host!: HTMLDivElement;
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);
+  const look = () => graphLook(props.graphId);
   const layout = createMemo(() =>
     layoutGraph(
       props.nodes.map((n) => ({
@@ -222,9 +238,16 @@ export default function Canvas(props: {
         y: n.y,
         ...nodeSize(props.graphId, n.id, n.title),
       })),
+      { dir: look().dir, spacing: look().spacing },
     ),
   );
-  const [view, setView] = createSignal({ x: 24, y: 24, z: 1 });
+  // Zoom et position gardés d'un onglet à l'autre.
+  const saved = graphViewState(props.graphId).view;
+  const [view, setViewSignal] = createSignal(saved ?? { x: 24, y: 24, z: 1 });
+  const setView = (v: { x: number; y: number; z: number }) => {
+    setViewSignal(v);
+    setGraphViewState(props.graphId, { view: v });
+  };
   /** Position en cours de déplacement (avant enregistrement). */
   const [drag, setDrag] = createSignal<{ id: string; x: number; y: number } | null>(null);
   /** Taille en cours de modification. */
@@ -234,6 +257,44 @@ export default function Canvas(props: {
   const [edge, setEdge] = createSignal<{ from: string; to: string } | null>(null);
   const [hostSize, setHostSize] = createSignal({ w: 0, h: 0 });
   const byId = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
+  /** Rang de chaque lien parmi les sorties de sa source et les entrées de sa cible, dans
+   *  l'ordre des cartes voisines : les liens ne partent plus tous du même point. */
+  const ports = createMemo(() => {
+    const l = layout();
+    const tb = look().dir === "tb";
+    const crossOf = (id: string) => {
+      const p = l.nodes.get(id);
+      return p ? (tb ? p.x : p.y) : 0;
+    };
+    const out = new Map<string, string[]>();
+    const inn = new Map<string, string[]>();
+    for (const e of l.edges) {
+      out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
+      inn.set(e.to, [...(inn.get(e.to) ?? []), e.from]);
+    }
+    for (const list of out.values()) list.sort((a, b) => crossOf(a) - crossOf(b));
+    for (const list of inn.values()) list.sort((a, b) => crossOf(a) - crossOf(b));
+    return (e: { from: string; to: string }): EdgePorts => {
+      const o = out.get(e.from) ?? [e.to];
+      const i = inn.get(e.to) ?? [e.from];
+      return { out: o.indexOf(e.to), outs: o.length, in: i.indexOf(e.from), ins: i.length };
+    };
+  });
+  /** Rang de chaque source parmi les sources de sa couche : chacune a sa voie entre deux
+   *  couches pour les liens orthogonaux. */
+  const sourceLane = createMemo(() => {
+    const l = layout();
+    const byLayer = new Map<number, string[]>();
+    for (const id of new Set(l.edges.map((e) => e.from))) {
+      const layer = l.nodes.get(id)?.layer ?? 0;
+      byLayer.set(layer, [...(byLayer.get(layer) ?? []), id]);
+    }
+    const lane = new Map<string, [number, number]>();
+    for (const ids of byLayer.values()) ids.forEach((id, i) => lane.set(id, [i, ids.length]));
+    return lane;
+  });
+  const ends = (e: { from: string; to: string }) =>
+    edgeEnds(pos(e.from), size(e.from), pos(e.to), size(e.to), ports()(e), look().dir);
   const pos = (id: string) => {
     const d = drag();
     return d && d.id === id ? d : layout().nodes.get(id)!;
@@ -285,6 +346,23 @@ export default function Canvas(props: {
       return world(r.left + r.width / 2 - NODE_W / 2, r.top + r.height / 2 - NODE_H / 2);
     },
     positions: () => new Map([...layout().nodes].map(([id, p]) => [id, { x: p.x, y: p.y }])),
+    fitCards: () => {
+      for (const n of props.nodes) {
+        const card = host.querySelector<HTMLElement>(`.graph-node[data-node="${CSS.escape(n.id)}"]`);
+        const head = card?.querySelector<HTMLElement>(".graph-node-head");
+        if (!card || !head) continue;
+        // Largeur naturelle de l'en-tête (état, chrono, pastilles), sans ses rétrécissements.
+        const style = getComputedStyle(head);
+        const gap = parseFloat(style.columnGap) || 0;
+        const kids = [...head.children] as HTMLElement[];
+        const natural = kids.reduce((s, k) => s + k.scrollWidth, 0) + gap * Math.max(0, kids.length - 1);
+        const pad = card.offsetWidth - card.clientWidth + 22;
+        const auto = autoSize(n.title);
+        // Contenu plus haut que la carte (titre plus long que prévu par la police) : visible.
+        const tall = card.scrollHeight > card.clientHeight + 1 ? card.scrollHeight + 2 : 0;
+        resizeNode(props.graphId, n.id, Math.max(auto.w, natural + pad), Math.max(auto.h, tall));
+      }
+    },
   });
 
   /** Tout afficher si possible ; sinon un zoom lisible, calé en haut à gauche. */
@@ -310,10 +388,11 @@ export default function Canvas(props: {
     animateTo({ z, x: host.clientWidth / 2 - (p.x + s.w / 2) * z, y: host.clientHeight / 2 - (p.y + s.h / 2) * z });
   };
   onMount(() => {
-    requestAnimationFrame(() => {
-      const v = fitView();
-      if (v) setView(v);
-    });
+    if (!saved)
+      requestAnimationFrame(() => {
+        const v = fitView();
+        if (v) setView(v);
+      });
     const ro = new ResizeObserver(() => setHostSize({ w: host.clientWidth, h: host.clientHeight }));
     ro.observe(host);
     onCleanup(() => ro.disconnect());
@@ -475,7 +554,13 @@ export default function Canvas(props: {
         <svg class="graph-edges" width="1" height="1">
           <For each={layout().edges}>
             {(e) => {
-              const d = () => edgePath(pos(e.from), pos(e.to), size(e.from).w);
+              const d = () => {
+                const p = ports()(e);
+                // Voie du segment du milieu : par source, puis par rang parmi ses sorties.
+                const [i, n] = sourceLane().get(e.from) ?? [0, 1];
+                const lane = (i + (p.out + 1) / (p.outs + 1)) / n;
+                return edgeShape(ends(e), look().edges, look().dir, lane);
+              };
               const from = () => byId().get(e.from)?.state;
               const selected = () => edge()?.from === e.from && edge()?.to === e.to;
               return (
@@ -522,12 +607,8 @@ export default function Canvas(props: {
         <Show when={edge()}>
           {(sel) => {
             const mid = () => {
-              const a = pos(sel().from);
-              const b = pos(sel().to);
-              return {
-                x: (a.x + size(sel().from).w + b.x) / 2,
-                y: (a.y + b.y) / 2 + NODE_H / 2,
-              };
+              const e = ends(sel());
+              return { x: (e.x1 + e.x2) / 2, y: (e.y1 + e.y2) / 2 };
             };
             return (
               <button

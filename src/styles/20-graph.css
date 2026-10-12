@@ -1772,3 +1772,45 @@
 .graph-node-res.level-high {
   color: var(--git-conflicted);
 }
+
+/* Actions du graphe : des icônes (le titre de chacune en infobulle). */
+.graph-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+}
+.graph-act {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  border-radius: 4px;
+}
+.graph-act.on {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.graph-act.danger:hover {
+  color: var(--danger);
+}
+.graph-act-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  font-size: 9px;
+  line-height: 13px;
+  background: var(--accent);
+  color: white;
+}
+.graph-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
