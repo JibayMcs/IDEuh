@@ -16,7 +16,9 @@
     "rename": "Renommer…",
     "copy": "Copier",
     "paste": "Coller",
-    "copyImage": "Copier l'image"
+    "copyImage": "Copier l'image",
+    "gitignore": "Ignorer dans Git (.gitignore)",
+    "gitExclude": "Exclure de Git localement (.git/info/exclude)"
   },
   "keys": {
     "delete": "Suppr"
@@ -25,5 +27,7 @@
   "pasted_other": "{count} éléments collés",
   "copiedFiles_one": "{count} élément copié",
   "copiedFiles_other": "{count} éléments copiés",
-  "imageCopied": "Image copiée"
+  "imageCopied": "Image copiée",
+  "ignored": "« {pattern} » ajouté à {file}",
+  "ignoredTracked": "« {pattern} » ajouté à {file}, mais il est déjà suivi par Git : retirez-le de l'index (git rm --cached) pour qu'il soit vraiment ignoré"
 }

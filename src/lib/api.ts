@@ -627,6 +627,9 @@ export const api = {
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
 
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
+  /** Ignore un chemin : `.gitignore` de la racine du dépôt, ou `.git/info/exclude` (`local`). */
+  gitIgnorePath: (path: string, local: boolean) =>
+    invoke<{ pattern: string; file: string; tracked: boolean }>("git_ignore_path", { path, local }),
   gitHeadContent: (root: string, path: string) => invoke<FileContent | null>("git_head_content", { root, path }),
   gitBranches: (root: string) => invoke<BranchInfo[]>("git_branches", { root }),
   /** `path` : historique d'un fichier ; `rev` : depuis une autre branche que la courante. */

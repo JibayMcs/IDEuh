@@ -200,7 +200,15 @@ export default function Canvas(props: {
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);
   const layout = createMemo(() =>
-    layoutGraph(props.nodes.map((n) => ({ id: n.id, depends: n.depends, x: n.x, y: n.y }))),
+    layoutGraph(
+      props.nodes.map((n) => ({
+        id: n.id,
+        depends: n.depends,
+        x: n.x,
+        y: n.y,
+        ...nodeSize(props.graphId, n.id, n.title),
+      })),
+    ),
   );
   const [view, setView] = createSignal({ x: 24, y: 24, z: 1 });
   /** Position en cours de déplacement (avant enregistrement). */
@@ -219,7 +227,8 @@ export default function Canvas(props: {
   const size = (id: string) => {
     const s = sizing();
     if (s && s.id === id) return { w: s.w, h: s.h };
-    return byId().has(id) ? nodeSize(props.graphId, id) : { w: NODE_W, h: NODE_H };
+    const n = byId().get(id);
+    return n ? nodeSize(props.graphId, id, n.title) : { w: NODE_W, h: NODE_H };
   };
 
   // Vue animée : le zoom et le centrage glissent vers leur cible au lieu de sauter.

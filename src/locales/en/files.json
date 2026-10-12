@@ -16,7 +16,9 @@
     "rename": "Rename…",
     "copy": "Copy",
     "paste": "Paste",
-    "copyImage": "Copy Image"
+    "copyImage": "Copy Image",
+    "gitignore": "Ignore in Git (.gitignore)",
+    "gitExclude": "Exclude from Git locally (.git/info/exclude)"
   },
   "keys": {
     "delete": "Del"
@@ -25,5 +27,7 @@
   "pasted_other": "{count} items pasted",
   "copiedFiles_one": "{count} item copied",
   "copiedFiles_other": "{count} items copied",
-  "imageCopied": "Image copied"
+  "imageCopied": "Image copied",
+  "ignored": "“{pattern}” added to {file}",
+  "ignoredTracked": "“{pattern}” added to {file}, but Git already tracks it: remove it from the index (git rm --cached) for it to be really ignored"
 }

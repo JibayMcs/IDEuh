@@ -18,6 +18,9 @@ export interface LayoutInput {
   /** Position choisie à la main (sinon disposition automatique). */
   x?: number | null;
   y?: number | null;
+  /** Taille de la carte (sinon `NODE_W` × `NODE_H`). */
+  w?: number;
+  h?: number;
 }
 
 export interface Placed {
@@ -98,16 +101,24 @@ export function layoutGraph(input: LayoutInput[]): Layout {
     }
   }
 
-  const tallest = Math.max(...layers.map((l) => l.length));
-  const height = tallest * NODE_H + (tallest - 1) * GAP_Y;
+  // Cartes de tailles différentes (titres longs, tailles choisies) : chaque colonne prend la
+  // largeur de sa carte la plus large, chaque pile la hauteur de ses cartes.
+  const sizes = new Map(input.map((n) => [n.id, { w: n.w ?? NODE_W, h: n.h ?? NODE_H }]));
+  const sizeOf = (id: string) => sizes.get(id) ?? { w: NODE_W, h: NODE_H };
+  const stack = (l: string[]) => l.reduce((s, id) => s + sizeOf(id).h, 0) + (l.length - 1) * GAP_Y;
+  const height = Math.max(...layers.map(stack));
   const nodes = new Map<string, Placed>();
+  let x = 0;
   layers.forEach((l, li) => {
-    const h = l.length * NODE_H + (l.length - 1) * GAP_Y;
-    const top = (height - h) / 2;
-    l.forEach((id, i) => nodes.set(id, { id, layer: li, x: li * (NODE_W + GAP_X), y: top + i * (NODE_H + GAP_Y) }));
+    let y = (height - stack(l)) / 2;
+    for (const id of l) {
+      nodes.set(id, { id, layer: li, x, y });
+      y += sizeOf(id).h + GAP_Y;
+    }
+    x += Math.max(...l.map((id) => sizeOf(id).w)) + GAP_X;
   });
-  const auto = { nodes, edges, minX: 0, minY: 0, width: layers.length * NODE_W + (layers.length - 1) * GAP_X, height };
-  return input.some((n) => n.x != null && n.y != null) ? withPositions(auto, input) : auto;
+  const auto = { nodes, edges, minX: 0, minY: 0, width: x - GAP_X, height };
+  return input.some((n) => n.x != null && n.y != null) ? withPositions(auto, input, sizeOf) : auto;
 }
 
 /**
@@ -115,7 +126,7 @@ export function layoutGraph(input: LayoutInput[]): Layout {
  * et la fusion se placent avant et après l'ensemble. Les coordonnées restent celles du monde
  * (un nœud déplacé ne bouge plus) : l'affichage décale de `minX`, `minY`.
  */
-function withPositions(layout: Layout, input: LayoutInput[]): Layout {
+function withPositions(layout: Layout, input: LayoutInput[], sizeOf: (id: string) => { w: number; h: number }): Layout {
   for (const n of input) {
     const p = layout.nodes.get(n.id);
     if (p && n.x != null && n.y != null) Object.assign(p, { x: n.x, y: n.y });
@@ -126,7 +137,8 @@ function withPositions(layout: Layout, input: LayoutInput[]): Layout {
     const ys = tasks.map((p) => p.y);
     const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
     Object.assign(layout.nodes.get(OBJECTIVE)!, { x: Math.min(...xs) - NODE_W - GAP_X, y: middle });
-    Object.assign(layout.nodes.get(MERGE)!, { x: Math.max(...xs) + NODE_W + GAP_X, y: middle });
+    const right = Math.max(...tasks.map((p) => p.x + sizeOf(p.id).w));
+    Object.assign(layout.nodes.get(MERGE)!, { x: right + GAP_X, y: middle });
   }
   const all = [...layout.nodes.values()];
   const minX = Math.min(...all.map((p) => p.x));
@@ -135,8 +147,8 @@ function withPositions(layout: Layout, input: LayoutInput[]): Layout {
     ...layout,
     minX,
     minY,
-    width: Math.max(...all.map((p) => p.x)) + NODE_W - minX,
-    height: Math.max(...all.map((p) => p.y)) + NODE_H - minY,
+    width: Math.max(...all.map((p) => p.x + sizeOf(p.id).w)) - minX,
+    height: Math.max(...all.map((p) => p.y + sizeOf(p.id).h)) - minY,
   };
 }
 

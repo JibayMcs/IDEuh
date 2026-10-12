@@ -8,7 +8,7 @@ export const readClipboard = async () => (await readText()) ?? "";
 export const copyText = (text: string) => writeText(text);
 
 export type ClipboardData =
-  | { kind: "files"; paths: string[] }
+  | { kind: "files"; paths: string[]; cut: boolean }
   | { kind: "image"; path: string }
   | { kind: "text"; text: string }
   | { kind: "empty" };

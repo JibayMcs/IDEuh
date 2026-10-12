@@ -26,6 +26,8 @@ const PASTE_TTL: Duration = Duration::from_secs(24 * 3600);
 pub enum ClipboardData {
     Files {
         paths: Vec<String>,
+        /// Coupés (et non copiés) dans le gestionnaire de fichiers : à déplacer au collage.
+        cut: bool,
     },
     /// Image enregistrée en PNG dans le dossier temporaire.
     Image {
@@ -49,14 +51,114 @@ fn clip_err(e: arboard::Error) -> Error {
     Error::msg(format!("presse-papiers : {e}"))
 }
 
+/// Sortie d'un outil du presse-papiers (`xclip`, `wl-paste`), abandonné au bout d'une seconde
+/// (le propriétaire du presse-papiers peut ne pas répondre).
+fn clip_tool(program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) | Err(_) => return None,
+            Ok(None) if start.elapsed() > Duration::from_secs(1) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    let mut out = Vec::new();
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// Contenu du presse-papiers dans un format donné (`None` : liste des formats proposés).
+fn clip_get(target: Option<&str>) -> Option<String> {
+    let out = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match target {
+            Some(t) => clip_tool("wl-paste", &["--no-newline", "--type", t]),
+            None => clip_tool("wl-paste", &["--list-types"]),
+        }
+    } else {
+        clip_tool(
+            "xclip",
+            &["-selection", "clipboard", "-o", "-t", target.unwrap_or("TARGETS")],
+        )
+    }?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// `file:///chemin%20avec%20espaces` → `/chemin avec espaces`.
+fn file_uri(uri: &str) -> Option<String> {
+    let path = uri.trim().strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&path[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|p| p.starts_with('/'))
+}
+
+/// Fichiers copiés ou coupés dans le gestionnaire de fichiers : Nautilus et ses dérivés
+/// (`x-special/gnome-copied-files`, première ligne `copy` ou `cut`), Dolphin et les autres
+/// (`text/uri-list`, coupe signalée par `application/x-kde-cutselection`).
+fn file_manager_files() -> Option<(Vec<String>, bool)> {
+    let targets = clip_get(None)?;
+    let has = |t: &str| targets.lines().any(|l| l.trim() == t);
+    let (uris, cut) = if has("x-special/gnome-copied-files") {
+        let text = clip_get(Some("x-special/gnome-copied-files"))?;
+        let mut lines = text.lines();
+        let cut = lines.next().is_some_and(|l| l.trim() == "cut");
+        (lines.map(str::to_string).collect::<Vec<_>>(), cut)
+    } else if has("text/uri-list") {
+        let text = clip_get(Some("text/uri-list"))?;
+        let cut = has("application/x-kde-cutselection")
+            && clip_get(Some("application/x-kde-cutselection")).is_some_and(|v| v.trim() == "1");
+        (
+            text.lines()
+                .filter(|l| !l.starts_with('#'))
+                .map(str::to_string)
+                .collect(),
+            cut,
+        )
+    } else {
+        return None;
+    };
+    let paths: Vec<String> = uris.iter().filter_map(|u| file_uri(u)).collect();
+    (!paths.is_empty()).then_some((paths, cut))
+}
+
 /// Contenu du presse-papiers, par ordre de préférence : fichiers copiés (gestionnaire de
 /// fichiers), image (capture, navigateur), texte.
 fn read() -> Result<ClipboardData> {
+    if let Some((paths, cut)) = file_manager_files() {
+        return Ok(ClipboardData::Files { paths, cut });
+    }
     if let Ok(paths) = with(|c| c.get().file_list())
         && !paths.is_empty()
     {
         return Ok(ClipboardData::Files {
             paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+            cut: false,
         });
     }
     if let Ok(image) = with(|c| c.get_image()) {
@@ -129,27 +231,42 @@ pub async fn clipboard_copy_image(path: String, app: AppHandle) -> Result<()> {
 }
 
 /// Colle dans `dir` les fichiers copiés ou l'image du presse-papiers ; jamais par-dessus un
-/// fichier existant (« nom (2).ext »). Renvoie les chemins créés.
+/// fichier existant (« nom (2).ext »). Des fichiers coupés sont déplacés, puis le
+/// presse-papiers est vidé (comme dans le gestionnaire de fichiers). Renvoie les chemins créés.
 #[tauri::command]
 pub async fn clipboard_paste_into(dir: String, app: AppHandle) -> Result<Vec<String>> {
     let dir = guard::check(&app, &dir)?;
     blocking(move || {
         let created = match read()? {
-            ClipboardData::Files { paths } => paths
-                .iter()
-                .map(|p| {
-                    let from = Path::new(p);
-                    let name = from
-                        .file_name()
-                        .ok_or_else(|| Error::msg(format!("chemin invalide : {p}")))?;
-                    if from.is_dir() && dir.starts_with(from) {
-                        return Err(Error::msg(format!("impossible de copier « {p} » dans lui-même")));
-                    }
-                    let to = free_name(&dir, Path::new(name));
-                    copy_all(from, &to)?;
-                    Ok(to)
-                })
-                .collect::<Result<Vec<_>>>()?,
+            ClipboardData::Files { paths, cut } => {
+                let created = paths
+                    .iter()
+                    .map(|p| {
+                        let from = Path::new(p);
+                        let name = from
+                            .file_name()
+                            .ok_or_else(|| Error::msg(format!("chemin invalide : {p}")))?;
+                        if from.is_dir() && dir.starts_with(from) {
+                            return Err(Error::msg(format!("impossible de copier « {p} » dans lui-même")));
+                        }
+                        // Coupé puis collé à sa place : rien à faire.
+                        if cut && from.parent() == Some(dir.as_path()) {
+                            return Ok(from.to_path_buf());
+                        }
+                        let to = free_name(&dir, Path::new(name));
+                        if cut {
+                            move_to(from, &to)?;
+                        } else {
+                            copy_all(from, &to)?;
+                        }
+                        Ok(to)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if cut {
+                    let _ = with(|c| c.clear());
+                }
+                created
+            }
             ClipboardData::Image { path } => {
                 let name = format!("image-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
                 let to = free_name(&dir, Path::new(&name));
@@ -182,6 +299,20 @@ fn free_name(dir: &Path, name: &Path) -> PathBuf {
         .expect("suite infinie")
 }
 
+/// Déplace un fichier ou un dossier, d'un système de fichiers à l'autre au besoin.
+fn move_to(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_all(from, to)?;
+    if from.is_dir() {
+        std::fs::remove_dir_all(from)?;
+    } else {
+        std::fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
 fn copy_all(from: &Path, to: &Path) -> Result<()> {
     if from.is_dir() {
         std::fs::create_dir(to)?;
@@ -210,6 +341,16 @@ mod tests {
         assert_eq!(free_name(&tmp, Path::new("a.png")), tmp.join("a (3).png"));
         assert_eq!(free_name(&tmp, Path::new("dossier")), tmp.join("dossier"));
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn decodes_file_uris() {
+        assert_eq!(
+            file_uri("file:///home/a/mon%20fichier.txt").as_deref(),
+            Some("/home/a/mon fichier.txt")
+        );
+        assert_eq!(file_uri("file:///tmp/%C3%A9t%C3%A9").as_deref(), Some("/tmp/été"));
+        assert_eq!(file_uri("https://exemple.fr"), None);
     }
 
     #[test]

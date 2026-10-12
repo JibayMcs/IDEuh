@@ -49,9 +49,30 @@ const cardKey = (graph: number, node: string) => `${state.project?.root ?? ""}#$
 export const nodeOpen = (graph: number, node: string) => !!view.cards[cardKey(graph, node)]?.open;
 
 /** Taille affichée d'une carte : choisie à la main, sinon selon son dépliage. */
-export function nodeSize(graph: number, node: string): { w: number; h: number } {
+/** Largeur au-delà de laquelle un titre long fait grandir la carte en hauteur. */
+const AUTO_MAX_W = 380;
+const TITLE_LINE = 17;
+let measure: CanvasRenderingContext2D | null | undefined;
+
+/** Taille d'une carte qui montre tout son titre : plus large d'abord (deux lignes), puis plus
+ *  haute (quatre lignes au plus). */
+export function autoSize(title: string): { w: number; h: number; lines: number } {
+  measure ??= document.createElement("canvas").getContext("2d");
+  if (!measure) return { w: NODE_W, h: NODE_H, lines: 2 };
+  measure.font = "600 13px system-ui, sans-serif";
+  // Marge pour les coupures entre les mots.
+  const text = measure.measureText(title).width * 1.08;
+  const pad = 26;
+  const w = Math.min(AUTO_MAX_W, Math.max(NODE_W, Math.ceil((text / 2 + pad) / 8) * 8));
+  const lines = Math.min(4, Math.max(1, Math.ceil(text / (w - pad))));
+  return { w, h: NODE_H + Math.max(0, lines - 2) * TITLE_LINE, lines };
+}
+
+/** Taille d'une carte : celle choisie à la main, sinon adaptée à son titre. */
+export function nodeSize(graph: number, node: string, title = ""): { w: number; h: number } {
   const c = view.cards[cardKey(graph, node)];
-  return { w: c?.w ?? NODE_W, h: c?.h ?? (c?.open ? NODE_H_OPEN : NODE_H) };
+  const auto = title ? autoSize(title) : { w: NODE_W, h: NODE_H };
+  return { w: c?.w ?? auto.w, h: c?.h ?? (c?.open ? Math.max(NODE_H_OPEN, auto.h) : auto.h) };
 }
 
 export function toggleNodeOpen(graph: number, node: string) {

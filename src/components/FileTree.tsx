@@ -1,10 +1,11 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { showFileHistory } from "./History";
-import { createStore, reconcile } from "solid-js/store";
+import { createStore, produce, reconcile } from "solid-js/store";
 import { api, type DirEntry } from "../lib/api";
 import { docState } from "../lib/documents";
 import { t } from "../lib/i18n";
-import { dirname } from "../lib/api";
+import { basename, dirname } from "../lib/api";
+import { refreshGit } from "../lib/project";
 import { mentionInClaude } from "../lib/conversations";
 import {
   cancelTreeEdit,
@@ -16,8 +17,8 @@ import {
   trashPath,
   treeCursor as cursor,
 } from "../lib/explorer";
-import { changeByPath, notify, reportError, shortcutLabel, state } from "../lib/store";
-import { openFile } from "../lib/tabs";
+import { changeByPath, notify, reportError, setState, shortcutLabel, state } from "../lib/store";
+import { focusEditor, openFile } from "../lib/tabs";
 import { showContextMenu, type MenuItem } from "./ContextMenu";
 import FileIcon from "./FileIcon";
 import { copyFiles, copyImage, copyText, pasteInto } from "../lib/clipboard";
@@ -111,12 +112,37 @@ function copy(text: string) {
 
 /** Copie l'élément comme fichier, à coller ici (Ctrl+V) ou dans le gestionnaire de fichiers. */
 function copyEntry(path: string) {
-  copyFiles([path]).then(() => notify(t("files.copiedFiles", { count: 1 })), reportError);
+  copyFiles([path]).then(() => notify(t("files.copiedFiles", { count: 1 }), "info"), reportError);
 }
 
-/** Colle dans `dir` les fichiers copiés (ici ou ailleurs) ou l'image du presse-papiers. */
+/** Recharge des dossiers de l'arbre (un dossier ignoré par Git n'est pas surveillé). */
+function reloadDirs(dirs: string[]) {
+  setState(
+    produce((s) => {
+      for (const d of dirs) s.dirVersion[d] = (s.dirVersion[d] ?? 0) + 1;
+    }),
+  );
+}
+
+/** Colle dans `dir` les fichiers copiés ou coupés (ici ou dans le gestionnaire de fichiers) ou
+ *  l'image du presse-papiers. */
 function pasteIn(dir: string) {
-  pasteInto(dir).then((created) => notify(t("files.pasted", { count: created.length })), reportError);
+  pasteInto(dir).then((created) => {
+    reloadDirs([dir, ...created.map(dirname)]);
+    notify(t("files.pasted", { count: created.length }), "info");
+  }, reportError);
+}
+
+/** Ignore l'élément dans Git : `.gitignore` (partagé) ou `.git/info/exclude` (local). */
+function ignoreEntry(path: string, local: boolean) {
+  api.gitIgnorePath(path, local).then((r) => {
+    notify(
+      t(r.tracked ? "files.ignoredTracked" : "files.ignored", { pattern: r.pattern, file: basename(r.file) }),
+      "info",
+    );
+    reloadDirs([dirname(path)]);
+    void refreshGit();
+  }, reportError);
 }
 
 function entryMenu(entry: DirEntry): MenuItem[] {
@@ -144,6 +170,13 @@ function entryMenu(entry: DirEntry): MenuItem[] {
       : [{ label: t("history.fileHistoryMenu"), action: () => showFileHistory(entry.path) }]),
     { label: t("common.actions.copyPath"), action: () => copy(entry.path) },
     { label: t("common.actions.copyRelativePath"), action: () => copy(entry.path.slice(root.length + 1)) },
+    ...(!state.git.isRepo || entry.ignored
+      ? []
+      : [
+          "separator" as const,
+          { label: t("files.menu.gitignore"), action: () => ignoreEntry(entry.path, false) },
+          { label: t("files.menu.gitExclude"), action: () => ignoreEntry(entry.path, true) },
+        ]),
     "separator",
     {
       label: t("common.actions.delete"),
@@ -177,6 +210,7 @@ function Node(props: { entry: DirEntry; depth: number }) {
           if (props.entry.isDir) toggleDir(props.entry.path);
           else openFile(props.entry.path);
         }}
+        onDblClick={() => !props.entry.isDir && focusEditor()}
         onContextMenu={(e) => {
           setCursor(props.entry.path);
           showContextMenu(e, entryMenu(props.entry));
@@ -257,7 +291,9 @@ function onTreeKey(e: KeyboardEvent, tree: HTMLElement) {
     }
     case "Enter":
       handled();
-      return isDir ? toggleDir(path) : openFile(path);
+      if (isDir) return toggleDir(path);
+      openFile(path);
+      return focusEditor();
     case "F2":
       handled();
       return startRename(path);
