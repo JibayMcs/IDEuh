@@ -32,6 +32,13 @@ timeout = 120
 enabled = true
 
 [[gate]]
+name = "format"
+command = "./node_modules/.bin/prettier --check . && cd src-tauri && cargo fmt --check"
+dir = ""
+timeout = 180
+enabled = true
+
+[[gate]]
 name = "tests interface"
 command = "./node_modules/.bin/vitest run"
 dir = ""
