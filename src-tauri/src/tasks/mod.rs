@@ -686,6 +686,8 @@ mod tests {
         };
         let mut seen = Vec::new();
         let out = verify(&root, &t.id, &repair, &cfg, |g| seen.push(g.to_string())).unwrap();
+        // Attente d'une place dans la file (autre test en parallèle) : pas une gate.
+        seen.retain(|g| g != WAITING);
         assert_eq!(seen, ["présence"]);
         assert!(!out.passed && !out.skipped && out.attempts == 1);
         let msg = out.repair.unwrap();
