@@ -72,6 +72,10 @@ import SparklesSvg from "lucide-solid/icons/sparkles";
 import ZoomInSvg from "lucide-solid/icons/zoom-in";
 import ZoomOutSvg from "lucide-solid/icons/zoom-out";
 import CopySvg from "lucide-solid/icons/copy";
+import ClapperboardSvg from "lucide-solid/icons/clapperboard";
+import FullscreenSvg from "lucide-solid/icons/fullscreen";
+import ExitFullscreenSvg from "lucide-solid/icons/minimize";
+import EyeOffSvg from "lucide-solid/icons/eye-off";
 
 export interface IconProps {
   /** Côté en pixels (14 par défaut, comme le texte de l'interface). */
@@ -153,3 +157,7 @@ export const Plus = icon(PlusSvg);
 export const ZoomIn = icon(ZoomInSvg);
 export const ZoomOut = icon(ZoomOutSvg);
 export const Copy = icon(CopySvg);
+export const Clapperboard = icon(ClapperboardSvg);
+export const Fullscreen = icon(FullscreenSvg);
+export const ExitFullscreen = icon(ExitFullscreenSvg);
+export const EyeOff = icon(EyeOffSvg);
