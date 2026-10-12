@@ -45,6 +45,8 @@
   "tabs": {
     "empty": "Accueil",
     "new": "Nouvel onglet (projet)",
-    "close": "Fermer l'onglet (terminaux et sessions de ce projet)"
+    "close": "Fermer l'onglet (terminaux et sessions de ce projet)",
+    "busyTitle": "Fermer le projet ?",
+    "busyConfirm": "Ce projet a encore du travail en cours :\n{list}\n\nLes terminaux et sessions de l'onglet seront arrêtés ; les graphes continuent en arrière-plan."
   }
 }

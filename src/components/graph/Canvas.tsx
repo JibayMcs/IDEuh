@@ -1,6 +1,8 @@
 import { children, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
+import { loadLevel, nodeUsage, system, watchSystem } from "../../lib/sysmon";
+import { formatBytes } from "../../lib/format";
 import { edgePath, layoutGraph, MERGE, NODE_H, NODE_W, OBJECTIVE } from "../../lib/graphLayout";
 import { t } from "../../lib/i18n";
 import {
@@ -16,7 +18,7 @@ import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
-import { Camera, ChevronDown, ChevronUp, Close, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
+import { Camera, ChevronDown, ChevronUp, Close, Cpu, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
 
 /** Exécuteur et modèle d'un agent, tels qu'ils seront lancés (« Codex · gpt-5-codex »). */
 export function agentLabel(node: GraphNode, config: GraphConfig) {
@@ -77,6 +79,16 @@ function NodeCard(props: {
         <span class="graph-node-id">{n().id}</span>
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
         <Show when={nodeTimer(n(), true)}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
+        <Show when={nodeUsage(props.graph, n().id)}>
+          {(u) => (
+            <span
+              class={`graph-node-res level-${loadLevel(u().cpu / Math.max(1, system()?.cores.length ?? 1))}`}
+              title={t("system.nodeHint", { count: u().procs, main: u().main })}
+            >
+              <Cpu size={11} /> {Math.round(u().cpu)} % · {formatBytes(u().mem)}
+            </span>
+          )}
+        </Show>
         <Show when={media()}>
           <button
             class="graph-node-media"
@@ -196,6 +208,8 @@ export default function Canvas(props: {
   /** Panneau du nœud sélectionné, accroché à lui. */
   panel?: JSX.Element;
 }) {
+  // Part de chaque nœud dans les ressources de la machine (pastille des cartes).
+  onCleanup(watchSystem());
   let host!: HTMLDivElement;
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);

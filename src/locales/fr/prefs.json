@@ -25,7 +25,9 @@
     "languageHint": "Language",
     "uiFontSize": "Taille du texte de l'interface",
     "showCosts": "Coûts et jetons",
-    "showCostsHint": "Montants (équivalent API) et nombres de jetons des tâches, graphes et agents ; décoché, ils sont masqués partout"
+    "showCostsHint": "Montants (équivalent API) et nombres de jetons des tâches, graphes et agents ; décoché, ils sont masqués partout",
+    "showSystem": "Ressources de la machine",
+    "showSystemHint": "Processeur et mémoire dans la barre de titre ; un clic montre le détail (cœurs, processus) et la part de chaque nœud des graphes."
   },
   "editor": {
     "fontFamily": "Police",

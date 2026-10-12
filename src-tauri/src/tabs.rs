@@ -310,6 +310,75 @@ pub fn tab_new(path: Option<String>, app: AppHandle) -> Result<String> {
     Ok(label)
 }
 
+/// Ce qui tourne encore dans un onglet (à confirmer avant de le fermer) : graphes,
+/// intégration, commandes des terminaux, sessions Claude.
+#[tauri::command]
+pub fn tab_busy(label: String, app: AppHandle) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(root) = root_of(&app, &label) {
+        for title in crate::scheduler::running_graphs(&root) {
+            out.push(format!("graphe « {title} »"));
+        }
+        if crate::integration::is_processing(&root) {
+            out.push("intégration du run".into());
+        }
+    }
+    for name in app.state::<crate::pty::PtyManager>().busy(&label) {
+        out.push(if name == "claude" {
+            "session Claude".into()
+        } else {
+            format!("terminal : {name}")
+        });
+    }
+    out
+}
+
+/// Icône d'un projet ouvert ou récent (logo du dépôt), en data URL ; `None` sans icône.
+#[tauri::command]
+pub fn project_icon(path: String, app: AppHandle) -> Option<String> {
+    use base64::Engine;
+    let root = PathBuf::from(&path);
+    let known = roots(&app).contains(&root) || crate::project::recents(&app).contains(&path);
+    if !known {
+        return None;
+    }
+    const CANDIDATES: [&str; 16] = [
+        "icon.svg",
+        "icon.png",
+        ".idea/icon.svg",
+        ".idea/icon.png",
+        "public/favicon.svg",
+        "public/favicon.png",
+        "static/favicon.svg",
+        "static/favicon.png",
+        "src-tauri/icons/128x128.png",
+        "src-tauri/icons/icon.png",
+        "assets/icon.png",
+        "assets/logo.png",
+        "logo.svg",
+        "logo.png",
+        "public/favicon.ico",
+        "favicon.ico",
+    ];
+    CANDIDATES.iter().find_map(|c| {
+        let file = root.join(c);
+        let meta = std::fs::metadata(&file).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 512 * 1024 {
+            return None;
+        }
+        let mime = match c.rsplit('.').next() {
+            Some("svg") => "image/svg+xml",
+            Some("ico") => "image/x-icon",
+            _ => "image/png",
+        };
+        let bytes = std::fs::read(&file).ok()?;
+        Some(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
+    })
+}
+
 #[tauri::command]
 pub fn tab_activate(label: String, app: AppHandle) -> Result<()> {
     activate(&app, &label)

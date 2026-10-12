@@ -120,6 +120,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             )
             .map_err(sql)?;
     }
+    // Reprise sans tour d'agent (graphe relancé, IDEuh rouvert) : une vérification réussie du
+    // travail inchangé vaut toujours, les gates (parfois longues) ne repartent pas.
+    let mut reuse = false;
     if !agent_started(&row, &task) {
         ctx.set(&node.id, NodeState::Running, None)?;
         let mut prompt = first_prompt(graph, node);
@@ -140,6 +143,8 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         // Tour coupé par la fermeture d'IDEuh : l'agent reprend sa session et termine.
         ctx.set(&node.id, NodeState::Running, Some("Reprise du tour interrompu"))?;
         agent_turn(ctx, &node.id, &task_id, RESUME_PROMPT, TurnKind::Agent)?;
+    } else {
+        reuse = true;
     }
     let checks: Vec<Gate> = node
         .checks
@@ -149,70 +154,90 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         .collect();
     let review = ctx.settings.tasks.review;
 
-    loop {
-        // Gates (et vérifications propres au nœud) dans le worktree de la tâche.
-        ctx.set(&node.id, NodeState::Verifying, None)?;
-        let opts = crate::tasks::VerifyOptions {
-            auto: false,
-            repair: true,
-        };
-        let id = node.id.clone();
-        let out = crate::tasks::verify_with(&ctx.root, &task_id, &opts, &ctx.settings.tasks, &checks, |g| {
-            ctx.activity(&id, format!("gate : {g}"))
-        })?;
-        if !out.passed {
-            if out.env_error {
-                return ctx.block(
-                    &node.id,
-                    AlertKind::Error,
-                    &crate::tasks::env_error_message(&out.results),
-                );
-            }
-            match out.repair {
-                Some(message) => {
-                    // Graphe en pause : la réparation attend la reprise (l'état le montre).
-                    if ctx.paused() {
-                        ctx.activity(&node.id, "en pause : la réparation attend la reprise".into());
-                    }
-                    ctx.wait_running()?;
-                    repair(ctx, &node.id, &task_id, &message)?;
-                    continue;
-                }
-                None => {
-                    let failed: Vec<&str> = out
-                        .results
-                        .iter()
-                        .filter(|r| !r.passed)
-                        .map(|r| r.name.as_str())
-                        .collect();
-                    let msg = format!("Vérifications toujours en échec : {}", failed.join(", "));
-                    return ctx.block(&node.id, AlertKind::Error, &msg);
-                }
-            }
+    // Déjà dans la file d'intégration (IDEuh fermé pendant l'attente), ou déjà intégrée : ni
+    // vérification ni relecture à refaire.
+    let mut in_queue = false;
+    {
+        use crate::integration::ItemStatus;
+        match crate::integration::item_status(&ctx.root, &task_id)? {
+            Some(ItemStatus::Integrated) => return ctx.set(&node.id, NodeState::Merged, None),
+            Some(ItemStatus::Queued | ItemStatus::Merging | ItemStatus::Verifying) => in_queue = true,
+            _ => {}
         }
+    }
 
-        // Relecture.
-        if matches!(review, ReviewMode::Advisory | ReviewMode::Blocking) {
-            ctx.set(&node.id, NodeState::Reviewing, None)?;
-            let opts = crate::reviewer::ReviewOptions {
-                auto: true,
-                repair: review == ReviewMode::Blocking,
+    loop {
+        if !std::mem::take(&mut in_queue) {
+            // Gates (et vérifications propres au nœud) dans le worktree de la tâche.
+            ctx.set(&node.id, NodeState::Verifying, None)?;
+            let opts = crate::tasks::VerifyOptions {
+                auto: std::mem::take(&mut reuse),
+                repair: true,
             };
-            let rv = crate::reviewer::review(&ctx.root, &task_id, &opts, &ctx.settings)?;
-            if review == ReviewMode::Blocking && !rv.approved {
-                match rv.repair {
+            let id = node.id.clone();
+            let out = crate::tasks::verify_with(&ctx.root, &task_id, &opts, &ctx.settings.tasks, &checks, |g| {
+                ctx.activity(&id, format!("gate : {g}"))
+            })?;
+            // Vérification reprise mais en échec : on la refait pour de bon (réparation comprise).
+            if out.skipped && !out.passed {
+                continue;
+            }
+            if !out.passed {
+                if out.env_error {
+                    return ctx.block(
+                        &node.id,
+                        AlertKind::Error,
+                        &crate::tasks::env_error_message(&out.results),
+                    );
+                }
+                match out.repair {
                     Some(message) => {
+                        // Graphe en pause : la réparation attend la reprise (l'état le montre).
+                        if ctx.paused() {
+                            ctx.activity(&node.id, "en pause : la réparation attend la reprise".into());
+                        }
+                        ctx.wait_running()?;
                         repair(ctx, &node.id, &task_id, &message)?;
                         continue;
                     }
-                    None => return ctx.block(&node.id, AlertKind::Error, "Relecture : points bloquants non résolus"),
+                    None => {
+                        let failed: Vec<&str> = out
+                            .results
+                            .iter()
+                            .filter(|r| !r.passed)
+                            .map(|r| r.name.as_str())
+                            .collect();
+                        let msg = format!("Vérifications toujours en échec : {}", failed.join(", "));
+                        return ctx.block(&node.id, AlertKind::Error, &msg);
+                    }
                 }
             }
-        }
 
-        // File d'intégration.
-        ctx.set(&node.id, NodeState::Queued, None)?;
-        crate::integration::enqueue(&ctx.root, &task_id)?;
+            // Relecture.
+            if matches!(review, ReviewMode::Advisory | ReviewMode::Blocking) {
+                ctx.set(&node.id, NodeState::Reviewing, None)?;
+                let opts = crate::reviewer::ReviewOptions {
+                    auto: true,
+                    repair: review == ReviewMode::Blocking,
+                };
+                let rv = crate::reviewer::review(&ctx.root, &task_id, &opts, &ctx.settings)?;
+                if review == ReviewMode::Blocking && !rv.approved {
+                    match rv.repair {
+                        Some(message) => {
+                            repair(ctx, &node.id, &task_id, &message)?;
+                            continue;
+                        }
+                        None => {
+                            return ctx.block(&node.id, AlertKind::Error, "Relecture : points bloquants non résolus");
+                        }
+                    }
+                }
+            }
+
+            // File d'intégration.
+            ctx.set(&node.id, NodeState::Queued, None)?;
+            crate::integration::enqueue(&ctx.root, &task_id)?;
+        }
         if let Some(app) = &ctx.app {
             crate::integration::spawn_worker(app.clone(), ctx.root.clone(), ctx.settings.clone());
         } else {
@@ -402,6 +427,11 @@ fn agent_turn(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind
     }
     let status = child.wait()?;
     done.store(true, Ordering::SeqCst);
+    // Annulation ou fermeture d'IDEuh qui a tué l'agent avant que la veille ne le note : le
+    // tour est interrompu, pas en erreur (sinon le nœud resterait bloqué à la reprise).
+    if ctx.runner.cancelled.load(Ordering::SeqCst) {
+        let _ = killed.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+    }
     ctx.runner.pids.lock().unwrap().remove(node);
     let _ = db.execute(
         "UPDATE graph_nodes SET pid = NULL WHERE graph_id = ?1 AND node_id = ?2",

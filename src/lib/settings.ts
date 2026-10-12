@@ -11,7 +11,14 @@ export type ThemeSetting = "dark" | "light" | "system";
 export type LanguageSetting = "auto" | "fr" | "en";
 
 export interface Settings {
-  appearance: { theme: ThemeSetting; uiFontSize: number; language: LanguageSetting; showCosts: boolean };
+  appearance: {
+    theme: ThemeSetting;
+    uiFontSize: number;
+    language: LanguageSetting;
+    showCosts: boolean;
+    /** Ressources de la machine dans la barre de titre. */
+    showSystem: boolean;
+  };
   editor: {
     fontFamily: string;
     fontSize: number;
@@ -83,7 +90,7 @@ export type AnalysisMode = "on-demand" | "auto" | "off";
 export type ReviewMode = "off" | "manual" | "advisory" | "blocking";
 
 export const [settings, setSettingsStore] = createStore<Settings>({
-  appearance: { theme: "dark", uiFontSize: 13, language: "auto", showCosts: true },
+  appearance: { theme: "dark", uiFontSize: 13, language: "auto", showCosts: true, showSystem: true },
   editor: {
     fontFamily: "JetBrains Mono Variable",
     fontSize: 13,

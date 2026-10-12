@@ -1,0 +1,15 @@
+{
+  "title": "Ressources de la machine",
+  "load": "charge {a} · {b} · {c}",
+  "cpu_one": "Processeur ({count} cœur)",
+  "cpu_other": "Processeur ({count} cœurs)",
+  "core": "Cœur {n}",
+  "memory": "Mémoire",
+  "swap": "Swap",
+  "nodes": "Nœuds des graphes en cours",
+  "nodeHint_one": "{count} processus dans son worktree (surtout {main})",
+  "nodeHint_other": "{count} processus dans son worktree (surtout {main})",
+  "processes": "Processus",
+  "cpuShort": "CPU",
+  "memShort": "Mém."
+}

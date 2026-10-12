@@ -12,10 +12,21 @@ import BranchMenu from "./BranchMenu";
 import RunToolbar from "./RunToolbar";
 import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
+import SystemBadge from "./SystemBadge";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
 import { Check, ChevronDown, Close, Plus } from "./Icon";
-import { activateTab, closeTab, myLabel, newTab, openInTab, tabsInfo, thisTab } from "../lib/projectTabs";
+import {
+  activateTab,
+  closeTab,
+  myLabel,
+  newTab,
+  openInTab,
+  projectColor,
+  projectIcon,
+  tabsInfo,
+  thisTab,
+} from "../lib/projectTabs";
 
 const appWindow = getCurrentWindow();
 
@@ -254,6 +265,22 @@ function ViewMenu() {
   );
 }
 
+/** Pastille d'un projet : son logo s'il en a un, sinon ses initiales sur sa couleur. */
+function ProjectBadge(props: { root: string; name: string }) {
+  return (
+    <Show
+      when={projectIcon(props.root)}
+      fallback={
+        <span class="project-badge" style={{ background: projectColor(props.root) }}>
+          {props.name.slice(0, 2).toUpperCase()}
+        </span>
+      }
+    >
+      {(src) => <img class="project-badge project-logo" src={src()} alt="" />}
+    </Show>
+  );
+}
+
 /**
  * Onglets de projets (un par vue web) : un clic sur un autre onglet l'affiche ; sur le sien,
  * le menu du projet (dossiers récents, ouvrir) ; molette ou croix : fermer ; + : nouvel onglet.
@@ -272,9 +299,7 @@ function ProjectTabs() {
             onClick={() => (tab.label === myLabel ? setMenu(!menu()) : activateTab(tab.label))}
             onMouseDown={(e) => e.button === 1 && (e.preventDefault(), closeTab(tab.label))}
           >
-            <Show when={tab.root}>
-              <span class="project-badge">{title(tab.root).slice(0, 2).toUpperCase()}</span>
-            </Show>
+            <Show when={tab.root}>{(root) => <ProjectBadge root={root()} name={title(root())} />}</Show>
             <span class="project-tab-name">{title(tab.root)}</span>
             <Show when={tab.label === myLabel && state.project}>
               <ChevronDown size={12} />
@@ -323,7 +348,7 @@ export default function TitleBar() {
               }
             >
               <button class="project-btn" onClick={() => setMenu(!menu())} title={state.project?.root}>
-                <span class="project-badge">{state.project?.name.slice(0, 2).toUpperCase()}</span>
+                <ProjectBadge root={state.project!.root} name={state.project!.name} />
                 {state.project?.name}
                 <span class="caret">
                   <ChevronDown size={12} />
@@ -352,6 +377,9 @@ export default function TitleBar() {
               <RunToolbar />
             </Show>
           )}
+        </Show>
+        <Show when={settings.appearance.showSystem}>
+          <SystemBadge />
         </Show>
         <UsageBadge />
         <Show when={state.project}>

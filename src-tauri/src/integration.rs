@@ -409,7 +409,7 @@ fn process_item(
 /// Projets dont la file est en cours de traitement.
 static WORKERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Worker>>>> = LazyLock::new(Default::default);
 
-fn is_processing(root: &Path) -> bool {
+pub(crate) fn is_processing(root: &Path) -> bool {
     WORKERS.lock().unwrap().contains_key(root)
 }
 
