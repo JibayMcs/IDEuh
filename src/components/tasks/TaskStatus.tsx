@@ -112,7 +112,13 @@ export function VerifyDetails(props: { task: TaskInfo }) {
               <Show when={!r.passed && r.code !== null}>
                 <span class="tree-dim">{t("tasks.verify.code", { code: r.code ?? "" })}</span>
               </Show>
+              <Show when={r.envError}>
+                <span class="gate-env">{t("tasks.verify.envError")}</span>
+              </Show>
             </summary>
+            <Show when={r.note}>
+              <div class="gate-note">{r.note}</div>
+            </Show>
             <pre class="gate-output">{r.output || t("tasks.verify.noOutput")}</pre>
           </details>
         )}

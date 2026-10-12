@@ -95,8 +95,35 @@ Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
 Un nœud se modifie tant qu'il n'a pas démarré (graphe en brouillon, ou en pause pour ses nœuds \
-en attente). Les modèles des agents : `opus`, `sonnet`, `haiku` (config.agentModel, ou `model` \
-par nœud).",
+en attente). Les modèles des agents : un alias (`opus`, `sonnet`, `haiku`) ou un identifiant \
+complet (`claude-opus-5-5`…), dans config.agentModel ou `model` par nœud ; par défaut ceux des \
+préférences d'IDEuh. Un agent arrêté sur un mauvais chemin : node_action stop (tout de suite), \
+puis reset (nouveau worktree depuis l'état intégré, tentatives remises à zéro) ou retry. Pour \
+tout reprendre : graph_cancel ou graph_delete avec cleanup (worktrees et branches agent/* \
+supprimés) et run_abandon (branche d'intégration ideuh/run-* supprimée).
+
+Configuration du projet (project_config_get pour la lire, project_config_set pour l'écrire, \
+avant de lancer un graphe) :
+- `.ideuh/gates.toml` : vérifications lancées dans le worktree de chaque tâche après le tour de \
+son agent, et sur le run. Tables `[[gate]]` : name, command (sh -c, avec CI=1), dir (sous-dossier, \
+vide = racine), timeout (secondes, 900), enabled, baseline (true : les échecs déjà présents sur \
+la base du run sont tolérés, seuls les nouveaux comptent), junit (rapport JUnit écrit par la \
+commande, relatif à dir, pour comparer test par test). Sans fichier, IDEuh les détecte \
+(package.json, Cargo.toml, composer.json, phpunit.xml…).
+- `.ideuh/worktree.toml`, table `[worktree]` : préparation d'un worktree neuf (qui n'a que les \
+fichiers suivis par Git) : setup (commande à la création : composer install, npm ci…), copy \
+(fichiers copiés du projet : .env…), hardlink (dossiers repris en liens physiques : vendor, \
+public/build… ; un lien symbolique ne suffit pas pour l'autoload de Composer), env (variables \
+d'environnement des agents, gates et setup), timeout. Sans fichier : node_modules et vendor sont \
+repris tant que leur fichier de verrou est identique.
+- Variables dans les commandes des gates, setup et env : {{worktree}}, {{slug}}, {{task_id}}, {{root}} \
+(aussi IDEUH_WORKTREE, IDEUH_SLUG…). Isolez les ressources partagées : une base de données par \
+worktree (`DB_DATABASE = \"app_wt_{{slug}}\"`), sinon les agents en parallèle se marchent dessus.
+- `.ideuh/run.toml` : configurations d'exécution de l'utilisateur ([[config]] name, command, cwd, \
+env) ; sans rapport avec les graphes.
+Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
+des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
+bloque le nœud au lieu d'envoyer l'agent en réparation.",
         crate::orchestrator::planner::GRAPH_RULES
     )
 }
@@ -131,7 +158,7 @@ fn config_schema() -> Value {
         "type": "object",
         "description": "Réglages d'exécution (seuls les champs donnés changent).",
         "properties": {
-            "agentModel": { "type": "string", "description": "Modèle des agents : opus, sonnet, haiku." },
+            "agentModel": { "type": "string", "description": "Modèle des agents : alias (opus, sonnet, haiku) ou identifiant complet (claude-opus-5-5…)." },
             "parallelism": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Tâches menées de front." },
             "autonomy": { "type": "string", "enum": ["auto", "edits", "bypass"], "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota Claude (0 = jamais)." }
@@ -254,13 +281,60 @@ fn tools() -> Value {
         ),
         tool(
             "node_action",
-            "Décision sur un nœud arrêté : retry (nouvelle série de tentatives), done (fait ou validé à la main), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués).",
+            "Action sur un nœud : stop (arrête tout de suite l'agent en cours ; le nœud attend ensuite une décision), et sur un nœud arrêté : retry (nouvelle série de tentatives, l'agent reprend sa session), reset (repartir de zéro : worktree recréé depuis l'état intégré, tentatives remises à 0), done (fait ou validé à la main), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués).",
             json!({
                 "graphId": graph_id,
                 "nodeId": node_id,
-                "action": { "type": "string", "enum": ["retry", "done", "skip", "reject"] },
+                "action": { "type": "string", "enum": ["stop", "retry", "reset", "done", "skip", "reject"] },
             }),
             &["graphId", "nodeId", "action"],
+        ),
+        tool(
+            "graph_cancel",
+            "Annule un graphe : les agents en cours sont arrêtés. cleanup : supprime aussi les worktrees et branches agent/* de ses nœuds (travail non intégré perdu).",
+            json!({ "graphId": graph_id, "cleanup": { "type": "boolean", "description": "false par défaut." } }),
+            &["graphId"],
+        ),
+        tool(
+            "graph_delete",
+            "Supprime un graphe (pas en cours d'exécution). cleanup : avec les worktrees et branches agent/* de ses nœuds.",
+            json!({ "graphId": graph_id, "cleanup": { "type": "boolean", "description": "false par défaut." } }),
+            &["graphId"],
+        ),
+        tool(
+            "run_abandon",
+            "Abandonne le run d'intégration ouvert : sa branche ideuh/run-* et son worktree sont supprimés (les tâches restent). Le prochain graphe repartira de la branche courante.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "project_config_get",
+            "Configuration du projet pour les graphes : gates retenues (déclarées dans .ideuh/gates.toml, sinon détectées), préparation des worktrees (.ideuh/worktree.toml), configurations d'exécution (.ideuh/run.toml).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "project_config_set",
+            "Écrit la configuration du projet : gates (remplace .ideuh/gates.toml) et/ou worktree (remplace .ideuh/worktree.toml). Renvoie la configuration obtenue.",
+            json!({
+                "gates": { "type": "array", "items": { "type": "object", "properties": {
+                    "name": { "type": "string" },
+                    "command": { "type": "string", "description": "Lancée par sh -c ; variables {worktree}, {slug}, {task_id}, {root}." },
+                    "dir": { "type": "string", "description": "Sous-dossier du projet (vide = racine)." },
+                    "timeout": { "type": "integer", "description": "Secondes (900 par défaut)." },
+                    "enabled": { "type": "boolean" },
+                    "baseline": { "type": "boolean", "description": "Échecs déjà présents sur la base du run tolérés." },
+                    "junit": { "type": "string", "description": "Rapport JUnit écrit par la commande (relatif à dir)." }
+                }, "required": ["name", "command"] } },
+                "worktree": { "type": "object", "properties": {
+                    "setup": { "type": "string" },
+                    "copy": { "type": "array", "items": { "type": "string" } },
+                    "hardlink": { "type": "array", "items": { "type": "string" } },
+                    "env": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "timeout": { "type": "integer" }
+                } },
+            }),
+            &[],
         ),
         tool(
             "run_status",
@@ -633,11 +707,52 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         }
         "node_action" => {
             let id = graph()?;
-            let action = NodeAction::parse(a["action"].as_str().unwrap_or(""))
-                .ok_or_else(|| Error::msg("action inconnue (retry, done, skip ou reject)"))?;
+            let name = a["action"].as_str().unwrap_or("");
+            if name == "stop" {
+                let stopped = crate::scheduler::stop_node(root, id, &node()?)?;
+                changed(app, root, id);
+                return Ok(json!(if stopped {
+                    "Agent arrêté : le nœud attend une décision (retry, reset, skip…)."
+                } else {
+                    "Aucun agent en cours sur ce nœud."
+                }));
+            }
+            let action = NodeAction::parse(name)
+                .ok_or_else(|| Error::msg("action inconnue (stop, retry, reset, done, skip ou reject)"))?;
             crate::scheduler::node_action(root, id, &node()?, action)?;
             changed(app, root, id);
             Ok(json!(format!("Nœud : {}.", action.as_str())))
+        }
+        "graph_cancel" => {
+            let id = graph()?;
+            crate::scheduler::cancel(root, id, a["cleanup"].as_bool().unwrap_or(false))?;
+            changed(app, root, id);
+            Ok(json!("Graphe annulé."))
+        }
+        "graph_delete" => {
+            let id = graph()?;
+            crate::orchestrator::store::delete(root, id, a["cleanup"].as_bool().unwrap_or(false))?;
+            changed(app, root, id);
+            Ok(json!("Graphe supprimé."))
+        }
+        "run_abandon" => {
+            crate::integration::abandon(root)?;
+            crate::tabs::emit_project(app, root, "tasks:queue", ());
+            Ok(json!("Run abandonné : branche et worktree d'intégration supprimés."))
+        }
+        "project_config_get" => project_config(root),
+        "project_config_set" => {
+            if let Some(g) = a.get("gates").filter(|g| !g.is_null()) {
+                let gates: Vec<crate::gates::Gate> =
+                    serde_json::from_value(g.clone()).map_err(|e| Error::msg(format!("gates : {e}")))?;
+                crate::gates::save(root, &gates)?;
+            }
+            if let Some(w) = a.get("worktree").filter(|w| !w.is_null()) {
+                let config: crate::tasks::setup::WorktreeConfig =
+                    serde_json::from_value(w.clone()).map_err(|e| Error::msg(format!("worktree : {e}")))?;
+                crate::tasks::setup::save(root, &config)?;
+            }
+            project_config(root)
         }
         "run_status" => Ok(match crate::integration::run_info(root)? {
             Some(run) => serde_json::to_value(run)?,
@@ -744,7 +859,7 @@ fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
     let objective = a["objective"].as_str().unwrap_or("");
     let id = store::create_graph(root, title, objective, &[])?.graph.id;
     if a["config"].is_object() {
-        store::set_config(root, id, &merged_config(&GraphConfig::default(), &a["config"])?)?;
+        store::set_config(root, id, &merged_config(&GraphConfig::defaults(), &a["config"])?)?;
     }
     let nodes = a["nodes"].as_array().cloned().unwrap_or_default();
     if let Err(e) = update_nodes(root, id, &nodes, &[]) {
@@ -837,6 +952,29 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Configuration du projet pour les graphes (project_config_get).
+fn project_config(root: &Path) -> Result<Value> {
+    let gates = crate::gates::load(root)?;
+    let worktree = crate::tasks::setup::load(root)?;
+    let run = crate::run::saved(root).unwrap_or_default();
+    Ok(json!({
+        "gates": {
+            "path": gates.path,
+            "declared": gates.from_file,
+            "gates": gates.gates,
+        },
+        "worktree": {
+            "path": crate::tasks::setup::worktree_path(root),
+            "declared": worktree.is_some(),
+            "config": worktree,
+        },
+        "run": {
+            "path": root.join(crate::tasks::STATE_DIR).join(crate::run::RUN_FILE),
+            "configs": run,
+        },
+    }))
+}
+
 fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
     let graph = load_graph(&open_db(root)?, id)?;
     let errors = validate(&Plan {
@@ -858,7 +996,8 @@ fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
         root,
         "Claude veut lancer un graphe",
         json!({ "kind": "run", "graphId": id, "title": graph.title, "nodes": graph.nodes.len(),
-                "parallelism": graph.config.parallelism, "autonomy": graph.config.autonomy }),
+                "parallelism": graph.config.parallelism, "autonomy": graph.config.autonomy,
+                "agentModel": graph.config.agent_model, "executor": graph.config.executor }),
     )?;
     if !ok {
         return Err(Error::msg(
@@ -964,10 +1103,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_config_roundtrip() {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+        std::fs::write(root.join("phpunit.xml"), "").unwrap();
+        let before = project_config(&root).unwrap();
+        assert_eq!(before["gates"]["declared"], false);
+        assert_eq!(before["gates"]["gates"][0]["command"], "vendor/bin/phpunit");
+        let gate = crate::gates::Gate {
+            baseline: true,
+            junit: "junit.xml".into(),
+            ..crate::gates::Gate::new(
+                "phpunit",
+                "DB_DATABASE=t_{slug} vendor/bin/phpunit --log-junit junit.xml",
+                "",
+            )
+        };
+        crate::gates::save(&root, &[gate]).unwrap();
+        let after = project_config(&root).unwrap();
+        assert_eq!(after["gates"]["declared"], true);
+        assert_eq!(after["gates"]["gates"][0]["baseline"], true);
+        assert_eq!(after["gates"]["gates"][0]["junit"], "junit.xml");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn tools_are_well_formed() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 20);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert_eq!(t["inputSchema"]["type"], "object");

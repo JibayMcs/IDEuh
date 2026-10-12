@@ -46,6 +46,8 @@ pub struct Runner {
     pids: Mutex<HashMap<String, u32>>,
     /// Nœuds dont l'utilisateur a pris la main : leur tour arrêté n'est pas une erreur.
     taken: Mutex<HashSet<String>>,
+    /// Nœuds dont l'utilisateur a arrêté l'agent : le nœud attend sa décision.
+    stopped: Mutex<HashSet<String>>,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -214,6 +216,18 @@ impl Ctx {
     }
 
     /// Avant un tour d'agent : attend la fin d'une pause, échoue si le graphe est annulé.
+    /// Graphe en pause (par l'utilisateur ou au seuil du quota).
+    fn paused(&self) -> bool {
+        self.runner.quota_paused.load(Ordering::SeqCst)
+            || self
+                .db()
+                .and_then(|db| {
+                    db.query_row("SELECT status FROM graphs WHERE id = ?1", [self.graph], |r| r.get(0))
+                        .map_err(sql)
+                })
+                .is_ok_and(|s: GraphStatus| s == GraphStatus::Paused)
+    }
+
     fn wait_running(&self) -> Result<()> {
         loop {
             if self.runner.cancelled.load(Ordering::SeqCst) {
@@ -303,6 +317,7 @@ mod agent;
 mod executors;
 pub(crate) mod interact;
 mod nodes;
+pub(crate) mod preflight;
 
 use nodes::{node_of, run_node};
 
@@ -332,6 +347,11 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     });
     if !errors.is_empty() {
         return Err(Error::msg(format!("plan invalide : {}", errors.join(" ; "))));
+    }
+    // Environnement : bac à sable, commandes des gates.
+    let problems = preflight::check(root, &graph);
+    if !problems.is_empty() {
+        return Err(Error::msg(problems.join("\n\n")));
     }
     // Branche d'intégration : les tâches partent de son état (et donc du travail de leurs dépendances).
     crate::integration::open_or_create(root)?;
@@ -487,8 +507,11 @@ fn spawn_node(ctx: &Ctx, node: String) {
         .spawn(move || {
             let result = run_node(&ctx, &node);
             let taken = ctx.runner.taken.lock().unwrap().remove(&node);
+            let stopped = ctx.runner.stopped.lock().unwrap().remove(&node);
             if taken {
                 let _ = ctx.block(&node, AlertKind::Action, TAKEN_OVER);
+            } else if stopped {
+                let _ = ctx.block(&node, AlertKind::Action, STOPPED);
             } else if let Err(e) = result {
                 let msg = e.to_string();
                 if msg != "annulé" {
@@ -500,6 +523,56 @@ fn spawn_node(ctx: &Ctx, node: String) {
             release(&ctx.root, ctx.graph);
             ctx.changed();
         });
+}
+
+const STOPPED: &str = "Agent arrêté à votre demande. Son travail reste dans son worktree : \
+« Relancer » reprend sa session, « Repartir de zéro » recrée le worktree depuis l'état intégré.";
+
+/// Arrête tout de suite l'agent d'un nœud (le nœud attend ensuite une décision). Sans tour en
+/// cours : rien.
+pub(crate) fn stop_node(root: &Path, id: i64, node: &str) -> Result<bool> {
+    let Some(runner) = existing_runner(root, id) else {
+        return Ok(false);
+    };
+    let Some(pid) = runner.pids.lock().unwrap().get(node).copied() else {
+        return Ok(false);
+    };
+    runner.stopped.lock().unwrap().insert(node.to_string());
+    // SAFETY: groupe de processus de l'agent (setsid).
+    unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn graph_node_stop(root: String, id: i64, node: String, app: AppHandle) -> Result<bool> {
+    let root = guard::check(&app, &root)?;
+    let target = root.clone();
+    let stopped = blocking(move || stop_node(&root, id, &node)).await?;
+    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
+    Ok(stopped)
+}
+
+/// Supprime les worktrees et branches `agent/*` des nœuds d'un graphe (travail non intégré
+/// perdu) ; renvoie leur nombre.
+pub(crate) fn cleanup_graph(root: &Path, id: i64) -> Result<usize> {
+    let db = open_db(root)?;
+    let graph = load_graph(&db, id)?;
+    let mut removed = 0;
+    for n in &graph.nodes {
+        if let Some(t) = &n.task_id {
+            if crate::tasks::remove(root, t, true).is_ok() {
+                removed += 1;
+            }
+            db.execute(
+                "UPDATE graph_nodes SET task_id = NULL WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, n.id],
+            )
+            .map_err(sql)?;
+            db.execute("DELETE FROM run_items WHERE task_id = ?1", [t])
+                .map_err(sql)?;
+        }
+    }
+    Ok(removed)
 }
 
 const TAKEN_OVER: &str = "Vous avez pris la main sur la session de l'agent. Une fois la session \
@@ -703,26 +776,38 @@ pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// Annulation : les agents en cours sont arrêtés ; tâches et branche d'intégration restent.
+/// Annulation : les agents en cours sont arrêtés ; tâches et branche d'intégration restent
+/// (sauf `cleanup` : worktrees et branches des nœuds supprimés).
+pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<()> {
+    if let Some(runner) = existing_runner(root, id) {
+        runner.stop.store(true, Ordering::SeqCst);
+        runner.cancelled.store(true, Ordering::SeqCst);
+        for pid in runner.pids.lock().unwrap().values() {
+            // SAFETY: groupe de processus de l'agent (setsid).
+            unsafe { libc::kill(-(*pid as i32), libc::SIGTERM) };
+        }
+    }
+    let db = open_db(root)?;
+    db.execute(&interrupt_sql(), [id]).map_err(sql)?;
+    set_status(&db, id, GraphStatus::Cancelled, Some("Exécution annulée."))?;
+    if cleanup {
+        // Les agents arrêtés lâchent leurs worktrees.
+        let t0 = Instant::now();
+        while existing_runner(root, id).is_some_and(|r| !r.active.lock().unwrap().is_empty())
+            && t0.elapsed() < Duration::from_secs(10)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        cleanup_graph(root, id)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn graph_cancel(root: String, id: i64, app: AppHandle) -> Result<()> {
+pub async fn graph_cancel(root: String, id: i64, cleanup: Option<bool>, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     let target = root.clone();
-    let r = root.clone();
-    blocking(move || {
-        if let Some(runner) = existing_runner(&r, id) {
-            runner.stop.store(true, Ordering::SeqCst);
-            runner.cancelled.store(true, Ordering::SeqCst);
-            for pid in runner.pids.lock().unwrap().values() {
-                // SAFETY: groupe de processus de l'agent (setsid).
-                unsafe { libc::kill(-(*pid as i32), libc::SIGTERM) };
-            }
-        }
-        let db = open_db(&r)?;
-        db.execute(&interrupt_sql(), [id]).map_err(sql)?;
-        set_status(&db, id, GraphStatus::Cancelled, Some("Exécution annulée."))
-    })
-    .await?;
+    blocking(move || cancel(&root, id, cleanup.unwrap_or(false))).await?;
     crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
@@ -738,6 +823,8 @@ crate::sql_enum::sql_enum! {
         Skip = "skip",
         /// Refusé : ses dépendants restent bloqués.
         Reject = "reject",
+        /// Repartir de zéro : nouveau worktree depuis l'état intégré, tentatives remises à 0.
+        Reset = "reset",
     }
 }
 
@@ -764,6 +851,23 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         NodeAction::Done => NodeState::Merged,
         NodeAction::Skip => NodeState::Skipped,
         NodeAction::Reject => NodeState::Failed,
+        NodeAction::Reset => {
+            if n.state == NodeState::Merged {
+                return Err(Error::msg("ce nœud est déjà intégré"));
+            }
+            if let Some(t) = &n.task_id {
+                crate::tasks::remove(root, t, true)?;
+                db.execute("DELETE FROM run_items WHERE task_id = ?1", [t])
+                    .map_err(sql)?;
+            }
+            db.execute(
+                "UPDATE graph_nodes SET task_id = NULL, attempts = 0, output = NULL, review = NULL,
+                        instruction = NULL WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, node],
+            )
+            .map_err(sql)?;
+            NodeState::Ready
+        }
     };
     db.execute(
         "UPDATE graph_nodes SET state = ?1, message = NULL WHERE graph_id = ?2 AND node_id = ?3",

@@ -60,7 +60,15 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     if !task.started && !row.prompt.is_empty() && row.executor == Executor::Claude {
         args.push(row.prompt.clone());
     }
-    let mut env = build_env(root, &settings.tasks);
+    let vars = task_vars(root, &row, &task);
+    super::ensure_prepared(
+        root,
+        Path::new(&task.worktree),
+        Path::new(&task.cwd),
+        &vars,
+        &settings.tasks,
+    )?;
+    let mut env = super::worktree_env(root, &settings.tasks, &vars);
     if settings.tasks.allow_mcp {
         env.push((crate::hooks::ALLOW_MCP_ENV.to_string(), "1".to_string()));
     }

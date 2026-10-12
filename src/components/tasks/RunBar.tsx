@@ -49,6 +49,12 @@ export function GraphList() {
               showContextMenu(e, [
                 { label: t("common.actions.open"), action: () => openGraph(g.id) },
                 { label: t("common.actions.delete"), danger: true, action: () => void deleteGraph(g.id) },
+                {
+                  label: t("orchestrator.deleteCleanup"),
+                  danger: true,
+                  disabled: g.status === "running",
+                  action: () => void deleteGraph(g.id, true),
+                },
               ])
             }
           >

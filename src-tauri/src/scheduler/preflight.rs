@@ -1,0 +1,201 @@
+//! Vérifications avant de lancer un graphe : ce qui ferait échouer tous les nœuds pour une
+//! raison d'environnement (bac à sable inutilisable, commande de gate introuvable) est signalé
+//! tout de suite, au lieu d'envoyer les agents en réparation sur un problème qu'ils ne peuvent
+//! pas corriger.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::gates::Gate;
+use crate::orchestrator::{Executor, Graph, NodeKind};
+use crate::process::Run;
+use crate::tasks::Autonomy;
+
+/// Problèmes qui empêchent de lancer le graphe (vide : tout va bien).
+pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
+    let mut problems = Vec::new();
+    let agents = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Agent && !n.state.is_done())
+        .collect::<Vec<_>>();
+    let claude = agents.iter().any(|n| n.executor_in(&graph.config) == Executor::Claude);
+    if graph.config.autonomy == Autonomy::Auto
+        && claude
+        && let Err(e) = sandbox()
+    {
+        problems.push(format!(
+            "Le bac à sable de l'autonomie « auto » ne fonctionne pas sur cette machine ({e}) : \
+             les commandes des agents échoueraient toutes. Choisissez l'autonomie « bypass » (sans bac \
+             à sable ; « edits » refuse les commandes sans interface) dans les réglages du graphe, \
+             ou rendez bubblewrap utilisable (paquets \
+             bubblewrap et socat ; sur Ubuntu 23.10 et plus, AppArmor bloque les espaces de noms : \
+             sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0)."
+        ));
+    }
+    let mut gates: Vec<Gate> = crate::gates::load(root).map(|c| c.gates).unwrap_or_default();
+    for n in &agents {
+        gates.extend(
+            n.checks
+                .iter()
+                .map(|c| Gate::new(&format!("{} : vérification", n.id), c, "")),
+        );
+    }
+    for g in gates.iter().filter(|g| g.enabled) {
+        if let Some(p) = missing_program(root, g) {
+            problems.push(p);
+        }
+    }
+    problems
+}
+
+/// Le bac à sable de Claude Code sous Linux : bubblewrap avec un espace de noms réseau (et
+/// socat pour son mandataire réseau). Un essai réel, l'erreur courante étant
+/// « loopback: Failed RTM_NEWADDR » quand les espaces de noms sont bloqués.
+fn sandbox() -> Result<(), String> {
+    let bwrap = crate::tasks::find_in_path("bwrap").ok_or("bubblewrap (bwrap) introuvable")?;
+    if crate::tasks::find_in_path("socat").is_none() {
+        return Err("socat introuvable".into());
+    }
+    let mut cmd = std::process::Command::new(bwrap);
+    cmd.args([
+        "--new-session",
+        "--die-with-parent",
+        "--unshare-net",
+        "--unshare-pid",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "true",
+    ]);
+    match Run::new("bwrap", Duration::from_secs(15)).finish(cmd) {
+        Ok(out) if out.success => Ok(()),
+        Ok(out) => Err(format!(
+            "bwrap : {}",
+            out.stdout.trim().lines().last().unwrap_or("échec").trim()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Commandes du shell qui n'ont pas de programme à chercher.
+const BUILTINS: [&str; 14] = [
+    "cd", "test", "[", "echo", "true", "false", "export", "source", ".", "exec", "env", "set", "if", "!",
+];
+
+/// Programme lancé par une commande de gate : le premier mot qui n'est ni une affectation
+/// (`CI=1`), ni une commande du shell.
+fn program(command: &str) -> Option<String> {
+    let first = command.split(['&', ';', '|', '\n']).next()?;
+    // Commande du shell en tête (`cd api && …`) : rien de fiable à vérifier.
+    first
+        .split_whitespace()
+        .find(|w| !(w.contains('=') && !w.starts_with('/') && !w.starts_with('.')))
+        .filter(|w| !BUILTINS.contains(w))
+        .map(|w| w.trim_matches(['"', '\'']).to_string())
+        .filter(|w| !w.is_empty() && !w.starts_with('$') && !w.contains('{'))
+}
+
+/// La commande d'une gate est introuvable dans le projet, ou n'existera pas dans les worktrees
+/// (fichier ignoré par Git, que rien ne prépare).
+fn missing_program(root: &Path, gate: &Gate) -> Option<String> {
+    let program = program(&gate.command)?;
+    if !program.contains('/') {
+        return crate::tasks::find_in_path(&program).is_none().then(|| {
+            format!(
+                "Gate « {} » : la commande « {program} » est introuvable (PATH). Installez-la ou \
+                 corrigez .ideuh/gates.toml.",
+                gate.name
+            )
+        });
+    }
+    let dir = root.join(&gate.dir);
+    let path = dir.join(&program);
+    if !path.exists() {
+        return Some(format!(
+            "Gate « {} » : « {program} » n'existe pas dans le projet (dépendances non installées ?). \
+             Installez-les ou corrigez .ideuh/gates.toml.",
+            gate.name
+        ));
+    }
+    let rel = path.strip_prefix(root).ok()?.to_path_buf();
+    let repo = git2::Repository::discover(root).ok()?;
+    let workdir = repo.workdir()?.canonicalize().ok()?;
+    let in_repo = root.canonicalize().ok()?.join(&rel);
+    let repo_rel = in_repo.strip_prefix(&workdir).ok()?;
+    if !repo.is_path_ignored(repo_rel).unwrap_or(false) || prepared(root, &rel) {
+        return None;
+    }
+    Some(format!(
+        "Gate « {} » : « {program} » est ignoré par Git, il n'existera pas dans les worktrees des \
+         tâches. Préparez-les dans .ideuh/worktree.toml (hardlink = [\"{}\"] ou une commande setup).",
+        gate.name,
+        rel.components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .unwrap_or_default()
+    ))
+}
+
+/// Un chemin du projet sera présent dans les worktrees : copié, repris en liens physiques ou
+/// produit par `setup` (supposé), ou `vendor` repris d'office sans configuration.
+fn prepared(root: &Path, rel: &Path) -> bool {
+    match crate::tasks::setup::load(root) {
+        Ok(Some(c)) => {
+            !c.setup.trim().is_empty()
+                || c.copy
+                    .iter()
+                    .chain(&c.hardlink)
+                    .any(|p| rel.starts_with(p.trim_end_matches('/')))
+        }
+        Ok(None) => rel.starts_with("vendor") && root.join("composer.lock").exists(),
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_program_of_a_command() {
+        assert_eq!(
+            program("vendor/bin/phpunit --log-junit r.xml").as_deref(),
+            Some("vendor/bin/phpunit")
+        );
+        assert_eq!(program("CI=1 DB=x npm test").as_deref(), Some("npm"));
+        assert_eq!(program("cd api && cargo test").as_deref(), None);
+        assert_eq!(program("./gradlew build").as_deref(), Some("./gradlew"));
+        assert_eq!(program("sh .ideuh/gate.sh").as_deref(), Some("sh"));
+    }
+
+    #[test]
+    fn reports_missing_and_unprepared_programs() {
+        let root = std::env::temp_dir().join(format!("ideuh-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), "/vendor/\n").unwrap();
+        std::fs::write(root.join("vendor/bin/phpunit"), "").unwrap();
+        let gate = |c: &str| Gate::new("tests", c, "");
+        assert!(missing_program(&root, &gate("sh -c true")).is_none());
+        assert!(missing_program(&root, &gate("commande-qui-n-existe-pas-ideuh x")).is_some());
+        assert!(
+            missing_program(&root, &gate("bin/absent"))
+                .unwrap()
+                .contains("n'existe pas")
+        );
+        // Ignoré par Git sans préparation : signalé ; repris d'office avec un composer.lock.
+        assert!(
+            missing_program(&root, &gate("vendor/bin/phpunit"))
+                .unwrap()
+                .contains("worktree.toml")
+        );
+        std::fs::write(root.join("composer.lock"), "{}").unwrap();
+        assert!(missing_program(&root, &gate("vendor/bin/phpunit")).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

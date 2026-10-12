@@ -15,7 +15,7 @@ import {
 } from "../../lib/nodeView";
 import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
 import MediaThumb from "./MediaThumb";
-import { graphs, nodeAction, nodeActivity, takeOverAgent } from "../../lib/orchestrator";
+import { graphs, nodeAction, nodeActivity, stopAgent, takeOverAgent } from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
 import { askMainWindow } from "../../lib/nodeWindow";
 import { focusTask, openTaskSession } from "../../lib/tasks";
@@ -415,6 +415,15 @@ export default function NodePanel(props: {
                         {t("orchestrator.node.takeOver")}
                       </button>
                     )}
+                  </Show>
+                  <Show when={["running", "repairing"].includes(n().state)}>
+                    <button
+                      class="danger-btn"
+                      title={t("orchestrator.node.stopHint")}
+                      onClick={() => void stopAgent(props.graph, n().id)}
+                    >
+                      {t("orchestrator.node.stop")}
+                    </button>
                   </Show>
                 </Show>
               </>

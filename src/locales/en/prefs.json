@@ -139,7 +139,13 @@
     "buildDirMaxGbHint": "Beyond that, the folder is emptied when the project opens and after a run is merged (0 = never).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "For graph agents running on Codex or a local model (Ollama).",
-    "codexBinaryAuto": "auto-detect"
+    "codexBinaryAuto": "auto-detect",
+    "agentModel": "Agent model",
+    "agentModelHint": "For new graphs: an alias (opus, sonnet, haiku) or a full model ID (claude-opus-5-5…).",
+    "plannerModel": "Planner model",
+    "plannerModelHint": "For new graphs: the model that explores the repository and splits the work.",
+    "autonomy": "Agent autonomy",
+    "autonomyHint": "For new graphs. “Auto” needs a working sandbox (bubblewrap); otherwise choose “Bypass”."
   },
   "notifications": {
     "desktop": "Desktop alerts",

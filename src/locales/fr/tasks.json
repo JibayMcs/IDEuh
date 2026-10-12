@@ -85,7 +85,8 @@
     "staleTitle": "Le travail a changé depuis cette vérification (clic : détails)",
     "never": "Pas encore vérifiée.",
     "code": "code {code}",
-    "noOutput": "(aucune sortie)"
+    "noOutput": "(aucune sortie)",
+    "envError": "environnement"
   },
   "gates": {
     "title": "Vérifications (gates)",

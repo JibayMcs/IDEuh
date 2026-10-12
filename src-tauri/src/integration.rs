@@ -6,6 +6,7 @@
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
 //! relecture finale et la fusion du run, d'un clic.
 
+use crate::tasks::WorktreeVars;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -357,16 +358,21 @@ fn process_item(
     set_item(db, run.id, task_id, ItemStatus::Verifying, None)?;
     changed();
     let config = gates::load(root)?;
-    let results = {
+    let cwd = run_cwd(&run_wt, &sub);
+    let vars = WorktreeVars::run(&cwd, run.number, root);
+    let results = crate::tasks::ensure_prepared(root, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
         let _slot = crate::tasks::SLOTS.acquire(settings.tasks.test_slots());
-        gates::run_all(
-            &run_cwd(&run_wt, &sub),
+        crate::tasks::baseline::run_gates(
+            root,
+            &cwd,
             &config.gates,
-            &crate::tasks::build_env(root, &settings.tasks),
+            &vars,
+            &settings.tasks,
             cancel,
+            &run.base_sha,
             |_| {},
         )
-    };
+    });
     let results = match results {
         Ok(r) => r,
         Err(e) => {
@@ -787,6 +793,19 @@ pub async fn run_merge(
 }
 
 /// Abandonne le run : sa branche et son worktree sont supprimés, les tâches restent intactes.
+pub fn abandon(root: &Path) -> Result<()> {
+    if let Some(worker) = WORKERS.lock().unwrap().get(root) {
+        worker.halt();
+    }
+    if is_processing(root) {
+        return Err(Error::msg("la file d'intégration s'arrête : réessayez dans un instant"));
+    }
+    let (workdir, _) = repo_paths(root)?;
+    let db = open_db(root)?;
+    let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    close_run(root, &db, &workdir, &run, RunStatus::Abandoned)
+}
+
 #[tauri::command]
 pub async fn run_abandon(root: String, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
@@ -794,16 +813,7 @@ pub async fn run_abandon(root: String, app: AppHandle) -> Result<()> {
         worker.halt();
     }
     let r = root.clone();
-    let out = blocking(move || {
-        if is_processing(&r) {
-            return Err(Error::msg("la file d'intégration s'arrête : réessayez dans un instant"));
-        }
-        let (workdir, _) = repo_paths(&r)?;
-        let db = open_db(&r)?;
-        let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
-        close_run(&r, &db, &workdir, &run, RunStatus::Abandoned)
-    })
-    .await;
+    let out = blocking(move || abandon(&r)).await;
     crate::tabs::emit_project(&app, &root, "tasks:queue", ());
     out
 }
@@ -880,6 +890,20 @@ pub fn open_or_create(root: &Path) -> Result<(String, PathBuf)> {
     let db = open_db(root)?;
     let run = ensure_run(root, &db, &workdir, &sub)?;
     Ok((run.branch, run_cwd(&run_worktree(root, run.number), &sub)))
+}
+
+/// Comme [`open_or_create`], worktree du run préparé (`worktree.toml`) ; renvoie aussi ses
+/// variables et la base du run.
+pub fn open_prepared(root: &Path, cfg: &crate::settings::Tasks) -> Result<(PathBuf, WorktreeVars, String)> {
+    let (workdir, sub) = repo_paths(root)?;
+    let db = open_db(root)?;
+    let run = ensure_run(root, &db, &workdir, &sub)?;
+    let wt = run_worktree(root, run.number);
+    let cwd = run_cwd(&wt, &sub);
+    let vars = WorktreeVars::run(&cwd, run.number, root);
+    crate::tasks::ensure_prepared(root, &wt, &cwd, &vars, cfg)
+        .map_err(|e| Error::msg(format!("Environnement du run : {e}")))?;
+    Ok((cwd, vars, run.base_sha))
 }
 
 /// Verrou du worktree du run : une seule opération à la fois (fusion d'une tâche ou commande

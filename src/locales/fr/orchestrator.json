@@ -1,8 +1,8 @@
 {
   "mcp": {
     "title": "Claude pilote l'orchestrateur",
-    "runConfirm_one": "Claude veut lancer le graphe « {title} » ({count} nœud, {parallelism} en parallèle). Les agents vont travailler et consommer du quota.",
-    "runConfirm_other": "Claude veut lancer le graphe « {title} » ({count} nœuds, {parallelism} en parallèle). Les agents vont travailler et consommer du quota.",
+    "runConfirm_one": "Claude veut lancer le graphe « {title} » ({count} nœud, {parallelism} en parallèle, agents : {model}, autonomie : {autonomy}). Les agents vont travailler et consommer du quota.",
+    "runConfirm_other": "Claude veut lancer le graphe « {title} » ({count} nœuds, {parallelism} en parallèle, agents : {model}, autonomie : {autonomy}). Les agents vont travailler et consommer du quota.",
     "mergeConfirm": "Claude veut fusionner le run {branch} dans {target}.",
     "run": "Lancer",
     "merge": "Fusionner",
@@ -127,7 +127,13 @@
     "takeOver": "Prendre la main",
     "takeOverHint": "Arrêter le tour de l'agent et ouvrir sa session Claude pour lui répondre ; à la fermeture, le nœud reprend",
     "takeOverConfirm": "Arrêter le tour en cours de l'agent et ouvrir sa session dans un terminal ? Son travail reste dans le worktree ; quand vous fermerez la session, le nœud reprendra (vérifications puis intégration).",
-    "takenBack": "Session fermée : le nœud reprend (vérifications puis intégration)."
+    "takenBack": "Session fermée : le nœud reprend (vérifications puis intégration).",
+    "stop": "Arrêter",
+    "stopHint": "Arrêter tout de suite l'agent (son travail reste dans son worktree) ; le nœud attend ensuite votre décision",
+    "stopConfirm": "Arrêter l'agent tout de suite ? Son tour en cours est perdu, son travail reste dans son worktree.",
+    "reset": "Repartir de zéro",
+    "resetHint": "Supprimer le worktree et la branche du nœud, puis le relancer depuis l'état intégré (tentatives remises à zéro)",
+    "resetConfirm": "Repartir de zéro ? Le worktree et la branche du nœud sont supprimés (travail non intégré perdu), puis il repart depuis l'état intégré."
   },
   "edit": "Modifier",
   "editDone": "Terminer",
@@ -343,5 +349,7 @@
     "running_other": "{count} en cours",
     "total": "Total : {cost}",
     "totalHint": "Coût de tous les graphes de la liste (équivalent API)"
-  }
+  },
+  "deleteCleanup": "Supprimer, avec ses worktrees",
+  "deleteCleanupConfirm": "Supprimer le graphe « {title} » avec les worktrees et branches de ses tâches ? Le travail non intégré est perdu."
 }

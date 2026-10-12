@@ -127,19 +127,22 @@ export function setGraphConfig(id: number, config: GraphConfig) {
   configTimer = window.setTimeout(() => root && void api.graphSetConfig(root, id, config).catch(reportError), 400);
 }
 
-export async function deleteGraph(id: number) {
+export async function deleteGraph(id: number, cleanup = false) {
   const root = state.project?.root;
   const g = graphs[id]?.graph ?? state.graphs.find((x) => x.id === id);
   if (!root || !g) return;
-  const ok = await ask(t("orchestrator.deleteConfirm", { title: g.title }), {
-    title: t("orchestrator.title"),
-    kind: "warning",
-    okLabel: t("common.actions.delete"),
-    cancelLabel: t("common.actions.cancel"),
-  });
+  const ok = await ask(
+    t(cleanup ? "orchestrator.deleteCleanupConfirm" : "orchestrator.deleteConfirm", { title: g.title }),
+    {
+      title: t("orchestrator.title"),
+      kind: "warning",
+      okLabel: t("common.actions.delete"),
+      cancelLabel: t("common.actions.cancel"),
+    },
+  );
   if (!ok) return;
   try {
-    await api.graphDelete(root, id);
+    await api.graphDelete(root, id, cleanup);
     closeGraphTab(id);
     notify(t("orchestrator.deleted", { title: g.title }), "info");
   } catch (e) {
@@ -171,7 +174,16 @@ listen<{ graphId: number; nodeId: string; text: string }>("graph:activity", ({ p
 listen<{ graphId: number }>("graph:open", ({ payload }) => isMainWindow && openGraph(payload.graphId));
 
 type McpAsk = { id: number } & (
-  | { kind: "run"; graphId: number; title: string; nodes: number; parallelism: number }
+  | {
+      kind: "run";
+      graphId: number;
+      title: string;
+      nodes: number;
+      parallelism: number;
+      agentModel: string;
+      autonomy: string;
+      executor: string;
+    }
   | { kind: "merge"; cleanup: boolean; branch: string; target: string }
 );
 
@@ -183,7 +195,13 @@ listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
     if (p.kind === "run") {
       openGraph(p.graphId);
       const ok = await ask(
-        t("orchestrator.mcp.runConfirm", { title: p.title, count: p.nodes, parallelism: p.parallelism }),
+        t("orchestrator.mcp.runConfirm", {
+          title: p.title,
+          count: p.nodes,
+          parallelism: p.parallelism,
+          model: p.executor === "claude" ? p.agentModel : `${p.executor} ${p.agentModel}`,
+          autonomy: p.autonomy,
+        }),
         {
           title: t("orchestrator.mcp.title"),
           okLabel: t("orchestrator.mcp.run"),
@@ -265,6 +283,28 @@ export async function cancelGraph(id: number) {
 
 export const nodeAction = (id: number, node: string, action: NodeAction) =>
   graphCall((root) => api.graphNodeAction(root, id, node, action), id);
+
+/** Arrête tout de suite l'agent d'un nœud (le nœud attend ensuite une décision). */
+export async function stopAgent(graph: number, node: string) {
+  const ok = await ask(t("orchestrator.node.stopConfirm"), {
+    title: t("orchestrator.title"),
+    kind: "warning",
+    okLabel: t("orchestrator.node.stop"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (ok) await graphCall((root) => api.graphNodeStop(root, graph, node), graph);
+}
+
+/** Repartir de zéro : worktree du nœud supprimé puis recréé depuis l'état intégré. */
+export async function resetNode(graph: number, node: string) {
+  const ok = await ask(t("orchestrator.node.resetConfirm"), {
+    title: t("orchestrator.title"),
+    kind: "warning",
+    okLabel: t("orchestrator.node.reset"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (ok) await nodeAction(graph, node, "reset");
+}
 
 /** Sessions reprises en main par l'utilisateur : à leur fermeture, le nœud reprend. */
 const takeovers = new Map<string, { graph: number; node: string }>();

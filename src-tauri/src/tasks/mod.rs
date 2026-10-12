@@ -45,7 +45,7 @@ pub enum Autonomy {
 }
 
 impl Autonomy {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Autonomy::Auto => "auto",
             Autonomy::Edits => "edits",
@@ -140,12 +140,15 @@ pub struct GraphLink {
     pub state: crate::orchestrator::NodeState,
 }
 
+pub(crate) mod baseline;
 pub(crate) mod session;
+pub(crate) mod setup;
 pub(crate) mod storage;
 pub(crate) mod verify;
 pub(crate) mod worktree;
 
 pub(crate) use session::*;
+pub(crate) use setup::{WorktreeVars, ensure_prepared, worktree_env};
 pub(crate) use storage::build_env;
 pub(crate) use verify::*;
 pub(crate) use worktree::*;
@@ -178,7 +181,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
         Err(_) => std::fs::write(
             &ignore,
             "# État local d'IDEuh (base des tâches, journaux) : seuls gates.toml, run.toml et les\n\
-             # modèles de graphes (templates/) sont versionnés.\n*\n!gates.toml\n!run.toml\n!templates/\n!templates/*.json\n",
+             # modèles de graphes (templates/) sont versionnés.\n*\n!gates.toml\n!run.toml\n!worktree.toml\n!templates/\n!templates/*.json\n",
         )?,
         // Fichier d'une version précédente : modèles de graphes et configurations d'exécution
         // deviennent versionnables.
@@ -190,6 +193,9 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
             if !next.contains("run.toml") {
                 next += "!run.toml\n";
             }
+            if !next.contains("worktree.toml") {
+                next += "!worktree.toml\n";
+            }
             // Réécrit seulement si besoin : appelé à chaque ouverture de la base.
             if next != text {
                 std::fs::write(&ignore, next)?
@@ -200,7 +206,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -333,11 +339,23 @@ const MIGRATIONS: [&str; 10] = [
          seen INTEGER NOT NULL DEFAULT 0
      );
      CREATE INDEX graph_media_graph ON graph_media (graph_id, node_id);",
+    // Gates sur la base d'un run : échecs déjà présents, tolérés ensuite (`baseline`).
+    "CREATE TABLE gate_baselines (
+         sha TEXT NOT NULL,
+         gate TEXT NOT NULL,
+         command TEXT NOT NULL,
+         failed INTEGER NOT NULL,
+         failures TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         PRIMARY KEY (sha, gate)
+     );",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
     crate::git::exclude_locally(root, WORKTREES_DIR)?;
+    // Rapports écrits dans les worktrees (exclusion partagée par tous les worktrees).
+    crate::git::exclude_locally(root, REPORTS_DIR)?;
     let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
         .map_err(sql)?;
