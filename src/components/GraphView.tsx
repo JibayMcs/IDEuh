@@ -186,6 +186,12 @@ export default function GraphView(props: { id: number }) {
       option("spacing", "normal", "normal"),
       option("spacing", "wide", "wide"),
       "separator",
+      {
+        label: t(l.files ? "orchestrator.look.hideFiles" : "orchestrator.look.showFiles"),
+        hint: undefined,
+        action: () => setGraphLook(props.id, { files: !l.files }),
+      },
+      "separator",
       { label: t("orchestrator.relayout"), hint: undefined, action: () => resetLayout(props.id) },
     ]);
   };

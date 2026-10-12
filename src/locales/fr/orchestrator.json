@@ -363,7 +363,12 @@
     "normal": "Espacement normal",
     "wide": "Espacement aéré",
     "fitCards": "Ajuster les cartes",
-    "fitCardsHint": "Chaque carte à la taille de son contenu : titre entier, pastilles (médias, ressources)"
+    "fitCardsHint": "Chaque carte à la taille de son contenu : titre entier, pastilles (médias, ressources)",
+    "showFiles": "Afficher les fichiers partagés",
+    "hideFiles": "Masquer les fichiers partagés",
+    "legendDep": "dépendance : part après",
+    "legendFile": "fichiers partagés : jamais en même temps",
+    "fileLinkHint": "{a} et {b} verrouillent les mêmes fichiers ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini."
   },
   "runShort": "Exécuter"
 }
