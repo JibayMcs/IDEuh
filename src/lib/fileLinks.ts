@@ -12,6 +12,9 @@ export interface FileLink {
   b: string;
   /** Zones communes (le motif le plus précis de chaque recouvrement). */
   patterns: string[];
+  /** Sens : du nœud qui écrit (verrou exclusif) vers celui qui lit (partagé) ; `both` quand
+   *  les deux écrivent. */
+  dir: "ab" | "ba" | "both";
 }
 
 const literalPrefix = (p: string) => p.replace(/^\.\//, "").split(/[*?[{]/)[0];
@@ -34,15 +37,21 @@ export function fileLinks(nodes: { id: string; depends: string[]; locks: LockSpe
       const [x, y] = [nodes[i], nodes[j]];
       if (linked(x.id, y.id)) continue;
       const patterns = new Set<string>();
+      let [xWrites, yWrites] = [false, false];
       for (const lx of x.locks) {
         for (const ly of y.locks) {
           if ((lx.mode === "exclusive" || ly.mode === "exclusive") && overlap(lx.pattern, ly.pattern)) {
+            xWrites ||= lx.mode === "exclusive";
+            yWrites ||= ly.mode === "exclusive";
             // Le motif le plus précis dit le mieux ce qui est partagé.
-            patterns.add(literalPrefix(lx.pattern).length >= literalPrefix(ly.pattern).length ? lx.pattern : ly.pattern);
+            patterns.add(
+              literalPrefix(lx.pattern).length >= literalPrefix(ly.pattern).length ? lx.pattern : ly.pattern,
+            );
           }
         }
       }
-      if (patterns.size) out.push({ a: x.id, b: y.id, patterns: [...patterns] });
+      const dir = xWrites && yWrites ? "both" : xWrites ? "ab" : "ba";
+      if (patterns.size) out.push({ a: x.id, b: y.id, patterns: [...patterns], dir });
     }
   }
   return out;

@@ -322,12 +322,20 @@ export default function Canvas(props: {
         mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 8 + (cy * 3) / 4 },
       };
     }
-    const a = { x: pa.x + sa.w / 2, y: pa.y + ha / 2 };
-    const b = { x: pb.x + sb.w / 2, y: pb.y + hb / 2 };
-    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const ca = { x: pa.x + sa.w / 2, y: pa.y + ha / 2 };
+    const cb = { x: pb.x + sb.w / 2, y: pb.y + hb / 2 };
+    const [dx, dy] = [cb.x - ca.x, cb.y - ca.y];
     const len = Math.max(1, Math.hypot(dx, dy));
     const bulge = Math.min(120, 40 + len / 4);
-    const c = { x: (a.x + b.x) / 2 - (dy / len) * bulge, y: (a.y + b.y) / 2 + (dx / len) * bulge };
+    const c = { x: (ca.x + cb.x) / 2 - (dy / len) * bulge, y: (ca.y + cb.y) / 2 + (dx / len) * bulge };
+    // Départ et arrivée au bord des cartes (vers le point de contrôle) : flèches visibles.
+    const border = (o: { x: number; y: number }, w: number, h: number) => {
+      const [vx, vy] = [c.x - o.x, c.y - o.y];
+      const k = Math.min(vx ? w / 2 / Math.abs(vx) : Infinity, vy ? h / 2 / Math.abs(vy) : Infinity, 1);
+      return { x: o.x + vx * k, y: o.y + vy * k };
+    };
+    const a = border(ca, sa.w, ha);
+    const b = border(cb, sb.w, hb);
     return {
       d: `M ${a.x} ${a.y} Q ${c.x} ${c.y}, ${b.x} ${b.y}`,
       mid: { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 },
@@ -645,7 +653,29 @@ export default function Canvas(props: {
               );
             }}
           </For>
-          <For each={shared()}>{(l) => <path class="file-link" d={arc(l).d} />}</For>
+          <defs>
+            <marker
+              id="file-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0 L 10 5 L 0 10 z" class="file-arrow" />
+            </marker>
+          </defs>
+          <For each={shared()}>
+            {(l) => (
+              <path
+                class="file-link"
+                d={arc(l).d}
+                marker-end={l.dir !== "ba" ? "url(#file-arrow)" : undefined}
+                marker-start={l.dir !== "ab" ? "url(#file-arrow)" : undefined}
+              />
+            )}
+          </For>
           <Show when={pulling()}>
             {(p) => {
               const from = () => {
@@ -666,10 +696,23 @@ export default function Canvas(props: {
             <span
               class="file-link-label"
               style={{ left: `${arc(l).mid.x}px`, top: `${arc(l).mid.y}px` }}
-              title={t("orchestrator.look.fileLinkHint", { a: l.a, b: l.b, files: l.patterns.join(", ") })}
+              title={
+                l.dir === "both"
+                  ? t("orchestrator.look.fileLinkBoth", { a: l.a, b: l.b, files: l.patterns.join(", ") })
+                  : t("orchestrator.look.fileLinkHint", {
+                      writer: l.dir === "ab" ? l.a : l.b,
+                      reader: l.dir === "ab" ? l.b : l.a,
+                      files: l.patterns.join(", "),
+                    })
+              }
             >
               <Lock size={10} />
-              <span class="file-link-name">{l.patterns[0].replace(/\/(\*\*?)?$/, "").split("/").pop()}</span>
+              <span class="file-link-name">
+                {l.patterns[0]
+                  .replace(/\/(\*\*?)?$/, "")
+                  .split("/")
+                  .pop()}
+              </span>
               <Show when={l.patterns.length > 1}>+{l.patterns.length - 1}</Show>
             </span>
           )}

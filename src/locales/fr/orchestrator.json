@@ -367,8 +367,9 @@
     "showFiles": "Afficher les fichiers partagés",
     "hideFiles": "Masquer les fichiers partagés",
     "legendDep": "dépendance : part après",
-    "legendFile": "fichiers partagés : jamais en même temps",
-    "fileLinkHint": "{a} et {b} verrouillent les mêmes fichiers ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini."
+    "legendFile": "fichiers partagés (flèche : modifie → lit) : jamais en même temps",
+    "fileLinkHint": "{reader} lit des fichiers que {writer} modifie ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini.",
+    "fileLinkBoth": "{a} et {b} modifient les mêmes fichiers ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini."
   },
   "runShort": "Exécuter"
 }

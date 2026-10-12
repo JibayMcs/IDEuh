@@ -1875,3 +1875,6 @@
   stroke-width: 1.5;
   stroke-dasharray: 5 4;
 }
+.graph-edges .file-arrow {
+  fill: var(--warning);
+}

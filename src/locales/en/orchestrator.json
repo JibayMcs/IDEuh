@@ -367,8 +367,9 @@
     "showFiles": "Show shared files",
     "hideFiles": "Hide shared files",
     "legendDep": "dependency: starts after",
-    "legendFile": "shared files: never at the same time",
-    "fileLinkHint": "{a} and {b} lock the same files ({files}): they never run at the same time, one waits for the other to finish."
+    "legendFile": "shared files (arrow: changes → reads): never at the same time",
+    "fileLinkHint": "{reader} reads files that {writer} changes ({files}): they never run at the same time, one waits for the other to finish.",
+    "fileLinkBoth": "{a} and {b} change the same files ({files}): they never run at the same time, one waits for the other to finish."
   },
   "runShort": "Run"
 }
