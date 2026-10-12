@@ -38,6 +38,8 @@ interface GraphViewState {
   view?: { x: number; y: number; z: number };
   output?: boolean;
   look?: GraphLook;
+  /** Présentation : graphe de nœuds (par défaut) ou usine animée du mode cinéma. */
+  mode?: "nodes" | "cinema";
 }
 
 function load(): {
@@ -65,7 +67,7 @@ const cardKey = (graph: number, node: string) => `${state.project?.root ?? ""}#$
 
 const graphKey = (graph: number) => `${state.project?.root ?? ""}#${graph}`;
 
-/** Zoom, position, panneau Sortie et disposition d'un graphe. */
+/** Zoom, position, panneau Sortie, disposition et présentation d'un graphe. */
 export const graphViewState = (graph: number): GraphViewState => view.graphs[graphKey(graph)] ?? {};
 
 export function setGraphViewState(graph: number, patch: GraphViewState) {
