@@ -254,9 +254,29 @@ export default function Terminal(props: TerminalProps) {
       ),
     );
 
+    // Touches mortes (^ puis e) avec ibus sous WebKitGTK : la composition se termine sans
+    // avoir commencé (pas de `compositionstart`). xterm relit alors sa zone de saisie depuis
+    // une position périmée (à la fin de composition comme à la touche 229) et envoie des
+    // caractères tapés plus tôt : « êé ê » pour « ê ». Dans ce cas, xterm ne voit ni la
+    // touche ni la fin de composition, et seul le caractère composé part.
+    let composing = false;
+    host.addEventListener("compositionstart", () => (composing = true), true);
+    host.addEventListener(
+      "compositionend",
+      (e) => {
+        const started = composing;
+        composing = false;
+        if (started) return;
+        e.stopPropagation();
+        if (e.data) term.input(e.data, true);
+      },
+      true,
+    );
+
     // Copier/coller façon terminal Linux : Ctrl+Maj+C / Ctrl+Maj+V. Fichiers copiés et images
     // sont collés par leur chemin (Claude Code joint alors l'image au message).
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type === "keydown" && ev.keyCode === 229 && !composing) return false;
       if (ev.type !== "keydown" || !ev.ctrlKey || !ev.shiftKey) return true;
       if (ev.code === "KeyC" && term.hasSelection()) {
         void copyText(term.getSelection());

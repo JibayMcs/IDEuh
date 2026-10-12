@@ -1,6 +1,7 @@
 /* @refresh reload */
 // Onglets de l'éditeur (fichiers, diffs, revues, commits) et navigation vers une position.
 import { emitPluginEvent } from "./plugins/host";
+import { createSignal } from "solid-js";
 import { produce } from "solid-js/store";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { closeDocument, docState, saveDocument } from "./documents";
@@ -11,6 +12,10 @@ import { lspDidSave, markUserIntent, setLspBridge } from "./lsp/manager";
 import type { monaco } from "./monaco";
 import { scheduleGitRefresh } from "./project";
 import { notify, reportError, setState, state, tabId, type Tab } from "./store";
+
+/** Demande de focus de l'éditeur (Entrée ou double-clic dans l'explorateur). */
+export const [editorFocusRequest, setEditorFocusRequest] = createSignal(0);
+export const focusEditor = () => setEditorFocusRequest((n) => n + 1);
 
 export function openFile(path: string) {
   revealEditor();

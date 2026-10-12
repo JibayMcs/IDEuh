@@ -32,6 +32,7 @@ import {
   activeTab,
   closeTab,
   closeTabs,
+  editorFocusRequest,
   openDiff,
   openFile,
   revealInTree,
@@ -139,6 +140,18 @@ export default function EditorArea() {
       return sel && ed?.getModel() ? ed.getModel()!.getValueInRange(sel) : "";
     });
     onCleanup(() => setSelectionProvider(null));
+
+    createEffect(
+      on(
+        editorFocusRequest,
+        () =>
+          requestAnimationFrame(() => {
+            if (mode() === "editor") editor.focus();
+            else if (mode() === "diff") diff.getModifiedEditor().focus();
+          }),
+        { defer: true },
+      ),
+    );
 
     // Éditeur réaffiché (fichier ouvert alors qu'il était masqué) : on lui rend le focus.
     createEffect(
@@ -329,7 +342,8 @@ export default function EditorArea() {
     consumeUserIntent(tab.path, model.getLanguageId());
     const reveal = takePendingReveal(tab.path);
     if (reveal) revealRange(reveal);
-    editor.focus();
+    // Un clic dans l'explorateur y laisse le focus (Ctrl+C, Ctrl+V, flèches…).
+    if (!document.activeElement?.closest(".tree")) editor.focus();
   }
 
   function revealRange(range: monaco.IRange) {

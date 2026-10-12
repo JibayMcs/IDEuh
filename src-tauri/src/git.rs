@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use tauri::AppHandle;
 
-use crate::error::{Result, blocking};
+use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
 use crate::guard;
 
@@ -230,6 +230,85 @@ pub fn exclude_locally(root: &Path, dir: &str) -> Result<()> {
     writeln!(f, "# Ajouté par IDEuh")?;
     writeln!(f, "/{}/", rel.to_string_lossy())?;
     Ok(())
+}
+
+/// Résultat de [`git_ignore_path`].
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ignored {
+    /// Motif ajouté (`/chemin/` pour un dossier).
+    pub pattern: String,
+    /// Fichier modifié (`.gitignore` ou `.git/info/exclude`).
+    pub file: String,
+    /// Déjà suivi par Git : l'ignorer ne le retire pas de l'index.
+    pub tracked: bool,
+}
+
+/// Motif à ajouter pour ignorer `rel` (chemin relatif au dépôt) : ancré à la racine, avec un
+/// `/` final pour un dossier.
+fn ignore_pattern(rel: &Path, is_dir: bool) -> String {
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    // Caractères spéciaux des motifs de Git échappés.
+    let escaped: String = rel
+        .chars()
+        .flat_map(|c| match c {
+            '*' | '?' | '[' | '!' | '#' | '\\' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    format!("/{escaped}{}", if is_dir { "/" } else { "" })
+}
+
+/// Ignore un fichier ou un dossier : dans le `.gitignore` de la racine du dépôt (partagé), ou
+/// localement dans `.git/info/exclude`.
+fn ignore_path(path: &Path, local: bool) -> Result<Ignored> {
+    use std::io::Write;
+    let repo = Repository::discover(path).map_err(|_| Error::msg("ce dossier n'est pas dans un dépôt Git"))?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| Error::msg("dépôt sans copie de travail"))?
+        .canonicalize()?;
+    let rel = path
+        .canonicalize()?
+        .strip_prefix(&workdir)
+        .map_err(|_| Error::msg("chemin hors du dépôt"))?
+        .to_path_buf();
+    if rel.as_os_str().is_empty() {
+        return Err(Error::msg("impossible d'ignorer la racine du dépôt"));
+    }
+    let pattern = ignore_pattern(&rel, path.is_dir());
+    let file = if local {
+        repo.commondir().join("info").join("exclude")
+    } else {
+        workdir.join(".gitignore")
+    };
+    std::fs::create_dir_all(file.parent().unwrap_or(&workdir))?;
+    let existing = std::fs::read_to_string(&file).unwrap_or_default();
+    if !existing.lines().any(|l| l.trim() == pattern) {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file)?;
+        if !existing.is_empty() && !existing.ends_with('\n') {
+            writeln!(f)?;
+        }
+        writeln!(f, "{pattern}")?;
+    }
+    let tracked = repo.index().is_ok_and(|index| {
+        let prefix = rel.to_string_lossy().replace('\\', "/");
+        index.iter().any(|e| {
+            let p = String::from_utf8_lossy(&e.path);
+            p == prefix || p.starts_with(&format!("{prefix}/"))
+        })
+    });
+    Ok(Ignored {
+        pattern,
+        file: file.to_string_lossy().into_owned(),
+        tracked,
+    })
+}
+
+#[tauri::command]
+pub async fn git_ignore_path(path: String, local: bool, app: AppHandle) -> Result<Ignored> {
+    let path = guard::check(&app, &path)?;
+    blocking(move || ignore_path(&path, local)).await
 }
 
 // ---------------------------------------------------------------------------
@@ -670,6 +749,34 @@ mod tests {
         let head = head_content(&tmp, &tmp.join("a.txt")).unwrap();
         assert!(matches!(head, Some(FileContent::Text { ref content }) if content == "1"));
 
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn ignores_paths_shared_or_locally() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-gitignore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("storage/logs")).unwrap();
+        Repository::init(&tmp).unwrap();
+        std::fs::write(tmp.join("notes [old].txt"), "x").unwrap();
+        let r = ignore_path(&tmp.join("storage/logs"), false).unwrap();
+        assert_eq!(r.pattern, "/storage/logs/");
+        assert!(!r.tracked);
+        // Deux fois : une seule ligne.
+        ignore_path(&tmp.join("storage/logs"), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.join(".gitignore")).unwrap(),
+            "/storage/logs/\n"
+        );
+        let r = ignore_path(&tmp.join("notes [old].txt"), true).unwrap();
+        assert_eq!(r.pattern, "/notes \\[old].txt");
+        assert!(
+            std::fs::read_to_string(tmp.join(".git/info/exclude"))
+                .unwrap()
+                .contains("/notes \\[old].txt")
+        );
+        let repo = Repository::open(&tmp).unwrap();
+        assert!(repo.is_path_ignored("notes [old].txt").unwrap());
+        assert!(repo.is_path_ignored("storage/logs/a.log").unwrap());
         std::fs::remove_dir_all(tmp).unwrap();
     }
 

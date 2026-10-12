@@ -111,6 +111,7 @@ pub fn run() {
             fs::fs_trash,
             fs::list_files,
             git::git_status,
+            git::git_ignore_path,
             git::git_head_content,
             git::git_branches,
             git::git_log,
