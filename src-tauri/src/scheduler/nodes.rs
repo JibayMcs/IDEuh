@@ -57,6 +57,7 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
 fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Verifying, None)?;
+    ctx.clear_output(&node.id)?;
     let (cwd, vars, base) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
     let label = if node.kind == NodeKind::Test {
         "test"
@@ -124,6 +125,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
 fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Reviewing, None)?;
+    ctx.clear_output(&node.id)?;
     crate::integration::open_or_create(&ctx.root)?;
     let run = crate::integration::run_info(&ctx.root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
@@ -200,6 +202,7 @@ const EXPLORE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 fn run_explore(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Running, None)?;
+    ctx.clear_output(&node.id)?;
     let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
     let question = if node.goal.trim().is_empty() {
         node.title.as_str()
@@ -270,6 +273,7 @@ pub(super) fn explorations(graph: &Graph, node: &GraphNode) -> Vec<(String, Stri
 fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Running, None)?;
+    ctx.clear_output(&node.id)?;
     let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

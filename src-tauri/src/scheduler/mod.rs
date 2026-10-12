@@ -225,6 +225,17 @@ impl Ctx {
     }
 
     /// Résultat d'un nœud (rapport d'exploration, de relecture, de vérification).
+    /// Nœud qui (re)démarre : son ancien résultat ne doit pas passer pour l'actuel.
+    fn clear_output(&self, node: &str) -> Result<()> {
+        self.db()?
+            .execute(
+                "UPDATE graph_nodes SET output = NULL WHERE graph_id = ?1 AND node_id = ?2",
+                params![self.graph, node],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
     fn set_output(&self, node: &str, output: &str) -> Result<()> {
         self.db()?
             .execute(
