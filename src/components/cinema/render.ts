@@ -91,7 +91,13 @@ export function render(ctx: CanvasRenderingContext2D, scene: Scene, t: number, o
     const at = cratePosition(scene, s, t);
     if (at) drawCrate(ctx, at.x, at.y);
   }
-  drawPortal(ctx, portal.x, portal.y, t, scene.stations.some((s) => s.state === "integrating"));
+  drawPortal(
+    ctx,
+    portal.x,
+    portal.y,
+    t,
+    scene.stations.some((s) => s.state === "integrating"),
+  );
 
   // Fumées et étincelles au-dessus de tout.
   for (const s of scene.stations) {
