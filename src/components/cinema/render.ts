@@ -1,8 +1,8 @@
 // Rendu de l'usine sur un canvas 2D. Tout ce qui ne bouge pas (sol, mur, décor, marquages) est
 // dessiné une fois dans un canvas hors écran, recopié à chaque image ; par-dessus : fenêtres et
-// machines de décor animées, tapis et colis, tuyaux, stations (poste + ouvrier), caisses,
-// chariot et porteurs, portail Fusion, fumées, poussière, puis un cycle jour/nuit discret (les
-// lampes s'allument la nuit). Pixels nets : pas de lissage et une échelle entière, les sprites
+// machines de décor animées, tapis et colis, tuyaux, stations (poste, dernière capture du nœud
+// sur son écran, ouvrier), caisses, chariot et porteurs, portail Fusion, fumées, poussière,
+// puis un cycle jour/nuit discret (les lampes s'allument la nuit). Pixels nets : pas de lissage et une échelle entière, les sprites
 // ne dessinent qu'à des coordonnées entières.
 
 import {
@@ -34,6 +34,7 @@ import {
   drawParcel,
   drawPipe,
   drawPortal,
+  drawScreenCapture,
   drawSmoke,
   drawSparks,
   drawWall,
@@ -52,6 +53,13 @@ export interface RenderOptions {
   elapsed?: number;
   /** Durée d'un cycle jour/nuit complet, en secondes. */
   dayLength?: number;
+  /** Dernière capture de chaque nœud (déjà réduite à son écran), et si elle est nouvelle. */
+  screens?: ReadonlyMap<string, ScreenImage>;
+}
+
+export interface ScreenImage {
+  image: CanvasImageSource;
+  fresh: boolean;
 }
 
 /** Part de nuit, 0 (plein jour) à 1 (pleine nuit) ; la journée commence au jour. */
@@ -161,6 +169,8 @@ export function render(ctx: CanvasRenderingContext2D, scene: Scene, t: number, o
       lightOn: p.lightOn,
       dim: p.dim,
     });
+    const shot = opts.screens?.get(s.id);
+    if (shot) drawScreenCapture(ctx, s.machine.x, s.machine.y, s.kind, shot.image, shot.fresh, step, p.dim);
     drawWorker(ctx, s.worker.x, s.worker.y, p.pose, p.frame, s.hue, { dim: p.dim });
   }
 
