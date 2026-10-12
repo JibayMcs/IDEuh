@@ -50,6 +50,7 @@ import { type MenuItem, showContextMenu } from "./ContextMenu";
 import { renameSymbol } from "../lib/refactor/commands";
 import { copyText } from "../lib/clipboard";
 import { Claude, Diff, GitFork, Workflow } from "./Icon";
+import { fromUriPath } from "../lib/platform";
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
@@ -774,7 +775,7 @@ function addClaudeAction(ed: monaco.editor.IStandaloneCodeEditor | monaco.editor
           sel.endColumn === 1 && sel.endLineNumber > sel.startLineNumber ? sel.endLineNumber - 1 : sel.endLineNumber;
         lines = { start: sel.startLineNumber, end };
       }
-      void mentionInClaude(model.uri.path, lines);
+      void mentionInClaude(fromUriPath(model.uri.path), lines);
     },
   });
 }

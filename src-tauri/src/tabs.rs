@@ -12,6 +12,8 @@ use tauri::webview::WebviewBuilder;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, Webview, WebviewUrl};
 
 use crate::error::{Error, Result};
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 
 const WINDOW: &str = "main";
 
@@ -129,8 +131,8 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
         roots.extend(crate::project::recents(app).into_iter().take(1));
     }
     if let Some(arg) = crate::project::startup_project()
-        .and_then(|p| PathBuf::from(p).canonicalize().ok())
-        .map(|p| p.to_string_lossy().into_owned())
+        .and_then(|p| PathBuf::from(p).canonical().ok())
+        .map(|p| p.slash())
     {
         active = match roots.iter().position(|r| r == &arg) {
             Some(i) => i,
@@ -175,7 +177,7 @@ pub fn set_root(app: &AppHandle, label: &str, root: &Path) {
     let state = app.state::<TabState>();
     let mut inner = state.0.lock().unwrap();
     if let Some(t) = inner.tabs.iter_mut().find(|t| t.label == label) {
-        t.root = Some(root.to_string_lossy().into_owned());
+        t.root = Some(root.slash());
     }
     changed(app, &inner);
 }
@@ -285,7 +287,7 @@ pub fn tabs_list(app: AppHandle) -> TabsInfo {
 #[tauri::command]
 pub fn tab_new(path: Option<String>, app: AppHandle) -> Result<String> {
     let root = match path {
-        Some(p) => Some(PathBuf::from(&p).canonicalize()?.to_string_lossy().into_owned()),
+        Some(p) => Some(PathBuf::from(&p).canonical()?.slash()),
         None => None,
     };
     let label = {

@@ -18,6 +18,7 @@ use tauri::AppHandle;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Slash;
 use crate::tasks::{STATE_DIR, open_db, sql};
 
 /// Au-delà, un fichier n'est pas copié (vidéo énorme, image disque…).
@@ -179,9 +180,9 @@ impl Collector {
                                 .replace("jpeg", "jpg");
                             added.extend(match &p.read {
                                 Some(path) => {
-                                    let name = path.file_name().map(|f| f.to_string_lossy().into_owned());
+                                    let name = path.file_name().map(|f| f.slash());
                                     let name = name.unwrap_or_else(|| format!("image.{ext}"));
-                                    self.store_from(db, &bytes, &name, &path.to_string_lossy(), &p.tool, Action::Read)
+                                    self.store_from(db, &bytes, &name, &path.slash(), &p.tool, Action::Read)
                                 }
                                 None => {
                                     let name = format!("{}.{ext}", p.tool.rsplit("__").next().unwrap_or("image"));
@@ -219,8 +220,8 @@ impl Collector {
             return None;
         }
         let bytes = std::fs::read(path).ok()?;
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        self.store_from(db, &bytes, &name, &path.to_string_lossy(), tool, action)
+        let name = path.file_name()?.slash();
+        self.store_from(db, &bytes, &name, &path.slash(), tool, action)
     }
 
     fn store(&self, db: &Connection, bytes: &[u8], name: &str, tool: &str, action: Action) -> Option<String> {
@@ -256,7 +257,7 @@ impl Collector {
         let at = chrono::Utc::now();
         let file = dir.join(format!("{}-{}", at.format("%H%M%S%3f"), sanitize(name)));
         std::fs::write(&file, bytes).ok()?;
-        let rel = file.strip_prefix(&self.root).ok()?.to_string_lossy().into_owned();
+        let rel = file.strip_prefix(&self.root).ok()?.slash();
         db.execute(
             &format!(
                 "INSERT INTO graph_media (graph_id, node_id, at, file, source, tool, size, hash, {col})
@@ -300,7 +301,7 @@ pub fn cleanup(root: &Path, live: &[i64]) {
         return;
     };
     for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
+        let name = e.file_name().slash();
         let graph = name.strip_prefix("graph-").and_then(|g| g.parse::<i64>().ok());
         if graph.is_some_and(|g| !live.contains(&g)) {
             let _ = std::fs::remove_dir_all(e.path());
@@ -321,7 +322,7 @@ pub fn scan(root: &Path, graph: i64) -> Result<usize> {
     let prefix = format!("graph-{graph}-");
     let mut added = 0;
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
+        let name = e.file_name().slash();
         let Some(node) = name.strip_prefix(&prefix).and_then(|n| n.strip_suffix(".jsonl")) else {
             continue;
         };
@@ -373,7 +374,7 @@ pub fn list(root: &Path, graph: i64) -> Result<Vec<MediaItem>> {
             id: r.get(0)?,
             node_id: r.get(1)?,
             at: r.get(2)?,
-            path: root.join(r.get::<_, String>(3)?).to_string_lossy().into_owned(),
+            path: root.join(r.get::<_, String>(3)?).slash(),
             source: r.get(4)?,
             tool: r.get(5)?,
             size: r.get(6)?,
@@ -531,6 +532,8 @@ mod tests {
         assert!(!Path::new(&shot.path).exists());
         assert_eq!(delete(&root, 7, Some("t1"), &[]).unwrap(), 2);
         assert!(list(&root, 7).unwrap().is_empty());
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

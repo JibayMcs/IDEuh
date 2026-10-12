@@ -1,0 +1,429 @@
+//! Ce qui diffère entre Linux et Windows : groupes de processus et leur arrêt, socket local,
+//! informations sur les processus, shells. Sous Unix, le comportement est celui d'origine
+//! (setsid, signaux au groupe, `/proc`) ; sous Windows, des équivalents natifs.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Socket local des hooks et du MCP : socket Unix, y compris sous Windows (AF_UNIX, Windows 10+).
+pub mod net {
+    #[cfg(unix)]
+    pub use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(windows)]
+    pub use uds_windows::{UnixListener, UnixStream};
+}
+
+/// Le processus lancé devient chef de son propre groupe, sans terminal de contrôle : ssh, git
+/// ou claude ne peuvent pas rester bloqués à demander un mot de passe, et [`terminate`] l'arrête
+/// avec tous ses descendants. Sous Windows : pas de fenêtre de console.
+pub fn new_group(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid est sûr entre fork et exec (aucune allocation).
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    no_window(cmd);
+    cmd
+}
+
+/// Le processus lancé devient chef d'un nouveau groupe de processus (`setpgid`), en gardant
+/// le terminal : serveurs de langage, débogueurs. Arrêté avec ses enfants par [`stop_group`].
+pub fn process_group(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    no_window(cmd);
+    cmd
+}
+
+/// Arrête un groupe : SIGTERM, puis SIGKILL trois secondes plus tard s'il traîne. Sous
+/// Windows l'arbre est tué d'emblée (pas de second envoi : le numéro pourrait être réutilisé).
+pub fn stop_group(pid: u32) {
+    terminate(pid);
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        kill(pid);
+    });
+}
+
+/// Sous Windows, une application graphique qui lance un programme console lui ouvre une
+/// fenêtre : on l'en empêche. Sans effet ailleurs.
+pub fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Demande l'arrêt d'un processus lancé par [`new_group`] et de tout son groupe (SIGTERM).
+/// Sous Windows, il n'y a pas d'arrêt « poli » d'un programme console : l'arbre est tué.
+pub fn terminate(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: simple appel système ; le processus est chef de son groupe (setsid).
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    kill_tree(pid);
+}
+
+/// Tue un processus lancé par [`new_group`] et tout son groupe (SIGKILL).
+pub fn kill(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: simple appel système ; le processus est chef de son groupe (setsid).
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    kill_tree(pid);
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let _ = no_window(&mut Command::new("taskkill"))
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Le processus existe-t-il encore ?
+pub fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 = simple test d'existence du processus.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        procs::with(|s| s.process(sysinfo::Pid::from_u32(pid)).is_some())
+    }
+}
+
+/// Nom du programme d'un processus (`/proc/<pid>/comm` ; sous Windows sans `.exe`).
+pub fn proc_name(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim().to_string())
+    }
+    #[cfg(windows)]
+    {
+        procs::with(|s| {
+            let name = s
+                .process(sysinfo::Pid::from_u32(pid))?
+                .name()
+                .to_string_lossy()
+                .into_owned();
+            Some(strip_exe(&name).to_string())
+        })
+    }
+}
+
+/// Processus enfants directs.
+pub fn proc_children(pid: u32) -> Vec<u32> {
+    #[cfg(unix)]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect()
+    }
+    #[cfg(windows)]
+    {
+        let parent = sysinfo::Pid::from_u32(pid);
+        procs::with(|s| {
+            s.processes()
+                .iter()
+                .filter(|(_, p)| p.parent() == Some(parent))
+                .map(|(pid, _)| pid.as_u32())
+                .collect()
+        })
+    }
+}
+
+/// Dossier de travail d'un processus.
+pub fn proc_cwd(pid: u32) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(windows)]
+    {
+        procs::with(|s| s.process(sysinfo::Pid::from_u32(pid))?.cwd().map(Path::to_path_buf))
+    }
+}
+
+/// Liste des processus de Windows, rafraîchie à chaque lecture.
+#[cfg(windows)]
+pub mod procs {
+    use std::sync::{LazyLock, Mutex};
+
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    static SYSTEM: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
+
+    /// Rafraîchit les processus (nom, parent, dossier de travail, processeur, mémoire) et
+    /// donne accès à la liste.
+    pub fn with<T>(f: impl FnOnce(&System) -> T) -> T {
+        let mut s = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
+        s.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .with_cwd(UpdateKind::OnlyIfNotSet),
+        );
+        f(&s)
+    }
+}
+
+/// `pwsh.exe` → `pwsh`.
+pub fn strip_exe(name: &str) -> &str {
+    name.strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name)
+}
+
+/// Le fichier est-il exécutable ? Sous Windows, pas de bit d'exécution : un script `.sh` qui
+/// commence par `#!` l'est, comme pour le bash de Git pour Windows (MSYS).
+pub fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        let mut head = [0u8; 2];
+        path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sh"))
+            && std::fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut head).is_ok())
+            && &head == b"#!"
+    }
+}
+
+/// Noms possibles d'un programme dans un dossier du PATH : tel quel sous Unix, avec les
+/// extensions de `PATHEXT` sous Windows (`claude.exe`, `npm.cmd`…).
+pub fn program_names(command: &str) -> Vec<String> {
+    #[cfg(unix)]
+    {
+        vec![command.to_string()]
+    }
+    #[cfg(windows)]
+    {
+        if Path::new(command).extension().is_some() {
+            return vec![command.to_string()];
+        }
+        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        exts.split(';')
+            .filter(|e| !e.is_empty())
+            .map(|e| format!("{command}{}", e.to_ascii_lowercase()))
+            .collect()
+    }
+}
+
+/// Cherche un programme dans des dossiers (voir [`program_names`]).
+pub fn find_in<I: IntoIterator<Item = PathBuf>>(dirs: I, command: &str) -> Option<PathBuf> {
+    let names = program_names(command);
+    dirs.into_iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
+        .find(|p| p.is_file())
+}
+
+/// Shell POSIX pour les commandes écrites en `sh` (gates, préparation des worktrees) : `sh`
+/// sous Unix ; sous Windows le bash de Git pour Windows, celui qu'utilise aussi Claude Code.
+pub fn sh() -> Command {
+    #[cfg(unix)]
+    {
+        Command::new("sh")
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new(git_bash().unwrap_or_else(|| PathBuf::from("bash")));
+        no_window(&mut cmd);
+        cmd
+    }
+}
+
+/// Bash de Git pour Windows : `CLAUDE_CODE_GIT_BASH_PATH` (réglage de Claude Code), à côté
+/// de `git.exe`, puis l'emplacement d'installation par défaut.
+#[cfg(windows)]
+pub fn git_bash() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from)
+        && p.is_file()
+    {
+        return Some(p);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let from_git = find_in(std::env::split_paths(&path), "git").and_then(|git| {
+        // `Git\cmd\git.exe` ou `Git\bin\git.exe` (ou `Git\mingw64\bin\git.exe`).
+        git.ancestors()
+            .skip(1)
+            .take(3)
+            .map(|d| d.join("bin").join("bash.exe"))
+            .find(|b| b.is_file())
+    });
+    from_git.or_else(|| {
+        ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .flat_map(|d| [d.join("Git/bin/bash.exe"), d.join("Programs/Git/bin/bash.exe")])
+            .find(|b| b.is_file())
+    })
+}
+
+/// Shell des terminaux quand aucun n'est réglé : `$SHELL` (ou bash) sous Unix ; PowerShell 7
+/// s'il est installé, sinon Windows PowerShell.
+pub fn default_shell() -> String {
+    #[cfg(unix)]
+    {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
+    }
+    #[cfg(windows)]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        find_in(std::env::split_paths(&path), "pwsh")
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "powershell.exe".into())
+    }
+}
+
+/// Arguments pour qu'un shell exécute une ligne de commande comme dans un terminal
+/// interactif (`bash -ic …`) ; PowerShell et cmd ont les leurs.
+pub fn shell_line_args(shell: &str, line: &str) -> Vec<String> {
+    let name = Path::new(shell)
+        .file_name()
+        .map(|n| strip_exe(&n.to_string_lossy()).to_ascii_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "pwsh" | "powershell" => vec!["-NoLogo".into(), "-Command".into(), line.into()],
+        "cmd" => vec!["/C".into(), line.into()],
+        _ => vec!["-ic".into(), line.into()],
+    }
+}
+
+/// Sous Windows, pas de `cp` : copie récursive (`cp -a`), ou en liens physiques (`cp -al`).
+#[cfg(windows)]
+pub fn copy_tree(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_tree(&e.path(), &to.join(e.file_name()), link)?;
+        }
+    } else {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if !(link && std::fs::hard_link(from, to).is_ok()) {
+            std::fs::copy(from, to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Chemin en texte, tel que l'interface et Claude Code l'attendent : sous Windows avec des `/`
+/// (`C:/Users/moi/projet/src/a.rs`, que Windows accepte partout) ; inchangé ailleurs.
+pub trait Slash {
+    fn slash(&self) -> String;
+}
+
+impl Slash for std::ffi::OsStr {
+    fn slash(&self) -> String {
+        #[cfg(unix)]
+        {
+            self.to_string_lossy().into_owned()
+        }
+        #[cfg(windows)]
+        {
+            self.to_string_lossy().replace('\\', "/")
+        }
+    }
+}
+
+impl Slash for Path {
+    fn slash(&self) -> String {
+        self.as_os_str().slash()
+    }
+}
+
+/// `canonicalize` sans le préfixe `\?\` que Windows ajoute (chemins « verbatim », que ni
+/// Git, ni Claude, ni l'interface ne comprennent) ; identique à la bibliothèque standard ailleurs.
+pub trait Canonicalize {
+    fn canonical(&self) -> std::io::Result<PathBuf>;
+}
+
+impl Canonicalize for Path {
+    fn canonical(&self) -> std::io::Result<PathBuf> {
+        #[cfg(unix)]
+        {
+            self.canonicalize()
+        }
+        #[cfg(windows)]
+        {
+            dunce::canonicalize(self)
+        }
+    }
+}
+
+/// Dossier des fichiers éphémères d'exécution (sockets, annonces des instances).
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_line_args_by_shell() {
+        assert_eq!(shell_line_args("/bin/bash", "ls"), ["-ic", "ls"]);
+        assert_eq!(shell_line_args("zsh", "ls"), ["-ic", "ls"]);
+        assert_eq!(shell_line_args("pwsh.exe", "ls"), ["-NoLogo", "-Command", "ls"]);
+        assert_eq!(shell_line_args("powershell", "ls"), ["-NoLogo", "-Command", "ls"]);
+        assert_eq!(shell_line_args("cmd.exe", "dir"), ["/C", "dir"]);
+    }
+
+    #[test]
+    fn strip_exe_removes_suffix() {
+        assert_eq!(strip_exe("pwsh.exe"), "pwsh");
+        assert_eq!(strip_exe("bash"), "bash");
+    }
+
+    #[test]
+    fn new_group_and_terminate() {
+        let mut cmd = sh();
+        cmd.args(["-c", "sleep 30"]);
+        let mut child = new_group(&mut cmd).spawn().unwrap();
+        assert!(alive(child.id()));
+        terminate(child.id());
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+    }
+}

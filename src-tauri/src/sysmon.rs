@@ -1,7 +1,9 @@
-//! Ressources de la machine (processeur, mémoire, processus), lues dans `/proc`, et leur part
+//! Ressources de la machine (processeur, mémoire, processus), lues dans `/proc` (sous Windows,
+//! par les API du système via sysinfo), et leur part
 //! par nœud de graphe : un processus compte pour le nœud dont il occupe le worktree (agent,
 //! tests, build…). Un échantillon sert tous les appels d'un même instant (plusieurs onglets).
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -60,7 +62,9 @@ pub struct SystemStats {
 
 struct Sample {
     at: Instant,
+    #[cfg(unix)]
     cpu_times: Vec<(u64, u64)>,
+    #[cfg(unix)]
     proc_times: HashMap<u32, u64>,
     stats: SystemStats,
     procs: Vec<ProcUsage>,
@@ -68,18 +72,21 @@ struct Sample {
 
 static LAST: Mutex<Option<Arc<Sample>>> = Mutex::new(None);
 
+#[cfg(unix)]
 fn clock_ticks() -> f32 {
     // SAFETY: simple lecture d'une constante du système.
     let t = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     if t > 0 { t as f32 } else { 100.0 }
 }
 
+#[cfg(unix)]
 fn page_size() -> u64 {
     // SAFETY: simple lecture d'une constante du système.
     let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if p > 0 { p as u64 } else { 4096 }
 }
 
+#[cfg(unix)]
 /// Temps (occupé, total) de chaque ligne `cpu` de `/proc/stat` : l'ensemble, puis chaque cœur.
 fn cpu_times(stat: &str) -> Vec<(u64, u64)> {
     stat.lines()
@@ -93,6 +100,7 @@ fn cpu_times(stat: &str) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[cfg(unix)]
 fn meminfo(text: &str) -> HashMap<String, u64> {
     text.lines()
         .filter_map(|l| {
@@ -103,6 +111,7 @@ fn meminfo(text: &str) -> HashMap<String, u64> {
         .collect()
 }
 
+#[cfg(unix)]
 /// Temps processeur cumulé d'un processus (utime + stime) depuis `/proc/<pid>/stat`.
 fn proc_ticks(stat: &str) -> Option<u64> {
     // Le nom entre parenthèses peut contenir des espaces : on repart de la dernière `)`.
@@ -111,6 +120,7 @@ fn proc_ticks(stat: &str) -> Option<u64> {
     Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
 }
 
+#[cfg(unix)]
 fn take_sample() -> Arc<Sample> {
     let prev = LAST.lock().unwrap().clone();
     let now = Instant::now();
@@ -198,6 +208,65 @@ fn take_sample() -> Arc<Sample> {
         },
         cpu_times,
         proc_times,
+        procs,
+    });
+    *LAST.lock().unwrap() = Some(sample.clone());
+    sample
+}
+
+#[cfg(windows)]
+fn take_sample() -> Arc<Sample> {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+    static SYSTEM: std::sync::LazyLock<Mutex<System>> = std::sync::LazyLock::new(|| {
+        Mutex::new(System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
+                .with_memory(MemoryRefreshKind::everything()),
+        ))
+    });
+    let now = Instant::now();
+    let (cpu, cores, mem_total, mem_used, swap_total, swap_used) = {
+        let mut sys = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+        (
+            sys.global_cpu_usage(),
+            sys.cpus().iter().map(|c| c.cpu_usage()).collect(),
+            sys.total_memory(),
+            sys.used_memory(),
+            sys.total_swap(),
+            sys.used_swap(),
+        )
+    };
+    let procs: Vec<ProcUsage> = crate::platform::procs::with(|s| {
+        s.processes()
+            .iter()
+            .map(|(pid, p)| ProcUsage {
+                pid: pid.as_u32(),
+                name: crate::platform::strip_exe(&p.name().to_string_lossy()).to_string(),
+                cpu: p.cpu_usage(),
+                mem: p.memory(),
+                cwd: p.cwd().map(Path::to_path_buf),
+            })
+            .collect()
+    });
+    let mut top = procs.clone();
+    top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.mem.cmp(&a.mem)));
+    top.truncate(TOP);
+    let sample = Arc::new(Sample {
+        at: now,
+        stats: SystemStats {
+            cpu,
+            cores,
+            mem_total,
+            mem_used,
+            swap_total,
+            swap_used,
+            // Pas de charge moyenne sous Windows.
+            load: [0.0; 3],
+            top,
+            nodes: vec![],
+        },
         procs,
     });
     *LAST.lock().unwrap() = Some(sample.clone());
@@ -310,6 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn parses_proc_files() {
         let stat = "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0\nintr 1";
         assert_eq!(cpu_times(stat), [(200, 1000), (100, 500), (100, 500)]);

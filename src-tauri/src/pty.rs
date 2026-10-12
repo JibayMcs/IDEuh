@@ -53,23 +53,12 @@ struct PtySession {
     pid: Option<u32>,
 }
 
-/// Nom du programme d'un processus (`/proc/<pid>/comm`).
-pub(crate) fn proc_name(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .map(|s| s.trim().to_string())
-}
+pub(crate) use crate::platform::{proc_children, proc_name};
 
-/// Processus enfants directs.
-pub(crate) fn proc_children(pid: u32) -> Vec<u32> {
-    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter_map(|p| p.parse().ok())
-        .collect()
-}
-
+#[cfg(unix)]
 const SHELLS: [&str; 6] = ["bash", "zsh", "fish", "sh", "dash", "nu"];
+#[cfg(windows)]
+const SHELLS: [&str; 6] = ["pwsh", "powershell", "cmd", "bash", "sh", "nu"];
 
 #[derive(Default)]
 pub struct PtyManager {
@@ -156,7 +145,7 @@ fn default_shell(configured: &str) -> String {
     if !configured.trim().is_empty() {
         return configured.trim().to_string();
     }
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
+    crate::platform::default_shell()
 }
 
 #[tauri::command]
@@ -180,8 +169,9 @@ pub fn pty_spawn(
     let shell = settings.get().terminal.shell;
     let mut cmd = match &req.shell_command {
         Some(line) => {
-            let mut cmd = CommandBuilder::new(default_shell(&shell));
-            cmd.args(["-ic", line]);
+            let shell = default_shell(&shell);
+            let mut cmd = CommandBuilder::new(&shell);
+            cmd.args(crate::platform::shell_line_args(&shell, line));
             cmd
         }
         None => {

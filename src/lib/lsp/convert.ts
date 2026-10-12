@@ -1,6 +1,7 @@
 // Conversions entre le protocole LSP et Monaco. Les positions LSP sont en base 0 (lignes et
 // caractères UTF-16) ; Monaco compte en base 1, également en unités UTF-16.
 import { monaco } from "../monaco";
+import { fromUriPath } from "../platform";
 
 export interface LspPosition {
   line: number;
@@ -55,7 +56,9 @@ export const fromRange = (r: LspRange): monaco.IRange => ({
 });
 
 /** URI de fichier LSP → chemin absolu (les serveurs n'encodent pas tous pareil). */
-export const uriToPath = (uri: string): string => monaco.Uri.parse(uri).path;
+export const uriToPath = (uri: string): string => fromUriPath(monaco.Uri.parse(uri).path);
+/** Chemin du fichier d'un modèle Monaco (`/c:/x` → `C:/x` sous Windows). */
+export const modelPath = (uri: monaco.Uri): string => fromUriPath(uri.path);
 export const pathToUri = (path: string): string => monaco.Uri.file(path).toString();
 
 export function fromLocations(

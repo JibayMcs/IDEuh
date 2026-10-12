@@ -22,6 +22,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::error::{Error, Result, blocking};
+use crate::platform::Slash;
 
 // ---------------------------------------------------------------------------
 // Catalogue
@@ -40,6 +41,7 @@ enum Archive {
     /// `.zip` (nupkg, vsix…), en ne gardant que ce qui est sous `prefix`.
     Zip { prefix: &'static str },
     /// Un seul fichier compressé en gzip, écrit sous ce nom et rendu exécutable.
+    #[cfg_attr(windows, allow(dead_code))]
     Gz { file: &'static str },
 }
 
@@ -72,6 +74,7 @@ pub struct Component {
     source: Source,
 }
 
+#[cfg(unix)]
 const NODE: Component = Component {
     id: "node",
     name: "Node.js",
@@ -85,6 +88,22 @@ const NODE: Component = Component {
     },
 };
 
+#[cfg(windows)]
+const NODE: Component = Component {
+    id: "node",
+    name: "Node.js",
+    version: "24.21.0",
+    kind: Kind::Runtime,
+    source: Source::Download {
+        url: "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip",
+        size: 37_618_919,
+        checksum: Checksum::Sha256("158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"),
+        archive: Archive::Zip {
+            prefix: "node-v24.21.0-win-x64/",
+        },
+    },
+};
+
 const INTELEPHENSE: Component = Component {
     id: "intelephense",
     name: "Intelephense",
@@ -95,6 +114,7 @@ const INTELEPHENSE: Component = Component {
     },
 };
 
+#[cfg(unix)]
 const DOTNET_SDK: Component = Component {
     id: "dotnet-sdk",
     name: ".NET SDK",
@@ -107,6 +127,22 @@ const DOTNET_SDK: Component = Component {
             "51c8b999af9e8dd9998c9edc5944e19a90788862068acd38694e098889054ce8c23d4f0c5cccfa16bf187d044562359e5ee69a9f8ad0bbe913ba90311fbce25b",
         ),
         archive: Archive::TarGz { strip: 0 },
+    },
+};
+
+#[cfg(windows)]
+const DOTNET_SDK: Component = Component {
+    id: "dotnet-sdk",
+    name: ".NET SDK",
+    version: "10.0.401",
+    kind: Kind::Runtime,
+    source: Source::Download {
+        url: "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-win-x64.zip",
+        size: 300_608_304,
+        checksum: Checksum::Sha512(
+            "24b670ad3d923bfcf47df6c3b034152398b42f6dbc388e10d783aee1cfb5e5817d399fc0ae2a12cfa822a55e61d34830ccb15c50ef6efee437ab874bb7c79430",
+        ),
+        archive: Archive::Zip { prefix: "" },
     },
 };
 
@@ -125,6 +161,7 @@ const CSHARP_LS: Component = Component {
     },
 };
 
+#[cfg(unix)]
 const JRE: Component = Component {
     id: "jre",
     name: "Java (Temurin JRE)",
@@ -135,6 +172,22 @@ const JRE: Component = Component {
         size: 52_059_408,
         checksum: Checksum::Sha256("2413149700df0f7d440500a84a8f764c535f21e5a5e87d38328b64eec2c5b500"),
         archive: Archive::TarGz { strip: 1 },
+    },
+};
+
+#[cfg(windows)]
+const JRE: Component = Component {
+    id: "jre",
+    name: "Java (Temurin JRE)",
+    version: "21.0.12.1",
+    kind: Kind::Runtime,
+    source: Source::Download {
+        url: "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jre_x64_windows_hotspot_21.0.12.1_1.zip",
+        size: 48_999_141,
+        checksum: Checksum::Sha256("d35f31e712f0fcf6ac5a093edc90204fbff22f720ba3950bd09d331d5e621636"),
+        archive: Archive::Zip {
+            prefix: "jdk-21.0.12.1+1-jre/",
+        },
     },
 };
 
@@ -151,6 +204,7 @@ const JDTLS: Component = Component {
     },
 };
 
+#[cfg(unix)]
 /// Serveur Kotlin de JetBrains : embarque son propre runtime (JBR).
 const KOTLIN_LSP: Component = Component {
     id: "kotlin-lsp",
@@ -167,6 +221,23 @@ const KOTLIN_LSP: Component = Component {
     },
 };
 
+#[cfg(windows)]
+const KOTLIN_LSP: Component = Component {
+    id: "kotlin-lsp",
+    name: "Kotlin LSP (JetBrains)",
+    version: "263.6379.0",
+    kind: Kind::Server,
+    source: Source::Download {
+        url: "https://download.jetbrains.com/language-server/kotlin-server/263.6379.0/kotlin-server-0.0.13-win-amd64.vsix",
+        size: 365_334_164,
+        checksum: Checksum::Sha256("a3c78f42ae73f6a1776df5fce9098dcf6d47dcac0ba7a844dad96051d328fa01"),
+        archive: Archive::Zip {
+            prefix: "extension/server/",
+        },
+    },
+};
+
+#[cfg(unix)]
 const RUST_ANALYZER: Component = Component {
     id: "rust-analyzer",
     name: "rust-analyzer",
@@ -180,6 +251,21 @@ const RUST_ANALYZER: Component = Component {
     },
 };
 
+#[cfg(windows)]
+const RUST_ANALYZER: Component = Component {
+    id: "rust-analyzer",
+    name: "rust-analyzer",
+    version: "2026-10-05",
+    kind: Kind::Server,
+    source: Source::Download {
+        url: "https://github.com/rust-lang/rust-analyzer/releases/download/2026-10-05/rust-analyzer-x86_64-pc-windows-msvc.zip",
+        size: 17_575_054,
+        checksum: Checksum::Sha256("5a9d499aa26d835406cbccfc52f12bce8286733c5bfe62d79f0ed87cae2e64b9"),
+        archive: Archive::Zip { prefix: "" },
+    },
+};
+
+#[cfg(unix)]
 /// TypeScript 7 (compilateur natif en Go) : son serveur de langage est intégré
 /// (`tsc --lsp --stdio`). Binaire autonome : ni Node ni dépendance.
 const TYPESCRIPT: Component = Component {
@@ -197,6 +283,23 @@ const TYPESCRIPT: Component = Component {
     },
 };
 
+#[cfg(windows)]
+const TYPESCRIPT: Component = Component {
+    id: "typescript",
+    name: "TypeScript",
+    version: "7.0.2",
+    kind: Kind::Server,
+    source: Source::Download {
+        url: "https://registry.npmjs.org/@typescript/typescript-win32-x64/-/typescript-win32-x64-7.0.2.tgz",
+        size: 9_776_626,
+        checksum: Checksum::Sha512(
+            "d014371e40071e528b4a9d6a46f7f7494846a46b03ba107f8e0170ef982ecaa6f126a11a4b40b0fd514ef22da71e094953340246d30c47f20100a137113302e2",
+        ),
+        archive: Archive::TarGz { strip: 1 },
+    },
+};
+
+#[cfg(unix)]
 /// Adaptateur de débogage DAP de LLDB : Rust, C, C++ (LLDB et son Python embarqués).
 const CODELLDB: Component = Component {
     id: "codelldb",
@@ -207,6 +310,20 @@ const CODELLDB: Component = Component {
         url: "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-x64.vsix",
         size: 55_571_094,
         checksum: Checksum::Sha256("1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1"),
+        archive: Archive::Zip { prefix: "extension/" },
+    },
+};
+
+#[cfg(windows)]
+const CODELLDB: Component = Component {
+    id: "codelldb",
+    name: "CodeLLDB",
+    version: "1.12.3",
+    kind: Kind::Debugger,
+    source: Source::Download {
+        url: "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-win32-x64.vsix",
+        size: 50_943_475,
+        checksum: Checksum::Sha256("a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a"),
         archive: Archive::Zip { prefix: "extension/" },
     },
 };
@@ -225,6 +342,7 @@ const JS_DEBUG: Component = Component {
     },
 };
 
+#[cfg(unix)]
 /// Adaptateur DAP .NET (C#, F#), y compris le C# des jeux Godot. 3.1.3 plutôt que 3.2 : la
 /// 3.2 exige la glibc 2.38 (absente des Ubuntu 22.04).
 const NETCOREDBG: Component = Component {
@@ -237,6 +355,20 @@ const NETCOREDBG: Component = Component {
         size: 3_496_193,
         checksum: Checksum::Sha256("3814341c028c81ff7eea03ac316ad92e9ad7d705d2a00e3e3df269cdc241c763"),
         archive: Archive::TarGz { strip: 1 },
+    },
+};
+
+#[cfg(windows)]
+const NETCOREDBG: Component = Component {
+    id: "netcoredbg",
+    name: "netcoredbg",
+    version: "3.1.3-1062",
+    kind: Kind::Debugger,
+    source: Source::Download {
+        url: "https://github.com/Samsung/netcoredbg/releases/download/3.1.3-1062/netcoredbg-win64.zip",
+        size: 3_475_639,
+        checksum: Checksum::Sha256("c67ae052e0bcb9ce37000f261e2d397a0d5b6615cafe30c868239a78598dfb37"),
+        archive: Archive::Zip { prefix: "netcoredbg/" },
     },
 };
 
@@ -254,6 +386,42 @@ const COMPONENTS: [Component; 12] = [
     JS_DEBUG,
     NETCOREDBG,
 ];
+
+/// Exécutables dans les composants installés : leur place et leur nom diffèrent sous Windows
+/// (`node.exe` à la racine de Node, `.exe` partout).
+pub mod bin {
+    #[cfg(unix)]
+    mod p {
+        pub const NODE_DIR: &str = "bin";
+        pub const NODE: &str = "node";
+        pub const NPM_CLI: &str = "lib/node_modules/npm/bin/npm-cli.js";
+        pub const DOTNET: &str = "dotnet";
+        pub const JAVA_DIR: &str = "bin";
+        pub const JAVA: &str = "bin/java";
+        pub const TSC: &str = "lib/tsc";
+        pub const KOTLIN_LSP: &str = "bin/intellij-server";
+        pub const RUST_ANALYZER: &str = "rust-analyzer";
+        pub const CODELLDB: &str = "adapter/codelldb";
+        pub const LIBLLDB: &str = "lldb/lib/liblldb.so";
+        pub const NETCOREDBG: &str = "netcoredbg";
+    }
+    #[cfg(windows)]
+    mod p {
+        pub const NODE_DIR: &str = "";
+        pub const NODE: &str = "node.exe";
+        pub const NPM_CLI: &str = "node_modules/npm/bin/npm-cli.js";
+        pub const DOTNET: &str = "dotnet.exe";
+        pub const JAVA_DIR: &str = "bin";
+        pub const JAVA: &str = "bin/java.exe";
+        pub const TSC: &str = "lib/tsc.exe";
+        pub const KOTLIN_LSP: &str = "bin/intellij-server.exe";
+        pub const RUST_ANALYZER: &str = "rust-analyzer.exe";
+        pub const CODELLDB: &str = "adapter/codelldb.exe";
+        pub const LIBLLDB: &str = "lldb/bin/liblldb.dll";
+        pub const NETCOREDBG: &str = "netcoredbg.exe";
+    }
+    pub use p::*;
+}
 
 /// Débogueurs (adaptateurs DAP) et leurs composants, comme les langages pour les serveurs.
 #[derive(Debug, Clone, Copy)]
@@ -436,7 +604,9 @@ pub fn language(id: &str) -> Result<&'static Language> {
 // ---------------------------------------------------------------------------
 
 pub fn toolchain_dir() -> Result<PathBuf> {
-    let base = dirs::data_dir().ok_or_else(|| Error::msg("dossier de données introuvable"))?;
+    // Dossier local (même que `data_dir` sous Linux) : sous Windows, `AppData\Local` plutôt
+    // que `Roaming`, synchronisé avec le profil alors que les runtimes pèsent des centaines de Mo.
+    let base = dirs::data_local_dir().ok_or_else(|| Error::msg("dossier de données introuvable"))?;
     Ok(base.join("ideuh").join("toolchain"))
 }
 
@@ -506,7 +676,7 @@ fn search_dirs() -> Vec<PathBuf> {
 }
 
 pub fn find_system(command: &str) -> Option<PathBuf> {
-    search_dirs().into_iter().map(|d| d.join(command)).find(|p| p.is_file())
+    crate::platform::find_in(search_dirs(), command)
 }
 
 /// PATH donné aux serveurs : celui du système complété des dossiers utilisateur courants,
@@ -572,7 +742,7 @@ fn component_status(c: &Component) -> ComponentStatus {
         .and_then(|p| std::fs::read_dir(p).ok())
         .map(|rd| {
             rd.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .map(|e| e.file_name().slash())
                 .filter(|v| v != c.version && !v.ends_with(".partial"))
                 .collect()
         })
@@ -605,7 +775,7 @@ pub fn language_status(l: &Language, use_system: bool) -> LanguageStatus {
         monaco: l.monaco,
         installed: components.iter().all(|c| c.installed),
         components,
-        system_server: find_system(l.system_command).map(|p| p.to_string_lossy().into_owned()),
+        system_server: find_system(l.system_command).map(|p| p.slash()),
         use_system,
         missing_project_tools: l
             .project_tools
@@ -627,7 +797,7 @@ pub fn toolchain_status(settings: State<'_, crate::settings::SettingsState>) -> 
 
 #[tauri::command]
 pub fn toolchain_location() -> Result<String> {
-    Ok(toolchain_dir()?.to_string_lossy().into_owned())
+    Ok(toolchain_dir()?.slash())
 }
 
 // ---------------------------------------------------------------------------
@@ -899,6 +1069,7 @@ fn extract(archive_path: &Path, archive: Archive, dest: &Path) -> Result<()> {
                 }
                 let mut out = File::create(&target)?;
                 std::io::copy(&mut f, &mut out)?;
+                #[cfg(unix)]
                 if let Some(mode) = f.unix_mode() {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o7777))?;
@@ -910,8 +1081,11 @@ fn extract(archive_path: &Path, archive: Archive, dest: &Path) -> Result<()> {
             let mut input = flate2::read::GzDecoder::new(File::open(archive_path)?);
             let mut out = File::create(&target)?;
             std::io::copy(&mut input, &mut out)?;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+            }
         }
     }
     Ok(())
@@ -935,8 +1109,8 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Resu
             std::fs::write(rc, "")?;
         }
     }
-    let mut child = crate::process::child_env(&mut Command::new(node_dir.join("bin/node")))
-        .arg(node_dir.join("lib/node_modules/npm/bin/npm-cli.js"))
+    let mut child = crate::process::child_env(&mut Command::new(node_dir.join(bin::NODE)))
+        .arg(node_dir.join(bin::NPM_CLI))
         .args([
             "install",
             "--omit=dev",
@@ -947,7 +1121,7 @@ fn npm_install(c: &Component, package: &str, dest: &Path, events: &Emit) -> Resu
         ])
         .arg(dest)
         .arg(package)
-        .env("PATH", server_path_env(&[node_dir.join("bin")]))
+        .env("PATH", server_path_env(&[node_dir.join(bin::NODE_DIR)]))
         .env("npm_config_cache", tc.join(".npm/cache"))
         .env("npm_config_userconfig", &user_rc)
         .env("npm_config_globalconfig", &global_rc)
@@ -1127,9 +1301,13 @@ mod tests {
         }
         let dest = tmp.join("out");
         extract(&archive, Archive::TarGz { strip: 1 }, &dest).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(dest.join("bin/tool")).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(dest.join("bin/tool")).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+        }
+        assert!(dest.join("bin/tool").is_file());
         std::fs::remove_dir_all(tmp).unwrap();
     }
 }

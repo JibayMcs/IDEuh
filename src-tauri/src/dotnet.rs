@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::platform::Slash;
 use crate::toolchain;
 
 /// Version de .NET ciblée (`net8.0` → (8, 0)).
@@ -51,7 +52,7 @@ pub fn project_frameworks(root: &Path) -> BTreeSet<Framework> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.file_name().slash();
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 let skip = name.starts_with('.') || matches!(name.as_str(), "bin" | "obj" | "node_modules" | "target");
                 if depth < 4 && !skip {

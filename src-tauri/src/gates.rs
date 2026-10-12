@@ -3,13 +3,13 @@
 //! `.ideuh/gates.toml` (versionnable : le reste de `.ideuh/` est ignoré).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::platform::Slash;
 use crate::process::{Cancel, Run, child_env};
 
 pub const GATES_FILE: &str = "gates.toml";
@@ -103,7 +103,7 @@ pub fn load(root: &Path) -> Result<GatesConfig> {
     };
     Ok(GatesConfig {
         gates,
-        path: path.to_string_lossy().into_owned(),
+        path: path.slash(),
         from_file,
     })
 }
@@ -277,7 +277,7 @@ fn cargo_dirs(root: &Path) -> Vec<String> {
         .flatten()
         .flatten()
         .filter(|e| e.path().join("Cargo.toml").is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|e| e.file_name().slash())
         .filter(|n| !n.starts_with('.') && n != "node_modules" && n != "target")
         .collect();
     dirs.sort();
@@ -409,7 +409,7 @@ pub fn run_all(
         } else {
             cwd.join(&gate.dir)
         };
-        let mut cmd = Command::new("sh");
+        let mut cmd = crate::platform::sh();
         // Sorties mêlées dans l'ordre d'écriture, comme dans un terminal.
         cmd.args(["-c", &format!("exec 2>&1\n{}", gate.command)])
             .current_dir(&dir)

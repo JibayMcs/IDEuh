@@ -21,6 +21,7 @@ import { openAt } from "../../lib/tabs";
 import { StatusIcon } from "../RunReview";
 import FileIcon from "../FileIcon";
 import { Check, CircleX, Flag, ScanEye } from "../Icon";
+import { isAbsolute } from "../../lib/platform";
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
 
@@ -183,7 +184,7 @@ export function ReviewDetails(props: { task: TaskInfo }) {
     ({ id }) => api.taskReviewDetails(state.project!.root, id).catch(() => null),
   );
   const open = (file: string, line: number | null) => {
-    const path = file.startsWith("/") ? file : `${props.task.cwd}/${file}`;
+    const path = isAbsolute(file) ? file : `${props.task.cwd}/${file}`;
     openAt(path, line ? { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 } : undefined);
   };
   return (

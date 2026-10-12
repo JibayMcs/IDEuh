@@ -19,6 +19,7 @@ mod lsp;
 mod mcp;
 mod media;
 mod orchestrator;
+mod platform;
 mod plugins;
 mod process;
 mod project;
