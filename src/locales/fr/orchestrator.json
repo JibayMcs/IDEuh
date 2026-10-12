@@ -371,5 +371,18 @@
     "fileLinkHint": "{reader} lit des fichiers que {writer} modifie ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini.",
     "fileLinkBoth": "{a} et {b} modifient les mêmes fichiers ({files}) : ils ne tournent jamais en même temps, l'un attend que l'autre ait fini."
   },
-  "runShort": "Exécuter"
+  "runShort": "Exécuter",
+  "cinema": {
+    "toCinema": "Vue Cinéma : l'usine animée des agents (clic sur un ouvrier : son nœud)",
+    "toNodes": "Revenir à la vue Nœuds",
+    "fullscreen": "Plein écran",
+    "exitFullscreen": "Quitter le plein écran (Échap)",
+    "showHud": "Afficher les informations (H)",
+    "hideHud": "Masquer les informations (H)",
+    "progress": "{merged}/{total} intégrées",
+    "durationHint": "Temps d'exécution du graphe, pauses exclues",
+    "lines": "lignes",
+    "linesHint": "Lignes ajoutées et retirées par l'ensemble des nœuds",
+    "recent": "Modifiés récemment"
+  }
 }
