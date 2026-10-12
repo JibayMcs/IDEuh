@@ -1,4 +1,5 @@
 mod alerts;
+mod cinema;
 mod claude_cli;
 mod clipboard;
 mod conversations;
@@ -247,6 +248,7 @@ pub fn run() {
             scheduler::graph_node_takeover,
             scheduler::graph_node_stop,
             turns::graph_stats_get,
+            cinema::graph_cinema_stats,
             integration::task_enqueue,
             integration::task_dequeue,
             integration::run_status,

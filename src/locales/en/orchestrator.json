@@ -101,9 +101,9 @@
   },
   "run": "Run the approved graph",
   "resume": "Resume",
-  "pause": "Pause",
-  "cancel": "Cancel the run",
-  "cancelConfirm": "Cancel the run? Running agents are stopped; tasks and the integration branch stay.",
+  "pause": "Pause: stops agents and checks right away; they resume where they left off (you can shut the machine down)",
+  "cancel": "Cancel the run for good",
+  "cancelConfirm": "Cancel the run for good? The graph can't be run again (to stop and resume later, use pause instead). Running agents are stopped; tasks and the integration branch stay.",
   "progress": "{merged}/{total} integrated · {active} running · {blocked} your call",
   "node": {
     "done": "Done",
@@ -351,5 +351,54 @@
     "totalHint": "Cost of all the graphs in the list (API equivalent)"
   },
   "deleteCleanup": "Delete, with its worktrees",
-  "deleteCleanupConfirm": "Delete the graph “{title}” along with its tasks' worktrees and branches? Unintegrated work is lost."
+  "deleteCleanupConfirm": "Delete the graph “{title}” along with its tasks' worktrees and branches? Unintegrated work is lost.",
+  "look": {
+    "title": "Layout",
+    "hint": "Graph direction, link shape, spacing",
+    "current": "current",
+    "horizontal": "Left to right",
+    "vertical": "Top to bottom",
+    "curve": "Curved links",
+    "step": "Right-angle links",
+    "normal": "Normal spacing",
+    "wide": "Wide spacing",
+    "fitCards": "Fit cards",
+    "fitCardsHint": "Each card sized to its content: full title, badges (media, resources)",
+    "showFiles": "Show shared files",
+    "hideFiles": "Hide shared files",
+    "legendDep": "dependency: starts after",
+    "legendFile": "shared files (arrow: changes → reads): never at the same time",
+    "fileLinkHint": "{reader} reads files that {writer} changes ({files}): they never run at the same time, one waits for the other to finish.",
+    "fileLinkBoth": "{a} and {b} change the same files ({files}): they never run at the same time, one waits for the other to finish."
+  },
+  "cinema": {
+    "toCinema": "Cinema view: the animated agent factory (click a worker: its node)",
+    "toNodes": "Back to the Nodes view",
+    "fullscreen": "Full screen",
+    "exitFullscreen": "Exit full screen (Esc)",
+    "showHud": "Show information (H)",
+    "hideHud": "Hide information (H)",
+    "showBubbles": "Show agent activity bubbles (B)",
+    "hideBubbles": "Hide agent activity bubbles (B)",
+    "progress": "{merged}/{total} integrated",
+    "durationHint": "Graph run time, pauses excluded",
+    "lines": "lines",
+    "linesHint": "Lines added and removed by all nodes",
+    "recent": "Recently modified",
+    "screenHint": "Agent's latest image: open the node's media gallery",
+    "bubble": {
+      "close": "Close (Esc)",
+      "activity": "Latest activity",
+      "idle": "Nothing yet",
+      "say": "Talk",
+      "sayHint": "Send this message to the node",
+      "busy": "The agent is working: stop it or take over to talk to it.",
+      "talk": {
+        "instruct": "Instruction for the agent",
+        "fix": "What needs fixing",
+        "busy": "Talk to the agent"
+      }
+    }
+  },
+  "runShort": "Run"
 }

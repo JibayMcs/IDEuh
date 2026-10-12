@@ -23,16 +23,36 @@ interface PanelSize {
   h: number;
 }
 
+/** Disposition d'un graphe : sens, forme des liens, espacement. */
+export interface GraphLook {
+  dir: "lr" | "tb";
+  edges: "curve" | "step";
+  spacing: "normal" | "wide";
+  /** Liens entre nœuds qui partagent des fichiers (verrous) : ils ne tournent pas ensemble. */
+  files: boolean;
+}
+export const DEFAULT_LOOK: GraphLook = { dir: "lr", edges: "curve", spacing: "normal", files: true };
+
+/** État d'affichage d'un graphe, gardé d'un onglet à l'autre (et d'une session à l'autre). */
+interface GraphViewState {
+  view?: { x: number; y: number; z: number };
+  output?: boolean;
+  look?: GraphLook;
+  /** Présentation : graphe de nœuds (par défaut) ou usine animée du mode cinéma. */
+  mode?: "nodes" | "cinema";
+}
+
 function load(): {
   cards: Record<string, CardView>;
   sections: Record<string, boolean>;
   panels: Record<string, PanelSize>;
+  graphs: Record<string, GraphViewState>;
 } {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return { cards: v.cards ?? {}, sections: v.sections ?? {}, panels: v.panels ?? {} };
+    return { cards: v.cards ?? {}, sections: v.sections ?? {}, panels: v.panels ?? {}, graphs: v.graphs ?? {} };
   } catch {
-    return { cards: {}, sections: {}, panels: {} };
+    return { cards: {}, sections: {}, panels: {}, graphs: {} };
   }
 }
 
@@ -45,6 +65,22 @@ const save = () => {
 
 const cardKey = (graph: number, node: string) => `${state.project?.root ?? ""}#${graph}#${node}`;
 
+const graphKey = (graph: number) => `${state.project?.root ?? ""}#${graph}`;
+
+/** Zoom, position, panneau Sortie, disposition et présentation d'un graphe. */
+export const graphViewState = (graph: number): GraphViewState => view.graphs[graphKey(graph)] ?? {};
+
+export function setGraphViewState(graph: number, patch: GraphViewState) {
+  setView("graphs", graphKey(graph), (s) => ({ ...s, ...patch }));
+  save();
+}
+
+export const graphLook = (graph: number): GraphLook => ({ ...DEFAULT_LOOK, ...graphViewState(graph).look });
+
+export function setGraphLook(graph: number, patch: Partial<GraphLook>) {
+  setGraphViewState(graph, { look: { ...graphLook(graph), ...patch } });
+}
+
 /** Carte dépliée ? */
 export const nodeOpen = (graph: number, node: string) => !!view.cards[cardKey(graph, node)]?.open;
 
@@ -54,26 +90,54 @@ const AUTO_MAX_W = 380;
 const TITLE_LINE = 17;
 let measure: CanvasRenderingContext2D | null | undefined;
 
-/** Taille d'une carte qui montre tout son titre : plus large d'abord (deux lignes), puis plus
- *  haute (quatre lignes au plus). */
+/** Lignes d'un titre coupé entre les mots dans `width` pixels. */
+function wrappedLines(ctx: CanvasRenderingContext2D, title: string, width: number): number {
+  let lines = 1;
+  let line = "";
+  for (const word of title.split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(next).width > width) {
+      lines++;
+      line = word;
+    } else line = next;
+  }
+  return lines;
+}
+
+/** Taille d'une carte qui montre tout son titre : plus large d'abord (deux lignes au plus),
+ *  puis plus haute (quatre lignes au plus). */
 export function autoSize(title: string): { w: number; h: number; lines: number } {
   measure ??= document.createElement("canvas").getContext("2d");
-  if (!measure) return { w: NODE_W, h: NODE_H, lines: 2 };
+  if (!measure) return { w: NODE_W, h: NODE_H, lines: 1 };
   measure.font = "600 13px system-ui, sans-serif";
-  // Marge pour les coupures entre les mots.
-  const text = measure.measureText(title).width * 1.08;
-  const pad = 26;
-  const w = Math.min(AUTO_MAX_W, Math.max(NODE_W, Math.ceil((text / 2 + pad) / 8) * 8));
-  const lines = Math.min(4, Math.max(1, Math.ceil(text / (w - pad))));
-  return { w, h: NODE_H + Math.max(0, lines - 2) * TITLE_LINE, lines };
+  // Marges intérieures, bordures, et une réserve pour l'écart de rendu des polices.
+  const pad = 30;
+  let w = NODE_W;
+  while (w < AUTO_MAX_W && wrappedLines(measure, title, w - pad) > 2) w += 8;
+  const lines = Math.min(4, wrappedLines(measure, title, w - pad));
+  return { w, h: NODE_H + Math.max(0, lines - 1) * TITLE_LINE, lines };
 }
 
 /** Taille d'une carte : celle choisie à la main, sinon adaptée à son titre. */
-export function nodeSize(graph: number, node: string, title = ""): { w: number; h: number } {
-  const c = view.cards[cardKey(graph, node)];
-  const auto = title ? autoSize(title) : { w: NODE_W, h: NODE_H };
-  return { w: c?.w ?? auto.w, h: c?.h ?? (c?.open ? Math.max(NODE_H_OPEN, auto.h) : auto.h) };
+/** Hauteur ajoutée à une carte dont le contenu débordait à l'affichage (la police réelle
+ *  peut couper un titre autrement que l'estimation) : mesurée, pas enregistrée. */
+const [overflow, setOverflow] = createRoot(() => createStore<Record<string, number>>({}));
+
+export function fixOverflow(graph: number, node: string, extra: number) {
+  const key = cardKey(graph, node);
+  if ((overflow[key] ?? 0) < extra) setOverflow(key, extra);
 }
+
+export function nodeSize(graph: number, node: string, title = ""): { w: number; h: number } {
+  const key = cardKey(graph, node);
+  const c = view.cards[key];
+  const auto = title ? autoSize(title) : { w: NODE_W, h: NODE_H };
+  const h = auto.h + (overflow[key] ?? 0);
+  return { w: c?.w ?? auto.w, h: c?.h ?? (c?.open ? Math.max(NODE_H_OPEN, h) : h) };
+}
+
+/** Taille choisie à la main (poignée ou « Ajuster les cartes ») ? */
+export const hasManualSize = (graph: number, node: string) => view.cards[cardKey(graph, node)]?.h != null;
 
 export function toggleNodeOpen(graph: number, node: string) {
   const key = cardKey(graph, node);

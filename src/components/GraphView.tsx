@@ -1,15 +1,18 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import {
   ACTIVE_STATES,
   EXECUTORS,
   modelSuggestions,
   type Executor,
+  type GraphNode,
   type NodeKind,
   type TemplateScope,
 } from "../lib/api";
 import { NODE_H, NODE_W } from "../lib/graphLayout";
 import { locale, t } from "../lib/i18n";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   addLink,
   blankNode,
@@ -52,14 +55,37 @@ import { openRunReview } from "./RunReview";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import { KindIcon } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
+import CinemaView from "./cinema/CinemaView";
+import { showContextMenu } from "./ContextMenu";
 import NodePanel from "./graph/NodePanel";
 import MediaOutput from "./graph/MediaOutput";
 import { loadMedia, mediaByGraph, unseenCount } from "../lib/graphMedia";
-import { sectionOpen, setSectionOpen } from "../lib/nodeView";
+import {
+  graphLook,
+  graphViewState,
+  sectionOpen,
+  setGraphLook,
+  setGraphViewState,
+  setSectionOpen,
+} from "../lib/nodeView";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
-import { Camera } from "./Icon";
-import { Pencil } from "./Icon";
+import {
+  BookmarkPlus,
+  Camera,
+  Check,
+  Clapperboard,
+  ExitFullscreen,
+  Fullscreen,
+  Network,
+  Pause,
+  Pencil,
+  Play,
+  Scaling,
+  Sparkles,
+  Stop,
+  Trash,
+} from "./Icon";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
 function TemplateForm(props: { graph: number; name: string; onDone: () => void }) {
@@ -115,7 +141,31 @@ export default function GraphView(props: { id: number }) {
     if (!data()) void loadGraph(props.id);
     void loadMedia(props.id);
   });
-  const [output, setOutput] = createSignal(false);
+  // Panneau Sortie : gardé d'un onglet à l'autre.
+  const output = () => !!graphViewState(props.id).output;
+  const setOutput = (open: boolean) => setGraphViewState(props.id, { output: open });
+  // Présentation : nœuds ou usine du mode cinéma, gardée par graphe ; plein écran éphémère.
+  const cinema = () => graphViewState(props.id).mode === "cinema";
+  const [fullscreen, setFullscreenState] = createSignal(false);
+  const setFullscreen = (on: boolean) => {
+    if (on === fullscreen()) return;
+    setFullscreenState(on);
+    getCurrentWindow()
+      .setFullscreen(on)
+      .catch((e) => notify(String(e)));
+  };
+  const setCinema = (on: boolean) => {
+    if (!on) setFullscreen(false);
+    // L'édition se fait sur les nœuds.
+    else if (editingGraph() === props.id) setEditingGraph(null);
+    setGraphViewState(props.id, { mode: on ? "cinema" : "nodes" });
+  };
+  onCleanup(() => {
+    if (fullscreen())
+      void getCurrentWindow()
+        .setFullscreen(false)
+        .catch(() => {});
+  });
   const [clock, setClock] = createSignal(Date.now());
   const tick = setInterval(() => setClock(Date.now()), 30_000);
   onCleanup(() => clearInterval(tick));
@@ -131,6 +181,9 @@ export default function GraphView(props: { id: number }) {
     return n && editing() && nodeEditable(g().status, n.state) ? n : undefined;
   };
   const panelNode = () => (formNode() || isDetached(props.id) || docked() ? undefined : node());
+  /** En plein écran, la barre latérale est cachée : le panneau flotte sur l'usine. */
+  const cinemaPanelNode = () =>
+    formNode() || isDetached(props.id) || (docked() && !fullscreen()) ? undefined : node();
   const expanded = () => sectionOpen("panel:expanded", false);
   const count = (pred: (s: string) => boolean) => g().nodes.filter((n) => pred(n.state)).length;
   // Calculé avant même le chargement du graphe : rien à signaler tant qu'il n'est pas là.
@@ -143,7 +196,7 @@ export default function GraphView(props: { id: number }) {
         )
       : new Set<string>();
   });
-  let canvas: CanvasApi = { center: () => ({ x: 0, y: 0 }), positions: () => new Map() };
+  let canvas: CanvasApi = { center: () => ({ x: 0, y: 0 }), positions: () => new Map(), fitCards: () => {} };
   /**
    * Modification de la structure : les nœuds encore placés automatiquement reçoivent leur
    * position actuelle, sinon ils bougeraient tous au recalcul de la disposition.
@@ -153,6 +206,38 @@ export default function GraphView(props: { id: number }) {
     editNodes(props.id, (nodes) =>
       change(nodes.map((n) => (n.x == null || n.y == null ? { ...n, ...(placed.get(n.id) ?? {}) } : n))),
     );
+  };
+
+  /** Disposition : sens, forme des liens, espacement, et retour à la disposition automatique. */
+  const lookMenu = (e: MouseEvent) => {
+    const l = graphLook(props.id);
+    const option = <K extends keyof typeof l>(key: K, value: (typeof l)[K], label: string) => ({
+      label: t(`orchestrator.look.${label}`),
+      hint: l[key] === value ? t("orchestrator.look.current") : undefined,
+      action: () => {
+        setGraphLook(props.id, { [key]: value });
+        // Les positions choisies à la main n'ont plus de sens dans l'autre sens.
+        if (key === "dir") resetLayout(props.id);
+      },
+    });
+    showContextMenu(e, [
+      option("dir", "lr", "horizontal"),
+      option("dir", "tb", "vertical"),
+      "separator",
+      option("edges", "curve", "curve"),
+      option("edges", "step", "step"),
+      "separator",
+      option("spacing", "normal", "normal"),
+      option("spacing", "wide", "wide"),
+      "separator",
+      {
+        label: t(l.files ? "orchestrator.look.hideFiles" : "orchestrator.look.showFiles"),
+        hint: undefined,
+        action: () => setGraphLook(props.id, { files: !l.files }),
+      },
+      "separator",
+      { label: t("orchestrator.relayout"), hint: undefined, action: () => resetLayout(props.id) },
+    ]);
   };
 
   /** Le nœud peut-il encore changer ? Sinon, le dire. */
@@ -207,6 +292,35 @@ export default function GraphView(props: { id: number }) {
     setSelected(copy);
   };
 
+  /** Panneau du nœud choisi : accroché au nœud (vue Nœuds) ou sur le côté (vue Cinéma). */
+  const nodePanel = (n: () => GraphNode) => (
+    <NodePanel
+      graph={props.id}
+      node={n()}
+      mode={expanded() ? "expanded" : "compact"}
+      onMode={(m) => setSectionOpen("panel:expanded", m === "expanded")}
+      onDetach={() => void detachNode(props.id, n().id, g().title)}
+      onDock={() => {
+        setFocusedNode({ graph: props.id, node: n().id });
+        showView("node");
+      }}
+      onClose={() => setSelected(null)}
+    />
+  );
+  const cinemaView = () => (
+    <CinemaView
+      graphId={props.id}
+      title={g().title}
+      status={g().status}
+      nodes={g().nodes}
+      selected={selected()}
+      onSelect={setSelected}
+      fullscreen={fullscreen()}
+      onExitFullscreen={() => setFullscreen(false)}
+      panel={<Show when={cinemaPanelNode()}>{(n) => nodePanel(n)}</Show>}
+    />
+  );
+
   return (
     <Show when={data()} fallback={<div class="editor-placeholder">{t("editor.loading")}</div>}>
       <div class="graph-view">
@@ -224,61 +338,122 @@ export default function GraphView(props: { id: number }) {
               {t("orchestrator.createdAgo", { ago: relativeTime(g().createdAt, clock()) })}
             </span>
             <span class="spacer" />
-            <Show when={canEdit(g().status)}>
+            <div class="graph-acts">
               <button
-                classList={{ on: editing() }}
-                title={t("orchestrator.editHint")}
-                onClick={() => setEditingGraph(editing() ? null : props.id)}
+                class="icon-btn graph-act"
+                classList={{ on: cinema() }}
+                title={t(cinema() ? "orchestrator.cinema.toNodes" : "orchestrator.cinema.toCinema")}
+                onClick={() => setCinema(!cinema())}
               >
-                <Show when={!editing()} fallback={t("orchestrator.editDone")}>
-                  <Pencil /> <span>{t("orchestrator.edit")}</span>
+                <Clapperboard />
+              </button>
+              <Show when={cinema()}>
+                <button
+                  class="icon-btn graph-act"
+                  classList={{ on: fullscreen() }}
+                  title={t(fullscreen() ? "orchestrator.cinema.exitFullscreen" : "orchestrator.cinema.fullscreen")}
+                  onClick={() => setFullscreen(!fullscreen())}
+                >
+                  {fullscreen() ? <ExitFullscreen /> : <Fullscreen />}
+                </button>
+              </Show>
+              <Show when={canEdit(g().status) && !cinema()}>
+                <button
+                  class="icon-btn graph-act"
+                  classList={{ on: editing() }}
+                  title={editing() ? t("orchestrator.editDone") : t("orchestrator.editHint")}
+                  onClick={() => setEditingGraph(editing() ? null : props.id)}
+                >
+                  {editing() ? <Check /> : <Pencil />}
+                </button>
+              </Show>
+              <Show when={draft()}>
+                <button
+                  class="icon-btn graph-act"
+                  classList={{ on: feedback() !== null }}
+                  title={t("orchestrator.replan")}
+                  disabled={!!planning()}
+                  onClick={() => setFeedback(feedback() === null ? "" : null)}
+                >
+                  <Sparkles />
+                </button>
+              </Show>
+              <button
+                class="icon-btn graph-act"
+                classList={{ on: output(), "np-has-new": unseenCount(props.id) > 0 }}
+                title={`${t("orchestrator.media.title")} (${mediaByGraph[props.id]?.length ?? 0}) : ${t("orchestrator.media.outputHint")}`}
+                onClick={() => setOutput(!output())}
+              >
+                <Camera />
+                <Show when={mediaByGraph[props.id]?.length}>
+                  <span class="graph-act-count">{mediaByGraph[props.id]?.length}</span>
                 </Show>
               </button>
-            </Show>
-            <Show when={draft()}>
-              <button disabled={!!planning()} onClick={() => setFeedback(feedback() === null ? "" : null)}>
-                {t("orchestrator.replan")}
+              <button
+                class="icon-btn graph-act"
+                classList={{ on: saving() }}
+                title={`${t("orchestrator.templates.save")} : ${t("orchestrator.templates.saveHint")}`}
+                onClick={() => setSaving(!saving())}
+              >
+                <BookmarkPlus />
               </button>
-            </Show>
-            <Show when={g().status === "running"}>
-              <button onClick={() => void pauseGraph(props.id)}>{t("orchestrator.pause")}</button>
-            </Show>
-            <Show when={g().status === "running" || g().status === "paused"}>
-              <button class="danger-btn" onClick={() => void cancelGraph(props.id)}>
-                {t("orchestrator.cancel")}
-              </button>
-            </Show>
+              <Show when={!cinema()}>
+                <button
+                  class="icon-btn graph-act"
+                  title={`${t("orchestrator.look.fitCards")} : ${t("orchestrator.look.fitCardsHint")}`}
+                  onClick={() => canvas.fitCards()}
+                >
+                  <Scaling />
+                </button>
+                <button
+                  class="icon-btn graph-act"
+                  title={`${t("orchestrator.look.title")} : ${t("orchestrator.look.hint")}`}
+                  onClick={(e) => lookMenu(e)}
+                >
+                  <Network />
+                </button>
+              </Show>
+              <Show when={g().status === "running"}>
+                <button
+                  class="icon-btn graph-act"
+                  title={t("orchestrator.pause")}
+                  onClick={() => void pauseGraph(props.id)}
+                >
+                  <Pause />
+                </button>
+              </Show>
+              <Show when={g().status === "running" || g().status === "paused"}>
+                <button
+                  class="icon-btn graph-act danger"
+                  title={t("orchestrator.cancel")}
+                  onClick={() => void cancelGraph(props.id)}
+                >
+                  <Stop />
+                </button>
+              </Show>
+              <Show when={g().status !== "running"}>
+                <button
+                  class="icon-btn graph-act danger"
+                  title={t("common.actions.delete")}
+                  onClick={() => void deleteGraph(props.id)}
+                >
+                  <Trash />
+                </button>
+              </Show>
+            </div>
             <Show when={g().status === "draft" || g().status === "paused"}>
               <button
-                class="primary"
+                class="primary graph-run-btn"
                 disabled={!!data()!.errors.length || !!planning()}
-                title={data()!.errors.length ? t("orchestrator.invalid") : undefined}
+                title={data()!.errors.length ? t("orchestrator.invalid") : t("orchestrator.run")}
                 onClick={() => void runGraph(props.id)}
               >
-                {draft() ? t("orchestrator.run") : t("orchestrator.resume")}
+                <Play /> {draft() ? t("orchestrator.runShort") : t("orchestrator.resume")}
               </button>
             </Show>
             <Show when={g().status === "done" && state.run}>
               <button class="primary" onClick={openRunReview}>
                 {t("tasks.run.review")}
-              </button>
-            </Show>
-            <button
-              classList={{ on: output(), "np-has-new": unseenCount(props.id) > 0 }}
-              title={t("orchestrator.media.outputHint")}
-              onClick={() => setOutput(!output())}
-            >
-              <Camera /> {t("orchestrator.media.title")} ({mediaByGraph[props.id]?.length ?? 0})
-            </button>
-            <button title={t("orchestrator.templates.saveHint")} onClick={() => setSaving(!saving())}>
-              {t("orchestrator.templates.save")}
-            </button>
-            <button title={t("orchestrator.relayoutHint")} onClick={() => resetLayout(props.id)}>
-              {t("orchestrator.relayout")}
-            </button>
-            <Show when={g().status !== "running"}>
-              <button class="danger-btn" onClick={() => void deleteGraph(props.id)}>
-                {t("common.actions.delete")}
               </button>
             </Show>
           </div>
@@ -422,39 +597,32 @@ export default function GraphView(props: { id: number }) {
           </div>
         </header>
         <div class="graph-body">
-          <Canvas
-            graphId={props.id}
-            nodes={g().nodes}
-            status={g().status}
-            editing={editing()}
-            invalid={invalid()}
-            selected={selected()}
-            onSelect={setSelected}
-            config={config()}
-            objective={g().objective}
-            onLink={link}
-            onUnlink={unlink}
-            onDeleteNode={(id) => void deleteNode(id)}
-            register={(c) => (canvas = c)}
-            panel={
-              <Show when={panelNode()}>
-                {(n) => (
-                  <NodePanel
-                    graph={props.id}
-                    node={n()}
-                    mode={expanded() ? "expanded" : "compact"}
-                    onMode={(m) => setSectionOpen("panel:expanded", m === "expanded")}
-                    onDetach={() => void detachNode(props.id, n().id, g().title)}
-                    onDock={() => {
-                      setFocusedNode({ graph: props.id, node: n().id });
-                      showView("node");
-                    }}
-                    onClose={() => setSelected(null)}
-                  />
-                )}
-              </Show>
+          <Show
+            when={cinema()}
+            fallback={
+              <Canvas
+                graphId={props.id}
+                nodes={g().nodes}
+                status={g().status}
+                editing={editing()}
+                invalid={invalid()}
+                selected={selected()}
+                onSelect={setSelected}
+                config={config()}
+                objective={g().objective}
+                onLink={link}
+                onUnlink={unlink}
+                onDeleteNode={(id) => void deleteNode(id)}
+                register={(c) => (canvas = c)}
+                panel={<Show when={panelNode()}>{(n) => nodePanel(n)}</Show>}
+              />
             }
-          />
+          >
+            {/* Plein écran : hors de la vue du graphe, par-dessus toute la fenêtre. */}
+            <Show when={fullscreen()} fallback={cinemaView()}>
+              <Portal>{cinemaView()}</Portal>
+            </Show>
+          </Show>
           <Show when={output()}>
             <MediaOutput graph={props.id} onClose={() => setOutput(false)} />
           </Show>

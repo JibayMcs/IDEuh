@@ -45,7 +45,18 @@ export interface Layout {
   height: number;
 }
 
-export function layoutGraph(input: LayoutInput[]): Layout {
+/** Sens de la disposition (gauche à droite ou haut en bas) et espacement. */
+export interface LayoutOptions {
+  dir?: "lr" | "tb";
+  spacing?: "normal" | "wide";
+}
+
+export function layoutGraph(input: LayoutInput[], opts: LayoutOptions = {}): Layout {
+  const tb = opts.dir === "tb";
+  const wide = opts.spacing === "wide" ? 1.8 : 1;
+  // Écart entre couches (axe principal) et entre cartes d'une couche (axe transverse).
+  const gapMain = (tb ? 56 : GAP_X) * wide;
+  const gapCross = (tb ? 28 : GAP_Y) * wide;
   const ids = new Set(input.map((n) => n.id));
   // Dépendances inconnues ignorées (le plan est signalé invalide par ailleurs).
   const deps = new Map(input.map((n) => [n.id, n.depends.filter((d) => ids.has(d) && d !== n.id)]));
@@ -105,20 +116,31 @@ export function layoutGraph(input: LayoutInput[]): Layout {
   // largeur de sa carte la plus large, chaque pile la hauteur de ses cartes.
   const sizes = new Map(input.map((n) => [n.id, { w: n.w ?? NODE_W, h: n.h ?? NODE_H }]));
   const sizeOf = (id: string) => sizes.get(id) ?? { w: NODE_W, h: NODE_H };
-  const stack = (l: string[]) => l.reduce((s, id) => s + sizeOf(id).h, 0) + (l.length - 1) * GAP_Y;
-  const height = Math.max(...layers.map(stack));
+  // Axe principal : le long des couches ; transverse : les cartes d'une même couche.
+  const main = (id: string) => (tb ? sizeOf(id).h : sizeOf(id).w);
+  const cross = (id: string) => (tb ? sizeOf(id).w : sizeOf(id).h);
+  const stack = (l: string[]) => l.reduce((s, id) => s + cross(id), 0) + (l.length - 1) * gapCross;
+  const breadth = Math.max(...layers.map(stack));
   const nodes = new Map<string, Placed>();
-  let x = 0;
+  let along = 0;
   layers.forEach((l, li) => {
-    let y = (height - stack(l)) / 2;
+    let at = (breadth - stack(l)) / 2;
     for (const id of l) {
-      nodes.set(id, { id, layer: li, x, y });
-      y += sizeOf(id).h + GAP_Y;
+      nodes.set(id, tb ? { id, layer: li, x: at, y: along } : { id, layer: li, x: along, y: at });
+      at += cross(id) + gapCross;
     }
-    x += Math.max(...l.map((id) => sizeOf(id).w)) + GAP_X;
+    along += Math.max(...l.map(main)) + gapMain;
   });
-  const auto = { nodes, edges, minX: 0, minY: 0, width: x - GAP_X, height };
-  return input.some((n) => n.x != null && n.y != null) ? withPositions(auto, input, sizeOf) : auto;
+  const length = along - gapMain;
+  const auto = {
+    nodes,
+    edges,
+    minX: 0,
+    minY: 0,
+    width: tb ? breadth : length,
+    height: tb ? length : breadth,
+  };
+  return input.some((n) => n.x != null && n.y != null) ? withPositions(auto, input, sizeOf, tb, gapMain) : auto;
 }
 
 /**
@@ -126,19 +148,34 @@ export function layoutGraph(input: LayoutInput[]): Layout {
  * et la fusion se placent avant et après l'ensemble. Les coordonnées restent celles du monde
  * (un nœud déplacé ne bouge plus) : l'affichage décale de `minX`, `minY`.
  */
-function withPositions(layout: Layout, input: LayoutInput[], sizeOf: (id: string) => { w: number; h: number }): Layout {
+function withPositions(
+  layout: Layout,
+  input: LayoutInput[],
+  sizeOf: (id: string) => { w: number; h: number },
+  tb = false,
+  gap = GAP_X,
+): Layout {
   for (const n of input) {
     const p = layout.nodes.get(n.id);
     if (p && n.x != null && n.y != null) Object.assign(p, { x: n.x, y: n.y });
   }
   const tasks = [...layout.nodes.values()].filter((p) => p.id !== OBJECTIVE && p.id !== MERGE);
   if (tasks.length) {
-    const xs = tasks.map((p) => p.x);
-    const ys = tasks.map((p) => p.y);
-    const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
-    Object.assign(layout.nodes.get(OBJECTIVE)!, { x: Math.min(...xs) - NODE_W - GAP_X, y: middle });
-    const right = Math.max(...tasks.map((p) => p.x + sizeOf(p.id).w));
-    Object.assign(layout.nodes.get(MERGE)!, { x: right + GAP_X, y: middle });
+    if (tb) {
+      const xs = tasks.map((p) => p.x);
+      const center = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const top = Math.min(...tasks.map((p) => p.y));
+      Object.assign(layout.nodes.get(OBJECTIVE)!, { x: center, y: top - NODE_H - gap });
+      const bottom = Math.max(...tasks.map((p) => p.y + sizeOf(p.id).h));
+      Object.assign(layout.nodes.get(MERGE)!, { x: center, y: bottom + gap });
+    } else {
+      const xs = tasks.map((p) => p.x);
+      const ys = tasks.map((p) => p.y);
+      const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
+      Object.assign(layout.nodes.get(OBJECTIVE)!, { x: Math.min(...xs) - NODE_W - gap, y: middle });
+      const right = Math.max(...tasks.map((p) => p.x + sizeOf(p.id).w));
+      Object.assign(layout.nodes.get(MERGE)!, { x: right + gap, y: middle });
+    }
   }
   const all = [...layout.nodes.values()];
   const minX = Math.min(...all.map((p) => p.x));
@@ -155,10 +192,77 @@ function withPositions(layout: Layout, input: LayoutInput[], sizeOf: (id: string
 /** Courbe d'un lien, du bord droit de `a` (large de `aw`) au bord gauche de `b`. Les liens
  *  partent à mi-hauteur d'une carte repliée, qu'elle soit dépliée ou non. */
 export function edgePath(a: { x: number; y: number }, b: { x: number; y: number }, aw = NODE_W): string {
-  const x1 = a.x + aw;
-  const y1 = a.y + NODE_H / 2;
-  const x2 = b.x;
-  const y2 = b.y + NODE_H / 2;
-  const dx = Math.max(30, (x2 - x1) / 2);
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  return edgeShape(edgeEnds(a, { w: aw, h: NODE_H }, b, { w: NODE_W, h: NODE_H }), "curve", "lr");
+}
+
+/** Place d'un lien parmi ceux qui sortent de sa source et ceux qui entrent dans sa cible :
+ *  les points d'attache s'étalent sur le bord au lieu de se superposer. */
+export interface EdgePorts {
+  out: number;
+  outs: number;
+  in: number;
+  ins: number;
+}
+
+export interface EdgeEnds {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+/** Extrémités d'un lien : bord droit / gauche (haut / bas en vertical), réparties selon `ports`
+ *  sur la partie repliée de la carte. */
+export function edgeEnds(
+  a: { x: number; y: number },
+  as: { w: number; h: number },
+  b: { x: number; y: number },
+  bs: { w: number; h: number },
+  ports: EdgePorts = { out: 0, outs: 1, in: 0, ins: 1 },
+  dir: "lr" | "tb" = "lr",
+): EdgeEnds {
+  const spread = (i: number, n: number, len: number) => (len * (i + 1)) / (n + 1);
+  if (dir === "tb") {
+    return {
+      x1: a.x + spread(ports.out, ports.outs, as.w),
+      y1: a.y + as.h,
+      x2: b.x + spread(ports.in, ports.ins, bs.w),
+      y2: b.y,
+    };
+  }
+  const band = Math.min(NODE_H, as.h);
+  return {
+    x1: a.x + as.w,
+    y1: a.y + spread(ports.out, ports.outs, band),
+    x2: b.x,
+    y2: b.y + spread(ports.in, ports.ins, Math.min(NODE_H, bs.h)),
+  };
+}
+
+/** Tracé d'un lien : courbe, ou orthogonal aux coins arrondis. `lane` (0 à 1) place le
+ *  segment du milieu d'un lien orthogonal : des liens voisins ne se recouvrent plus. */
+export function edgeShape(e: EdgeEnds, style: "curve" | "step", dir: "lr" | "tb", lane = 0.5): string {
+  const at = (a: number, b: number) => a + (b - a) * (0.3 + 0.4 * lane);
+  const { x1, y1, x2, y2 } = e;
+  if (style === "curve") {
+    if (dir === "tb") {
+      const dy = Math.max(30, (y2 - y1) / 2);
+      return `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+    }
+    const dx = Math.max(30, (x2 - x1) / 2);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+  const r = 8;
+  if (dir === "tb") {
+    const my = at(y1, y2);
+    const sx = Math.sign(x2 - x1);
+    const rr = Math.min(r, Math.abs(x2 - x1) / 2, Math.abs(my - y1));
+    if (!sx || !rr) return `M ${x1} ${y1} V ${my} H ${x2} V ${y2}`;
+    return `M ${x1} ${y1} V ${my - rr} Q ${x1} ${my}, ${x1 + sx * rr} ${my} H ${x2 - sx * rr} Q ${x2} ${my}, ${x2} ${my + rr} V ${y2}`;
+  }
+  const mx = at(x1, x2);
+  const sy = Math.sign(y2 - y1);
+  const rr = Math.min(r, Math.abs(y2 - y1) / 2, Math.abs(mx - x1));
+  if (!sy || !rr) return `M ${x1} ${y1} H ${mx} V ${y2} H ${x2}`;
+  return `M ${x1} ${y1} H ${mx - rr} Q ${mx} ${y1}, ${mx} ${y1 + sy * rr} V ${y2 - sy * rr} Q ${mx} ${y2}, ${mx + rr} ${y2} H ${x2}`;
 }

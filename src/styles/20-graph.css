@@ -1772,3 +1772,459 @@
 .graph-node-res.level-high {
   color: var(--git-conflicted);
 }
+
+/* Actions du graphe : des icônes (le titre de chacune en infobulle). */
+.graph-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+}
+.graph-act {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  border-radius: 4px;
+}
+.graph-act.on {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.graph-act.danger:hover {
+  color: var(--danger);
+}
+.graph-act-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  font-size: 9px;
+  line-height: 13px;
+  background: var(--accent);
+  color: white;
+}
+.graph-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Fichiers partagés entre nœuds (verrous incompatibles) : jamais en même temps. */
+.graph-edges .file-link {
+  fill: none;
+  stroke: var(--warning);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  opacity: 0.75;
+}
+.file-link-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 76px;
+  padding: 1px 5px;
+  border: 1px dashed color-mix(in srgb, var(--warning) 70%, transparent);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--warning);
+  font: 10.5px var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+  z-index: 1;
+}
+.file-link-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.graph-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.legend-dep {
+  stroke: var(--text-dim);
+  stroke-width: 1.5;
+}
+.legend-file {
+  stroke: var(--warning);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+.graph-edges .file-arrow {
+  fill: var(--warning);
+}
+
+/* ---------------------------------------------------------------------------
+   Vue Cinéma : usine animée, HUD discret, plein écran
+   --------------------------------------------------------------------------- */
+.cinema-view {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: #11131a;
+}
+.cinema-view.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+.cinema-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  cursor: grab;
+  touch-action: none;
+}
+.cinema-canvas:active {
+  cursor: grabbing;
+}
+.cinema-canvas.pointing {
+  cursor: pointer;
+}
+.cinema-hud {
+  position: absolute;
+  z-index: 2;
+  max-width: min(420px, 45%);
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(10, 12, 20, 0.62);
+  color: #e6e8ef;
+  font-size: 11px;
+  line-height: 1.45;
+  pointer-events: none;
+  user-select: none;
+}
+.cinema-hud-top {
+  top: 10px;
+  left: 10px;
+}
+.cinema-hud-bottom {
+  bottom: 10px;
+  left: 10px;
+}
+.cinema-hud-title {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.cinema-hud-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cinema-hud-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cinema-hud-dim,
+.cinema-hud-sep {
+  color: rgba(230, 232, 239, 0.6);
+}
+.cinema-add {
+  color: #7ed491;
+}
+.cinema-del {
+  color: #f08a8a;
+}
+.cinema-hud-file {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.cinema-hud-path {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cinema-hud-file .cinema-hud-dim {
+  flex-shrink: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cinema-controls {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+}
+
+/* Boutons pixel-art (HUD et bulle des ouvriers) : palette de l'usine, bordure de 2 pixels aux
+   coins en marche d'escalier (ombres décalées, sans coin), relief clair en haut à gauche et
+   sombre en bas à droite, enfoncés d'un pixel au clic. */
+.pixel-btn {
+  --px-face: #4a4d55;
+  --px-light: #6b6f78;
+  --px-dark: #33353b;
+  --px-edge: #141517;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 0;
+  background: var(--px-face);
+  color: #f2f2f2;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  image-rendering: pixelated;
+  box-shadow:
+    inset 2px 2px 0 0 var(--px-light),
+    inset -2px -2px 0 0 var(--px-dark),
+    0 -2px 0 0 var(--px-edge),
+    0 2px 0 0 var(--px-edge),
+    -2px 0 0 0 var(--px-edge),
+    2px 0 0 0 var(--px-edge);
+}
+.pixel-btn.icon-only {
+  padding: 4px;
+}
+.pixel-btn:hover:not(:disabled) {
+  --px-face: #565a63;
+  --px-light: #7d818b;
+}
+.pixel-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    inset 2px 2px 0 0 var(--px-dark),
+    inset -2px -2px 0 0 var(--px-light),
+    0 -2px 0 0 var(--px-edge),
+    0 2px 0 0 var(--px-edge),
+    -2px 0 0 0 var(--px-edge),
+    2px 0 0 0 var(--px-edge);
+}
+.pixel-btn:focus-visible {
+  outline: 2px solid #e0bb65;
+  outline-offset: 2px;
+}
+.pixel-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.pixel-btn.primary {
+  --px-face: #d97757;
+  --px-light: #eb9a7c;
+  --px-dark: #a3573d;
+}
+.pixel-btn.primary:hover:not(:disabled) {
+  --px-face: #e3876a;
+  --px-light: #f2ae95;
+}
+.pixel-btn.danger {
+  --px-face: #b8414e;
+  --px-light: #f75464;
+  --px-dark: #7d2a33;
+}
+.pixel-btn.danger:hover:not(:disabled) {
+  --px-face: #cc4856;
+}
+
+/* Bulle d'interaction d'un ouvrier : boîte pixel-art au-dessus (ou en dessous) de lui, queue en
+   marches pointée sur sa tête ; couleur de l'en-tête selon l'état du nœud. */
+.cinema-bubble {
+  --bubble-bg: #1e1f22;
+  --bubble-edge: #141517;
+  --bubble-tone: var(--tone, #6b6f78);
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  background: var(--bubble-bg);
+  color: #dfe1e5;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  transform: translate(-50%, calc(-100% - 14px));
+  box-shadow:
+    inset 0 2px 0 0 var(--bubble-tone),
+    0 -2px 0 0 var(--bubble-edge),
+    0 2px 0 0 var(--bubble-edge),
+    -2px 0 0 0 var(--bubble-edge),
+    2px 0 0 0 var(--bubble-edge),
+    0 6px 0 0 rgba(0, 0, 0, 0.35);
+}
+.cinema-bubble.below {
+  transform: translate(-50%, 14px);
+}
+/* Queue : deux marches de pixels, du bord de la bulle vers l'ouvrier. */
+.cinema-bubble::before,
+.cinema-bubble::after {
+  content: "";
+  position: absolute;
+  left: calc(50% + var(--tail, 0px));
+  background: var(--bubble-edge);
+  pointer-events: none;
+}
+.cinema-bubble::before {
+  bottom: -8px;
+  width: 10px;
+  height: 8px;
+  margin-left: -5px;
+  box-shadow:
+    inset 2px 0 0 0 var(--bubble-edge),
+    inset -2px 0 0 0 var(--bubble-edge),
+    inset 0 -2px 0 0 var(--bubble-edge);
+  background: var(--bubble-bg);
+}
+.cinema-bubble::after {
+  bottom: -12px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+}
+.cinema-bubble.below::before {
+  top: -8px;
+  bottom: auto;
+  box-shadow:
+    inset 2px 0 0 0 var(--bubble-edge),
+    inset -2px 0 0 0 var(--bubble-edge),
+    inset 0 2px 0 0 var(--bubble-edge);
+}
+.cinema-bubble.below::after {
+  top: -12px;
+  bottom: auto;
+}
+.cinema-bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cinema-bubble-icon {
+  display: inline-flex;
+  color: var(--bubble-tone);
+}
+.cinema-bubble-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cinema-bubble-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cinema-bubble-state,
+.cinema-bubble-id {
+  padding: 0 5px;
+  background: #2a2c31;
+  box-shadow: inset 0 -1px 0 0 #141517;
+}
+.cinema-bubble-state {
+  background: var(--bubble-tone);
+  color: #141517;
+}
+.cinema-bubble-label {
+  color: #9a9ea6;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+.cinema-bubble-activity {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+}
+.cinema-bubble-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cinema-bubble-talk {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.cinema-bubble-talk input {
+  flex: 1;
+  min-width: 0;
+  margin: 2px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 0;
+  background: #101114;
+  color: #f2f2f2;
+  font-family: var(--mono);
+  font-size: 11px;
+  box-shadow:
+    inset 2px 2px 0 0 #000,
+    0 -2px 0 0 #33353b,
+    0 2px 0 0 #6b6f78,
+    -2px 0 0 0 #33353b,
+    2px 0 0 0 #6b6f78;
+}
+.cinema-bubble-talk input:focus {
+  outline: none;
+  box-shadow:
+    inset 2px 2px 0 0 #000,
+    0 -2px 0 0 #e0bb65,
+    0 2px 0 0 #e0bb65,
+    -2px 0 0 0 #e0bb65,
+    2px 0 0 0 #e0bb65;
+}
+.cinema-bubble-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #2a2c31;
+  color: #e0bb65;
+  box-shadow: inset 2px 0 0 0 #e0bb65;
+}
+.cinema-panel {
+  position: absolute;
+  z-index: 4;
+  top: 44px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: flex-start;
+  pointer-events: none;
+}
+.cinema-panel > * {
+  pointer-events: auto;
+}
