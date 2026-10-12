@@ -12,3 +12,4 @@ hardlink = ["node_modules"]
 timeout = 1800
 
 [worktree.env]
+RUSTC_WRAPPER = ""
