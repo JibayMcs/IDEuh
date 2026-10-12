@@ -1,17 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { NodeKind, NodeState } from "../../lib/api";
 import { MERGE } from "../../lib/graphLayout";
-import {
-  buildScene,
-  cratePosition,
-  hitTest,
-  hueOf,
-  POSE_FRAMES,
-  type SceneInput,
-  stationPose,
-} from "./scene";
+import { buildScene, cratePosition, hitTest, hueOf, POSE_FRAMES, type SceneInput, stationPose } from "./scene";
 
-const node = (id: string, depends: string[] = [], state: NodeState = "pending", kind: NodeKind = "agent"): SceneInput => ({
+const node = (
+  id: string,
+  depends: string[] = [],
+  state: NodeState = "pending",
+  kind: NodeKind = "agent",
+): SceneInput => ({
   id,
   title: id,
   kind,

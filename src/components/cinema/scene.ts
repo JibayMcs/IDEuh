@@ -149,8 +149,16 @@ export function buildScene(nodes: SceneInput[], opts: SceneOptions = {}): Scene 
         to: s.id,
         points:
           y1 === y2
-            ? [{ x: x1, y: y1 }, { x: x2, y: y2 }]
-            : [{ x: x1, y: y1 }, { x: mx, y: y1 }, { x: mx, y: y2 }, { x: x2, y: y2 }],
+            ? [
+                { x: x1, y: y1 },
+                { x: x2, y: y2 },
+              ]
+            : [
+                { x: x1, y: y1 },
+                { x: mx, y: y1 },
+                { x: mx, y: y2 },
+                { x: x2, y: y2 },
+              ],
       });
     });
   }
@@ -172,17 +180,7 @@ export function buildScene(nodes: SceneInput[], opts: SceneOptions = {}): Scene 
 
 /** Poses de l'ouvrier, et leur nombre d'images d'animation. */
 export type PoseName =
-  | "idle"
-  | "wait"
-  | "sleep"
-  | "type"
-  | "repair"
-  | "inspect"
-  | "read"
-  | "carry"
-  | "jump"
-  | "slump"
-  | "alert";
+  "idle" | "wait" | "sleep" | "type" | "repair" | "inspect" | "read" | "carry" | "jump" | "slump" | "alert";
 
 export const POSE_FRAMES: Record<PoseName, number> = {
   idle: 2,

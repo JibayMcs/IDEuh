@@ -101,23 +101,10 @@ const HEAD = [
 ];
 
 /** Corps rond (10 × 7) : `H` reflet, `S` ombre. */
-const BODY = [
-  "..BBBBBB..",
-  ".BHHBBBBB.",
-  "BHBBBBBBSB",
-  "BBBBBBBBSB",
-  "BBBBBBBBSB",
-  ".BBBBBBSS.",
-  "..SSSSSS..",
-];
+const BODY = ["..BBBBBB..", ".BHHBBBBB.", "BHBBBBBBSB", "BBBBBBBBSB", "BBBBBBBBSB", ".BBBBBBSS.", "..SSSSSS.."];
 
 /** Corps affalé, écrasé au sol (12 × 4). */
-const BODY_FLAT = [
-  "..BBBBBBBB..",
-  ".BHBBBBBBBS.",
-  "BBBBBBBBBBSS",
-  ".SSSSSSSSSS.",
-];
+const BODY_FLAT = ["..BBBBBBBB..", ".BHBBBBBBBS.", "BBBBBBBBBBSS", ".SSSSSSSSSS."];
 
 /** « z » du dormeur (4 × 4). */
 const ZED = ["ZZZZ", "..Z.", ".Z..", "ZZZZ"];
@@ -455,7 +442,14 @@ function qualityPost(ctx: Ctx, x: number, y: number, step: number, on: boolean, 
     px(ctx, x + 28, y + 5, 3, 1, PALETTE.green);
     px(ctx, x + 32, y + 5, 3, 1, PALETTE.yellow);
     px(ctx, x + 36, y + 5, 3, 1, PALETTE.red);
-    const needle = on ? [[-3, -3], [-1, -4], [1, -4], [3, -3]][step % 4] : [-4, -1];
+    const needle = on
+      ? [
+          [-3, -3],
+          [-1, -4],
+          [1, -4],
+          [3, -3],
+        ][step % 4]
+      : [-4, -1];
     for (let i = 1; i <= 3; i++)
       px(ctx, x + 34 + Math.round((needle[0] * i) / 3), y + 13 + Math.round((needle[1] * i) / 3), 1, 1, PALETTE.eye);
     px(ctx, x + 33, y + 13, 2, 2, PALETTE.metalDark);
@@ -653,7 +647,12 @@ export function drawFloor(ctx: Ctx, x: number, y: number, w: number, h: number, 
       px(ctx, tx, ty, 1, th, PALETTE.seam);
       const r = noise(i * 7919 + j * 104729);
       if (r < 0.3 && tw === tile && th === tile) {
-        for (const [rx, ry] of [[2, 2], [tile - 3, 2], [2, tile - 3], [tile - 3, tile - 3]])
+        for (const [rx, ry] of [
+          [2, 2],
+          [tile - 3, 2],
+          [2, tile - 3],
+          [tile - 3, tile - 3],
+        ])
           px(ctx, tx + rx, ty + ry, 1, 1, PALETTE.rivet);
       } else if (r > 0.9 && tw === tile && th === tile) {
         px(ctx, tx + 5, ty + 6, 4, 2, PALETTE.stain);
@@ -683,7 +682,7 @@ export function drawConveyor(ctx: Ctx, x: number, y: number, w: number, t: numbe
   // Rouleaux aux extrémités.
   for (const rx of [x, x + w - 3]) {
     px(ctx, rx, y + 2, 3, 12, PALETTE.metal);
-    px(ctx, rx + 1, y + 2 + (Math.floor(t * speed / 2) % 10), 1, 2, PALETTE.metalLight);
+    px(ctx, rx + 1, y + 2 + (Math.floor((t * speed) / 2) % 10), 1, 2, PALETTE.metalLight);
   }
 }
 
