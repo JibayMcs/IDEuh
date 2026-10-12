@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { NodeKind, NodeState } from "../../lib/api";
 import { MERGE } from "../../lib/graphLayout";
-import { buildScene, cratePosition, hitTest, hueOf, POSE_FRAMES, type SceneInput, stationPose } from "./scene";
+import {
+  beltTraffic,
+  buildScene,
+  cratePosition,
+  FORKLIFT_W,
+  forkliftAt,
+  hitTest,
+  hueOf,
+  overlaps,
+  parcelX,
+  POSE_FRAMES,
+  porterAt,
+  type SceneInput,
+  stationPose,
+} from "./scene";
 
 const node = (
   id: string,
@@ -58,6 +72,116 @@ describe("buildScene", () => {
     const empty = buildScene([]);
     expect(empty.stations).toEqual([]);
     expect(empty.width).toBeGreaterThan(0);
+  });
+});
+
+describe("décor", () => {
+  // Graphe d'une vingtaine de nœuds sur plusieurs couches, avec des dépendances croisées.
+  const big = Array.from({ length: 20 }, (_, i) =>
+    node(`n${i}`, i < 4 ? [] : [`n${i - 4}`, ...(i % 3 ? [`n${i - 3}`] : [])]),
+  );
+
+  it("tire le même décor de la même graine, un autre d'une autre", () => {
+    const a = buildScene(big);
+    // Les états changent à chaque instant : le décor, lui, ne bouge pas.
+    const b = buildScene(big.map((n) => ({ ...n, state: "running" as NodeState })));
+    expect(b.seed).toBe(a.seed);
+    expect(b.decor).toEqual(a.decor);
+    expect(b.decorKey).toBe(a.decorKey);
+    const c = buildScene(big, { seed: "un autre graphe" });
+    expect(c.seed).not.toBe(a.seed);
+    expect(c.decor).not.toEqual(a.decor);
+  });
+
+  it("est riche : mur, fenêtres, lampes, étagères, caisses, plantes...", () => {
+    const kinds = new Set<string>();
+    for (const seed of ["a", "b", "c", "d", "e"]) for (const d of buildScene(big, { seed }).decor) kinds.add(d.kind);
+    for (const k of ["window", "lamp", "shelf", "crates", "plant", "pallet", "stain", "cable", "extinguisher"])
+      expect(kinds).toContain(k);
+    const s = buildScene(big);
+    expect(s.decor.filter((d) => d.kind === "window").length).toBeGreaterThanOrEqual(4);
+    expect(s.wall.y).toBe(0);
+    for (const st of s.stations) expect(st.y).toBeGreaterThanOrEqual(s.wall.y + s.wall.h);
+  });
+
+  it("ne pose rien sur une station, un tuyau, le tapis, l'allée ni le portail", () => {
+    for (const seed of ["x", "y", "z", "graphe 42", "cinéma"]) {
+      for (const nodes of [big, big.slice(0, 3), [node("seul")], []]) {
+        const s = buildScene(nodes, { seed });
+        const belt = { ...s.belt, y: s.belt.y - 3, h: s.belt.h + 3 };
+        for (const d of s.decor) {
+          for (const st of s.stations) expect(overlaps(d, st), `${d.kind} sur ${st.id}`).toBe(false);
+          expect(overlaps(d, s.portal), `${d.kind} sur le portail`).toBe(false);
+          expect(overlaps(d, belt), `${d.kind} sur le tapis`).toBe(false);
+          expect(overlaps(d, s.lane), `${d.kind} dans l'allée`).toBe(false);
+          for (const p of s.pipes)
+            p.points.slice(1).forEach((q, i) => {
+              const a = p.points[i];
+              const seg = {
+                x: Math.min(a.x, q.x) - 2,
+                y: Math.min(a.y, q.y) - 2,
+                w: Math.abs(q.x - a.x) + 4,
+                h: Math.abs(q.y - a.y) + 4,
+              };
+              expect(overlaps(d, seg), `${d.kind} sur un tuyau`).toBe(false);
+            });
+          // Dans l'usine, et pas un pixel de travers.
+          expect(d.x).toBeGreaterThanOrEqual(0);
+          expect(d.y).toBeGreaterThanOrEqual(0);
+          expect(d.x + d.w).toBeLessThanOrEqual(s.width);
+          expect(d.y + d.h).toBeLessThanOrEqual(s.height);
+          expect(Number.isInteger(d.x) && Number.isInteger(d.y)).toBe(true);
+        }
+      }
+    }
+  });
+});
+
+describe("animations de l'usine", () => {
+  it("roule des colis sur le tapis quand des nœuds attendent la fusion", () => {
+    const idle = buildScene([node("a", [], "running")]);
+    expect(beltTraffic(idle).parcels).toBe(0);
+    const busy = buildScene([node("a", [], "queued"), node("b", [], "integrating")]);
+    const { parcels, speed } = beltTraffic(busy);
+    expect(parcels).toBeGreaterThan(0);
+    for (const t of [0, 3.3, 17.9])
+      for (let i = 0; i < parcels; i++) {
+        const x = parcelX(busy, i, parcels, t, speed);
+        expect(x).toBeGreaterThanOrEqual(busy.belt.x);
+        expect(x).toBeLessThanOrEqual(busy.portal.x + 8);
+      }
+  });
+
+  it("fait passer le chariot dans l'allée de temps en temps", () => {
+    const s = buildScene([node("a"), node("b", ["a"]), node("c", ["b"])]);
+    const seen = Array.from({ length: 240 }, (_, i) => forkliftAt(s, i / 2));
+    expect(seen.some((f) => f === null)).toBe(true);
+    const moving = seen.filter((f) => f !== null);
+    expect(moving.some((f) => f.dir === 1 && f.loaded)).toBe(true);
+    expect(moving.some((f) => f.dir === -1)).toBe(true);
+    for (const f of moving) {
+      expect(f.y).toBeGreaterThanOrEqual(s.lane.y - 1);
+      expect(f.x + FORKLIFT_W).toBeLessThanOrEqual(s.portal.x);
+    }
+  });
+
+  it("envoie un porteur au portail juste après la fusion", () => {
+    const s = buildScene([node("a", [], "merged"), node("b", [], "running")], { changedAt: { a: 10, b: 10 } });
+    const [a, b] = s.stations;
+    expect(porterAt(s, b, 11)).toBeNull();
+    expect(porterAt(s, a, 9)).toBeNull();
+    const p1 = porterAt(s, a, 10.5)!;
+    const p2 = porterAt(s, a, 12)!;
+    expect(p2.x).toBeGreaterThan(p1.x);
+    expect(p1.y).toBeGreaterThanOrEqual(s.lane.y);
+    expect(porterAt(s, a, 100)).toBeNull();
+  });
+
+  it("multiplie les étincelles avec la charge CPU", () => {
+    const sparks = (cpu: number) => stationPose("running", "agent", 0, { cpu });
+    expect(sparks(30).sparks).toBe(false);
+    expect(sparks(70).sparks).toBe(true);
+    expect(sparks(180).sparkCount).toBeGreaterThan(sparks(70).sparkCount);
   });
 });
 

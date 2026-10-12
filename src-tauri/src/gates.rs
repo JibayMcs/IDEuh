@@ -313,8 +313,7 @@ pub struct GateResult {
 /// Sortie typique d'un outil cassé plutôt que d'un code en échec : cache de compilation qui
 /// refuse de démarrer, module Node introuvable (npx cassé…).
 pub fn env_failure_output(output: &str) -> bool {
-    output.contains("sccache: error:")
-        || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
+    output.contains("sccache: error:") || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
 }
 
 /// Codes de sortie du shell pour une commande introuvable (127) ou non exécutable (126).
@@ -515,8 +514,12 @@ mod tests {
 
     #[test]
     fn spots_broken_tools() {
-        assert!(env_failure_output("--- stderr\nsccache: error: Operation not permitted (os error 1)"));
-        assert!(env_failure_output("Error: Cannot find module '../lib/cli.js'\n  code: 'MODULE_NOT_FOUND'"));
+        assert!(env_failure_output(
+            "--- stderr\nsccache: error: Operation not permitted (os error 1)"
+        ));
+        assert!(env_failure_output(
+            "Error: Cannot find module '../lib/cli.js'\n  code: 'MODULE_NOT_FOUND'"
+        ));
         assert!(!env_failure_output("test result: FAILED. 1 passed; 1 failed"));
     }
 

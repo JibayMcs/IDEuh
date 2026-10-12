@@ -1,8 +1,10 @@
 // Modèle de l'usine du mode cinéma, sans canvas : une station (poste + petit Claude ouvrier)
 // par nœud du graphe, rangées en colonnes selon les couches de dépendances (comme
 // src/lib/graphLayout.ts, de gauche à droite), un tapis roulant au pied des stations qui mène
-// au portail « Fusion », des tuyaux pour les dépendances. Les unités sont des pixels d'art :
-// le rendu (render.ts) les agrandit d'une échelle entière.
+// au portail « Fusion », des tuyaux pour les dépendances. Autour : le mur du fond et ses
+// fenêtres, une allée de circulation sous le tapis, une réserve tout en bas, et un décor
+// (étagères, caisses, plantes, taches...) tiré d'une graine stable. Les unités sont des pixels
+// d'art : le rendu (render.ts) les agrandit d'une échelle entière.
 
 import type { NodeKind, NodeState } from "../../lib/api";
 import { layoutGraph, MERGE, OBJECTIVE } from "../../lib/graphLayout";
@@ -19,6 +21,14 @@ const MARGIN = 2 * TILE;
 const BELT_H = TILE;
 const PORTAL_W = 48;
 const PORTAL_H = 64;
+/** Mur du fond, bande au pied du mur (étagères, armoires), allée sous le tapis, réserve. */
+const WALL_H = 3 * TILE;
+const TOP = WALL_H + 2 * TILE;
+const BASE_LINE = WALL_H + 24;
+const LANE_H = 2 * TILE;
+const STORE_H = 2 * TILE;
+/** Marge du décor autour des stations (leurs marquages au sol tiennent dedans). */
+const DECOR_PAD = 4;
 /** Sprite de l'ouvrier. */
 export const WORKER_W = 16;
 export const WORKER_H = 20;
@@ -49,6 +59,8 @@ export interface SceneOptions {
   cpu?: Record<string, number>;
   /** Instant (même base de temps que `t`, en secondes) du dernier changement d'état. */
   changedAt?: Record<string, number>;
+  /** Graine du décor (sinon : les identifiants des nœuds). */
+  seed?: string;
 }
 
 export interface Station extends Rect {
@@ -75,6 +87,77 @@ export interface Pipe {
   points: Point[];
 }
 
+/** Éléments du décor. Au mur : fenêtre, lampe suspendue, panneau, ventilateur, écran. Au pied
+ *  du mur, dans les allées et dans la réserve : le reste. */
+export type DecorKind =
+  | "window"
+  | "lamp"
+  | "sign"
+  | "fan"
+  | "monitor"
+  | "shelf"
+  | "cabinet"
+  | "extinguisher"
+  | "plant"
+  | "barrel"
+  | "crates"
+  | "pallet"
+  | "cable"
+  | "stain"
+  | "hatch";
+
+export interface Decor extends Rect {
+  kind: DecorKind;
+  /** Variante du sprite (couleur, chargement, forme). */
+  variant: number;
+}
+
+/** Éléments du décor animés à chaque image (le reste est dessiné une fois pour toutes). */
+export const LIVE_DECOR: ReadonlySet<DecorKind> = new Set<DecorKind>(["window", "lamp", "fan", "monitor", "cabinet"]);
+
+/** Taille de chaque élément de décor selon sa variante. */
+export function decorSize(kind: DecorKind, variant: number): [number, number] {
+  switch (kind) {
+    case "window":
+      return [28, 22];
+    case "lamp":
+      return [8, 30];
+    case "sign":
+      return [14, 12];
+    case "fan":
+      return [14, 14];
+    case "monitor":
+      return [22, 16];
+    case "shelf":
+      return [26, 30];
+    case "cabinet":
+      return [14, 24];
+    case "extinguisher":
+      return [6, 13];
+    case "plant":
+      return [10, 15];
+    case "barrel":
+      return [9, 12];
+    case "crates":
+      return (
+        [
+          [10, 9],
+          [21, 9],
+          [21, 17],
+          [12, 12],
+        ] as [number, number][]
+      )[variant % 4];
+    case "pallet":
+      return [20, 14];
+    case "cable":
+      return [16 + (variant % 3) * 8, 5];
+    case "stain":
+      return [8 + (variant % 3) * 3, 4 + (variant % 2) * 2];
+    case "hatch":
+      return [16, 12];
+  }
+}
+
 export interface Scene {
   width: number;
   height: number;
@@ -83,13 +166,176 @@ export interface Scene {
   /** Tapis roulant horizontal, de l'entrée de l'usine au portail. */
   belt: Rect;
   portal: Rect;
+  /** Mur du fond, en haut. */
+  wall: Rect;
+  /** Allée sous le tapis, où passent le chariot élévateur et les porteurs. */
+  lane: Rect;
+  /** Décor, trié de haut en bas (ordre de dessin). */
+  decor: Decor[];
+  /** Graine du décor (entier non signé). */
+  seed: number;
+  /** Signature de tout ce qui est fixe (sol, mur, décor, marquages) : même clé, même dessin. */
+  decorKey: string;
 }
 
-/** Teinte stable d'un identifiant (hachage FNV-1a). */
-export function hueOf(id: string): number {
+/** Hachage FNV-1a d'une chaîne. */
+export function hashOf(text: string): number {
   let h = 0x811c9dc5;
-  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193);
-  return (h >>> 0) % 360;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+/** Teinte stable d'un identifiant. */
+export function hueOf(id: string): number {
+  return hashOf(id) % 360;
+}
+
+/** Générateur pseudo-aléatoire déterministe (mulberry32), de 0 à 1. */
+function random(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Deux rectangles se recouvrent-ils, l'un élargi de `pad` ? */
+export function overlaps(a: Rect, b: Rect, pad = 0): boolean {
+  return a.x < b.x + b.w + pad && b.x - pad < a.x + a.w && a.y < b.y + b.h + pad && b.y - pad < a.y + a.h;
+}
+
+/** Choix pondéré dans une liste de `[valeur, poids]`. */
+function pick<T>(rand: () => number, items: [T, number][]): T {
+  let r = rand() * items.reduce((s, [, w]) => s + w, 0);
+  for (const [v, w] of items) if ((r -= w) < 0) return v;
+  return items[items.length - 1][0];
+}
+
+/** Place le décor : au mur, une fenêtre par travée et entre deux une lampe, un panneau ou un
+ *  écran ; au pied du mur, étagères, armoires, extincteurs ; de petits objets bas dans les
+ *  allées entre les stations ; palettes et caisses dans la réserve. Tout est tiré de `seed`,
+ *  et rien ne recouvre une station, un tuyau, le tapis, l'allée ni le portail. */
+function placeDecor(
+  seed: number,
+  width: number,
+  stations: Station[],
+  pipes: Pipe[],
+  belt: Rect,
+  portal: Rect,
+  lane: Rect,
+  store: Rect,
+): Decor[] {
+  const rand = random(seed);
+  const int = (n: number) => Math.floor(rand() * n);
+  const decor: Decor[] = [];
+  const add = (kind: DecorKind, variant: number, x: number, y: number) => {
+    const [w, h] = decorSize(kind, variant);
+    decor.push({ kind, variant, x, y, w, h });
+  };
+
+  // Mur.
+  for (let x = 10 + int(8); x + 28 <= width - 6;) {
+    add("window", 0, x, 8);
+    x += 28;
+    const gap = 14 + int(18);
+    if (x + gap + 28 > width - 6) break;
+    const what = pick<DecorKind | null>(rand, [
+      ["lamp", 4],
+      ["sign", 3],
+      ["fan", 2],
+      ["monitor", gap >= 26 ? 3 : 0],
+      [null, 1],
+    ]);
+    if (what) {
+      const [w] = decorSize(what, 0);
+      const y = what === "lamp" ? 0 : what === "monitor" ? 10 : what === "sign" ? 14 : 12;
+      add(what, int(4), x + Math.floor((gap - w) / 2), y);
+    }
+    x += gap;
+  }
+
+  // Pied du mur : objets posés sur la ligne de base, avec des vides.
+  for (let x = 4 + int(10); ;) {
+    const kind = pick<DecorKind | null>(rand, [
+      ["shelf", 4],
+      ["cabinet", 2],
+      ["extinguisher", 2],
+      ["plant", 2],
+      ["barrel", 2],
+      ["crates", 2],
+      ["pallet", 1],
+      [null, 2],
+    ]);
+    const variant = int(4);
+    const [w, h] = kind ? decorSize(kind, variant) : [8 + int(16), 0];
+    if (x + w > width - 4) break;
+    if (kind) add(kind, variant, x, BASE_LINE - h - int(3));
+    x += w + 3 + int(14);
+  }
+
+  // Allées entre les stations, là où il y a de la place.
+  const obstacles: Rect[] = [
+    ...stations,
+    portal,
+    lane,
+    { x: belt.x, y: belt.y - 4, w: belt.w, h: belt.h + 4 },
+    ...pipes.flatMap((p) =>
+      p.points.slice(1).map((b, i) => {
+        const a = p.points[i];
+        return {
+          x: Math.min(a.x, b.x) - 3,
+          y: Math.min(a.y, b.y) - 3,
+          w: Math.abs(b.x - a.x) + 6,
+          h: Math.abs(b.y - a.y) + 6,
+        };
+      }),
+    ),
+  ];
+  const free = (r: Rect) => !obstacles.some((o) => overlaps(r, o, DECOR_PAD)) && !decor.some((d) => overlaps(r, d, 2));
+  const floorTop = BASE_LINE + 2;
+  const floorBottom = belt.y - 6;
+  const target = 2 + Math.round(stations.length * 1.5);
+  for (let tries = 0, placed = 0; tries < 30 + stations.length * 25 && placed < target; tries++) {
+    const kind = pick<DecorKind>(rand, [
+      ["stain", 5],
+      ["cable", 4],
+      ["plant", 3],
+      ["crates", 2],
+      ["barrel", 2],
+      ["hatch", 2],
+    ]);
+    const variant = kind === "crates" ? [0, 3][int(2)] : int(6);
+    const [w, h] = decorSize(kind, variant);
+    const r = {
+      x: 2 + int(Math.max(1, width - w - 4)),
+      y: floorTop + int(Math.max(1, floorBottom - floorTop - h)),
+      w,
+      h,
+    };
+    if (r.y + h > floorBottom || !free(r)) continue;
+    add(kind, variant, r.x, r.y);
+    placed++;
+  }
+
+  // Réserve : palettes, piles de caisses et fûts alignés au fond.
+  for (let x = 4 + int(8); ;) {
+    const kind = pick<DecorKind | null>(rand, [
+      ["pallet", 4],
+      ["crates", 3],
+      ["barrel", 2],
+      ["plant", 1],
+      [null, 1],
+    ]);
+    const variant = kind === "crates" ? 1 + int(2) : int(4);
+    const [w, h] = kind ? decorSize(kind, variant) : [10 + int(14), 0];
+    if (x + w > width - 4) break;
+    if (kind) add(kind, variant, x, store.y + store.h - 3 - h);
+    x += w + 2 + int(10);
+  }
+
+  return decor.sort((a, b) => a.y + a.h - (b.y + b.h) || a.x - b.x);
 }
 
 export function buildScene(nodes: SceneInput[], opts: SceneOptions = {}): Scene {
@@ -105,7 +351,7 @@ export function buildScene(nodes: SceneInput[], opts: SceneOptions = {}): Scene 
   const stations: Station[] = [];
   columns.forEach((col, ci) => {
     // Colonne centrée sur la plus haute, calée sur la grille des tuiles.
-    const top = MARGIN + Math.round(((rows - col.length) * ROW_H) / 2 / TILE) * TILE;
+    const top = TOP + Math.round(((rows - col.length) * ROW_H) / 2 / TILE) * TILE;
     col.forEach((id, row) => {
       const n = byId.get(id)!;
       const x = MARGIN + ci * COL_W;
@@ -163,18 +409,42 @@ export function buildScene(nodes: SceneInput[], opts: SceneOptions = {}): Scene 
     });
   }
 
-  // Tapis au pied de l'usine, portail au bout.
-  const beltY = MARGIN + rows * ROW_H;
+  // Tapis au pied de l'usine et allée dessous ; le portail, au bout, couvre les deux.
+  const beltY = TOP + rows * ROW_H;
   const portalX = MARGIN + columns.length * COL_W;
+  const width = portalX + PORTAL_W + MARGIN;
   const belt = { x: TILE, y: beltY, w: portalX - TILE, h: BELT_H };
-  const portal = { x: portalX, y: beltY + BELT_H - PORTAL_H, w: PORTAL_W, h: PORTAL_H };
+  const lane = { x: 0, y: beltY + BELT_H, w: portalX, h: LANE_H };
+  const portal = { x: portalX, y: lane.y + LANE_H - PORTAL_H, w: PORTAL_W, h: PORTAL_H };
+  const store = { x: 0, y: lane.y + LANE_H, w: width, h: STORE_H };
+  // Même graphe, même décor : la graine ne dépend que des identifiants (pas des états).
+  const seed = hashOf(
+    opts.seed ??
+      nodes
+        .map((n) => n.id)
+        .sort()
+        .join(" "),
+  );
+  const decor = placeDecor(seed, width, stations, pipes, belt, portal, lane, store);
+  const decorKey = [
+    seed,
+    width,
+    store.y + store.h,
+    stations.map((s) => `${s.x},${s.y}`).join(";"),
+    pipes.map((p) => `${p.from}>${p.to}`).join(";"),
+  ].join("|");
   return {
-    width: portal.x + portal.w + MARGIN,
-    height: beltY + BELT_H + MARGIN,
+    width,
+    height: store.y + store.h,
     stations,
     pipes,
     belt,
     portal,
+    wall: { x: 0, y: 0, w: width, h: WALL_H },
+    lane,
+    decor,
+    seed,
+    decorKey,
   };
 }
 
@@ -224,6 +494,8 @@ export interface StationPose {
   /** Fumée ou vapeur, 0 (aucune) à 1 (forte) ; au-delà sous forte charge. */
   smoke: number;
   sparks: boolean;
+  /** Étincelles par gerbe : plus le nœud charge le CPU, plus il y en a. */
+  sparkCount: number;
   /** Caisse posée sur le tapis, en route vers Fusion. */
   crate: boolean;
   /** Station éteinte : dessin assombri. */
@@ -266,6 +538,8 @@ function workPose(kind: NodeKind): PoseName {
 const DOZE_AFTER = 8;
 const JOY_FOR = 2.5;
 const CARRY_FOR = 1.5;
+/** Charge CPU (%) à partir de laquelle un poste en marche crache des étincelles. */
+const SPARKS_FROM = 60;
 
 /** Pose, animation et voyant d'une station selon l'état de son nœud, à l'instant `t` (s). */
 export function stationPose(state: NodeState, kind: NodeKind, t: number, opts: PoseOptions = {}): StationPose {
@@ -342,9 +616,10 @@ export function stationPose(state: NodeState, kind: NodeKind, t: number, opts: P
   const base = SMOKE[state] ?? 0;
   const cpu = opts.cpu;
   const smoke = base && cpu != null ? Math.min(1.5, 0.1 + (Math.max(0, cpu) / 100) * 0.9) : base;
-  if (state === "running" && cpu != null && cpu >= 90) sparks = true;
+  if (state === "running" && cpu != null && cpu >= SPARKS_FROM) sparks = true;
+  const sparkCount = cpu == null ? 6 : 4 + Math.round((Math.min(200, Math.max(0, cpu)) / 100) * 8);
   const frame = Math.floor(t * POSE_FPS[pose]) % POSE_FRAMES[pose];
-  return { pose, frame, light, lightOn, machineOn, smoke, sparks, crate, dim };
+  return { pose, frame, light, lightOn, machineOn, smoke, sparks, sparkCount, crate, dim };
 }
 
 /** Position de la caisse d'une station sur le tapis à l'instant `t`, ou rien sans caisse.
@@ -357,6 +632,67 @@ export function cratePosition(scene: Scene, s: Station, t: number): Point | null
   const phase = (s.hue / 360) * 4;
   const run = s.state === "integrating" ? ((t + phase) / 4) % 1 : (((t + phase) / 6) % 1) * 0.25;
   return { x: Math.round(start + (end - start) * run), y: scene.belt.y + 3 };
+}
+
+/** Colis en carton sur le tapis quand des nœuds sont en file ou en intégration : leur nombre
+ *  (0 sinon) et la vitesse du tapis, en pixels par seconde. */
+export function beltTraffic(scene: Scene): { parcels: number; speed: number } {
+  const busy = scene.stations.filter((s) => s.state === "queued" || s.state === "integrating").length;
+  return busy ? { parcels: Math.min(10, 2 + busy * 2), speed: 16 } : { parcels: 0, speed: 8 };
+}
+
+/** Abscisse du colis `i` sur `n` à l'instant `t` : ils avancent ensemble vers le portail, à
+ *  intervalles réguliers, et repartent du début du tapis une fois engloutis. */
+export function parcelX(scene: Scene, i: number, n: number, t: number, speed: number): number {
+  const len = Math.max(1, scene.portal.x + 8 - scene.belt.x);
+  return scene.belt.x + Math.floor((t * speed + (i * len) / n + (scene.seed % len)) % len);
+}
+
+/** Chariot élévateur de passage dans l'allée. */
+export interface Forklift {
+  x: number;
+  y: number;
+  /** 1 : vers le portail, chargé ; -1 : retour à vide. */
+  dir: 1 | -1;
+  loaded: boolean;
+}
+
+export const FORKLIFT_W = 24;
+export const FORKLIFT_H = 18;
+const FORKLIFT_SPEED = 18;
+
+/** Le chariot entre par la gauche de l'allée peu après l'ouverture de la vue, livre sa
+ *  palette près du portail, repart à vide, et repasse environ une minute plus tard. */
+export function forkliftAt(scene: Scene, t: number): Forklift | null {
+  const from = -FORKLIFT_W;
+  const to = scene.portal.x - FORKLIFT_W - 6;
+  if (to <= 0) return null;
+  const go = (to - from) / FORKLIFT_SPEED;
+  const pause = 2;
+  const active = 2 * go + pause;
+  const period = Math.max(50, active + 20);
+  const p = (((t - 4) % period) + period) % period;
+  if (p >= active) return null;
+  const y = scene.lane.y + scene.lane.h - FORKLIFT_H - 1;
+  if (p < go) return { x: Math.round(from + p * FORKLIFT_SPEED), y, dir: 1, loaded: true };
+  if (p < go + pause) return { x: to, y, dir: 1, loaded: false };
+  return { x: Math.round(to - (p - go - pause) * FORKLIFT_SPEED), y, dir: -1, loaded: false };
+}
+
+const PORTER_SPEED = 20;
+
+/** Porteur qui emmène une caisse au portail juste après la fusion d'un nœud : il part du pied
+ *  de la station, longe l'allée et disparaît dans le portail. Coin haut gauche du sprite de
+ *  l'ouvrier, ou rien. */
+export function porterAt(scene: Scene, s: Station, t: number): Point | null {
+  if (s.state !== "merged" || s.changedAt == null) return null;
+  const since = t - s.changedAt;
+  if (since < 0) return null;
+  const start = s.x + (STATION_W - WORKER_W) / 2;
+  const end = scene.portal.x + (PORTAL_W - WORKER_W) / 2;
+  const x = start + since * PORTER_SPEED;
+  if (x > end) return null;
+  return { x: Math.round(x), y: scene.lane.y + scene.lane.h - WORKER_H - 2 };
 }
 
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
