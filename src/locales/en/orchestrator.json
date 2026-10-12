@@ -378,11 +378,27 @@
     "exitFullscreen": "Exit full screen (Esc)",
     "showHud": "Show information (H)",
     "hideHud": "Hide information (H)",
+    "showBubbles": "Show agent activity bubbles (B)",
+    "hideBubbles": "Hide agent activity bubbles (B)",
     "progress": "{merged}/{total} integrated",
     "durationHint": "Graph run time, pauses excluded",
     "lines": "lines",
     "linesHint": "Lines added and removed by all nodes",
-    "recent": "Recently modified"
+    "recent": "Recently modified",
+    "screenHint": "Agent's latest image: open the node's media gallery",
+    "bubble": {
+      "close": "Close (Esc)",
+      "activity": "Latest activity",
+      "idle": "Nothing yet",
+      "say": "Talk",
+      "sayHint": "Send this message to the node",
+      "busy": "The agent is working: stop it or take over to talk to it.",
+      "talk": {
+        "instruct": "Instruction for the agent",
+        "fix": "What needs fixing",
+        "busy": "Talk to the agent"
+      }
+    }
   },
   "runShort": "Run"
 }

@@ -379,10 +379,26 @@
     "exitFullscreen": "Quitter le plein écran (Échap)",
     "showHud": "Afficher les informations (H)",
     "hideHud": "Masquer les informations (H)",
+    "showBubbles": "Afficher les bulles d'activité des agents (B)",
+    "hideBubbles": "Masquer les bulles d'activité des agents (B)",
     "progress": "{merged}/{total} intégrées",
     "durationHint": "Temps d'exécution du graphe, pauses exclues",
     "lines": "lignes",
     "linesHint": "Lignes ajoutées et retirées par l'ensemble des nœuds",
-    "recent": "Modifiés récemment"
+    "recent": "Modifiés récemment",
+    "screenHint": "Dernière image de l'agent : ouvrir la galerie des médias du nœud",
+    "bubble": {
+      "close": "Fermer (Échap)",
+      "activity": "Dernière activité",
+      "idle": "Rien pour le moment",
+      "say": "Parler",
+      "sayHint": "Envoyer ce message au nœud",
+      "busy": "L'agent travaille : arrêtez-le ou prenez la main pour lui parler.",
+      "talk": {
+        "instruct": "Consigne pour l'agent",
+        "fix": "Ce qu'il faut corriger",
+        "busy": "Parler à l'agent"
+      }
+    }
   }
 }

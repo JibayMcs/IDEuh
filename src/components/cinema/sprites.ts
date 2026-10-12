@@ -3,7 +3,7 @@
 // coordonnées sont des pixels d'art entiers ; le rendu (render.ts) fixe l'échelle.
 
 import type { NodeKind } from "../../lib/api";
-import type { LightColor, Point, PoseName } from "./scene";
+import type { Decor, LightColor, Point, PoseName } from "./scene";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -40,6 +40,26 @@ export const PALETTE = {
   steam: "#d6dae0",
   belt: "#2e3035",
   eye: "#2a1a14",
+  wall: "#2a2c31",
+  wallLight: "#30333a",
+  wallDark: "#222327",
+  sky: "#3c5c80",
+  skyLight: "#57799f",
+  nightSky: "#0d1424",
+  bulb: "#ffe3a0",
+  cardboard: "#9c7a50",
+  cardboardLight: "#b8925f",
+  cardboardDark: "#715739",
+  leaf: "#4f8a55",
+  leafDark: "#36603b",
+  fireRed: "#c9414e",
+  fireDark: "#8f2a35",
+  paint: "#7d6a3d",
+  paintDark: "#4d4330",
+  forklift: "#c99a3c",
+  forkliftDark: "#8f6d2b",
+  puddle: "#273444",
+  oil: "#1d1f23",
 };
 
 /** Couleur de chaque voyant. */
@@ -565,6 +585,47 @@ function counter(ctx: Ctx, x: number, y: number, step: number, on: boolean, appr
   }
 }
 
+/** Écran des postes qui en ont un, relatif au coin du poste : la dernière capture du nœud s'y
+ *  affiche, réduite à cette résolution. */
+export const SCREENS: Partial<Record<NodeKind, { x: number; y: number; w: number; h: number }>> = {
+  agent: { x: 13, y: 3, w: 22, h: 12 },
+  shell: { x: 28, y: 6, w: 15, h: 10 },
+};
+
+/**
+ * Capture (déjà réduite à la taille de l'écran) sur l'écran du poste en (`x`, `y`), avec un
+ * reflet et des lignes de balayage ; `fresh` : petit voyant qui clignote sur le cadre tant que
+ * la capture n'a pas été regardée.
+ */
+export function drawScreenCapture(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  kind: NodeKind,
+  image: CanvasImageSource,
+  fresh: boolean,
+  step: number,
+  dim = false,
+) {
+  const s = SCREENS[kind];
+  if (!s) return;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (dim) ctx.globalAlpha = 0.45;
+  ctx.drawImage(image, x + s.x, y + s.y, s.w, s.h);
+  ctx.globalAlpha = dim ? 0.1 : 0.18;
+  for (let j = 1; j < s.h; j += 2) px(ctx, x + s.x, y + s.y + j, s.w, 1, PALETTE.outline);
+  ctx.globalAlpha = dim ? 0.15 : 0.3;
+  px(ctx, x + s.x, y + s.y, 3, 1, PALETTE.white);
+  px(ctx, x + s.x, y + s.y + 1, 1, 2, PALETTE.white);
+  ctx.restore();
+  if (fresh) {
+    // Voyant posé sur le coin haut droit du cadre.
+    px(ctx, x + s.x + s.w - 1, y + s.y - 2, 3, 3, PALETTE.outline);
+    px(ctx, x + s.x + s.w, y + s.y - 1, 1, 1, step % 2 ? PALETTE.yellow : PALETTE.claude);
+  }
+}
+
 /** Poste d'un nœud selon son kind (48 × 32), voyant en haut à droite. `step` : image
  *  d'animation de la machine. */
 export function drawMachine(ctx: Ctx, x: number, y: number, kind: NodeKind, step: number, opts: MachineOptions) {
@@ -619,15 +680,19 @@ export function drawSmoke(ctx: Ctx, x: number, y: number, intensity: number, t: 
   ctx.restore();
 }
 
-/** Gerbe d'étincelles autour de (`x`, `y`), renouvelée une dizaine de fois par seconde. */
-export function drawSparks(ctx: Ctx, x: number, y: number, t: number) {
+const SPARK_COLORS = [PALETTE.yellow, PALETTE.claudeLight, PALETTE.white];
+
+/** Gerbe de `count` étincelles autour de (`x`, `y`), renouvelée une dizaine de fois par
+ *  seconde ; plus elles sont nombreuses, plus la gerbe s'élargit. */
+export function drawSparks(ctx: Ctx, x: number, y: number, t: number, count = 6) {
   const seed = Math.floor(t * 10);
-  const colors = [PALETTE.yellow, PALETTE.claudeLight, PALETTE.white];
-  for (let i = 0; i < 6; i++) {
+  const colors = SPARK_COLORS;
+  const spread = 12 + Math.max(0, count - 6);
+  for (let i = 0; i < count; i++) {
     const r = noise(seed * 31 + i);
     if (r < 0.25) continue;
-    const dx = Math.round((noise(seed * 17 + i * 3) - 0.5) * 12);
-    const dy = Math.round(-noise(seed * 13 + i * 5) * 8 + 2);
+    const dx = Math.round((noise(seed * 17 + i * 3) - 0.5) * spread);
+    const dy = Math.round(-noise(seed * 13 + i * 5) * (8 + spread / 4) + 2);
     px(ctx, x + dx, y + dy, 1, 1, colors[i % colors.length]);
   }
 }
@@ -786,5 +851,626 @@ export function drawPipe(ctx: Ctx, points: Point[], t: number, flow = false, col
       }
       rest -= len;
     }
+  }
+}
+
+// --- Bâtiment ----------------------------------------------------------------------------------
+
+/** Mur du fond en bardage métallique : poutre sous le plafond, panneaux nervurés, plinthe, et
+ *  l'ombre du mur sur le sol. */
+export function drawWall(ctx: Ctx, x: number, y: number, w: number, h: number) {
+  px(ctx, x, y, w, h, PALETTE.wall);
+  for (let i = 3; i < w; i += 6) px(ctx, x + i, y + 4, 1, h - 10, PALETTE.wallLight);
+  for (let i = 0; i < w; i += 48) px(ctx, x + i, y + 4, 1, h - 10, PALETTE.wallDark);
+  px(ctx, x, y, w, 3, PALETTE.metalDark);
+  px(ctx, x, y + 3, w, 1, PALETTE.outline);
+  for (let i = 4; i < w; i += 12) px(ctx, x + i, y + 1, 1, 1, PALETTE.metal);
+  px(ctx, x, y + h - 6, w, 1, PALETTE.metal);
+  px(ctx, x, y + h - 5, w, 4, PALETTE.metalDark);
+  px(ctx, x, y + h - 1, w, 1, PALETTE.outline);
+  px(ctx, x, y + h, w, 2, "rgba(0,0,0,0.25)");
+}
+
+/** Marquages au sol aux quatre coins d'une station, juste en dehors de son emprise. */
+export function drawCornerMarks(ctx: Ctx, x: number, y: number, w: number, h: number) {
+  const c = PALETTE.paintDark;
+  for (const [cx, sx] of [
+    [x - 3, 1],
+    [x + w + 2, -1],
+  ])
+    for (const [cy, sy] of [
+      [y - 3, 1],
+      [y + h + 2, -1],
+    ]) {
+      px(ctx, sx > 0 ? cx : cx - 4, cy, 5, 1, c);
+      px(ctx, cx, sy > 0 ? cy : cy - 4, 1, 5, c);
+    }
+}
+
+/** Allée de circulation : bords en pointillés, flèches peintes vers le portail. */
+export function drawLaneMarks(ctx: Ctx, x: number, y: number, w: number, h: number) {
+  for (let i = 0; i < w; i += 8) {
+    px(ctx, x + i, y + 1, 4, 1, PALETTE.paintDark);
+    px(ctx, x + i, y + h - 2, 4, 1, PALETTE.paintDark);
+  }
+  const my = y + Math.floor(h / 2) - 3;
+  for (let i = 40; i + 8 < w; i += 72)
+    grid(ctx, x + i, my, ["PP....", ".PP...", "..PP..", "...PP.", "..PP..", ".PP...", "PP...."], {
+      P: PALETTE.paintDark,
+    });
+}
+
+// --- Décor --------------------------------------------------------------------------------------
+
+/** Carton fermé, ruban adhésif au milieu. */
+function box(ctx: Ctx, x: number, y: number, w: number, h: number) {
+  px(ctx, x, y, w, h, PALETTE.cardboardDark);
+  px(ctx, x + 1, y, w - 2, h - 1, PALETTE.cardboard);
+  px(ctx, x + 1, y, w - 2, 1, PALETTE.cardboardLight);
+  px(ctx, x + (w >> 1), y, 1, h - 1, PALETTE.cardboardLight);
+}
+
+/** Colis en carton (6 × 5) qui roule sur le tapis. */
+export function drawParcel(ctx: Ctx, x: number, y: number) {
+  px(ctx, x, y + 5, 6, 1, "rgba(0,0,0,0.35)");
+  box(ctx, x, y, 6, 5);
+}
+
+/** Fût (9 × 12), de couleur variable. */
+function barrel(ctx: Ctx, x: number, y: number, variant: number) {
+  const [main, dark, light] = [
+    ["#2a4f9c", "#1f3a73", PALETTE.accent],
+    [PALETTE.metal, PALETTE.metalDark, PALETTE.metalLight],
+    [PALETTE.forklift, PALETTE.forkliftDark, "#e0b862"],
+    [PALETTE.fireRed, PALETTE.fireDark, "#e0707b"],
+  ][variant % 4];
+  px(ctx, x, y + 12, 9, 1, "rgba(0,0,0,0.35)");
+  px(ctx, x, y + 1, 9, 11, dark);
+  px(ctx, x + 1, y + 1, 7, 11, main);
+  px(ctx, x + 2, y + 2, 1, 9, light);
+  px(ctx, x + 1, y + 4, 7, 1, dark);
+  px(ctx, x + 1, y + 8, 7, 1, dark);
+  px(ctx, x + 1, y, 7, 2, light);
+  px(ctx, x + 5, y, 1, 1, PALETTE.outline);
+  // Bande de danger sur le fût jaune.
+  if (variant % 4 === 2) for (let i = 0; i < 7; i += 2) px(ctx, x + 1 + i, y + 6, 1, 1, PALETTE.outline);
+}
+
+/** Étagère de pièces (26 × 30) : montants, trois plateaux, bacs, cartons, engrenages, bobines. */
+function shelf(ctx: Ctx, x: number, y: number, variant: number) {
+  px(ctx, x + 1, y + 30, 24, 1, "rgba(0,0,0,0.35)");
+  for (const ox of [0, 24]) {
+    px(ctx, x + ox, y, 2, 30, PALETTE.metalDark);
+    px(ctx, x + ox, y, 1, 30, PALETTE.metal);
+  }
+  for (const by of [9, 19, 28]) {
+    px(ctx, x, y + by, 26, 2, PALETTE.metal);
+    px(ctx, x, y + by, 26, 1, PALETTE.metalLight);
+    let ix = x + 3;
+    for (let k = 0; ix < x + 22; k++) {
+      const r = noise(variant * 97 + by * 13 + k);
+      const top = y + by;
+      if (r < 0.25) {
+        box(ctx, ix, top - 5, 5, 5);
+        ix += 6;
+      } else if (r < 0.45) {
+        px(ctx, ix, top - 4, 6, 4, "#2a4f9c");
+        px(ctx, ix, top - 4, 6, 1, PALETTE.accent);
+        px(ctx, ix + 1, top - 2, 4, 1, PALETTE.accentLight);
+        ix += 7;
+      } else if (r < 0.6) {
+        grid(ctx, ix, top - 4, [".GG.", "GgGG", "GGgG", ".GG."], { G: PALETTE.metalLight, g: PALETTE.outline });
+        ix += 5;
+      } else if (r < 0.75) {
+        px(ctx, ix, top - 5, 3, 5, PALETTE.claudeDark);
+        px(ctx, ix, top - 4, 3, 1, PALETTE.claude);
+        px(ctx, ix, top - 2, 3, 1, PALETTE.claude);
+        ix += 4;
+      } else if (r < 0.85) {
+        px(ctx, ix, top - 4, 3, 4, [PALETTE.green, PALETTE.red, PALETTE.yellow][k % 3]);
+        px(ctx, ix, top - 4, 3, 1, PALETTE.metalLight);
+        ix += 4;
+      } else ix += 3;
+    }
+  }
+}
+
+/** Armoire électrique (14 × 24) : porte, poignée, triangle de danger, aérations ; les voyants
+ *  sont animés à part. */
+function cabinet(ctx: Ctx, x: number, y: number) {
+  px(ctx, x + 1, y + 24, 12, 1, "rgba(0,0,0,0.35)");
+  px(ctx, x, y, 14, 24, PALETTE.outline);
+  px(ctx, x + 1, y + 1, 12, 22, "#3b4553");
+  px(ctx, x + 1, y + 1, 12, 1, "#4d5868");
+  px(ctx, x + 2, y + 2, 10, 4, PALETTE.outline);
+  px(ctx, x + 7, y + 7, 1, 15, PALETTE.outline);
+  px(ctx, x + 9, y + 13, 1, 3, PALETTE.metalLight);
+  grid(ctx, x + 2, y + 9, [".Y.", "YKY", "YYY"], { Y: PALETTE.yellow, K: PALETTE.outline });
+  for (let i = 0; i < 3; i++) px(ctx, x + 2, y + 15 + i * 2, 4, 1, PALETTE.outline);
+}
+
+/** Extincteur (6 × 13). */
+function extinguisher(ctx: Ctx, x: number, y: number) {
+  px(ctx, x, y + 13, 6, 1, "rgba(0,0,0,0.35)");
+  grid(
+    ctx,
+    x,
+    y,
+    [
+      "..KK..",
+      ".KKKR.",
+      "..RR.R",
+      ".RRRR.",
+      ".RLRR.",
+      ".RLRR.",
+      ".RWWR.",
+      ".RWWR.",
+      ".RLRR.",
+      ".RRRR.",
+      ".RRRR.",
+      ".RRRR.",
+      ".DDDD.",
+    ],
+    { K: PALETTE.outline, R: PALETTE.fireRed, L: "#e0707b", D: PALETTE.fireDark, W: PALETTE.white },
+  );
+}
+
+const PLANTS = [
+  [
+    "....L.....",
+    ".L..L..l..",
+    "..L.lL.L..",
+    "L..LLlL..L",
+    ".LL.LL.lL.",
+    "..lLLLLL..",
+    "...LLlL...",
+    "....LL....",
+    "....l.....",
+    "..........",
+  ],
+  [
+    "....LL....",
+    "...LLlL...",
+    ".L.LlLL...",
+    ".L.LlLL.L.",
+    ".LLLlLL.L.",
+    "...LlLLLL.",
+    "...LlLL...",
+    "...LlLL...",
+    "...LlLL...",
+    "...LLLL...",
+  ],
+  [
+    "...LLLL...",
+    "..LLlLLL..",
+    ".LLLLLlLL.",
+    ".LlLLLLLL.",
+    "LLLLlLLLlL",
+    ".LLLLLLLL.",
+    "..LlLLLL..",
+    "...LLLL...",
+    "....ll....",
+    "....ll....",
+  ],
+  [
+    "..L....L..",
+    "..L...l...",
+    "...L..L...",
+    "...l.L..L.",
+    "L..LL.L.l.",
+    ".L.LlLLL..",
+    "..LLLlL...",
+    "...LLL....",
+    "....l.....",
+    "....L.....",
+  ],
+];
+
+/** Plante en pot (10 × 15). */
+function plant(ctx: Ctx, x: number, y: number, variant: number) {
+  px(ctx, x + 2, y + 15, 6, 1, "rgba(0,0,0,0.35)");
+  grid(ctx, x, y, PLANTS[variant % 4], { L: PALETTE.leaf, l: PALETTE.leafDark });
+  grid(ctx, x + 2, y + 10, ["RRRRRR", ".PPPP.", ".PPPP.", ".PPPP.", ".DDDD."], {
+    R: PALETTE.claude,
+    P: PALETTE.claudeDark,
+    D: "#7a412d",
+  });
+}
+
+/** Caisses : seule, deux côte à côte, pyramide de trois, ou cartons empilés. */
+function crates(ctx: Ctx, x: number, y: number, variant: number) {
+  switch (variant % 4) {
+    case 0:
+      drawCrate(ctx, x, y);
+      break;
+    case 1:
+      drawCrate(ctx, x, y);
+      drawCrate(ctx, x + 11, y);
+      break;
+    case 2:
+      drawCrate(ctx, x, y + 8);
+      drawCrate(ctx, x + 11, y + 8);
+      drawCrate(ctx, x + 5, y);
+      break;
+    default:
+      px(ctx, x, y + 12, 12, 1, "rgba(0,0,0,0.35)");
+      box(ctx, x, y + 6, 12, 6);
+      box(ctx, x + 2, y, 8, 6);
+  }
+}
+
+/** Palette (20 × 14) chargée de cartons, d'un ballot filmé, de deux fûts, ou palettes vides
+ *  empilées. */
+function pallet(ctx: Ctx, x: number, y: number, variant: number) {
+  const slats = (sy: number) => {
+    px(ctx, x, sy, 20, 1, PALETTE.woodLight);
+    px(ctx, x, sy + 1, 20, 2, PALETTE.woodDark);
+    for (const bx of [0, 8, 17]) px(ctx, x + bx, sy + 1, 3, 2, PALETTE.wood);
+  };
+  px(ctx, x, y + 14, 20, 1, "rgba(0,0,0,0.35)");
+  switch (variant % 4) {
+    case 0:
+      slats(y + 11);
+      box(ctx, x + 1, y + 5, 9, 6);
+      box(ctx, x + 10, y + 5, 9, 6);
+      box(ctx, x + 4, y, 11, 5);
+      break;
+    case 1:
+      slats(y + 11);
+      px(ctx, x + 1, y + 1, 18, 10, "#9da3ad");
+      px(ctx, x + 1, y + 1, 18, 1, "#c3c8d0");
+      for (let i = 0; i < 18; i += 4) px(ctx, x + 1 + i, y + 3 + (i % 8 ? 2 : 0), 3, 1, "#c3c8d0");
+      px(ctx, x + 1, y + 6, 18, 1, PALETTE.accent);
+      break;
+    case 2:
+      slats(y + 11);
+      barrel(ctx, x + 1, y, 1);
+      barrel(ctx, x + 10, y, 0);
+      break;
+    default:
+      slats(y + 5);
+      slats(y + 8);
+      slats(y + 11);
+  }
+}
+
+/** Câble au sol (`w` × 5), ondulé, une fiche à chaque bout. */
+function cable(ctx: Ctx, x: number, y: number, w: number, variant: number) {
+  for (let i = 2; i < w - 2; i++) {
+    const dy = 2 + Math.round(Math.sin(i * 0.4 + variant * 1.7) * 1.5);
+    px(ctx, x + i, y + dy, 1, 1, PALETTE.outline);
+    if (i % 5 === 0) px(ctx, x + i, y + dy - 1, 1, 1, PALETTE.metalDark);
+  }
+  const y0 = y + 2 + Math.round(Math.sin(2 * 0.4 + variant * 1.7) * 1.5);
+  const y1 = y + 2 + Math.round(Math.sin((w - 3) * 0.4 + variant * 1.7) * 1.5);
+  px(ctx, x, y0 - 1, 2, 3, PALETTE.metal);
+  px(ctx, x + w - 2, y1 - 1, 2, 3, variant % 2 ? PALETTE.fireRed : PALETTE.yellow);
+}
+
+/** Tache d'huile ou flaque d'eau (`w` × `h`), aux bords arrondis. */
+function stain(ctx: Ctx, x: number, y: number, w: number, h: number, variant: number) {
+  const water = variant % 2 === 1;
+  for (let j = 0; j < h; j++) {
+    const edge = Math.abs(j - (h - 1) / 2) / (h / 2);
+    const inset = Math.round(edge * edge * (w / 3)) + (noise(variant * 7 + j) < 0.4 ? 1 : 0);
+    px(ctx, x + inset, y + j, Math.max(1, w - inset * 2), 1, water ? PALETTE.puddle : PALETTE.oil);
+  }
+  px(ctx, x + Math.floor(w / 3), y + 1, 2, 1, water ? "#3b5068" : "#2c3440");
+}
+
+/** Zone hachurée peinte au sol (16 × 12). */
+function hatch(ctx: Ctx, x: number, y: number) {
+  ctx.save();
+  ctx.globalAlpha = 0.7;
+  px(ctx, x, y, 16, 1, PALETTE.paintDark);
+  px(ctx, x, y + 11, 16, 1, PALETTE.paintDark);
+  px(ctx, x, y, 1, 12, PALETTE.paintDark);
+  px(ctx, x + 15, y, 1, 12, PALETTE.paintDark);
+  for (let j = 1; j < 11; j++)
+    for (let i = 1; i < 15; i++) if ((i + j) % 4 === 0) px(ctx, x + i, y + j, 1, 1, PALETTE.paintDark);
+  ctx.restore();
+}
+
+/** Panneau mural (14 × 12) : danger, sortie, casque obligatoire, extincteur. */
+function sign(ctx: Ctx, x: number, y: number, variant: number) {
+  switch (variant % 4) {
+    case 0:
+      grid(
+        ctx,
+        x + 1,
+        y + 1,
+        [
+          ".....Y.....",
+          "....YYY....",
+          "....YKY....",
+          "...YYKYY...",
+          "...YYKYY...",
+          "..YYYKYYY..",
+          "..YYYYYYY..",
+          ".YYYYKYYYY.",
+          ".YYYYYYYYY.",
+          "YYYYYYYYYYY",
+        ],
+        { Y: PALETTE.yellow, K: PALETTE.outline },
+      );
+      break;
+    case 1:
+      px(ctx, x, y + 2, 14, 8, PALETTE.outline);
+      px(ctx, x + 1, y + 3, 12, 6, "#2f6b3a");
+      px(ctx, x + 2, y + 5, 6, 1, PALETTE.white);
+      px(ctx, x + 6, y + 4, 1, 3, PALETTE.white);
+      px(ctx, x + 7, y + 5, 1, 1, PALETTE.white);
+      px(ctx, x + 9, y + 4, 3, 4, PALETTE.white);
+      px(ctx, x + 10, y + 5, 1, 1, "#2f6b3a");
+      break;
+    case 2:
+      grid(
+        ctx,
+        x + 2,
+        y + 1,
+        [
+          "..BBBBBB..",
+          ".BBBBBBBB.",
+          "BBBBWWBBBB",
+          "BBBWWWWBBB",
+          "BBWWWWWWBB",
+          "BBWWWWWWBB",
+          "BWWWWWWWWB",
+          "BBBBBBBBBB",
+          ".BBBBBBBB.",
+          "..BBBBBB..",
+        ],
+        { B: "#2a4f9c", W: PALETTE.white },
+      );
+      break;
+    default:
+      px(ctx, x + 2, y + 1, 10, 10, PALETTE.fireDark);
+      px(ctx, x + 3, y + 2, 8, 8, PALETTE.fireRed);
+      px(ctx, x + 6, y + 3, 2, 1, PALETTE.white);
+      px(ctx, x + 5, y + 4, 3, 5, PALETTE.white);
+      px(ctx, x + 8, y + 4, 1, 2, PALETTE.white);
+  }
+}
+
+/** Partie fixe d'un élément de décor (dessinée une fois, hors écran). */
+export function drawDecor(ctx: Ctx, d: Decor) {
+  const { x, y, variant } = d;
+  switch (d.kind) {
+    case "window":
+      px(ctx, x, y, 28, 21, PALETTE.outline);
+      px(ctx, x + 1, y + 1, 26, 19, PALETTE.metalDark);
+      px(ctx, x - 1, y + 20, 30, 2, PALETTE.metal);
+      px(ctx, x - 1, y + 20, 30, 1, PALETTE.metalLight);
+      break;
+    case "lamp":
+      px(ctx, x + 3, y, 1, 22, PALETTE.outline);
+      px(ctx, x + 2, y + 21, 4, 2, PALETTE.metalDark);
+      px(ctx, x, y + 23, 8, 3, PALETTE.metal);
+      px(ctx, x, y + 23, 8, 1, PALETTE.metalLight);
+      px(ctx, x + 1, y + 26, 6, 1, PALETTE.outline);
+      break;
+    case "sign":
+      sign(ctx, x, y, variant);
+      break;
+    case "fan":
+      px(ctx, x, y, 14, 14, PALETTE.outline);
+      px(ctx, x + 1, y + 1, 12, 12, "#18191c");
+      for (const [cx, cy] of [
+        [1, 1],
+        [12, 1],
+        [1, 12],
+        [12, 12],
+      ])
+        px(ctx, x + cx, y + cy, 1, 1, PALETTE.metal);
+      break;
+    case "monitor":
+      px(ctx, x + 10, y - 2, 2, 2, PALETTE.metalDark);
+      px(ctx, x, y, 22, 16, PALETTE.outline);
+      px(ctx, x + 1, y + 1, 20, 14, PALETTE.metalDark);
+      px(ctx, x + 1, y + 1, 20, 1, PALETTE.metal);
+      break;
+    case "shelf":
+      shelf(ctx, x, y, variant);
+      break;
+    case "cabinet":
+      cabinet(ctx, x, y);
+      break;
+    case "extinguisher":
+      extinguisher(ctx, x, y);
+      break;
+    case "plant":
+      plant(ctx, x, y, variant);
+      break;
+    case "barrel":
+      barrel(ctx, x, y, variant);
+      break;
+    case "crates":
+      crates(ctx, x, y, variant);
+      break;
+    case "pallet":
+      pallet(ctx, x, y, variant);
+      break;
+    case "cable":
+      cable(ctx, x, y, d.w, variant);
+      break;
+    case "stain":
+      stain(ctx, x, y, d.w, d.h, variant);
+      break;
+    case "hatch":
+      hatch(ctx, x, y);
+      break;
+  }
+}
+
+/** Vitres d'une fenêtre (2 × 2 carreaux de 11 × 8), en coordonnées relatives. */
+const PANES = [
+  [2, 2],
+  [15, 2],
+  [2, 11],
+  [15, 11],
+];
+
+/** Partie animée d'un élément de décor, à l'instant `t` ; `night` de 0 (jour) à 1 (nuit). Ne
+ *  fait rien pour un élément sans animation. */
+export function drawDecorLive(ctx: Ctx, d: Decor, t: number, night: number) {
+  const { x, y } = d;
+  // Phase propre à chaque élément, pour qu'ils ne battent pas tous la mesure ensemble.
+  const phase = noise(x * 31 + y * 7);
+  switch (d.kind) {
+    case "window": {
+      // Ciel de jour, un nuage qui passe ; la nuit tombe par-dessus, avec des étoiles.
+      for (const [ox, oy] of PANES) {
+        px(ctx, x + ox, y + oy, 11, 8, PALETTE.sky);
+        if (oy === 2) px(ctx, x + ox, y + oy, 11, 3, PALETTE.skyLight);
+      }
+      const cloud = Math.floor((t * 1.5 + phase * 60) % 44) - 10;
+      for (const [ox] of PANES.slice(0, 2)) {
+        const a = Math.max(x + ox, x + cloud);
+        const b = Math.min(x + ox + 11, x + cloud + 7);
+        if (b > a) px(ctx, a, y + 5, b - a, 2, PALETTE.paper);
+        const c = Math.max(x + ox, x + cloud + 2);
+        const e = Math.min(x + ox + 11, x + cloud + 5);
+        if (e > c) px(ctx, c, y + 4, e - c, 1, PALETTE.paper);
+      }
+      if (night > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = night;
+        for (const [ox, oy] of PANES) px(ctx, x + ox, y + oy, 11, 8, PALETTE.nightSky);
+        if (night > 0.5) {
+          for (let k = 0; k < 4; k++) {
+            if (noise(k * 13 + Math.floor(t * 1.5 + phase * 10) * 7) < 0.25) continue;
+            const [ox, oy] = PANES[k];
+            px(
+              ctx,
+              x + ox + 1 + Math.floor(noise(k + phase * 999) * 9),
+              y + oy + 1 + ((k * 3) % 6),
+              1,
+              1,
+              PALETTE.paper,
+            );
+          }
+        }
+        ctx.restore();
+      }
+      px(ctx, x + 4, y + 3, 1, 1, "rgba(255,255,255,0.35)");
+      px(ctx, x + 3, y + 4, 1, 1, "rgba(255,255,255,0.35)");
+      break;
+    }
+    case "lamp":
+      px(ctx, x + 2, y + 26, 4, 2, night > 0.35 ? PALETTE.bulb : PALETTE.metalDark);
+      break;
+    case "fan": {
+      const cx = x + 6;
+      const cy = y + 6;
+      if (Math.floor(t * 10 + phase * 4) % 2) {
+        px(ctx, cx - 4, cy, 10, 2, PALETTE.metal);
+        px(ctx, cx, cy - 4, 2, 10, PALETTE.metal);
+      } else
+        for (let k = -4; k <= 5; k++) {
+          px(ctx, cx + k, cy + k, 1, 1, PALETTE.metal);
+          px(ctx, cx + k, cy + 1 - k, 1, 1, PALETTE.metal);
+        }
+      px(ctx, cx, cy, 2, 2, PALETTE.metalLight);
+      break;
+    }
+    case "monitor": {
+      // Écran de supervision : barres, journal qui défile, ou courbe qui glisse.
+      px(ctx, x + 2, y + 2, 18, 10, PALETTE.screen);
+      const step = Math.floor(t * 3 + phase * 10);
+      if (d.variant % 3 === 0) {
+        for (let i = 0; i < 6; i++) {
+          const h = 2 + Math.floor(noise(step + i * 11) * 7);
+          px(ctx, x + 3 + i * 3, y + 11 - h, 2, h, i % 2 ? PALETTE.accent : PALETTE.green);
+        }
+      } else if (d.variant % 3 === 1) {
+        for (let i = 0; i < 4; i++) {
+          const k = i + step;
+          px(ctx, x + 3, y + 3 + i * 2, 3 + Math.floor(noise(k * 5) * 12), 1, i === 3 ? PALETTE.claude : PALETTE.ink);
+        }
+      } else {
+        for (let i = 0; i < 16; i++)
+          px(ctx, x + 3 + i, y + 7 + Math.round(Math.sin((i + t * 8) * 0.5) * 3), 1, 1, PALETTE.green);
+      }
+      px(ctx, x + 18, y + 13, 1, 1, Math.floor(t * 2 + phase * 2) % 2 ? PALETTE.green : LIGHT.off);
+      break;
+    }
+    case "cabinet": {
+      const colors = [PALETTE.green, PALETTE.yellow, PALETTE.red, PALETTE.accent];
+      for (let i = 0; i < 4; i++) {
+        const on = noise(i * 17 + Math.floor(t * (1 + i) + phase * 8) * 3) > 0.35;
+        px(ctx, x + 3 + i * 2, y + 3, 1, 2, on ? colors[i] : LIGHT.off);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/** Faisceau de jour qui tombe d'une fenêtre sur le sol, en escalier (opacité réglée par
+ *  l'appelant). */
+export function drawBeam(ctx: Ctx, x: number, y: number, h: number) {
+  for (let k = 0; k * 4 < h; k++) ctx.fillRect(x + 2 + k * 2, y + k * 4, 24, 4);
+}
+
+/** Halo d'une lampe la nuit : cône qui s'évase vers le bas (opacité réglée par l'appelant). */
+export function drawGlow(ctx: Ctx, cx: number, y: number, h: number) {
+  for (let k = 0; k < h; k += 3) {
+    const half = 3 + Math.round(k * 0.6);
+    ctx.fillRect(cx - half, y + k, half * 2, 3);
+  }
+}
+
+/** Poussière en suspension : `count` grains d'un pixel qui montent et dérivent lentement
+ *  dans le rectangle donné. Aucune allocation. */
+export function drawDust(ctx: Ctx, x: number, y: number, w: number, h: number, t: number, seed: number, count: number) {
+  if (w <= 0 || h <= 0) return;
+  ctx.save();
+  ctx.fillStyle = PALETTE.steam;
+  for (let i = 0; i < count; i++) {
+    const speed = 1 + noise(seed + i * 3) * 2;
+    const bx = noise(seed + i * 7) * w + Math.sin(t * 0.4 + i) * 6 + t * speed * 0.6;
+    const by = noise(seed + i * 13 + 1) * h - t * speed;
+    ctx.globalAlpha = 0.08 + 0.14 * (0.5 + 0.5 * Math.sin(t * 1.3 + i * 2));
+    ctx.fillRect(x + Math.round(((bx % w) + w) % w), y + Math.round(((by % h) + h) % h), 1, 1);
+  }
+  ctx.restore();
+}
+
+// --- Véhicules ----------------------------------------------------------------------------------
+
+/** Chariot élévateur (24 × 18) conduit par un petit Claude, gyrophare qui clignote ; `dir` 1
+ *  vers la droite, -1 vers la gauche ; caisse sur les fourches quand il est chargé. */
+export function drawForklift(ctx: Ctx, x: number, y: number, dir: 1 | -1, loaded: boolean, t: number) {
+  const r = (i: number, j: number, w: number, h: number, c: string) =>
+    px(ctx, dir > 0 ? x + i : x + 24 - i - w, y + j, w, h, c);
+  r(1, 17, 21, 1, "rgba(0,0,0,0.35)");
+  // Contrepoids et caisse du chariot.
+  r(0, 7, 5, 8, PALETTE.forkliftDark);
+  r(1, 9, 16, 6, PALETTE.forklift);
+  r(1, 9, 16, 1, "#e0b862");
+  r(1, 14, 16, 1, PALETTE.forkliftDark);
+  // Cabine : toit et montants, conducteur, volant.
+  r(4, 0, 12, 2, PALETTE.outline);
+  r(5, 0, 10, 1, PALETTE.metal);
+  r(5, 2, 1, 7, PALETTE.metalDark);
+  r(14, 2, 1, 7, PALETTE.metalDark);
+  r(8, 4, 4, 3, PALETTE.claude);
+  r(10, 5, 1, 1, PALETTE.eye);
+  r(8, 7, 4, 2, PALETTE.accent);
+  r(12, 7, 2, 1, PALETTE.outline);
+  r(9, -1, 2, 1, Math.floor(t * 3) % 2 ? PALETTE.claude : PALETTE.claudeDark);
+  // Mât et fourches.
+  r(18, 1, 2, 15, PALETTE.metalDark);
+  r(18, 1, 1, 15, PALETTE.metal);
+  r(20, 14, 4, 1, PALETTE.metalLight);
+  r(20, 15, 4, 1, PALETTE.metalDark);
+  if (loaded) drawCrate(ctx, dir > 0 ? x + 19 : x - 5, y + 5);
+  // Roues qui tournent.
+  const spin = Math.floor(t * 8) % 2;
+  for (const wx of [2, 12]) {
+    r(wx, 13, 5, 5, PALETTE.outline);
+    r(wx + 1, 14, 3, 3, PALETTE.metalDark);
+    r(wx + 1 + spin * 2, 15, 1, 1, PALETTE.metalLight);
   }
 }
