@@ -1,4 +1,4 @@
-import { children, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { children, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { loadLevel, nodeUsage, system, watchSystem } from "../../lib/sysmon";
@@ -17,7 +17,9 @@ import {
 import { t } from "../../lib/i18n";
 import {
   autoSize,
+  fixOverflow,
   graphLook,
+  hasManualSize,
   graphViewState,
   nodeOpen,
   nodeSize,
@@ -257,6 +259,20 @@ export default function Canvas(props: {
   const [pulling, setPulling] = createSignal<{ from: string; x: number; y: number } | null>(null);
   const [edge, setEdge] = createSignal<{ from: string; to: string } | null>(null);
   const [hostSize, setHostSize] = createSignal({ w: 0, h: 0 });
+  // Cartes de taille automatique dont le contenu déborde (titre coupé autrement que prévu) :
+  // agrandies d'après la mesure réelle, après l'affichage.
+  createEffect(() => {
+    void layout();
+    requestAnimationFrame(() => {
+      for (const card of host?.querySelectorAll<HTMLElement>(".graph-node[data-node]") ?? []) {
+        const extra = card.scrollHeight - card.clientHeight;
+        const id = card.dataset.node!;
+        // Carte dépliée : sa consigne peut déborder, c'est voulu.
+        if (card.classList.contains("open")) continue;
+        if (extra > 1 && !hasManualSize(props.graphId, id)) fixOverflow(props.graphId, id, extra + 2);
+      }
+    });
+  });
   const byId = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])));
   /** Rang de chaque lien parmi les sorties de sa source et les entrées de sa cible, dans
    *  l'ordre des cartes voisines : les liens ne partent plus tous du même point. */

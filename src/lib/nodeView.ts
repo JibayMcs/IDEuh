@@ -117,11 +117,25 @@ export function autoSize(title: string): { w: number; h: number; lines: number }
 }
 
 /** Taille d'une carte : celle choisie à la main, sinon adaptée à son titre. */
-export function nodeSize(graph: number, node: string, title = ""): { w: number; h: number } {
-  const c = view.cards[cardKey(graph, node)];
-  const auto = title ? autoSize(title) : { w: NODE_W, h: NODE_H };
-  return { w: c?.w ?? auto.w, h: c?.h ?? (c?.open ? Math.max(NODE_H_OPEN, auto.h) : auto.h) };
+/** Hauteur ajoutée à une carte dont le contenu débordait à l'affichage (la police réelle
+ *  peut couper un titre autrement que l'estimation) : mesurée, pas enregistrée. */
+const [overflow, setOverflow] = createRoot(() => createStore<Record<string, number>>({}));
+
+export function fixOverflow(graph: number, node: string, extra: number) {
+  const key = cardKey(graph, node);
+  if ((overflow[key] ?? 0) < extra) setOverflow(key, extra);
 }
+
+export function nodeSize(graph: number, node: string, title = ""): { w: number; h: number } {
+  const key = cardKey(graph, node);
+  const c = view.cards[key];
+  const auto = title ? autoSize(title) : { w: NODE_W, h: NODE_H };
+  const h = auto.h + (overflow[key] ?? 0);
+  return { w: c?.w ?? auto.w, h: c?.h ?? (c?.open ? Math.max(NODE_H_OPEN, h) : h) };
+}
+
+/** Taille choisie à la main (poignée ou « Ajuster les cartes ») ? */
+export const hasManualSize = (graph: number, node: string) => view.cards[cardKey(graph, node)]?.h != null;
 
 export function toggleNodeOpen(graph: number, node: string) {
   const key = cardKey(graph, node);
