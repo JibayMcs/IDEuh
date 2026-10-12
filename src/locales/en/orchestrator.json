@@ -363,7 +363,12 @@
     "normal": "Normal spacing",
     "wide": "Wide spacing",
     "fitCards": "Fit cards",
-    "fitCardsHint": "Each card sized to its content: full title, badges (media, resources)"
+    "fitCardsHint": "Each card sized to its content: full title, badges (media, resources)",
+    "showFiles": "Show shared files",
+    "hideFiles": "Hide shared files",
+    "legendDep": "dependency: starts after",
+    "legendFile": "shared files: never at the same time",
+    "fileLinkHint": "{a} and {b} lock the same files ({files}): they never run at the same time, one waits for the other to finish."
   },
   "runShort": "Run"
 }

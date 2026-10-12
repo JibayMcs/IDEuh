@@ -28,8 +28,10 @@ export interface GraphLook {
   dir: "lr" | "tb";
   edges: "curve" | "step";
   spacing: "normal" | "wide";
+  /** Liens entre nœuds qui partagent des fichiers (verrous) : ils ne tournent pas ensemble. */
+  files: boolean;
 }
-export const DEFAULT_LOOK: GraphLook = { dir: "lr", edges: "curve", spacing: "normal" };
+export const DEFAULT_LOOK: GraphLook = { dir: "lr", edges: "curve", spacing: "normal", files: true };
 
 /** État d'affichage d'un graphe, gardé d'un onglet à l'autre (et d'une session à l'autre). */
 interface GraphViewState {

@@ -2,6 +2,7 @@ import { children, createMemo, createSignal, For, type JSX, onCleanup, onMount, 
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { loadLevel, nodeUsage, system, watchSystem } from "../../lib/sysmon";
+import { type FileLink, fileLinks } from "../../lib/fileLinks";
 import { formatBytes } from "../../lib/format";
 import {
   edgeEnds,
@@ -293,6 +294,45 @@ export default function Canvas(props: {
     for (const ids of byLayer.values()) ids.forEach((id, i) => lane.set(id, [i, ids.length]));
     return lane;
   });
+  /** Nœuds qui partagent des fichiers (verrous incompatibles) : arcs en pointillés. */
+  const shared = createMemo(() => (look().files ? fileLinks(props.nodes) : []));
+  /** Arc entre deux cartes et son milieu. Dans une même couche, il passe par l'extérieur
+   *  (à droite des cartes en horizontal, sous elles en vertical) pour ne traverser aucune carte. */
+  const arc = (l: FileLink) => {
+    const [pa, sa, pb, sb] = [pos(l.a), size(l.a), pos(l.b), size(l.b)];
+    const ha = Math.min(sa.h, NODE_H);
+    const hb = Math.min(sb.h, NODE_H);
+    const tb = look().dir === "tb";
+    const sameLayer = layout().nodes.get(l.a)?.layer === layout().nodes.get(l.b)?.layer;
+    if (sameLayer && !tb) {
+      const a = { x: pa.x + sa.w, y: pa.y + ha * 0.82 };
+      const b = { x: pb.x + sb.w, y: pb.y + hb * 0.82 };
+      const cx = Math.max(a.x, b.x) + 34 + Math.abs(b.y - a.y) / 8;
+      return {
+        d: `M ${a.x} ${a.y} C ${cx} ${a.y}, ${cx} ${b.y}, ${b.x} ${b.y}`,
+        mid: { x: Math.max(a.x, b.x) + (cx - Math.max(a.x, b.x)) * 0.75, y: (a.y + b.y) / 2 },
+      };
+    }
+    if (sameLayer && tb) {
+      const a = { x: pa.x + sa.w * 0.82, y: pa.y + sa.h };
+      const b = { x: pb.x + sb.w * 0.18, y: pb.y + sb.h };
+      const cy = Math.max(a.y, b.y) + 30 + Math.abs(b.x - a.x) / 8;
+      return {
+        d: `M ${a.x} ${a.y} C ${a.x} ${cy}, ${b.x} ${cy}, ${b.x} ${b.y}`,
+        mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 8 + (cy * 3) / 4 },
+      };
+    }
+    const a = { x: pa.x + sa.w / 2, y: pa.y + ha / 2 };
+    const b = { x: pb.x + sb.w / 2, y: pb.y + hb / 2 };
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const bulge = Math.min(120, 40 + len / 4);
+    const c = { x: (a.x + b.x) / 2 - (dy / len) * bulge, y: (a.y + b.y) / 2 + (dx / len) * bulge };
+    return {
+      d: `M ${a.x} ${a.y} Q ${c.x} ${c.y}, ${b.x} ${b.y}`,
+      mid: { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 },
+    };
+  };
   const ends = (e: { from: string; to: string }) =>
     edgeEnds(pos(e.from), size(e.from), pos(e.to), size(e.to), ports()(e), look().dir);
   const pos = (id: string) => {
@@ -550,6 +590,22 @@ export default function Canvas(props: {
       onWheel={onWheel}
       onKeyDown={onKeyDown}
     >
+      <Show when={shared().length}>
+        <div class="graph-legend" onPointerDown={(e) => e.stopPropagation()}>
+          <span class="graph-legend-item">
+            <svg width="22" height="8">
+              <line x1="0" y1="4" x2="22" y2="4" class="legend-dep" />
+            </svg>
+            {t("orchestrator.look.legendDep")}
+          </span>
+          <span class="graph-legend-item">
+            <svg width="22" height="8">
+              <line x1="0" y1="4" x2="22" y2="4" class="legend-file" />
+            </svg>
+            {t("orchestrator.look.legendFile")}
+          </span>
+        </div>
+      </Show>
       <div class="graph-world" style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().z})` }}>
         <svg class="graph-edges" width="1" height="1">
           <For each={layout().edges}>
@@ -589,6 +645,7 @@ export default function Canvas(props: {
               );
             }}
           </For>
+          <For each={shared()}>{(l) => <path class="file-link" d={arc(l).d} />}</For>
           <Show when={pulling()}>
             {(p) => {
               const from = () => {
@@ -604,6 +661,19 @@ export default function Canvas(props: {
             }}
           </Show>
         </svg>
+        <For each={shared()}>
+          {(l) => (
+            <span
+              class="file-link-label"
+              style={{ left: `${arc(l).mid.x}px`, top: `${arc(l).mid.y}px` }}
+              title={t("orchestrator.look.fileLinkHint", { a: l.a, b: l.b, files: l.patterns.join(", ") })}
+            >
+              <Lock size={10} />
+              <span class="file-link-name">{l.patterns[0].replace(/\/(\*\*?)?$/, "").split("/").pop()}</span>
+              <Show when={l.patterns.length > 1}>+{l.patterns.length - 1}</Show>
+            </span>
+          )}
+        </For>
         <Show when={edge()}>
           {(sel) => {
             const mid = () => {
