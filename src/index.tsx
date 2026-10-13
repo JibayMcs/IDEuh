@@ -8,10 +8,14 @@ import App from "./App";
 import NodeWindow from "./components/NodeWindow";
 import { isMainWindow } from "./lib/windowRole";
 import { loadSettings } from "./lib/settings";
+import { startPerfProbe } from "./lib/perf";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 // Erreurs non rattrapées : visibles dans le terminal de `tauri dev` (Vite relaie la console).
 window.addEventListener("error", (e) => console.error("[ideuh] erreur non gérée", e.error ?? e.message));
 window.addEventListener("unhandledrejection", (e) => console.error("[ideuh] promesse rejetée", e.reason));
+
+startPerfProbe(getCurrentWebview().label);
 
 // Animations (pastilles, spinners, liens du graphe) en pause quand la fenêtre n'a pas le
 // focus ou que l'onglet de projet est caché : sous WebKitGTK sans accélération, chacune

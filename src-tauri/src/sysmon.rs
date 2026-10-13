@@ -305,6 +305,22 @@ pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<System
     .await
 }
 
+/// Relevés de la sonde de performance de l'interface (src/lib/perf.ts), lisibles sans outils
+/// de développement : `~/.cache/ideuh/perf-<onglet>.json`.
+#[tauri::command]
+pub fn perf_dump(label: String, json: String) -> Result<()> {
+    let dir = dirs::cache_dir()
+        .ok_or_else(|| crate::error::Error::msg("cache introuvable"))?
+        .join("ideuh");
+    std::fs::create_dir_all(&dir)?;
+    let name: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    std::fs::write(dir.join(format!("perf-{name}.json")), json)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
