@@ -63,7 +63,11 @@ pub async fn project_open(
         eprintln!("[ideuh] aperçu des médias indisponible : {e}");
     }
     conversations::init(&root)?;
-    let watchers = vec![watch_project(&app, &root)?, watch_claude_sessions(&app, &root)?];
+    // Sans surveillance, le projet s'ouvre quand même (rafraîchissements manuels).
+    let watchers = [watch_project(&app, &root), watch_claude_sessions(&app, &root)]
+        .into_iter()
+        .filter_map(|w| w.inspect_err(|e| eprintln!("[ideuh] {e}")).ok())
+        .collect();
     state.watchers.lock().unwrap().insert(label, watchers);
     crate::tasks::storage::watching(&root);
     crate::index::open(&app, &root);
@@ -88,10 +92,11 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
     let mut repo = None;
     let mut repo_opened = false;
 
-    watch::watch(
+    let excludes = app.state::<crate::settings::SettingsState>().get().files.watch_exclude;
+    watch::watch_tree(
         root,
-        RecursiveMode::Recursive,
         Duration::from_millis(250),
+        skip_dir(root, excludes),
         move |changed| {
             if !repo_opened {
                 repo = git2::Repository::discover(&repo_root).ok();
@@ -187,6 +192,51 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
     )
 }
 
+/// Dossiers que la surveillance du projet ignore : le callback de [`watch_project`] jetterait
+/// leurs événements, et chacun coûterait un watch inotify (sorties de build, `node_modules`
+/// des worktrees d'agents…). Leur création ou suppression reste vue depuis le dossier parent.
+fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + Send + 'static {
+    let root = root.to_path_buf();
+    let repo = git2::Repository::discover(&root).ok();
+    move |dir| {
+        let workdir = repo.as_ref().and_then(|r| r.workdir());
+        let (Some(repo), Some(workdir)) = (repo.as_ref(), workdir) else {
+            return dir.strip_prefix(&root).is_ok_and(|rel| {
+                rel.starts_with(crate::tasks::STATE_DIR)
+                    || rel.starts_with(crate::tasks::WORKTREES_DIR)
+                    || rel
+                        .components()
+                        .any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str()))
+            });
+        };
+        let Ok(rel) = dir.strip_prefix(workdir) else {
+            return false;
+        };
+        // Le « / » final fait jouer les motifs `dossier/` même pour un dossier qui n'existe que
+        // dans un worktree.
+        let ignored = |p: &Path| repo.is_path_ignored(format!("{}/", p.display())).unwrap_or(false);
+        if rel.starts_with(".git") {
+            // Seuls HEAD, index, refs/, worktrees/ et les opérations en cours comptent.
+            return rel.components().nth(1).is_some_and(|c| {
+                let name = c.as_os_str().to_string_lossy();
+                !(name == "refs" || name == "worktrees" || name.starts_with("rebase-"))
+            });
+        }
+        if let Ok(inner) = dir
+            .strip_prefix(&root)
+            .and_then(|r| r.strip_prefix(crate::tasks::WORKTREES_DIR))
+        {
+            let mut parts = inner.components();
+            let Some(slug) = parts.next() else { return false };
+            let rest = parts.as_path();
+            return slug.as_os_str() == crate::tasks::storage::SHARED_TARGET
+                || rest.starts_with(crate::tasks::REPORTS_DIR)
+                || (!rest.as_os_str().is_empty() && ignored(rest));
+        }
+        !rel.as_os_str().is_empty() && !rel.starts_with(".conversations") && ignored(rel)
+    }
+}
+
 /// Surveille les transcripts de Claude pour ce projet : les titres (ai-title) arrivent
 /// après le premier prompt, et des sessions peuvent être créées hors de l'IDE.
 fn watch_claude_sessions(app: &AppHandle, root: &Path) -> Result<Watcher> {
@@ -258,5 +308,48 @@ pub fn closed(app: &AppHandle, label: &str, root: Option<&Path>) {
     app.state::<crate::dap::DapManager>().kill_owned(label);
     if let Some(root) = root {
         crate::index::release(app, root);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_dir_spares_only_what_the_callback_uses() {
+        let root = std::env::temp_dir().join(format!("ideuh-skip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("wiki")).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), "/.agent-worktrees/\n").unwrap();
+        std::fs::write(root.join("wiki/.gitignore"), "node_modules/\n").unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut skip = skip_dir(&root, Vec::new());
+        let wt = |p: &str| root.join(crate::tasks::WORKTREES_DIR).join(p);
+
+        for kept in [
+            root.clone(),
+            root.join("src"),
+            root.join("wiki"),
+            root.join(".git"),
+            root.join(".git/refs/heads"),
+            root.join(".git/worktrees/a"),
+            root.join(".conversations"),
+            wt(""),
+            wt("a"),
+            wt("a/wiki/src"),
+        ] {
+            assert!(!skip(&kept), "{} écarté à tort", kept.display());
+        }
+        // Dossiers absents du dépôt principal compris : `node_modules/` vise un dossier.
+        for skipped in [
+            root.join(".git/objects"),
+            root.join("wiki/node_modules"),
+            wt("a/wiki/node_modules"),
+            wt(crate::tasks::storage::SHARED_TARGET),
+            wt(&format!("a/{}", crate::tasks::REPORTS_DIR)),
+        ] {
+            assert!(skip(&skipped), "{} surveillé à tort", skipped.display());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
