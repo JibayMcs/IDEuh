@@ -32,6 +32,7 @@ import {
 } from "../../lib/nodeView";
 import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
+import { sampleFrames } from "../../lib/perf";
 import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
 import { Camera, ChevronDown, ChevronUp, Close, Cpu, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
@@ -375,19 +376,20 @@ export default function Canvas(props: {
   let frame = 0;
   const step = () => {
     frame = 0;
-    if (!target) return;
+    if (!target) return stopMoving(150);
     const v = view();
     const k = 0.28;
     const next = { x: v.x + (target.x - v.x) * k, y: v.y + (target.y - v.y) * k, z: v.z + (target.z - v.z) * k };
     if (Math.abs(next.z - target.z) < 0.001 && Math.abs(next.x - target.x) < 0.5 && Math.abs(next.y - target.y) < 0.5) {
       setView(target);
       target = null;
-      return;
+      return stopMoving(150);
     }
     setView(next);
     frame = requestAnimationFrame(step);
   };
   const animateTo = (v: { x: number; y: number; z: number }) => {
+    startMoving();
     target = v;
     if (!frame) frame = requestAnimationFrame(step);
   };
@@ -462,19 +464,56 @@ export default function Canvas(props: {
     onCleanup(() => ro.disconnect());
   });
 
+  // Vue en mouvement (glisser, zoom) : allégée le temps du geste (ombres, animations), car
+  // WebKitGTK redessine alors toute la zone par le processeur à chaque image.
+  const [moving, setMoving] = createSignal(false);
+  let stopSample: (() => void) | null = null;
+  let settle: number | undefined;
+  const startMoving = () => {
+    clearTimeout(settle);
+    if (moving()) return;
+    setMoving(true);
+    stopSample = sampleFrames("graph-pan");
+  };
+  const stopMoving = (delay = 0) => {
+    clearTimeout(settle);
+    settle = window.setTimeout(() => {
+      setMoving(false);
+      stopSample?.();
+      stopSample = null;
+    }, delay);
+  };
+  onCleanup(() => {
+    clearTimeout(settle);
+    stopSample?.();
+  });
+
   const onBackgroundDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     stopAnimation();
     host.focus();
     const start = { x: e.clientX, y: e.clientY, v: view() };
     let moved = false;
+    // Une mise à jour par image : la souris peut envoyer plusieurs positions entre deux.
+    let pending: PointerEvent | null = null;
+    let raf = 0;
+    const apply = () => {
+      raf = 0;
+      if (pending)
+        setView({ ...start.v, x: start.v.x + pending.clientX - start.x, y: start.v.y + pending.clientY - start.y });
+    };
     const move = (ev: PointerEvent) => {
+      if (!moved) startMoving();
       moved = true;
-      setView({ ...start.v, x: start.v.x + ev.clientX - start.x, y: start.v.y + ev.clientY - start.y });
+      pending = ev;
+      raf ||= requestAnimationFrame(apply);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      cancelAnimationFrame(raf);
+      apply();
+      if (moved) stopMoving();
       if (!moved) {
         props.onSelect(null);
         setEdge(null);
@@ -607,7 +646,7 @@ export default function Canvas(props: {
   return (
     <div
       class="graph-canvas"
-      classList={{ editing: props.editing }}
+      classList={{ editing: props.editing, moving: moving() }}
       ref={host}
       tabIndex={0}
       onPointerDown={onBackgroundDown}

@@ -205,6 +205,13 @@
 .graph-canvas:active {
   cursor: grabbing;
 }
+/* Vue en mouvement : WebKitGTK n'a pas de composition GPU ici, toute la zone est redessinée
+   par le processeur à chaque image. Ombres floues et animations attendent la fin du geste. */
+.graph-canvas.moving * {
+  box-shadow: none !important;
+  transition: none !important;
+  animation-play-state: paused !important;
+}
 .graph-world {
   position: absolute;
   left: 0;
