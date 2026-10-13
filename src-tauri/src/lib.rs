@@ -98,6 +98,7 @@ pub fn run() {
             tabs::tab_activate,
             tabs::tab_busy,
             sysmon::system_stats,
+            sysmon::perf_dump,
             tabs::project_icon,
             tabs::tab_close,
             project::recent_projects,

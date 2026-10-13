@@ -1,5 +1,6 @@
 // Façade typée sur les commandes Rust (src-tauri/src/*.rs).
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
+import { recordEvent, timedInvoke as invoke } from "./perf";
 
 /** Onglets de projets de la fenêtre. */
 export interface TabsInfo {
@@ -320,6 +321,8 @@ export interface GraphMedia {
 
 /** Message de la conversation d'un agent. */
 export interface ChatEntry {
+  /** Rang dans toute la conversation (identifiant stable). */
+  seq: number;
   kind: "start" | "assistant" | "tool" | "result" | "error";
   text: string;
   tool?: string;
@@ -751,7 +754,11 @@ export const api = {
 
   ptySpawn: (req: SpawnRequest, onEvent: (e: PtyEvent) => void) => {
     const channel = new Channel<PtyEvent>();
-    channel.onmessage = onEvent;
+    channel.onmessage = (e) => {
+      const t = performance.now();
+      onEvent(e);
+      recordEvent("pty", performance.now() - t);
+    };
     return invoke<number>("pty_spawn", { req, onEvent: channel });
   },
   ptyWrite: (id: number, data: string) => invoke<void>("pty_write", { id, data }),
@@ -846,7 +853,8 @@ export const api = {
   graphNodeTakeover: (root: string, id: number, node: string) =>
     invoke<boolean>("graph_node_takeover", { root, id, node }),
   graphNodeStop: (root: string, id: number, node: string) => invoke<boolean>("graph_node_stop", { root, id, node }),
-  graphNodeChat: (root: string, id: number, node: string) => invoke<ChatEntry[]>("graph_node_chat", { root, id, node }),
+  graphNodeChat: (root: string, id: number, node: string, since = 0) =>
+    invoke<ChatEntry[]>("graph_node_chat", { root, id, node, since }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>
     invoke<string | null>("graph_node_fix", { root, id, node, request }),

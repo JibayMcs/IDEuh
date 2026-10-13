@@ -71,7 +71,11 @@ const graphKey = (graph: number) => `${state.project?.root ?? ""}#${graph}`;
 export const graphViewState = (graph: number): GraphViewState => view.graphs[graphKey(graph)] ?? {};
 
 export function setGraphViewState(graph: number, patch: GraphViewState) {
-  setView("graphs", graphKey(graph), (s) => ({ ...s, ...patch }));
+  // Champs modifiés sur place : déplacer la vue (à chaque mouvement de souris) ne doit pas
+  // réveiller ce qui lit la disposition (`look`), soit tout le placement du graphe.
+  const key = graphKey(graph);
+  if (view.graphs[key]) setView("graphs", key, patch);
+  else setView("graphs", key, { ...patch });
   save();
 }
 

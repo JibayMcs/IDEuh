@@ -662,11 +662,20 @@ pub fn shutdown() {
     }
 }
 
+/// Messages gardés dans le fil d'un agent (src/components/graph/AgentChat.tsx).
+const CHAT_LIMIT: usize = 600;
+
 /// Conversation de l'agent d'un nœud (messages, outils et leurs résultats).
 #[tauri::command]
-pub async fn graph_node_chat(root: String, id: i64, node: String, app: AppHandle) -> Result<Vec<agent::ChatEntry>> {
+pub async fn graph_node_chat(
+    root: String,
+    id: i64,
+    node: String,
+    since: Option<usize>,
+    app: AppHandle,
+) -> Result<Vec<agent::ChatEntry>> {
     let root = guard::check(&app, &root)?;
-    blocking(move || agent::node_chat(&root, id, &node, 600)).await
+    blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
 }
 
 #[tauri::command]

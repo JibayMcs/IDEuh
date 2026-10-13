@@ -130,13 +130,9 @@ export async function refreshToolchain() {
 }
 
 function log(lang: string, line: string) {
-  setLsp(
-    produce((s) => {
-      const list = (s.logs[lang] ??= []);
-      list.push(line);
-      if (list.length > 2000) list.splice(0, list.length - 2000);
-    }),
-  );
+  // Tableau remplacé d'un bloc : un `splice` dans le store, une fois les 2000 lignes atteintes,
+  // réveillerait chaque index à chaque ligne (serveurs bavards pendant les builds).
+  setLsp("logs", lang, (list = []) => [...(list.length >= 2000 ? list.slice(-1999) : list), line]);
 }
 
 function hostFor(lang: string) {

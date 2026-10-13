@@ -1,5 +1,5 @@
 import { createEffect, For, Match, on, onCleanup, Show, Switch } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createStore, reconcile, unwrap } from "solid-js/store";
 import { api, type ChatEntry, type GraphNode } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { nodeActivity } from "../../lib/orchestrator";
@@ -7,6 +7,9 @@ import { state } from "../../lib/store";
 import ChatText from "./ChatText";
 import { settings } from "../../lib/settings";
 import { formatCost } from "../../lib/format";
+
+/** Messages gardés dans le fil (comme `CHAT_LIMIT` côté cœur). */
+const CHAT_LIMIT = 600;
 
 /**
  * Conversation réelle de l'agent d'un nœud : ses messages, chaque outil appelé (paramètres et
@@ -20,21 +23,34 @@ export default function AgentChat(props: { graph: number; node: GraphNode }) {
   const [chat, setChat] = createStore<{ entries: ChatEntry[] }>({ entries: [] });
   let timer: number | undefined;
   let request = 0;
+  // Fin du fil à redemander : depuis le premier outil encore sans résultat parmi les derniers
+  // messages, sinon le dernier (la fin d'un tour peut le compléter). Le reste ne bouge plus.
+  const tailStart = (have: ChatEntry[]) => {
+    const recent = have.slice(-50);
+    return (recent.find((e) => e.kind === "tool" && e.output === undefined) ?? recent[recent.length - 1])?.seq ?? 0;
+  };
   createEffect(
     on(
       () => [props.node.id, props.node.state, props.node.attempts, nodeActivity(props.graph, props.node.id)] as const,
       ([id], previous) => {
         clearTimeout(timer);
-        const load = async () => {
+        const load = async (fresh: boolean) => {
           const root = state.project?.root;
+          if (!root) return;
           const mine = ++request;
-          const list = root ? await api.graphNodeChat(root, props.graph, id).catch(() => []) : [];
-          if (mine !== request) return;
-          setChat("entries", previous && previous[0] !== id ? list : reconcile(list, { merge: true }));
+          const have = fresh ? [] : unwrap(chat.entries);
+          const since = tailStart(have);
+          const list = await api.graphNodeChat(root, props.graph, id, since).catch(() => null);
+          if (mine !== request || !list) return;
+          // Journal raccourci entre-temps (rangs décalés) : relu en entier.
+          if (since && list[0]?.seq !== since) return void load(true);
+          const merged = since ? [...have.filter((e) => e.seq < since), ...list].slice(-CHAT_LIMIT) : list;
+          // Entrées reconnues par leur rang : seules les nouvelles et les modifiées se redessinent.
+          setChat("entries", fresh ? merged : reconcile(merged, { key: "seq", merge: true }));
         };
         // Changement de nœud : tout de suite ; activité de l'agent : regroupée.
-        if (!previous || previous[0] !== id) void load();
-        else timer = window.setTimeout(load, 400);
+        if (!previous || previous[0] !== id) void load(true);
+        else timer = window.setTimeout(() => void load(false), 400);
       },
     ),
   );

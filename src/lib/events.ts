@@ -3,6 +3,7 @@
 // l'application ou pour sa propre vue.
 import { listen as listenAll, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { countListener, recordEvent } from "./perf";
 
 const label = (() => {
   try {
@@ -13,5 +14,19 @@ const label = (() => {
 })();
 
 export function listen<T>(event: string, handler: EventCallback<T>): Promise<UnlistenFn> {
-  return listenAll<T>(event, handler, label ? { target: { kind: "Webview", label } } : undefined);
+  const timed: EventCallback<T> = (e) => {
+    const t = performance.now();
+    try {
+      return handler(e);
+    } finally {
+      recordEvent(event, performance.now() - t);
+    }
+  };
+  countListener(event, 1);
+  return listenAll<T>(event, timed, label ? { target: { kind: "Webview", label } } : undefined).then(
+    (unlisten) => () => {
+      countListener(event, -1);
+      unlisten();
+    },
+  );
 }

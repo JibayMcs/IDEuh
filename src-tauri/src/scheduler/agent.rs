@@ -638,6 +638,8 @@ pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatEntry {
+    /// Rang dans toute la conversation : identifiant stable d'un rechargement à l'autre.
+    pub seq: usize,
     /// `assistant`, `tool`, `result`, `error` ou `start` (nouveau tour).
     pub kind: String,
     pub text: String,
@@ -680,17 +682,19 @@ pub(crate) fn tool_output(content: &serde_json::Value) -> String {
 }
 
 /// Conversation d'un agent d'après son journal (sortie `stream-json` de Claude ; pour Codex,
-/// les étapes résumées). Les `limit` derniers messages.
-pub fn node_chat(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec<ChatEntry>> {
+/// les étapes résumées). Les `limit` derniers messages, à partir du rang `since` : l'interface
+/// ne redemande que la fin du fil (nouveaux messages, résultats d'outils en attente).
+pub fn node_chat(root: &Path, graph: i64, node: &str, limit: usize, since: usize) -> Result<Vec<ChatEntry>> {
     let path = logs_dir(root).join(format!("graph-{graph}-{node}.jsonl"));
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(vec![]);
     };
-    Ok(chat_entries(&text, limit))
+    Ok(chat_entries(&text, limit, since))
 }
 
-fn chat_entries(text: &str, limit: usize) -> Vec<ChatEntry> {
+fn chat_entries(text: &str, limit: usize, since: usize) -> Vec<ChatEntry> {
     let entry = |kind: &str, text: String| ChatEntry {
+        seq: 0,
         kind: kind.into(),
         text,
         tool: None,
@@ -774,7 +778,10 @@ fn chat_entries(text: &str, limit: usize) -> Vec<ChatEntry> {
             })),
         }
     }
-    let skip = out.len().saturating_sub(limit);
+    for (i, e) in out.iter_mut().enumerate() {
+        e.seq = i;
+    }
+    let skip = out.len().saturating_sub(limit).max(since);
     out.into_iter().skip(skip).collect()
 }
 
@@ -820,7 +827,7 @@ mod tests {
             "pas du json",
         ]
         .join("\n");
-        let chat = chat_entries(&log, 100);
+        let chat = chat_entries(&log, 100, 0);
         let kinds: Vec<&str> = chat.iter().map(|e| e.kind.as_str()).collect();
         assert_eq!(kinds, ["start", "assistant", "tool", "tool", "assistant", "result"]);
         assert_eq!(chat[0].text, "claude-haiku");
@@ -832,7 +839,11 @@ mod tests {
         assert_eq!(chat[5].text, "", "réponse finale déjà affichée");
         assert_eq!(chat[5].output.as_deref(), Some("3 échange(s)"));
         assert_eq!(chat[5].cost_usd, Some(0.05));
-        assert_eq!(chat_entries(&log, 2).len(), 2);
+        assert_eq!(chat_entries(&log, 2, 0).len(), 2);
+        // Fin du fil seulement : rangs conservés.
+        let tail = chat_entries(&log, 100, 1);
+        assert_eq!(tail.first().map(|e| e.seq), Some(1));
+        assert_eq!(tail.len(), chat.len() - 1);
     }
 
     fn node(id: &str, locks: &[(&str, LockMode)]) -> GraphNode {
