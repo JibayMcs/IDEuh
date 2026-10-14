@@ -198,7 +198,8 @@
       "self": "Un nœud ne peut pas dépendre de lui-même.",
       "exists": "{to} dépend déjà de {from}.",
       "cycle": "Lien refusé : {from} dépend déjà de {to}, ce serait une boucle."
-    }
+    },
+    "inherited": "Hérité"
   },
   "empty": "Graphe vide",
   "emptyHint": "Construire le graphe vous-même dans l'éditeur, sans le Planner",

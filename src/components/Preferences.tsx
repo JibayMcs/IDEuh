@@ -27,6 +27,7 @@ import { openFile } from "../lib/tabs";
 import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
 import { Close } from "./Icon";
+import ChoiceField from "./ChoiceField";
 
 const [open, setOpen] = createSignal(false);
 const [initialSection, setInitialSection] = createSignal("appearance");
@@ -214,6 +215,11 @@ function PreferencesDialog() {
   // Brouillon : rien n'est appliqué avant « Enregistrer ».
   const [draft, setDraft] = createStore<Settings>(JSON.parse(JSON.stringify(settings)));
   const [section, setSection] = createSignal(initialSection());
+  // Police embarquée d'abord, puis les polices à chasse fixe de la machine.
+  const [fonts] = createResource(async () => [
+    "JetBrains Mono Variable",
+    ...(await api.monospaceFonts().catch(() => [] as string[])),
+  ]);
 
   const commandPreview = (bypass: boolean) =>
     ["claude", "--session-id <id>", ...draft.claude.args, ...(bypass ? draft.claude.bypassArgs : [])].join(" ");
@@ -325,10 +331,10 @@ function PreferencesDialog() {
 
             <Show when={section() === "editor"}>
               <Row label={t("prefs.editor.fontFamily")}>
-                <input
-                  type="text"
+                <ChoiceField
                   value={draft.editor.fontFamily}
-                  onInput={(e) => setDraft("editor", "fontFamily", e.currentTarget.value)}
+                  options={fonts() ?? []}
+                  onChange={(v) => setDraft("editor", "fontFamily", v)}
                 />
               </Row>
               <Row label={t("prefs.editor.fontSize")}>
@@ -481,18 +487,11 @@ function PreferencesDialog() {
 
             <Show when={section() === "git"}>
               <Row label={t("prefs.git.commitModel")} hint={t("prefs.git.commitModelHint")}>
-                <input
-                  type="text"
-                  list="ideuh-models"
+                <ChoiceField
                   value={draft.git.commitModel}
-                  onInput={(e) => setDraft("git", "commitModel", e.currentTarget.value)}
+                  options={CLAUDE_MODELS}
+                  onChange={(v) => setDraft("git", "commitModel", v)}
                 />
-                <datalist id="ideuh-models">
-                  <option value="haiku" />
-                  <option value="sonnet" />
-                  <option value="opus" />
-                  <option value="fable" />
-                </datalist>
               </Row>
               <Row label={t("prefs.git.autoFetch")} hint={t("prefs.git.autoFetchHint")}>
                 <input
@@ -595,30 +594,24 @@ function PreferencesDialog() {
                 </select>
               </Row>
               <Row label={t("prefs.tasks.reviewModel")} hint={t("prefs.tasks.reviewModelHint")}>
-                <input
-                  type="text"
-                  list="ideuh-review-models"
+                <ChoiceField
                   value={draft.tasks.reviewModel}
-                  onInput={(e) => setDraft("tasks", "reviewModel", e.currentTarget.value)}
+                  options={CLAUDE_MODELS}
+                  onChange={(v) => setDraft("tasks", "reviewModel", v)}
                 />
-                <datalist id="ideuh-review-models">
-                  <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
-                </datalist>
               </Row>
               <Row label={t("prefs.tasks.agentModel")} hint={t("prefs.tasks.agentModelHint")}>
-                <input
-                  type="text"
-                  list="ideuh-review-models"
+                <ChoiceField
                   value={draft.tasks.agentModel}
-                  onInput={(e) => setDraft("tasks", "agentModel", e.currentTarget.value)}
+                  options={CLAUDE_MODELS}
+                  onChange={(v) => setDraft("tasks", "agentModel", v)}
                 />
               </Row>
               <Row label={t("prefs.tasks.plannerModel")} hint={t("prefs.tasks.plannerModelHint")}>
-                <input
-                  type="text"
-                  list="ideuh-review-models"
+                <ChoiceField
                   value={draft.tasks.plannerModel}
-                  onInput={(e) => setDraft("tasks", "plannerModel", e.currentTarget.value)}
+                  options={CLAUDE_MODELS}
+                  onChange={(v) => setDraft("tasks", "plannerModel", v)}
                 />
               </Row>
               <Row label={t("prefs.tasks.autonomy")} hint={t("prefs.tasks.autonomyHint")}>

@@ -41,5 +41,8 @@
     "auto": "Automatic (system language)",
     "fr": "Français",
     "en": "English"
+  },
+  "choice": {
+    "other": "Other…"
   }
 }

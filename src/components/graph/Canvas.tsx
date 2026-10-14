@@ -20,6 +20,7 @@ import {
   fixOverflow,
   graphLook,
   hasManualSize,
+  setGraphLook,
   graphViewState,
   nodeOpen,
   nodeSize,
@@ -35,7 +36,7 @@ import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { sampleFrames } from "../../lib/perf";
 import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
-import { Camera, ChevronDown, ChevronUp, Close, Cpu, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
+import { Camera, ChevronDown, ChevronUp, Close, Cpu, Eye, EyeOff, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
 
 /** Exécuteur et modèle d'un agent, tels qu'ils seront lancés (« Codex · gpt-5-codex »). */
 export function agentLabel(node: GraphNode, config: GraphConfig) {
@@ -312,7 +313,8 @@ export default function Canvas(props: {
     return lane;
   });
   /** Nœuds qui partagent des fichiers (verrous incompatibles) : arcs en pointillés. */
-  const shared = createMemo(() => (look().files ? fileLinks(props.nodes) : []));
+  const allShared = createMemo(() => fileLinks(props.nodes));
+  const shared = () => (look().files ? allShared() : []);
   /** Arc entre deux cartes et son milieu. Dans une même couche, il passe par l'extérieur
    *  (à droite des cartes en horizontal, sous elles en vertical) pour ne traverser aucune carte. */
   const arc = (l: FileLink) => {
@@ -653,7 +655,7 @@ export default function Canvas(props: {
       onWheel={onWheel}
       onKeyDown={onKeyDown}
     >
-      <Show when={shared().length}>
+      <Show when={allShared().length}>
         <div class="graph-legend" onPointerDown={(e) => e.stopPropagation()}>
           <span class="graph-legend-item">
             <svg width="22" height="8">
@@ -661,12 +663,21 @@ export default function Canvas(props: {
             </svg>
             {t("orchestrator.look.legendDep")}
           </span>
-          <span class="graph-legend-item">
+          {/* Liens de fichiers partagés : affichés ou masqués d'un clic (gros graphes). */}
+          <button
+            class="graph-legend-item graph-legend-toggle"
+            classList={{ off: !look().files }}
+            title={t(look().files ? "orchestrator.look.hideFiles" : "orchestrator.look.showFiles")}
+            onClick={() => setGraphLook(props.graphId, { files: !look().files })}
+          >
             <svg width="22" height="8">
               <line x1="0" y1="4" x2="22" y2="4" class="legend-file" />
             </svg>
             {t("orchestrator.look.legendFile")}
-          </span>
+            <Show when={look().files} fallback={<EyeOff size={12} />}>
+              <Eye size={12} />
+            </Show>
+          </button>
         </div>
       </Show>
       <div class="graph-world" style={{ transform: `translate(${view().x}px, ${view().y}px) scale(${view().z})` }}>

@@ -11,6 +11,7 @@ import { agentExecutor, agentModel, formatLocks, parseLocks, removeLink, type Ed
 import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
 import { Close } from "./Icon";
+import ChoiceField from "./ChoiceField";
 
 export const NODE_KINDS: NodeKind[] = [
   "agent",
@@ -139,9 +140,10 @@ export default function GraphNodeForm(props: {
       <Show when={has("agent", "explore", "review")}>
         <label class="graph-form-field">
           <span>{t("orchestrator.form.model")}</span>
-          <input
-            list="graph-form-models"
+          <ChoiceField
             value={n().model ?? ""}
+            options={modelSuggestions(has("agent") ? agentExecutor(n(), props.config) : "claude")}
+            empty={t("orchestrator.form.inherited")}
             placeholder={
               has("review")
                 ? t("orchestrator.form.reviewModel")
@@ -150,13 +152,8 @@ export default function GraphNodeForm(props: {
                     t("orchestrator.executor.defaultModel"))
                   : props.config.agentModel
             }
-            onInput={(e) => set({ model: e.currentTarget.value.trim() || null })}
+            onChange={(v) => set({ model: v.trim() || null })}
           />
-          <datalist id="graph-form-models">
-            <For each={modelSuggestions(has("agent") ? agentExecutor(n(), props.config) : "claude")}>
-              {(m) => <option value={m} />}
-            </For>
-          </datalist>
         </label>
       </Show>
       <Show when={has("agent", "check", "test")}>

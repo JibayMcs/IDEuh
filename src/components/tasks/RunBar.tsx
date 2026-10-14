@@ -74,19 +74,30 @@ export function GraphList() {
   );
 }
 
-/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. */
+/** Section du run dépliée ? Repliée, ses tâches sont masquées de la liste (choix mémorisé). */
+export const runOpen = () => sectionOpen("tasks:run", true);
+
+/** Tâches du run ouvert, masquées quand sa section est repliée. */
+export const hiddenByRun = (taskId: string) => !runOpen() && !!state.run?.items.some((i) => i.taskId === taskId);
+
+/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. Un clic sur
+ *  l'en-tête replie ses tâches. */
 export function RunBar() {
   const run = () => state.run!;
   const count = (...s: string[]) => run().items.filter((i) => s.includes(i.status)).length;
   return (
     <div class="run-bar">
-      <div class="run-bar-head">
+      <div class="run-bar-head" onClick={() => setSectionOpen("tasks:run", !runOpen())}>
+        {runOpen() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <Show when={run().processing}>
           <span class="spin" />
         </Show>
         <span class="run-bar-title" title={run().worktree}>
           {t("tasks.run.bar", { branch: run().branch, target: run().target })}
         </span>
+        <Show when={!runOpen()}>
+          <span class="tree-dim">{t("tasks.run.hidden", { count: run().items.length })}</span>
+        </Show>
         <span class="tree-dim">
           {t("tasks.run.counts", {
             integrated: count("integrated"),

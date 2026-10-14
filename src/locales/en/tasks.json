@@ -120,6 +120,7 @@
   "run": {
     "title": "Integration queue",
     "bar": "{branch} → {target}",
+    "hidden": "{count} task(s) hidden ·",
     "counts": "{integrated} integrated, {queued} queued, {problems} to rework",
     "stop": "Stop",
     "resume": "Resume",

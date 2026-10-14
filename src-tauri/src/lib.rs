@@ -205,6 +205,7 @@ pub fn run() {
             toolchain::toolchain_install,
             toolchain::toolchain_uninstall,
             settings::settings_get,
+            settings::monospace_fonts,
             settings::settings_save,
             settings::layout_load,
             settings::layout_save,

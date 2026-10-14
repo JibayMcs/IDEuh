@@ -28,7 +28,7 @@ import { openGraph, openOrchestrate, planning } from "../lib/orchestrator";
 import { ActivityDot } from "./ClaudePanel";
 import { showContextMenu } from "./ContextMenu";
 import { formOpen, openTaskForm, setFormOpen, TaskForm } from "./tasks/TaskForm";
-import { GraphList, RunBar } from "./tasks/RunBar";
+import { GraphList, hiddenByRun, RunBar } from "./tasks/RunBar";
 import {
   canEnqueue,
   ReviewBadge,
@@ -368,7 +368,11 @@ export function TasksBody() {
               </Show>
             }
           >
-            {(task) => <TaskCard task={task} />}
+            {(task) => (
+              <Show when={!hiddenByRun(task.id)}>
+                <TaskCard task={task} />
+              </Show>
+            )}
           </For>
         </div>
       </Show>

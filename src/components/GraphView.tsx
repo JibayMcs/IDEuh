@@ -86,6 +86,7 @@ import {
   Stop,
   Trash,
 } from "./Icon";
+import ChoiceField from "./ChoiceField";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
 function TemplateForm(props: { graph: number; name: string; onDone: () => void }) {
@@ -551,16 +552,14 @@ export default function GraphView(props: { id: number }) {
             </label>
             <label class="task-field" title={t("orchestrator.config.agentModelHint")}>
               <span>{t("orchestrator.config.agentModel")}</span>
-              <input
-                list="graph-models"
+              <ChoiceField
                 value={config().agentModel}
+                options={modelSuggestions(config().executor)}
+                empty={t("orchestrator.executor.defaultModel")}
                 placeholder={t("orchestrator.executor.defaultModel")}
                 disabled={!draft()}
-                onInput={(e) => update({ agentModel: e.currentTarget.value })}
+                onChange={(v) => update({ agentModel: v })}
               />
-              <datalist id="graph-models">
-                <For each={modelSuggestions(config().executor)}>{(m) => <option value={m} />}</For>
-              </datalist>
             </label>
             <label class="task-field" title={t("orchestrator.config.parallelismHint")}>
               <span>{t("orchestrator.config.parallelism")}</span>
