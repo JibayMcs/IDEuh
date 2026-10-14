@@ -132,11 +132,15 @@ export function fixOverflow(graph: number, node: string, extra: number) {
   if ((overflow[key] ?? 0) < extra) setOverflow(key, extra);
 }
 
-export function nodeSize(graph: number, node: string, title = ""): { w: number; h: number } {
+/** Ligne d'activité d'un nœud en cours (« ~Bash … », « gate : build »), sous le titre. */
+const ACTIVITY_H = 18;
+
+/** Taille affichée d'une carte ; `active` : nœud en cours, sa ligne d'activité a sa place. */
+export function nodeSize(graph: number, node: string, title = "", active = false): { w: number; h: number } {
   const key = cardKey(graph, node);
   const c = view.cards[key];
   const auto = title ? autoSize(title) : { w: NODE_W, h: NODE_H };
-  const h = auto.h + (overflow[key] ?? 0);
+  const h = auto.h + (overflow[key] ?? 0) + (active ? ACTIVITY_H : 0);
   return { w: c?.w ?? auto.w, h: c?.h ?? (c?.open ? Math.max(NODE_H_OPEN, h) : h) };
 }
 
