@@ -36,6 +36,14 @@ git push --follow-tags    # la CI construit l'AppImage et la publie dans les Rel
 
 La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne et tourne aussi sur les distributions récentes. Elle refuse un tag qui ne correspond pas à la version de l'application, et publie `IDEuh-<version>-x86_64.AppImage` avec `SHA256SUMS`, notes générées depuis les commits. Lancée à la main depuis l'onglet Actions, elle construit seulement l'AppImage (artefact du run), sans rien publier.
 
+### Mises à jour automatiques
+
+Le dépôt étant privé, les releases sont servies par `https://ideuh.jibaymcs.fr` (dépôt `service-developpement/ideuh-backend`, hébergé sur Dokploy), qui exige une clé d'accès. IDEuh cherche une nouvelle version au démarrage puis toutes les six heures (`src-tauri/src/updater.rs`) ; la version courante s'affiche dans la barre de titre, devient « Mise à jour X.Y.Z » quand il y en a une, et l'installation (téléchargement, vérification de la signature, remplacement de l'AppImage, redémarrage) se fait à la demande.
+
+- **Signature** : la CI signe l'AppImage et publie `IDEuh-<version>-x86_64.AppImage.sig` ; une release sans signature n'est pas proposée. Clé publique dans `tauri.conf.json` (`plugins.updater.pubkey`), clé privée et mot de passe dans les secrets du dépôt (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), sauvegardés dans `~/.tauri/ideuh-updater.*` : sans eux, plus aucune mise à jour ne peut être signée.
+- **Clé d'accès** : secret `IDEUH_UPDATE_KEY`, compilé dans l'application par la CI ; un build local n'en a pas et ne cherche pas de mise à jour.
+- **Build local de l'AppImage** : `createUpdaterArtifacts` exige la clé de signature ; `TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/ideuh-updater.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.tauri/ideuh-updater.password)" npm run tauri build -- --bundles appimage`.
+
 ## Vérifications
 
 ```bash

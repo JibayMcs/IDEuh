@@ -190,3 +190,72 @@
 .sys-project.here {
   color: var(--accent);
 }
+
+/* Version d'IDEuh (barre de titre) : discrète, puis bouton quand une mise à jour existe. */
+.version-wrap {
+  position: relative;
+}
+.version-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 11px;
+  background: none;
+  font: 11px var(--mono);
+  color: var(--text-dim);
+  opacity: 0.75;
+}
+.version-btn:hover {
+  opacity: 1;
+  background: var(--bg-hover);
+}
+.version-btn.available {
+  opacity: 1;
+  padding: 0 9px;
+  color: #fff;
+  background: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+}
+.version-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 380px;
+  z-index: 50;
+}
+.version-notes {
+  max-height: 260px;
+  overflow: auto;
+  margin: 4px 10px 8px;
+  white-space: pre-wrap;
+  font: 11.5px/1.45 var(--mono);
+  color: var(--text-dim);
+}
+.version-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 10px 8px;
+}
+.version-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px 10px;
+  font-size: 11.5px;
+}
+.version-bar {
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--bg-hover);
+}
+.version-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
