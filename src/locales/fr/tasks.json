@@ -120,6 +120,7 @@
   "run": {
     "title": "File d'intégration",
     "bar": "{branch} → {target}",
+    "hidden": "{count} tâche(s) masquée(s) ·",
     "counts": "{integrated} intégrée(s), {queued} en file, {problems} à reprendre",
     "stop": "Arrêter",
     "resume": "Reprendre",

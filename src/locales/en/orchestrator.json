@@ -198,7 +198,8 @@
       "self": "A node can't depend on itself.",
       "exists": "{to} already depends on {from}.",
       "cycle": "Link refused: {from} already depends on {to}, it would loop."
-    }
+    },
+    "inherited": "Inherited"
   },
   "empty": "Empty graph",
   "emptyHint": "Build the graph yourself in the editor, without the Planner",

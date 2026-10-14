@@ -1806,15 +1806,27 @@
 }
 .graph-act-count {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: -6px;
+  right: -6px;
+  z-index: 1;
   min-width: 13px;
   padding: 0 3px;
   border-radius: 7px;
   font-size: 9px;
   line-height: 13px;
+  text-align: center;
   background: var(--accent);
   color: white;
+  /* Détaché de l'icône qu'il chevauche. */
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+/* Nouvelles sorties : le compteur prend la couleur de la pastille, qui ne se superpose plus. */
+.graph-act.np-has-new .graph-act-count {
+  background: var(--claude);
+}
+.graph-act.np-has-new:has(.graph-act-count)::after {
+  display: none;
 }
 .graph-run-btn {
   display: inline-flex;
@@ -1872,6 +1884,21 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.graph-legend-toggle {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.graph-legend-toggle:hover {
+  color: var(--text);
+}
+.graph-legend-toggle.off {
+  opacity: 0.55;
+  text-decoration: line-through;
 }
 .legend-dep {
   stroke: var(--text-dim);

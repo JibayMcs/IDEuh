@@ -660,6 +660,7 @@ export interface RebaseStep {
 export type RebaseOutcome = "done" | { stopped: { message: string } };
 
 export const api = {
+  monospaceFonts: () => invoke<string[]>("monospace_fonts"),
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
   tabsList: () => invoke<TabsInfo>("tabs_list"),

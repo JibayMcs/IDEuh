@@ -16,6 +16,7 @@ import {
 import { shortcutLabel, state } from "../lib/store";
 import { KindIcon } from "./graph/kinds";
 import { Close } from "./Icon";
+import ChoiceField from "./ChoiceField";
 
 const PLANNER_KEY = "ideuh.plannerModel";
 
@@ -69,10 +70,7 @@ function Dialog() {
           <div class="task-form-row">
             <label class="task-field" title={t("orchestrator.plannerHint")}>
               <span>{t("orchestrator.planner")}</span>
-              <input list="planner-models" value={model()} onInput={(e) => setModel(e.currentTarget.value)} />
-              <datalist id="planner-models">
-                <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
-              </datalist>
+              <ChoiceField value={model()} options={CLAUDE_MODELS} onChange={setModel} />
             </label>
             <label class="task-field">
               <span>{t("orchestrator.maxTasks")}</span>

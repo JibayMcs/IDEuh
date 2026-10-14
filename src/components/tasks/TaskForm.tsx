@@ -3,6 +3,7 @@ import { api, AUTONOMIES, type Autonomy, type BranchInfo, CLAUDE_MODELS } from "
 import { t } from "../../lib/i18n";
 import { shortcutLabel, state } from "../../lib/store";
 import { createTask, lastAutonomy } from "../../lib/tasks";
+import ChoiceField from "../ChoiceField";
 
 export const [formOpen, setFormOpen] = createSignal(false);
 
@@ -68,15 +69,13 @@ export function TaskForm() {
         </label>
         <label class="task-field" title={t("tasks.form.modelHint")}>
           <span>{t("tasks.form.model")}</span>
-          <input
-            list="task-models"
-            placeholder={t("tasks.form.modelDefault")}
+          <ChoiceField
             value={model()}
-            onInput={(e) => setModel(e.currentTarget.value)}
+            options={CLAUDE_MODELS}
+            empty={t("tasks.form.modelDefault")}
+            placeholder={t("tasks.form.modelDefault")}
+            onChange={setModel}
           />
-          <datalist id="task-models">
-            <For each={CLAUDE_MODELS}>{(m) => <option value={m} />}</For>
-          </datalist>
         </label>
       </div>
       <div class="task-autonomy" role="radiogroup">

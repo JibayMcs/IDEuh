@@ -292,3 +292,17 @@
 .keys-clash {
   color: var(--warning);
 }
+
+/* Liste de choix avec « Autre… » (ChoiceField) : la saisie libre suit la liste. */
+.choice-field {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+}
+.choice-field > select,
+.choice-field > input {
+  min-width: 0;
+}
+.choice-field > select + input {
+  flex: 1;
+}

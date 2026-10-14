@@ -835,6 +835,31 @@ pub fn settings_get(state: State<'_, SettingsState>) -> Result<SettingsPayload> 
     })
 }
 
+/// Polices à chasse fixe installées (`fc-list`), pour le choix de la police de l'éditeur.
+#[tauri::command]
+pub async fn monospace_fonts() -> Vec<String> {
+    let out = std::process::Command::new("fc-list")
+        .args([":spacing=mono", "family"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    monospace_families(&out)
+}
+
+/// Une famille par ligne (la première des alias séparés par des virgules), sans les
+/// polices de symboles ; triées, sans doublon.
+fn monospace_families(fc_list: &str) -> Vec<String> {
+    let mut fonts: Vec<String> = fc_list
+        .lines()
+        .filter_map(|l| l.split(',').next())
+        .map(|f| f.trim().replace('\\', ""))
+        .filter(|f| !f.is_empty() && !f.contains("Emoji") && !f.starts_with("MathJax"))
+        .collect();
+    fonts.sort_by_key(|f| f.to_lowercase());
+    fonts.dedup();
+    fonts
+}
+
 #[tauri::command]
 pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
     write(&settings)?;
@@ -880,6 +905,16 @@ pub fn layout_save(layout: serde_json::Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn monospace_families_from_fc_list() {
+        let out = "Noto Mono\nDejaVu Sans Mono,DejaVu Sans Mono Book\nMathJax_Vector\\-Bold\nNoto Color Emoji\nNoto Mono\nandale Mono\n";
+        assert_eq!(
+            monospace_families(out),
+            ["andale Mono", "DejaVu Sans Mono", "Noto Mono"]
+        );
+    }
+
     use super::*;
 
     #[test]
