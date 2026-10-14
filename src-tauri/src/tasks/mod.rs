@@ -26,6 +26,12 @@ use crate::orchestrator::Executor;
 
 /// Dossier des worktrees des agents, à la racine du projet.
 pub const WORKTREES_DIR: &str = ".agent-worktrees";
+
+/// Journal de suivi en direct des vérifications (sortie des gates, étapes) : `key` vaut
+/// `task-<id>` pour une tâche, `<graphe>-<nœud>` pour un nœud sans tâche.
+pub fn live_log(root: &Path, key: &str) -> PathBuf {
+    root.join(STATE_DIR).join("logs").join(format!("gates-{key}.log"))
+}
 /// Dossier d'état d'IDEuh dans le projet (base SQLite, gates…).
 pub const STATE_DIR: &str = ".ideuh";
 const BRANCH_PREFIX: &str = "agent/";

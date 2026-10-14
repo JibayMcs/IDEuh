@@ -2262,3 +2262,101 @@
 .cinema-panel > * {
   pointer-events: auto;
 }
+
+/* Vérifications d'un nœud (NodeChecks) : étapes, gates et sortie en direct. */
+.node-checks {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+}
+.checks-phase-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.checks-note {
+  margin: 2px 0 4px;
+  color: var(--text-dim);
+}
+.checks-note.warn {
+  color: var(--warning);
+}
+.checks-note pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  font: 11px var(--mono);
+}
+.checks-gate {
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  margin-bottom: 4px;
+}
+.checks-gate > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.checks-gate > summary::-webkit-details-marker {
+  display: none;
+}
+.checks-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  color: var(--git-added);
+}
+.checks-gate.failed .checks-icon {
+  color: var(--danger);
+}
+.checks-gate.running {
+  border-color: var(--accent);
+}
+.checks-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.checks-command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.checks-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.checks-output {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg);
+  font: 11px/1.45 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* Onglet Vérifications pendant qu'elles tournent : un point le signale. */
+.np-tabs button.np-live::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}

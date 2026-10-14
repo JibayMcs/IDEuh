@@ -398,18 +398,56 @@ impl Drop for SlotGuard<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Suivi en direct : journal d'un nœud (sortie des commandes et marqueurs d'étape)
+// ---------------------------------------------------------------------------
+
+/// Début d'une ligne de marqueur dans un journal de vérifications (séparateur d'enregistrement,
+/// absent des sorties de commandes), suivi d'un objet JSON.
+pub const LIVE_MARK: char = '\u{1e}';
+/// Au-delà, le journal repart de zéro au début de l'étape suivante.
+const LIVE_MAX: u64 = 2_000_000;
+
+/// Ajoute un marqueur au journal `live` : étape (`{"phase": …}`), début ou fin d'une gate.
+pub fn live_mark(live: Option<&Path>, mut mark: serde_json::Value) {
+    let Some(path) = live else { return };
+    mark["at"] = chrono::Utc::now().timestamp_millis().into();
+    let line = format!("\n{LIVE_MARK}{mark}\n");
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+}
+
+/// Nouvelle étape (vérifications, relecture, intégration…) dans le journal `live` ; un journal
+/// trop long repart de zéro.
+pub fn live_phase(live: Option<&Path>, phase: &str) {
+    let Some(path) = live else { return };
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LIVE_MAX) {
+        let _ = std::fs::write(path, "");
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    live_mark(live, serde_json::json!({ "phase": phase }));
+}
+
 /// Lance les gates actives dans `cwd`, dans l'ordre (toutes, même après un échec : le
-/// rapport est complet). `progress` reçoit le nom de la gate qui démarre.
+/// rapport est complet). `progress` reçoit le nom de la gate qui démarre ; `live`, s'il est
+/// donné, reçoit la sortie de chaque gate au fil de l'eau, entre ses marqueurs de début et de fin.
 pub fn run_all(
     cwd: &Path,
     gates: &[Gate],
     env: &[(String, String)],
     cancel: &Cancel,
+    live: Option<&Path>,
     mut progress: impl FnMut(&str),
 ) -> Result<Vec<GateResult>> {
     let mut results = Vec::new();
     for gate in gates.iter().filter(|g| g.enabled) {
         progress(&gate.name);
+        live_mark(live, serde_json::json!({ "start": gate.name, "command": gate.command }));
         let dir = if gate.dir.is_empty() {
             cwd.to_path_buf()
         } else {
@@ -430,6 +468,7 @@ pub fn run_all(
         let started = Instant::now();
         let finished = Run::new(&gate.name, Duration::from_secs(gate.timeout.max(1)))
             .cancel(cancel)
+            .tee(live)
             .finish(cmd);
         let duration_ms = started.elapsed().as_millis() as u64;
         let result = match finished {
@@ -450,7 +489,13 @@ pub fn run_all(
                 },
                 note: None,
             },
-            Err(e) if e.to_string() == "annulé" => return Err(e),
+            Err(e) if e.to_string() == "annulé" => {
+                live_mark(
+                    live,
+                    serde_json::json!({ "end": gate.name, "passed": false, "cancelled": true }),
+                );
+                return Err(e);
+            }
             Err(e) => GateResult {
                 name: gate.name.clone(),
                 command: gate.command.clone(),
@@ -463,6 +508,16 @@ pub fn run_all(
                 note: None,
             },
         };
+        live_mark(
+            live,
+            serde_json::json!({
+                "end": result.name,
+                "passed": result.passed,
+                "code": result.code,
+                "ms": result.duration_ms,
+                "error": (result.env_error && result.code.is_none()).then(|| result.output.clone()),
+            }),
+        );
         results.push(result);
     }
     Ok(results)
@@ -582,8 +637,30 @@ mod tests {
             Gate::new("ko", "echo cassé; exit 2", ""),
         ];
         let mut seen = Vec::new();
-        let results = run_all(&root, &gates, &[], &Cancel::new(), |n| seen.push(n.to_string())).unwrap();
+        let live = root.join("logs/gates-t.log");
+        live_phase(Some(&live), "verify");
+        let results = run_all(&root, &gates, &[], &Cancel::new(), Some(&live), |n| {
+            seen.push(n.to_string())
+        })
+        .unwrap();
         assert_eq!(seen, ["ok", "ko"]);
+        // Journal en direct : étape, puis chaque gate entre ses marqueurs, sortie comprise.
+        let log = std::fs::read_to_string(&live).unwrap();
+        let marks: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|l| l.strip_prefix(LIVE_MARK))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(marks[0]["phase"], "verify");
+        assert_eq!(
+            (marks[1]["start"].as_str(), marks[2]["end"].as_str()),
+            (Some("ok"), Some("ok"))
+        );
+        assert_eq!(
+            (marks[4]["end"].as_str(), marks[4]["passed"].as_bool()),
+            (Some("ko"), Some(false))
+        );
+        assert!(log.contains("bonjour\nerreur") && log.contains("cassé"), "{log}");
         assert!(results[0].passed && results[0].output == "bonjour\nerreur");
         assert!(!results[1].passed && results[1].code == Some(2));
         let md = report("Essai", &results);

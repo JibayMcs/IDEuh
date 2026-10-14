@@ -246,6 +246,7 @@ pub fn run() {
             scheduler::interact::graph_node_instruct,
             scheduler::graph_node_log,
             scheduler::graph_node_chat,
+            scheduler::graph_node_live,
             scheduler::graph_node_takeover,
             scheduler::graph_node_stop,
             turns::graph_stats_get,

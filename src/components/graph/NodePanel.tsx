@@ -21,6 +21,7 @@ import { askMainWindow } from "../../lib/nodeWindow";
 import { focusTask, openTaskSession } from "../../lib/tasks";
 import { isMainWindow } from "../../lib/windowRole";
 import AgentChat from "./AgentChat";
+import NodeChecks, { hasChecks } from "./NodeChecks";
 import { agentLabel, stateTone } from "./Canvas";
 import { KindIcon } from "./kinds";
 import NodeActions from "./NodeActions";
@@ -158,7 +159,11 @@ export default function NodePanel(props: {
   if (!mediaByGraph[props.graph]) void loadMedia(props.graph);
   /** Onglet affiché : un onglet sans objet pour ce nœud revient au détail. */
   const shown = (): PanelTab =>
-    (tab() === "chat" && !hasChat()) || (tab() === "media" && !media().length) ? "detail" : tab();
+    (tab() === "chat" && !hasChat()) ||
+    (tab() === "media" && !media().length) ||
+    (tab() === "checks" && !hasChecks(n()))
+      ? "detail"
+      : tab();
   createEffect(() => shown() === "media" && full() && markSeen(props.graph, n().id));
   const show = (which: PanelTab) => {
     setTab(which);
@@ -257,6 +262,9 @@ export default function NodePanel(props: {
           <Show when={hasChat()}>
             <button onClick={() => show("chat")}>{t("orchestrator.panel.chat")}</button>
           </Show>
+          <Show when={hasChecks(n())}>
+            <button onClick={() => show("checks")}>{t("orchestrator.panel.checks")}</button>
+          </Show>
           <Show when={media().length}>
             <button classList={{ "np-has-new": unseenCount(props.graph, n().id) > 0 }} onClick={() => show("media")}>
               <Camera /> {media().length}
@@ -273,7 +281,7 @@ export default function NodePanel(props: {
       </Show>
 
       <Show when={full()}>
-        <Show when={hasChat() || media().length}>
+        <Show when={hasChat() || hasChecks(n()) || media().length}>
           <div class="np-tabs">
             <button classList={{ on: shown() === "detail" }} onClick={() => setTab("detail")}>
               {t("orchestrator.panel.details")}
@@ -281,6 +289,17 @@ export default function NodePanel(props: {
             <Show when={hasChat()}>
               <button classList={{ on: shown() === "chat" }} onClick={() => setTab("chat")}>
                 {t("orchestrator.panel.chat")}
+              </button>
+            </Show>
+            <Show when={hasChecks(n())}>
+              <button
+                classList={{
+                  on: shown() === "checks",
+                  "np-live": ["verifying", "reviewing", "queued", "integrating"].includes(n().state),
+                }}
+                onClick={() => setTab("checks")}
+              >
+                {t("orchestrator.panel.checks")}
               </button>
             </Show>
             <Show when={media().length}>
@@ -295,6 +314,9 @@ export default function NodePanel(props: {
         </Show>
         <Show when={shown() === "chat"}>
           <AgentChat graph={props.graph} node={n()} />
+        </Show>
+        <Show when={shown() === "checks"}>
+          <NodeChecks graph={props.graph} node={n()} />
         </Show>
         <Show when={shown() === "media"}>
           <div class="np-media">

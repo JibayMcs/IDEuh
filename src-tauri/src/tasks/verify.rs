@@ -209,10 +209,25 @@ pub fn verify_with(
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
     let base = super::baseline::baseline_sha(root, &row.base_sha);
+    let live = super::live_log(root, &format!("task-{id}"));
+    gates::live_phase(Some(&live), "verify");
     let results = {
         let mut progress = progress;
-        let _slot = SLOTS.acquire_with(cfg.test_slots(), || progress(WAITING));
-        super::baseline::run_gates(root, Path::new(&task.cwd), &all, &vars, cfg, &cancel, &base, progress)
+        let _slot = SLOTS.acquire_with(cfg.test_slots(), || {
+            gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
+            progress(WAITING)
+        });
+        super::baseline::run_gates(
+            root,
+            Path::new(&task.cwd),
+            &all,
+            &vars,
+            cfg,
+            &cancel,
+            &base,
+            Some(&live),
+            progress,
+        )
     };
     RUNNING.lock().unwrap().remove(id);
     let results = results?;

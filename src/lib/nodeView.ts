@@ -170,7 +170,7 @@ export function setSectionOpen(id: string, open: boolean) {
   save();
 }
 
-export type PanelTab = "detail" | "chat" | "media";
+export type PanelTab = "detail" | "chat" | "checks" | "media";
 
 /** Onglet du panneau d'un nœud (la pastille des médias d'une carte ouvre « Médias »). */
 export const [panelTab, setPanelTab] = createRoot(() => createSignal<PanelTab>("detail"));

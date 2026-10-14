@@ -304,7 +304,8 @@
     "media_other": "Media ({count})",
     "dock": "Dock in the sidebar (\"Node\" panel)",
     "float": "Float the details next to the node",
-    "resize": "Resize (double-click: default size)"
+    "resize": "Resize (double-click: default size)",
+    "checks": "Checks"
   },
   "chat": {
     "goal": "Goal given to the agent",
@@ -405,5 +406,22 @@
   "landing": {
     "merged": "Merged into {target} (run {run}).",
     "abandoned": "Run {run}, where this work was integrated, was abandoned."
+  },
+  "checks": {
+    "empty": "No checks yet: they start once the agent has finished its work.",
+    "interrupted": "interrupted",
+    "code": "code {code}",
+    "phase": {
+      "verify": "Checks",
+      "repair": "Repair by the agent (see the conversation)",
+      "review": "Review by a second Claude",
+      "queue": "Integration queue",
+      "integrate": "Integration into {branch}",
+      "shell": "Command"
+    },
+    "note": {
+      "waiting": "Waiting for a slot in the checks queue…",
+      "conflict": "Merge conflict in the run branch:"
+    }
   }
 }
