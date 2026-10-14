@@ -97,16 +97,6 @@ function NodeCard(props: {
         <span class="graph-node-id">{n().id}</span>
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
         <Show when={nodeTimer(n(), true)}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
-        <Show when={nodeUsage(props.graph, n().id)}>
-          {(u) => (
-            <span
-              class={`graph-node-res level-${loadLevel(u().cpu / Math.max(1, system()?.cores.length ?? 1))}`}
-              title={t("system.nodeHint", { count: u().procs, main: u().main })}
-            >
-              <Cpu size={11} /> {Math.round(u().cpu)} % · {formatBytes(u().mem)}
-            </span>
-          )}
-        </Show>
         <Show when={media()}>
           <button
             class="graph-node-media"
@@ -163,6 +153,20 @@ function NodeCard(props: {
           <span class="chip" title={t("orchestrator.card.attempts")}>
             <Retry size={11} /> {n().attempts}
           </span>
+        </Show>
+        {/* Ressources du nœud : dans le pied, où il y a la place (l'en-tête est déjà plein). */}
+        <Show when={nodeUsage(props.graph, n().id)}>
+          {(u) => (
+            <span
+              class={`graph-node-res level-${loadLevel(u().cpu / Math.max(1, system()?.cores.length ?? 1))}`}
+              title={t("system.nodeHint", { count: u().procs, main: u().main })}
+            >
+              <Cpu size={11} />
+              <span class="graph-node-res-text">
+                {Math.round(u().cpu)} % · {formatBytes(u().mem)}
+              </span>
+            </span>
+          )}
         </Show>
       </div>
       <NodeProgress node={n()} />
@@ -244,7 +248,7 @@ export default function Canvas(props: {
         depends: n.depends,
         x: n.x,
         y: n.y,
-        ...nodeSize(props.graphId, n.id, n.title),
+        ...nodeSize(props.graphId, n.id, n.title, ACTIVE_STATES.includes(n.state)),
       })),
       dir: look().dir,
       spacing: look().spacing,
@@ -384,7 +388,7 @@ export default function Canvas(props: {
     const s = sizing();
     if (s && s.id === id) return { w: s.w, h: s.h };
     const n = byId().get(id);
-    return n ? nodeSize(props.graphId, id, n.title) : { w: NODE_W, h: NODE_H };
+    return n ? nodeSize(props.graphId, id, n.title, ACTIVE_STATES.includes(n.state)) : { w: NODE_W, h: NODE_H };
   };
 
   // Vue animée : le zoom et le centrage glissent vers leur cible au lieu de sauter.
