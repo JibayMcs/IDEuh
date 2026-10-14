@@ -49,6 +49,7 @@ const planned = (id: number, nodes: GraphNode[], status: Graph["status"] = "draf
     message: null,
     nodes,
     dismissed: [],
+    landing: null,
   },
   errors: [],
 });

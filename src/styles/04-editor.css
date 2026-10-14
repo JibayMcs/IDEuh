@@ -76,6 +76,11 @@
   border-bottom: 1px solid var(--warn-border);
   font-size: 12px;
 }
+/* Travail arrivé à destination (graphe fusionné) : rien à faire. */
+.banner.banner-ok {
+  background: color-mix(in srgb, var(--git-added) 12%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--git-added) 35%, transparent);
+}
 .banner button {
   padding: 2px 10px;
 }

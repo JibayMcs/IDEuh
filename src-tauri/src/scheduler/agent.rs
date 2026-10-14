@@ -901,6 +901,7 @@ mod tests {
             created_at: 0,
             message: None,
             dismissed: vec![],
+            landing: None,
             nodes: vec![ex, mid, leaf.clone()],
         };
         assert_eq!(explorations(&graph, &leaf), [("ex".to_string(), "rapport".to_string())]);

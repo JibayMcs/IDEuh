@@ -152,7 +152,10 @@
       "conflict": "conflict",
       "failed": "failed",
       "blocked": "blocking review"
-    }
+    },
+    "markMerged": "Already merged",
+    "markMergedHint": "The run was merged into {target} outside IDEuh (git, another tool): close it as merged, without merging anything.",
+    "markMergedConfirm": "Close run {branch} as already merged into {target}? Nothing is merged; its branch and worktree are removed."
   },
   "graphBusy": "\"{title}\" is driven by the orchestrator, which is working on it: its session can be opened once the node stops (following its changes)."
 }

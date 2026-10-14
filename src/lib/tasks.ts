@@ -513,6 +513,21 @@ export async function abandonRun() {
   await refreshTasks();
 }
 
+/** Run déjà fusionné hors d'IDEuh (sans que ce soit détectable) : clos comme fusionné. */
+export async function markRunMerged() {
+  const root = state.project?.root;
+  const run = state.run;
+  if (!root || !run) return;
+  const ok = await ask(t("tasks.run.markMergedConfirm", { branch: run.branch, target: run.target }), {
+    title: t("tasks.run.title"),
+    okLabel: t("tasks.run.markMerged"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+  if (!ok) return;
+  await api.runMarkMerged(root).catch(reportError);
+  await refreshTasks();
+}
+
 /** Diff d'un fichier du run : base du run / worktree du run. */
 export function openRunDiff(path: string, oldPath?: string | null) {
   const run = state.run;
