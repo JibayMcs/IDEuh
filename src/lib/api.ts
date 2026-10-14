@@ -541,8 +541,12 @@ export interface ProcUsage {
 }
 
 export interface NodeUsage {
+  /** Projet du graphe : les nœuds de tous les projets ouverts sont relevés. */
+  root: string;
   graphId: number;
+  graphTitle: string;
   nodeId: string;
+  nodeTitle: string;
   cpu: number;
   mem: number;
   procs: number;

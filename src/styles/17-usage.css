@@ -178,3 +178,15 @@
 .sys-node:hover {
   background: var(--bg-hover);
 }
+
+/* Nœuds en cours, groupés par projet (projet de l'onglet en premier). */
+.sys-project {
+  padding: 4px 10px 1px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sys-project.here {
+  color: var(--accent);
+}
