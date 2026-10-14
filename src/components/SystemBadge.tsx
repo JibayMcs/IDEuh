@@ -5,6 +5,9 @@ import { dismissOnOutside } from "../lib/popover";
 import { graphs, openGraph, setSelection } from "../lib/orchestrator";
 import { loadLevel, system, watchSystem } from "../lib/sysmon";
 import { Cpu, Memory } from "./Icon";
+import type { NodeUsage } from "../lib/api";
+import { activateTab, tabsInfo } from "../lib/projectTabs";
+import { state } from "../lib/store";
 
 function Bar(props: { percent: number; small?: boolean }) {
   return (
@@ -37,8 +40,28 @@ export default function SystemBadge() {
     const s = system();
     return s && s.memTotal ? (s.memUsed * 100) / s.memTotal : 0;
   };
-  const nodeTitle = (graph: number, node: string) =>
-    graphs[graph]?.graph.nodes.find((n) => n.id === node)?.title ?? node;
+  /** Nœuds en cours par projet : celui de l'onglet d'abord, puis les autres projets ouverts. */
+  const byProject = () => {
+    const here = state.project?.root;
+    const groups = new Map<string, NodeUsage[]>();
+    for (const n of [...(system()?.nodes ?? [])].sort((a, b) => b.cpu - a.cpu)) {
+      groups.set(n.root, [...(groups.get(n.root) ?? []), n]);
+    }
+    return [...groups].sort(([a], [b]) => Number(b === here) - Number(a === here));
+  };
+  const projectName = (root: string) => root.split("/").filter(Boolean).pop() ?? root;
+  /** Nœud d'un autre projet : son onglet est activé (le graphe s'ouvre depuis cet onglet). */
+  const showNode = (n: NodeUsage) => {
+    if (n.root !== state.project?.root) {
+      const tab = tabsInfo().tabs.find((x) => x.root === n.root);
+      if (tab) activateTab(tab.label);
+      setOpen(false);
+      return;
+    }
+    openGraph(n.graphId);
+    setSelection(n.graphId, n.nodeId);
+    setOpen(false);
+  };
 
   return (
     <div class="usage-wrap" ref={el}>
@@ -105,23 +128,31 @@ export default function SystemBadge() {
             </div>
             <Show when={s().nodes.length}>
               <div class="menu-label">{t("system.nodes")}</div>
-              <For each={[...s().nodes].sort((a, b) => b.cpu - a.cpu)}>
-                {(n) => (
-                  <div
-                    class="sys-proc sys-node"
-                    title={t("system.nodeHint", { count: n.procs, main: n.main })}
-                    onClick={() => {
-                      openGraph(n.graphId);
-                      setSelection(n.graphId, n.nodeId);
-                      setOpen(false);
-                    }}
-                  >
-                    <span class="sys-proc-name">
-                      {n.nodeId} · {nodeTitle(n.graphId, n.nodeId)}
-                    </span>
-                    <span class="sys-num">{pct(n.cpu)}</span>
-                    <span class="sys-num">{formatBytes(n.mem)}</span>
-                  </div>
+              <For each={byProject()}>
+                {([root, nodes]) => (
+                  <>
+                    <div class="sys-project" classList={{ here: root === state.project?.root }} title={root}>
+                      {projectName(root)}
+                    </div>
+                    <For each={nodes}>
+                      {(n) => (
+                        <div
+                          class="sys-proc sys-node"
+                          title={`${n.graphTitle}\n${t("system.nodeHint", { count: n.procs, main: n.main })}`}
+                          onClick={() => showNode(n)}
+                        >
+                          <span class="sys-proc-name">
+                            {n.nodeId} ·{" "}
+                            {n.nodeTitle ||
+                              graphs[n.graphId]?.graph.nodes.find((x) => x.id === n.nodeId)?.title ||
+                              n.nodeId}
+                          </span>
+                          <span class="sys-num">{pct(n.cpu)}</span>
+                          <span class="sys-num">{formatBytes(n.mem)}</span>
+                        </div>
+                      )}
+                    </For>
+                  </>
                 )}
               </For>
             </Show>

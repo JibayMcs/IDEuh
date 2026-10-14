@@ -37,7 +37,7 @@ export function watchSystem(): () => void {
 
 /** Part d'un nœud en cours (processus dans son worktree), s'il consomme quelque chose. */
 export const nodeUsage = (graph: number, node: string): NodeUsage | undefined =>
-  system()?.nodes.find((n) => n.graphId === graph && n.nodeId === node);
+  system()?.nodes.find((n) => n.root === state.project?.root && n.graphId === graph && n.nodeId === node);
 
 /** Niveau d'une charge en pourcentage, pour la couleur des barres. */
 export const loadLevel = (percent: number) => (percent >= 85 ? "high" : percent >= 60 ? "mid" : "low");

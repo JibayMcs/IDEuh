@@ -32,8 +32,12 @@ pub struct ProcUsage {
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeUsage {
+    /// Projet du graphe (tous les projets ouverts sont relevés).
+    pub root: String,
     pub graph_id: i64,
+    pub graph_title: String,
     pub node_id: String,
+    pub node_title: String,
     pub cpu: f32,
     pub mem: u64,
     pub procs: usize,
@@ -54,7 +58,7 @@ pub struct SystemStats {
     pub load: [f32; 3],
     /// Processus les plus gourmands en processeur.
     pub top: Vec<ProcUsage>,
-    /// Part de chaque nœud en cours des graphes du projet demandé.
+    /// Part de chaque nœud en cours des graphes des projets ouverts.
     pub nodes: Vec<NodeUsage>,
 }
 
@@ -213,9 +217,20 @@ fn sample() -> Arc<Sample> {
     take_sample()
 }
 
+/// Nœud en cours et son dossier de travail.
+#[derive(Debug, Clone)]
+struct NodeDir {
+    dir: PathBuf,
+    root: String,
+    graph: i64,
+    graph_title: String,
+    node: String,
+    title: String,
+}
+
 /// Dossiers de travail des nœuds en cours des graphes d'un projet : worktree de la tâche d'un
 /// agent, worktree du run pour une vérification, des tests ou une commande.
-fn node_dirs(root: &Path) -> Vec<(PathBuf, i64, String)> {
+fn node_dirs(root: &Path) -> Vec<NodeDir> {
     let Ok(db) = crate::tasks::open_db(root) else {
         return vec![];
     };
@@ -224,14 +239,15 @@ fn node_dirs(root: &Path) -> Vec<(PathBuf, i64, String)> {
         .map(|s| format!("'{s}'"))
         .collect();
     let sql = format!(
-        "SELECT n.graph_id, n.node_id, t.slug, n.spec FROM graph_nodes n
+        "SELECT n.graph_id, n.node_id, t.slug, n.spec, g.title FROM graph_nodes n
          JOIN graphs g ON g.id = n.graph_id LEFT JOIN tasks t ON t.id = n.task_id
          WHERE g.status IN ('running', 'paused') AND n.state IN ({})",
         active.join(", ")
     );
     let Ok(mut stmt) = db.prepare(&sql) else { return vec![] };
-    let rows: Vec<(i64, String, Option<String>, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(i64, String, Option<String>, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map(|it| it.flatten().collect())
         .unwrap_or_default();
     let run = crate::integration::run_info(root)
@@ -239,35 +255,52 @@ fn node_dirs(root: &Path) -> Vec<(PathBuf, i64, String)> {
         .flatten()
         .map(|r| PathBuf::from(r.worktree));
     rows.into_iter()
-        .filter_map(|(graph, node, slug, spec)| {
+        .filter_map(|(graph, node, slug, spec, graph_title)| {
             let agent = spec.contains("\"kind\":\"agent\"");
             let dir = match slug {
                 Some(s) if agent => root.join(crate::tasks::WORKTREES_DIR).join(s),
                 _ => run.clone()?,
             };
-            Some((dir, graph, node))
+            let title = serde_json::from_str::<serde_json::Value>(&spec)
+                .ok()
+                .and_then(|v| v["title"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            Some(NodeDir {
+                dir,
+                root: root.to_string_lossy().into_owned(),
+                graph,
+                graph_title,
+                node,
+                title,
+            })
         })
         .collect()
 }
 
-fn node_usage(procs: &[ProcUsage], dirs: &[(PathBuf, i64, String)]) -> Vec<NodeUsage> {
+fn node_usage(procs: &[ProcUsage], dirs: &[NodeDir]) -> Vec<NodeUsage> {
     let mut out: Vec<NodeUsage> = Vec::new();
     for p in procs {
         let Some(cwd) = &p.cwd else { continue };
         // Le dossier le plus précis l'emporte (un worktree de tâche plutôt que la racine).
-        let Some((_, graph, node)) = dirs
+        let Some(d) = dirs
             .iter()
-            .filter(|(d, _, _)| cwd.starts_with(d))
-            .max_by_key(|(d, _, _)| d.as_os_str().len())
+            .filter(|d| cwd.starts_with(&d.dir))
+            .max_by_key(|d| d.dir.as_os_str().len())
         else {
             continue;
         };
-        let i = match out.iter().position(|u| u.graph_id == *graph && &u.node_id == node) {
+        let i = match out
+            .iter()
+            .position(|u| u.root == d.root && u.graph_id == d.graph && u.node_id == d.node)
+        {
             Some(i) => i,
             None => {
                 out.push(NodeUsage {
-                    graph_id: *graph,
-                    node_id: node.clone(),
+                    root: d.root.clone(),
+                    graph_id: d.graph,
+                    graph_title: d.graph_title.clone(),
+                    node_id: d.node.clone(),
+                    node_title: d.title.clone(),
                     ..Default::default()
                 });
                 out.len() - 1
@@ -284,21 +317,23 @@ fn node_usage(procs: &[ProcUsage], dirs: &[(PathBuf, i64, String)]) -> Vec<NodeU
     out
 }
 
-/// Ressources de la machine ; `root` : avec la part des nœuds en cours de ce projet.
+/// Ressources de la machine, avec la part des nœuds en cours des graphes de tous les projets
+/// ouverts (`root`, le projet de l'appelant, compris même s'il n'a pas d'onglet).
 #[tauri::command]
 pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<SystemStats> {
-    let root = match root {
-        Some(r) => Some(crate::guard::check(&app, &r)?),
-        None => None,
-    };
+    let mut roots = crate::tabs::roots(&app);
+    if let Some(r) = root {
+        let r = crate::guard::check(&app, &r)?;
+        if !roots.contains(&r) {
+            roots.push(r);
+        }
+    }
     blocking(move || {
         let s = sample();
         let mut stats = s.stats.clone();
-        if let Some(root) = root {
-            let dirs = node_dirs(&root);
-            if !dirs.is_empty() {
-                stats.nodes = node_usage(&s.procs, &dirs);
-            }
+        let dirs: Vec<NodeDir> = roots.iter().flat_map(|r| node_dirs(r)).collect();
+        if !dirs.is_empty() {
+            stats.nodes = node_usage(&s.procs, &dirs);
         }
         Ok(stats)
     })
@@ -348,12 +383,34 @@ mod tests {
             p(2, "/r/.agent-worktrees/a", 150.0),
             p(3, "/r", 10.0),
         ];
-        let dirs = [(PathBuf::from("/r/.agent-worktrees/a"), 1, "t1".to_string())];
+        let dir = |root: &str, path: &str, node: &str| NodeDir {
+            dir: PathBuf::from(path),
+            root: root.into(),
+            graph: 1,
+            graph_title: "G".into(),
+            node: node.into(),
+            title: format!("Tâche {node}"),
+        };
+        // Deux projets : chaque processus compte pour le sien.
+        let procs = [
+            procs[0].clone(),
+            procs[1].clone(),
+            procs[2].clone(),
+            p(4, "/q/.agent-worktrees/b", 30.0),
+        ];
+        let dirs = [
+            dir("/r", "/r/.agent-worktrees/a", "t1"),
+            dir("/q", "/q/.agent-worktrees/b", "t1"),
+        ];
         let u = node_usage(&procs, &dirs);
-        assert_eq!(u.len(), 1);
+        assert_eq!(u.len(), 2);
         assert_eq!(
-            (u[0].cpu, u[0].mem, u[0].procs, u[0].main.as_str()),
-            (200.0, 20, 2, "p2")
+            (u[0].root.as_str(), u[0].cpu, u[0].mem, u[0].procs, u[0].main.as_str()),
+            ("/r", 200.0, 20, 2, "p2")
+        );
+        assert_eq!(
+            (u[1].root.as_str(), u[1].node_title.as_str(), u[1].procs),
+            ("/q", "Tâche t1", 1)
         );
     }
 
