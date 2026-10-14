@@ -223,8 +223,11 @@
 .version-menu {
   position: absolute;
   top: calc(100% + 6px);
+  /* Calé à droite du bouton (la règle commune .menu l'ancre à gauche). */
+  left: auto;
   right: 0;
   width: 380px;
+  max-width: 90vw;
   z-index: 50;
 }
 .version-notes {
