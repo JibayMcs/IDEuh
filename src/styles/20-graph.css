@@ -225,15 +225,15 @@
   overflow: visible;
   pointer-events: none;
 }
+/* Transparence par la couleur, jamais par `opacity` : sous WebKitGTK (rendu logiciel), une
+   opacité isole chaque lien dans un calque à repeindre, et le pan en souffre (mesuré). */
 .graph-edges path {
   fill: none;
-  stroke: var(--text-dim);
+  stroke: color-mix(in srgb, var(--text-dim) 55%, transparent);
   stroke-width: 1.5;
-  opacity: 0.55;
 }
 .graph-edges path.done {
-  stroke: var(--git-added);
-  opacity: 0.9;
+  stroke: color-mix(in srgb, var(--git-added) 90%, transparent);
 }
 .graph-slot {
   position: absolute;
@@ -249,7 +249,8 @@
   border-left: 3px solid var(--border-soft);
   border-radius: 6px;
   background: var(--bg-panel);
-  box-shadow: 0 2px 8px var(--shadow);
+  /* Ombre sans flou : une ombre floue par carte double le coût de chaque image du pan. */
+  box-shadow: 0 2px 0 var(--shadow);
   cursor: pointer;
   overflow: hidden;
 }
@@ -821,27 +822,29 @@
   padding: 6px 10px 8px;
   height: 100%;
 }
+/* Halos en anneaux nets plutôt que flous (même raison que l'ombre des cartes). */
 .graph-node.tone-run {
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent),
-    0 4px 16px color-mix(in srgb, var(--accent) 22%, var(--shadow));
+    0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .graph-node.tone-wait {
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--warning) 40%, transparent),
-    0 4px 16px color-mix(in srgb, var(--warning) 22%, var(--shadow));
-  /* Halo animé (flou, coûteux à repeindre) le temps d'être vu, puis fixe. */
+    0 0 0 4px color-mix(in srgb, var(--warning) 12%, transparent);
+  /* Halo animé le temps d'être vu, puis fixe. */
   animation: node-call 2.4s ease-in-out 4;
 }
 @keyframes node-call {
   50% {
     box-shadow:
       0 0 0 3px color-mix(in srgb, var(--warning) 45%, transparent),
-      0 4px 16px color-mix(in srgb, var(--warning) 30%, var(--shadow));
+      0 0 0 7px color-mix(in srgb, var(--warning) 14%, transparent);
   }
 }
+/* Atténué par la couleur (une opacité ferait un calque par carte terminée). */
 .graph-node.state-merged {
-  opacity: 0.85;
+  color: color-mix(in srgb, var(--text) 82%, var(--bg-panel));
 }
 .graph-node.selected {
   outline: 2px solid var(--tone, var(--accent));
@@ -973,8 +976,7 @@
 
 /* Liens : le travail en cours « coule » vers ses dépendants */
 .graph-edges path.flowing {
-  stroke: var(--accent);
-  opacity: 0.9;
+  stroke: color-mix(in srgb, var(--accent) 90%, transparent);
   stroke-dasharray: 6 5;
   /* Un cran par pixel de décalage : même rendu, cinq fois moins de repeintes du canevas. */
   animation: edge-flow 0.9s steps(11) infinite;
@@ -1837,10 +1839,9 @@
 /* Fichiers partagés entre nœuds (verrous incompatibles) : jamais en même temps. */
 .graph-edges .file-link {
   fill: none;
-  stroke: var(--warning);
+  stroke: color-mix(in srgb, var(--warning) 75%, transparent);
   stroke-width: 1.5;
   stroke-dasharray: 5 4;
-  opacity: 0.75;
 }
 .file-link-label {
   position: absolute;
