@@ -17,6 +17,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Historique complet : les notes de version partent du tag précédent.
+          fetch-depth: 0
 
       - name: Version
         id: version
@@ -87,6 +90,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Notes : les commits depuis la version précédente (sans ceux de numéro de version),
+          # affichées par IDEuh quand il propose la mise à jour.
+          PREV=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          git log --no-merges --pretty='- %s' ${PREV:+$PREV..}"$GITHUB_REF_NAME" | grep -v '^- Version ' > notes.md || true
+          cat notes.md
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "IDEuh ${{ steps.version.outputs.version }}" \
-            --generate-notes
+            --notes-file notes.md
