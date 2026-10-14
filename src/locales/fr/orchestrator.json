@@ -312,7 +312,8 @@
     "empty": "Pas encore de conversation : l'agent n'a pas démarré.",
     "turn": "Nouveau tour · {model}",
     "done": "Fin du tour",
-    "failed": "Tour en échec"
+    "failed": "Tour en échec",
+    "older": "Afficher les messages précédents ({count} masqués)"
   },
   "media": {
     "title": "Sortie",

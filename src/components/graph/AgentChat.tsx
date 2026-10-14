@@ -1,4 +1,4 @@
-import { createEffect, For, Match, on, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js";
 import { createStore, reconcile, unwrap } from "solid-js/store";
 import { api, type ChatEntry, type GraphNode } from "../../lib/api";
 import { t } from "../../lib/i18n";
@@ -10,6 +10,9 @@ import { formatCost } from "../../lib/format";
 
 /** Messages gardés dans le fil (comme `CHAT_LIMIT` côté cœur). */
 const CHAT_LIMIT = 600;
+/** Messages dessinés à l'ouverture, puis par « plus anciens » : tout dessiner (Markdown
+ *  compris) retardait l'apparition du panneau. */
+const SHOWN_STEP = 80;
 
 /**
  * Conversation réelle de l'agent d'un nœud : ses messages, chaque outil appelé (paramètres et
@@ -21,6 +24,9 @@ export default function AgentChat(props: { graph: number; node: GraphNode }) {
   // regroupées, et entrées mises à jour sur place (`reconcile`) au lieu de tout reconstruire
   // (Markdown réanalysé, blocs dépliés refermés).
   const [chat, setChat] = createStore<{ entries: ChatEntry[] }>({ entries: [] });
+  const [shown, setShown] = createSignal(SHOWN_STEP);
+  const visible = () => chat.entries.slice(-shown());
+  const hidden = () => Math.max(0, chat.entries.length - shown());
   let timer: number | undefined;
   let request = 0;
   // Fin du fil à redemander : depuis le premier outil encore sans résultat parmi les derniers
@@ -49,8 +55,10 @@ export default function AgentChat(props: { graph: number; node: GraphNode }) {
           setChat("entries", fresh ? merged : reconcile(merged, { key: "seq", merge: true }));
         };
         // Changement de nœud : tout de suite ; activité de l'agent : regroupée.
-        if (!previous || previous[0] !== id) void load(true);
-        else timer = window.setTimeout(() => void load(false), 400);
+        if (!previous || previous[0] !== id) {
+          setShown(SHOWN_STEP);
+          void load(true);
+        } else timer = window.setTimeout(() => void load(false), 400);
       },
     ),
   );
@@ -74,7 +82,12 @@ export default function AgentChat(props: { graph: number; node: GraphNode }) {
         <ChatText text={props.node.goal} />
       </details>
       <Show when={chat.entries.length} fallback={<div class="tree-dim chat-empty">{t("orchestrator.chat.empty")}</div>}>
-        <For each={chat.entries}>
+        <Show when={hidden()}>
+          <button class="chat-older" onClick={() => setShown(shown() + SHOWN_STEP * 2)}>
+            {t("orchestrator.chat.older", { count: hidden() })}
+          </button>
+        </Show>
+        <For each={visible()}>
           {(e) => (
             <Switch>
               <Match when={e.kind === "start"}>

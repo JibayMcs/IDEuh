@@ -312,7 +312,8 @@
     "empty": "No conversation yet: the agent hasn't started.",
     "turn": "New turn · {model}",
     "done": "End of turn",
-    "failed": "Turn failed"
+    "failed": "Turn failed",
+    "older": "Show earlier messages ({count} hidden)"
   },
   "media": {
     "title": "Output",

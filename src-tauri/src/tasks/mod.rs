@@ -440,19 +440,29 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
         .query_map([], read_row)
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?;
+    // Dépôt ouvert une fois pour toute la liste (une ouverture par tâche coûtait cher).
+    let repo = Repository::open(&workdir).ok();
     Ok(rows
         .iter()
-        .map(|row| task_info(&db, root, (&workdir, &sub), row, true))
+        .map(|row| task_info(&db, root, (&workdir, &sub), row, repo.as_ref()))
         .collect())
 }
 
 /// État complet d'une tâche, recalculé (pour décider d'une action).
 pub(crate) fn info(db: &Connection, root: &Path, paths: (&Path, &Path), row: &TaskRow) -> TaskInfo {
-    task_info(db, root, paths, row, false)
+    task_info(db, root, paths, row, None)
 }
 
-/// `cached` : l'état du worktree peut venir du cache (liste affichée, voir storage.rs).
-fn task_info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: &TaskRow, cached: bool) -> TaskInfo {
+/// `listed` : dépôt déjà ouvert pour une liste affichée, dont l'état des worktrees peut venir
+/// du cache (voir storage.rs) ; sans lui, tout est recalculé (pour décider d'une action).
+fn task_info(
+    db: &Connection,
+    root: &Path,
+    (workdir, sub): (&Path, &Path),
+    row: &TaskRow,
+    listed: Option<&Repository>,
+) -> TaskInfo {
+    let cached = listed.is_some();
     let worktree = root.join(WORKTREES_DIR).join(&row.slug);
     // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
     // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
@@ -467,7 +477,12 @@ fn task_info(db: &Connection, root: &Path, (workdir, sub): (&Path, &Path), row: 
         uncommitted,
         fingerprint: print,
     } = storage::worktree_state(root, &worktree, cached);
-    if let (Ok(repo), Ok(base)) = (Repository::open(workdir), Oid::from_str(&row.base_sha))
+    let opened = if listed.is_none() {
+        Repository::open(workdir).ok()
+    } else {
+        None
+    };
+    if let (Some(repo), Ok(base)) = (listed.or(opened.as_ref()), Oid::from_str(&row.base_sha))
         && let Some(tip) = repo
             .find_branch(&branch, BranchType::Local)
             .ok()

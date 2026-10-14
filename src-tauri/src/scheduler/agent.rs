@@ -640,7 +640,7 @@ pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec
 
 /// Un message de la conversation d'un agent : ce qu'il dit, chaque outil appelé (paramètres
 /// et résultat), fins de tour et erreurs.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatEntry {
     /// Rang dans toute la conversation : identifiant stable d'un rechargement à l'autre.
@@ -691,103 +691,151 @@ pub(crate) fn tool_output(content: &serde_json::Value) -> String {
 /// ne redemande que la fin du fil (nouveaux messages, résultats d'outils en attente).
 pub fn node_chat(root: &Path, graph: i64, node: &str, limit: usize, since: usize) -> Result<Vec<ChatEntry>> {
     let path = logs_dir(root).join(format!("graph-{graph}-{node}.jsonl"));
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(len) = std::fs::metadata(&path).map(|m| m.len()) else {
         return Ok(vec![]);
     };
-    Ok(chat_entries(&text, limit, since))
+    // Journal déjà lu : seules les lignes ajoutées depuis sont analysées (un journal d'agent
+    // dépasse vite 20 Mo, et il est relu à chaque action de l'agent).
+    let mut cache = CHATS.lock().unwrap();
+    let mut log = cache.remove(&path).filter(|l| l.offset <= len).unwrap_or_default();
+    if log.offset < len {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&path)?;
+        f.seek(SeekFrom::Start(log.offset))?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        // Dernière ligne peut-être encore en cours d'écriture : gardée pour la prochaine fois.
+        let complete = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        log.feed(&String::from_utf8_lossy(&buf[..complete]));
+        log.offset += complete as u64;
+    }
+    let out = log.select(limit, since);
+    if cache.len() >= CHATS_KEPT {
+        cache.clear();
+    }
+    cache.insert(path, log);
+    Ok(out)
 }
 
-fn chat_entries(text: &str, limit: usize, since: usize) -> Vec<ChatEntry> {
-    let entry = |kind: &str, text: String| ChatEntry {
-        seq: 0,
-        kind: kind.into(),
-        text,
-        tool: None,
-        input: None,
-        output: None,
-        failed: false,
-        cost_usd: None,
-    };
-    let mut out: Vec<ChatEntry> = Vec::new();
-    // Appel d'outil → position de son message, pour y ranger le résultat.
-    let mut calls: HashMap<String, usize> = HashMap::new();
-    for v in text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-    {
-        match (v["type"].as_str().unwrap_or(""), v["subtype"].as_str()) {
-            ("system", Some("init")) => out.push(entry(
-                "start",
-                v["model"].as_str().map(str::to_string).unwrap_or_default(),
-            )),
-            ("assistant", _) => {
-                for item in v["message"]["content"].as_array().into_iter().flatten() {
-                    match item["type"].as_str() {
-                        Some("text") => {
-                            let t = item["text"].as_str().unwrap_or("").trim();
-                            if !t.is_empty() {
-                                out.push(entry("assistant", clip(t)));
+/// Journaux de conversation gardés analysés (les nœuds regardés récemment).
+const CHATS_KEPT: usize = 12;
+static CHATS: std::sync::LazyLock<Mutex<HashMap<PathBuf, ChatLog>>> = std::sync::LazyLock::new(Default::default);
+
+/// Conversation analysée jusqu'à `offset` octets du journal.
+#[derive(Default)]
+struct ChatLog {
+    offset: u64,
+    out: Vec<ChatEntry>,
+    /// Appel d'outil → position de son message, pour y ranger le résultat.
+    calls: HashMap<String, usize>,
+}
+
+impl ChatLog {
+    fn feed(&mut self, text: &str) {
+        let entry = |kind: &str, text: String| ChatEntry {
+            seq: 0,
+            kind: kind.into(),
+            text,
+            tool: None,
+            input: None,
+            output: None,
+            failed: false,
+            cost_usd: None,
+        };
+        let out = &mut self.out;
+        let calls = &mut self.calls;
+        for v in text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        {
+            let start = out.len();
+            {
+                match (v["type"].as_str().unwrap_or(""), v["subtype"].as_str()) {
+                    ("system", Some("init")) => out.push(entry(
+                        "start",
+                        v["model"].as_str().map(str::to_string).unwrap_or_default(),
+                    )),
+                    ("assistant", _) => {
+                        for item in v["message"]["content"].as_array().into_iter().flatten() {
+                            match item["type"].as_str() {
+                                Some("text") => {
+                                    let t = item["text"].as_str().unwrap_or("").trim();
+                                    if !t.is_empty() {
+                                        out.push(entry("assistant", clip(t)));
+                                    }
+                                }
+                                Some("tool_use") => {
+                                    if let Some(id) = item["id"].as_str() {
+                                        calls.insert(id.to_string(), out.len());
+                                    }
+                                    out.push(ChatEntry {
+                                        tool: item["name"].as_str().map(str::to_string),
+                                        input: serde_json::to_string_pretty(&item["input"]).ok().map(|s| clip(&s)),
+                                        ..entry("tool", executors::describe_tool(item).unwrap_or_default())
+                                    });
+                                }
+                                _ => {}
                             }
                         }
-                        Some("tool_use") => {
-                            if let Some(id) = item["id"].as_str() {
-                                calls.insert(id.to_string(), out.len());
+                    }
+                    ("user", _) => {
+                        for item in v["message"]["content"].as_array().into_iter().flatten() {
+                            if item["type"] != "tool_result" {
+                                continue;
                             }
-                            out.push(ChatEntry {
-                                tool: item["name"].as_str().map(str::to_string),
-                                input: serde_json::to_string_pretty(&item["input"]).ok().map(|s| clip(&s)),
-                                ..entry("tool", executors::describe_tool(item).unwrap_or_default())
-                            });
+                            let at = item["tool_use_id"].as_str().and_then(|id| calls.get(id)).copied();
+                            if let Some(e) = at.and_then(|i| out.get_mut(i)) {
+                                e.output = Some(clip(tool_output(&item["content"]).trim()));
+                                e.failed = item["is_error"].as_bool() == Some(true);
+                            }
                         }
-                        _ => {}
                     }
+                    ("result", _) => {
+                        let failed = v["is_error"].as_bool() == Some(true);
+                        let mut text = v["result"].as_str().map(clip).unwrap_or_default();
+                        // Le message final répète d'ordinaire la dernière réponse : pas deux fois.
+                        if out
+                            .iter()
+                            .rev()
+                            .find(|e| e.kind == "assistant")
+                            .is_some_and(|e| e.text == text.trim())
+                        {
+                            text.clear();
+                        }
+                        let mut e = entry(if failed { "error" } else { "result" }, text);
+                        e.output = Some(format!("{} échange(s)", v["num_turns"].as_u64().unwrap_or(0)));
+                        e.cost_usd = v["total_cost_usd"].as_f64();
+                        e.failed = failed;
+                        out.push(e);
+                    }
+                    // Codex : étapes résumées.
+                    _ => out.extend(executors::log_entries(&v).into_iter().map(|l| {
+                        let kind = match l.kind.as_str() {
+                            "text" => "assistant",
+                            k => k,
+                        };
+                        entry(kind, l.text)
+                    })),
                 }
             }
-            ("user", _) => {
-                for item in v["message"]["content"].as_array().into_iter().flatten() {
-                    if item["type"] != "tool_result" {
-                        continue;
-                    }
-                    let at = item["tool_use_id"].as_str().and_then(|id| calls.get(id)).copied();
-                    if let Some(e) = at.and_then(|i| out.get_mut(i)) {
-                        e.output = Some(clip(tool_output(&item["content"]).trim()));
-                        e.failed = item["is_error"].as_bool() == Some(true);
-                    }
-                }
+            for (i, e) in out.iter_mut().enumerate().skip(start) {
+                e.seq = i;
             }
-            ("result", _) => {
-                let failed = v["is_error"].as_bool() == Some(true);
-                let mut text = v["result"].as_str().map(clip).unwrap_or_default();
-                // Le message final répète d'ordinaire la dernière réponse : pas deux fois.
-                if out
-                    .iter()
-                    .rev()
-                    .find(|e| e.kind == "assistant")
-                    .is_some_and(|e| e.text == text.trim())
-                {
-                    text.clear();
-                }
-                let mut e = entry(if failed { "error" } else { "result" }, text);
-                e.output = Some(format!("{} échange(s)", v["num_turns"].as_u64().unwrap_or(0)));
-                e.cost_usd = v["total_cost_usd"].as_f64();
-                e.failed = failed;
-                out.push(e);
-            }
-            // Codex : étapes résumées.
-            _ => out.extend(executors::log_entries(&v).into_iter().map(|l| {
-                let kind = match l.kind.as_str() {
-                    "text" => "assistant",
-                    k => k,
-                };
-                entry(kind, l.text)
-            })),
         }
     }
-    for (i, e) in out.iter_mut().enumerate() {
-        e.seq = i;
+
+    /// Les `limit` derniers messages, à partir du rang `since`.
+    fn select(&self, limit: usize, since: usize) -> Vec<ChatEntry> {
+        let skip = self.out.len().saturating_sub(limit).max(since);
+        self.out[skip.min(self.out.len())..].to_vec()
     }
-    let skip = out.len().saturating_sub(limit).max(since);
-    out.into_iter().skip(skip).collect()
+}
+
+#[cfg(test)]
+fn chat_entries(text: &str, limit: usize, since: usize) -> Vec<ChatEntry> {
+    let mut log = ChatLog::default();
+    log.feed(text);
+    log.select(limit, since)
 }
 
 #[cfg(test)]
@@ -817,6 +865,32 @@ mod tests {
         assert!(!sandbox_transient(
             "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
         ));
+    }
+
+    #[test]
+    fn chat_log_is_read_incrementally() {
+        let root = std::env::temp_dir().join(format!("ideuh-chat-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(logs_dir(&root)).unwrap();
+        let path = logs_dir(&root).join("graph-1-n.jsonl");
+        let lines = [
+            r#"{"type":"system","subtype":"init","model":"opus"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}"#,
+        ];
+        // Premier passage : la dernière ligne n'est pas finie (écriture en cours).
+        std::fs::write(&path, format!("{}\n{}\n{}", lines[0], lines[1], &lines[2][..20])).unwrap();
+        let first = node_chat(&root, 1, "n", 100, 0).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[1].output, None);
+        // Suite du journal : le résultat de l'outil rejoint son appel, rangs inchangés.
+        std::fs::write(&path, format!("{}\n{}\n{}\n", lines[0], lines[1], lines[2])).unwrap();
+        let next = node_chat(&root, 1, "n", 100, 0).unwrap();
+        assert_eq!(next, chat_entries(&lines.join("\n"), 100, 0));
+        assert_eq!((next[1].seq, next[1].output.as_deref()), (1, Some("a.txt")));
+        // Journal recommencé (plus court) : relu depuis le début.
+        std::fs::write(&path, format!("{}\n", lines[0])).unwrap();
+        assert_eq!(node_chat(&root, 1, "n", 100, 0).unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

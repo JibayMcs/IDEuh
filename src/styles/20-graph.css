@@ -2379,3 +2379,10 @@
   background: var(--accent);
   vertical-align: middle;
 }
+
+/* Fil d'un agent : messages plus anciens chargés à la demande. */
+.chat-older {
+  align-self: center;
+  margin: 4px 0;
+  font-size: 11.5px;
+}
