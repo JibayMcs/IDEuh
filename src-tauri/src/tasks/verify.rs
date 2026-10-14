@@ -46,6 +46,12 @@ pub(crate) fn last_verification(db: &Connection, task_id: &str) -> Result<Option
 /// Empreinte de l'état du worktree (HEAD, et chemin, taille et date des fichiers modifiés) :
 /// une vérification automatique est inutile tant qu'elle ne change pas.
 pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
+    scan(worktree).map(|(_, print)| print)
+}
+
+/// Nombre de fichiers modifiés du worktree (non suivis compris) et empreinte, en un
+/// seul `git status` : c'est l'essentiel du coût de la liste des tâches.
+pub(crate) fn scan(worktree: &Path) -> Option<(usize, String)> {
     let repo = Repository::open(worktree).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     repo.head()
@@ -55,9 +61,10 @@ pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
         .hash(&mut hasher);
     let mut opts = StatusOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true);
-    let mut entries: Vec<(String, u64, u128)> = repo
-        .statuses(Some(&mut opts))
-        .ok()?
+    let statuses = repo.statuses(Some(&mut opts)).ok()?;
+    // Fichiers modifiés, non suivis compris (un par fichier, même dans un dossier nouveau).
+    let count = statuses.len();
+    let mut entries: Vec<(String, u64, u128)> = statuses
         .iter()
         .filter_map(|e| {
             let path = e.path().ok()?.to_string();
@@ -72,7 +79,7 @@ pub(crate) fn fingerprint(worktree: &Path) -> Option<String> {
         .collect();
     entries.sort();
     entries.hash(&mut hasher);
-    Some(format!("{:016x}", hasher.finish()))
+    Some((count, format!("{:016x}", hasher.finish())))
 }
 
 /// Vérifications en cours, annulables par tâche.

@@ -132,9 +132,17 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         if name.starts_with("worktrees/") || name.starts_with("refs/heads/agent/") {
                             tasks = true;
                         }
-                        if name.starts_with("worktrees/") {
-                            // Index ou HEAD d'un worktree : son état est à recalculer.
-                            crate::tasks::storage::invalidate(None);
+                        if let Some(admin) = name.strip_prefix("worktrees/") {
+                            // Index ou HEAD d'un worktree : son état seul est à recalculer (tout
+                            // vider recalculait les 130 worktrees à chaque commit d'un agent).
+                            let dir = admin.split('/').next().unwrap_or_default();
+                            let gitdir = workdir
+                                .as_ref()
+                                .map(|wd| wd.join(".git/worktrees").join(dir).join("gitdir"));
+                            match gitdir.and_then(|f| crate::tasks::storage::worktree_of_gitdir(&f)) {
+                                Some(wt) => crate::tasks::storage::invalidate(Some(&wt)),
+                                None => crate::tasks::storage::invalidate(None),
+                            }
                         }
                         if STATE_FILES.contains(&name) || name.starts_with("refs") || name.starts_with("rebase-") {
                             git = true;

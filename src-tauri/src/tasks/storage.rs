@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use git2::{Repository, StatusOptions};
-
 use super::*;
 
 /// Dossier de build Rust commun aux worktrees, dans `.agent-worktrees/` (un slug de tâche
@@ -179,18 +177,35 @@ pub(crate) struct WorktreeState {
 }
 
 struct Cached {
-    at: Instant,
+    /// Recalcul forcé passé ce moment, même sans événement du watcher (filet de sécurité).
+    until: Instant,
     state: WorktreeState,
 }
 
-/// Au-delà, l'état est recalculé même sans événement du watcher (filet de sécurité).
-const CACHE_TTL: Duration = Duration::from_secs(60);
+/// Durée du filet de sécurité : le watcher signale les changements worktree par worktree.
+/// Chaque entrée y ajoute un décalage (selon son chemin), pour que les 130 worktrees d'un
+/// projet ne soient pas recalculés tous ensemble (3 s de liste des tâches).
+const CACHE_TTL: Duration = Duration::from_secs(600);
+
+fn expiry(worktree: &Path) -> Instant {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    worktree.hash(&mut h);
+    Instant::now() + CACHE_TTL + Duration::from_secs(h.finish() % 300)
+}
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(Default::default);
 /// Projets dont le watcher signale les changements des worktrees : le cache n'est sûr que là.
 static WATCHED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 pub fn watching(root: &Path) {
     WATCHED.lock().unwrap().insert(root.to_path_buf());
+}
+
+/// Worktree désigné par un fichier `gitdir` de Git (`.git/worktrees/<nom>/gitdir`, qui
+/// contient le chemin du fichier `.git` du worktree).
+pub fn worktree_of_gitdir(gitdir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(gitdir).ok()?;
+    Path::new(text.trim()).parent().map(Path::to_path_buf)
 }
 
 /// Le contenu du worktree a changé (`None` : tous les worktrees, quand Git bouge).
@@ -205,19 +220,15 @@ pub fn invalidate(worktree: Option<&Path>) {
 }
 
 fn compute(worktree: &Path) -> WorktreeState {
-    let uncommitted = Repository::open(worktree)
-        .ok()
-        .and_then(|wt| {
-            let mut opts = StatusOptions::new();
-            opts.include_untracked(true)
-                .recurse_untracked_dirs(false)
-                .include_ignored(false);
-            wt.statuses(Some(&mut opts)).ok().map(|s| s.len())
-        })
-        .unwrap_or(0);
-    WorktreeState {
-        uncommitted,
-        fingerprint: fingerprint(worktree),
+    match super::verify::scan(worktree) {
+        Some((uncommitted, print)) => WorktreeState {
+            uncommitted,
+            fingerprint: Some(print),
+        },
+        None => WorktreeState {
+            uncommitted: 0,
+            fingerprint: None,
+        },
     }
 }
 
@@ -226,7 +237,7 @@ pub(crate) fn worktree_state(root: &Path, worktree: &Path, cached: bool) -> Work
     let use_cache = cached && WATCHED.lock().unwrap().contains(root);
     if use_cache
         && let Some(c) = CACHE.lock().unwrap().get(worktree)
-        && c.at.elapsed() < CACHE_TTL
+        && Instant::now() < c.until
     {
         return c.state.clone();
     }
@@ -234,7 +245,7 @@ pub(crate) fn worktree_state(root: &Path, worktree: &Path, cached: bool) -> Work
     CACHE.lock().unwrap().insert(
         worktree.to_path_buf(),
         Cached {
-            at: Instant::now(),
+            until: expiry(worktree),
             state: state.clone(),
         },
     );
