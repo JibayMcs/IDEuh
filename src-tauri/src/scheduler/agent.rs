@@ -166,6 +166,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         }
     }
 
+    let live = crate::tasks::live_log(&ctx.root, &format!("task-{task_id}"));
     loop {
         if !std::mem::take(&mut in_queue) {
             // Gates (et vérifications propres au nœud) dans le worktree de la tâche.
@@ -197,6 +198,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                             ctx.activity(&node.id, "en pause : la réparation attend la reprise".into());
                         }
                         ctx.wait_running()?;
+                        crate::gates::live_phase(Some(&live), "repair");
                         repair(ctx, &node.id, &task_id, &message)?;
                         continue;
                     }
@@ -216,6 +218,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             // Relecture.
             if matches!(review, ReviewMode::Advisory | ReviewMode::Blocking) {
                 ctx.set(&node.id, NodeState::Reviewing, None)?;
+                crate::gates::live_phase(Some(&live), "review");
                 let opts = crate::reviewer::ReviewOptions {
                     auto: true,
                     repair: review == ReviewMode::Blocking,
@@ -224,6 +227,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 if review == ReviewMode::Blocking && !rv.approved {
                     match rv.repair {
                         Some(message) => {
+                            crate::gates::live_phase(Some(&live), "repair");
                             repair(ctx, &node.id, &task_id, &message)?;
                             continue;
                         }
@@ -236,6 +240,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
 
             // File d'intégration.
             ctx.set(&node.id, NodeState::Queued, None)?;
+            crate::gates::live_phase(Some(&live), "queue");
             crate::integration::enqueue(&ctx.root, &task_id)?;
         }
         if let Some(app) = &ctx.app {

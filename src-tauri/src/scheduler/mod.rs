@@ -662,6 +662,50 @@ pub fn shutdown() {
     }
 }
 
+/// Fin du journal des vérifications d'un nœud (src/components/graph/NodeChecks.tsx) : étapes,
+/// gates et leur sortie, écrit au fil de l'eau (voir `gates::live_mark`).
+#[tauri::command]
+pub async fn graph_node_live(root: String, id: i64, node: String, app: AppHandle) -> Result<String> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || {
+        use rusqlite::OptionalExtension;
+        let task: Option<String> = crate::tasks::open_db(&root)?
+            .query_row(
+                "SELECT task_id FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                rusqlite::params![id, node],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?
+            .flatten();
+        let key = task.map_or_else(|| format!("{id}-{node}"), |t| format!("task-{t}"));
+        Ok(live_tail(&crate::tasks::live_log(&root, &key)))
+    })
+    .await
+}
+
+/// Taille de la fin de journal renvoyée : de quoi suivre les dernières étapes.
+const LIVE_TAIL: u64 = 400_000;
+
+/// Fin d'un journal, à partir d'un début de ligne ; vide s'il n'existe pas.
+fn live_tail(path: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(LIVE_TAIL);
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(start)).is_err() || f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    match (start > 0, text.find('\n')) {
+        (true, Some(i)) => text[i + 1..].to_string(),
+        _ => text,
+    }
+}
+
 /// Messages gardés dans le fil d'un agent (src/components/graph/AgentChat.tsx).
 const CHAT_LIMIT: usize = 600;
 

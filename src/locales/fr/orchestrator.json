@@ -304,7 +304,8 @@
     "media_other": "Médias ({count})",
     "dock": "Ancrer dans la barre latérale (panneau « Nœud »)",
     "float": "Faire flotter le détail près du nœud",
-    "resize": "Redimensionner (double-clic : taille par défaut)"
+    "resize": "Redimensionner (double-clic : taille par défaut)",
+    "checks": "Vérifications"
   },
   "chat": {
     "goal": "Consigne donnée à l'agent",
@@ -405,5 +406,22 @@
   "landing": {
     "merged": "Fusionné dans {target} (run {run}).",
     "abandoned": "Le run {run} où ce travail était intégré a été abandonné."
+  },
+  "checks": {
+    "empty": "Aucune vérification pour l’instant : elles démarrent quand l’agent a fini son travail.",
+    "interrupted": "interrompue",
+    "code": "code {code}",
+    "phase": {
+      "verify": "Vérifications",
+      "repair": "Réparation par l’agent (voir la conversation)",
+      "review": "Relecture par un second Claude",
+      "queue": "File d’intégration",
+      "integrate": "Intégration dans {branch}",
+      "shell": "Commande"
+    },
+    "note": {
+      "waiting": "En attente d’une place dans la file des vérifications…",
+      "conflict": "Conflit à la fusion dans la branche du run :"
+    }
   }
 }

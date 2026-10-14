@@ -182,6 +182,8 @@ pub struct Run<'a> {
     pub timeout: Duration,
     pub stdin: Option<&'a [u8]>,
     pub cancel: Option<&'a Cancel>,
+    /// Fichier où recopier la sortie standard au fil de l'eau (suivi en direct).
+    pub tee: Option<&'a std::path::Path>,
 }
 
 impl<'a> Run<'a> {
@@ -191,7 +193,13 @@ impl<'a> Run<'a> {
             timeout,
             stdin: None,
             cancel: None,
+            tee: None,
         }
+    }
+
+    pub fn tee(mut self, path: Option<&'a std::path::Path>) -> Self {
+        self.tee = path;
+        self
     }
 
     pub fn stdin(mut self, input: &'a [u8]) -> Self {
@@ -265,16 +273,31 @@ impl<'a> Run<'a> {
                 let _ = pipe.write_all(&input);
             });
         }
-        // Lecture en parallèle : un tube plein bloquerait le processus.
-        let read = |mut r: Box<dyn Read + Send>| {
+        // Lecture en parallèle : un tube plein bloquerait le processus. La sortie standard est
+        // recopiée à mesure dans `tee` s'il y en a un.
+        let read = |mut r: Box<dyn Read + Send>, tee: Option<std::fs::File>| {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
+                let Some(mut tee) = tee else {
+                    let _ = r.read_to_end(&mut buf);
+                    return String::from_utf8_lossy(&buf).into_owned();
+                };
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = r.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let _ = tee.write_all(&chunk[..n]);
+                }
                 String::from_utf8_lossy(&buf).into_owned()
             })
         };
-        let out = read(Box::new(child.stdout.take().unwrap()));
-        let err = read(Box::new(child.stderr.take().unwrap()));
+        let tee = self
+            .tee
+            .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+        let out = read(Box::new(child.stdout.take().unwrap()), tee);
+        let err = read(Box::new(child.stderr.take().unwrap()), None);
 
         let deadline = Instant::now() + self.timeout;
         let status = loop {
@@ -309,6 +332,19 @@ impl<'a> Run<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tee_copies_stdout_while_running() {
+        let file = std::env::temp_dir().join(format!("ideuh-tee-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "avant\n").unwrap();
+        let f = Run::new("t", Duration::from_secs(5))
+            .tee(Some(&file))
+            .finish(sh("echo un; echo deux >&2; echo trois"))
+            .unwrap();
+        assert_eq!(f.stdout, "un\ntrois\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "avant\nun\ntrois\n");
+        std::fs::remove_file(file).unwrap();
+    }
 
     fn sh(script: &str) -> Command {
         let mut cmd = Command::new("sh");

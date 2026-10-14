@@ -348,7 +348,13 @@ fn process_item(
     let run_wt = run_worktree(root, run.number);
     let before = git(&run_wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?.trim().to_string();
     let msg = format!("Tâche : {}", task.title);
+    let live = crate::tasks::live_log(root, &format!("task-{task_id}"));
+    gates::live_phase(Some(&live), &format!("integrate:{}", run.branch));
     if let Err(e) = git(&run_wt, &["merge", "--no-ff", "-m", &msg, &task.branch], LOCAL_TIMEOUT) {
+        gates::live_mark(
+            Some(&live),
+            serde_json::json!({ "note": "conflict", "detail": e.to_string() }),
+        );
         let _ = git(&run_wt, &["merge", "--abort"], LOCAL_TIMEOUT);
         let _ = git(&run_wt, &["reset", "--hard", &before], LOCAL_TIMEOUT);
         set_item(db, run.id, task_id, ItemStatus::Conflict, Some(&e.to_string()))?;
@@ -370,6 +376,7 @@ fn process_item(
             &settings.tasks,
             cancel,
             &run.base_sha,
+            Some(&live),
             |_| {},
         )
     });

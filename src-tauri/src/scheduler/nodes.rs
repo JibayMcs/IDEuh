@@ -58,6 +58,8 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Verifying, None)?;
     ctx.clear_output(&node.id)?;
+    let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
+    crate::gates::live_phase(Some(&live), "verify");
     let (cwd, vars, base) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
     let label = if node.kind == NodeKind::Test {
         "test"
@@ -84,6 +86,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         let lock = crate::integration::run_lock(&ctx.root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let _slot = crate::tasks::SLOTS.acquire_with(ctx.settings.tasks.test_slots(), || {
+            crate::gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
             ctx.activity(&node.id, crate::tasks::WAITING.to_string())
         });
         crate::tasks::baseline::run_gates(
@@ -94,6 +97,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             &ctx.settings.tasks,
             &crate::process::Cancel::new(),
             &base,
+            Some(&live),
             |g| ctx.activity(&node.id, format!("gate : {g}")),
         )?
     };
@@ -274,6 +278,8 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Running, None)?;
     ctx.clear_output(&node.id)?;
+    let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
+    crate::gates::live_phase(Some(&live), "shell");
     let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -288,6 +294,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         &[gate],
         &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
         &crate::process::Cancel::new(),
+        Some(&live),
         |_| {},
     )?;
     let r = &results[0];

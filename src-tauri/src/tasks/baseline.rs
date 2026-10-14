@@ -45,11 +45,12 @@ pub(crate) fn run_gates(
     cfg: &crate::settings::Tasks,
     cancel: &Cancel,
     base_sha: &str,
+    live: Option<&Path>,
     progress: impl FnMut(&str),
 ) -> Result<Vec<GateResult>> {
     let expanded: Vec<Gate> = gates.iter().map(|g| g.expanded(vars)).collect();
     let env = super::worktree_env(root, cfg, vars);
-    let mut results = gates::run_all(cwd, &expanded, &env, cancel, progress)?;
+    let mut results = gates::run_all(cwd, &expanded, &env, cancel, live, progress)?;
     let wanted: Vec<&Gate> = gates
         .iter()
         .filter(|g| g.baseline && g.enabled)
@@ -168,7 +169,7 @@ fn reference(
         super::ensure_prepared(root, &wt, &cwd, &vars, cfg)?;
         let gates: Vec<Gate> = missing.iter().map(|g| g.expanded(&vars)).collect();
         let env = super::worktree_env(root, cfg, &vars);
-        gates::run_all(&cwd, &gates, &env, cancel, |_| {})
+        gates::run_all(&cwd, &gates, &env, cancel, None, |_| {})
     })();
     let _ = git(
         &workdir,
@@ -305,6 +306,7 @@ mod tests {
             &Default::default(),
             &Cancel::new(),
             &sha,
+            None,
             |_| {},
         )
         .unwrap();

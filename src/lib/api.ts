@@ -861,6 +861,7 @@ export const api = {
   graphNodeTakeover: (root: string, id: number, node: string) =>
     invoke<boolean>("graph_node_takeover", { root, id, node }),
   graphNodeStop: (root: string, id: number, node: string) => invoke<boolean>("graph_node_stop", { root, id, node }),
+  graphNodeLive: (root: string, id: number, node: string) => invoke<string>("graph_node_live", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string, since = 0) =>
     invoke<ChatEntry[]>("graph_node_chat", { root, id, node, since }),
   desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
