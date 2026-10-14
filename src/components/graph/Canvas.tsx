@@ -234,18 +234,28 @@ export default function Canvas(props: {
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);
   const look = () => graphLook(props.graphId);
-  const layout = createMemo(() =>
-    layoutGraph(
-      props.nodes.map((n) => ({
+  // Entrées du placement seulement : le graphe est rechargé à chaque changement d'état d'un
+  // nœud pendant un run, sans que rien ne bouge ; le placement (et la mesure des cartes qui
+  // le suit) n'est refait que si l'une d'elles change.
+  const layoutInput = createMemo(
+    () => ({
+      nodes: props.nodes.map((n) => ({
         id: n.id,
         depends: n.depends,
         x: n.x,
         y: n.y,
         ...nodeSize(props.graphId, n.id, n.title),
       })),
-      { dir: look().dir, spacing: look().spacing },
-    ),
+      dir: look().dir,
+      spacing: look().spacing,
+    }),
+    undefined,
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
+  const layout = createMemo(() => {
+    const input = layoutInput();
+    return layoutGraph(input.nodes, { dir: input.dir, spacing: input.spacing });
+  });
   // Zoom et position gardés d'un onglet à l'autre.
   const saved = graphViewState(props.graphId).view;
   const [view, setViewSignal] = createSignal(saved ?? { x: 24, y: 24, z: 1 });
@@ -313,7 +323,11 @@ export default function Canvas(props: {
     return lane;
   });
   /** Nœuds qui partagent des fichiers (verrous incompatibles) : arcs en pointillés. */
-  const allShared = createMemo(() => fileLinks(props.nodes));
+  // Même liste tant que les verrous ne changent pas : les liens ne sont pas recréés à chaque
+  // rechargement du graphe.
+  const allShared = createMemo(() => fileLinks(props.nodes), undefined, {
+    equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
   const shared = () => (look().files ? allShared() : []);
   /** Arc entre deux cartes et son milieu. Dans une même couche, il passe par l'extérieur
    *  (à droite des cartes en horizontal, sous elles en vertical) pour ne traverser aucune carte. */
