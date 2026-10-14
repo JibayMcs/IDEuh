@@ -152,7 +152,10 @@
       "conflict": "conflit",
       "failed": "échec",
       "blocked": "relecture bloquante"
-    }
+    },
+    "markMerged": "Déjà fusionné",
+    "markMergedHint": "Le run a été fusionné dans {target} hors d’IDEuh (git, autre outil) : le clore comme fusionné, sans rien fusionner.",
+    "markMergedConfirm": "Clore le run {branch} comme déjà fusionné dans {target} ? Rien n’est fusionné ; sa branche et son worktree sont supprimés."
   },
   "graphBusy": "« {title} » est pilotée par l'orchestrateur, qui y travaille : sa session s'ouvrira une fois le nœud arrêté (suivi des modifications activé)."
 }

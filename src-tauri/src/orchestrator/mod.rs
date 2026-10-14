@@ -429,6 +429,17 @@ pub struct Graph {
     /// Points de relecture écartés par l'utilisateur : les relectures suivantes ne les
     /// relèvent plus.
     pub dismissed: Vec<Dismissed>,
+    /// Run où ses tâches ont été intégrées, et ce qu'il est devenu (ouvert, fusionné…).
+    pub landing: Option<Landing>,
+}
+
+/// Devenir du travail d'un graphe : le dernier run où ses tâches ont été intégrées.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Landing {
+    pub run: i64,
+    pub status: crate::integration::RunStatus,
+    pub target: String,
 }
 
 /// Point de relecture écarté (faux positif, hors du dépôt, déjà fait…).

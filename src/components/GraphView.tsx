@@ -171,6 +171,15 @@ export default function GraphView(props: { id: number }) {
   const tick = setInterval(() => setClock(Date.now()), 30_000);
   onCleanup(() => clearInterval(tick));
   const g = () => data()!.graph;
+  /** Bandeau : devenir du travail une fois le graphe terminé (fusionné, run abandonné), sinon
+   *  le message du graphe. */
+  const banner = () => {
+    const l = g().landing;
+    if (g().status === "done" && l?.status === "merged")
+      return t("orchestrator.landing.merged", { target: l.target, run: l.run });
+    if (g().status === "done" && l?.status === "abandoned") return t("orchestrator.landing.abandoned", { run: l.run });
+    return g().message;
+  };
   const config = () => g().config;
   const update = (patch: Partial<ReturnType<typeof config>>) => setGraphConfig(props.id, { ...config(), ...patch });
   const draft = () => g().status === "draft";
@@ -452,14 +461,19 @@ export default function GraphView(props: { id: number }) {
                 <Play /> {draft() ? t("orchestrator.runShort") : t("orchestrator.resume")}
               </button>
             </Show>
-            <Show when={g().status === "done" && state.run}>
+            {/* Seulement si le travail de ce graphe attend dans le run ouvert. */}
+            <Show
+              when={g().status === "done" && g().landing?.status === "open" && state.run?.number === g().landing?.run}
+            >
               <button class="primary" onClick={openRunReview}>
                 {t("tasks.run.review")}
               </button>
             </Show>
           </div>
-          <Show when={g().message}>
-            <div class="banner">{g().message}</div>
+          <Show when={banner()}>
+            <div class="banner" classList={{ "banner-ok": g().landing?.status === "merged" }}>
+              {banner()}
+            </div>
           </Show>
           <Show when={saving()}>
             <TemplateForm graph={props.id} name={g().title} onDone={() => setSaving(false)} />

@@ -3,7 +3,7 @@ import type { JSX } from "solid-js";
 import { api, basename, dirname, type RunItem } from "../lib/api";
 import { t } from "../lib/i18n";
 import { reportError, state } from "../lib/store";
-import { abandonRun, focusTask, mergeRun, openRunDiff } from "../lib/tasks";
+import { abandonRun, focusTask, markRunMerged, mergeRun, openRunDiff } from "../lib/tasks";
 import FileIcon from "./FileIcon";
 import { Close } from "./Icon";
 import { Check, CircleX, Clock, Refresh, ScanEye, Warning, type IconProps } from "./Icon";
@@ -141,6 +141,13 @@ function RunReviewDialog() {
             onClick={() => void abandonRun().then(() => setOpen(!!state.run))}
           >
             {t("tasks.run.abandon")}
+          </button>
+          <button
+            disabled={busy() || run().processing}
+            title={t("tasks.run.markMergedHint", { target: run().target })}
+            onClick={() => void markRunMerged().then(() => setOpen(!!state.run))}
+          >
+            {t("tasks.run.markMerged")}
           </button>
           <label class="stash-option">
             <input type="checkbox" checked={cleanup()} onChange={(e) => setCleanup(e.currentTarget.checked)} />

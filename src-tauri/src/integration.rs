@@ -507,14 +507,47 @@ pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()
 // État, relecture finale et fusion du run
 // ---------------------------------------------------------------------------
 
+/// Le contenu du run est-il déjà dans sa branche cible ? Vrai aussi après une fusion faite hors
+/// d'IDEuh par squash ou rebase (les commits diffèrent) : fusionner le run dans la cible n'y
+/// changerait plus rien. Résultat gardé par paire de commits (la question revient à chaque
+/// rafraîchissement).
+fn merged_outside(workdir: &Path, run: &RunRow) -> bool {
+    static SEEN: LazyLock<Mutex<HashMap<(git2::Oid, git2::Oid), bool>>> = LazyLock::new(Default::default);
+    let check = || -> std::result::Result<bool, git2::Error> {
+        let repo = Repository::open(workdir)?;
+        let head = |b: &str| repo.find_branch(b, git2::BranchType::Local)?.get().peel_to_commit();
+        let (ours, theirs) = (head(&run.target)?, head(&run.branch)?);
+        // Run sans rien de neuf depuis sa base : rien à constater.
+        if theirs.id().to_string() == run.base_sha {
+            return Ok(false);
+        }
+        let key = (ours.id(), theirs.id());
+        if let Some(&known) = SEEN.lock().unwrap().get(&key) {
+            return Ok(known);
+        }
+        let merged = ours.id() == theirs.id() || repo.graph_descendant_of(ours.id(), theirs.id())? || {
+            let mut index = repo.merge_commits(&ours, &theirs, None)?;
+            !index.has_conflicts() && index.write_tree_to(&repo)? == ours.tree_id()
+        };
+        SEEN.lock().unwrap().insert(key, merged);
+        Ok(merged)
+    };
+    check().unwrap_or(false)
+}
+
 pub fn run_info(root: &Path) -> Result<Option<RunInfo>> {
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return Ok(None);
     }
-    let (_, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root)?;
     let db = open_db(root)?;
     let Some(run) = open_run(&db)? else { return Ok(None) };
     let processing = is_processing(root);
+    // Fusionné à la main (git en ligne de commande, autre outil) : le run est clos comme tel.
+    if !processing && merged_outside(&workdir, &run) {
+        close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
+        return Ok(None);
+    }
     let worktree = run_worktree(root, run.number);
     // Traitement interrompu (IDEuh fermé en pleine fusion) : état intégré restauré.
     if !processing {
@@ -792,6 +825,26 @@ pub async fn run_merge(
     out
 }
 
+/// Le run a été fusionné hors d'IDEuh sans que ce soit détectable (la cible a changé depuis
+/// sur les mêmes lignes) : il est clos comme fusionné, sans rien fusionner.
+#[tauri::command]
+pub async fn run_mark_merged(root: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    let target = root.clone();
+    blocking(move || {
+        if is_processing(&root) {
+            return Err(Error::msg("la file d'intégration est encore en cours"));
+        }
+        let (workdir, _) = repo_paths(&root)?;
+        let db = open_db(&root)?;
+        let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+        close_run(&root, &db, &workdir, &run, RunStatus::Merged)
+    })
+    .await?;
+    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
+    Ok(())
+}
+
 /// Abandonne le run : sa branche et son worktree sont supprimés, les tâches restent intactes.
 pub fn abandon(root: &Path) -> Result<()> {
     if let Some(worker) = WORKERS.lock().unwrap().get(root) {
@@ -917,6 +970,52 @@ pub fn run_lock(root: &Path) -> Arc<Mutex<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_runs_merged_outside() {
+        let dir = std::env::temp_dir().join(format!("ideuh-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args, LOCAL_TIMEOUT).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        g(&["config", "commit.gpgsign", "false"]);
+        let write = |f: &str, text: &str| std::fs::write(dir.join(f), text).unwrap();
+        write("a.txt", "1\n2\n");
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "init"]);
+        let base = g(&["rev-parse", "HEAD"]).trim().to_string();
+        g(&["branch", "ideuh/run-1"]);
+        let run = RunRow {
+            id: 1,
+            number: 1,
+            branch: "ideuh/run-1".into(),
+            target: "main".into(),
+            base_sha: base,
+            created_at: 0,
+        };
+        // Run sans rien de neuf : rien à constater.
+        assert!(!merged_outside(&dir, &run));
+
+        g(&["checkout", "-q", "ideuh/run-1"]);
+        write("a.txt", "UN\n2\n");
+        g(&["commit", "-qam", "tâche 1"]);
+        write("b.txt", "b\n");
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "tâche 2"]);
+        g(&["checkout", "-q", "main"]);
+        // La cible a avancé sans le run : pas fusionné.
+        write("c.txt", "c\n");
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "autre chose"]);
+        assert!(!merged_outside(&dir, &run));
+
+        // Fusion à la main par squash (commits différents) : constatée.
+        g(&["merge", "-q", "--squash", "ideuh/run-1"]);
+        g(&["commit", "-qm", "phase 1"]);
+        assert!(merged_outside(&dir, &run));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn merges_around_local_changes() {

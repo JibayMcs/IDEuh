@@ -401,5 +401,9 @@
         "busy": "Parler à l'agent"
       }
     }
+  },
+  "landing": {
+    "merged": "Fusionné dans {target} (run {run}).",
+    "abandoned": "Le run {run} où ce travail était intégré a été abandonné."
   }
 }

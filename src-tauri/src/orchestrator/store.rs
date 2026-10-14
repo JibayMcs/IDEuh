@@ -115,6 +115,23 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
             },
         )
         .collect();
+    let landing = db
+        .query_row(
+            "SELECT r.number, r.status, r.target FROM runs r
+             JOIN run_items i ON i.run_id = r.id
+             JOIN graph_nodes n ON n.task_id = i.task_id
+             WHERE n.graph_id = ?1 AND i.status = 'integrated' ORDER BY r.id DESC LIMIT 1",
+            [id],
+            |r| {
+                Ok(Landing {
+                    run: r.get(0)?,
+                    status: r.get(1)?,
+                    target: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(sql)?;
     Ok(Graph {
         id,
         title,
@@ -126,6 +143,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         message,
         nodes,
         dismissed: serde_json::from_str(&dismissed).unwrap_or_default(),
+        landing,
     })
 }
 

@@ -1042,6 +1042,7 @@ mod tests {
             created_at: 0,
             message: None,
             dismissed: vec![],
+            landing: None,
             nodes: vec![
                 GraphNode {
                     state: states[0],

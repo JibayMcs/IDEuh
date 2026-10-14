@@ -253,6 +253,7 @@ pub fn run() {
             integration::task_enqueue,
             integration::task_dequeue,
             integration::run_status,
+            integration::run_mark_merged,
             integration::run_files,
             integration::run_merge,
             integration::run_abandon,

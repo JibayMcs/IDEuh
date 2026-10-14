@@ -368,6 +368,8 @@ export interface Graph {
   nodes: GraphNode[];
   /** Points de relecture écartés (les relectures suivantes ne les relèvent plus). */
   dismissed: Dismissed[];
+  /** Dernier run où ses tâches ont été intégrées, et ce qu'il est devenu. */
+  landing: { run: number; status: "open" | "merged" | "abandoned"; target: string } | null;
 }
 
 export interface GraphSummary {
@@ -810,6 +812,7 @@ export const api = {
   runMerge: (root: string, cleanup: boolean, stash = false) =>
     invoke<MergeOutcome>("run_merge", { root, cleanup, stash }),
   runAbandon: (root: string) => invoke<void>("run_abandon", { root }),
+  runMarkMerged: (root: string) => invoke<void>("run_mark_merged", { root }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),
   runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),
