@@ -38,6 +38,15 @@
         "bundleMediaFramework": true
       }
     },
-    "shortDescription": "IDE léger : Git, terminaux et Claude Code"
+    "shortDescription": "IDE léger : Git, terminaux et Claude Code",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDNEUyNDkwNjY2QTA5QzQKUldURUNXcG1rQ1JPREEyRTdNQ3dweWlWMjRrN1pITzNxV0owSDdNTndna1VDSE0rV2xhMGRISUEK",
+      "endpoints": [
+        "https://ideuh.jibaymcs.fr/update/{{target}}/{{arch}}/{{current_version}}"
+      ]
+    }
   }
 }

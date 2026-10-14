@@ -16,5 +16,19 @@
   "crash": {
     "title": "Erreur inattendue dans l'interface",
     "reload": "Recharger l'interface"
+  },
+  "update": {
+    "checkHint": "IDEuh {version} : cliquer pour chercher une mise à jour",
+    "checking": "Recherche…",
+    "upToDate": "IDEuh {version} est à jour.",
+    "available": "Mise à jour {version}",
+    "availableHint": "Une nouvelle version d’IDEuh est disponible",
+    "title": "IDEuh {version}",
+    "current": "version actuelle : {version}",
+    "later": "Plus tard",
+    "install": "Installer et redémarrer",
+    "confirm": "IDEuh va télécharger la mise à jour, vérifier sa signature, remplacer l’AppImage puis redémarrer. Les terminaux et sessions ouverts seront fermés.",
+    "confirmRunning": "{count} graphe(s) en cours dans ce projet : leurs agents seront interrompus par le redémarrage (ils reprendront à la relance du graphe). IDEuh va télécharger la mise à jour, vérifier sa signature, remplacer l’AppImage puis redémarrer.",
+    "downloading": "Téléchargement : {done} sur {total}…"
   }
 }

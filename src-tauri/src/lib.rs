@@ -37,6 +37,7 @@ mod tasks;
 mod templates;
 mod toolchain;
 mod turns;
+mod updater;
 mod watch;
 
 use tauri::webview::PageLoadEvent;
@@ -63,6 +64,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(updater::plugin())
+        .manage(updater::UpdateState::default())
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
         .manage(tabs::TabState::default())
@@ -79,6 +82,7 @@ pub fn run() {
             }
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             tabs::create_window(app.handle())?;
+            updater::spawn_checks(app.handle());
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
@@ -93,6 +97,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             project::project_open,
+            updater::update_status,
+            updater::update_check,
+            updater::update_install,
             tabs::tabs_list,
             tabs::tab_new,
             tabs::tab_activate,

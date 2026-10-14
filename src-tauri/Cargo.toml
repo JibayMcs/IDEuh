@@ -23,6 +23,8 @@ tauri-plugin-clipboard-manager = "2"
 arboard = { version = "3.6", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 tauri-plugin-notification = "2"
+# Mises à jour (updater.rs), servies par ideuh.jibaymcs.fr.
+tauri-plugin-updater = "2"
 portable-pty = "0.9.0"
 notify = "8.2.0"
 uuid = { version = "1.27.0", features = ["v4"] }

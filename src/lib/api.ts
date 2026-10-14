@@ -665,8 +665,23 @@ export interface RebaseStep {
 /** Fin d'un rebase : terminé, ou arrêté sur un conflit. */
 export type RebaseOutcome = "done" | { stopped: { message: string } };
 
+/** Nouvelle version d'IDEuh (src-tauri/src/updater.rs). */
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string;
+  date: string | null;
+}
+
 export const api = {
   monospaceFonts: () => invoke<string[]>("monospace_fonts"),
+  updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  updateInstall: (onProgress: (p: { received: number; total: number | null }) => void) => {
+    const channel = new Channel<{ received: number; total: number | null }>();
+    channel.onmessage = onProgress;
+    return invoke<void>("update_install", { onProgress: channel });
+  },
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
   tabsList: () => invoke<TabsInfo>("tabs_list"),

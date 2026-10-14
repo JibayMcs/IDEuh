@@ -52,6 +52,13 @@ jobs:
           NO_STRIP: "true"
           # Pas de FUSE dans les runners : les outils AppImage s'extraient pour s'exécuter.
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          # Signature de l'AppImage pour l'auto-updater (fichier .sig vérifié par IDEuh avant
+          # d'installer) ; la clé publique est dans tauri.conf.json (plugins.updater).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Clé d'accès au serveur de mises à jour (ideuh.jibaymcs.fr), compilée dans
+          # l'application (src-tauri/src/updater.rs).
+          IDEUH_UPDATE_KEY: ${{ secrets.IDEUH_UPDATE_KEY }}
         run: npx tauri build --bundles appimage
 
       - name: Fichiers de la release
@@ -62,6 +69,8 @@ jobs:
           OUT="release/IDEuh-${{ steps.version.outputs.version }}-x86_64.AppImage"
           cp "$SRC" "$OUT"
           chmod +x "$OUT"
+          # Signature (même contenu, nom suivi) : sans elle, le serveur ne propose pas la version.
+          cp "$SRC.sig" "$OUT.sig"
           (cd release && sha256sum "$(basename "$OUT")" > SHA256SUMS)
           ls -la release
           cat release/SHA256SUMS

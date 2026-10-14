@@ -13,6 +13,7 @@ import RunToolbar from "./RunToolbar";
 import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
 import SystemBadge from "./SystemBadge";
+import VersionBadge from "./VersionBadge";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
 import { Check, ChevronDown, Close, Plus } from "./Icon";
@@ -403,6 +404,7 @@ export default function TitleBar() {
           <ZoneToggle zone="bottom" />
           <ZoneToggle zone="right" />
         </Show>
+        <VersionBadge />
         <button
           class="toggle"
           onClick={() => openPreferences()}
