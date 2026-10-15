@@ -3,7 +3,6 @@
 // et canal pour leur envoyer du texte (mentions de fichiers).
 import { createStore } from "solid-js/store";
 import { listen } from "./events";
-import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isMainWindow } from "./windowRole";
 import { ownsSession } from "./conversations";
 
@@ -82,8 +81,6 @@ const activityFor: Record<string, ClaudeActivity | undefined> = {
   Stop: "idle",
 };
 
-const appWindow = getCurrentWindow();
-
 /**
  * Rappel envoyé par Claude Code une minute après la fin d'un tour (« Claude is waiting for
  * your input ») : la session est au repos, ce n'est pas une demande de permission. Pris pour
@@ -94,7 +91,7 @@ export const isIdleReminder = (p: { notificationType?: string; message?: string 
 
 listen<{ sessionId: string; event: string; message?: string; notificationType?: string }>(
   "claude:hook",
-  async ({ payload }) => {
+  ({ payload }) => {
     if (!isMainWindow || !ownsSession(payload.sessionId)) return;
     const { sessionId: id, event, message } = payload;
     if (event === "Notification" && isIdleReminder(payload)) {
@@ -107,7 +104,6 @@ listen<{ sessionId: string; event: string; message?: string; notificationType?: 
     }
     const activity = activityFor[event];
     if (!activity) return;
-    const previous = claudeStatus[id]?.activity;
     setClaudeStatus(id, { activity, message: activity === "waiting" ? message : undefined });
 
     if (event === "SessionStart" && pending.has(id)) {
@@ -122,10 +118,8 @@ listen<{ sessionId: string; event: string; message?: string; notificationType?: 
       setTimeout(() => messages.forEach((m) => submitToClaude(id, m)), 400);
     }
 
-    // Claude a besoin de nous (ou a fini) alors que la fenêtre est en arrière-plan : on la signale.
-    const needsUser = activity === "waiting" || (activity === "idle" && previous === "working");
-    if (needsUser && !(await appWindow.isFocused())) {
-      void appWindow.requestUserAttention(UserAttentionType.Informational);
-    }
+    // Pas de demande d'attention ici : les agents des graphes passent aussi par ces hooks et
+    // finissent des tours en continu, l'icône s'agitait sans rien à voir. La fenêtre n'est
+    // signalée qu'avec une vraie notification de bureau (src-tauri/src/alerts.rs).
   },
 );
