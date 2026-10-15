@@ -59,7 +59,7 @@ pub(crate) fn run_gates(
     if wanted.is_empty() || base_sha.is_empty() {
         return Ok(results);
     }
-    let base = match reference(root, base_sha, &wanted, cfg, cancel) {
+    let base = match reference(root, cwd, base_sha, &wanted, cfg, cancel) {
         Ok(b) => b,
         Err(e) => {
             for r in results.iter_mut().filter(|r| wanted.iter().any(|g| g.name == r.name)) {
@@ -121,6 +121,7 @@ fn stored(db: &Connection, sha: &str, gate: &Gate) -> Result<Option<Baseline>> {
 /// temporaire (préparé comme les autres), puis gardée en base.
 fn reference(
     root: &Path,
+    cwd: &Path,
     sha: &str,
     wanted: &[&Gate],
     cfg: &crate::settings::Tasks,
@@ -142,7 +143,16 @@ fn reference(
     if missing.is_empty() {
         return Ok(out);
     }
-    let (workdir, sub) = super::repo_paths(root, "")?;
+    // Dépôt des vérifications (celui de la tâche ou du run : plusieurs dépôts possibles par
+    // projet) : retrouvé depuis le dossier où elles tournent, un worktree de ce dépôt.
+    let found = git2::Repository::discover(cwd)?;
+    let workdir = found
+        .workdir()
+        .ok_or_else(|| crate::error::Error::msg("dépôt sans copie de travail"))?
+        .to_path_buf();
+    let sub = cwd.strip_prefix(&workdir).map(Path::to_path_buf).unwrap_or_default();
+    // Dossier du dépôt principal (pas le worktree) : sa configuration et ses dépendances.
+    let dir = found.commondir().parent().map(|main| main.join(&sub)).unwrap_or_else(|| root.to_path_buf());
     let short: String = sha.chars().take(10).collect();
     let wt = root.join(WORKTREES_DIR).join(format!(".baseline-{short}"));
     if wt.exists() {
@@ -164,9 +174,9 @@ fn reference(
         } else {
             wt.join(&sub)
         };
-        super::prepare_dependencies(root, &wt, &sub);
-        let vars = WorktreeVars::new(&cwd, "baseline", "baseline", root);
-        super::ensure_prepared(root, &wt, &cwd, &vars, cfg)?;
+        super::prepare_dependencies(&dir, &wt, &sub);
+        let vars = WorktreeVars::new(&cwd, "baseline", "baseline", &dir);
+        super::ensure_prepared(&dir, &wt, &cwd, &vars, cfg)?;
         let gates: Vec<Gate> = missing.iter().map(|g| g.expanded(&vars)).collect();
         let env = super::worktree_env(root, cfg, &vars);
         gates::run_all(&cwd, &gates, &env, cancel, None, |_| {})
@@ -280,7 +290,7 @@ mod tests {
             junit: "report.xml".into(),
             ..Gate::new("tests", "sh t.sh", "")
         };
-        let base = reference(&root, &sha, &[&gate], &Default::default(), &Cancel::new()).unwrap();
+        let base = reference(&root, &root, &sha, &[&gate], &Default::default(), &Cancel::new()).unwrap();
         assert_eq!(
             base["tests"],
             Baseline {

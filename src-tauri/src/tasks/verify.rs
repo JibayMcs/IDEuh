@@ -180,9 +180,9 @@ pub fn verify_with(
     extra: &[gates::Gate],
     progress: impl FnMut(&str),
 ) -> Result<VerifyOutcome> {
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
     if !task.exists {
         return Err(Error::msg(format!(
@@ -211,8 +211,9 @@ pub fn verify_with(
     }
 
     let vars = task_vars(root, &row, &task);
-    super::ensure_prepared(root, &worktree, Path::new(&task.cwd), &vars, cfg)?;
-    let mut all = gates::load(root)?.gates;
+    let dir = super::repo_dir(root, &row.repo);
+    super::ensure_prepared(&dir, &worktree, Path::new(&task.cwd), &vars, cfg)?;
+    let mut all = gates::load(&dir)?.gates;
     all.extend_from_slice(extra);
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
@@ -282,8 +283,9 @@ pub fn verify_with(
 }
 
 /// Variables du worktree d'une tâche.
+/// Variables d'un worktree de tâche ; `{root}` est le dossier du dépôt de la tâche.
 pub(crate) fn task_vars(root: &Path, row: &TaskRow, task: &TaskInfo) -> super::WorktreeVars {
-    super::WorktreeVars::new(Path::new(&task.cwd), &row.slug, &row.id, root)
+    super::WorktreeVars::new(Path::new(&task.cwd), &row.slug, &row.id, &super::repo_dir(root, &row.repo))
 }
 
 /// Message pour l'utilisateur quand des gates n'ont pas pu tourner.
@@ -380,9 +382,9 @@ pub async fn task_verification(root: String, id: String, app: AppHandle) -> Resu
 pub async fn task_repair_message(root: String, id: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
-        let (workdir, sub) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
         let row = find(&db, &id)?;
+        let (workdir, sub) = repo_paths(&root, &row.repo)?;
         let task = info(&db, &root, (&workdir, &sub), &row);
         let last = last_verification(&db, &id)?
             .filter(|v| !v.passed)

@@ -85,6 +85,9 @@ pub struct NewTask {
     /// Outil de l'agent (Claude par défaut ; les graphes peuvent choisir Codex ou un modèle local).
     #[serde(default)]
     pub executor: Option<Executor>,
+    /// Dépôt visé, relatif à la racine du projet (absent : le dépôt racine).
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,7 +109,12 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     if title.is_empty() {
         return Err(Error::msg("titre de tâche vide"));
     }
-    let (workdir, sub) = repo_paths(root, "")?;
+    let repo_id = new.repo.clone().unwrap_or_default();
+    let (workdir, sub) = repo_paths(root, &repo_id)?;
+    // Dépôt imbriqué : les rapports écrits dans ses worktrees y sont exclus aussi.
+    if !repo_id.is_empty() {
+        crate::git::exclude_locally(&super::repo_dir(root, &repo_id), super::REPORTS_DIR)?;
+    }
     let repo = Repository::open(&workdir)?;
     let base = new.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let base_sha = match base {
@@ -136,7 +144,7 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
         LOCAL_TIMEOUT,
     )?;
 
-    let notes = prepare_dependencies(root, &worktree, &sub);
+    let notes = prepare_dependencies(&super::repo_dir(root, &repo_id), &worktree, &sub);
     let row = TaskRow {
         id: uuid::Uuid::new_v4().to_string(),
         slug,
@@ -152,11 +160,12 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
         needs_human: false,
         executor: new.executor.unwrap_or(Executor::Claude),
         executor_session: None,
+        repo: repo_id,
     };
     db.execute(
         "INSERT INTO tasks (id, slug, title, prompt, base_branch, base_sha, model, autonomy, session_id, created_at,
-                            executor)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            executor, repo)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             row.id,
             row.slug,
@@ -168,7 +177,8 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
             row.autonomy.as_str(),
             row.session_id,
             row.created_at,
-            row.executor
+            row.executor,
+            row.repo
         ],
     )
     .map_err(sql)?;
@@ -246,9 +256,9 @@ pub async fn task_merge(root: String, id: String, app: AppHandle) -> Result<Stri
 }
 
 pub fn merge(root: &Path, id: &str) -> Result<String> {
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
     let worktree = PathBuf::from(&task.worktree);
     if task.uncommitted > 0 {
@@ -270,9 +280,9 @@ pub async fn task_remove(root: String, id: String, force: bool, app: AppHandle) 
 }
 
 pub fn remove(root: &Path, id: &str, force: bool) -> Result<()> {
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
     let unmerged = task.uncommitted > 0 || (task.ahead > 0 && !task.merged);
     if unmerged && !force {
