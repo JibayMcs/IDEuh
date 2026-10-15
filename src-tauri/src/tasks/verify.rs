@@ -180,7 +180,7 @@ pub fn verify_with(
     extra: &[gates::Gate],
     progress: impl FnMut(&str),
 ) -> Result<VerifyOutcome> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let task = info(&db, root, (&workdir, &sub), &row);
@@ -380,7 +380,7 @@ pub async fn task_verification(root: String, id: String, app: AppHandle) -> Resu
 pub async fn task_repair_message(root: String, id: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
-        let (workdir, sub) = repo_paths(&root)?;
+        let (workdir, sub) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
         let row = find(&db, &id)?;
         let task = info(&db, &root, (&workdir, &sub), &row);

@@ -23,7 +23,6 @@ use crate::error::{Error, Result, blocking};
 use crate::git::{ChangeKind, CommitFile};
 use crate::guard;
 use crate::orchestrator::Executor;
-use crate::platform::Canonicalize;
 use crate::platform::Slash;
 
 /// Dossier des worktrees des agents, à la racine du projet.
@@ -166,18 +165,11 @@ pub(crate) use worktree::*;
 // ---------------------------------------------------------------------------
 
 /// Racine du dépôt et chemin du projet dans le dépôt (vide si le projet est la racine).
-pub(crate) fn repo_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
-    let repo = Repository::discover(root).map_err(|_| Error::msg("les tâches parallèles demandent un dépôt Git"))?;
-    let workdir = repo
-        .workdir()
-        .ok_or_else(|| Error::msg("dépôt sans copie de travail"))?
-        .canonical()?;
-    let sub = root
-        .canonical()?
-        .strip_prefix(&workdir)
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    Ok((workdir, sub))
+/// Copie de travail du dépôt `repo` du projet (voir repos.rs) et sous-dossier visé dans
+/// celle-ci (projet situé dans un dépôt).
+pub(crate) fn repo_paths(root: &Path, repo: &str) -> Result<(PathBuf, PathBuf)> {
+    let c = crate::repos::ctx(root, repo)?;
+    Ok((c.workdir, c.sub))
 }
 
 /// Crée `.ideuh/` avec son `.gitignore` : tout y est local sauf `gates.toml`.
@@ -433,7 +425,7 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
     if !root.join(STATE_DIR).join("ideuh.db").exists() {
         return Ok(vec![]);
     }
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let mut stmt = db
         .prepare("SELECT * FROM tasks WHERE removed_at IS NULL ORDER BY created_at")

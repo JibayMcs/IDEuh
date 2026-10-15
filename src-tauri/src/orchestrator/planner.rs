@@ -205,7 +205,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
     if objective.is_empty() {
         return Err(Error::msg("objectifs vides"));
     }
-    crate::tasks::repo_paths(root)?;
+    crate::tasks::repo_paths(root, "")?;
     let mut config = GraphConfig::defaults();
     if let Some(m) = req.planner_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         config.planner_model = m.to_string();
