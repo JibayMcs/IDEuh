@@ -37,6 +37,7 @@ const PLAN_SCHEMA: &str = r#"{
           "title": { "type": "string" },
           "goal": { "type": "string" },
           "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify"] },
+          "repo": { "type": "string" },
           "command": { "type": "string" },
           "depends": { "type": "array", "items": { "type": "string" } },
           "paths": { "type": "array", "items": { "type": "string" } },
@@ -115,8 +116,9 @@ partie de la consigne d'un agent. Si l'utilisateur veut un document que des agen
 - `risk` : `high` si la tâche touche des zones sensibles ou mal couvertes par les tests.
 - Identifiants courts (`t1`, `t2`…). Titres et consignes dans la langue des objectifs.";
 
-fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option<(&Plan, &str)>) -> String {
-    let gates = crate::gates::load(root)
+/// Vérifications activées d'un dépôt, une par ligne.
+fn gates_of(dir: &Path) -> String {
+    crate::gates::load(dir)
         .map(|c| {
             c.gates
                 .iter()
@@ -125,7 +127,57 @@ fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Section des dépôts d'un projet qui n'en est pas un seul (plusieurs dépôts dans ses
+/// sous-dossiers) : chaque tâche doit dire le sien. Vide pour un projet à un seul dépôt racine.
+pub(crate) fn repos_section(root: &Path) -> String {
+    let repos = crate::repos::discover(root);
+    if repos.len() < 2 && repos.iter().all(|r| r.id.is_empty()) {
+        return String::new();
+    }
+    let list = repos
+        .iter()
+        .map(|r| {
+            let name = if r.id.is_empty() {
+                "\"\" (racine du projet)".to_string()
+            } else {
+                format!("`{}`", r.id)
+            };
+            match &r.branch {
+                Some(b) => format!("- {name}, branche {b}"),
+                None => format!("- {name}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "\n## Dépôts du projet\nLe projet contient plusieurs dépôts Git. Chaque tâche (sauf `human`, \
+`approval` et `notify`) travaille dans un seul dépôt, donné par `repo` (l'un de ceux-ci) ; ses \
+`paths` et `locks` sont relatifs à ce dépôt, et ses vérifications sont celles du dépôt. Un \
+changement qui touche deux dépôts se découpe en une tâche par dépôt, reliées par `depends` si \
+l'une a besoin de l'autre (par exemple l'API avant le front). Chaque dépôt a son propre run \
+d'intégration.\n{list}\n"
+    )
+}
+
+fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option<(&Plan, &str)>) -> String {
+    let repos = crate::repos::discover(root);
+    let gates = if repos.len() > 1 || repos.iter().any(|r| !r.id.is_empty()) {
+        repos
+            .iter()
+            .map(|r| (r, gates_of(&crate::tasks::repo_dir(root, &r.id))))
+            .filter(|(_, g)| !g.is_empty())
+            .map(|(r, g)| {
+                let name = if r.id.is_empty() { "racine" } else { r.id.as_str() };
+                format!("### Dépôt {name}\n{g}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        gates_of(root)
+    };
     let mut p = format!(
         "Tu es le Planner d'IDEuh. Tu découpes des objectifs en un graphe de tâches exécutées par \
 des agents Claude en parallèle, chacun dans sa propre branche Git et son propre worktree ; les \
@@ -140,6 +192,7 @@ Règles du découpage :
 {objective}
 "
     );
+    p += &repos_section(root);
     if !gates.is_empty() {
         p += &format!("\n## Vérifications automatiques du projet (lancées après chaque tâche)\n{gates}\n");
     }
@@ -205,20 +258,21 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
     if objective.is_empty() {
         return Err(Error::msg("objectifs vides"));
     }
-    crate::tasks::repo_paths(root, "")?;
+    let repos = crate::repos::require(root)?;
     let mut config = GraphConfig::defaults();
     if let Some(m) = req.planner_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         config.planner_model = m.to_string();
     }
     let max = req.max_tasks.unwrap_or(8).clamp(1, 30);
-    let plan = run_planner(
+    let mut plan = run_planner(
         root,
         settings,
         &config.planner_model,
         &planner_prompt(root, objective, max, None),
         None,
     )?;
-    let errors = validate(&plan);
+    default_repo(&mut plan.tasks, &repos);
+    let errors = validate(&plan, &repos);
     let db = open_db(root)?;
     db.execute(
         "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES (?1, ?2, ?3, 'draft', ?4, ?5)",
@@ -259,8 +313,10 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     };
     let max = (current.tasks.len() as u32 + 4).clamp(4, 30);
     let prompt = planner_prompt(root, &graph.objective, max, Some((&current, feedback.trim())));
-    let plan = run_planner(root, settings, &graph.config.planner_model, &prompt, Some(id))?;
-    let errors = validate(&plan);
+    let mut plan = run_planner(root, settings, &graph.config.planner_model, &prompt, Some(id))?;
+    let repos = crate::repos::ids(root);
+    default_repo(&mut plan.tasks, &repos);
+    let errors = validate(&plan, &repos);
     db.execute(
         "UPDATE graphs SET title = ?1, summary = ?2 WHERE id = ?3",
         params![plan.title, plan.summary, id],

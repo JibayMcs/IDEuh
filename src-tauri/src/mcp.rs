@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
-use crate::orchestrator::{GraphConfig, NodeEdit, Plan, PlannedTask, load_graph, save_graph, validate};
+use crate::orchestrator::{GraphConfig, NodeEdit, PlannedTask, load_graph, save_graph, validate};
 use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
 use crate::scheduler::NodeAction;
@@ -138,9 +138,10 @@ fn node_schema() -> Value {
             "title": { "type": "string" },
             "goal": { "type": "string", "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)." },
             "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify"], "description": "agent par défaut." },
+            "repo": { "type": "string", "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval et notify. paths et locks sont relatifs à ce dépôt." },
             "command": { "type": "string", "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)." },
             "depends": { "type": "array", "items": { "type": "string" }, "description": "Identifiants des nœuds dont celui-ci a besoin." },
-            "paths": { "type": "array", "items": { "type": "string" }, "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt." },
+            "paths": { "type": "array", "items": { "type": "string" }, "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt du nœud." },
             "locks": { "type": "array", "items": { "type": "object", "properties": {
                 "pattern": { "type": "string" },
                 "mode": { "type": "string", "enum": ["exclusive", "shared"] }
@@ -780,7 +781,7 @@ fn view(root: &Path, id: i64) -> Result<Value> {
     crate::scheduler::recover(root)?;
     let graph = load_graph(&open_db(root)?, id)?;
     let errors = if graph.status.is_editable() {
-        validate(&store::plan_of(&graph))
+        validate(&store::plan_of(&graph), &crate::repos::ids(root))
     } else {
         vec![]
     };
@@ -965,7 +966,18 @@ fn project_config(root: &Path) -> Result<Value> {
     let gates = crate::gates::load(root)?;
     let worktree = crate::tasks::setup::load(root)?;
     let run = crate::run::saved(root).unwrap_or_default();
+    // Dépôts du projet (champ `repo` des nœuds) et vérifications de chacun.
+    let repos: Vec<Value> = crate::repos::discover(root)
+        .into_iter()
+        .map(|r| {
+            let gates = crate::gates::load(&crate::tasks::repo_dir(root, &r.id))
+                .map(|g| g.gates)
+                .unwrap_or_default();
+            json!({ "repo": r.id, "branch": r.branch, "gates": gates })
+        })
+        .collect();
     Ok(json!({
+        "repos": repos,
         "gates": {
             "path": gates.path,
             "declared": gates.from_file,
@@ -985,11 +997,7 @@ fn project_config(root: &Path) -> Result<Value> {
 
 fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
     let graph = load_graph(&open_db(root)?, id)?;
-    let errors = validate(&Plan {
-        title: graph.title.clone(),
-        summary: graph.summary.clone(),
-        tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
-    });
+    let errors = validate(&store::plan_of(&graph), &crate::repos::ids(root));
     if !errors.is_empty() {
         return Err(Error::msg(format!(
             "le plan a des problèmes, à corriger avant de lancer :\n- {}",

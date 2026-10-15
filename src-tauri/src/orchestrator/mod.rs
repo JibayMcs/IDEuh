@@ -44,6 +44,14 @@ pub enum NodeKind {
     Notify,
 }
 
+impl NodeKind {
+    /// Le nœud travaille dans un dépôt (worktree d'une tâche ou du run) ; les autres (décision,
+    /// validation, alerte) n'en ont pas besoin.
+    pub fn uses_repo(self) -> bool {
+        !matches!(self, NodeKind::Human | NodeKind::Approval | NodeKind::Notify)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LockMode {
@@ -78,6 +86,9 @@ pub struct PlannedTask {
     /// Objectif détaillé : la consigne donnée à l'agent.
     pub goal: String,
     pub kind: NodeKind,
+    /// Dépôt où travaille le nœud, relatif à la racine du projet (`""` : le dépôt racine).
+    #[serde(default)]
+    pub repo: String,
     /// Commande d'un nœud `shell`.
     #[serde(default)]
     pub command: Option<String>,
@@ -122,8 +133,9 @@ fn valid_pattern(p: &str) -> bool {
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
 }
 
-/// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell.
-pub fn validate(plan: &Plan) -> Vec<String> {
+/// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell,
+/// dépôts (`repos` : ceux du projet).
+pub fn validate(plan: &Plan, repos: &[String]) -> Vec<String> {
     let mut errors = Vec::new();
     if plan.tasks.is_empty() {
         errors.push("le plan ne contient aucune tâche".into());
@@ -142,6 +154,17 @@ pub fn validate(plan: &Plan) -> Vec<String> {
                 t.id,
                 crate::templates::PLACEHOLDER
             ));
+        }
+        if t.kind.uses_repo() && !repos.contains(&t.repo) {
+            errors.push(if t.repo.is_empty() {
+                format!(
+                    "{} : dépôt à choisir (le projet en contient plusieurs : {})",
+                    t.id,
+                    repos.join(", ")
+                )
+            } else {
+                format!("{} : dépôt inconnu « {} »", t.id, t.repo)
+            });
         }
         if t.kind == NodeKind::Shell && t.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
             errors.push(format!("{} : tâche shell sans commande", t.id));
@@ -168,6 +191,17 @@ pub fn validate(plan: &Plan) -> Vec<String> {
         errors.push(format!("dépendances circulaires : {}", cycle.join(" → ")));
     }
     errors
+}
+
+/// Projet à un seul dépôt, dans un sous-dossier : les nœuds sans dépôt y travaillent.
+pub(crate) fn default_repo(tasks: &mut [PlannedTask], repos: &[String]) {
+    if let [only] = repos
+        && !only.is_empty()
+    {
+        for t in tasks.iter_mut().filter(|t| t.repo.is_empty()) {
+            t.repo = only.clone();
+        }
+    }
 }
 
 /// Un cycle de dépendances, s'il y en a un (parcours en profondeur).
@@ -432,14 +466,17 @@ pub struct Graph {
     /// Points de relecture écartés par l'utilisateur : les relectures suivantes ne les
     /// relèvent plus.
     pub dismissed: Vec<Dismissed>,
-    /// Run où ses tâches ont été intégrées, et ce qu'il est devenu (ouvert, fusionné…).
-    pub landing: Option<Landing>,
+    /// Runs où ses tâches ont été intégrées (le dernier par dépôt), et ce qu'ils sont devenus
+    /// (ouverts, fusionnés…).
+    pub landings: Vec<Landing>,
 }
 
-/// Devenir du travail d'un graphe : le dernier run où ses tâches ont été intégrées.
+/// Devenir du travail d'un graphe dans un dépôt : le dernier run où ses tâches ont été intégrées.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Landing {
+    /// Dépôt du run.
+    pub repo: String,
     pub run: i64,
     pub status: crate::integration::RunStatus,
     pub target: String,
@@ -477,6 +514,7 @@ pub(super) mod tests {
             title: format!("Tâche {id}"),
             goal: "faire".into(),
             kind: NodeKind::Agent,
+            repo: String::new(),
             command: None,
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec!["src/**".into()],
@@ -498,13 +536,20 @@ pub(super) mod tests {
         }
     }
 
+    fn root() -> Vec<String> {
+        vec![String::new()]
+    }
+
     #[test]
     fn validates_dependencies_and_paths() {
-        assert!(validate(&plan(vec![task("t1", &[]), task("t2", &["t1"])])).is_empty());
-        let errs = validate(&plan(vec![task("t1", &["t9"]), task("t1", &[])]));
+        assert!(validate(&plan(vec![task("t1", &[]), task("t2", &["t1"])]), &root()).is_empty());
+        let errs = validate(&plan(vec![task("t1", &["t9"]), task("t1", &[])]), &root());
         assert!(errs.iter().any(|e| e.contains("inconnue « t9 »")), "{errs:?}");
         assert!(errs.iter().any(|e| e.contains("en double")), "{errs:?}");
-        let errs = validate(&plan(vec![task("a", &["c"]), task("b", &["a"]), task("c", &["b"])]));
+        let errs = validate(
+            &plan(vec![task("a", &["c"]), task("b", &["a"]), task("c", &["b"])]),
+            &root(),
+        );
         assert!(
             errs.iter().any(|e| e.contains("circulaires : a → c → b → a")),
             "{errs:?}"
@@ -512,7 +557,23 @@ pub(super) mod tests {
         let mut bad = task("t1", &[]);
         bad.paths = vec!["../secret".into(), "/etc/passwd".into()];
         bad.kind = NodeKind::Shell;
-        let errs = validate(&plan(vec![bad]));
+        let errs = validate(&plan(vec![bad]), &root());
         assert_eq!(errs.len(), 3, "{errs:?}");
+    }
+
+    #[test]
+    fn validates_repositories() {
+        let repos = vec!["api".to_string(), "front".to_string()];
+        let mut a = task("t1", &[]);
+        a.repo = "api".into();
+        let mut human = task("h", &["t1"]);
+        human.kind = NodeKind::Human;
+        assert!(validate(&plan(vec![a.clone(), human.clone()]), &repos).is_empty());
+        // Sans dépôt racine : à choisir ; dépôt inexistant : refusé ; un nœud humain n'en a pas.
+        let errs = validate(&plan(vec![task("t1", &[]), human]), &repos);
+        assert!(errs.len() == 1 && errs[0].contains("dépôt à choisir"), "{errs:?}");
+        a.repo = "docs".into();
+        let errs = validate(&plan(vec![a]), &repos);
+        assert!(errs.iter().any(|e| e.contains("dépôt inconnu « docs »")), "{errs:?}");
     }
 }

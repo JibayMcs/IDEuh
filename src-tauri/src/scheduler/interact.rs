@@ -110,6 +110,7 @@ pub(super) fn add_fix_node(db: &Connection, graph: &Graph, node: &GraphNode, pro
         title: format!("Correction : {}", node.title),
         goal: prompt.to_string(),
         kind: NodeKind::Agent,
+        repo: node.repo.clone(),
         command: None,
         depends: vec![],
         paths: vec![],
@@ -286,6 +287,7 @@ mod tests {
             title: format!("Nœud {id}"),
             goal: String::new(),
             kind,
+            repo: String::new(),
             command: (kind == NodeKind::Shell).then(|| "cargo test".into()),
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec![],
@@ -383,7 +385,7 @@ mod tests {
             summary: String::new(),
             tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
         };
-        assert!(crate::orchestrator::validate(&plan).is_empty());
+        assert!(crate::orchestrator::validate(&plan, &[String::new()]).is_empty());
 
         // Commande en échec : son rapport part dans la correction, même sans consigne.
         let shell_fix = fix(&root, id, "tests", &FixRequest::default()).unwrap().unwrap();

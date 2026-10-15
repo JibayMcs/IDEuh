@@ -89,6 +89,20 @@ pub fn discover(root: &Path) -> Vec<RepoRef> {
     out
 }
 
+/// Identifiants des dépôts du projet (`""` en tête si la racine en est un).
+pub fn ids(root: &Path) -> Vec<String> {
+    discover(root).into_iter().map(|r| r.id).collect()
+}
+
+/// Dépôts du projet, ou une erreur s'il n'en contient aucun (graphes, tâches parallèles).
+pub(crate) fn require(root: &Path) -> Result<Vec<String>> {
+    let ids = ids(root);
+    if ids.is_empty() {
+        return Err(Error::msg("les tâches parallèles demandent un dépôt Git"));
+    }
+    Ok(ids)
+}
+
 /// Identifiant valide : relatif, sans remontée (`..`) ni racine.
 fn valid_id(repo: &str) -> bool {
     Path::new(repo).components().all(|c| matches!(c, Component::Normal(_)))
