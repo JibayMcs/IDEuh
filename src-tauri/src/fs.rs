@@ -214,6 +214,36 @@ fn reveal_command(path: &Path) -> std::process::Command {
     cmd
 }
 
+/// Ouvre un lien web dans le navigateur du système (liens d'un aperçu Markdown). Seuls `http`,
+/// `https` et `mailto` sont acceptés : jamais un fichier ou un programme local.
+#[tauri::command]
+pub fn open_url(url: String) -> Result<()> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        return Err(Error::msg(format!("lien refusé : {url}")));
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(&url);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    crate::process::child_env(&mut cmd);
+    crate::platform::no_window(&mut cmd);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| Error::msg(format!("navigateur : {e}")))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// URI `file://` d'un chemin, encodée (espaces, apostrophes, accents…).
 #[cfg(not(windows))]
 fn file_uri(path: &Path) -> String {

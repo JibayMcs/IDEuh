@@ -41,5 +41,10 @@
   "mediaActualKey": "Taille réelle (1)",
   "mediaCopy": "Copier l'image (Ctrl+C)",
   "mediaCopied": "Image copiée",
-  "mediaHint": "Molette : zoom · glisser : déplacer · double-clic : ajuster / taille réelle"
+  "mediaHint": "Molette : zoom · glisser : déplacer · double-clic : ajuster / taille réelle",
+  "markdown": {
+    "source": "Source Markdown",
+    "split": "Source et aperçu côte à côte (défilement suivi)",
+    "preview": "Aperçu seul"
+  }
 }

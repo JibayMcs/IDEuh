@@ -5,6 +5,8 @@ import { installConflictSupport } from "../lib/conflictEditor";
 import MergeView from "./MergeView";
 import MediaView from "./MediaView";
 import { mediaKind } from "../lib/media";
+import { isMarkdown, markdownMode, type MarkdownMode, setMarkdownMode } from "../lib/markdownPreview";
+import MarkdownPreview from "./MarkdownPreview";
 import { showFileHistory } from "./History";
 import { hunkExcluded, revertHunk, toggleHunk } from "../lib/git";
 import { BLAME_WIDTH, blameDecorations, blamed, loadBlame, setBlamed, toggleBlame } from "../lib/blame";
@@ -49,7 +51,7 @@ import FileIcon from "./FileIcon";
 import { type MenuItem, showContextMenu } from "./ContextMenu";
 import { renameSymbol } from "../lib/refactor/commands";
 import { copyText } from "../lib/clipboard";
-import { Claude, Diff, GitFork, Workflow } from "./Icon";
+import { Claude, CodeXml, Columns2, Diff, Eye, GitFork, Workflow } from "./Icon";
 import { fromUriPath } from "../lib/platform";
 
 function languageFor(path: string): string {
@@ -84,6 +86,13 @@ const WELCOME_KEYS: [CommandId, string][] = [
   ["app.preferences", "editor.shortcuts.preferences"],
 ];
 
+/** Modes d'affichage d'un fichier Markdown, dans l'ordre du sélecteur. */
+const MD_MODES: [MarkdownMode, typeof CodeXml][] = [
+  ["source", CodeXml],
+  ["split", Columns2],
+  ["preview", Eye],
+];
+
 export default function EditorArea() {
   let editorHost!: HTMLDivElement;
   let diffHost!: HTMLDivElement;
@@ -97,6 +106,11 @@ export default function EditorArea() {
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
   const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "merge" | "media" | "none">("none");
+  /** Présentation d'un fichier Markdown : source, scindée (source et aperçu) ou aperçu seul. */
+  const mdView = (): MarkdownMode => {
+    const path = shown();
+    return mode() === "editor" && path && isMarkdown(path) ? markdownMode() : "source";
+  };
   /** Fichier de l'éditeur simple, suivi pour les annotations (blame). */
   const [shown, setShown] = createSignal<string | null>(null);
   /** Fichier du diff de travail (HEAD / disque) : ses blocs se choisissent pour le commit. */
@@ -636,7 +650,37 @@ export default function EditorArea() {
       </Show>
 
       <div class="editor-stack">
-        <div class="monaco-host" ref={editorHost} style={{ display: mode() === "editor" ? "block" : "none" }} />
+        <div
+          class="monaco-host"
+          ref={editorHost}
+          style={{
+            display: mode() === "editor" && mdView() !== "preview" ? "block" : "none",
+            right: mdView() === "split" ? "50%" : "0",
+          }}
+        />
+        <Show when={mdView() !== "source" && shown()} keyed>
+          {(path) => (
+            <div class="md-pane" classList={{ split: mdView() === "split" }}>
+              <MarkdownPreview path={path} editor={editor} />
+            </div>
+          )}
+        </Show>
+        <Show when={mode() === "editor" && shown() && isMarkdown(shown()!)}>
+          <div class="md-modes" role="radiogroup">
+            <For each={MD_MODES}>
+              {([m, Icon]) => (
+                <button
+                  class="icon-btn"
+                  classList={{ on: markdownMode() === m }}
+                  title={t(`editor.markdown.${m}`)}
+                  onClick={() => setMarkdownMode(m)}
+                >
+                  <Icon size={14} />
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="monaco-host" ref={diffHost} style={{ display: mode() === "diff" ? "block" : "none" }} />
         <Show when={mode() === "graph" && activeTab()?.kind === "graph" ? activeTab() : undefined} keyed>
           {(tab) => <GraphView id={graphIdOf(tab.path)} />}
