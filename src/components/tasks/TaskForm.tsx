@@ -1,9 +1,10 @@
-import { createResource, createSignal, For } from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
 import { api, AUTONOMIES, type Autonomy, type BranchInfo, CLAUDE_MODELS } from "../../lib/api";
 import { t } from "../../lib/i18n";
-import { shortcutLabel, state } from "../../lib/store";
-import { createTask, lastAutonomy } from "../../lib/tasks";
+import { multiRepo, repoDir, shortcutLabel, state } from "../../lib/store";
+import { branchOf, createTask, lastAutonomy } from "../../lib/tasks";
 import ChoiceField from "../ChoiceField";
+import { RepoSelect } from "../RepoSelect";
 
 export const [formOpen, setFormOpen] = createSignal(false);
 
@@ -17,9 +18,11 @@ export function TaskForm() {
   const [model, setModel] = createSignal("");
   const [autonomy, setAutonomy] = createSignal<Autonomy>(lastAutonomy());
   const [busy, setBusy] = createSignal(false);
+  // Dépôt de la tâche : celui du panneau Git par défaut.
+  const [repo, setRepo] = createSignal(state.activeRepo);
   const [branches] = createResource(
-    () => state.project?.root,
-    (root) => api.gitBranches(root).catch((): BranchInfo[] => []),
+    () => repoDir(repo()),
+    (dir) => api.gitBranches(dir).catch((): BranchInfo[] => []),
   );
 
   const submit = async () => {
@@ -31,6 +34,7 @@ export function TaskForm() {
       base: base() || null,
       model: model().trim() || null,
       autonomy: autonomy(),
+      repo: repo(),
     });
     setBusy(false);
     if (ok) setFormOpen(false);
@@ -57,11 +61,25 @@ export function TaskForm() {
         value={prompt()}
         onInput={(e) => setPrompt(e.currentTarget.value)}
       />
+      <Show when={multiRepo()}>
+        <div class="task-form-row">
+          <label class="task-field" title={t("repos.taskHint")}>
+            <span>{t("repos.label")}</span>
+            <RepoSelect
+              value={repo()}
+              onChange={(r) => {
+                setRepo(r);
+                setBase("");
+              }}
+            />
+          </label>
+        </div>
+      </Show>
       <div class="task-form-row">
         <label class="task-field" title={t("tasks.form.baseHint")}>
           <span>{t("tasks.form.base")}</span>
           <select value={base()} onChange={(e) => setBase(e.currentTarget.value)}>
-            <option value="">{t("tasks.form.baseCurrent", { branch: state.git.branch ?? "HEAD" })}</option>
+            <option value="">{t("tasks.form.baseCurrent", { branch: branchOf(repo()) ?? "HEAD" })}</option>
             <For each={(branches() ?? []).filter((b) => !b.remote && !b.current)}>
               {(b) => <option value={b.name}>{b.name}</option>}
             </For>

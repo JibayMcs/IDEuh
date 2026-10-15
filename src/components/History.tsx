@@ -11,6 +11,7 @@ import { commitGraph, graphWidth, type GraphRow } from "../lib/commitGraph";
 import { openRebase } from "./RebaseDialog";
 import FileIcon from "./FileIcon";
 import { copyText } from "../lib/clipboard";
+import { RepoSwitch } from "./RepoSelect";
 import { Close, Refresh } from "./Icon";
 
 const PAGE = 300;
@@ -198,8 +199,17 @@ export function HistoryBody() {
     ]);
 
   return (
-    <Show when={state.git.isRepo} fallback={<div class="empty-hint">{t("git.notRepo")}</div>}>
+    <Show
+      when={state.git.isRepo}
+      fallback={
+        <>
+          <RepoSwitch />
+          <div class="empty-hint">{t("git.notRepo")}</div>
+        </>
+      }
+    >
       <div class="history">
+        <RepoSwitch />
         <Show when={filePath()}>
           {(path) => (
             <div class="history-file-banner">

@@ -32,6 +32,7 @@ import { openPreferences } from "./Preferences";
 import FileIcon from "./FileIcon";
 import { dismissOnOutside } from "../lib/popover";
 import { copyText } from "../lib/clipboard";
+import { RepoSwitch } from "./RepoSelect";
 import { Claude, Close, Partial } from "./Icon";
 
 const KIND_LETTER: Record<ChangeKind, string> = {
@@ -98,8 +99,17 @@ export function Changes() {
     ]);
 
   return (
-    <Show when={state.git.isRepo} fallback={<div class="empty-hint">{t("git.notRepo")}</div>}>
+    <Show
+      when={state.git.isRepo}
+      fallback={
+        <>
+          <RepoSwitch />
+          <div class="empty-hint">{t("git.notRepo")}</div>
+        </>
+      }
+    >
       <div class="changes">
+        <RepoSwitch />
         <Show when={focusedTask()}>
           {(task) => (
             <div class="banner changes-banner task-focus-banner" title={task().cwd}>

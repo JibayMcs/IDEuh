@@ -17,6 +17,7 @@ import VersionBadge from "./VersionBadge";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
 import { Check, ChevronDown, Close, Plus } from "./Icon";
+import { RepoSwitch } from "./RepoSelect";
 import {
   activateTab,
   closeTab,
@@ -365,6 +366,7 @@ export default function TitleBar() {
         </Show>
         <Show when={state.project}>
           <ViewMenu />
+          <RepoSwitch compact />
           <Show when={state.git.isRepo && state.git.branch}>
             <BranchMenu />
           </Show>

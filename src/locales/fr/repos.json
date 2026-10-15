@@ -1,0 +1,8 @@
+{
+  "label": "Dépôt",
+  "choose": "Dépôt à choisir",
+  "missing": "{repo} (introuvable)",
+  "switchHint": "Dépôt Git affiché par les panneaux Modifications et Historique",
+  "taskHint": "Dépôt où la tâche travaille : sa branche et son worktree partent de ce dépôt.",
+  "nodeHint": "Dépôt où travaille le nœud ; ses fichiers et verrous sont relatifs à ce dépôt."
+}

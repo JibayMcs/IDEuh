@@ -12,6 +12,8 @@ import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
 import { Close } from "./Icon";
 import ChoiceField from "./ChoiceField";
+import { RepoSelect } from "./RepoSelect";
+import { multiRepo } from "../lib/store";
 
 export const NODE_KINDS: NodeKind[] = [
   "agent",
@@ -108,6 +110,12 @@ export default function GraphNodeForm(props: {
         </select>
         <span class="tree-dim graph-form-hint">{t(`orchestrator.kindHint.${n().kind}`)}</span>
       </label>
+      <Show when={multiRepo() && !has("human", "approval", "notify")}>
+        <label class="graph-form-field" title={t("repos.nodeHint")}>
+          <span>{t("repos.label")}</span>
+          <RepoSelect value={n().repo ?? ""} onChange={(repo) => set({ repo })} />
+        </label>
+      </Show>
       <label class="graph-form-field">
         <span>{t(`orchestrator.goalLabel.${n().kind}`)}</span>
         <textarea rows={6} value={n().goal} onInput={(e) => set({ goal: e.currentTarget.value })} />

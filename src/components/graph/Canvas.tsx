@@ -1,4 +1,6 @@
 import { children, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { multiRepo } from "../../lib/store";
+import { repoLabel } from "../../lib/tasks";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
 import { agentExecutor, agentModel } from "../../lib/graphEdit";
 import { loadLevel, nodeUsage, system, watchSystem } from "../../lib/sysmon";
@@ -135,6 +137,11 @@ function NodeCard(props: {
         </div>
       </Show>
       <div class="graph-node-foot">
+        <Show when={multiRepo() && !["human", "approval", "notify"].includes(n().kind)}>
+          <span class="chip repo-chip" title={t("repos.label")}>
+            {repoLabel(n().repo ?? "")}
+          </span>
+        </Show>
         <Show when={n().kind === "agent"}>
           <span class="chip">{agentLabel(n(), props.config)}</span>
         </Show>
