@@ -329,7 +329,7 @@ mod tests {
         git2::Repository::init(&root).unwrap();
         std::fs::write(root.join(".gitignore"), "/.agent-worktrees/\n").unwrap();
         std::fs::write(root.join("wiki/.gitignore"), "node_modules/\n").unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
         let mut skip = skip_dir(&root, Vec::new());
         let wt = |p: &str| root.join(crate::tasks::WORKTREES_DIR).join(p);
 
