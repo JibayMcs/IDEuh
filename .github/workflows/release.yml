@@ -85,6 +85,7 @@ jobs:
         with:
           name: IDEuh-${{ steps.version.outputs.version }}-AppImage
           path: release/
+          retention-days: 3
 
       - name: Publication de la release (tag)
         if: github.ref_type == 'tag'
@@ -149,28 +150,29 @@ jobs:
           cp "$SRC.sig" "$OUT.sig"
           ls -la release
 
-      - uses: actions/upload-artifact@v5
+      - name: Artefact (lancement manuel)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v5
         with:
           name: IDEuh-${{ steps.version.outputs.version }}-Windows
           path: release/
+          retention-days: 3
 
-  # Tag : l'installateur rejoint la release créée par le job AppImage, avec son empreinte dans
-  # SHA256SUMS.
-  windows-release:
-    if: github.ref_type == 'tag'
-    needs: [appimage, windows]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: IDEuh-*-Windows
-          path: release
-          merge-multiple: true
-      - name: Ajout à la release
+      # Tag : l'installateur rejoint directement la release créée par le job AppImage (sans
+      # artefact intermédiaire : le quota de stockage des artefacts du dépôt est vite atteint),
+      # avec son empreinte dans SHA256SUMS.
+      - name: Ajout à la release (tag)
+        if: github.ref_type == 'tag'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # Le job AppImage, plus court, a normalement déjà créé la release.
+          for i in $(seq 1 60); do
+            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
+            sleep 30
+          done
           cd release
           gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS
           sha256sum IDEuh-*-setup.exe >> SHA256SUMS
