@@ -374,35 +374,6 @@
     "fileLinkHint": "{reader} reads files that {writer} changes ({files}): they never run at the same time, one waits for the other to finish.",
     "fileLinkBoth": "{a} and {b} change the same files ({files}): they never run at the same time, one waits for the other to finish."
   },
-  "cinema": {
-    "toCinema": "Cinema view: the animated agent factory (click a worker: its node)",
-    "toNodes": "Back to the Nodes view",
-    "fullscreen": "Full screen",
-    "exitFullscreen": "Exit full screen (Esc)",
-    "showHud": "Show information (H)",
-    "hideHud": "Hide information (H)",
-    "showBubbles": "Show agent activity bubbles (B)",
-    "hideBubbles": "Hide agent activity bubbles (B)",
-    "progress": "{merged}/{total} integrated",
-    "durationHint": "Graph run time, pauses excluded",
-    "lines": "lines",
-    "linesHint": "Lines added and removed by all nodes",
-    "recent": "Recently modified",
-    "screenHint": "Agent's latest image: open the node's media gallery",
-    "bubble": {
-      "close": "Close (Esc)",
-      "activity": "Latest activity",
-      "idle": "Nothing yet",
-      "say": "Talk",
-      "sayHint": "Send this message to the node",
-      "busy": "The agent is working: stop it or take over to talk to it.",
-      "talk": {
-        "instruct": "Instruction for the agent",
-        "fix": "What needs fixing",
-        "busy": "Talk to the agent"
-      }
-    }
-  },
   "runShort": "Run",
   "landing": {
     "merged": "Merged into {target} (run {run}).",

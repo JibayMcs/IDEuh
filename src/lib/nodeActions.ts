@@ -1,6 +1,5 @@
-// Actions possibles sur un nœud selon son kind et son état : mêmes règles pour le panneau du
-// nœud (NodeActions) et pour la bulle d'un ouvrier de la vue Cinéma. Fonctions pures (testées) ;
-// ce que fait chaque action reste dans orchestrator.ts.
+// Actions possibles sur un nœud selon son kind et son état (panneau du nœud, NodeActions).
+// Fonctions pures (testées) ; ce que fait chaque action reste dans orchestrator.ts.
 import { ACTIVE_STATES, type NodeKind, type NodeState } from "./api";
 
 export type NodeActionId =
