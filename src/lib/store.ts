@@ -4,7 +4,7 @@
 // conversations.ts (Claude), project.ts (projet, session, Git, terminaux).
 import { createMemo, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
-import type { ChangeKind, Conversation, GitStatus, GraphSummary, ProjectInfo, RunInfo, TaskInfo } from "./api";
+import type { ChangeKind, Conversation, GitStatus, GraphSummary, ProjectInfo, RepoRef, RunInfo, TaskInfo } from "./api";
 import { t } from "./i18n";
 import { loadLayout, type Layout } from "./layoutModel";
 
@@ -60,8 +60,12 @@ interface State {
   tasks: TaskInfo[];
   /** Tâche suivie : Git (branche, Modifications, commit, historique) porte sur son worktree. */
   focusTask: string | null;
-  /** Run d'intégration ouvert (branche `ideuh/run-N` et sa file). */
-  run: RunInfo | null;
+  /** Runs d'intégration ouverts, un par dépôt au plus (branche `ideuh/run-N` et sa file). */
+  runs: RunInfo[];
+  /** Dépôts Git du projet : la racine et/ou ses sous-dossiers. */
+  repos: RepoRef[];
+  /** Dépôt affiché par le panneau Git hors tâche suivie (`""` : le dépôt racine). */
+  activeRepo: string;
   /** Graphes de l'orchestrateur du projet. */
   graphs: GraphSummary[];
   activeTerminal: number | null;
@@ -93,7 +97,9 @@ export const [state, setState] = createStore<State>({
   terminalInfo: {},
   tasks: [],
   focusTask: null,
-  run: null,
+  runs: [],
+  repos: [],
+  activeRepo: "",
   graphs: [],
   activeTerminal: null,
   expanded: {},
@@ -112,14 +118,36 @@ export function focusedTask(): TaskInfo | undefined {
   return task?.exists ? task : undefined;
 }
 
-/** Racine des opérations Git de l'interface : le worktree de la tâche suivie, sinon le projet. */
-export function gitRoot(): string | undefined {
-  return focusedTask()?.cwd ?? state.project?.root;
+/** Dossier d'un dépôt du projet. */
+export function repoDir(repo: string): string | undefined {
+  const root = state.project?.root;
+  return root && repo ? `${root}/${repo}` : root;
 }
 
-/** Racine Git d'un fichier : le worktree de la tâche qui le contient, sinon le projet. */
+/** Le projet contient-il au moins un dépôt (à sa racine ou dans ses sous-dossiers) ? */
+export const hasRepos = () => state.git.isRepo || state.repos.length > 0;
+
+/** Plusieurs dépôts (ou un seul, dans un sous-dossier) : l'interface les nomme. */
+export const multiRepo = () => state.repos.length > 1 || state.repos.some((r) => r.id);
+
+/** Racine des opérations Git de l'interface : le worktree de la tâche suivie, sinon le dépôt
+ *  choisi du projet. */
+export function gitRoot(): string | undefined {
+  return focusedTask()?.cwd ?? repoDir(state.activeRepo);
+}
+
+/** Dépôt du projet qui contient un fichier (le plus profond), `""` sinon. */
+export function repoOf(path: string): string {
+  const root = state.project?.root;
+  let best = "";
+  for (const r of state.repos)
+    if (r.id && r.id.length > best.length && root && path.startsWith(`${root}/${r.id}/`)) best = r.id;
+  return best;
+}
+
+/** Racine Git d'un fichier : le worktree de la tâche qui le contient, sinon son dépôt. */
 export function gitRootFor(path: string): string | undefined {
-  return state.tasks.find((x) => path.startsWith(x.worktree + "/"))?.cwd ?? state.project?.root;
+  return state.tasks.find((x) => path.startsWith(x.worktree + "/"))?.cwd ?? repoDir(repoOf(path));
 }
 
 export const changeByPath = createRoot(() =>

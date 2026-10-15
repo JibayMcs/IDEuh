@@ -215,10 +215,20 @@ export const EXECUTORS: Executor[] = ["claude", "codex", "local"];
 export const modelSuggestions = (executor: Executor) => (executor === "claude" ? CLAUDE_MODELS : []);
 
 /** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (src-tauri/src/tasks/). */
+/** Dépôt Git d'un projet (racine ou sous-dossier). */
+export interface RepoRef {
+  /** Chemin relatif à la racine du projet, `""` pour le dépôt racine. */
+  id: string;
+  dir: string;
+  branch: string | null;
+}
+
 export interface TaskInfo {
   id: string;
   slug: string;
   title: string;
+  /** Dépôt de la tâche (`""` : le dépôt racine). */
+  repo: string;
   prompt: string;
   branch: string;
   /** Dossier de travail de la session (le worktree, ou le sous-dossier du projet dedans). */
@@ -255,6 +265,8 @@ export interface PlannedTask {
   title: string;
   goal: string;
   kind: NodeKind;
+  /** Dépôt où travaille le nœud (`""` : le dépôt racine). */
+  repo: string;
   command?: string | null;
   depends: string[];
   paths: string[];
@@ -368,8 +380,16 @@ export interface Graph {
   nodes: GraphNode[];
   /** Points de relecture écartés (les relectures suivantes ne les relèvent plus). */
   dismissed: Dismissed[];
-  /** Dernier run où ses tâches ont été intégrées, et ce qu'il est devenu. */
-  landing: { run: number; status: "open" | "merged" | "abandoned"; target: string } | null;
+  /** Dernier run de chaque dépôt où ses tâches ont été intégrées, et ce qu'il est devenu. */
+  landings: Landing[];
+}
+
+export interface Landing {
+  /** Dépôt du run (`""` : le dépôt racine). */
+  repo: string;
+  run: number;
+  status: "open" | "merged" | "abandoned";
+  target: string;
 }
 
 export interface GraphSummary {
@@ -445,6 +465,8 @@ export type MergeOutcome =
 
 /** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
 export interface RunInfo {
+  /** Dépôt du run (`""` : le dépôt racine). */
+  repo: string;
   number: number;
   branch: string;
   /** Branche de l'utilisateur où le run sera fusionné. */
@@ -580,6 +602,8 @@ export interface NewTask {
   base: string | null;
   model: string | null;
   autonomy: Autonomy;
+  /** Dépôt de la tâche (absent : le dépôt racine). */
+  repo?: string;
 }
 
 export interface TaskLaunch extends LaunchSpec {
@@ -807,12 +831,13 @@ export const api = {
   taskReviewMessage: (root: string, id: string) => invoke<string>("task_review_message", { root, id }),
   taskEnqueue: (root: string, id: string) => invoke<void>("task_enqueue", { root, id }),
   taskDequeue: (root: string, id: string) => invoke<void>("task_dequeue", { root, id }),
-  runStatus: (root: string) => invoke<RunInfo | null>("run_status", { root }),
-  runFiles: (root: string) => invoke<CommitFile[]>("run_files", { root }),
-  runMerge: (root: string, cleanup: boolean, stash = false) =>
-    invoke<MergeOutcome>("run_merge", { root, cleanup, stash }),
-  runAbandon: (root: string) => invoke<void>("run_abandon", { root }),
-  runMarkMerged: (root: string) => invoke<void>("run_mark_merged", { root }),
+  repoList: (root: string) => invoke<RepoRef[]>("repo_list", { root }),
+  runList: (root: string) => invoke<RunInfo[]>("run_list", { root }),
+  runFiles: (root: string, repo: string) => invoke<CommitFile[]>("run_files", { root, repo }),
+  runMerge: (root: string, repo: string, cleanup: boolean, stash = false) =>
+    invoke<MergeOutcome>("run_merge", { root, repo, cleanup, stash }),
+  runAbandon: (root: string, repo: string) => invoke<void>("run_abandon", { root, repo }),
+  runMarkMerged: (root: string, repo: string) => invoke<void>("run_mark_merged", { root, repo }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),
   runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),

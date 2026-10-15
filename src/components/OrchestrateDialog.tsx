@@ -13,7 +13,7 @@ import {
   planGraph,
   planning,
 } from "../lib/orchestrator";
-import { shortcutLabel, state } from "../lib/store";
+import { hasRepos, shortcutLabel, state } from "../lib/store";
 import { KindIcon } from "./graph/kinds";
 import { Close } from "./Icon";
 import ChoiceField from "./ChoiceField";
@@ -91,10 +91,10 @@ function Dialog() {
                 {(tpl) => (
                   <div
                     class="template-card"
-                    classList={{ disabled: !!planning() || !state.git.isRepo }}
+                    classList={{ disabled: !!planning() || !hasRepos() }}
                     title={tpl.description}
                     onClick={() => {
-                      if (planning() || !state.git.isRepo) return;
+                      if (planning() || !hasRepos()) return;
                       void graphFromTemplate(tpl.id, tpl.scope, objective()).then((ok) => ok && closeOrchestrate());
                     }}
                   >
@@ -138,7 +138,7 @@ function Dialog() {
               <button onClick={cancelPlanning}>{t("common.actions.cancel")}</button>
             </div>
           </Show>
-          <Show when={!state.git.isRepo}>
+          <Show when={!hasRepos()}>
             <div class="banner">{t("tasks.noRepo")}</div>
           </Show>
         </div>
@@ -147,7 +147,7 @@ function Dialog() {
           <span class="spacer" />
           <button onClick={closeOrchestrate}>{t("common.actions.close")}</button>
           <button
-            disabled={!!planning() || !state.git.isRepo}
+            disabled={!!planning() || !hasRepos()}
             title={t("orchestrator.emptyHint")}
             onClick={() => {
               const text = objective().trim();
@@ -159,7 +159,7 @@ function Dialog() {
           </button>
           <button
             class="primary"
-            disabled={!objective().trim() || !!planning() || !state.git.isRepo}
+            disabled={!objective().trim() || !!planning() || !hasRepos()}
             title={shortcutLabel("Ctrl+Enter")}
             onClick={() => void submit()}
           >

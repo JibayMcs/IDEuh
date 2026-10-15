@@ -5,7 +5,7 @@ import { t } from "../../lib/i18n";
 import { decisionActions, hasReport, type NodeActionId } from "../../lib/nodeActions";
 import { defaultChoice, fixMode, fixRequest, type FindingChoice } from "../../lib/nodeFix";
 import { fixNode, instructNode, nodeAction, resetNode } from "../../lib/orchestrator";
-import { state } from "../../lib/store";
+import { runOf } from "../../lib/tasks";
 import { openRunReview } from "../RunReview";
 
 const SEVERITY = { blocker: "BLOQUANT", major: "MAJEUR", minor: "mineur" } as const;
@@ -79,7 +79,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
   const request = () => fixRequest(store.choices, store.reasons, instruction());
   const mode = () => fixMode(request(), hasReport(n()));
   // Règles dans lib/nodeActions (testées).
-  const actions = () => new Set(decisionActions(n(), { run: !!state.run }));
+  const actions = () => new Set(decisionActions(n(), { run: !!runOf(n().repo ?? "") }));
   const has = (a: NodeActionId) => actions().has(a);
 
   const run = async (action: () => Promise<boolean>) => {
@@ -178,7 +178,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
           <button onClick={() => void nodeAction(props.graph, n().id, "done")}>{t("orchestrator.node.approve")}</button>
         </Show>
         <Show when={has("seeChanges")}>
-          <button onClick={openRunReview}>{t("orchestrator.node.seeChanges")}</button>
+          <button onClick={() => openRunReview(n().repo ?? "")}>{t("orchestrator.node.seeChanges")}</button>
         </Show>
         <Show when={has("retry")}>
           <button

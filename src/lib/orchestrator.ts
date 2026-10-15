@@ -184,7 +184,7 @@ type McpAsk = { id: number } & (
       autonomy: string;
       executor: string;
     }
-  | { kind: "merge"; cleanup: boolean; branch: string; target: string }
+  | { kind: "merge"; cleanup: boolean; repo: string; branch: string; target: string }
 );
 
 /** Demandes de Claude par le MCP : lancer un graphe, fusionner le run (toujours confirmées). */
@@ -216,7 +216,7 @@ listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
         cancelLabel: t("orchestrator.mcp.refuse"),
       });
       if (!ok) return reply(false);
-      const result = await mergeRunResult(p.cleanup);
+      const result = await mergeRunResult(p.repo ?? "", p.cleanup);
       reply(result.ok, result.message);
     }
   } catch (e) {

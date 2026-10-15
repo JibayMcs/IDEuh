@@ -48,6 +48,7 @@ import {
 import { showView } from "../lib/layout";
 import { detachNode, isDetached, selectInWindow } from "../lib/nodeWindow";
 import { notify, state } from "../lib/store";
+import { runOf } from "../lib/tasks";
 import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
 import ChatText from "./graph/ChatText";
@@ -135,12 +136,25 @@ export default function GraphView(props: { id: number }) {
   /** Bandeau : devenir du travail une fois le graphe terminé (fusionné, run abandonné), sinon
    *  le message du graphe. */
   const banner = () => {
-    const l = g().landing;
-    if (g().status === "done" && l?.status === "merged")
-      return t("orchestrator.landing.merged", { target: l.target, run: l.run });
-    if (g().status === "done" && l?.status === "abandoned") return t("orchestrator.landing.abandoned", { run: l.run });
-    return g().message;
+    const closed = g().status === "done" ? g().landings.filter((l) => l.status !== "open") : [];
+    if (!closed.length) return g().message;
+    // Plusieurs dépôts : chaque run est nommé par son dépôt.
+    const named = g().landings.some((l) => l.repo);
+    return closed
+      .map((l) => {
+        const text =
+          l.status === "merged"
+            ? t("orchestrator.landing.merged", { target: l.target, run: l.run })
+            : t("orchestrator.landing.abandoned", { run: l.run });
+        return named ? `${l.repo || "."} : ${text}` : text;
+      })
+      .join(" ");
   };
+  /** Run ouvert où le travail de ce graphe attend sa fusion. */
+  const waitingRun = () =>
+    g().status === "done"
+      ? g().landings.find((l) => l.status === "open" && runOf(l.repo)?.number === l.run)
+      : undefined;
   const config = () => g().config;
   const update = (patch: Partial<ReturnType<typeof config>>) => setGraphConfig(props.id, { ...config(), ...patch });
   const draft = () => g().status === "draft";
@@ -225,10 +239,14 @@ export default function GraphView(props: { id: number }) {
     while (taken.some((p) => Math.abs(p.x - at.x) < NODE_W && Math.abs(p.y - at.y) < NODE_H)) at.y += NODE_H + 24;
     edit((nodes) => [
       ...nodes,
-      blankNode(kind, id, t(`orchestrator.newNode.${kind}`), {
-        x: Math.round(at.x / 8) * 8,
-        y: Math.round(at.y / 8) * 8,
-      }),
+      blankNode(
+        kind,
+        id,
+        t(`orchestrator.newNode.${kind}`),
+        { x: Math.round(at.x / 8) * 8, y: Math.round(at.y / 8) * 8 },
+        // Dépôt du nœud sélectionné, sinon celui du panneau Git.
+        g().nodes.find((n) => n.id === selected())?.repo ?? state.activeRepo,
+      ),
     ]);
     setSelected(id);
   };
@@ -386,16 +404,17 @@ export default function GraphView(props: { id: number }) {
               </button>
             </Show>
             {/* Seulement si le travail de ce graphe attend dans le run ouvert. */}
-            <Show
-              when={g().status === "done" && g().landing?.status === "open" && state.run?.number === g().landing?.run}
-            >
-              <button class="primary" onClick={openRunReview}>
+            <Show when={waitingRun()}>
+              <button class="primary" onClick={() => openRunReview(waitingRun()!.repo)}>
                 {t("tasks.run.review")}
               </button>
             </Show>
           </div>
           <Show when={banner()}>
-            <div class="banner" classList={{ "banner-ok": g().landing?.status === "merged" }}>
+            <div
+              class="banner"
+              classList={{ "banner-ok": !!g().landings.length && g().landings.every((l) => l.status === "merged") }}
+            >
               {banner()}
             </div>
           </Show>

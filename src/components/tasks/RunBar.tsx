@@ -2,7 +2,8 @@ import { For, Show } from "solid-js";
 import { formatCost } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { state } from "../../lib/store";
-import { cancelRun, resumeRun } from "../../lib/tasks";
+import { cancelRun, multiRepoLabel, resumeRun } from "../../lib/tasks";
+import type { RunInfo } from "../../lib/api";
 import { deleteGraph, graphTabId, openGraph, planning } from "../../lib/orchestrator";
 import { openRunReview } from "../RunReview";
 import { showContextMenu } from "../ContextMenu";
@@ -91,9 +92,9 @@ export function TaskListHead() {
   );
 }
 
-/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. */
-export function RunBar() {
-  const run = () => state.run!;
+/** Run d'intégration ouvert d'un dépôt : branche, avancement de la file, relecture et fusion. */
+export function RunBar(props: { run: RunInfo }) {
+  const run = () => props.run;
   const count = (...s: string[]) => run().items.filter((i) => s.includes(i.status)).length;
   return (
     <div class="run-bar">
@@ -102,6 +103,7 @@ export function RunBar() {
           <span class="spin" />
         </Show>
         <span class="run-bar-title" title={run().worktree}>
+          {multiRepoLabel(run().repo)}
           {t("tasks.run.bar", { branch: run().branch, target: run().target })}
         </span>
         <span class="tree-dim">
@@ -119,7 +121,7 @@ export function RunBar() {
         <Show when={!run().processing && count("queued")}>
           <button onClick={resumeRun}>{t("tasks.run.resume")}</button>
         </Show>
-        <button class="primary" disabled={!count("integrated")} onClick={openRunReview}>
+        <button class="primary" disabled={!count("integrated")} onClick={() => openRunReview(run().repo)}>
           {t("tasks.run.review")}
         </button>
       </div>

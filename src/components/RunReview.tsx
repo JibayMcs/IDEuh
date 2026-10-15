@@ -3,7 +3,16 @@ import type { JSX } from "solid-js";
 import { api, basename, dirname, type RunItem } from "../lib/api";
 import { t } from "../lib/i18n";
 import { reportError, state } from "../lib/store";
-import { abandonRun, focusTask, markRunMerged, mergeRun, openRunDiff } from "../lib/tasks";
+import {
+  abandonRun,
+  focusTask,
+  markRunMerged,
+  mergeRun,
+  multiRepoLabel,
+  openRunDiff,
+  branchOf,
+  runOf,
+} from "../lib/tasks";
 import FileIcon from "./FileIcon";
 import { Close } from "./Icon";
 import { Check, CircleX, Clock, Refresh, ScanEye, Warning, type IconProps } from "./Icon";
@@ -11,12 +20,15 @@ import { Dynamic } from "solid-js/web";
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
 
-const [open, setOpen] = createSignal(false);
-/** Ouvre l'écran de relecture du run (diff global, rapports, fusion). */
-export const openRunReview = () => {
+/** Dépôt du run relu (`null` : fermé). */
+const [open, setOpenRepo] = createSignal<string | null>(null);
+const setOpen = (v: boolean) => !v && setOpenRepo(null);
+/** Ouvre l'écran de relecture du run d'un dépôt (par défaut le premier) : diff global,
+ *  rapports, fusion. */
+export const openRunReview = (repo?: string) => {
   // La fusion se fait dans le projet : Git revient sur sa branche.
   focusTask(null);
-  setOpen(true);
+  setOpenRepo(repo ?? state.runs[0]?.repo ?? null);
 };
 
 const STATUS_ICON: Record<RunItem["status"], (p: IconProps) => JSX.Element> = {
@@ -33,17 +45,17 @@ const STATUS_ICON: Record<RunItem["status"], (p: IconProps) => JSX.Element> = {
 export const StatusIcon = (p: { status: RunItem["status"] }) => <Dynamic component={STATUS_ICON[p.status]} />;
 
 /** Relecture finale du run : tâches intégrées et leurs rapports, fichiers modifiés, fusion. */
-function RunReviewDialog() {
-  const run = () => state.run!;
+function RunReviewDialog(props: { repo: string }) {
+  const run = () => runOf(props.repo)!;
   const [files] = createResource(
     () => [state.project?.root, run().items.filter((i) => i.status === "integrated").length] as const,
-    ([root]) => (root ? api.runFiles(root).catch((e) => (reportError(e), [])) : Promise.resolve([])),
+    ([root]) => (root ? api.runFiles(root, props.repo).catch((e) => (reportError(e), [])) : Promise.resolve([])),
   );
   const [cleanup, setCleanup] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const integrated = () => run().items.filter((i) => i.status === "integrated");
   const others = () => run().items.filter((i) => i.status !== "integrated");
-  const onTarget = () => state.git.branch === run().target;
+  const onTarget = () => branchOf(props.repo) === run().target;
   const rel = (p: string) => (p.startsWith(run().worktree + "/") ? p.slice(run().worktree.length + 1) : p);
 
   const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
@@ -52,7 +64,7 @@ function RunReviewDialog() {
 
   const merge = async () => {
     setBusy(true);
-    const ok = await mergeRun(cleanup());
+    const ok = await mergeRun(props.repo, cleanup());
     setBusy(false);
     if (ok) setOpen(false);
   };
@@ -91,6 +103,7 @@ function RunReviewDialog() {
       <div class="modal run-review">
         <header class="modal-header">
           <span>
+            {multiRepoLabel(props.repo)}
             {t("tasks.run.reviewTitle", { number: run().number, branch: run().branch, target: run().target })}
           </span>
           <button class="icon-btn" onClick={() => setOpen(false)}>
@@ -119,7 +132,7 @@ function RunReviewDialog() {
                   <div
                     class={`tree-row git-${f.kind}`}
                     onClick={() => {
-                      openRunDiff(f.path, f.oldPath);
+                      openRunDiff(props.repo, f.path, f.oldPath);
                       setOpen(false);
                     }}
                     title={rel(f.path)}
@@ -138,14 +151,14 @@ function RunReviewDialog() {
           <button
             class="danger-btn"
             disabled={busy()}
-            onClick={() => void abandonRun().then(() => setOpen(!!state.run))}
+            onClick={() => void abandonRun(props.repo).then(() => setOpen(!!runOf(props.repo)))}
           >
             {t("tasks.run.abandon")}
           </button>
           <button
             disabled={busy() || run().processing}
             title={t("tasks.run.markMergedHint", { target: run().target })}
-            onClick={() => void markRunMerged().then(() => setOpen(!!state.run))}
+            onClick={() => void markRunMerged(props.repo).then(() => setOpen(!!runOf(props.repo)))}
           >
             {t("tasks.run.markMerged")}
           </button>
@@ -173,8 +186,8 @@ function RunReviewDialog() {
 
 export default function RunReview() {
   return (
-    <Show when={open() && state.run}>
-      <RunReviewDialog />
+    <Show when={open() !== null && runOf(open()!) ? open() : undefined} keyed>
+      {(repo) => <RunReviewDialog repo={repo} />}
     </Show>
   );
 }

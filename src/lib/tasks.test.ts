@@ -16,6 +16,7 @@ const task = (id: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
   id,
   slug: id,
   title: `Tâche ${id}`,
+  repo: "",
   prompt: "",
   branch: `agent/${id}`,
   cwd: `/p/.agent-worktrees/${id}`,
@@ -41,6 +42,7 @@ const task = (id: string, extra: Partial<TaskInfo> = {}): TaskInfo => ({
 });
 
 const run = (items: RunInfo["items"]): RunInfo => ({
+  repo: "",
   number: 1,
   branch: "ideuh/run-1",
   target: "main",
@@ -74,7 +76,15 @@ const outcome = (extra: Partial<VerifyOutcome>): VerifyOutcome => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  setState({ project: { root: "/p", name: "p" }, tasks: [], run: null, toast: null, focusTask: null });
+  setState({
+    project: { root: "/p", name: "p" },
+    tasks: [],
+    runs: [],
+    repos: [],
+    activeRepo: "",
+    toast: null,
+    focusTask: null,
+  });
   setSettingsStore("tasks", "review", "off");
   localStorage.clear();
 });
@@ -83,12 +93,38 @@ describe("liste des tâches", () => {
   it("charge les tâches et le run du projet", async () => {
     mockBackend({
       task_list: () => [task("a"), task("b")],
-      run_status: () => run([{ taskId: "a", title: "A", status: "queued", message: null, results: null, sha: null }]),
+      run_list: () => [run([{ taskId: "a", title: "A", status: "queued", message: null, results: null, sha: null }])],
+      repo_list: () => [{ id: "", dir: "/p", branch: "main" }],
     });
     await tasks.refreshTasks();
     expect(state.tasks.map((x) => x.id)).toEqual(["a", "b"]);
     expect(tasks.runItemOf("a")?.status).toBe("queued");
     expect(tasks.runItemOf("b")).toBeUndefined();
+  });
+
+  it("projet à plusieurs dépôts : un run par dépôt, dépôt du panneau Git choisi et gardé", async () => {
+    const front = {
+      ...run([{ taskId: "b", title: "B", status: "integrated", message: null, results: null, sha: null }]),
+      repo: "front",
+    };
+    mockBackend({
+      task_list: () => [task("a", { repo: "api" }), task("b", { repo: "front" })],
+      run_list: () => [{ ...run([]), repo: "api" }, front],
+      repo_list: () => [
+        { id: "api", dir: "/p/api", branch: "main" },
+        { id: "front", dir: "/p/front", branch: "dev" },
+      ],
+      git_status: () => ({ isRepo: true, branch: "main", changes: [] }),
+    });
+    await tasks.refreshTasks();
+    // Pas de dépôt à la racine : le premier est choisi.
+    expect(state.activeRepo).toBe("api");
+    expect(tasks.runOf("front")?.items[0].taskId).toBe("b");
+    expect(tasks.runItemOf("b")?.status).toBe("integrated");
+    expect(tasks.branchOf("front")).toBe("dev");
+    tasks.selectRepo("front");
+    expect(state.activeRepo).toBe("front");
+    expect(localStorage.getItem("ideuh.activeRepo:/p")).toBe("front");
   });
 
   it("ignore une réponse arrivée après un changement de projet", async () => {
@@ -99,7 +135,8 @@ describe("liste des tâches", () => {
         await gateOpen;
         return [task("vieux")];
       },
-      run_status: () => null,
+      run_list: () => [],
+      repo_list: () => [],
     });
     const pending = tasks.refreshTasks();
     setState("project", { root: "/autre", name: "autre" });
@@ -141,7 +178,8 @@ describe("création", () => {
     const backend = mockBackend({
       task_create: () => ({ task: task("n"), notes: ["dépendances copiées"] }),
       task_list: () => [task("n")],
-      run_status: () => null,
+      run_list: () => [],
+      repo_list: () => [],
       git_status: () => ({ isRepo: true, branch: "main", changes: [] }),
     });
     expect(tasks.lastAutonomy()).toBe("auto");
@@ -166,7 +204,8 @@ describe("vérification", () => {
     mockBackend({
       task_verify: () => out,
       task_list: () => [task("a")],
-      run_status: () => null,
+      run_list: () => [],
+      repo_list: () => [],
     });
 
   it("réussite : notification, plus de gate en cours", async () => {
@@ -195,7 +234,8 @@ describe("vérification", () => {
     const b = mockBackend({
       task_verify: () => new Promise<VerifyOutcome>((r) => (finish = r)),
       task_list: () => [],
-      run_status: () => null,
+      run_list: () => [],
+      repo_list: () => [],
     });
     const first = tasks.verifyTask(task("a"));
     await tasks.verifyTask(task("a"));
