@@ -349,3 +349,105 @@
   color: var(--text);
   background: var(--bg-active);
 }
+
+/* Fichier Markdown : aperçu à côté de la source (scindé) ou à la place, et sélecteur du mode. */
+.md-pane {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.md-pane.split {
+  left: 50%;
+  border-left: 1px solid var(--border);
+}
+.md-preview {
+  height: 100%;
+  overflow: auto;
+  padding: 18px 28px 40vh;
+  box-sizing: border-box;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  user-select: text;
+}
+.md-preview :is(h1, h2, h3, h4) {
+  margin: 1.2em 0 0.5em;
+  line-height: 1.25;
+}
+.md-preview h1 {
+  font-size: 1.8em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border-soft);
+}
+.md-preview h2 {
+  font-size: 1.4em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border-soft);
+}
+.md-preview a {
+  color: var(--accent);
+}
+.md-preview code {
+  font: 0.9em var(--mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+}
+.md-preview pre {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  overflow-x: auto;
+}
+.md-preview pre code {
+  padding: 0;
+  background: none;
+}
+.md-preview blockquote {
+  margin: 0.8em 0;
+  padding: 0 1em;
+  border-left: 3px solid var(--border);
+  color: var(--text-dim);
+}
+.md-preview table {
+  border-collapse: collapse;
+  margin: 0.8em 0;
+}
+.md-preview :is(th, td) {
+  padding: 5px 10px;
+  border: 1px solid var(--border-soft);
+}
+.md-preview th {
+  background: var(--bg-panel);
+}
+.md-preview img {
+  max-width: 100%;
+}
+.md-preview hr {
+  border: none;
+  border-top: 1px solid var(--border-soft);
+}
+.md-modes {
+  position: absolute;
+  top: 6px;
+  right: 18px;
+  z-index: 5;
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+}
+.md-modes .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+}
+.md-modes .icon-btn.on {
+  background: var(--bg-active);
+  color: var(--text);
+}

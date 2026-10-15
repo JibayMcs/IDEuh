@@ -686,6 +686,7 @@ export const api = {
   fsTrash: (path: string) => invoke<void>("fs_trash", { path }),
   fsMove: (from: string, to: string) => invoke<string>("fs_move", { from, to }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
 
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),

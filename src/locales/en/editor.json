@@ -41,5 +41,10 @@
   "mediaActualKey": "Actual size (1)",
   "mediaCopy": "Copy image (Ctrl+C)",
   "mediaCopied": "Image copied",
-  "mediaHint": "Wheel: zoom · drag: pan · double-click: fit / actual size"
+  "mediaHint": "Wheel: zoom · drag: pan · double-click: fit / actual size",
+  "markdown": {
+    "source": "Markdown source",
+    "split": "Source and preview side by side (synced scrolling)",
+    "preview": "Preview only"
+  }
 }
