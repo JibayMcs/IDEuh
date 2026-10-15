@@ -1,5 +1,4 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { Portal } from "solid-js/web";
 import {
   ACTIVE_STATES,
   EXECUTORS,
@@ -12,7 +11,6 @@ import {
 import { NODE_H, NODE_W } from "../lib/graphLayout";
 import { locale, t } from "../lib/i18n";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   addLink,
   blankNode,
@@ -56,7 +54,6 @@ import ChatText from "./graph/ChatText";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import { KindIcon } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
-import CinemaView from "./cinema/CinemaView";
 import { showContextMenu } from "./ContextMenu";
 import NodePanel from "./graph/NodePanel";
 import MediaOutput from "./graph/MediaOutput";
@@ -71,22 +68,7 @@ import {
 } from "../lib/nodeView";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
-import {
-  BookmarkPlus,
-  Camera,
-  Check,
-  Clapperboard,
-  ExitFullscreen,
-  Fullscreen,
-  Network,
-  Pause,
-  Pencil,
-  Play,
-  Scaling,
-  Sparkles,
-  Stop,
-  Trash,
-} from "./Icon";
+import { BookmarkPlus, Camera, Check, Network, Pause, Pencil, Play, Scaling, Sparkles, Stop, Trash } from "./Icon";
 import ChoiceField from "./ChoiceField";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
@@ -146,28 +128,6 @@ export default function GraphView(props: { id: number }) {
   // Panneau Sortie : gardé d'un onglet à l'autre.
   const output = () => !!graphViewState(props.id).output;
   const setOutput = (open: boolean) => setGraphViewState(props.id, { output: open });
-  // Présentation : nœuds ou usine du mode cinéma, gardée par graphe ; plein écran éphémère.
-  const cinema = () => graphViewState(props.id).mode === "cinema";
-  const [fullscreen, setFullscreenState] = createSignal(false);
-  const setFullscreen = (on: boolean) => {
-    if (on === fullscreen()) return;
-    setFullscreenState(on);
-    getCurrentWindow()
-      .setFullscreen(on)
-      .catch((e) => notify(String(e)));
-  };
-  const setCinema = (on: boolean) => {
-    if (!on) setFullscreen(false);
-    // L'édition se fait sur les nœuds.
-    else if (editingGraph() === props.id) setEditingGraph(null);
-    setGraphViewState(props.id, { mode: on ? "cinema" : "nodes" });
-  };
-  onCleanup(() => {
-    if (fullscreen())
-      void getCurrentWindow()
-        .setFullscreen(false)
-        .catch(() => {});
-  });
   const [clock, setClock] = createSignal(Date.now());
   const tick = setInterval(() => setClock(Date.now()), 30_000);
   onCleanup(() => clearInterval(tick));
@@ -192,9 +152,6 @@ export default function GraphView(props: { id: number }) {
     return n && editing() && nodeEditable(g().status, n.state) ? n : undefined;
   };
   const panelNode = () => (formNode() || isDetached(props.id) || docked() ? undefined : node());
-  /** En plein écran, la barre latérale est cachée : le panneau flotte sur l'usine. */
-  const cinemaPanelNode = () =>
-    formNode() || isDetached(props.id) || (docked() && !fullscreen()) ? undefined : node();
   const expanded = () => sectionOpen("panel:expanded", false);
   const count = (pred: (s: string) => boolean) => g().nodes.filter((n) => pred(n.state)).length;
   // Calculé avant même le chargement du graphe : rien à signaler tant qu'il n'est pas là.
@@ -303,7 +260,7 @@ export default function GraphView(props: { id: number }) {
     setSelected(copy);
   };
 
-  /** Panneau du nœud choisi : accroché au nœud (vue Nœuds) ou sur le côté (vue Cinéma). */
+  /** Panneau du nœud choisi, accroché au nœud. */
   const nodePanel = (n: () => GraphNode) => (
     <NodePanel
       graph={props.id}
@@ -318,20 +275,6 @@ export default function GraphView(props: { id: number }) {
       onClose={() => setSelected(null)}
     />
   );
-  const cinemaView = () => (
-    <CinemaView
-      graphId={props.id}
-      title={g().title}
-      status={g().status}
-      nodes={g().nodes}
-      selected={selected()}
-      onSelect={setSelected}
-      fullscreen={fullscreen()}
-      onExitFullscreen={() => setFullscreen(false)}
-      panel={<Show when={cinemaPanelNode()}>{(n) => nodePanel(n)}</Show>}
-    />
-  );
-
   return (
     <Show when={data()} fallback={<div class="editor-placeholder">{t("editor.loading")}</div>}>
       <div class="graph-view">
@@ -350,25 +293,7 @@ export default function GraphView(props: { id: number }) {
             </span>
             <span class="spacer" />
             <div class="graph-acts">
-              <button
-                class="icon-btn graph-act"
-                classList={{ on: cinema() }}
-                title={t(cinema() ? "orchestrator.cinema.toNodes" : "orchestrator.cinema.toCinema")}
-                onClick={() => setCinema(!cinema())}
-              >
-                <Clapperboard />
-              </button>
-              <Show when={cinema()}>
-                <button
-                  class="icon-btn graph-act"
-                  classList={{ on: fullscreen() }}
-                  title={t(fullscreen() ? "orchestrator.cinema.exitFullscreen" : "orchestrator.cinema.fullscreen")}
-                  onClick={() => setFullscreen(!fullscreen())}
-                >
-                  {fullscreen() ? <ExitFullscreen /> : <Fullscreen />}
-                </button>
-              </Show>
-              <Show when={canEdit(g().status) && !cinema()}>
+              <Show when={canEdit(g().status)}>
                 <button
                   class="icon-btn graph-act"
                   classList={{ on: editing() }}
@@ -408,22 +333,20 @@ export default function GraphView(props: { id: number }) {
               >
                 <BookmarkPlus />
               </button>
-              <Show when={!cinema()}>
-                <button
-                  class="icon-btn graph-act"
-                  title={`${t("orchestrator.look.fitCards")} : ${t("orchestrator.look.fitCardsHint")}`}
-                  onClick={() => canvas.fitCards()}
-                >
-                  <Scaling />
-                </button>
-                <button
-                  class="icon-btn graph-act"
-                  title={`${t("orchestrator.look.title")} : ${t("orchestrator.look.hint")}`}
-                  onClick={(e) => lookMenu(e)}
-                >
-                  <Network />
-                </button>
-              </Show>
+              <button
+                class="icon-btn graph-act"
+                title={`${t("orchestrator.look.fitCards")} : ${t("orchestrator.look.fitCardsHint")}`}
+                onClick={() => canvas.fitCards()}
+              >
+                <Scaling />
+              </button>
+              <button
+                class="icon-btn graph-act"
+                title={`${t("orchestrator.look.title")} : ${t("orchestrator.look.hint")}`}
+                onClick={(e) => lookMenu(e)}
+              >
+                <Network />
+              </button>
               <Show when={g().status === "running"}>
                 <button
                   class="icon-btn graph-act"
@@ -611,32 +534,22 @@ export default function GraphView(props: { id: number }) {
           </div>
         </header>
         <div class="graph-body">
-          <Show
-            when={cinema()}
-            fallback={
-              <Canvas
-                graphId={props.id}
-                nodes={g().nodes}
-                status={g().status}
-                editing={editing()}
-                invalid={invalid()}
-                selected={selected()}
-                onSelect={setSelected}
-                config={config()}
-                objective={g().objective}
-                onLink={link}
-                onUnlink={unlink}
-                onDeleteNode={(id) => void deleteNode(id)}
-                register={(c) => (canvas = c)}
-                panel={<Show when={panelNode()}>{(n) => nodePanel(n)}</Show>}
-              />
-            }
-          >
-            {/* Plein écran : hors de la vue du graphe, par-dessus toute la fenêtre. */}
-            <Show when={fullscreen()} fallback={cinemaView()}>
-              <Portal>{cinemaView()}</Portal>
-            </Show>
-          </Show>
+          <Canvas
+            graphId={props.id}
+            nodes={g().nodes}
+            status={g().status}
+            editing={editing()}
+            invalid={invalid()}
+            selected={selected()}
+            onSelect={setSelected}
+            config={config()}
+            objective={g().objective}
+            onLink={link}
+            onUnlink={unlink}
+            onDeleteNode={(id) => void deleteNode(id)}
+            register={(c) => (canvas = c)}
+            panel={<Show when={panelNode()}>{(n) => nodePanel(n)}</Show>}
+          />
           <Show when={output()}>
             <MediaOutput graph={props.id} onClose={() => setOutput(false)} />
           </Show>

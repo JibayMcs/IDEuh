@@ -407,25 +407,6 @@ export interface GraphStats {
   nodes: NodeStats[];
 }
 
-/** Fichier touché par un nœud (mode cinéma). */
-export interface FileChanges {
-  /** Relatif au projet. */
-  path: string;
-  added: number;
-  removed: number;
-  /** Dernière modification dans le worktree (secondes Unix), 0 s'il n'existe plus. */
-  modifiedAt: number;
-}
-
-/** Modifications d'un nœud depuis la base de sa tâche (commité, non commité et non suivi). */
-export interface NodeChanges {
-  nodeId: string;
-  added: number;
-  removed: number;
-  /** Du plus récemment modifié au plus ancien. */
-  files: FileChanges[];
-}
-
 export type TemplateScope = "builtin" | "project" | "global";
 
 /** Modèle de workflow : intégré, du projet (.ideuh/templates) ou global. */
@@ -838,7 +819,6 @@ export const api = {
   graphList: (root: string) => invoke<GraphSummary[]>("graph_list", { root }),
   graphGet: (root: string, id: number) => invoke<Planned>("graph_get", { root, id }),
   graphStats: (root: string, id: number) => invoke<GraphStats>("graph_stats_get", { root, id }),
-  graphCinemaStats: (root: string, id: number) => invoke<NodeChanges[]>("graph_cinema_stats", { root, id }),
   graphSetConfig: (root: string, id: number, config: GraphConfig) =>
     invoke<void>("graph_set_config", { root, id, config }),
   graphDelete: (root: string, id: number, cleanup = false) => invoke<void>("graph_delete", { root, id, cleanup }),

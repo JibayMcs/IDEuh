@@ -40,8 +40,6 @@ interface GraphViewState {
   endpoints?: Record<string, { x: number; y: number }>;
   output?: boolean;
   look?: GraphLook;
-  /** Présentation : graphe de nœuds (par défaut) ou usine animée du mode cinéma. */
-  mode?: "nodes" | "cinema";
 }
 
 function load(): {

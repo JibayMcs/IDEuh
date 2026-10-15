@@ -78,7 +78,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
   const kind = () => n().kind;
   const request = () => fixRequest(store.choices, store.reasons, instruction());
   const mode = () => fixMode(request(), hasReport(n()));
-  // Règles partagées avec la bulle des ouvriers de la vue Cinéma (lib/nodeActions).
+  // Règles dans lib/nodeActions (testées).
   const actions = () => new Set(decisionActions(n(), { run: !!state.run }));
   const has = (a: NodeActionId) => actions().has(a);
 
