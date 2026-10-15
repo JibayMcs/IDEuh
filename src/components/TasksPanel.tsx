@@ -4,7 +4,7 @@ import { Portal } from "solid-js/web";
 import { api, type TaskInfo } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
 import { t } from "../lib/i18n";
-import { hasRepos, shortcutLabel, state } from "../lib/store";
+import { hasRepos, multiRepo, shortcutLabel, state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 import { settings } from "../lib/settings";
 import {
@@ -23,6 +23,7 @@ import {
   reviewTask,
   sendReview,
   verifyTask,
+  repoLabel,
 } from "../lib/tasks";
 import { openGraph, openOrchestrate, planning } from "../lib/orchestrator";
 import { ActivityDot } from "./ClaudePanel";
@@ -244,6 +245,11 @@ function TaskCard(props: { task: TaskInfo }) {
             >
               <GitFork size={11} /> {task().branch}
             </span>
+            <Show when={multiRepo()}>
+              <span class="chip repo-chip" title={t("repos.label")}>
+                {repoLabel(task().repo)}
+              </span>
+            </Show>
             <Show when={!task().exists}>
               <span class="task-stat warn">{t("tasks.card.gone")}</span>
             </Show>

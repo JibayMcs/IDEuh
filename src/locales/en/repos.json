@@ -1,0 +1,8 @@
+{
+  "label": "Repository",
+  "choose": "Choose a repository",
+  "missing": "{repo} (not found)",
+  "switchHint": "Git repository shown by the Changes and History panels",
+  "taskHint": "Repository the task works in: its branch and worktree come from this repository.",
+  "nodeHint": "Repository the node works in; its files and locks are relative to this repository."
+}
