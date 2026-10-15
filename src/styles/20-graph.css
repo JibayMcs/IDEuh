@@ -146,9 +146,8 @@
   padding: 2px 14px 2px 0;
   white-space: nowrap;
 }
-.graph-objective div {
+.graph-objective > .graph-objective-text {
   padding: 4px 0 0 14px;
-  white-space: pre-wrap;
   user-select: text;
 }
 .graph-replan {
@@ -261,7 +260,7 @@
   outline: 2px solid var(--accent);
 }
 .graph-endpoint {
-  cursor: default;
+  cursor: grab;
   border-style: dashed;
   background: var(--bg);
 }
@@ -1416,6 +1415,31 @@
   font-weight: 700;
   margin-top: 4px;
 }
+.chat-text .md-h1,
+.chat-text .md-h2 {
+  font-size: 1.1em;
+}
+.chat-text .md-ol {
+  padding-left: 22px;
+  position: relative;
+}
+.chat-text .md-ol::before {
+  content: attr(data-n);
+  position: absolute;
+  left: 0;
+  min-width: 18px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.chat-text .md-pre {
+  margin: 4px 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font: 11.5px/1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
 .chat-text code {
   font: 11.5px var(--mono);
   padding: 0 4px;
@@ -1426,7 +1450,9 @@
   white-space: normal;
 }
 .chat-text .md-p,
-.chat-text .md-li {
+.chat-text .md-li,
+.chat-text .md-ol,
+.chat-text .md-h {
   white-space: pre-wrap;
 }
 

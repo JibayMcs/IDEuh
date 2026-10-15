@@ -52,6 +52,7 @@ import { detachNode, isDetached, selectInWindow } from "../lib/nodeWindow";
 import { notify, state } from "../lib/store";
 import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
+import ChatText from "./graph/ChatText";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import { KindIcon } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
@@ -496,7 +497,7 @@ export default function GraphView(props: { id: number }) {
           <GraphStats id={props.id} />
           <details class="graph-objective" open={editing() && !g().objective}>
             <summary>{t("orchestrator.objective")}</summary>
-            <Show when={editing()} fallback={<div>{g().objective}</div>}>
+            <Show when={editing()} fallback={<ChatText class="graph-objective-text" text={g().objective} />}>
               <textarea
                 class="commit-message graph-objective-input"
                 value={g().objective}

@@ -1,12 +1,14 @@
 import { createSignal, For, Show } from "solid-js";
 import { t } from "../lib/i18n";
 
-const OTHER = "\u0000other";
+/** Valeur de l'entrée « Autre… » (sans caractère spécial : WebKit doit pouvoir la sélectionner). */
+const OTHER = "__ideuh_other__";
 
 /**
  * Liste de choix avec « Autre… » : une valeur hors liste (identifiant complet d'un modèle,
- * police non détectée) se saisit librement. Sans choix proposés, simple champ texte.
- * `empty` ajoute en tête un choix vide (valeur héritée, libellé donné).
+ * police non détectée) s'affiche comme un choix de plus ; « Autre… » ouvre une saisie libre.
+ * Sans choix proposés, simple champ texte. `empty` ajoute en tête un choix vide (valeur
+ * héritée, libellé donné).
  */
 export default function ChoiceField(props: {
   value: string;
@@ -18,14 +20,17 @@ export default function ChoiceField(props: {
   class?: string;
 }) {
   const known = (v: string) => props.options.includes(v) || (props.empty !== undefined && v === "");
+  /** Saisie libre ouverte par « Autre… ». */
   const [other, setOther] = createSignal(false);
-  const custom = () => other() || !known(props.value);
+  /** Valeur hors liste (identifiant complet…) : proposée comme un choix de plus. */
+  const extra = () => (props.value && !known(props.value) ? props.value : null);
   let input: HTMLInputElement | undefined;
   return (
     <span class={`choice-field ${props.class ?? ""}`}>
       <Show when={props.options.length}>
+        {/* Sélection portée par chaque option : une option ajoutée après coup (valeur hors liste)
+            reste bien sélectionnée. */}
         <select
-          value={custom() ? OTHER : props.value}
           disabled={props.disabled}
           onChange={(e) => {
             const v = e.currentTarget.value;
@@ -39,13 +44,30 @@ export default function ChoiceField(props: {
           }}
         >
           <Show when={props.empty !== undefined}>
-            <option value="">{props.empty}</option>
+            <option value="" selected={!other() && props.value === ""}>
+              {props.empty}
+            </option>
           </Show>
-          <For each={props.options}>{(o) => <option value={o}>{o}</option>}</For>
-          <option value={OTHER}>{t("common.choice.other")}</option>
+          <For each={props.options}>
+            {(o) => (
+              <option value={o} selected={!other() && props.value === o}>
+                {o}
+              </option>
+            )}
+          </For>
+          <Show when={extra()}>
+            {(v) => (
+              <option value={v()} selected={!other()}>
+                {v()}
+              </option>
+            )}
+          </Show>
+          <option value={OTHER} selected={other()}>
+            {t("common.choice.other")}
+          </option>
         </select>
       </Show>
-      <Show when={custom() || !props.options.length}>
+      <Show when={other() || !props.options.length}>
         <input
           ref={input}
           type="text"
