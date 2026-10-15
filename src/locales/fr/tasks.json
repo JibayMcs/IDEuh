@@ -120,7 +120,6 @@
   "run": {
     "title": "File d'intégration",
     "bar": "{branch} → {target}",
-    "hidden": "{count} tâche(s) masquée(s) ·",
     "counts": "{integrated} intégrée(s), {queued} en file, {problems} à reprendre",
     "stop": "Arrêter",
     "resume": "Reprendre",
@@ -157,5 +156,9 @@
     "markMergedHint": "Le run a été fusionné dans {target} hors d’IDEuh (git, autre outil) : le clore comme fusionné, sans rien fusionner.",
     "markMergedConfirm": "Clore le run {branch} comme déjà fusionné dans {target} ? Rien n’est fusionné ; sa branche et son worktree sont supprimés."
   },
-  "graphBusy": "« {title} » est pilotée par l'orchestrateur, qui y travaille : sa session s'ouvrira une fois le nœud arrêté (suivi des modifications activé)."
+  "graphBusy": "« {title} » est pilotée par l'orchestrateur, qui y travaille : sa session s'ouvrira une fois le nœud arrêté (suivi des modifications activé).",
+  "list": {
+    "title": "Tâches ({count})",
+    "waiting": "{count} à vous"
+  }
 }

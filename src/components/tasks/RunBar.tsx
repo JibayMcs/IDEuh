@@ -74,30 +74,36 @@ export function GraphList() {
   );
 }
 
-/** Section du run dépliée ? Repliée, ses tâches sont masquées de la liste (choix mémorisé). */
-export const runOpen = () => sectionOpen("tasks:run", true);
+/** Liste des tâches dépliée ? (choix mémorisé, comme celle des graphes) */
+export const tasksOpen = () => sectionOpen("tasks:list", true);
 
-/** Tâches du run ouvert, masquées quand sa section est repliée. */
-export const hiddenByRun = (taskId: string) => !runOpen() && !!state.run?.items.some((i) => i.taskId === taskId);
+/** En-tête repliable de la liste des tâches : nombre de tâches, et celles qui attendent. */
+export function TaskListHead() {
+  const waiting = () => state.tasks.filter((x) => x.needsHuman).length;
+  return (
+    <div class="graph-list-head" onClick={() => setSectionOpen("tasks:list", !tasksOpen())}>
+      {tasksOpen() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      <span>{t("tasks.list.title", { count: state.tasks.length })}</span>
+      <Show when={!tasksOpen() && waiting()}>
+        <span class="graph-status status-paused">{t("tasks.list.waiting", { count: waiting() })}</span>
+      </Show>
+    </div>
+  );
+}
 
-/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. Un clic sur
- *  l'en-tête replie ses tâches. */
+/** Run d'intégration ouvert : branche, avancement de la file, relecture et fusion. */
 export function RunBar() {
   const run = () => state.run!;
   const count = (...s: string[]) => run().items.filter((i) => s.includes(i.status)).length;
   return (
     <div class="run-bar">
-      <div class="run-bar-head" onClick={() => setSectionOpen("tasks:run", !runOpen())}>
-        {runOpen() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      <div class="run-bar-head">
         <Show when={run().processing}>
           <span class="spin" />
         </Show>
         <span class="run-bar-title" title={run().worktree}>
           {t("tasks.run.bar", { branch: run().branch, target: run().target })}
         </span>
-        <Show when={!runOpen()}>
-          <span class="tree-dim">{t("tasks.run.hidden", { count: run().items.length })}</span>
-        </Show>
         <span class="tree-dim">
           {t("tasks.run.counts", {
             integrated: count("integrated"),

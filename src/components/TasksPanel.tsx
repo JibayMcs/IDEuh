@@ -28,7 +28,7 @@ import { openGraph, openOrchestrate, planning } from "../lib/orchestrator";
 import { ActivityDot } from "./ClaudePanel";
 import { showContextMenu } from "./ContextMenu";
 import { formOpen, openTaskForm, setFormOpen, TaskForm } from "./tasks/TaskForm";
-import { GraphList, hiddenByRun, RunBar } from "./tasks/RunBar";
+import { GraphList, RunBar, TaskListHead, tasksOpen } from "./tasks/RunBar";
 import {
   canEnqueue,
   ReviewBadge,
@@ -356,11 +356,14 @@ export function TasksBody() {
         <Show when={state.run}>
           <RunBar />
         </Show>
+        <Show when={state.tasks.length}>
+          <TaskListHead />
+        </Show>
         <div class="conversations-list">
           <For
-            each={state.tasks}
+            each={tasksOpen() ? state.tasks : []}
             fallback={
-              <Show when={!formOpen()}>
+              <Show when={!formOpen() && !state.tasks.length}>
                 <div class="claude-empty tasks-empty">
                   <p class="tree-dim">{t("tasks.empty")}</p>
                   <button onClick={openTaskForm}>{t("tasks.new")}</button>
@@ -368,11 +371,7 @@ export function TasksBody() {
               </Show>
             }
           >
-            {(task) => (
-              <Show when={!hiddenByRun(task.id)}>
-                <TaskCard task={task} />
-              </Show>
-            )}
+            {(task) => <TaskCard task={task} />}
           </For>
         </div>
       </Show>
