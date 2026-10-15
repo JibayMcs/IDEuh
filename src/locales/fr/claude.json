@@ -30,5 +30,10 @@
     "filesTitle": "Fichiers modifiés par cette conversation",
     "hide": "Masquer (le transcript Claude est conservé)",
     "toggle": "Historique des conversations ({count})"
+  },
+  "preview": {
+    "empty": "Pas encore de message dans cette conversation.",
+    "hint": "Session en pause : ses derniers messages. Clique ou écris pour la reprendre.",
+    "resume": "Reprendre la session"
   }
 }

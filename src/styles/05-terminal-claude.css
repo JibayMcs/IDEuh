@@ -49,3 +49,40 @@
   font-size: 40px;
   color: var(--claude);
 }
+
+/* Session Claude restaurée, en sommeil : ses derniers messages et de quoi la reprendre. */
+.claude-preview {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  outline: none;
+  background: var(--bg);
+}
+.claude-preview-messages {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  font-size: 13px;
+}
+.claude-preview-messages .chat-msg {
+  padding: 8px 11px;
+  border-radius: 8px;
+}
+.claude-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--claude);
+}
+.claude-preview-loading {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+}

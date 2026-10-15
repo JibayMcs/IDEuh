@@ -266,6 +266,77 @@ struct Line {
     last_prompt: Option<String>,
 }
 
+/// Message d'une conversation, pour l'aperçu d'une session pas encore relancée.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TailMessage {
+    /// `user` ou `assistant`.
+    pub role: String,
+    pub text: String,
+}
+
+/// Fin de transcript lue pour l'aperçu : assez pour une dizaine d'échanges, même longs.
+const TAIL_BYTES: u64 = 3_000_000;
+
+/// Derniers messages d'une conversation (tes messages et les réponses de Claude, sans le détail
+/// des outils ni les messages internes), lus à la fin de son transcript.
+pub fn tail_messages(path: &Path, limit: usize) -> Vec<TailMessage> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = File::open(path) else { return vec![] };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(TAIL_BYTES);
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(start)).is_err() || f.read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    let text = String::from_utf8_lossy(&buf);
+    // Première ligne peut-être coupée : ignorée.
+    let lines = text.lines().skip(usize::from(start > 0));
+    let mut out: Vec<TailMessage> = Vec::new();
+    for line in lines {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let role = v["type"].as_str().unwrap_or("");
+        if !(role == "user" || role == "assistant") || v["isMeta"].as_bool() == Some(true) {
+            continue;
+        }
+        let content = &v["message"]["content"];
+        let text = match content {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .filter(|i| i["type"] == "text")
+                .filter_map(|i| i["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        let text = text.trim();
+        // Sorties de commandes et rappels du système : pas des messages.
+        if text.is_empty() || text.starts_with('<') {
+            continue;
+        }
+        out.push(TailMessage {
+            role: role.to_string(),
+            text: text.to_string(),
+        });
+    }
+    let skip = out.len().saturating_sub(limit);
+    out.split_off(skip)
+}
+
+/// Aperçu d'une session Claude : ses derniers messages.
+#[tauri::command]
+pub async fn conversation_tail(root: String, id: String, app: AppHandle) -> Result<Vec<TailMessage>> {
+    let root = crate::guard::check(&app, &root)?;
+    crate::error::blocking(move || {
+        Ok(transcript_path(&root, &id)
+            .map(|p| tail_messages(&p, 10))
+            .unwrap_or_default())
+    })
+    .await
+}
+
 /// Déduit un titre lisible d'un transcript, par ordre de préférence :
 /// titre personnalisé (`/rename`) > titre généré par Claude > résumé > premier prompt.
 fn transcript_title(path: &Path) -> Option<String> {
@@ -536,6 +607,34 @@ pub async fn conversation_hide(root: String, id: String, app: AppHandle) -> Resu
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tail_keeps_prompts_and_answers() {
+        let path = std::env::temp_dir().join(format!("ideuh-tail-{}.jsonl", uuid::Uuid::new_v4()));
+        let lines = [
+            r#"{"type":"user","message":{"content":"Corrige le bug"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Je regarde."},{"type":"tool_use","name":"Read"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"..."}]}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"interne"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"C'est corrigé."}]}}"#,
+            r#"{"type":"summary","summary":"x"}"#,
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let tail = tail_messages(&path, 10);
+        let got: Vec<(&str, &str)> = tail.iter().map(|m| (m.role.as_str(), m.text.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("user", "Corrige le bug"),
+                ("assistant", "Je regarde."),
+                ("assistant", "C'est corrigé.")
+            ]
+        );
+        assert_eq!(tail_messages(&path, 1).len(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
     use super::*;
     use std::io::Write;
 
