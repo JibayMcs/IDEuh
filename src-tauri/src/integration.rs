@@ -197,7 +197,7 @@ fn set_item(db: &Connection, run: i64, task: &str, status: ItemStatus, message: 
 /// Met une tâche dans la file du run ouvert (créé au besoin). Une tâche en échec ou en conflit
 /// y retourne en fin de file.
 pub fn enqueue(root: &Path, id: &str) -> Result<()> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let task = info(&db, root, (&workdir, &sub), &row);
@@ -303,7 +303,7 @@ fn process_item(
     cancel: &Cancel,
     changed: &dyn Fn(),
 ) -> Result<()> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let row = find(db, task_id)?;
     let task = info(db, root, (&workdir, &sub), &row);
     set_item(db, run.id, task_id, ItemStatus::Merging, None)?;
@@ -547,7 +547,7 @@ pub fn run_info(root: &Path) -> Result<Option<RunInfo>> {
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return Ok(None);
     }
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let Some(run) = open_run(&db)? else { return Ok(None) };
     let processing = is_processing(root);
@@ -747,7 +747,7 @@ pub(crate) fn merge_branch(workdir: &Path, branch: &str, msg: &str, stash: bool)
 /// tâches intégrées (worktree et branche) ; `stash` met de côté les fichiers locaux qui
 /// gêneraient (voir `merge_branch`).
 pub fn merge_run(root: &Path, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
-    let (workdir, _) = repo_paths(root)?;
+    let (workdir, _) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     if is_processing(root) {
@@ -843,7 +843,7 @@ pub async fn run_mark_merged(root: String, app: AppHandle) -> Result<()> {
         if is_processing(&root) {
             return Err(Error::msg("la file d'intégration est encore en cours"));
         }
-        let (workdir, _) = repo_paths(&root)?;
+        let (workdir, _) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
         let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         close_run(&root, &db, &workdir, &run, RunStatus::Merged)
@@ -861,7 +861,7 @@ pub fn abandon(root: &Path) -> Result<()> {
     if is_processing(root) {
         return Err(Error::msg("la file d'intégration s'arrête : réessayez dans un instant"));
     }
-    let (workdir, _) = repo_paths(root)?;
+    let (workdir, _) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     close_run(root, &db, &workdir, &run, RunStatus::Abandoned)
@@ -892,7 +892,7 @@ pub async fn run_item_message(root: String, id: String, app: AppHandle) -> Resul
 pub fn item_message(root: &Path, id: &str) -> Result<String> {
     let (root, id) = (root.to_path_buf(), id.to_string());
     {
-        let (workdir, sub) = repo_paths(&root)?;
+        let (workdir, sub) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
         let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         let row = find(&db, &id)?;
@@ -947,7 +947,7 @@ pub fn item_status(root: &Path, task_id: &str) -> Result<Option<ItemStatus>> {
 
 /// Branche et dossier de travail du run ouvert, créé au besoin depuis la branche courante.
 pub fn open_or_create(root: &Path) -> Result<(String, PathBuf)> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let run = ensure_run(root, &db, &workdir, &sub)?;
     Ok((run.branch, run_cwd(&run_worktree(root, run.number), &sub)))
@@ -956,7 +956,7 @@ pub fn open_or_create(root: &Path) -> Result<(String, PathBuf)> {
 /// Comme [`open_or_create`], worktree du run préparé (`worktree.toml`) ; renvoie aussi ses
 /// variables et la base du run.
 pub fn open_prepared(root: &Path, cfg: &crate::settings::Tasks) -> Result<(PathBuf, WorktreeVars, String)> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let run = ensure_run(root, &db, &workdir, &sub)?;
     let wt = run_worktree(root, run.number);

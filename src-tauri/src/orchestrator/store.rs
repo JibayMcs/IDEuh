@@ -390,7 +390,7 @@ pub(crate) fn plan_of(graph: &Graph) -> Plan {
 
 /// Graphe vide, construit à la main dans l'éditeur.
 pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedTask]) -> Result<Planned> {
-    crate::tasks::repo_paths(root)?;
+    crate::tasks::repo_paths(root, "")?;
     let title = if title.trim().is_empty() {
         "Nouveau graphe"
     } else {

@@ -278,7 +278,7 @@ pub fn review(
     if settings.tasks.review == ReviewMode::Off {
         return Err(Error::msg("relecture désactivée (Préférences > Tâches)"));
     }
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let task = info(&db, root, (&workdir, &sub), &row);
@@ -513,7 +513,7 @@ pub async fn task_review_details(root: String, id: String, app: AppHandle) -> Re
 pub async fn task_review_message(root: String, id: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
-        let (workdir, sub) = repo_paths(&root)?;
+        let (workdir, sub) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
         let row = find(&db, &id)?;
         let task = info(&db, &root, (&workdir, &sub), &row);

@@ -142,7 +142,7 @@ fn reference(
     if missing.is_empty() {
         return Ok(out);
     }
-    let (workdir, sub) = super::repo_paths(root)?;
+    let (workdir, sub) = super::repo_paths(root, "")?;
     let short: String = sha.chars().take(10).collect();
     let wt = root.join(WORKTREES_DIR).join(format!(".baseline-{short}"));
     if wt.exists() {

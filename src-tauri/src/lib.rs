@@ -24,6 +24,7 @@ mod plugins;
 mod process;
 mod project;
 mod pty;
+mod repos;
 mod review;
 mod reviewer;
 mod run;
@@ -97,6 +98,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             project::project_open,
+            repos::repo_list,
             updater::update_status,
             updater::update_check,
             updater::update_install,

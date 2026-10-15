@@ -55,7 +55,7 @@ fn system_extra(graph: &Graph, cfg: &crate::settings::Tasks) -> String {
 }
 
 fn task_of(ctx: &Ctx, task_id: &str) -> Result<(crate::tasks::TaskRow, TaskInfo)> {
-    let (workdir, sub) = repo_paths(&ctx.root)?;
+    let (workdir, sub) = repo_paths(&ctx.root, "")?;
     let db = ctx.db()?;
     let row = find(&db, task_id)?;
     let info = info(&db, &ctx.root, (&workdir, &sub), &row);

@@ -106,7 +106,7 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     if title.is_empty() {
         return Err(Error::msg("titre de tâche vide"));
     }
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let repo = Repository::open(&workdir)?;
     let base = new.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let base_sha = match base {
@@ -246,7 +246,7 @@ pub async fn task_merge(root: String, id: String, app: AppHandle) -> Result<Stri
 }
 
 pub fn merge(root: &Path, id: &str) -> Result<String> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let task = info(&db, root, (&workdir, &sub), &row);
@@ -270,7 +270,7 @@ pub async fn task_remove(root: String, id: String, force: bool, app: AppHandle) 
 }
 
 pub fn remove(root: &Path, id: &str, force: bool) -> Result<()> {
-    let (workdir, sub) = repo_paths(root)?;
+    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let task = info(&db, root, (&workdir, &sub), &row);
