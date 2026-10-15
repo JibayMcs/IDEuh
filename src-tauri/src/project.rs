@@ -84,12 +84,84 @@ pub async fn project_open(
     })
 }
 
+/// Dépôts du projet pour la surveillance : la racine et/ou ses sous-dossiers. Un chemin relève
+/// du dépôt le plus profond qui le contient ; le travail d'un agent, du worktree de sa tâche.
+/// Ouverts dans le thread qui s'en sert (git2::Repository n'est pas Sync).
+struct WatchRepos {
+    root: PathBuf,
+    /// Copies de travail, de la plus profonde à la moins profonde.
+    repos: Vec<(PathBuf, git2::Repository)>,
+    /// Worktrees des tâches déjà ouverts (leurs .gitignore sont ceux de leur dépôt).
+    worktrees: HashMap<std::ffi::OsString, git2::Repository>,
+}
+
+impl WatchRepos {
+    fn open(root: &Path) -> Self {
+        let mut repos: Vec<(PathBuf, git2::Repository)> = crate::repos::discover(root)
+            .into_iter()
+            .filter_map(|r| {
+                let repo = git2::Repository::discover(&r.dir).ok()?;
+                let workdir = repo.workdir()?.to_path_buf();
+                Some((workdir, repo))
+            })
+            .collect();
+        repos.sort_by_key(|(wd, _)| std::cmp::Reverse(wd.components().count()));
+        repos.dedup_by(|a, b| a.0 == b.0);
+        Self {
+            root: root.to_path_buf(),
+            repos,
+            worktrees: HashMap::new(),
+        }
+    }
+
+    /// Dépôt qui contient `p`, et le chemin relatif à sa copie de travail.
+    fn of<'a>(&self, p: &'a Path) -> Option<(&git2::Repository, &Path, &'a Path)> {
+        self.repos
+            .iter()
+            .find_map(|(wd, repo)| p.strip_prefix(wd).ok().map(|rel| (repo, wd.as_path(), rel)))
+    }
+
+    /// Sous-chemin d'un worktree de tâche : (dossier de la tâche, chemin dans le worktree).
+    fn task_path<'a>(&self, p: &'a Path) -> Option<(std::ffi::OsString, &'a Path)> {
+        let inner = p
+            .strip_prefix(&self.root)
+            .ok()?
+            .strip_prefix(crate::tasks::WORKTREES_DIR)
+            .ok()?;
+        let mut parts = inner.components();
+        // Le dossier des worktrees lui-même : nom vide.
+        let slug = parts.next().map(|c| c.as_os_str().to_owned()).unwrap_or_default();
+        Some((slug, parts.as_path()))
+    }
+
+    /// `rest` est-il ignoré par Git dans le worktree `slug` ? (`dir` : un dossier.) Le dépôt du
+    /// worktree s'il s'ouvre, sinon celui qui contient la racine du projet.
+    fn ignored_in_task(&mut self, slug: &std::ffi::OsStr, rest: &Path, dir: bool) -> bool {
+        if rest.as_os_str().is_empty() {
+            return false;
+        }
+        let rest = if dir {
+            PathBuf::from(format!("{}/", rest.display()))
+        } else {
+            rest.to_path_buf()
+        };
+        if !self.worktrees.contains_key(slug)
+            && let Ok(repo) = git2::Repository::open(self.root.join(crate::tasks::WORKTREES_DIR).join(slug))
+        {
+            self.worktrees.insert(slug.to_owned(), repo);
+        }
+        let repo = self
+            .worktrees
+            .get(slug)
+            .or_else(|| self.of(&self.root).map(|(r, _, _)| r));
+        repo.is_some_and(|r| r.is_path_ignored(&rest).unwrap_or(false))
+    }
+}
+
 fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
     let app = app.clone();
     let repo_root = root.to_path_buf();
-    // Le dépôt est rouvert dans le thread du watcher (git2::Repository n'est pas Sync).
-    let mut repo = None;
-    let mut repo_opened = false;
+    let mut repos: Option<WatchRepos> = None;
 
     let excludes = app.state::<crate::settings::SettingsState>().get().files.watch_exclude;
     watch::watch_tree(
@@ -97,23 +169,32 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
         Duration::from_millis(250),
         skip_dir(root, excludes),
         move |changed| {
-            if !repo_opened {
-                repo = git2::Repository::discover(&repo_root).ok();
-                repo_opened = true;
-            }
-            let workdir = repo.as_ref().and_then(|r| r.workdir().map(Path::to_path_buf));
+            let repos = repos.get_or_insert_with(|| WatchRepos::open(&repo_root));
             // Hors dépôt Git, pas de .gitignore : on se rabat sur la liste des réglages.
-            let excludes = if repo.is_none() {
-                app.state::<crate::settings::SettingsState>().get().files.watch_exclude
-            } else {
-                Vec::new()
-            };
+            let excludes = app.state::<crate::settings::SettingsState>().get().files.watch_exclude;
 
             let mut git = false;
             let mut tasks = false;
             let mut paths = Vec::new();
             for p in changed {
-                if let Some(rel) = workdir.as_ref().and_then(|wd| p.strip_prefix(wd).ok()) {
+                if let Some((slug, rest)) = repos.task_path(&p) {
+                    if slug.is_empty() {
+                        continue;
+                    }
+                    // Travail d'un agent : seuls les fichiers suivis par Git comptent, pas
+                    // les sorties de build (target/, node_modules/…) ni le dossier partagé.
+                    let noise = slug == crate::tasks::storage::SHARED_TARGET
+                        || rest.starts_with(crate::tasks::REPORTS_DIR)
+                        || repos.ignored_in_task(&slug, rest, false);
+                    if !noise {
+                        crate::tasks::storage::invalidate(Some(
+                            &repo_root.join(crate::tasks::WORKTREES_DIR).join(&slug),
+                        ));
+                        tasks = true;
+                    }
+                    continue;
+                }
+                if let Some((repo, workdir, rel)) = repos.of(&p) {
                     if rel.starts_with(".git") {
                         // Seuls les fichiers qui changent le statut nous intéressent (pas objects/, logs/…).
                         let r = rel.slash();
@@ -135,10 +216,8 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                             // Index ou HEAD d'un worktree : son état seul est à recalculer (tout
                             // vider recalculait les 130 worktrees à chaque commit d'un agent).
                             let dir = admin.split('/').next().unwrap_or_default();
-                            let gitdir = workdir
-                                .as_ref()
-                                .map(|wd| wd.join(".git/worktrees").join(dir).join("gitdir"));
-                            match gitdir.and_then(|f| crate::tasks::storage::worktree_of_gitdir(&f)) {
+                            let gitdir = workdir.join(".git/worktrees").join(dir).join("gitdir");
+                            match crate::tasks::storage::worktree_of_gitdir(&gitdir) {
                                 Some(wt) => crate::tasks::storage::invalidate(Some(&wt)),
                                 None => crate::tasks::storage::invalidate(None),
                             }
@@ -148,39 +227,13 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         }
                         continue;
                     }
-                    if let Ok(inner) = p
-                        .strip_prefix(&repo_root)
-                        .and_then(|r| r.strip_prefix(crate::tasks::WORKTREES_DIR))
-                    {
-                        // Travail d'un agent : seuls les fichiers suivis par Git comptent, pas
-                        // les sorties de build (target/, node_modules/…) ni le dossier partagé.
-                        let mut parts = inner.components();
-                        let Some(slug) = parts.next().map(|c| c.as_os_str().to_owned()) else {
-                            continue;
-                        };
-                        let rest = parts.as_path();
-                        let noise = slug == crate::tasks::storage::SHARED_TARGET
-                            || rest.starts_with(crate::tasks::REPORTS_DIR)
-                            || (!rest.as_os_str().is_empty()
-                                && repo.as_ref().is_some_and(|r| r.is_path_ignored(rest).unwrap_or(false)));
-                        if !noise {
-                            crate::tasks::storage::invalidate(Some(
-                                &repo_root.join(crate::tasks::WORKTREES_DIR).join(&slug),
-                            ));
-                            tasks = true;
-                        }
-                        continue;
-                    }
                     // Événements dans target/, node_modules/… : bruit pur pendant un build.
                     // `.conversations` est ignoré par Git mais reste affiché dans l'arbre.
-                    if !rel.starts_with(".conversations")
-                        && repo.as_ref().is_some_and(|r| r.is_path_ignored(rel).unwrap_or(false))
-                    {
+                    if !rel.starts_with(".conversations") && repo.is_path_ignored(rel).unwrap_or(false) {
                         continue;
                     }
                 } else if let Ok(rel) = p.strip_prefix(&repo_root)
                     && (rel.starts_with(crate::tasks::STATE_DIR)
-                        || rel.starts_with(crate::tasks::WORKTREES_DIR)
                         || rel
                             .components()
                             .any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str())))
@@ -204,24 +257,23 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
 /// des worktrees d'agents…). Leur création ou suppression reste vue depuis le dossier parent.
 fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + Send + 'static {
     let root = root.to_path_buf();
-    let repo = git2::Repository::discover(&root).ok();
+    let mut repos = WatchRepos::open(&root);
     move |dir| {
-        let workdir = repo.as_ref().and_then(|r| r.workdir());
-        let (Some(repo), Some(workdir)) = (repo.as_ref(), workdir) else {
+        if let Some((slug, rest)) = repos.task_path(dir) {
+            return slug == crate::tasks::storage::SHARED_TARGET
+                || rest.starts_with(crate::tasks::REPORTS_DIR)
+                // Le « / » final fait jouer les motifs `dossier/` même pour un dossier qui
+                // n'existe que dans un worktree.
+                || repos.ignored_in_task(&slug, rest, true);
+        }
+        let Some((repo, _, rel)) = repos.of(dir) else {
             return dir.strip_prefix(&root).is_ok_and(|rel| {
                 rel.starts_with(crate::tasks::STATE_DIR)
-                    || rel.starts_with(crate::tasks::WORKTREES_DIR)
                     || rel
                         .components()
                         .any(|c| excludes.iter().any(|e| c.as_os_str() == e.as_str()))
             });
         };
-        let Ok(rel) = dir.strip_prefix(workdir) else {
-            return false;
-        };
-        // Le « / » final fait jouer les motifs `dossier/` même pour un dossier qui n'existe que
-        // dans un worktree.
-        let ignored = |p: &Path| repo.is_path_ignored(format!("{}/", p.display())).unwrap_or(false);
         if rel.starts_with(".git") {
             // Seuls HEAD, index, refs/, worktrees/ et les opérations en cours comptent.
             return rel.components().nth(1).is_some_and(|c| {
@@ -229,18 +281,9 @@ fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + S
                 !(name == "refs" || name == "worktrees" || name.starts_with("rebase-"))
             });
         }
-        if let Ok(inner) = dir
-            .strip_prefix(&root)
-            .and_then(|r| r.strip_prefix(crate::tasks::WORKTREES_DIR))
-        {
-            let mut parts = inner.components();
-            let Some(slug) = parts.next() else { return false };
-            let rest = parts.as_path();
-            return slug.as_os_str() == crate::tasks::storage::SHARED_TARGET
-                || rest.starts_with(crate::tasks::REPORTS_DIR)
-                || (!rest.as_os_str().is_empty() && ignored(rest));
-        }
-        !rel.as_os_str().is_empty() && !rel.starts_with(".conversations") && ignored(rel)
+        !rel.as_os_str().is_empty()
+            && !rel.starts_with(".conversations")
+            && repo.is_path_ignored(format!("{}/", rel.display())).unwrap_or(false)
     }
 }
 
@@ -354,6 +397,38 @@ mod tests {
             wt("a/wiki/node_modules"),
             wt(crate::tasks::storage::SHARED_TARGET),
             wt(&format!("a/{}", crate::tasks::REPORTS_DIR)),
+        ] {
+            assert!(skip(&skipped), "{} surveillé à tort", skipped.display());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Projet sans dépôt à sa racine, avec des dépôts dans ses sous-dossiers : chacun a ses
+    /// .gitignore et son .git.
+    #[test]
+    fn skip_dir_in_nested_repositories() {
+        let root = std::env::temp_dir().join(format!("ideuh-skip-nested-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        git2::Repository::init(root.join("api")).unwrap();
+        std::fs::write(root.join("api/.gitignore"), "target/\n").unwrap();
+        let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
+        let mut skip = skip_dir(&root, vec!["node_modules".into()]);
+        for kept in [
+            root.clone(),
+            root.join("docs"),
+            root.join("api"),
+            root.join("api/src"),
+            root.join("api/.git/refs/heads"),
+            root.join(crate::tasks::WORKTREES_DIR).join("a"),
+        ] {
+            assert!(!skip(&kept), "{} écarté à tort", kept.display());
+        }
+        for skipped in [
+            root.join("api/target"),
+            root.join("api/.git/objects"),
+            root.join("docs/node_modules"),
+            root.join(crate::tasks::STATE_DIR),
         ] {
             assert!(skip(&skipped), "{} surveillé à tort", skipped.display());
         }
