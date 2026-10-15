@@ -2,7 +2,8 @@
 // Arbre des fichiers : dossiers dépliés, création, renommage, corbeille ; liste pour Ctrl+P.
 import { createSignal } from "solid-js";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, basename } from "./api";
+import { api, basename, type DirEntry, dirname } from "./api";
+import { startDrag } from "./drag";
 import { closeDocument, docState, openPaths } from "./documents";
 import { t } from "./i18n";
 import { notify, reportError, setState, state, tabId } from "./store";
@@ -115,3 +116,66 @@ export function projectFiles(): Promise<string[]> {
 export function invalidateProjectFiles() {
   filesCache = null;
 }
+
+/** Glisser-déposer dans l'arbre : élément déplacé, et dossier où il tomberait (surligné). */
+export const [dragSource, setDragSource] = createSignal<string | null>(null);
+export const [dropTarget, setDropTarget] = createSignal<string | null>(null);
+
+/** Délai de survol d'un dossier fermé avant de le déplier pendant un glisser-déposer. */
+const HOVER_OPEN = 700;
+
+/**
+ * Glisser une entrée de l'arbre vers un dossier (ou la racine du projet, dans le vide de
+ * l'arbre) pour l'y déplacer. Le dossier visé est surligné ; une cible impossible (son propre
+ * dossier, ou l'intérieur d'un dossier déplacé) ne l'est pas et le dépôt ne fait rien.
+ */
+export function dragEntry(e: PointerEvent, entry: DirEntry) {
+  const root = state.project?.root;
+  if (!root || state.treeEdit) return;
+  let target: string | null = null;
+  let hovered: string | null = null;
+  let timer: number | undefined;
+  startDrag(e, {
+    label: entry.name,
+    onStart: () => setDragSource(entry.path),
+    onMove: (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      const row = el?.closest<HTMLElement>(".tree-row[data-path]");
+      let dir = row
+        ? row.dataset.dir
+          ? row.dataset.path!
+          : dirname(row.dataset.path!)
+        : el?.closest(".tree")
+          ? root
+          : null;
+      if (dir && (dir === dirname(entry.path) || isUnder(dir, entry.path))) dir = null;
+      target = dir;
+      setDropTarget(dir);
+      // Dossier fermé survolé un instant : déplié, pour viser plus profond.
+      const folder = row?.dataset.dir ? row.dataset.path! : null;
+      if (folder !== hovered) {
+        clearTimeout(timer);
+        hovered = folder;
+        if (folder && !state.expanded[folder]) timer = window.setTimeout(() => toggleDir(folder), HOVER_OPEN);
+      }
+      return null;
+    },
+    onDrop: () => {
+      if (!target) return;
+      if (openPaths().some((p) => isUnder(p, entry.path) && docState.dirty[p])) {
+        notify(t("files.saveBeforeRename"));
+        return;
+      }
+      void movePath(entry.path, `${target}/${entry.name}`).catch(reportError);
+    },
+    onEnd: () => {
+      clearTimeout(timer);
+      setDropTarget(null);
+      setDragSource(null);
+    },
+  });
+}
+
+/** Ouvre le gestionnaire de fichiers du système sur un dossier, ou sur le dossier d'un fichier
+ *  avec ce fichier sélectionné. */
+export const revealInSystem = (path: string) => void api.revealPath(path).catch(reportError);

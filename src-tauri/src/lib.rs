@@ -121,6 +121,7 @@ pub fn run() {
             fs::fs_create,
             fs::fs_rename,
             fs::fs_move,
+            fs::reveal_path,
             fs::fs_trash,
             fs::list_files,
             git::git_status,
