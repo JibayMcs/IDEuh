@@ -60,7 +60,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.clear_output(&node.id)?;
     let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
     crate::gates::live_phase(Some(&live), "verify");
-    let (cwd, vars, base) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
+    let (cwd, vars, base) = crate::integration::open_prepared(&ctx.root, "", &ctx.settings.tasks)?;
     let label = if node.kind == NodeKind::Test {
         "test"
     } else {
@@ -130,8 +130,8 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Reviewing, None)?;
     ctx.clear_output(&node.id)?;
-    crate::integration::open_or_create(&ctx.root)?;
-    let run = crate::integration::run_info(&ctx.root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    crate::integration::open_or_create(&ctx.root, "")?;
+    let run = crate::integration::run_info(&ctx.root, "")?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
     if diff.trim().is_empty() {
         ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
@@ -207,7 +207,7 @@ fn run_explore(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Running, None)?;
     ctx.clear_output(&node.id)?;
-    let (_, cwd) = crate::integration::open_or_create(&ctx.root)?;
+    let (_, cwd) = crate::integration::open_or_create(&ctx.root, "")?;
     let question = if node.goal.trim().is_empty() {
         node.title.as_str()
     } else {
@@ -280,7 +280,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.clear_output(&node.id)?;
     let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
     crate::gates::live_phase(Some(&live), "shell");
-    let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, &ctx.settings.tasks)?;
+    let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, "", &ctx.settings.tasks)?;
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let command = vars.expand(node.command.as_deref().unwrap_or_default());
