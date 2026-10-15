@@ -309,8 +309,6 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  cursor: pointer;
-  user-select: none;
 }
 .run-bar-title {
   font: 600 12px var(--mono);

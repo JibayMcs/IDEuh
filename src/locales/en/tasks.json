@@ -120,7 +120,6 @@
   "run": {
     "title": "Integration queue",
     "bar": "{branch} → {target}",
-    "hidden": "{count} task(s) hidden ·",
     "counts": "{integrated} integrated, {queued} queued, {problems} to rework",
     "stop": "Stop",
     "resume": "Resume",
@@ -157,5 +156,9 @@
     "markMergedHint": "The run was merged into {target} outside IDEuh (git, another tool): close it as merged, without merging anything.",
     "markMergedConfirm": "Close run {branch} as already merged into {target}? Nothing is merged; its branch and worktree are removed."
   },
-  "graphBusy": "\"{title}\" is driven by the orchestrator, which is working on it: its session can be opened once the node stops (following its changes)."
+  "graphBusy": "\"{title}\" is driven by the orchestrator, which is working on it: its session can be opened once the node stops (following its changes).",
+  "list": {
+    "title": "Tasks ({count})",
+    "waiting": "{count} for you"
+  }
 }

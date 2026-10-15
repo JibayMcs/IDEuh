@@ -11,29 +11,32 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::event::{AccessKind, AccessMode, MetadataKind, ModifyKind};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use crate::error::{Error, Result};
-
-type Debounced = Debouncer<RecommendedWatcher, RecommendedCache>;
 
 /// Garde de surveillance : la relâcher arrête la surveillance.
 pub struct Watcher {
     _tree: Arc<Mutex<Tree>>,
 }
 
-/// Dossiers surveillés d'une arborescence et le critère qui écarte les autres.
+/// Dossiers surveillés d'une arborescence et le critère qui écarte les autres. L'observateur
+/// de `notify` est utilisé directement : il range ses dossiers dans une table (coût constant
+/// par dossier), quand `notify-debouncer-full` revérifiait toute sa liste à chaque ajout
+/// (52 s pour les dizaines de milliers de dossiers d'un projet aux 60 worktrees).
 struct Tree {
-    debouncer: Option<Debounced>,
+    watcher: RecommendedWatcher,
     skip: Box<dyn FnMut(&Path) -> bool + Send>,
     watched: HashSet<PathBuf>,
     /// Limite de watches atteinte : on garde ceux posés, sans en demander d'autres.
     full: bool,
+    /// Premier parcours de l'arborescence terminé.
+    ready: bool,
 }
 
 impl Tree {
@@ -44,10 +47,7 @@ impl Tree {
             if self.full || self.watched.contains(&d) || (self.skip)(&d) {
                 continue;
             }
-            let Some(debouncer) = self.debouncer.as_mut() else {
-                return Ok(());
-            };
-            match debouncer.watch(&d, RecursiveMode::NonRecursive) {
+            match self.watcher.watch(&d, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     self.watched.insert(d.clone());
                 }
@@ -80,29 +80,65 @@ impl Tree {
                 }
             } else if self.watched.contains(p) {
                 self.watched.retain(|w| !w.starts_with(p));
-                if let Some(d) = self.debouncer.as_mut() {
-                    let _ = d.unwatch(p);
-                }
+                let _ = self.watcher.unwatch(p);
             }
         }
     }
 }
 
-fn debouncer(delay: Duration, mut on_change: impl FnMut(Vec<PathBuf>) + Send + 'static) -> Result<Debounced> {
-    new_debouncer(delay, None, move |res: DebounceEventResult| {
-        let Ok(events) = res else { return };
-        let mut seen = HashSet::new();
-        let paths: Vec<PathBuf> = events
-            .iter()
-            .filter(|e| is_change(&e.event.kind))
-            .flat_map(|e| e.event.paths.iter().cloned())
-            .filter(|p| seen.insert(p.clone()))
-            .collect();
-        if !paths.is_empty() {
-            on_change(paths);
+/// Observateur dont les changements réels partent dans un canal.
+fn raw_watcher() -> Result<(RecommendedWatcher, Receiver<Vec<PathBuf>>)> {
+    let (tx, rx): (Sender<Vec<PathBuf>>, _) = channel();
+    let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        if let Ok(e) = res
+            && is_change(&e.kind)
+            && !e.paths.is_empty()
+        {
+            let _ = tx.send(e.paths);
         }
     })
-    .map_err(|e| Error::msg(format!("watcher : {e}")))
+    .map_err(|e| Error::msg(format!("watcher : {e}")))?;
+    Ok((watcher, rx))
+}
+
+/// Regroupe les chemins reçus : livrés après `delay` sans nouvel événement, et au plus tous
+/// les quatre `delay` pendant une rafale. S'arrête avec l'observateur (canal fermé).
+fn spawn_debounce(
+    rx: Receiver<Vec<PathBuf>>,
+    delay: Duration,
+    mut on_change: impl FnMut(Vec<PathBuf>) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut seen = HashSet::new();
+            let mut paths: Vec<PathBuf> = first.into_iter().filter(|p| seen.insert(p.clone())).collect();
+            let start = Instant::now();
+            let mut quiet = start + delay;
+            let mut closed = false;
+            loop {
+                let until = quiet.min(start + delay * 4);
+                let now = Instant::now();
+                if now >= until {
+                    break;
+                }
+                match rx.recv_timeout(until - now) {
+                    Ok(more) => {
+                        paths.extend(more.into_iter().filter(|p| seen.insert(p.clone())));
+                        quiet = Instant::now() + delay;
+                    }
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            on_change(paths);
+            if closed {
+                return;
+            }
+        }
+    });
 }
 
 /// L'événement modifie-t-il réellement le système de fichiers ?
@@ -122,15 +158,17 @@ pub fn watch(
     delay: Duration,
     on_change: impl FnMut(Vec<PathBuf>) + Send + 'static,
 ) -> Result<Watcher> {
-    let mut debouncer = debouncer(delay, on_change)?;
-    debouncer
+    let (mut watcher, rx) = raw_watcher()?;
+    watcher
         .watch(path, mode)
         .map_err(|e| Error::msg(format!("watcher : {e}")))?;
+    spawn_debounce(rx, delay, on_change);
     let tree = Tree {
-        debouncer: Some(debouncer),
+        watcher,
         skip: Box::new(|_| true),
         watched: HashSet::new(),
         full: false,
+        ready: true,
     };
     Ok(Watcher {
         _tree: Arc::new(Mutex::new(tree)),
@@ -138,44 +176,58 @@ pub fn watch(
 }
 
 /// Surveille l'arborescence de `root` sans les dossiers pour lesquels `skip` répond vrai
-/// (ni leur contenu) ; les dossiers créés ensuite sont ajoutés à leur apparition. Si la limite
-/// de watches du système est atteinte, la surveillance reste partielle plutôt que d'échouer.
+/// (ni leur contenu) ; les dossiers créés ensuite sont ajoutés à leur apparition. La racine est
+/// surveillée tout de suite, le reste en arrière-plan : l'ouverture du projet n'attend pas le
+/// parcours. Si la limite de watches du système est atteinte, la surveillance reste partielle.
 pub fn watch_tree(
     root: &Path,
     delay: Duration,
     skip: impl FnMut(&Path) -> bool + Send + 'static,
     mut on_change: impl FnMut(Vec<PathBuf>) + Send + 'static,
 ) -> Result<Watcher> {
+    let (mut watcher, rx) = raw_watcher()?;
+    watcher
+        .watch(root, RecursiveMode::NonRecursive)
+        .map_err(|e| Error::msg(format!("watcher : impossible de surveiller {} ({e})", root.display())))?;
     let tree = Arc::new(Mutex::new(Tree {
-        debouncer: None,
+        watcher,
         skip: Box::new(skip),
-        watched: HashSet::new(),
+        watched: HashSet::from([root.to_path_buf()]),
         full: false,
+        ready: false,
     }));
-    // Référence faible : le debouncer appartient à l'arbre, il ne doit pas le garder en vie.
+    // Référence faible : l'arbre appartient à l'appelant, ces fils ne le gardent pas en vie.
     let weak: Weak<Mutex<Tree>> = Arc::downgrade(&tree);
-    let debouncer = debouncer(delay, move |paths| {
+    spawn_debounce(rx, delay, move |paths| {
         if let Some(tree) = weak.upgrade() {
             tree.lock().unwrap().update(&paths);
         }
         on_change(paths);
-    })?;
-    let mut t = tree.lock().unwrap();
-    t.debouncer = Some(debouncer);
-    if let Err(e) = t.add(root) {
-        eprintln!(
-            "[ideuh] watcher : {e} ({} dossiers surveillés sous {}) ; augmenter fs.inotify.max_user_watches",
-            t.watched.len(),
-            root.display()
-        );
-    }
-    if t.watched.is_empty() {
-        return Err(Error::msg(format!(
-            "watcher : impossible de surveiller {}",
-            root.display()
-        )));
-    }
-    drop(t);
+    });
+    let (weak, root) = (Arc::downgrade(&tree), root.to_path_buf());
+    std::thread::spawn(move || {
+        let Some(tree) = weak.upgrade() else { return };
+        let mut t = tree.lock().unwrap();
+        let children: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map(|r| {
+                r.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for child in children {
+            if let Err(e) = t.add(&child) {
+                eprintln!(
+                    "[ideuh] watcher : {e} ({} dossiers surveillés sous {}) ; augmenter fs.inotify.max_user_watches",
+                    t.watched.len(),
+                    root.display()
+                );
+                break;
+            }
+        }
+        t.ready = true;
+    });
     Ok(Watcher { _tree: tree })
 }
 
@@ -242,6 +294,10 @@ mod tests {
             },
         )
         .unwrap();
+        // Parcours en arrière-plan : attendu avant de vérifier.
+        while !w._tree.lock().unwrap().ready {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(w._tree.lock().unwrap().watched, HashSet::from([dir.clone()]));
         while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
 
