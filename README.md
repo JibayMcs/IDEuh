@@ -27,14 +27,33 @@ npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/ta
 npm run tauri build -- --bundles appimage  # AppImage (WebKitGTK embarqué) dans src-tauri/target/release/bundle/appimage/
 ```
 
+### Windows
+
+Prérequis : Windows 10 (1803) ou plus récent, [Build Tools de Visual Studio](https://visualstudio.microsoft.com/fr/visual-cpp-build-tools/) (« Développement Desktop en C++ »), WebView2 (fourni avec Windows 11), Rust, Node.js et [Git pour Windows](https://git-scm.com/download/win), dont le bash sert aussi à Claude Code.
+
+```powershell
+npm install
+npm run tauri dev
+npm run tauri build -- --bundles nsis    # installateur .exe dans src-tauri\target\release\bundle\nsis\
+```
+
+Différences avec Linux (tout est isolé dans `src-tauri/src/platform.rs` et `src/lib/platform.ts`) :
+
+- Chemins : le backend les envoie à l'interface avec des `/` (`C:/Users/moi/projet/src/a.rs`), comme Claude Code les écrit dans `~/.claude.json`.
+- Réglages dans `%APPDATA%\ideuh\` (`settings.toml`, `layout.json`), boîte à outils dans `%LOCALAPPDATA%\ideuh\toolchain\` (versions Windows des serveurs et runtimes, mêmes versions qu'ailleurs).
+- Terminaux : PowerShell 7 (`pwsh`) s'il est installé, sinon Windows PowerShell ; un autre shell se règle dans les Préférences.
+- Gates, `setup` des worktrees et commandes `sh` : bash de Git pour Windows (`CLAUDE_CODE_GIT_BASH_PATH`, sinon à côté de `git.exe`).
+- Processus (agents, serveurs de langage, débogueurs) arrêtés avec tous leurs descendants par `taskkill /T` ; ressources de la machine lues par les API du système (pas de charge moyenne).
+- Le bac à sable de Claude Code (autonomie « auto » des graphes) n'existe pas sous Windows : choisir « bypass ».
+
 ## Publier une version
 
 ```bash
 npm run release 0.2.0     # version mise à jour partout, commit « Version 0.2.0 » et tag v0.2.0
-git push --follow-tags    # la CI construit l'AppImage et la publie dans les Releases
+git push --follow-tags    # la CI construit l'AppImage et l'installateur Windows, et les publie dans les Releases
 ```
 
-La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne et tourne aussi sur les distributions récentes. Elle refuse un tag qui ne correspond pas à la version de l'application, et publie `IDEuh-<version>-x86_64.AppImage` avec `SHA256SUMS`, notes générées depuis les commits. Lancée à la main depuis l'onglet Actions, elle construit seulement l'AppImage (artefact du run), sans rien publier.
+La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne et tourne aussi sur les distributions récentes. Elle refuse un tag qui ne correspond pas à la version de l'application, et publie `IDEuh-<version>-x86_64.AppImage` avec `SHA256SUMS`, notes générées depuis les commits. En parallèle, un job Windows construit l'installateur `IDEuh-<version>-x64-setup.exe` (NSIS, par utilisateur), ajouté à la même release avec son empreinte dans `SHA256SUMS`. Lancée à la main depuis l'onglet Actions, elle construit seulement l'AppImage et l'installateur (artefacts du run), sans rien publier.
 
 ### Mises à jour automatiques
 

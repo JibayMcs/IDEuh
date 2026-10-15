@@ -3,7 +3,6 @@
 //! Les processus longs ont leur propre gestion (PTY : pty.rs, serveurs de langage : lsp.rs).
 
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -107,7 +106,9 @@ pub fn user_path() -> Option<std::ffi::OsString> {
 
 /// Environnement de l'utilisateur pour un processus lancé par IDEuh (voir [`child_env_fixes`]).
 /// Une variable de l'AppImage déjà fixée sur la commande (PATH des serveurs…) est laissée.
+/// Sous Windows, le processus n'ouvre pas de fenêtre de console.
 pub fn child_env(cmd: &mut Command) -> &mut Command {
+    crate::platform::no_window(cmd);
     let set: Vec<std::ffi::OsString> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
     for (var, value) in child_env_fixes() {
         // Les variables de session Claude ne sont jamais voulues ; les autres peuvent l'être.
@@ -141,7 +142,7 @@ impl Cancel {
         let mut state = self.state.lock().unwrap();
         if let Some(pid) = state.0 {
             state.1 = true;
-            kill_group(pid, libc::SIGTERM);
+            crate::platform::terminate(pid);
         }
     }
 
@@ -156,11 +157,6 @@ impl Cancel {
         *state = (None, false);
         cancelled
     }
-}
-
-fn kill_group(pid: u32, signal: i32) {
-    // SAFETY: simple appel système ; le processus est chef de son groupe (setsid).
-    unsafe { libc::kill(-(pid as i32), signal) };
 }
 
 pub struct Output {
@@ -252,13 +248,7 @@ impl<'a> Run<'a> {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-        // SAFETY: setsid est sûr entre fork et exec (aucune allocation).
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+        crate::platform::new_group(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
@@ -304,7 +294,7 @@ impl<'a> Run<'a> {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) if Instant::now() > deadline => {
-                    kill_group(pid, libc::SIGKILL);
+                    crate::platform::kill(pid);
                     let _ = child.wait();
                     break Err(Error::msg(format!(
                         "{what} : pas de réponse au bout de {} s",
@@ -347,7 +337,7 @@ mod tests {
     }
 
     fn sh(script: &str) -> Command {
-        let mut cmd = Command::new("sh");
+        let mut cmd = crate::platform::sh();
         cmd.args(["-c", script]);
         cmd
     }

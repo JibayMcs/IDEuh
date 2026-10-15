@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result};
+use crate::platform::Canonicalize;
 use crate::settings::{SettingsState, settings_path};
 
 /// Résout `..`, `.` et les liens symboliques sans exiger que le chemin existe
@@ -25,7 +26,7 @@ fn resolve(path: &Path) -> Result<PathBuf> {
             break;
         }
     }
-    let mut out = existing.canonicalize()?;
+    let mut out = existing.canonical()?;
     for name in rest.into_iter().rev() {
         out.push(name);
     }
@@ -51,7 +52,7 @@ pub fn check(app: &AppHandle, path: impl AsRef<Path>) -> Result<PathBuf> {
     // Projets ouverts dans les onglets.
     let mut roots = crate::tabs::roots(app);
     if let Some(dir) = settings_path().ok().and_then(|p| p.parent().map(Path::to_path_buf))
-        && let Ok(dir) = dir.canonicalize()
+        && let Ok(dir) = dir.canonical()
     {
         roots.push(dir);
     }
@@ -75,7 +76,7 @@ mod tests {
         let root = tmp.join("projet");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(tmp.join("dehors")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.canonical().unwrap();
         let roots = vec![root.clone()];
 
         let ok = |p: PathBuf| is_allowed(&resolve(&p).unwrap(), &roots);
@@ -84,9 +85,13 @@ mod tests {
         assert!(!ok(root.join("../dehors")), "sortie par ..");
         assert!(!ok(root.join("src/../../dehors/x")));
 
-        // Lien symbolique dans le projet pointant dehors.
-        std::os::unix::fs::symlink(tmp.join("dehors"), root.join("lien")).unwrap();
-        assert!(!ok(root.join("lien/secret")));
+        // Lien symbolique dans le projet pointant dehors (sous Windows, en créer un demande
+        // des droits particuliers).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.join("dehors"), root.join("lien")).unwrap();
+            assert!(!ok(root.join("lien/secret")));
+        }
 
         assert!(resolve(Path::new("relatif/chemin")).is_err());
         std::fs::remove_dir_all(tmp).unwrap();

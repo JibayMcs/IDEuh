@@ -436,6 +436,8 @@ mod tests {
             (2, 1, 1000)
         );
         assert_eq!(graph_costs(&db).unwrap()[&1], 1.5);
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

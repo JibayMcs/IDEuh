@@ -6,6 +6,7 @@ use tauri::AppHandle;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Slash;
 
 /// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur.
 const MAX_EDITABLE_SIZE: u64 = 10 * 1024 * 1024;
@@ -42,7 +43,7 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.file_name().slash();
         if name == ".git" {
             continue;
         }
@@ -61,7 +62,7 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
         } || name == crate::tasks::WORKTREES_DIR; // worktrees des tâches : exclus de Git, grisés
         entries.push(DirEntry {
             name,
-            path: path.to_string_lossy().into_owned(),
+            path: path.slash(),
             is_dir,
             ignored,
         });
@@ -126,7 +127,7 @@ pub fn fs_create(dir: String, name: String, is_dir: bool, app: AppHandle) -> Res
     } else {
         std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
     }
-    Ok(target.to_string_lossy().into_owned())
+    Ok(target.slash())
 }
 
 /// Renomme sur place (même dossier). Renvoie le nouveau chemin.
@@ -139,7 +140,7 @@ pub fn fs_rename(path: String, new_name: String, app: AppHandle) -> Result<Strin
         return Err(Error::msg(format!("« {new_name} » existe déjà")));
     }
     std::fs::rename(&from, &to)?;
-    Ok(to.to_string_lossy().into_owned())
+    Ok(to.slash())
 }
 
 /// Déplace (ou renomme) vers un chemin complet du projet, en créant les dossiers manquants ;
@@ -155,7 +156,7 @@ pub fn fs_move(from: String, to: String, app: AppHandle) -> Result<String> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::rename(&from, &to)?;
-    Ok(to.to_string_lossy().into_owned())
+    Ok(to.slash())
 }
 
 /// Envoie à la corbeille (récupérable) plutôt que supprimer définitivement.
@@ -183,12 +184,7 @@ fn walk_files(root: &Path) -> Vec<String> {
         .build()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .filter_map(|e| {
-            e.path()
-                .strip_prefix(root)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
+        .filter_map(|e| e.path().strip_prefix(root).ok().map(|p| p.slash()))
         .take(MAX_LISTED_FILES)
         .collect()
 }
@@ -206,6 +202,7 @@ pub fn paths_exist(paths: Vec<String>, app: AppHandle) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Canonicalize;
 
     #[test]
     fn detects_binary() {
@@ -254,6 +251,9 @@ mod tests {
     fn dir_only_ignore_patterns() {
         let tmp = std::env::temp_dir().join(format!("ideuh-ign-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(tmp.join("build")).unwrap();
+        // Forme longue du dossier temporaire (sous Windows, il peut être en 8.3 : RUNNER~1), comme
+        // la racine d'un projet ouvert dans IDEuh.
+        let tmp = tmp.canonical().unwrap();
         git2::Repository::init(&tmp).unwrap();
         std::fs::write(tmp.join(".gitignore"), "build/\n").unwrap();
         let list = list_dir(&tmp).unwrap();

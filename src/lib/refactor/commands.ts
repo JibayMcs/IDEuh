@@ -13,6 +13,7 @@ import { notify, reportError, state } from "../store";
 import { applyPlan } from "./apply";
 import { previewPlan } from "./preview";
 import { fromWorkspaceEdit, onlyEdits, wordEdits, type Plan, type Step } from "./plan";
+import { fromUriPath } from "../platform";
 
 // Éditions venues des serveurs (actions de code, commandes) : moteur commun.
 setEditApplier(async (edit, title, preview) => {
@@ -122,7 +123,8 @@ async function textualPlan(model: monaco.editor.ITextModel, word: string, newNam
   // Le fichier courant d'abord.
   const steps = [...byPath.values()].sort(
     (a, b) =>
-      Number(b.kind === "edit" && b.path === model.uri.path) - Number(a.kind === "edit" && a.path === model.uri.path),
+      Number(b.kind === "edit" && b.path === fromUriPath(model.uri.path)) -
+      Number(a.kind === "edit" && a.path === fromUriPath(model.uri.path)),
   );
   return { title: t("refactor.renameTitle", { from: word, to: newName }), steps, textual: true };
 }
@@ -155,7 +157,7 @@ export async function renameSymbol(editor: monaco.editor.ICodeEditor) {
     } else plan = await textualPlan(model, target.text, newName);
     if (!plan.steps.length) return notify(t("refactor.nothingToRename"), "info");
     // Un seul fichier, par un serveur : sur place, comme une frappe (Ctrl+Z).
-    if (!plan.textual && onlyEdits(plan, model.uri.path)) {
+    if (!plan.textual && onlyEdits(plan, fromUriPath(model.uri.path))) {
       const step = plan.steps[0] as Extract<Step, { kind: "edit" }>;
       editor.pushUndoStop();
       editor.executeEdits(

@@ -16,6 +16,7 @@ use tauri::AppHandle;
 use crate::error::{Error, Result, blocking};
 use crate::git_cli::{LOCAL_TIMEOUT, git, git_cmd, workdir};
 use crate::guard;
+use crate::platform::Slash;
 use crate::process::Run;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -75,7 +76,7 @@ fn todo(steps: &[Step], dir: &Path) -> Result<(String, Vec<(PathBuf, String)>)> 
                 lines.push(format!("pick {}", step.id));
                 lines.push(format!(
                     "exec git commit --amend --allow-empty --no-verify --quiet -F '{}'",
-                    file.display()
+                    file.slash()
                 ));
                 messages.push((file, format!("{message}\n")));
             }

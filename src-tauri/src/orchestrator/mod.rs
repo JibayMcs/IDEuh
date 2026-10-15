@@ -116,7 +116,10 @@ fn valid_pattern(p: &str) -> bool {
     let p = p.trim();
     !p.is_empty()
         && !Path::new(p).is_absolute()
-        && !Path::new(p).components().any(|c| matches!(c, Component::ParentDir))
+        // Sous Windows, `/etc` ou `C:x` ne sont pas « absolus » mais sortent quand même du projet.
+        && !Path::new(p)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
 }
 
 /// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell.

@@ -9,6 +9,7 @@ use tauri::{AppHandle, State};
 use super::*;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Slash;
 use crate::settings::SettingsState;
 
 #[derive(Debug, Serialize)]
@@ -138,7 +139,7 @@ pub(crate) fn agent_system_prompt(row: &TaskRow, task: &TaskInfo, shared: Option
         system += &format!(
             " Les builds Rust de toutes les tâches partagent le dossier {} (CARGO_TARGET_DIR) : \
              les binaires compilés sont là, pas dans target/.",
-            dir.display()
+            dir.slash()
         );
     }
     if extra_prompt.is_empty() {

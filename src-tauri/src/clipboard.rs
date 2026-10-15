@@ -13,6 +13,7 @@ use tauri::AppHandle;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Slash;
 
 static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
 
@@ -121,7 +122,11 @@ fn file_uri(uri: &str) -> Option<String> {
 /// Fichiers copiés ou coupés dans le gestionnaire de fichiers : Nautilus et ses dérivés
 /// (`x-special/gnome-copied-files`, première ligne `copy` ou `cut`), Dolphin et les autres
 /// (`text/uri-list`, coupe signalée par `application/x-kde-cutselection`).
+/// Sous Windows, arboard lit directement les fichiers copiés dans l'Explorateur.
 fn file_manager_files() -> Option<(Vec<String>, bool)> {
+    if cfg!(windows) {
+        return None;
+    }
     let targets = clip_get(None)?;
     let has = |t: &str| targets.lines().any(|l| l.trim() == t);
     let (uris, cut) = if has("x-special/gnome-copied-files") {
@@ -157,7 +162,7 @@ fn read() -> Result<ClipboardData> {
         && !paths.is_empty()
     {
         return Ok(ClipboardData::Files {
-            paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+            paths: paths.iter().map(|p| p.slash()).collect(),
             cut: false,
         });
     }
@@ -170,9 +175,7 @@ fn read() -> Result<ClipboardData> {
             chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")
         ));
         save_png(&image, &path)?;
-        return Ok(ClipboardData::Image {
-            path: path.to_string_lossy().into_owned(),
-        });
+        return Ok(ClipboardData::Image { path: path.slash() });
     }
     match with(|c| c.get_text()) {
         Ok(text) if !text.is_empty() => Ok(ClipboardData::Text { text }),
@@ -277,7 +280,7 @@ pub async fn clipboard_paste_into(dir: String, app: AppHandle) -> Result<Vec<Str
                 return Err(Error::msg("aucun fichier ni image dans le presse-papiers"));
             }
         };
-        Ok(created.iter().map(|p| p.to_string_lossy().into_owned()).collect())
+        Ok(created.iter().map(|p| p.slash()).collect())
     })
     .await
 }

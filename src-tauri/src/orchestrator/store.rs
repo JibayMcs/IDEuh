@@ -550,6 +550,8 @@ mod tests {
         assert_eq!(out.graph.nodes[0].x, Some(50.0));
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         assert!(save_graph(&root, g.id, &[edit(task("b", &[]), None)]).is_err());
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -570,6 +572,8 @@ mod tests {
         assert_eq!(g.nodes[1].task.depends, ["t1"]);
         assert_eq!(g.config, GraphConfig::default());
         assert_eq!(list_graphs(&root).unwrap()[0].nodes, 2);
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

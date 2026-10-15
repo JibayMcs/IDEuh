@@ -10,6 +10,7 @@ import { openDocument } from "../documents";
 import { monaco } from "../monaco";
 import { settings } from "../settings";
 import { LanguageClient, type ClientStatus, type ProjectSymbol } from "./client";
+import * as cv from "./convert";
 import type { LspDiagnostic, LspWorkspaceEdit } from "./convert";
 import type { CancellationToken } from "./jsonrpc";
 
@@ -422,7 +423,7 @@ monaco.editor.registerEditorOpener({
         : selectionOrPosition
           ? monaco.Range.fromPositions(selectionOrPosition)
           : undefined;
-    bridge.openAt(resource.path, range);
+    bridge.openAt(cv.modelPath(resource), range);
     return true;
   },
 });

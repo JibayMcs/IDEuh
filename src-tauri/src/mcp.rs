@@ -7,9 +7,9 @@
 //! avec les fonctions de l'interface, qui se met donc à jour en direct. Lancer un graphe et
 //! fusionner le run demandent une confirmation à l'utilisateur.
 
+use crate::platform::net::UnixStream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, mpsc};
@@ -22,6 +22,7 @@ use tauri::{AppHandle, Manager};
 use crate::error::{Error, Result, blocking};
 use crate::orchestrator::{GraphConfig, NodeEdit, Plan, PlannedTask, load_graph, save_graph, validate};
 use crate::orchestrator::{GraphStatus, NodeState, store};
+use crate::platform::Slash;
 use crate::scheduler::NodeAction;
 use crate::settings::SettingsState;
 use crate::tasks::open_db;
@@ -45,7 +46,7 @@ pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
     let socket = app.try_state::<crate::hooks::HookSocket>()?;
     let exe = std::env::current_exe().ok()?;
     let mut env = json!({
-        PROJECT_ENV: root.to_string_lossy(),
+        PROJECT_ENV: root.slash(),
         crate::hooks::SOCKET_ENV: socket.0.to_string_lossy(),
     });
     if std::env::var_os("APPDIR").is_some()
@@ -435,7 +436,7 @@ fn relay(tool: &str, mut args: Value) -> std::result::Result<Value, String> {
                 .iter()
                 .flat_map(|i| i.roots.iter().map(move |r| json!({
                     "project": r,
-                    "name": Path::new(r).file_name().map(|n| n.to_string_lossy().into_owned()),
+                    "name": Path::new(r).file_name().map(|n| n.slash()),
                     "pid": i.pid,
                 })))
                 .collect::<Vec<_>>()
@@ -475,11 +476,7 @@ struct Instance {
 }
 
 fn registry_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("ideuh")
-        .join("instances")
+    crate::platform::runtime_dir().join("ideuh").join("instances")
 }
 
 /// Projets ouverts dans cette instance (annonce lue par les serveurs MCP lancés à part).
@@ -489,8 +486,8 @@ pub fn announce(app: &AppHandle, roots: &[PathBuf]) {
     };
     let me = Instance {
         pid: std::process::id(),
-        socket: socket.0.to_string_lossy().into_owned(),
-        roots: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
+        socket: socket.0.slash(),
+        roots: roots.iter().map(|r| r.slash()).collect(),
     };
     let dir = registry_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -515,8 +512,7 @@ fn instances() -> Vec<Instance> {
         let Ok(i) = serde_json::from_str::<Instance>(&text) else {
             continue;
         };
-        // SAFETY: signal 0 = simple test d'existence du processus.
-        if unsafe { libc::kill(i.pid as i32, 0) } == 0 && Path::new(&i.socket).exists() {
+        if crate::platform::alive(i.pid) && Path::new(&i.socket).exists() {
             out.push(i);
         } else {
             let _ = std::fs::remove_file(e.path());
@@ -542,7 +538,7 @@ fn target(wanted: Option<&str>) -> std::result::Result<(String, String), String>
             .ok_or_else(|| no_project(&pairs, &format!("aucun IDEuh ouvert sur « {w} »")));
     }
     if let (Some(socket), Ok(root)) = (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) {
-        return Ok((socket.to_string_lossy().into_owned(), root));
+        return Ok((socket.slash(), root));
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     pairs
@@ -601,13 +597,13 @@ fn launcher() -> String {
         for dir in std::env::split_paths(&p) {
             let c = dir.join("ideuh");
             if c.is_file() {
-                return c.to_string_lossy().into_owned();
+                return c.slash();
             }
         }
     }
     std::env::var("APPIMAGE")
         .ok()
-        .or_else(|| std::env::current_exe().ok().map(|e| e.to_string_lossy().into_owned()))
+        .or_else(|| std::env::current_exe().ok().map(|e| e.slash()))
         .unwrap_or_else(|| "ideuh".into())
 }
 

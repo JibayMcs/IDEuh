@@ -18,6 +18,7 @@ use crate::conversations::{claude_home, transcript_path};
 use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
 use crate::guard;
+use crate::platform::Slash;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Baseline {
@@ -131,7 +132,7 @@ pub async fn conversation_files(root: String, id: String, app: AppHandle) -> Res
             created: t.baseline == Baseline::Created,
             exists: t.path.exists(),
             in_project: t.path.starts_with(&root),
-            path: t.path.to_string_lossy().into_owned(),
+            path: t.path.slash(),
         })
         .collect())
 }

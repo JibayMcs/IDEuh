@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::{FileEntry, SymbolHit};
+use crate::platform::Slash;
 
 /// Minuscule d'un caractère (sans allocation ; seul le premier caractère compte pour les
 /// rares minuscules en plusieurs caractères).
@@ -79,7 +80,7 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
 fn hit(root: &Path, rel: &str, entry: &FileEntry, symbol: &super::Symbol) -> SymbolHit {
     SymbolHit {
         symbol: symbol.clone(),
-        path: root.join(rel).to_string_lossy().into_owned(),
+        path: root.join(rel).slash(),
         language: entry.lang.clone(),
     }
 }
