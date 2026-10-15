@@ -36,8 +36,8 @@ export const DEFAULT_LOOK: GraphLook = { dir: "lr", edges: "curve", spacing: "no
 /** État d'affichage d'un graphe, gardé d'un onglet à l'autre (et d'une session à l'autre). */
 interface GraphViewState {
   view?: { x: number; y: number; z: number };
-  /** Objectif et fusion déplacés à la main (ce ne sont pas des nœuds du plan). */
-  endpoints?: Record<string, { x: number; y: number }>;
+  /** Objectif et fusion déplacés ou redimensionnés à la main (ce ne sont pas des nœuds du plan). */
+  endpoints?: Record<string, { x?: number; y?: number; w?: number; h?: number }>;
   output?: boolean;
   look?: GraphLook;
 }

@@ -35,6 +35,7 @@ import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { sampleFrames } from "../../lib/perf";
 import { plainText } from "../../lib/inlineMarkdown";
+import ChatText from "./ChatText";
 import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
 import { Camera, ChevronDown, ChevronUp, Close, Cpu, Eye, EyeOff, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
@@ -245,7 +246,10 @@ export default function Canvas(props: {
   const endpoints = () => {
     const placed = graphViewState(props.graphId).endpoints ?? {};
     const end = (id: typeof OBJECTIVE | typeof MERGE) => ({ ...autoSize(endpointText(id)), ...placed[id] });
-    return { [OBJECTIVE]: end(OBJECTIVE), [MERGE]: end(MERGE) };
+    // Pendant un redimensionnement, la taille suit la poignée.
+    const s = sizing();
+    const live = (id: typeof OBJECTIVE | typeof MERGE) => (s && s.id === id ? { ...end(id), w: s.w, h: s.h } : end(id));
+    return { [OBJECTIVE]: live(OBJECTIVE), [MERGE]: live(MERGE) };
   };
   // Entrées du placement seulement : le graphe est rechargé à chaque changement d'état d'un
   // nœud pendant un run, sans que rien ne bouge ; le placement (et la mesure des cartes qui
@@ -551,6 +555,7 @@ export default function Canvas(props: {
       if (moved) stopMoving();
       if (!moved) {
         props.onSelect(null);
+        setEndpointOpen(null);
         setEdge(null);
       }
     };
@@ -589,6 +594,34 @@ export default function Canvas(props: {
     window.addEventListener("pointerup", up);
   };
 
+  /** Objectif ou fusion ouvert (clic) : son texte complet dans un panneau accroché. */
+  const [endpointOpen, setEndpointOpen] = createSignal<string | null>(null);
+  createEffect(() => props.selected && setEndpointOpen(null));
+  /** Objectif ou fusion redimensionné à la main (poignée) : taille gardée avec sa position. */
+  const onEndpointResize = (id: string, e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const s0 = size(id);
+    const start = { x: e.clientX, y: e.clientY };
+    const z = view().z;
+    const move = (ev: PointerEvent) =>
+      setSizing({ id, w: s0.w + (ev.clientX - start.x) / z, h: s0.h + (ev.clientY - start.y) / z });
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const s = sizing();
+      if (s) {
+        const placed = graphViewState(props.graphId).endpoints ?? {};
+        const w = Math.round(Math.min(640, Math.max(200, s.w)) / 8) * 8;
+        const h = Math.round(Math.min(520, Math.max(NODE_H, s.h)) / 8) * 8;
+        setGraphViewState(props.graphId, { endpoints: { ...placed, [id]: { ...placed[id], w, h } } });
+      }
+      setSizing(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   /** Objectif ou fusion glissé : position gardée avec l'affichage du graphe. */
   const onEndpointDown = (id: string, e: PointerEvent) => {
     if (e.button !== 0) return;
@@ -611,9 +644,13 @@ export default function Canvas(props: {
       const d = drag();
       if (moving && d) {
         const placed = graphViewState(props.graphId).endpoints ?? {};
-        setGraphViewState(props.graphId, { endpoints: { ...placed, [id]: { x: d.x, y: d.y } } });
+        setGraphViewState(props.graphId, { endpoints: { ...placed, [id]: { ...placed[id], x: d.x, y: d.y } } });
       }
       setDrag(null);
+      if (!moving) {
+        props.onSelect(null);
+        setEndpointOpen(endpointOpen() === id ? null : id);
+      }
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -690,7 +727,7 @@ export default function Canvas(props: {
   const [panelSize, setPanelSize] = createSignal({ w: 320, h: 200 });
   let lastSide: "right" | "left" | "fit" = "right";
   const panelStyle = () => {
-    const id = props.selected;
+    const id = props.selected ?? endpointOpen();
     if (!id || !layout().nodes.has(id)) return { display: "none" };
     const v = view();
     const p = pos(id);
@@ -902,6 +939,11 @@ export default function Canvas(props: {
                     <div class="graph-node-title" title={endpointText(id)}>
                       {endpointText(id)}
                     </div>
+                    <span
+                      class="graph-resize"
+                      title={t("orchestrator.card.resize")}
+                      onPointerDown={(e) => onEndpointResize(id, e)}
+                    />
                   </div>
                 }
               >
@@ -930,6 +972,36 @@ export default function Canvas(props: {
           )}
         </For>
       </div>
+      <Show when={!panel() && endpointOpen()}>
+        {(id) => (
+          <div
+            class="node-panel-anchor"
+            ref={(el) => {
+              const ro = new ResizeObserver(() => setPanelSize({ w: el.offsetWidth, h: el.offsetHeight }));
+              ro.observe(el);
+              onCleanup(() => ro.disconnect());
+            }}
+            style={panelStyle()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
+            <div class="node-panel endpoint-panel">
+              <div class="endpoint-panel-head">
+                {id() === OBJECTIVE ? <Target size={13} /> : <GitMerge size={13} />}
+                <strong>{id() === MERGE ? t("orchestrator.merge") : t("orchestrator.objective")}</strong>
+                <span class="spacer" />
+                <button class="icon-btn" title={t("common.actions.close")} onClick={() => setEndpointOpen(null)}>
+                  <Close size={13} />
+                </button>
+              </div>
+              <ChatText
+                class="endpoint-panel-text"
+                text={id() === MERGE ? t("orchestrator.mergeHint") : props.objective}
+              />
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={panel()}>
         <div
           class="node-panel-anchor"
