@@ -16,6 +16,7 @@ use super::*;
 use crate::error::{Error, Result, blocking};
 use crate::gates::{self, GateResult, Slots};
 use crate::guard;
+use crate::platform::Slash;
 use crate::process::Cancel;
 use crate::settings::SettingsState;
 
@@ -346,7 +347,7 @@ fn write_report(task: &TaskInfo, results: &[GateResult], label: &str) -> Result<
          Corrige la cause sans désactiver ni contourner les vérifications, relance les commandes \
          en échec pour confirmer, puis committe.",
         failed.join(", "),
-        shown.display()
+        shown.slash()
     ))
 }
 
@@ -414,5 +415,5 @@ pub async fn gates_config(root: String, app: AppHandle) -> Result<gates::GatesCo
 #[tauri::command]
 pub async fn gates_edit(root: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
-    blocking(move || gates::ensure_file(&root).map(|p| p.to_string_lossy().into_owned())).await
+    blocking(move || gates::ensure_file(&root).map(|p| p.slash())).await
 }

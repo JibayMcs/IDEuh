@@ -53,3 +53,24 @@ jobs:
       - name: Tests (Rust)
         working-directory: src-tauri
         run: cargo test
+
+  # Portage Windows : le backend compile, passe clippy et ses tests (chemins, processus, socket
+  # des hooks, boîte à outils). L'interface est la même que sous Linux, vérifiée ci-dessus.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      # Tauri embarque dist/ à la compilation : un dossier vide suffit ici.
+      - run: New-Item -ItemType Directory -Force dist
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests (Rust)
+        working-directory: src-tauri
+        run: cargo test

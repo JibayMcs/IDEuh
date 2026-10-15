@@ -15,6 +15,7 @@ use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Slash;
 use crate::process::{Cancel, Run, child_env};
 use crate::settings::SettingsState;
 
@@ -78,7 +79,7 @@ fn relative(workdir: &Path, paths: &[String]) -> Result<Vec<String>> {
         .map(|p| {
             Path::new(p)
                 .strip_prefix(workdir)
-                .map(|r| r.to_string_lossy().into_owned())
+                .map(|r| r.slash())
                 .map_err(|_| Error::msg(format!("{p} : hors du dépôt")))
         })
         .collect()
@@ -252,7 +253,7 @@ pub fn commit_partial(
     let workdir = workdir(root)?;
     let rel = relative(&workdir, paths)?;
     let index = std::env::temp_dir().join(format!("ideuh-index-{}", uuid::Uuid::new_v4()));
-    let index_env = index.to_string_lossy().into_owned();
+    let index_env = index.slash();
     let run = |args: &[&str], stdin: Option<&[u8]>| -> Result<String> {
         let mut cmd = git_cmd(&workdir);
         cmd.args(args).env("GIT_INDEX_FILE", &index_env);
@@ -294,8 +295,15 @@ pub fn commit_partial(
                 &["hash-object", "-w", "--stdin", "--path", &path],
                 Some(content.as_bytes()),
             )?;
+            #[cfg(unix)]
             let exec = std::fs::metadata(workdir.join(&path))
                 .is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
+            // Pas de bit d'exécution sous Windows : le mode déjà connu de l'index (celui de HEAD).
+            #[cfg(windows)]
+            let exec = Repository::open(&workdir)?
+                .index()?
+                .get_path(Path::new(&path), 0)
+                .is_some_and(|e| e.mode == 0o100755);
             let mode = if exec { "100755" } else { "100644" };
             run(
                 &[
@@ -309,7 +317,7 @@ pub fn commit_partial(
         }
         let msg_file = std::env::temp_dir().join(format!("ideuh-commit-{}.txt", uuid::Uuid::new_v4()));
         std::fs::write(&msg_file, message.trim())?;
-        let msg_arg = msg_file.to_string_lossy().into_owned();
+        let msg_arg = msg_file.slash();
         let mut args = vec!["commit", "--cleanup=strip", "-F", &msg_arg];
         if amend {
             args.push("--amend");
@@ -345,7 +353,7 @@ pub fn commit(root: &Path, message: &str, paths: &[String], amend: bool) -> Resu
     }
     let msg_file = std::env::temp_dir().join(format!("ideuh-commit-{}.txt", uuid::Uuid::new_v4()));
     std::fs::write(&msg_file, message.trim())?;
-    let msg_arg = msg_file.to_string_lossy().into_owned();
+    let msg_arg = msg_file.slash();
     let mut args = vec!["commit", "--cleanup=strip", "-F", &msg_arg];
     if amend {
         args.push("--amend");
@@ -985,15 +993,21 @@ fn git_paths_args(workdir: &Path, args: &[&str], paths: &[String]) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Canonicalize;
 
     fn repo() -> (PathBuf, Repository) {
         let tmp = std::env::temp_dir().join(format!("ideuh-gitcli-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
+        // Forme longue du dossier temporaire (sous Windows, il peut être en 8.3 : RUNNER~1), comme
+        // la racine d'un projet ouvert dans IDEuh.
+        let tmp = tmp.canonical().unwrap();
         let repo = Repository::init(&tmp).unwrap();
         let mut cfg = repo.config().unwrap();
         cfg.set_str("user.name", "Test").unwrap();
         cfg.set_str("user.email", "t@t").unwrap();
         cfg.set_bool("commit.gpgsign", false).unwrap();
+        // Fins de ligne telles quelles (Git pour Windows convertit par défaut).
+        cfg.set_bool("core.autocrlf", false).unwrap();
         cfg.set_bool("tag.gpgsign", false).unwrap();
         (tmp, repo)
     }
@@ -1001,7 +1015,7 @@ mod tests {
     #[test]
     fn commit_only_checked_files() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "a").unwrap();
         std::fs::write(tmp.join("b [x].txt"), "b").unwrap();
         commit(&tmp, "init", &[p("a.txt"), p("b [x].txt")], false).unwrap();
@@ -1034,7 +1048,7 @@ mod tests {
     #[test]
     fn file_history_follows_renames_and_tags() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "un\n").unwrap();
         std::fs::write(tmp.join("autre.txt"), "x").unwrap();
         commit(&tmp, "init", &[p("a.txt"), p("autre.txt")], false).unwrap();
@@ -1062,7 +1076,7 @@ mod tests {
     #[test]
     fn commits_only_selected_hunks() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "un\ndeux\ntrois\n").unwrap();
         std::fs::write(tmp.join("b.txt"), "b").unwrap();
         commit(&tmp, "init", &[p("a.txt"), p("b.txt")], false).unwrap();
@@ -1119,7 +1133,7 @@ mod tests {
     #[test]
     fn conflict_sides_and_resolution() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "base\n").unwrap();
         commit(&tmp, "init", &[p("a.txt")], false).unwrap();
         let main = git(&tmp, &["rev-parse", "--abbrev-ref", "HEAD"], LOCAL_TIMEOUT).unwrap();
@@ -1141,7 +1155,7 @@ mod tests {
     #[test]
     fn rollback_restores_and_trashes() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "a").unwrap();
         commit(&tmp, "init", &[p("a.txt")], false).unwrap();
         std::fs::write(tmp.join("a.txt"), "modifié").unwrap();
@@ -1155,7 +1169,7 @@ mod tests {
     #[test]
     fn diff_includes_new_files_and_stat() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "un\n").unwrap();
         commit(&tmp, "init", &[p("a.txt")], false).unwrap();
         std::fs::write(tmp.join("a.txt"), "deux\n").unwrap();
@@ -1171,7 +1185,7 @@ mod tests {
     #[test]
     fn branches_and_stash() {
         let (tmp, _repo) = repo();
-        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        let p = |n: &str| tmp.join(n).slash();
         std::fs::write(tmp.join("a.txt"), "a").unwrap();
         commit(&tmp, "init", &[p("a.txt")], false).unwrap();
         let w = tmp.clone();

@@ -15,6 +15,7 @@ use tauri::AppHandle;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Slash;
 
 const MAX_MATCHES: usize = 5_000;
 const MAX_PER_FILE: usize = 500;
@@ -163,8 +164,8 @@ pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchRes
                     }
                     let path = entry.path();
                     found.lock().unwrap().push(FileMatches {
-                        path: path.to_string_lossy().into_owned(),
-                        rel_path: path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned(),
+                        path: path.slash(),
+                        rel_path: path.strip_prefix(root).unwrap_or(path).slash(),
                         matches,
                     });
                 }
@@ -483,11 +484,11 @@ mod tests {
         };
         let files = [
             ReplaceFile {
-                path: tmp.join("a.txt").to_string_lossy().into_owned(),
+                path: tmp.join("a.txt").slash(),
                 matches: vec![(1, 12)],
             },
             ReplaceFile {
-                path: outside.to_string_lossy().into_owned(),
+                path: outside.slash(),
                 matches: vec![(1, 1)],
             },
         ];

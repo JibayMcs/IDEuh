@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -24,6 +23,7 @@ use tauri::{AppHandle, Manager, State};
 use crate::error::{Error, Result, blocking};
 use crate::framed::read_message;
 use crate::guard;
+use crate::platform::Slash;
 use crate::toolchain;
 
 #[derive(Clone, Serialize)]
@@ -56,13 +56,9 @@ pub struct DapManager {
 }
 
 fn kill_group(pgid: i32) {
+    // pgid > 0 garantit qu'on ne vise pas notre propre groupe.
     if pgid > 0 {
-        // SAFETY : envoi de signal au groupe créé au lancement de l'adaptateur.
-        unsafe { libc::kill(-pgid, libc::SIGTERM) };
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
-        });
+        crate::platform::stop_group(pgid as u32);
     }
 }
 
@@ -190,15 +186,15 @@ fn start(
     let root = guard::check(&app, &root)?;
     match adapter.as_str() {
         "codelldb" => {
-            let program = toolchain::installed_path("codelldb", "adapter/codelldb")?;
-            let liblldb = toolchain::installed_path("codelldb", "lldb/lib/liblldb.so")?;
+            let program = toolchain::installed_path("codelldb", toolchain::bin::CODELLDB)?;
+            let liblldb = toolchain::installed_path("codelldb", toolchain::bin::LIBLLDB)?;
             let mut cmd = Command::new(program);
             cmd.arg("--liblldb").arg(liblldb);
             crate::process::child_env(&mut cmd);
             spawn_stdio(cmd, "CodeLLDB", &root, on_event, app, &state)
         }
         "netcoredbg" => {
-            let mut cmd = Command::new(toolchain::installed_path("netcoredbg", "netcoredbg")?);
+            let mut cmd = Command::new(toolchain::installed_path("netcoredbg", toolchain::bin::NETCOREDBG)?);
             // PATH complet : le programme débogué (`dotnet x.dll`, Godot) en hérite.
             cmd.arg("--interpreter=vscode")
                 .env("PATH", toolchain::server_path_env(&[]));
@@ -206,18 +202,19 @@ fn start(
             spawn_stdio(cmd, "netcoredbg", &root, on_event, app, &state)
         }
         "js-debug" => {
-            let node = toolchain::installed_path("node", "bin/node")?;
+            let node = toolchain::installed_path("node", toolchain::bin::NODE)?;
             let server = toolchain::installed_path("js-debug", "src/dapDebugServer.js")?;
             let port = free_port()?;
-            let mut child = crate::process::child_env(&mut Command::new(node))
-                .arg(server)
+            let mut cmd = Command::new(node);
+            cmd.arg(server)
                 .arg(port.to_string())
                 .arg("127.0.0.1")
                 .current_dir(&root)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(0)
+                .stderr(Stdio::piped());
+            crate::process::child_env(&mut cmd);
+            let mut child = crate::platform::process_group(&mut cmd)
                 .spawn()
                 .map_err(|e| Error::msg(format!("lancement de js-debug impossible : {e}")))?;
             forward_logs(child.stdout.take().unwrap(), on_event.clone())?;
@@ -253,12 +250,11 @@ fn spawn_stdio(
     app: AppHandle,
     state: &DapManager,
 ) -> Result<u32> {
-    let mut child = cmd
-        .current_dir(root)
+    cmd.current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
+        .stderr(Stdio::piped());
+    let mut child = crate::platform::process_group(&mut cmd)
         .spawn()
         .map_err(|e| Error::msg(format!("lancement de {name} impossible : {e}")))?;
     let stdin = child.stdin.take().unwrap();
@@ -336,11 +332,11 @@ pub struct NodeEnv {
 
 #[tauri::command]
 pub fn debug_node_env() -> Result<NodeEnv> {
-    let bin = toolchain::installed_path("node", "bin")?;
+    let bin = toolchain::installed_path("node", toolchain::bin::NODE_DIR)?;
     let path = toolchain::server_path_env(std::slice::from_ref(&bin));
     Ok(NodeEnv {
-        node_bin: bin.to_string_lossy().into_owned(),
-        path: path.to_string_lossy().into_owned(),
+        node_bin: bin.slash(),
+        path: path.slash(),
     })
 }
 
@@ -382,7 +378,7 @@ pub async fn debug_cargo_build(root: String, cwd: String, args: Vec<String>, app
         }
         cargo_executables(&out.stdout)
             .pop()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| p.slash())
             .ok_or_else(|| Error::msg("aucun exécutable produit par cargo"))
     })
     .await
@@ -464,7 +460,7 @@ pub fn debug_find_program(root: String, cwd: String, name: String, app: AppHandl
         toolchain::find_system(&name)
     };
     found
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| p.slash())
         .ok_or_else(|| Error::msg(format!("{name} introuvable (ni dans le PATH ni dans ~/.local/bin)")))
 }
 

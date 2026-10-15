@@ -10,6 +10,7 @@ import { serverActiveFor } from "./lsp/manager";
 import { monaco } from "./monaco";
 import { state } from "./store";
 import { symbolKind } from "./symbols";
+import { fromUriPath } from "./platform";
 
 export const [indexStatus, setIndexStatus] = createStore<IndexStatus>({
   disabled: false,
@@ -78,7 +79,7 @@ export function registerIndexProviders() {
       displayName: "IDEuh",
       provideDocumentSymbols: async (model) => {
         if (serverActiveFor(lang)) return null;
-        const symbols = await api.indexOutline(model.uri.path, model.getValue()).catch(() => []);
+        const symbols = await api.indexOutline(fromUriPath(model.uri.path), model.getValue()).catch(() => []);
         return symbols.map((s) => ({
           name: s.name,
           detail: "",

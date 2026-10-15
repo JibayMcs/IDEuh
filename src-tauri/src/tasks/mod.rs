@@ -23,6 +23,8 @@ use crate::error::{Error, Result, blocking};
 use crate::git::{ChangeKind, CommitFile};
 use crate::guard;
 use crate::orchestrator::Executor;
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 
 /// Dossier des worktrees des agents, à la racine du projet.
 pub const WORKTREES_DIR: &str = ".agent-worktrees";
@@ -169,9 +171,9 @@ pub(crate) fn repo_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let workdir = repo
         .workdir()
         .ok_or_else(|| Error::msg("dépôt sans copie de travail"))?
-        .canonicalize()?;
+        .canonical()?;
     let sub = root
-        .canonicalize()?
+        .canonical()?
         .strip_prefix(&workdir)
         .map(Path::to_path_buf)
         .unwrap_or_default();
@@ -521,8 +523,8 @@ fn task_info(
         title: row.title.clone(),
         prompt: row.prompt.clone(),
         branch,
-        cwd: cwd.to_string_lossy().into_owned(),
-        worktree: worktree.to_string_lossy().into_owned(),
+        cwd: cwd.slash(),
+        worktree: worktree.slash(),
         base_branch: row.base_branch.clone(),
         base_sha: row.base_sha.clone(),
         model: row.model.clone(),
@@ -565,7 +567,7 @@ pub(crate) fn changed_files(worktree: &Path, base_sha: &str) -> Result<Vec<Commi
     opts.include_untracked(true).recurse_untracked_dirs(true);
     let mut diff = wt.diff_tree_to_workdir_with_index(Some(&base), Some(&mut opts))?;
     diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
-    let abs = |p: &Path| worktree.join(p).to_string_lossy().into_owned();
+    let abs = |p: &Path| worktree.join(p).slash();
     let mut out: Vec<CommitFile> = diff
         .deltas()
         .filter_map(|d| {
@@ -578,7 +580,7 @@ pub(crate) fn changed_files(worktree: &Path, base_sha: &str) -> Result<Vec<Commi
             };
             Some(CommitFile {
                 path: abs(path),
-                rel_path: path.to_string_lossy().into_owned(),
+                rel_path: path.slash(),
                 old_path: (kind == ChangeKind::Renamed)
                     .then(|| d.old_file().path().map(abs))
                     .flatten(),
@@ -604,6 +606,8 @@ mod tests {
         cfg.set_str("user.name", "Test").unwrap();
         cfg.set_str("user.email", "t@t").unwrap();
         cfg.set_bool("commit.gpgsign", false).unwrap();
+        // Fins de ligne telles quelles (Git pour Windows convertit par défaut).
+        cfg.set_bool("core.autocrlf", false).unwrap();
         std::fs::write(tmp.join("a.txt"), "a\n").unwrap();
         std::fs::write(tmp.join("package-lock.json"), "{}").unwrap();
         std::fs::create_dir_all(tmp.join("node_modules/dep")).unwrap();
@@ -759,13 +763,18 @@ mod tests {
         .task;
         let mut settings = crate::settings::Settings::default();
         // Binaire existant : la CI n'a pas Claude Code.
-        settings.claude.binary = "/bin/sh".into();
+        let existing = if cfg!(windows) {
+            std::env::current_exe().unwrap().slash()
+        } else {
+            "/bin/sh".to_string()
+        };
+        settings.claude.binary = existing.clone();
         let l = launch(&root, &t.id, &settings).unwrap();
-        assert_eq!(l.program, "/bin/sh");
+        assert_eq!(l.program, existing);
         settings.claude.binary = "/nulle/part/claude".into();
         let err = launch(&root, &t.id, &settings).unwrap_err().to_string();
         assert!(err.contains("claude introuvable"), "{err}");
-        settings.claude.binary = "/bin/sh".into();
+        settings.claude.binary = existing;
         let l = launch(&root, &t.id, &settings).unwrap();
         assert_eq!(l.cwd, t.cwd);
         assert_eq!(

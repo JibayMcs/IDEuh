@@ -14,6 +14,7 @@ use tauri::AppHandle;
 use crate::error::{Result, blocking};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
+use crate::platform::Slash;
 use crate::tasks::{STATE_DIR, WORKTREES_DIR, open_db, repo_paths, sql};
 
 /// Modifications d'un nœud depuis la base de sa tâche.
@@ -124,10 +125,7 @@ fn changes(worktree: &Path, base_sha: &str, sub: &Path) -> Result<Vec<FileChange
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs() as i64);
-            let path = Path::new(&path)
-                .strip_prefix(sub)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or(path);
+            let path = Path::new(&path).strip_prefix(sub).map(|p| p.slash()).unwrap_or(path);
             FileChanges {
                 path,
                 added,

@@ -20,6 +20,7 @@ use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result};
 use crate::guard;
+use crate::platform::Slash;
 
 const DIR: &str = ".conversations";
 const INDEX: &str = "index.json";
@@ -146,10 +147,14 @@ pub fn claude_program(configured: &str) -> Result<String> {
             link.display()
         )));
     }
-    Err(Error::msg(
+    #[cfg(unix)]
+    let install = "curl -fsSL https://claude.ai/install.sh | bash";
+    #[cfg(windows)]
+    let install = "dans PowerShell : irm https://claude.ai/install.ps1 | iex";
+    Err(Error::msg(format!(
         "claude introuvable (PATH, ~/.local/bin, ~/.claude/local…) : installez Claude Code \
-         (curl -fsSL https://claude.ai/install.sh | bash) ou indiquez son chemin dans Préférences > Claude.",
-    ))
+         ({install}) ou indiquez son chemin dans Préférences > Claude."
+    )))
 }
 
 pub fn resolve_claude(configured: &str) -> String {
@@ -159,24 +164,31 @@ pub fn resolve_claude(configured: &str) -> String {
     if let Ok(p) = std::env::var("IDEUH_CLAUDE_BIN") {
         return p;
     }
-    if let Some(paths) = crate::process::user_path() {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join("claude");
-            if candidate.is_file() {
-                return candidate.to_string_lossy().into_owned();
-            }
-        }
+    if let Some(paths) = crate::process::user_path()
+        && let Some(candidate) = crate::platform::find_in(std::env::split_paths(&paths), "claude")
+    {
+        return candidate.slash();
     }
+    #[cfg(unix)]
+    const USER_PATHS: [&str; 4] = [
+        ".local/bin/claude",
+        ".claude/local/claude",
+        ".npm-global/bin/claude",
+        ".bun/bin/claude",
+    ];
+    // Installateur natif (`~/.local/bin/claude.exe`), npm, bun.
+    #[cfg(windows)]
+    const USER_PATHS: [&str; 4] = [
+        ".local/bin/claude.exe",
+        ".claude/local/claude.exe",
+        "AppData/Roaming/npm/claude.cmd",
+        ".bun/bin/claude.exe",
+    ];
     if let Some(home) = dirs::home_dir() {
-        for rel in [
-            ".local/bin/claude",
-            ".claude/local/claude",
-            ".npm-global/bin/claude",
-            ".bun/bin/claude",
-        ] {
+        for rel in USER_PATHS {
             let candidate = home.join(rel);
             if candidate.is_file() {
-                return candidate.to_string_lossy().into_owned();
+                return candidate.slash();
             }
         }
     }
@@ -327,7 +339,7 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             if p.extension().is_some_and(|x| x == "jsonl")
                 && let (Some(stem), Ok(meta)) = (p.file_stem(), e.metadata())
             {
-                transcripts.insert(stem.to_string_lossy().into_owned(), (p, meta));
+                transcripts.insert(stem.slash(), (p, meta));
             }
         }
     }

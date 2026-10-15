@@ -9,6 +9,8 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::conversations;
 use crate::error::{Error, Result};
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 use crate::watch::{self, Watcher};
 
 const MAX_RECENTS: usize = 12;
@@ -44,7 +46,7 @@ pub async fn project_open(
     webview: tauri::Webview,
     state: State<'_, ProjectState>,
 ) -> Result<ProjectInfo> {
-    let root = PathBuf::from(&path).canonicalize()?;
+    let root = PathBuf::from(&path).canonical()?;
     if !root.is_dir() {
         return Err(Error::msg(format!("{} n'est pas un dossier", root.display())));
     }
@@ -77,11 +79,8 @@ pub async fn project_open(
     push_recent(&app, &root)?;
 
     Ok(ProjectInfo {
-        name: root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned()),
-        root: root.to_string_lossy().into_owned(),
+        name: root.file_name().map(|n| n.slash()).unwrap_or_else(|| root.slash()),
+        root: root.slash(),
     })
 }
 
@@ -117,7 +116,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                 if let Some(rel) = workdir.as_ref().and_then(|wd| p.strip_prefix(wd).ok()) {
                     if rel.starts_with(".git") {
                         // Seuls les fichiers qui changent le statut nous intéressent (pas objects/, logs/…).
-                        let r = rel.to_string_lossy();
+                        let r = rel.slash();
                         // Opérations en cours (fusion, rebase…) et refs compactées comprises.
                         const STATE_FILES: [&str; 7] = [
                             "HEAD",
@@ -190,7 +189,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                     // continu ; le signaler relancerait l'arbre, le LSP… à chaque écriture.
                     continue;
                 }
-                paths.push(p.to_string_lossy().into_owned());
+                paths.push(p.slash());
             }
             crate::index::files_changed(&app, &repo_root, &paths);
             if git || tasks || !paths.is_empty() {
@@ -273,7 +272,7 @@ fn load_recents(app: &AppHandle) -> Result<Vec<String>> {
 }
 
 fn push_recent(app: &AppHandle, root: &Path) -> Result<()> {
-    let root = root.to_string_lossy().into_owned();
+    let root = root.slash();
     let mut list = load_recents(app)?;
     list.retain(|p| p != &root);
     list.insert(0, root);

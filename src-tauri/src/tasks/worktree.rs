@@ -12,6 +12,8 @@ use super::*;
 use crate::error::{Error, Result, blocking};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
+use crate::platform::Slash;
+#[cfg(unix)]
 use crate::process::Run;
 
 // ---------------------------------------------------------------------------
@@ -127,7 +129,7 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     let branch = format!("{BRANCH_PREFIX}{slug}");
     let worktree = root.join(WORKTREES_DIR).join(&slug);
     std::fs::create_dir_all(root.join(WORKTREES_DIR))?;
-    let wt = worktree.to_string_lossy().into_owned();
+    let wt = worktree.slash();
     git(
         &workdir,
         &["worktree", "add", "-b", &branch, &wt, &base_sha.to_string()],
@@ -190,9 +192,16 @@ pub(crate) fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> 
             .find(|l| root.join(l).is_file());
         let same = lock.is_some_and(|l| std::fs::read(root.join(l)).ok() == std::fs::read(target.join(l)).ok());
         if same {
-            let mut cmd = std::process::Command::new("cp");
-            cmd.args(["-al", &modules.to_string_lossy(), &target.to_string_lossy()]);
-            match Run::new("cp", std::time::Duration::from_secs(300)).exec(cmd) {
+            #[cfg(unix)]
+            let shared = {
+                let mut cmd = std::process::Command::new("cp");
+                cmd.args(["-al", &modules.to_string_lossy(), &target.to_string_lossy()]);
+                Run::new("cp", std::time::Duration::from_secs(300)).exec(cmd)
+            };
+            #[cfg(windows)]
+            let shared = crate::platform::copy_tree(&modules, &target.join("node_modules"), true)
+                .map_err(crate::error::Error::from);
+            match shared {
                 Ok(_) => notes.push("node_modules partagé (liens physiques)".into()),
                 Err(e) => notes.push(format!("node_modules non partagé : {e}")),
             }
@@ -216,13 +225,12 @@ pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
     let user_dirs = dirs::home_dir()
         .map(|h| vec![h.join(".cargo/bin"), h.join(".local/bin")])
         .unwrap_or_default();
-    crate::process::user_path()
+    let dirs = crate::process::user_path()
         .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .chain(user_dirs)
-        .map(|d| d.join(program))
-        .find(|p| p.is_file())
+        .chain(user_dirs);
+    crate::platform::find_in(dirs, program)
 }
 
 // ---------------------------------------------------------------------------

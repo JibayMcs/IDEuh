@@ -408,6 +408,8 @@ mod tests {
         let suite = node_of(&graph, "suite").unwrap();
         assert_eq!(suite.state, NodeState::Ready);
         assert_eq!(suite.instruction.as_deref(), Some("Utilise la crate existante"));
+        // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

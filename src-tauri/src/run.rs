@@ -12,6 +12,8 @@ use tauri::AppHandle;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Canonicalize;
+use crate::platform::Slash;
 
 pub const RUN_FILE: &str = "run.toml";
 
@@ -97,7 +99,7 @@ fn candidate_dirs(root: &Path) -> Vec<PathBuf> {
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .filter(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
+                let name = e.file_name().slash();
                 !name.starts_with('.') && !matches!(name.as_str(), "node_modules" | "target" | "vendor" | "dist")
             })
             .map(|e| e.path())
@@ -109,7 +111,7 @@ fn candidate_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn rel(root: &Path, dir: &Path) -> String {
-    dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().into_owned()
+    dir.strip_prefix(root).unwrap_or(dir).slash()
 }
 
 fn config(kind: &str, root: &Path, dir: &Path, name: String, command: String) -> RunConfig {
@@ -169,7 +171,7 @@ fn detect_cargo(root: &Path, dir: &Path, out: &mut Vec<RunConfig>) {
         .exec(cmd)
         .ok()
         .and_then(|o| serde_json::from_str::<serde_json::Value>(&o.stdout).ok());
-    let manifest = dir.join("Cargo.toml").canonicalize().ok();
+    let manifest = dir.join("Cargo.toml").canonical().ok();
     for package in metadata
         .iter()
         .flat_map(|m| m["packages"].as_array().into_iter().flatten())
@@ -177,7 +179,7 @@ fn detect_cargo(root: &Path, dir: &Path, out: &mut Vec<RunConfig>) {
         // Seulement les paquets de ce dossier (pas tout l'espace de travail).
         let here = package["manifest_path"]
             .as_str()
-            .and_then(|p| Path::new(p).canonicalize().ok());
+            .and_then(|p| Path::new(p).canonical().ok());
         if here != manifest {
             continue;
         }
@@ -293,7 +295,7 @@ fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    path.file_name().unwrap_or_default().slash()
 }
 
 /// Projet compilé par Godot (le jeu lui-même) : lancé par Godot, pas par `dotnet run`.
@@ -355,7 +357,7 @@ fn detect_dotnet(root: &Path, dir: &Path, seen: &mut std::collections::HashSet<P
     };
     let mut tests = false;
     for project in projects {
-        let Ok(canonical) = project.canonicalize() else {
+        let Ok(canonical) = project.canonical() else {
             continue;
         };
         if !seen.insert(canonical) {
@@ -367,12 +369,8 @@ fn detect_dotnet(root: &Path, dir: &Path, seen: &mut std::collections::HashSet<P
         if text.contains("Microsoft.NET.Test.Sdk") || text.contains("<IsTestProject>true") {
             tests = true;
         } else if !is_godot_csproj(&text) && (text.contains(">Exe<") || text.contains(">WinExe<")) {
-            let name = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let path = project
-                .strip_prefix(dir)
-                .unwrap_or(&project)
-                .to_string_lossy()
-                .into_owned();
+            let name = project.file_stem().unwrap_or_default().slash();
+            let path = project.strip_prefix(dir).unwrap_or(&project).slash();
             out.push(config(
                 "dotnet",
                 root,
@@ -396,10 +394,8 @@ fn detect_dotnet(root: &Path, dir: &Path, seen: &mut std::collections::HashSet<P
 
 /// Scripts shell exécutables (`run.sh`, `build/run.sh`…), lancés depuis la racine.
 fn detect_scripts(root: &Path, dir: &Path, out: &mut Vec<RunConfig>) {
-    use std::os::unix::fs::PermissionsExt;
     for script in files_with_ext(dir, "sh") {
-        let executable = script.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
-        if !executable {
+        if !crate::platform::is_executable(&script) {
             continue;
         }
         let path = rel(root, &script);
@@ -523,10 +519,13 @@ mod tests {
         )
         .unwrap();
         {
-            use std::os::unix::fs::PermissionsExt;
             std::fs::create_dir_all(root.join("build")).unwrap();
             std::fs::write(root.join("build/run.sh"), "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(root.join("build/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(root.join("build/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
             std::fs::write(root.join("build/lib.sh"), "").unwrap();
         }
         let found: Vec<(String, String, String)> =

@@ -1,5 +1,6 @@
 //! Mises à jour d'IDEuh. Le dépôt GitHub est privé : les releases sont servies par
-//! ideuh.jibaymcs.fr (dépôt ideuh-backend), qui exige une clé d'accès. La CI signe l'AppImage ;
+//! ideuh.jibaymcs.fr (dépôt ideuh-backend), qui exige une clé d'accès. La CI signe l'AppImage
+//! (Linux) et l'installateur NSIS (Windows) ;
 //! le plugin vérifie la signature avant d'installer. Recherche au démarrage puis toutes les six
 //! heures, une seule fois pour toute l'application ; l'installation est décidée par
 //! l'utilisateur (barre de titre), puis IDEuh redémarre.
@@ -63,10 +64,11 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R, tauri_plugin_updater::Config> {
     builder.build()
 }
 
-/// Mises à jour possibles : build de la CI (clé d'accès), lancé depuis son AppImage (le plugin
-/// remplace ce fichier ; un binaire de développement ne se remplace pas).
+/// Mises à jour possibles : build de la CI (clé d'accès). Sous Linux, lancé depuis son AppImage
+/// (le plugin remplace ce fichier ; un binaire de développement ne se remplace pas) ; sous
+/// Windows, le plugin lance l'installateur NSIS (mode passif), qui ferme et remplace IDEuh.
 fn enabled() -> bool {
-    ACCESS_KEY.is_some() && std::env::var_os("APPIMAGE").is_some()
+    ACCESS_KEY.is_some() && (cfg!(windows) || std::env::var_os("APPIMAGE").is_some())
 }
 
 async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateInfo>> {
@@ -112,13 +114,14 @@ pub fn update_status(state: State<'_, UpdateState>) -> Option<UpdateInfo> {
 pub async fn update_check(app: AppHandle) -> Result<Option<UpdateInfo>> {
     if !enabled() {
         return Err(Error::msg(
-            "mises à jour disponibles seulement pour l'AppImage publiée (pas pour un build local)",
+            "mises à jour disponibles seulement pour une version publiée (pas pour un build local)",
         ));
     }
     check(&app).await
 }
 
-/// Télécharge la mise à jour trouvée, vérifie sa signature, remplace l'AppImage et redémarre.
+/// Télécharge la mise à jour trouvée, vérifie sa signature, remplace l'application et redémarre
+/// (sous Windows, l'installateur ferme IDEuh lui-même).
 #[tauri::command]
 pub async fn update_install(app: AppHandle, on_progress: Channel<Progress>) -> Result<()> {
     let update = app

@@ -7,12 +7,10 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde::Serialize;
 use sha2::Digest;
@@ -77,17 +75,9 @@ fn trace(id: u32, dir: &str, msg: &str) {
 }
 
 fn kill_group(pgid: i32) {
-    // SAFETY : simple envoi de signal ; pgid > 0 garantit qu'on ne vise pas notre propre groupe.
+    // pgid > 0 garantit qu'on ne vise pas notre propre groupe.
     if pgid > 0 {
-        unsafe {
-            libc::kill(-pgid, libc::SIGTERM);
-        }
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        });
+        crate::platform::stop_group(pgid as u32);
     }
 }
 
@@ -194,7 +184,7 @@ async fn prepare_csharp(root: &Path) {
     };
     let root = root.to_path_buf();
     let result = crate::error::blocking(move || {
-        crate::dotnet::ensure_targeting_packs(&root, &dotnet.join("dotnet"), &dotnet_env(&dotnet))
+        crate::dotnet::ensure_targeting_packs(&root, &dotnet.join(toolchain::bin::DOTNET), &dotnet_env(&dotnet))
     })
     .await;
     if let Err(e) = result {
@@ -206,9 +196,9 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
     let path = |extra: &[PathBuf]| toolchain::server_path_env(extra);
     let launch = match lang.id {
         "php" => {
-            let node = toolchain::installed_path("node", "bin")?;
+            let node = toolchain::installed_path("node", toolchain::bin::NODE_DIR)?;
             Launch {
-                program: node.join("node"),
+                program: node.join(toolchain::bin::NODE),
                 args: vec![
                     toolchain::installed_path("intelephense", "node_modules/intelephense/lib/intelephense.js")?.into(),
                     os("--stdio"),
@@ -223,7 +213,7 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
             }
         }
         "typescript" => Launch {
-            program: toolchain::installed_path("typescript", "lib/tsc")?,
+            program: toolchain::installed_path("typescript", toolchain::bin::TSC)?,
             args: vec![os("--lsp"), os("--stdio")],
             env: vec![("PATH", path(&[]))],
             server: "TypeScript 7".into(),
@@ -233,7 +223,7 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
         "csharp" => {
             let dotnet = toolchain::installed_path("dotnet-sdk", "")?;
             Launch {
-                program: dotnet.join("dotnet"),
+                program: dotnet.join(toolchain::bin::DOTNET),
                 args: vec![toolchain::installed_path("csharp-ls", "CSharpLanguageServer.dll")?.into()],
                 env: dotnet_env(&dotnet),
                 server: "csharp-ls".into(),
@@ -245,16 +235,19 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
             let jre = toolchain::installed_path("jre", "")?;
             let jdtls = toolchain::installed_path("jdtls", "")?;
             Launch {
-                program: jre.join("bin/java"),
+                program: jre.join(toolchain::bin::JAVA),
                 args: jdtls_args(&jdtls, &project_state("jdtls", root)?)?,
-                env: vec![("PATH", path(&[jre.join("bin")])), ("JAVA_HOME", jre.into())],
+                env: vec![
+                    ("PATH", path(&[jre.join(toolchain::bin::JAVA_DIR)])),
+                    ("JAVA_HOME", jre.into()),
+                ],
                 server: "Eclipse JDT LS".into(),
                 managed: true,
                 init: serde_json::Value::Null,
             }
         }
         "kotlin" => Launch {
-            program: toolchain::installed_path("kotlin-lsp", "bin/intellij-server")?,
+            program: toolchain::installed_path("kotlin-lsp", toolchain::bin::KOTLIN_LSP)?,
             args: vec![
                 os("--stdio"),
                 os("--system-path"),
@@ -266,7 +259,7 @@ fn managed_launch(lang: &Language, root: &Path) -> Result<Launch> {
             init: serde_json::Value::Null,
         },
         "rust" => Launch {
-            program: toolchain::installed_path("rust-analyzer", "rust-analyzer")?,
+            program: toolchain::installed_path("rust-analyzer", toolchain::bin::RUST_ANALYZER)?,
             args: vec![],
             env: vec![("PATH", path(&[]))],
             server: "rust-analyzer".into(),
@@ -329,8 +322,8 @@ pub async fn lsp_start(
         .current_dir(&root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    crate::platform::process_group(&mut cmd);
     for (k, v) in &launch.env {
         cmd.env(k, v);
     }

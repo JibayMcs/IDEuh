@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::{Error, Result};
+use crate::platform::Slash;
 use crate::watch::Watcher;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -831,7 +832,7 @@ pub struct SettingsPayload {
 pub fn settings_get(state: State<'_, SettingsState>) -> Result<SettingsPayload> {
     Ok(SettingsPayload {
         settings: state.get(),
-        path: settings_path()?.to_string_lossy().into_owned(),
+        path: settings_path()?.slash(),
     })
 }
 
