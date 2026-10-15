@@ -1,5 +1,5 @@
 import { For, Match, Switch } from "solid-js";
-import { blocks, type Inline } from "../../lib/inlineMarkdown";
+import { type Block, blocks, type Inline } from "../../lib/inlineMarkdown";
 
 const Parts = (p: { parts: Inline[] }) => (
   <For each={p.parts}>
@@ -11,22 +11,34 @@ const Parts = (p: { parts: Inline[] }) => (
         <Match when={x.kind === "bold"}>
           <strong>{x.text}</strong>
         </Match>
+        <Match when={x.kind === "italic"}>
+          <em>{x.text}</em>
+        </Match>
       </Switch>
     )}
   </For>
 );
 
-/** Message d'un agent mis en forme (code, gras, puces, titres). */
-export default function ChatText(props: { text: string }) {
+const Line = (p: { b: Block }) => {
+  const b = p.b;
+  if (b.kind === "pre") return <pre class="md-pre">{b.text}</pre>;
   return (
-    <div class="chat-text">
-      <For each={blocks(props.text)}>
-        {(b) => (
-          <div class={`md-${b.kind}`}>
-            <Parts parts={b.parts} />
-          </div>
-        )}
-      </For>
+    <div
+      class={`md-${b.kind}`}
+      classList={{ [`md-h${b.kind === "h" ? b.level : 0}`]: b.kind === "h" }}
+      data-n={b.kind === "ol" ? `${b.num}.` : undefined}
+    >
+      <Parts parts={b.parts} />
+    </div>
+  );
+};
+
+/** Texte Markdown mis en forme (code, gras, italique, puces, listes numérotées, titres, blocs
+ *  de code) : messages d'agent, objectif d'un graphe. */
+export default function ChatText(props: { text: string; class?: string }) {
+  return (
+    <div class={`chat-text ${props.class ?? ""}`}>
+      <For each={blocks(props.text)}>{(b) => <Line b={b} />}</For>
     </div>
   );
 }

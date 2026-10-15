@@ -23,7 +23,7 @@ import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
 import { focusTask, mergeRunResult, openTaskSession, scheduleTasksRefresh } from "./tasks";
 import { isMainWindow } from "./windowRole";
-import { setPanelTab, setSectionOpen } from "./nodeView";
+import { setGraphViewState, setPanelTab, setSectionOpen } from "./nodeView";
 import { openClaude } from "./conversations";
 import { onWindowRequest } from "./nodeWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -448,6 +448,7 @@ export function resetLayout(id: number) {
   const root = state.project?.root;
   if (!data || !root) return;
   setGraphs(id, "graph", "nodes", {}, { x: null, y: null });
+  setGraphViewState(id, { endpoints: undefined });
   void api
     .graphPositions(
       root,

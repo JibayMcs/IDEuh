@@ -34,6 +34,7 @@ import {
 import { nodeMedia, unseenCount } from "../../lib/graphMedia";
 import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { sampleFrames } from "../../lib/perf";
+import { plainText } from "../../lib/inlineMarkdown";
 import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
 import { Camera, ChevronDown, ChevronUp, Close, Cpu, Eye, EyeOff, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
@@ -238,6 +239,14 @@ export default function Canvas(props: {
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);
   const look = () => graphLook(props.graphId);
+  // Objectif et fusion : taille d'après leur texte (quatre lignes au plus), position choisie
+  // à la main gardée avec l'affichage du graphe.
+  const endpointText = (id: string) => (id === MERGE ? t("orchestrator.mergeHint") : plainText(props.objective));
+  const endpoints = () => {
+    const placed = graphViewState(props.graphId).endpoints ?? {};
+    const end = (id: typeof OBJECTIVE | typeof MERGE) => ({ ...autoSize(endpointText(id)), ...placed[id] });
+    return { [OBJECTIVE]: end(OBJECTIVE), [MERGE]: end(MERGE) };
+  };
   // Entrées du placement seulement : le graphe est rechargé à chaque changement d'état d'un
   // nœud pendant un run, sans que rien ne bouge ; le placement (et la mesure des cartes qui
   // le suit) n'est refait que si l'une d'elles change.
@@ -252,13 +261,14 @@ export default function Canvas(props: {
       })),
       dir: look().dir,
       spacing: look().spacing,
+      endpoints: endpoints(),
     }),
     undefined,
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   const layout = createMemo(() => {
     const input = layoutInput();
-    return layoutGraph(input.nodes, { dir: input.dir, spacing: input.spacing });
+    return layoutGraph(input.nodes, { dir: input.dir, spacing: input.spacing, endpoints: input.endpoints });
   });
   // Zoom et position gardés d'un onglet à l'autre.
   const saved = graphViewState(props.graphId).view;
@@ -388,7 +398,12 @@ export default function Canvas(props: {
     const s = sizing();
     if (s && s.id === id) return { w: s.w, h: s.h };
     const n = byId().get(id);
-    return n ? nodeSize(props.graphId, id, n.title, ACTIVE_STATES.includes(n.state)) : { w: NODE_W, h: NODE_H };
+    if (n) return nodeSize(props.graphId, id, n.title, ACTIVE_STATES.includes(n.state));
+    if (id === OBJECTIVE || id === MERGE) {
+      const e = layoutInput().endpoints[id];
+      return { w: e.w, h: e.h };
+    }
+    return { w: NODE_W, h: NODE_H };
   };
 
   // Vue animée : le zoom et le centrage glissent vers leur cible au lieu de sauter.
@@ -569,6 +584,36 @@ export default function Canvas(props: {
         setEdge(null);
         props.onSelect(id);
       }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  /** Objectif ou fusion glissé : position gardée avec l'affichage du graphe. */
+  const onEndpointDown = (id: string, e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    host.focus();
+    const p = layout().nodes.get(id)!;
+    const start = { x: e.clientX, y: e.clientY };
+    const z = view().z;
+    let moving = false;
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - start.x) / z;
+      const dy = (ev.clientY - start.y) / z;
+      if (!moving && Math.hypot(dx, dy) < 4) return;
+      moving = true;
+      setDrag({ id, x: snap(p.x + dx), y: snap(p.y + dy) });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const d = drag();
+      if (moving && d) {
+        const placed = graphViewState(props.graphId).endpoints ?? {};
+        setGraphViewState(props.graphId, { endpoints: { ...placed, [id]: { x: d.x, y: d.y } } });
+      }
+      setDrag(null);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -838,7 +883,14 @@ export default function Canvas(props: {
               <Show
                 when={byId().get(id)}
                 fallback={
-                  <div class="graph-node graph-endpoint" onPointerDown={(e) => e.stopPropagation()}>
+                  <div
+                    class="graph-node graph-endpoint"
+                    onPointerDown={(e) => onEndpointDown(id, e)}
+                    onDblClick={(e) => {
+                      e.stopPropagation();
+                      centerOn(id);
+                    }}
+                  >
                     <div class="graph-node-head">
                       <span class="graph-node-icon">
                         {id === OBJECTIVE ? <Target size={12} /> : <GitMerge size={12} />}
@@ -847,8 +899,8 @@ export default function Canvas(props: {
                         {id === MERGE ? t("orchestrator.merge") : t("orchestrator.objective")}
                       </span>
                     </div>
-                    <div class="graph-node-title" title={props.objective}>
-                      {id === MERGE ? t("orchestrator.mergeHint") : props.objective}
+                    <div class="graph-node-title" title={endpointText(id)}>
+                      {endpointText(id)}
                     </div>
                   </div>
                 }

@@ -49,6 +49,10 @@ export interface Layout {
 export interface LayoutOptions {
   dir?: "lr" | "tb";
   spacing?: "normal" | "wide";
+  /** Objectif et fusion : taille (d'après leur texte) et position choisie à la main. */
+  endpoints?: Partial<
+    Record<typeof OBJECTIVE | typeof MERGE, { w: number; h: number; x?: number | null; y?: number | null }>
+  >;
 }
 
 export function layoutGraph(input: LayoutInput[], opts: LayoutOptions = {}): Layout {
@@ -115,6 +119,8 @@ export function layoutGraph(input: LayoutInput[], opts: LayoutOptions = {}): Lay
   // Cartes de tailles différentes (titres longs, tailles choisies) : chaque colonne prend la
   // largeur de sa carte la plus large, chaque pile la hauteur de ses cartes.
   const sizes = new Map(input.map((n) => [n.id, { w: n.w ?? NODE_W, h: n.h ?? NODE_H }]));
+  const ends = opts.endpoints ?? {};
+  for (const [id, e] of Object.entries(ends)) if (e) sizes.set(id, { w: e.w, h: e.h });
   const sizeOf = (id: string) => sizes.get(id) ?? { w: NODE_W, h: NODE_H };
   // Axe principal : le long des couches ; transverse : les cartes d'une même couche.
   const main = (id: string) => (tb ? sizeOf(id).h : sizeOf(id).w);
@@ -140,7 +146,14 @@ export function layoutGraph(input: LayoutInput[], opts: LayoutOptions = {}): Lay
     width: tb ? breadth : length,
     height: tb ? length : breadth,
   };
-  return input.some((n) => n.x != null && n.y != null) ? withPositions(auto, input, sizeOf, tb, gapMain) : auto;
+  const placed = (n: { x?: number | null; y?: number | null } | undefined) => n?.x != null && n?.y != null;
+  if (!input.some(placed) && !Object.values(ends).some(placed)) return auto;
+  const out = input.some(placed) ? withPositions(auto, input, sizeOf, tb, gapMain) : auto;
+  // Objectif et fusion déplacés à la main : à leur place, et l'ensemble recadré.
+  for (const [id, e] of Object.entries(ends)) {
+    if (e && placed(e)) Object.assign(out.nodes.get(id)!, { x: e.x, y: e.y });
+  }
+  return bounds(out, sizeOf);
 }
 
 /**
@@ -165,18 +178,23 @@ function withPositions(
       const xs = tasks.map((p) => p.x);
       const center = (Math.min(...xs) + Math.max(...xs)) / 2;
       const top = Math.min(...tasks.map((p) => p.y));
-      Object.assign(layout.nodes.get(OBJECTIVE)!, { x: center, y: top - NODE_H - gap });
+      Object.assign(layout.nodes.get(OBJECTIVE)!, { x: center, y: top - sizeOf(OBJECTIVE).h - gap });
       const bottom = Math.max(...tasks.map((p) => p.y + sizeOf(p.id).h));
       Object.assign(layout.nodes.get(MERGE)!, { x: center, y: bottom + gap });
     } else {
       const xs = tasks.map((p) => p.x);
       const ys = tasks.map((p) => p.y);
       const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
-      Object.assign(layout.nodes.get(OBJECTIVE)!, { x: Math.min(...xs) - NODE_W - gap, y: middle });
+      Object.assign(layout.nodes.get(OBJECTIVE)!, { x: Math.min(...xs) - sizeOf(OBJECTIVE).w - gap, y: middle });
       const right = Math.max(...tasks.map((p) => p.x + sizeOf(p.id).w));
       Object.assign(layout.nodes.get(MERGE)!, { x: right + gap, y: middle });
     }
   }
+  return bounds(layout, sizeOf);
+}
+
+/** Cadre de l'ensemble des cartes (positions à la main : il peut commencer en négatif). */
+function bounds(layout: Layout, sizeOf: (id: string) => { w: number; h: number }): Layout {
   const all = [...layout.nodes.values()];
   const minX = Math.min(...all.map((p) => p.x));
   const minY = Math.min(...all.map((p) => p.y));
