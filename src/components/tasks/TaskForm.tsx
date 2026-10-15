@@ -1,5 +1,7 @@
 import { createResource, createSignal, For, Show } from "solid-js";
-import { api, AUTONOMIES, type Autonomy, type BranchInfo, CLAUDE_MODELS } from "../../lib/api";
+import { api, AUTONOMIES, type Autonomy, type BranchInfo, type Executor, modelSuggestions } from "../../lib/api";
+import { settings } from "../../lib/settings";
+import ExecutorSelect from "../ExecutorSelect";
 import { t } from "../../lib/i18n";
 import { multiRepo, repoDir, shortcutLabel, state } from "../../lib/store";
 import { branchOf, createTask, lastAutonomy } from "../../lib/tasks";
@@ -17,6 +19,7 @@ export function TaskForm() {
   const [base, setBase] = createSignal("");
   const [model, setModel] = createSignal("");
   const [autonomy, setAutonomy] = createSignal<Autonomy>(lastAutonomy());
+  const [executor, setExecutor] = createSignal<Executor>(settings.assistants.tasks === "claude" ? "claude" : "codex");
   const [busy, setBusy] = createSignal(false);
   // Dépôt de la tâche : celui du panneau Git par défaut.
   const [repo, setRepo] = createSignal(state.activeRepo);
@@ -35,6 +38,7 @@ export function TaskForm() {
       model: model().trim() || null,
       autonomy: autonomy(),
       repo: repo(),
+      executor: executor(),
     });
     setBusy(false);
     if (ok) setFormOpen(false);
@@ -85,11 +89,22 @@ export function TaskForm() {
             </For>
           </select>
         </label>
+        <label class="task-field" title={t("prefs.assistants.tasksHint")}>
+          <span>{t("prefs.assistants.tasks")}</span>
+          <ExecutorSelect
+            value={executor()}
+            noLocal
+            onChange={(e) => {
+              setExecutor(e);
+              setModel("");
+            }}
+          />
+        </label>
         <label class="task-field" title={t("tasks.form.modelHint")}>
           <span>{t("tasks.form.model")}</span>
           <ChoiceField
             value={model()}
-            options={CLAUDE_MODELS}
+            options={modelSuggestions(executor())}
             empty={t("tasks.form.modelDefault")}
             placeholder={t("tasks.form.modelDefault")}
             onChange={setModel}

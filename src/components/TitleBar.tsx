@@ -12,6 +12,9 @@ import BranchMenu from "./BranchMenu";
 import RunToolbar from "./RunToolbar";
 import McpStatus from "./McpStatus";
 import UsageBadge from "./UsageBadge";
+
+/** Un rôle au moins confié à cet assistant (modèle local : piloté par Codex, sans quota). */
+const usesAssistant = (engine: "claude" | "codex") => Object.values(settings.assistants).some((v) => v === engine);
 import SystemBadge from "./SystemBadge";
 import VersionBadge from "./VersionBadge";
 import { openPreferences } from "./Preferences";
@@ -384,7 +387,12 @@ export default function TitleBar() {
         <Show when={settings.appearance.showSystem}>
           <SystemBadge />
         </Show>
-        <UsageBadge />
+        <Show when={usesAssistant("claude")}>
+          <UsageBadge />
+        </Show>
+        <Show when={usesAssistant("codex")}>
+          <UsageBadge engine="codex" />
+        </Show>
         <Show when={state.project}>
           <McpStatus />
         </Show>

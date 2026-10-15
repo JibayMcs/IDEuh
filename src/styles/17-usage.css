@@ -262,3 +262,10 @@
   height: 100%;
   background: var(--accent);
 }
+
+/* Quota de Codex : nom en toutes lettres (pas d'icône de marque). */
+.usage-engine {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}

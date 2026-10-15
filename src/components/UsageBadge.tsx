@@ -1,6 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { t } from "../lib/i18n";
-import { levelOf, limitLabel, refreshUsage, refreshUsageIfOlder, resetsLabel, usage, worstLimit } from "../lib/usage";
+import { levelOf, limitLabel, meters, resetsLabel } from "../lib/usage";
 import { dismissOnOutside } from "../lib/popover";
 import { Claude } from "./Icon";
 
@@ -25,7 +25,10 @@ const ago = (at?: number) => {
  * Quota de l'abonnement Claude dans la barre de titre : la limite la plus entamée en
  * barre ; un clic montre toutes les limites (session, semaine…) et leurs échéances.
  */
-export default function UsageBadge() {
+export default function UsageBadge(props: { engine?: "claude" | "codex" }) {
+  const engine = () => props.engine ?? "claude";
+  const m = meters[engine()];
+  const usage = m.usage;
   const [open, setOpen] = createSignal(false);
   let el!: HTMLDivElement;
   dismissOnOutside(
@@ -33,7 +36,7 @@ export default function UsageBadge() {
     () => [el],
   );
 
-  const worst = () => worstLimit();
+  const worst = () => m.worst();
   const title = () =>
     usage.error
       ? t("usage.unavailable", { error: usage.error })
@@ -50,11 +53,13 @@ export default function UsageBadge() {
         onClick={() => {
           setOpen(!open());
           if (!open()) return;
-          refreshUsageIfOlder(30_000);
+          m.refreshIfOlder(30_000);
         }}
       >
         <span class="usage-logo">
-          <Claude size={13} />
+          <Show when={engine() === "claude"} fallback={<span class="usage-engine">Codex</span>}>
+            <Claude size={13} />
+          </Show>
         </span>
         <Show when={worst()} fallback={<span class="tree-dim">{usage.loading ? "…" : t("usage.short")}</span>}>
           {(w) => (
@@ -71,10 +76,10 @@ export default function UsageBadge() {
         <div class="menu usage-menu">
           <div class="menu-label usage-head">
             <span>
-              {t("usage.title")}
+              {engine() === "claude" ? t("usage.title") : (usage.data?.plan ?? "Codex")}
               <Show when={usage.checkedAt && !usage.loading}> · {ago(usage.checkedAt)}</Show>
             </span>
-            <button class="link-btn" disabled={usage.loading} onClick={() => void refreshUsage()}>
+            <button class="link-btn" disabled={usage.loading} onClick={() => void m.refresh()}>
               {usage.loading ? t("usage.refreshing") : t("common.actions.refresh")}
             </button>
           </div>
@@ -105,7 +110,7 @@ export default function UsageBadge() {
               <pre>{usage.data!.details}</pre>
             </details>
           </Show>
-          <div class="menu-label tree-dim">{t("usage.source")}</div>
+          <div class="menu-label tree-dim">{engine() === "claude" ? t("usage.source") : t("usage.codexSource")}</div>
         </div>
       </Show>
     </div>

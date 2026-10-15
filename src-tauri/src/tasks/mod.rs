@@ -514,7 +514,12 @@ fn task_info(
         let head = repo.head().ok().and_then(|h| h.target());
         merged = ahead > 0 && head.is_some_and(|h| h == tip || repo.graph_descendant_of(h, tip).unwrap_or(false));
     }
-    let started = crate::conversations::transcript_path(&cwd, &row.session_id).is_some_and(|p| p.exists());
+    let started = match row.executor {
+        crate::orchestrator::Executor::Claude => {
+            crate::conversations::transcript_path(&cwd, &row.session_id).is_some_and(|p| p.exists())
+        }
+        _ => row.executor_session.is_some(),
+    };
     let verification = last_verification(db, &row.id).ok().flatten().map(|v| VerifySummary {
         at: v.at,
         passed: v.passed,

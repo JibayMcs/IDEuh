@@ -101,7 +101,17 @@ function ConversationRow(props: { conv: Conversation }) {
           </span>
         </Show>
         <div class="conv-main">
-          <Show when={editing()} fallback={<div class="conv-title">{props.conv.title}</div>}>
+          <Show
+            when={editing()}
+            fallback={
+              <div class="conv-title">
+                <Show when={props.conv.engine !== "claude"}>
+                  <span class="chip engine-chip">Codex</span>
+                </Show>
+                {props.conv.title}
+              </div>
+            }
+          >
             <input
               class="inline-input"
               value={props.conv.title}

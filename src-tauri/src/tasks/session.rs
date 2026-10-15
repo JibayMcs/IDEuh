@@ -33,7 +33,29 @@ pub async fn task_launch(
 ) -> Result<TaskLaunch> {
     let root = guard::check(&app, &root)?;
     let settings = settings.get();
-    blocking(move || launch(&root, &id, &settings)).await
+    let r = root.clone();
+    let i = id.clone();
+    let spec = blocking(move || launch(&r, &i, &settings)).await?;
+    // Session de Codex : rattachée à la tâche dès que son journal apparaît, et suivie.
+    let row = find(&open_db(&root)?, &id)?;
+    if row.executor != Executor::Claude {
+        crate::codex_sessions::follow(
+            &app,
+            &row.session_id,
+            Path::new(&spec.cwd),
+            row.executor_session.clone(),
+            move |codex_id| {
+                crate::codex_sessions::claim(codex_id);
+                if let Ok(db) = open_db(&root) {
+                    let _ = db.execute(
+                        "UPDATE tasks SET executor_session = ?1 WHERE id = ?2 AND executor_session IS NULL",
+                        rusqlite::params![codex_id, id],
+                    );
+                }
+            },
+        );
+    }
+    Ok(spec)
 }
 
 pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Result<TaskLaunch> {
@@ -48,6 +70,9 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
             "le worktree de la tâche « {} » n'existe plus",
             task.title
         )));
+    }
+    if row.executor != Executor::Claude {
+        return codex_launch(root, &row, &task, settings);
     }
     let mut args = if task.started {
         vec!["--resume".to_string(), row.session_id.clone()]
@@ -78,6 +103,75 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         args,
         cwd: task.cwd,
         env,
+        bypass,
+    })
+}
+
+/// Session interactive de Codex pour la tâche : reprise de son fil s'il existe (agent de
+/// graphe compris), sinon nouvelle session avec la consigne. L'autonomie devient le bac à sable
+/// et les approbations de Codex.
+fn codex_launch(
+    root: &Path,
+    row: &TaskRow,
+    task: &TaskInfo,
+    settings: &crate::settings::Settings,
+) -> Result<TaskLaunch> {
+    crate::codex_cli::ensure_trusted(Path::new(&task.worktree), settings);
+    let mut args = Vec::new();
+    if let Some(session) = &row.executor_session {
+        args.extend(["resume".to_string(), session.clone()]);
+    }
+    let model = row
+        .model
+        .as_deref()
+        .filter(|m| crate::orchestrator::model_for(Executor::Codex, m, "").as_deref() == Some(*m));
+    if let Some(m) = model
+        .or(Some(settings.assistants.codex_model.as_str()))
+        .filter(|m| !m.trim().is_empty())
+    {
+        args.extend(["-m".to_string(), m.trim().to_string()]);
+    }
+    let bypass = row.autonomy == Autonomy::Bypass;
+    match row.autonomy {
+        Autonomy::Bypass => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
+        // Écritures dans le worktree, réseau permis (gestionnaires de paquets), questions
+        // seulement quand Codex sort du bac à sable.
+        Autonomy::Auto => args.extend([
+            "-s".into(),
+            "workspace-write".into(),
+            "-a".into(),
+            "on-request".into(),
+            "-c".into(),
+            "sandbox_workspace_write.network_access=true".into(),
+        ]),
+        // Sans réseau : une installation de paquets passe par une question.
+        Autonomy::Edits => args.extend(["-s".into(), "workspace-write".into(), "-a".into(), "on-request".into()]),
+    }
+    let shared = crate::tasks::storage::shared_target_for(root, &settings.tasks);
+    if let Some(dir) = &shared
+        && row.autonomy != Autonomy::Bypass
+    {
+        let roots = serde_json::to_string(&[dir])?;
+        args.extend(["-c".into(), format!("sandbox_workspace_write.writable_roots={roots}")]);
+    }
+    // Première ouverture : consigne de la tâche (et règles du worktree) en premier message.
+    if row.executor_session.is_none() && !row.prompt.is_empty() {
+        let system = agent_system_prompt(row, task, shared.as_deref(), "");
+        args.push(format!("{system}\n\n---\n\n{}", row.prompt));
+    }
+    let vars = task_vars(root, row, task);
+    super::ensure_prepared(
+        &super::repo_dir(root, &row.repo),
+        Path::new(&task.worktree),
+        Path::new(&task.cwd),
+        &vars,
+        &settings.tasks,
+    )?;
+    Ok(TaskLaunch {
+        program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
+        args,
+        cwd: task.cwd.clone(),
+        env: super::worktree_env(root, &settings.tasks, &vars),
         bypass,
     })
 }

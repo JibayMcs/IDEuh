@@ -66,6 +66,84 @@ pub(crate) fn exec_command(
     Ok(cmd)
 }
 
+/// Options d'une session interactive de Codex : modèle, mode sans restriction, serveur MCP
+/// d'IDEuh (orchestrateur pilotable depuis la conversation).
+pub(crate) fn interactive_args(
+    app: &tauri::AppHandle,
+    root: &Path,
+    settings: &crate::settings::Settings,
+    model: Option<&str>,
+    bypass: bool,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    let model = model.unwrap_or(&settings.assistants.codex_model).trim();
+    if !model.is_empty() {
+        args.extend(["-m".to_string(), model.to_string()]);
+    }
+    if bypass {
+        args.push("--dangerously-bypass-approvals-and-sandbox".into());
+    }
+    args.extend(crate::mcp::codex_config_args(app, root));
+    args
+}
+
+/// Marque `dir` comme dossier de confiance pour Codex (`[projects."<dir>"] trust_level =
+/// "trusted"` de ~/.codex/config.toml), comme en répondant oui à sa question au premier
+/// lancement. Rien si un dossier parent l'est déjà, ni pour la racine ou le dossier personnel.
+/// Ajouté en fin de fichier : le reste (commentaires compris) n'est pas réécrit.
+pub(crate) fn trust_in(config: &Path, dir: &Path, home: Option<&Path>) -> Result<bool> {
+    use crate::platform::{Canonicalize, Slash};
+    let dir = dir.canonical().unwrap_or_else(|_| dir.to_path_buf());
+    if dir.parent().is_none() || home.is_some_and(|h| dir == h || h.starts_with(&dir)) {
+        return Ok(false);
+    }
+    let text = match std::fs::read_to_string(config) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let parsed: toml::Table =
+        toml::from_str(&text).map_err(|e| Error::msg(format!("{} illisible : {e}", config.display())))?;
+    let trusted = |p: &Path| {
+        parsed
+            .get("projects")
+            .and_then(|t| t.get(p.slash().as_str()))
+            .and_then(|t| t.get("trust_level"))
+            .and_then(|v| v.as_str())
+            == Some("trusted")
+    };
+    if dir.ancestors().any(trusted) {
+        return Ok(false);
+    }
+    let key = toml::Value::String(dir.slash()).to_string();
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let text = format!("{text}{sep}\n[projects.{key}]\ntrust_level = \"trusted\"\n");
+    if let Some(parent) = config.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = config.with_extension(format!("toml.ideuh-{}", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, config)?;
+    Ok(true)
+}
+
+/// Confiance de Codex pour `dir`, si le réglage `claude.trust_projects` le permet.
+pub(crate) fn ensure_trusted(dir: &Path, settings: &crate::settings::Settings) {
+    if !settings.claude.trust_projects {
+        return;
+    }
+    let Some(config) = crate::codex_sessions::codex_home().map(|h| h.join("config.toml")) else {
+        return;
+    };
+    if let Err(e) = trust_in(&config, dir, dirs::home_dir().as_deref()) {
+        eprintln!("[ideuh] confiance de Codex pour {} : {e}", dir.display());
+    }
+}
+
 /// Schéma accepté par la sortie structurée de Codex (mode strict) : chaque objet ferme ses
 /// propriétés et les exige toutes, les facultatives devenant « ou null ».
 pub(crate) fn strict_schema(schema: &Value) -> Value {
@@ -317,5 +395,25 @@ mod tests {
         }
         let r: Reply = crate::claude_cli::reply_structured(&out, "test").unwrap();
         assert_eq!(r.answer, "ok");
+    }
+
+    #[test]
+    fn trusts_projects_for_codex() {
+        let dir = std::env::temp_dir().join(format!("ideuh-codex-trust-{}", uuid::Uuid::new_v4()));
+        let project = dir.join("jeu");
+        std::fs::create_dir_all(&project).unwrap();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "# mes réglages\nmodel = \"gpt-5.5\"").unwrap();
+        assert!(trust_in(&config, &project, None).unwrap());
+        assert!(!trust_in(&config, &project, None).unwrap(), "déjà de confiance");
+        assert!(
+            !trust_in(&config, &project.join("sous"), None).unwrap(),
+            "parent de confiance"
+        );
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with("# mes réglages"));
+        let parsed: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(parsed["model"].as_str(), Some("gpt-5.5"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

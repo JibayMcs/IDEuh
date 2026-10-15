@@ -20,6 +20,7 @@ use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result};
 use crate::guard;
+use crate::orchestrator::Executor;
 use crate::platform::Slash;
 
 const DIR: &str = ".conversations";
@@ -39,6 +40,39 @@ pub struct IndexEntry {
     pub last_opened: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Assistant de la conversation (Claude par défaut, pour les index d'avant).
+    #[serde(default = "claude_engine")]
+    pub engine: Executor,
+    /// Codex : identifiant de sa session, connu une fois son journal apparu (Codex le choisit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_id: Option<String>,
+}
+
+fn claude_engine() -> Executor {
+    Executor::Claude
+}
+
+impl IndexEntry {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            title: None,
+            created_at: Utc::now(),
+            branch: None,
+            last_opened: None,
+            hidden: false,
+            engine: Executor::Claude,
+            codex_id: None,
+        }
+    }
+
+    /// Journal de la conversation (transcript de Claude ou de Codex).
+    fn journal(&self, root: &Path) -> Option<PathBuf> {
+        match self.engine {
+            Executor::Claude => transcript_path(root, &self.id),
+            _ => self.codex_id.as_deref().and_then(crate::codex_sessions::journal_of),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -68,6 +102,8 @@ pub struct Conversation {
     pub tracked: bool,
     /// Créée mais jamais utilisée (ni prompt, ni titre) : l'UI ne l'affiche que si son onglet est ouvert.
     pub empty: bool,
+    /// Claude ou Codex.
+    pub engine: Executor,
 }
 
 #[derive(Debug, Serialize)]
@@ -330,9 +366,16 @@ pub fn tail_messages(path: &Path, limit: usize) -> Vec<TailMessage> {
 pub async fn conversation_tail(root: String, id: String, app: AppHandle) -> Result<Vec<TailMessage>> {
     let root = crate::guard::check(&app, &root)?;
     crate::error::blocking(move || {
-        Ok(transcript_path(&root, &id)
-            .map(|p| tail_messages(&p, 10))
-            .unwrap_or_default())
+        let entry = load_index(&root)?.sessions.into_iter().find(|s| s.id == id);
+        Ok(match entry {
+            Some(e) if e.engine != Executor::Claude => e
+                .journal(&root)
+                .map(|p| crate::codex_sessions::tail_messages(&p, 10))
+                .unwrap_or_default(),
+            _ => transcript_path(&root, &id)
+                .map(|p| tail_messages(&p, 10))
+                .unwrap_or_default(),
+        })
     })
     .await
 }
@@ -378,7 +421,7 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 impl TitleCache {
-    fn title(&self, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    fn title(&self, engine: Executor, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
         let mtime = meta.modified().ok()?;
         let len = meta.len();
         if let Some((m, l, t)) = self.0.lock().unwrap().get(path)
@@ -387,7 +430,10 @@ impl TitleCache {
         {
             return t.clone();
         }
-        let title = transcript_title(path);
+        let title = match engine {
+            Executor::Claude => transcript_title(path),
+            _ => crate::codex_sessions::title(path),
+        };
         self.0
             .lock()
             .unwrap()
@@ -418,13 +464,29 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
+    // Sessions de Codex du projet (journaux de ~/.codex), et celles déjà rattachées.
+    let codex = crate::codex_sessions::sessions_in(root);
+    for e in &index.sessions {
+        if let Some(c) = &e.codex_id {
+            crate::codex_sessions::claim(c);
+            seen.insert(c.clone());
+        }
+    }
+    let codex_journals: HashMap<String, (PathBuf, std::fs::Metadata)> = codex
+        .iter()
+        .filter_map(|s| Some((s.id.clone(), (s.path.clone(), std::fs::metadata(&s.path).ok()?))))
+        .collect();
+
     for entry in &index.sessions {
         seen.insert(entry.id.clone());
         if entry.hidden {
             continue;
         }
-        let transcript = transcripts.get(&entry.id);
-        let derived = transcript.and_then(|(p, m)| cache.title(p, m));
+        let transcript = match entry.engine {
+            Executor::Claude => transcripts.get(&entry.id),
+            _ => entry.codex_id.as_ref().and_then(|c| codex_journals.get(c)),
+        };
+        let derived = transcript.and_then(|(p, m)| cache.title(entry.engine, p, m));
         let modified = transcript
             .and_then(|(_, m)| m.modified().ok())
             .map(DateTime::<Utc>::from);
@@ -445,6 +507,36 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             has_transcript: transcript.is_some(),
             tracked: true,
             empty: transcript.is_none() && entry.title.is_none(),
+            engine: entry.engine,
+        });
+    }
+
+    // Sessions de Codex lancées hors de l'IDE (`codex` dans un terminal) dans ce projet.
+    for (id, (path, meta)) in &codex_journals {
+        if seen.contains(id) {
+            continue;
+        }
+        let Some(title) = cache.title(Executor::Codex, path, meta) else {
+            continue;
+        };
+        let modified = meta
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now());
+        out.push(Conversation {
+            id: id.clone(),
+            title,
+            created_at: codex
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.started)
+                .unwrap_or(modified),
+            branch: None,
+            last_activity: modified,
+            has_transcript: true,
+            tracked: false,
+            empty: false,
+            engine: Executor::Codex,
         });
     }
 
@@ -453,7 +545,7 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
         if seen.contains(id) {
             continue;
         }
-        let Some(title) = cache.title(path, meta) else {
+        let Some(title) = cache.title(Executor::Claude, path, meta) else {
             // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
             continue;
         };
@@ -471,6 +563,7 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             has_transcript: true,
             tracked: false,
             empty: false,
+            engine: Executor::Claude,
         });
     }
 
@@ -492,17 +585,24 @@ pub async fn conversations_list(
 }
 
 #[tauri::command]
-pub async fn conversation_create(root: String, title: Option<String>, app: AppHandle) -> Result<String> {
+pub async fn conversation_create(
+    root: String,
+    title: Option<String>,
+    engine: Option<Executor>,
+    app: AppHandle,
+    settings: State<'_, crate::settings::SettingsState>,
+) -> Result<String> {
     let root = guard::check(&app, &root)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let branch = crate::git::status(&root).ok().and_then(|s| s.branch);
     let entry = IndexEntry {
-        id: id.clone(),
         title: title.filter(|t| !t.trim().is_empty()),
-        created_at: Utc::now(),
-        branch,
-        last_opened: None,
-        hidden: false,
+        branch: crate::git::status(&root).ok().and_then(|s| s.branch),
+        // Pas encore de modèle local en interactif : Codex prend alors son modèle par défaut.
+        engine: match engine.unwrap_or(settings.get().assistants.conversations) {
+            Executor::Claude => Executor::Claude,
+            _ => Executor::Codex,
+        },
+        ..IndexEntry::new(id.clone())
     };
     update_index(&root, |idx| {
         idx.sessions.push(entry);
@@ -511,9 +611,9 @@ pub async fn conversation_create(root: String, title: Option<String>, app: AppHa
     Ok(id)
 }
 
-/// Prépare la commande Claude pour une conversation et note son ouverture.
-/// `--resume` si Claude a déjà un transcript, sinon `--session-id` pour démarrer
-/// une session neuve avec l'identifiant qu'on a choisi.
+/// Prépare la commande d'une conversation et note son ouverture. Claude : `--resume` s'il a
+/// déjà un transcript, sinon `--session-id` pour démarrer une session neuve avec l'identifiant
+/// qu'on a choisi. Codex : `codex resume <id>` une fois sa session connue, sinon `codex`.
 #[tauri::command]
 pub async fn conversation_launch(
     root: String,
@@ -523,33 +623,39 @@ pub async fn conversation_launch(
 ) -> Result<LaunchSpec> {
     let root = guard::check(&app, &root)?;
     uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
-    let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());
-
+    // Session de Codex lancée hors de l'IDE, ouverte depuis la liste : adoptée comme telle.
+    let external_codex = crate::codex_sessions::sessions_in(&root).iter().any(|s| s.id == id);
+    let mut entry = IndexEntry::new(id.clone());
     update_index(&root, |idx| {
         let now = Utc::now();
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => {
                 s.last_opened = Some(now);
                 s.hidden = false;
+                entry = s.clone();
             }
             // Session externe ouverte depuis l'IDE : on l'adopte dans l'index.
-            None => idx.sessions.push(IndexEntry {
-                id: id.clone(),
-                title: None,
-                created_at: now,
-                branch: None,
-                last_opened: Some(now),
-                hidden: false,
-            }),
+            None => {
+                entry.last_opened = Some(now);
+                if external_codex {
+                    entry.engine = Executor::Codex;
+                    entry.codex_id = Some(id.clone());
+                }
+                idx.sessions.push(entry.clone());
+            }
         }
         Ok(())
     })?;
 
     let settings = settings.get();
+    let bypass = settings.security.bypass_permissions;
+    if entry.engine != Executor::Claude {
+        return codex_launch(&app, &root, &entry, &settings, bypass);
+    }
+    let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());
     crate::claude_cli::ensure_trusted(&root, &settings);
     let flag = if has_transcript { "--resume" } else { "--session-id" };
     let mut args = vec![flag.into(), id];
-    let bypass = settings.security.bypass_permissions;
     args.extend(settings.claude.launch_args(bypass)?);
     // Orchestrateur pilotable depuis la conversation (outils mcp__ideuh__*), en plus des
     // serveurs MCP de l'utilisateur.
@@ -567,6 +673,37 @@ pub async fn conversation_launch(
     })
 }
 
+/// Commande d'une conversation Codex, et suivi de sa session (rattachement, état).
+fn codex_launch(
+    app: &AppHandle,
+    root: &Path,
+    entry: &IndexEntry,
+    settings: &crate::settings::Settings,
+    bypass: bool,
+) -> Result<LaunchSpec> {
+    crate::codex_cli::ensure_trusted(root, settings);
+    let mut args = Vec::new();
+    if let Some(codex_id) = &entry.codex_id {
+        args.extend(["resume".to_string(), codex_id.clone()]);
+    }
+    args.extend(crate::codex_cli::interactive_args(app, root, settings, None, bypass));
+    let (r, id) = (root.to_path_buf(), entry.id.clone());
+    crate::codex_sessions::follow(app, &entry.id, root, entry.codex_id.clone(), move |codex_id| {
+        crate::codex_sessions::claim(codex_id);
+        let _ = update_index(&r, |idx| {
+            if let Some(s) = idx.sessions.iter_mut().find(|s| s.id == id) {
+                s.codex_id = Some(codex_id.to_string());
+            }
+            Ok(())
+        });
+    });
+    Ok(LaunchSpec {
+        program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
+        args,
+        bypass,
+    })
+}
+
 #[tauri::command]
 pub async fn conversation_rename(root: String, id: String, title: String, app: AppHandle) -> Result<()> {
     let title = title.trim().to_string();
@@ -574,31 +711,23 @@ pub async fn conversation_rename(root: String, id: String, title: String, app: A
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => s.title = (!title.is_empty()).then_some(title),
             None => idx.sessions.push(IndexEntry {
-                id,
                 title: (!title.is_empty()).then_some(title),
-                created_at: Utc::now(),
-                branch: None,
-                last_opened: None,
-                hidden: false,
+                ..IndexEntry::new(id)
             }),
         }
         Ok(())
     })
 }
 
-/// Masque une conversation de la liste. Le transcript Claude n'est pas supprimé.
+/// Masque une conversation de la liste. Le transcript n'est pas supprimé.
 #[tauri::command]
 pub async fn conversation_hide(root: String, id: String, app: AppHandle) -> Result<()> {
     update_index(&guard::check(&app, &root)?, |idx| {
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => s.hidden = true,
             None => idx.sessions.push(IndexEntry {
-                id,
-                title: None,
-                created_at: Utc::now(),
-                branch: None,
-                last_opened: None,
                 hidden: true,
+                ..IndexEntry::new(id)
             }),
         }
         Ok(())

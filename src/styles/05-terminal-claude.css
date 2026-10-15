@@ -86,3 +86,17 @@
   top: 10px;
   right: 14px;
 }
+
+/* Conversation menée par Codex. */
+.engine-chip {
+  margin-right: 6px;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+  vertical-align: 1px;
+}
+.claude-empty-new {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}

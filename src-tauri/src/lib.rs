@@ -2,6 +2,7 @@ mod alerts;
 mod claude_cli;
 mod clipboard;
 mod codex_cli;
+mod codex_sessions;
 mod conversations;
 mod dap;
 mod dotnet;
@@ -205,6 +206,7 @@ pub fn run() {
             conversations::conversation_launch,
             claude_cli::mcp_list,
             claude_cli::claude_usage,
+            codex_sessions::codex_usage,
             claude_cli::claude_custom_commands,
             conversations::conversation_rename,
             conversations::conversation_hide,

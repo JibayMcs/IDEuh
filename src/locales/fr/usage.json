@@ -17,5 +17,6 @@
     "minutes": "dans {n} min ({time})",
     "hours": "dans {h} h {m} ({time})",
     "days": "dans {n} j ({day} {time})"
-  }
+  },
+  "codexSource": "Limites relevées par Codex à son dernier échange (~/.codex)."
 }

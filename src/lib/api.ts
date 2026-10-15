@@ -117,6 +117,8 @@ export interface Conversation {
   hasTranscript: boolean;
   tracked: boolean;
   empty: boolean;
+  /** Assistant de la conversation. */
+  engine: Executor;
 }
 
 export interface TouchedFile {
@@ -606,6 +608,8 @@ export interface NewTask {
   autonomy: Autonomy;
   /** Dépôt de la tâche (absent : le dépôt racine). */
   repo?: string;
+  /** Assistant de la tâche (absent : Claude). */
+  executor?: Executor;
 }
 
 export interface TaskLaunch extends LaunchSpec {
@@ -799,9 +803,11 @@ export const api = {
   conversationsList: (root: string) => invoke<Conversation[]>("conversations_list", { root }),
   conversationTail: (root: string, id: string) =>
     invoke<{ role: "user" | "assistant"; text: string }[]>("conversation_tail", { root, id }),
-  conversationCreate: (root: string, title?: string) => invoke<string>("conversation_create", { root, title }),
+  conversationCreate: (root: string, title?: string, engine?: Executor) =>
+    invoke<string>("conversation_create", { root, title, engine }),
   conversationLaunch: (root: string, id: string) => invoke<LaunchSpec>("conversation_launch", { root, id }),
   claudeUsage: () => invoke<Usage>("claude_usage"),
+  codexUsage: () => invoke<Usage>("codex_usage"),
   mcpList: (root: string) => invoke<McpServer[]>("mcp_list", { root }),
   customCommands: (root: string) => invoke<CustomCommand[]>("claude_custom_commands", { root }),
   conversationRename: (root: string, id: string, title: string) =>

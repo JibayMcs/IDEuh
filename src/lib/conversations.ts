@@ -3,7 +3,7 @@
 import { createRoot } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
-import { api, type Conversation } from "./api";
+import { api, type Conversation, type Executor } from "./api";
 import { sendToClaude } from "./claude";
 import { t } from "./i18n";
 import { showView } from "./layout";
@@ -42,11 +42,12 @@ export function closeClaude(id: string) {
   if (state.activeClaude === id) setState("activeClaude", remaining[Math.min(idx, remaining.length - 1)] ?? null);
 }
 
-export async function newConversation(): Promise<string | undefined> {
+/** Nouvelle conversation ; `engine` : Claude ou Codex (sinon celui des préférences). */
+export async function newConversation(engine?: Executor): Promise<string | undefined> {
   const root = state.project?.root;
   if (!root) return;
   try {
-    const id = await api.conversationCreate(root);
+    const id = await api.conversationCreate(root, undefined, engine);
     await refreshConversations();
     openClaude(id);
     return id;

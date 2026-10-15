@@ -1,6 +1,7 @@
 /* @refresh reload */
-// Quota de l'abonnement Claude (`claude -p "/usage"` : local, ≈ 1 s, sans coût).
-// Actualisé au démarrage, toutes les 5 minutes, et peu après la fin d'une réponse de Claude.
+// Quotas des abonnements : Claude (`claude -p "/usage"` : local, ≈ 1 s, sans coût) et Codex
+// (journaux de ~/.codex). Actualisés au démarrage, toutes les 5 minutes, et peu après la fin
+// d'une réponse.
 import { createStore } from "solid-js/store";
 import { listen } from "./events";
 import { api, type Usage } from "./api";
@@ -9,54 +10,67 @@ import { isMainWindow } from "./windowRole";
 import { isActiveTab, thisTab } from "./projectTabs";
 import { createEffect, createRoot, on } from "solid-js";
 
-export const [usage, setUsage] = createStore<{
-  data?: Usage;
-  loading: boolean;
-  error?: string;
-  checkedAt?: number;
-}>({ loading: false });
+export interface Meter {
+  usage: { data?: Usage; loading: boolean; error?: string; checkedAt?: number };
+  refresh: () => Promise<void>;
+  /** Actualise si la dernière mesure date de plus de `age` ms. */
+  refreshIfOlder: (age: number) => void;
+  /** Limite la plus entamée : c'est elle qui bloquera en premier. */
+  worst: () => Usage["limits"][number] | undefined;
+}
 
 const PERIOD = 5 * 60_000;
 /** Pas plus d'une actualisation automatique par minute (fins de réponse en rafale). */
 const MIN_GAP = 60_000;
 
-export async function refreshUsage() {
-  if (usage.loading) return;
-  setUsage({ loading: true });
-  try {
-    const data = await api.claudeUsage();
-    setUsage({ data, error: undefined, loading: false, checkedAt: Date.now() });
-  } catch (e) {
-    setUsage({ error: String(e), loading: false, checkedAt: Date.now() });
-  }
+/** Quota d'un assistant, lu par `fetch`. */
+function meter(fetch: () => Promise<Usage>): Meter {
+  const [usage, setUsage] = createStore<Meter["usage"]>({ loading: false });
+  const refresh = async () => {
+    if (usage.loading) return;
+    setUsage({ loading: true });
+    try {
+      const data = await fetch();
+      setUsage({ data, error: undefined, loading: false, checkedAt: Date.now() });
+    } catch (e) {
+      setUsage({ error: String(e), loading: false, checkedAt: Date.now() });
+    }
+  };
+  const refreshIfOlder = (age: number) => {
+    if (!usage.checkedAt || Date.now() - usage.checkedAt > age) void refresh();
+  };
+  const worst = () => {
+    const limits = usage.data?.limits ?? [];
+    return limits.reduce<(typeof limits)[number] | undefined>(
+      (w, l) => (!w || l.percent > w.percent ? l : w),
+      undefined,
+    );
+  };
+  return { usage, refresh, refreshIfOlder, worst };
 }
 
-/** Actualise si la dernière mesure date de plus de `age` ms. */
-export function refreshUsageIfOlder(age: number) {
-  if (!usage.checkedAt || Date.now() - usage.checkedAt > age) void refreshUsage();
-}
+/** Claude : `claude -p "/usage"`. Codex : limites notées dans ses journaux à chaque tour. */
+export const meters: Record<"claude" | "codex", Meter> = {
+  claude: meter(() => api.claudeUsage()),
+  codex: meter(() => api.codexUsage()),
+};
 
 // Quota du compte : mesuré par l'onglet affiché seulement (les autres onglets de projets
 // recevraient les mêmes événements).
 const measures = () => isMainWindow && (!thisTab || isActiveTab());
-if (measures()) void refreshUsage();
-setInterval(() => measures() && refreshUsageIfOlder(PERIOD - 5000), PERIOD);
+const all = (f: (m: Meter) => void) => Object.values(meters).forEach(f);
+if (measures()) all((m) => void m.refresh());
+setInterval(() => measures() && all((m) => m.refreshIfOlder(PERIOD - 5000)), PERIOD);
 createRoot(() =>
-  createEffect(on(isActiveTab, (active) => active && refreshUsageIfOlder(PERIOD - 5000), { defer: true })),
+  createEffect(on(isActiveTab, (active) => active && all((m) => m.refreshIfOlder(PERIOD - 5000)), { defer: true })),
 );
 
 let stopTimer: number | undefined;
 listen<{ event: string }>("claude:hook", ({ payload }) => {
   if (!measures() || payload.event !== "Stop") return;
   clearTimeout(stopTimer);
-  stopTimer = window.setTimeout(() => refreshUsageIfOlder(MIN_GAP), 3000);
+  stopTimer = window.setTimeout(() => all((m) => m.refreshIfOlder(MIN_GAP)), 3000);
 });
-
-/** Limite la plus entamée : c'est elle qui bloquera en premier. */
-export function worstLimit() {
-  const limits = usage.data?.limits ?? [];
-  return limits.reduce<(typeof limits)[number] | undefined>((w, l) => (!w || l.percent > w.percent ? l : w), undefined);
-}
 
 /** « Current week (all models) » → « Semaine · tous modèles » (libellés de Claude, en anglais). */
 export function limitLabel(label: string): string {

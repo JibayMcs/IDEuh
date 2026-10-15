@@ -35,5 +35,6 @@
     "empty": "No message in this conversation yet.",
     "hint": "Paused session: its latest messages. Click or type to resume it.",
     "resume": "Resume session"
-  }
+  },
+  "newWith": "New {name} conversation"
 }

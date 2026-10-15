@@ -60,6 +60,38 @@ pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
     Some(config.to_string())
 }
 
+/// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
+pub fn codex_config_args(app: &AppHandle, root: &Path) -> Vec<String> {
+    config_json(app, root).map(|c| codex_args_of(&c)).unwrap_or_default()
+}
+
+fn codex_args_of(config: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(config) else {
+        return vec![];
+    };
+    let server = &v["mcpServers"]["ideuh"];
+    let toml_of = |v: &Value| -> Option<String> {
+        let t: toml::Value = serde_json::from_value(v.clone()).ok()?;
+        Some(match t {
+            toml::Value::Table(table) => {
+                let fields: Vec<String> = table.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                format!("{{ {} }}", fields.join(", "))
+            }
+            other => other.to_string(),
+        })
+    };
+    ["command", "args", "env"]
+        .iter()
+        .filter_map(|k| {
+            Some([
+                "-c".to_string(),
+                format!("mcp_servers.ideuh.{k}={}", toml_of(&server[*k])?),
+            ])
+        })
+        .flatten()
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Serveur stdio (`ideuh --mcp`)
 // ---------------------------------------------------------------------------
@@ -1117,6 +1149,22 @@ pub fn mcp_reply(id: u64, ok: bool, message: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_server_for_codex() {
+        let config = r#"{"mcpServers":{"ideuh":{"type":"stdio","command":"/opt/ideuh","args":["--mcp"],"env":{"IDEUH_PROJECT":"/p"}}}}"#;
+        assert_eq!(
+            codex_args_of(config),
+            [
+                "-c",
+                "mcp_servers.ideuh.command=\"/opt/ideuh\"",
+                "-c",
+                "mcp_servers.ideuh.args=[\"--mcp\"]",
+                "-c",
+                "mcp_servers.ideuh.env={ IDEUH_PROJECT = \"/p\" }"
+            ]
+        );
+    }
 
     #[test]
     fn project_config_roundtrip() {

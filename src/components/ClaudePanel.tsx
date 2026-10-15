@@ -153,7 +153,17 @@ export function ClaudeTabs() {
         </Show>
       </button>
       <SlashCommandsButton />
-      <button class="icon-btn" title={t("claude.newConversationTitle")} onClick={() => void newConversation()}>
+      <button
+        class="icon-btn"
+        title={t("claude.newConversationTitle")}
+        onClick={() => void newConversation()}
+        onContextMenu={(e) =>
+          showContextMenu(e, [
+            { label: t("claude.newWith", { name: "Claude" }), action: () => void newConversation("claude") },
+            { label: t("claude.newWith", { name: "Codex" }), action: () => void newConversation("codex") },
+          ])
+        }
+      >
         +
       </button>
     </>
@@ -259,9 +269,14 @@ export function ClaudeBody() {
               <Claude size={44} />
             </div>
             <p>{t("claude.empty.noSession")}</p>
-            <button class="primary" onClick={() => void newConversation()}>
-              {t("claude.newConversation")}
-            </button>
+            <div class="claude-empty-new">
+              <button class="primary" onClick={() => void newConversation("claude")}>
+                {t("claude.newWith", { name: "Claude" })}
+              </button>
+              <button class="primary" onClick={() => void newConversation("codex")}>
+                {t("claude.newWith", { name: "Codex" })}
+              </button>
+            </div>
             <Show when={latest()}>
               {(conv) => (
                 <button onClick={() => openClaude(conv().id)}>
