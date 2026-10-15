@@ -68,7 +68,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     let task_id = match &node.task_id {
         Some(t) if task_of(ctx, t).is_ok_and(|(_, i)| i.exists) => t.clone(),
         _ => {
-            let (branch, _) = crate::integration::open_or_create(&ctx.root)?;
+            let (branch, _) = crate::integration::open_or_create(&ctx.root, "")?;
             let created = crate::tasks::create(
                 &ctx.root,
                 NewTask {

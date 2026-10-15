@@ -217,7 +217,7 @@ pub fn verify_with(
     all.extend_from_slice(extra);
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
-    let base = super::baseline::baseline_sha(root, &row.base_sha);
+    let base = super::baseline::baseline_sha(root, &row.repo, &row.base_sha);
     let live = super::live_log(root, &format!("task-{id}"));
     gates::live_phase(Some(&live), "verify");
     let results = {
@@ -285,7 +285,12 @@ pub fn verify_with(
 /// Variables du worktree d'une tâche.
 /// Variables d'un worktree de tâche ; `{root}` est le dossier du dépôt de la tâche.
 pub(crate) fn task_vars(root: &Path, row: &TaskRow, task: &TaskInfo) -> super::WorktreeVars {
-    super::WorktreeVars::new(Path::new(&task.cwd), &row.slug, &row.id, &super::repo_dir(root, &row.repo))
+    super::WorktreeVars::new(
+        Path::new(&task.cwd),
+        &row.slug,
+        &row.id,
+        &super::repo_dir(root, &row.repo),
+    )
 }
 
 /// Message pour l'utilisateur quand des gates n'ont pas pu tourner.

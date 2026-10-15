@@ -25,9 +25,9 @@ pub(crate) struct Baseline {
 /// Un calcul de référence à la fois par projet (il lance les tests).
 static COMPUTING: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
 
-/// Base de référence : celle du run ouvert, sinon celle de la tâche.
-pub(crate) fn baseline_sha(root: &Path, fallback: &str) -> String {
-    crate::integration::run_info(root)
+/// Base de référence : celle du run ouvert du dépôt, sinon celle de la tâche.
+pub(crate) fn baseline_sha(root: &Path, repo: &str, fallback: &str) -> String {
+    crate::integration::run_info(root, repo)
         .ok()
         .flatten()
         .map(|r| r.base_sha)
@@ -152,7 +152,11 @@ fn reference(
         .to_path_buf();
     let sub = cwd.strip_prefix(&workdir).map(Path::to_path_buf).unwrap_or_default();
     // Dossier du dépôt principal (pas le worktree) : sa configuration et ses dépendances.
-    let dir = found.commondir().parent().map(|main| main.join(&sub)).unwrap_or_else(|| root.to_path_buf());
+    let dir = found
+        .commondir()
+        .parent()
+        .map(|main| main.join(&sub))
+        .unwrap_or_else(|| root.to_path_buf());
     let short: String = sha.chars().take(10).collect();
     let wt = root.join(WORKTREES_DIR).join(format!(".baseline-{short}"));
     if wt.exists() {

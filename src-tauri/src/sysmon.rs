@@ -319,7 +319,7 @@ fn node_dirs(root: &Path) -> Vec<NodeDir> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map(|it| it.flatten().collect())
         .unwrap_or_default();
-    let run = crate::integration::run_info(root)
+    let run = crate::integration::run_info(root, "")
         .ok()
         .flatten()
         .map(|r| PathBuf::from(r.worktree));

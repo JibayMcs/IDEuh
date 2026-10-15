@@ -304,8 +304,8 @@ fn tools() -> Value {
         ),
         tool(
             "run_abandon",
-            "Abandonne le run d'intégration ouvert : sa branche ideuh/run-* et son worktree sont supprimés (les tâches restent). Le prochain graphe repartira de la branche courante.",
-            json!({}),
+            "Abandonne le run d'intégration ouvert d'un dépôt : sa branche ideuh/run-* et son worktree sont supprimés (les tâches restent). Le prochain graphe repartira de la branche courante.",
+            json!({ "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." } }),
             &[],
         ),
         tool(
@@ -339,14 +339,17 @@ fn tools() -> Value {
         ),
         tool(
             "run_status",
-            "Run d'intégration ouvert : branche, branche cible, tâches intégrées ou en file, résultats des vérifications.",
-            json!({}),
+            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications.",
+            json!({ "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." } }),
             &[],
         ),
         tool(
             "run_merge",
             "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises).",
-            json!({ "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." } }),
+            json!({
+                "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
+                "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
+            }),
             &[],
         ),
     ]);
@@ -734,7 +737,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             Ok(json!("Graphe supprimé."))
         }
         "run_abandon" => {
-            crate::integration::abandon(root)?;
+            crate::integration::abandon(root, a["repo"].as_str().unwrap_or_default())?;
             crate::tabs::emit_project(app, root, "tasks:queue", ());
             Ok(json!("Run abandonné : branche et worktree d'intégration supprimés."))
         }
@@ -752,11 +755,18 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             }
             project_config(root)
         }
-        "run_status" => Ok(match crate::integration::run_info(root)? {
-            Some(run) => serde_json::to_value(run)?,
-            None => json!("Aucun run ouvert : rien n'a encore été intégré."),
-        }),
-        "run_merge" => merge(app, root, a["cleanup"].as_bool().unwrap_or(true)),
+        "run_status" => Ok(
+            match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
+                Some(run) => serde_json::to_value(run)?,
+                None => json!("Aucun run ouvert : rien n'a encore été intégré."),
+            },
+        ),
+        "run_merge" => merge(
+            app,
+            root,
+            a["repo"].as_str().unwrap_or_default(),
+            a["cleanup"].as_bool().unwrap_or(true),
+        ),
         other => Err(Error::msg(format!("outil inconnu : {other}"))),
     }
 }
@@ -1010,13 +1020,13 @@ fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
     ))
 }
 
-fn merge(app: &AppHandle, root: &Path, cleanup: bool) -> Result<Value> {
-    let run = crate::integration::run_info(root)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+fn merge(app: &AppHandle, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
+    let run = crate::integration::run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (ok, message) = ask_ui(
         app,
         root,
         "Claude veut fusionner le run",
-        json!({ "kind": "merge", "cleanup": cleanup, "branch": run.branch, "target": run.target }),
+        json!({ "kind": "merge", "cleanup": cleanup, "repo": repo, "branch": run.branch, "target": run.target }),
     )?;
     if ok {
         Ok(json!(message))

@@ -385,7 +385,7 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
         return Err(Error::msg(problems.join("\n\n")));
     }
     // Branche d'intégration : les tâches partent de son état (et donc du travail de leurs dépendances).
-    crate::integration::open_or_create(root)?;
+    crate::integration::open_or_create(root, "")?;
     set_status(&db, id, GraphStatus::Running, None)?;
     let runner = runner(root, id);
     // Une pause éventuelle doit être finie (nœuds remis en état) avant de repartir.
@@ -1173,7 +1173,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         }
         // Commande commitée sur la branche d'intégration, vérification réussie, notification passée.
-        let (_, cwd) = crate::integration::open_or_create(&root).unwrap();
+        let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert_eq!(std::fs::read_to_string(cwd.join("gen.txt")).unwrap().trim(), "produit");
         assert_eq!(state("gen").0, "merged");
         let (ok, report) = state("ok");
@@ -1637,7 +1637,7 @@ mod tests {
         assert!(fix_stats.calls >= 1 && fix_stats.input_tokens > 0, "{stats:?}");
         // Claude donne aussi son coût équivalent API.
         assert_eq!(fix_stats.cost_usd > 0.0, executor == Executor::Claude, "{stats:?}");
-        let (_, cwd) = crate::integration::open_or_create(&root).unwrap();
+        let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert!(std::fs::read_to_string(cwd.join("m.py")).unwrap().contains("a + b"));
         let log = agent::node_log(&root, id, "fix", 100).unwrap();
         assert!(log.iter().any(|e| e.kind == "result"), "{log:?}");

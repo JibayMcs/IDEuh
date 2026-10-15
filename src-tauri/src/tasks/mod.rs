@@ -172,7 +172,11 @@ pub(crate) use worktree::*;
 /// Dossier du dépôt `repo` du projet : sa configuration (`.ideuh/gates.toml`,
 /// `worktree.toml`) et ses dépendances à partager s'y trouvent. `""` : la racine du projet.
 pub(crate) fn repo_dir(root: &Path, repo: &str) -> PathBuf {
-    if repo.is_empty() { root.to_path_buf() } else { root.join(repo) }
+    if repo.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(repo)
+    }
 }
 
 /// Copie de travail du dépôt `repo` du projet (voir repos.rs) et sous-dossier visé dans

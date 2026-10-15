@@ -34,6 +34,8 @@ const RUN_DIR: &str = "_run-";
 #[derive(Debug, Clone)]
 struct RunRow {
     id: i64,
+    /// Dépôt du run, relatif à la racine du projet (`""` : le dépôt racine).
+    repo: String,
     number: i64,
     branch: String,
     target: String,
@@ -85,6 +87,8 @@ pub struct RunItem {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInfo {
+    /// Dépôt du run (`""` : le dépôt racine).
+    pub repo: String,
     pub number: i64,
     pub branch: String,
     /// Branche de l'utilisateur où le run sera fusionné.
@@ -99,27 +103,48 @@ pub struct RunInfo {
     pub processing: bool,
 }
 
-fn open_run(db: &Connection) -> Result<Option<RunRow>> {
+const RUN_COLUMNS: &str = "id, repo, number, branch, target, base_sha, created_at";
+
+fn run_row(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
+    Ok(RunRow {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        number: r.get(2)?,
+        branch: r.get(3)?,
+        target: r.get(4)?,
+        base_sha: r.get(5)?,
+        created_at: r.get(6)?,
+    })
+}
+
+/// Run ouvert du dépôt `repo` (un par dépôt).
+fn open_run(db: &Connection, repo: &str) -> Result<Option<RunRow>> {
     db.query_row(
-        "SELECT id, number, branch, target, base_sha, created_at FROM runs WHERE status = 'open' ORDER BY id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(RunRow {
-                id: r.get(0)?,
-                number: r.get(1)?,
-                branch: r.get(2)?,
-                target: r.get(3)?,
-                base_sha: r.get(4)?,
-                created_at: r.get(5)?,
-            })
-        },
+        &format!("SELECT {RUN_COLUMNS} FROM runs WHERE status = 'open' AND repo = ?1 ORDER BY id DESC LIMIT 1"),
+        [repo],
+        run_row,
     )
     .optional()
     .map_err(sql)
 }
 
-fn run_worktree(root: &Path, number: i64) -> PathBuf {
-    root.join(WORKTREES_DIR).join(format!("{RUN_DIR}{number}"))
+/// Runs ouverts de tous les dépôts du projet.
+fn open_runs(db: &Connection) -> Result<Vec<RunRow>> {
+    db.prepare(&format!(
+        "SELECT {RUN_COLUMNS} FROM runs WHERE status = 'open' ORDER BY repo, id"
+    ))
+    .and_then(|mut s| s.query_map([], run_row)?.collect::<rusqlite::Result<Vec<_>>>())
+    .map_err(sql)
+}
+
+/// Worktree d'un run : `_run-N` pour le dépôt racine, `_run-<dépôt>-N` pour un dépôt imbriqué.
+fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
+    let name = if repo.is_empty() {
+        format!("{RUN_DIR}{number}")
+    } else {
+        format!("{RUN_DIR}{}-{number}", repo.replace(['/', '\\'], "-"))
+    };
+    root.join(WORKTREES_DIR).join(name)
 }
 
 fn run_cwd(worktree: &Path, sub: &Path) -> PathBuf {
@@ -130,10 +155,10 @@ fn run_cwd(worktree: &Path, sub: &Path) -> PathBuf {
     }
 }
 
-/// Run ouvert, créé au besoin depuis la branche courante du projet.
-fn ensure_run(root: &Path, db: &Connection, workdir: &Path, sub: &Path) -> Result<RunRow> {
-    if let Some(run) = open_run(db)?
-        && run_worktree(root, run.number).is_dir()
+/// Run ouvert du dépôt `repo`, créé au besoin depuis sa branche courante.
+fn ensure_run(root: &Path, db: &Connection, repo_id: &str, workdir: &Path, sub: &Path) -> Result<RunRow> {
+    if let Some(run) = open_run(db, repo_id)?
+        && run_worktree(root, repo_id, run.number).is_dir()
     {
         return Ok(run);
     }
@@ -144,39 +169,45 @@ fn ensure_run(root: &Path, db: &Connection, workdir: &Path, sub: &Path) -> Resul
     }
     let target = head.shorthand().map(String::from).unwrap_or_default();
     let base = head.target().ok_or_else(|| Error::msg("HEAD sans commit"))?.to_string();
-    // Ancien run abandonné sans nettoyage (ou ouvert sans worktree) : on le ferme.
+    // Ancien run de ce dépôt abandonné sans nettoyage (ou ouvert sans worktree) : on le ferme.
     db.execute(
-        "UPDATE runs SET status = 'abandoned', closed_at = ?1 WHERE status = 'open'",
-        [chrono::Utc::now().timestamp()],
+        "UPDATE runs SET status = 'abandoned', closed_at = ?1 WHERE status = 'open' AND repo = ?2",
+        params![chrono::Utc::now().timestamp(), repo_id],
     )
     .map_err(sql)?;
     let mut number: i64 = db
-        .query_row("SELECT COALESCE(MAX(number), 0) + 1 FROM runs", [], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(number), 0) + 1 FROM runs WHERE repo = ?1",
+            [repo_id],
+            |r| r.get(0),
+        )
         .map_err(sql)?;
     while repo
         .find_branch(&format!("{RUN_BRANCH}{number}"), git2::BranchType::Local)
         .is_ok()
-        || run_worktree(root, number).exists()
+        || run_worktree(root, repo_id, number).exists()
     {
         number += 1;
     }
     let branch = format!("{RUN_BRANCH}{number}");
-    let worktree = run_worktree(root, number);
+    let worktree = run_worktree(root, repo_id, number);
     std::fs::create_dir_all(root.join(WORKTREES_DIR))?;
     git(
         workdir,
         &["worktree", "add", "-b", &branch, &worktree.to_string_lossy(), &base],
         LOCAL_TIMEOUT,
     )?;
-    crate::tasks::prepare_dependencies(root, &worktree, sub);
+    crate::tasks::prepare_dependencies(&crate::tasks::repo_dir(root, repo_id), &worktree, sub);
     let created_at = chrono::Utc::now().timestamp();
     db.execute(
-        "INSERT INTO runs (number, branch, target, base_sha, status, created_at) VALUES (?1, ?2, ?3, ?4, 'open', ?5)",
-        params![number, branch, target, base, created_at],
+        "INSERT INTO runs (repo, number, branch, target, base_sha, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)",
+        params![repo_id, number, branch, target, base, created_at],
     )
     .map_err(sql)?;
     Ok(RunRow {
         id: db.last_insert_rowid(),
+        repo: repo_id.to_string(),
         number,
         branch,
         target,
@@ -197,9 +228,9 @@ fn set_item(db: &Connection, run: i64, task: &str, status: ItemStatus, message: 
 /// Met une tâche dans la file du run ouvert (créé au besoin). Une tâche en échec ou en conflit
 /// y retourne en fin de file.
 pub fn enqueue(root: &Path, id: &str) -> Result<()> {
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
     if !task.exists {
         return Err(Error::msg(format!(
@@ -210,7 +241,7 @@ pub fn enqueue(root: &Path, id: &str) -> Result<()> {
     if task.ahead == 0 && task.uncommitted == 0 {
         return Err(Error::msg(format!("« {} » n'a encore rien à intégrer", task.title)));
     }
-    let run = ensure_run(root, &db, &workdir, &sub)?;
+    let run = ensure_run(root, &db, &row.repo, &workdir, &sub)?;
     let current: Option<ItemStatus> = db
         .query_row(
             "SELECT status FROM run_items WHERE run_id = ?1 AND task_id = ?2",
@@ -281,10 +312,15 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
             return Ok(());
         }
         let db = open_db(root)?;
-        let Some(run) = open_run(&db)? else { return Ok(()) };
-        let Some(task_id) = next_queued(&db, run.id)? else {
-            return Ok(());
-        };
+        // Premier run (de n'importe quel dépôt) qui a une tâche en attente.
+        let mut next = None;
+        for run in open_runs(&db)? {
+            if let Some(task_id) = next_queued(&db, run.id)? {
+                next = Some((run, task_id));
+                break;
+            }
+        }
+        let Some((run, task_id)) = next else { return Ok(()) };
         let lock = run_lock(root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = process_item(root, &db, &run, &task_id, settings, cancel, changed) {
@@ -303,8 +339,8 @@ fn process_item(
     cancel: &Cancel,
     changed: &dyn Fn(),
 ) -> Result<()> {
-    let (workdir, sub) = repo_paths(root, "")?;
     let row = find(db, task_id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(db, root, (&workdir, &sub), &row);
     set_item(db, run.id, task_id, ItemStatus::Merging, None)?;
     changed();
@@ -346,7 +382,7 @@ fn process_item(
         git(task_wt, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
     }
 
-    let run_wt = run_worktree(root, run.number);
+    let run_wt = run_worktree(root, &run.repo, run.number);
     let before = git(&run_wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?.trim().to_string();
     let msg = format!("Tâche : {}", task.title);
     let live = crate::tasks::live_log(root, &format!("task-{task_id}"));
@@ -364,10 +400,11 @@ fn process_item(
 
     set_item(db, run.id, task_id, ItemStatus::Verifying, None)?;
     changed();
-    let config = gates::load(root)?;
+    let dir = crate::tasks::repo_dir(root, &run.repo);
+    let config = gates::load(&dir)?;
     let cwd = run_cwd(&run_wt, &sub);
-    let vars = WorktreeVars::run(&cwd, run.number, root);
-    let results = crate::tasks::ensure_prepared(root, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
+    let vars = WorktreeVars::run(&cwd, run.number, &dir);
+    let results = crate::tasks::ensure_prepared(&dir, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
         let _slot = crate::tasks::SLOTS.acquire(settings.tasks.test_slots());
         crate::tasks::baseline::run_gates(
             root,
@@ -423,9 +460,13 @@ pub(crate) fn is_processing(root: &Path) -> bool {
 
 fn has_queued(root: &Path) -> bool {
     open_db(root)
-        .and_then(|db| match open_run(&db)? {
-            Some(run) => Ok(next_queued(&db, run.id)?.is_some()),
-            None => Ok(false),
+        .and_then(|db| {
+            for run in open_runs(&db)? {
+                if next_queued(&db, run.id)?.is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
         .unwrap_or(false)
 }
@@ -497,7 +538,8 @@ pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()
     let target = root.clone();
     blocking(move || {
         let db = open_db(&root)?;
-        if let Some(run) = open_run(&db)? {
+        let row = find(&db, &id)?;
+        if let Some(run) = open_run(&db, &row.repo)? {
             db.execute(
                 "DELETE FROM run_items WHERE run_id = ?1 AND task_id = ?2 AND status NOT IN ('merging', 'verifying', 'integrated')",
                 params![run.id, id],
@@ -543,20 +585,23 @@ fn merged_outside(workdir: &Path, run: &RunRow) -> bool {
     check().unwrap_or(false)
 }
 
-pub fn run_info(root: &Path) -> Result<Option<RunInfo>> {
+/// Run ouvert du dépôt `repo`.
+pub fn run_info(root: &Path, repo: &str) -> Result<Option<RunInfo>> {
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return Ok(None);
     }
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
-    let Some(run) = open_run(&db)? else { return Ok(None) };
+    let Some(run) = open_run(&db, repo)? else {
+        return Ok(None);
+    };
+    let (workdir, sub) = repo_paths(root, repo)?;
     let processing = is_processing(root);
     // Fusionné à la main (git en ligne de commande, autre outil) : le run est clos comme tel.
     if !processing && merged_outside(&workdir, &run) {
         close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
         return Ok(None);
     }
-    let worktree = run_worktree(root, run.number);
+    let worktree = run_worktree(root, repo, run.number);
     // Traitement interrompu (IDEuh fermé en pleine fusion) : état intégré restauré.
     if !processing {
         let stale: i64 = db
@@ -611,6 +656,7 @@ pub fn run_info(root: &Path) -> Result<Option<RunInfo>> {
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?;
     Ok(Some(RunInfo {
+        repo: run.repo,
         number: run.number,
         branch: run.branch,
         target: run.target,
@@ -623,20 +669,43 @@ pub fn run_info(root: &Path) -> Result<Option<RunInfo>> {
     }))
 }
 
+/// Runs ouverts de tous les dépôts du projet.
+pub fn run_infos(root: &Path) -> Result<Vec<RunInfo>> {
+    if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
+        return Ok(Vec::new());
+    }
+    let repos: Vec<String> = open_runs(&open_db(root)?)?.into_iter().map(|r| r.repo).collect();
+    let mut out = Vec::new();
+    for repo in repos {
+        // Un dépôt disparu (dossier déplacé) ne masque pas les runs des autres.
+        if let Ok(Some(info)) = run_info(root, &repo) {
+            out.push(info);
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
-pub async fn run_status(root: String, app: AppHandle) -> Result<Option<RunInfo>> {
+pub async fn run_status(root: String, repo: Option<String>, app: AppHandle) -> Result<Option<RunInfo>> {
     let root = guard::check(&app, &root)?;
-    blocking(move || run_info(&root)).await
+    blocking(move || run_info(&root, &repo.unwrap_or_default())).await
+}
+
+#[tauri::command]
+pub async fn run_list(root: String, app: AppHandle) -> Result<Vec<RunInfo>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || run_infos(&root)).await
 }
 
 /// Fichiers modifiés par le run depuis sa base (diff global de la relecture finale).
 #[tauri::command]
-pub async fn run_files(root: String, app: AppHandle) -> Result<Vec<CommitFile>> {
+pub async fn run_files(root: String, repo: Option<String>, app: AppHandle) -> Result<Vec<CommitFile>> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
+        let repo = repo.unwrap_or_default();
         let db = open_db(&root)?;
-        let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
-        crate::tasks::changed_files(&run_worktree(&root, run.number), &run.base_sha)
+        let run = open_run(&db, &repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+        crate::tasks::changed_files(&run_worktree(&root, &repo, run.number), &run.base_sha)
     })
     .await
 }
@@ -746,10 +815,10 @@ pub(crate) fn merge_branch(workdir: &Path, branch: &str, msg: &str, stash: bool)
 /// Fusionne le run dans la branche de l'utilisateur, puis le ferme ; `cleanup` supprime les
 /// tâches intégrées (worktree et branche) ; `stash` met de côté les fichiers locaux qui
 /// gêneraient (voir `merge_branch`).
-pub fn merge_run(root: &Path, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
-    let (workdir, _) = repo_paths(root, "")?;
+pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
+    let (workdir, _) = repo_paths(root, repo_id)?;
     let db = open_db(root)?;
-    let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let run = open_run(&db, repo_id)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     if is_processing(root) {
         return Err(Error::msg("la file d'intégration est encore en cours"));
     }
@@ -796,7 +865,7 @@ pub fn merge_run(root: &Path, cleanup: bool, stash: bool) -> Result<MergeOutcome
 }
 
 fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
-    let wt = run_worktree(root, run.number);
+    let wt = run_worktree(root, &run.repo, run.number);
     if wt.exists() {
         git(
             workdir,
@@ -817,6 +886,7 @@ fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status:
 #[tauri::command]
 pub async fn run_merge(
     root: String,
+    repo: Option<String>,
     cleanup: bool,
     stash: Option<bool>,
     app: AppHandle,
@@ -826,7 +896,7 @@ pub async fn run_merge(
     let target = root.clone();
     let tasks = settings.get().tasks;
     let r = root.clone();
-    let out = blocking(move || merge_run(&r, cleanup, stash.unwrap_or(false))).await;
+    let out = blocking(move || merge_run(&r, &repo.unwrap_or_default(), cleanup, stash.unwrap_or(false))).await;
     // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
     std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
     crate::tabs::emit_project(&app, &target, "tasks:queue", ());
@@ -836,16 +906,17 @@ pub async fn run_merge(
 /// Le run a été fusionné hors d'IDEuh sans que ce soit détectable (la cible a changé depuis
 /// sur les mêmes lignes) : il est clos comme fusionné, sans rien fusionner.
 #[tauri::command]
-pub async fn run_mark_merged(root: String, app: AppHandle) -> Result<()> {
+pub async fn run_mark_merged(root: String, repo: Option<String>, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     let target = root.clone();
     blocking(move || {
         if is_processing(&root) {
             return Err(Error::msg("la file d'intégration est encore en cours"));
         }
-        let (workdir, _) = repo_paths(&root, "")?;
+        let repo = repo.unwrap_or_default();
+        let (workdir, _) = repo_paths(&root, &repo)?;
         let db = open_db(&root)?;
-        let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+        let run = open_run(&db, &repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         close_run(&root, &db, &workdir, &run, RunStatus::Merged)
     })
     .await?;
@@ -853,28 +924,30 @@ pub async fn run_mark_merged(root: String, app: AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// Abandonne le run : sa branche et son worktree sont supprimés, les tâches restent intactes.
-pub fn abandon(root: &Path) -> Result<()> {
+/// Abandonne le run du dépôt `repo` : sa branche et son worktree sont supprimés, les tâches
+/// restent intactes. La file s'arrête (elle reprend pour les autres dépôts à la prochaine mise
+/// en file ou reprise).
+pub fn abandon(root: &Path, repo: &str) -> Result<()> {
     if let Some(worker) = WORKERS.lock().unwrap().get(root) {
         worker.halt();
     }
     if is_processing(root) {
         return Err(Error::msg("la file d'intégration s'arrête : réessayez dans un instant"));
     }
-    let (workdir, _) = repo_paths(root, "")?;
+    let (workdir, _) = repo_paths(root, repo)?;
     let db = open_db(root)?;
-    let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let run = open_run(&db, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     close_run(root, &db, &workdir, &run, RunStatus::Abandoned)
 }
 
 #[tauri::command]
-pub async fn run_abandon(root: String, app: AppHandle) -> Result<()> {
+pub async fn run_abandon(root: String, repo: Option<String>, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     if let Some(worker) = WORKERS.lock().unwrap().get(&root) {
         worker.halt();
     }
     let r = root.clone();
-    let out = blocking(move || abandon(&r)).await;
+    let out = blocking(move || abandon(&r, &repo.unwrap_or_default())).await;
     crate::tabs::emit_project(&app, &root, "tasks:queue", ());
     out
 }
@@ -892,10 +965,10 @@ pub async fn run_item_message(root: String, id: String, app: AppHandle) -> Resul
 pub fn item_message(root: &Path, id: &str) -> Result<String> {
     let (root, id) = (root.to_path_buf(), id.to_string());
     {
-        let (workdir, sub) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
-        let run = open_run(&db)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         let row = find(&db, &id)?;
+        let (workdir, sub) = repo_paths(&root, &row.repo)?;
+        let run = open_run(&db, &row.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         let task: TaskInfo = info(&db, &root, (&workdir, &sub), &row);
         let (status, message, results): (ItemStatus, Option<String>, Option<String>) = db
             .query_row(
@@ -935,34 +1008,36 @@ pub fn item_message(root: &Path, id: &str) -> Result<String> {
 /// État de la tâche dans la file du run ouvert (`queued`, `integrated`, `conflict`…).
 pub fn item_status(root: &Path, task_id: &str) -> Result<Option<ItemStatus>> {
     let db = open_db(root)?;
-    let Some(run) = open_run(&db)? else { return Ok(None) };
     db.query_row(
-        "SELECT status FROM run_items WHERE run_id = ?1 AND task_id = ?2",
-        params![run.id, task_id],
+        "SELECT i.status FROM run_items i JOIN runs r ON r.id = i.run_id
+         WHERE r.status = 'open' AND i.task_id = ?1 ORDER BY r.id DESC LIMIT 1",
+        params![task_id],
         |r| r.get(0),
     )
     .optional()
     .map_err(sql)
 }
 
-/// Branche et dossier de travail du run ouvert, créé au besoin depuis la branche courante.
-pub fn open_or_create(root: &Path) -> Result<(String, PathBuf)> {
-    let (workdir, sub) = repo_paths(root, "")?;
+/// Branche et dossier de travail du run ouvert du dépôt `repo`, créé au besoin depuis sa
+/// branche courante.
+pub fn open_or_create(root: &Path, repo: &str) -> Result<(String, PathBuf)> {
+    let (workdir, sub) = repo_paths(root, repo)?;
     let db = open_db(root)?;
-    let run = ensure_run(root, &db, &workdir, &sub)?;
-    Ok((run.branch, run_cwd(&run_worktree(root, run.number), &sub)))
+    let run = ensure_run(root, &db, repo, &workdir, &sub)?;
+    Ok((run.branch, run_cwd(&run_worktree(root, repo, run.number), &sub)))
 }
 
 /// Comme [`open_or_create`], worktree du run préparé (`worktree.toml`) ; renvoie aussi ses
 /// variables et la base du run.
-pub fn open_prepared(root: &Path, cfg: &crate::settings::Tasks) -> Result<(PathBuf, WorktreeVars, String)> {
-    let (workdir, sub) = repo_paths(root, "")?;
+pub fn open_prepared(root: &Path, repo: &str, cfg: &crate::settings::Tasks) -> Result<(PathBuf, WorktreeVars, String)> {
+    let (workdir, sub) = repo_paths(root, repo)?;
     let db = open_db(root)?;
-    let run = ensure_run(root, &db, &workdir, &sub)?;
-    let wt = run_worktree(root, run.number);
+    let run = ensure_run(root, &db, repo, &workdir, &sub)?;
+    let wt = run_worktree(root, repo, run.number);
     let cwd = run_cwd(&wt, &sub);
-    let vars = WorktreeVars::run(&cwd, run.number, root);
-    crate::tasks::ensure_prepared(root, &wt, &cwd, &vars, cfg)
+    let dir = crate::tasks::repo_dir(root, repo);
+    let vars = WorktreeVars::run(&cwd, run.number, &dir);
+    crate::tasks::ensure_prepared(&dir, &wt, &cwd, &vars, cfg)
         .map_err(|e| Error::msg(format!("Environnement du run : {e}")))?;
     Ok((cwd, vars, run.base_sha))
 }
@@ -996,6 +1071,7 @@ mod tests {
         g(&["branch", "ideuh/run-1"]);
         let run = RunRow {
             id: 1,
+            repo: String::new(),
             number: 1,
             branch: "ideuh/run-1".into(),
             target: "main".into(),
@@ -1122,6 +1198,10 @@ mod tests {
     }
 
     fn task(root: &Path, title: &str, file: &str, content: &str) -> TaskInfo {
+        task_in(root, None, title, file, content)
+    }
+
+    fn task_in(root: &Path, repo: Option<&str>, title: &str, file: &str, content: &str) -> TaskInfo {
         let t = create(
             root,
             NewTask {
@@ -1131,7 +1211,7 @@ mod tests {
                 model: None,
                 autonomy: Autonomy::Auto,
                 executor: None,
-                repo: None,
+                repo: repo.map(String::from),
             },
         )
         .unwrap()
@@ -1141,7 +1221,7 @@ mod tests {
     }
 
     fn status(root: &Path, id: &str) -> ItemStatus {
-        run_info(root)
+        run_info(root, "")
             .unwrap()
             .unwrap()
             .items
@@ -1163,7 +1243,7 @@ mod tests {
         for t in [&ok, &conflict_a, &conflict_b, &broken] {
             enqueue(&root, &t.id).unwrap();
         }
-        let info = run_info(&root).unwrap().unwrap();
+        let info = run_info(&root, "").unwrap().unwrap();
         assert_eq!(
             (info.number, info.branch.as_str(), info.target.as_str()),
             (1, "ideuh/run-1", "main")
@@ -1176,7 +1256,7 @@ mod tests {
         assert_eq!(status(&root, &conflict_b.id), ItemStatus::Conflict);
         // Gate en échec sur l'état intégré : fusion annulée.
         assert_eq!(status(&root, &broken.id), ItemStatus::Failed);
-        let run_wt = run_worktree(&root, 1);
+        let run_wt = run_worktree(&root, "", 1);
         assert!(run_wt.join("b.txt").exists() && !run_wt.join("interdit").exists());
         assert_eq!(std::fs::read_to_string(run_wt.join("a.txt")).unwrap(), "1\nA\n3\n");
         // Les branches des tâches ne sont pas réécrites.
@@ -1194,12 +1274,12 @@ mod tests {
             .collect();
         assert_eq!(files, ["a.txt", "b.txt"]);
 
-        let MergeOutcome::Merged { summary } = merge_run(&root, true, false).unwrap() else {
+        let MergeOutcome::Merged { summary } = merge_run(&root, "", true, false).unwrap() else {
             panic!("fusion attendue");
         };
         assert!(summary.contains("Run 1 : Nouveau fichier, Modifier a"), "{summary}");
         assert!(root.join("b.txt").exists());
-        assert!(run_info(&root).unwrap().is_none());
+        assert!(run_info(&root, "").unwrap().is_none());
         assert!(!run_wt.exists());
         // Tâches intégrées supprimées ; les autres restent.
         let left: Vec<String> = crate::tasks::list(&root)
@@ -1208,6 +1288,48 @@ mod tests {
             .map(|t| t.title)
             .collect();
         assert_eq!(left, ["Modifier a autrement", "Casse la gate"]);
+        for t in crate::tasks::list(&root).unwrap() {
+            crate::tasks::remove(&root, &t.id, true).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Projet sans dépôt à sa racine, avec deux dépôts imbriqués : un run par dépôt.
+    #[test]
+    fn one_run_per_repository() {
+        let root = std::env::temp_dir().join(format!("ideuh-runs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["api", "front"] {
+            let dir = repo();
+            std::fs::rename(&dir, root.join(name)).unwrap();
+        }
+        let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let api = task_in(&root, Some("api"), "Côté api", "api.txt", "api\n");
+        let front = task_in(&root, Some("front"), "Côté front", "front.txt", "front\n");
+        enqueue(&root, &api.id).unwrap();
+        enqueue(&root, &front.id).unwrap();
+        // Deux runs ouverts, numérotés chacun dans son dépôt, worktrees distincts.
+        let runs = run_infos(&root).unwrap();
+        let ids: Vec<(&str, i64)> = runs.iter().map(|r| (r.repo.as_str(), r.number)).collect();
+        assert_eq!(ids, [("api", 1), ("front", 1)]);
+        assert_ne!(runs[0].worktree, runs[1].worktree);
+
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(item_status(&root, &api.id).unwrap(), Some(ItemStatus::Integrated));
+        assert_eq!(item_status(&root, &front.id).unwrap(), Some(ItemStatus::Integrated));
+        assert!(run_worktree(&root, "api", 1).join("api.txt").exists());
+        assert!(!run_worktree(&root, "api", 1).join("front.txt").exists());
+
+        // Fusion du run de l'api : celui du front reste ouvert.
+        merge_run(&root, "api", false, false).unwrap();
+        assert!(root.join("api/api.txt").exists() && !root.join("front/front.txt").exists());
+        assert!(run_info(&root, "api").unwrap().is_none());
+        assert_eq!(run_infos(&root).unwrap().len(), 1);
+        abandon(&root, "front").unwrap();
+        assert!(run_infos(&root).unwrap().is_empty());
+        assert!(!run_worktree(&root, "front", 1).exists());
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
