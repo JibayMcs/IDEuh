@@ -6,7 +6,7 @@
 import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./dialogs";
 import { ACTIVE_STATES, api, type AlertKind, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
 import { claudeStatus, isIdleReminder, submitToClaude } from "./claude";
 import { closeClaude, conversationTitle, openClaude, ownsSession } from "./conversations";

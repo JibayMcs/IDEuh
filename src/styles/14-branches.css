@@ -51,9 +51,6 @@
 .branch-remote-actions .spacer {
   flex: 1;
 }
-.danger-btn {
-  color: var(--git-untracked);
-}
 .branch-list {
   max-height: 50vh;
   overflow: auto;

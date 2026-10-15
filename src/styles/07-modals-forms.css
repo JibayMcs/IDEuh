@@ -306,3 +306,45 @@
 .choice-field > select + input {
   flex: 1;
 }
+
+/* Boîte de dialogue d'IDEuh (lib/dialogs.ts) : icône selon la nature, bouton de confirmation
+   bleu (action normale) ou rouge (risquée). */
+.dialog-backdrop {
+  z-index: 300;
+}
+.ideuh-dialog {
+  width: min(460px, 92vw);
+  border-top: 3px solid var(--accent);
+}
+.ideuh-dialog.kind-warning {
+  border-top-color: var(--warning);
+}
+.ideuh-dialog.kind-error {
+  border-top-color: var(--danger);
+}
+.ideuh-dialog-body {
+  display: flex;
+  gap: 14px;
+  padding: 18px 18px 14px;
+}
+.ideuh-dialog-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.kind-warning .ideuh-dialog-icon {
+  color: var(--warning);
+}
+.kind-error .ideuh-dialog-icon {
+  color: var(--danger);
+}
+.ideuh-dialog-title {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.ideuh-dialog-message {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  color: var(--text-dim);
+  user-select: text;
+}

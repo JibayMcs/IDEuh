@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { keyOf, type CommandId } from "../lib/keymap";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../lib/dialogs";
 import { api, basename } from "../lib/api";
 import { t } from "../lib/i18n";
 import { settings, updateSettings } from "../lib/settings";

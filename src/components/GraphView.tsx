@@ -10,7 +10,7 @@ import {
 } from "../lib/api";
 import { NODE_H, NODE_W } from "../lib/graphLayout";
 import { locale, t } from "../lib/i18n";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../lib/dialogs";
 import {
   addLink,
   blankNode,

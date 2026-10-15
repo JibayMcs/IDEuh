@@ -4,7 +4,7 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./dialogs";
 import {
   api,
   type FixRequest,

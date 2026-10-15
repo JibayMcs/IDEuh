@@ -1,7 +1,7 @@
 /* @refresh reload */
 // Arbre des fichiers : dossiers dépliés, création, renommage, corbeille ; liste pour Ctrl+P.
 import { createSignal } from "solid-js";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./dialogs";
 import { api, basename, type DirEntry, dirname } from "./api";
 import { startDrag } from "./drag";
 import { closeDocument, docState, openPaths } from "./documents";

@@ -3,7 +3,7 @@
 import { emitPluginEvent } from "./plugins/host";
 import { createSignal } from "solid-js";
 import { produce } from "solid-js/store";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./dialogs";
 import { closeDocument, docState, saveDocument } from "./documents";
 import { setCursor } from "./explorer";
 import { t } from "./i18n";

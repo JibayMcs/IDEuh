@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../../lib/dialogs";
 import { formatBytes } from "../../lib/format";
 import { deleteMedia, loadMedia, markSeen, mediaByGraph, scanMedia, setViewer } from "../../lib/graphMedia";
 import { locale, t } from "../../lib/i18n";

@@ -28,7 +28,8 @@
     "retry": "Réessayer",
     "open": "Ouvrir",
     "copyPath": "Copier le chemin",
-    "copyRelativePath": "Copier le chemin relatif"
+    "copyRelativePath": "Copier le chemin relatif",
+    "ok": "OK"
   },
   "time": {
     "justNow": "à l'instant",
