@@ -7,6 +7,7 @@ import { t } from "../lib/i18n";
 import { startTabDrag } from "../lib/drag";
 import { claudeOptions, settings } from "../lib/settings";
 import {
+  awake,
   closeClaude,
   conversationTitle,
   isTaskSession,
@@ -15,7 +16,9 @@ import {
   openClaude,
   refreshConversations,
   visibleConversations,
+  wakeClaude,
 } from "../lib/conversations";
+import ClaudePreview from "./ClaudePreview";
 import { resizeConversations, toggleConversations, viewVisible } from "../lib/layout";
 import { refreshTasks, taskBySession, tasksLoaded } from "../lib/tasks";
 import { moveItem, setState, shortcutLabel, state } from "../lib/store";
@@ -226,15 +229,26 @@ export function ClaudeBody() {
           {(id) => (
             <Show when={`gen-${sessions[id]?.generation ?? 0}`} keyed>
               {(_generation) => (
-                <Terminal
-                  cwd={root()}
-                  visible={state.activeClaude === id && viewVisible("claude")}
-                  autoFocus
-                  lazy
-                  expose={(handle) => registerClaudeTerminal(id, handle)}
-                  command={() => launch(id)}
-                  onExit={() => void (taskBySession(id) ? refreshTasks() : refreshConversations())}
-                />
+                <Show
+                  when={awake[id]}
+                  fallback={
+                    <ClaudePreview
+                      id={id}
+                      visible={state.activeClaude === id && viewVisible("claude")}
+                      onWake={() => wakeClaude(id)}
+                    />
+                  }
+                >
+                  <Terminal
+                    cwd={root()}
+                    visible={state.activeClaude === id && viewVisible("claude")}
+                    autoFocus
+                    lazy
+                    expose={(handle) => registerClaudeTerminal(id, handle)}
+                    command={() => launch(id)}
+                    onExit={() => void (taskBySession(id) ? refreshTasks() : refreshConversations())}
+                  />
+                </Show>
               )}
             </Show>
           )}

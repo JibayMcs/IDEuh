@@ -1,6 +1,7 @@
 /* @refresh reload */
 // Conversations Claude du projet et sessions ouvertes dans le panneau Claude.
-import { reconcile } from "solid-js/store";
+import { createRoot } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { api, type Conversation } from "./api";
 import { sendToClaude } from "./claude";
@@ -19,7 +20,16 @@ export async function refreshConversations() {
   }
 }
 
+/**
+ * Sessions réveillées (leur terminal tourne). Celles restaurées à la réouverture d'un projet
+ * restent en sommeil : un aperçu de leurs derniers messages, et le vrai terminal (et
+ * `claude --resume`, qui redessine toute la conversation) seulement à la demande.
+ */
+export const [awake, setAwake] = createRoot(() => createStore<Record<string, true | undefined>>({}));
+export const wakeClaude = (id: string) => setAwake(id, true);
+
 export function openClaude(id: string) {
+  wakeClaude(id);
   if (!state.claudeTabs.includes(id)) setState("claudeTabs", (t) => [...t, id]);
   setState("activeClaude", id);
   showView("claude");

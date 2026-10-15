@@ -197,6 +197,7 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_kill,
             conversations::conversations_list,
+            conversations::conversation_tail,
             conversations::conversation_create,
             conversations::conversation_launch,
             claude_cli::mcp_list,

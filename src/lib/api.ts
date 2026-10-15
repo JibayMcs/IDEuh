@@ -771,6 +771,8 @@ export const api = {
   ptyKill: (id: number) => invoke<void>("pty_kill", { id }),
 
   conversationsList: (root: string) => invoke<Conversation[]>("conversations_list", { root }),
+  conversationTail: (root: string, id: string) =>
+    invoke<{ role: "user" | "assistant"; text: string }[]>("conversation_tail", { root, id }),
   conversationCreate: (root: string, title?: string) => invoke<string>("conversation_create", { root, title }),
   conversationLaunch: (root: string, id: string) => invoke<LaunchSpec>("conversation_launch", { root, id }),
   claudeUsage: () => invoke<Usage>("claude_usage"),
