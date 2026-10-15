@@ -159,6 +159,74 @@ pub fn fs_move(from: String, to: String, app: AppHandle) -> Result<String> {
     Ok(to.slash())
 }
 
+/// Ouvre le gestionnaire de fichiers du système : sur un dossier, ou sur le dossier d'un
+/// fichier avec ce fichier sélectionné (quand le gestionnaire sait le faire).
+#[tauri::command]
+pub fn reveal_path(path: String, app: AppHandle) -> Result<()> {
+    let path = guard::check(&app, &path)?;
+    let mut cmd = reveal_command(&path);
+    crate::process::child_env(&mut cmd);
+    crate::platform::no_window(&mut cmd);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::msg(format!("gestionnaire de fichiers : {e}")))?;
+    // Attendu à part : pas de processus zombie, et IDEuh ne bloque pas.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reveal_command(path: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("explorer");
+    let native = path.to_string_lossy().replace('/', "\\");
+    if path.is_dir() {
+        cmd.arg(native);
+    } else {
+        cmd.arg(format!("/select,{native}"));
+    }
+    cmd
+}
+
+#[cfg(not(windows))]
+fn reveal_command(path: &Path) -> std::process::Command {
+    if path.is_dir() {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(path);
+        return cmd;
+    }
+    // Fichier : interface standard des gestionnaires de fichiers (Nautilus, Dolphin, Nemo…)
+    // pour l'afficher sélectionné ; à défaut, le dossier parent.
+    let uri = file_uri(path);
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c")
+        .arg(
+            "gdbus call --session --dest org.freedesktop.FileManager1 \\
+             --object-path /org/freedesktop/FileManager1 \\
+             --method org.freedesktop.FileManager1.ShowItems \"['$1']\" '' >/dev/null 2>&1 \\
+             || xdg-open \"$2\"",
+        )
+        .arg("ideuh")
+        .arg(&uri)
+        .arg(path.parent().unwrap_or(path));
+    cmd
+}
+
+/// URI `file://` d'un chemin, encodée (espaces, apostrophes, accents…).
+#[cfg(not(windows))]
+fn file_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(b as char),
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri
+}
+
 /// Envoie à la corbeille (récupérable) plutôt que supprimer définitivement.
 #[tauri::command]
 pub async fn fs_trash(path: String, app: AppHandle) -> Result<()> {
@@ -201,6 +269,16 @@ pub fn paths_exist(paths: Vec<String>, app: AppHandle) -> Vec<bool> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(not(windows))]
+    #[test]
+    fn file_uri_is_encoded() {
+        assert_eq!(
+            file_uri(Path::new("/a b/l'été.md")),
+            "file:///a%20b/l%27%C3%A9t%C3%A9.md"
+        );
+    }
+
     use super::*;
     use crate::platform::Canonicalize;
 

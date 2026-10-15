@@ -10,6 +10,10 @@ import { mentionInClaude } from "../lib/conversations";
 import {
   cancelTreeEdit,
   commitTreeEdit,
+  dragEntry,
+  dragSource,
+  dropTarget,
+  revealInSystem,
   setCursor,
   startCreate,
   startRename,
@@ -168,6 +172,10 @@ function entryMenu(entry: DirEntry): MenuItem[] {
     ...(entry.isDir || !state.git.isRepo
       ? []
       : [{ label: t("history.fileHistoryMenu"), action: () => showFileHistory(entry.path) }]),
+    {
+      label: t(entry.isDir ? "files.menu.openInSystem" : "files.menu.revealInSystem"),
+      action: () => revealInSystem(entry.path),
+    },
     { label: t("common.actions.copyPath"), action: () => copy(entry.path) },
     { label: t("common.actions.copyRelativePath"), action: () => copy(entry.path.slice(root.length + 1)) },
     ...(!state.git.isRepo || entry.ignored
@@ -201,6 +209,8 @@ function Node(props: { entry: DirEntry; depth: number }) {
         classList={{
           active: active(),
           cursor: cursor() === props.entry.path,
+          "drop-target": dropTarget() === props.entry.path,
+          "drag-source": dragSource() === props.entry.path,
           ignored: props.entry.ignored,
           [`git-${change()}`]: !!change(),
         }}
@@ -211,6 +221,7 @@ function Node(props: { entry: DirEntry; depth: number }) {
           else openFile(props.entry.path);
         }}
         onDblClick={() => !props.entry.isDir && focusEditor()}
+        onPointerDown={(e) => dragEntry(e, props.entry)}
         onContextMenu={(e) => {
           setCursor(props.entry.path);
           showContextMenu(e, entryMenu(props.entry));
@@ -307,6 +318,7 @@ export default function FileTree(props: { root: string }) {
   return (
     <div
       class="tree"
+      classList={{ "drop-target": dropTarget() === props.root }}
       tabIndex={0}
       onKeyDown={(e) => onTreeKey(e, e.currentTarget)}
       onContextMenu={(e) =>
@@ -315,6 +327,8 @@ export default function FileTree(props: { root: string }) {
           { label: t("files.menu.newFolder"), action: () => startCreate(props.root, true) },
           "separator",
           { label: t("files.menu.paste"), hint: shortcutLabel("Ctrl+V"), action: () => pasteIn(props.root) },
+          "separator",
+          { label: t("files.menu.openInSystem"), action: () => revealInSystem(props.root) },
         ])
       }
     >

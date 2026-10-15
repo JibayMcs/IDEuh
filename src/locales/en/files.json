@@ -18,7 +18,9 @@
     "paste": "Paste",
     "copyImage": "Copy Image",
     "gitignore": "Ignore in Git (.gitignore)",
-    "gitExclude": "Exclude from Git locally (.git/info/exclude)"
+    "gitExclude": "Exclude from Git locally (.git/info/exclude)",
+    "openInSystem": "Open in file manager",
+    "revealInSystem": "Show in file manager"
   },
   "keys": {
     "delete": "Del"
