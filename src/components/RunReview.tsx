@@ -159,7 +159,7 @@ function RunReviewDialog() {
           </Show>
           <button onClick={() => setOpen(false)}>{t("common.actions.close")}</button>
           <button
-            class="primary"
+            class="success"
             disabled={busy() || run().processing || !integrated().length || !onTarget()}
             onClick={() => void merge()}
           >

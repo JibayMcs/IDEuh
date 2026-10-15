@@ -3,7 +3,7 @@
 // Les opérations passent par la commande git du système (src-tauri/src/git_cli.rs).
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./dialogs";
 import { api, basename, type Hunk, type RebaseOutcome, type RebaseStep } from "./api";
 import { docState } from "./documents";
 import { t } from "./i18n";

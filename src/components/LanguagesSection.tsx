@@ -1,6 +1,6 @@
 import { createResource, For, onMount, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../lib/dialogs";
 import { formatSize, installLanguage, lsp, refreshToolchain, uninstallLanguage } from "../lib/lsp/manager";
 import { t } from "../lib/i18n";
 import { reportError } from "../lib/store";

@@ -1,3 +1,4 @@
+import DialogHost from "./DialogHost";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { listen } from "../lib/events";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -35,6 +36,7 @@ export default function NodeWindow() {
 
   return (
     <div class="node-window">
+      <DialogHost />
       <div class="node-window-bar">
         <span class="tree-dim">{graphs[graph]?.graph.title}</span>
         <span class="spacer" />

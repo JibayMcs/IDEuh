@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { basename, dirname } from "../lib/api";
 import { t } from "../lib/i18n";
 import { showView } from "../lib/layout";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../lib/dialogs";
 import { docState } from "../lib/documents";
 import { notify, reportError, state } from "../lib/store";
 import { openAt, selectedText } from "../lib/tabs";

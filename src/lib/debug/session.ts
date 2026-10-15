@@ -5,7 +5,7 @@
 // qui reçoit points d'arrêt, arrêts et commandes.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { createStore, produce, reconcile } from "solid-js/store";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../dialogs";
 import type { RunConfig } from "../api";
 import { t } from "../i18n";
 import { showView } from "../layout";

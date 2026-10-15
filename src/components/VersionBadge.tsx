@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../lib/dialogs";
 import { createResource, createSignal, onCleanup, Show } from "solid-js";
 import { api, type UpdateInfo } from "../lib/api";
 import { listen } from "../lib/events";

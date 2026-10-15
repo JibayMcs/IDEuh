@@ -116,6 +116,43 @@ button:disabled:hover {
 button.primary:disabled:hover {
   background: var(--accent);
 }
+/* Variantes : action risquée (rouge), réussite ou validation (vert), prudence (orange). */
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: white;
+}
+button.danger:hover {
+  background: color-mix(in srgb, var(--danger) 85%, black);
+}
+button.success {
+  background: var(--git-added);
+  border-color: var(--git-added);
+  color: white;
+}
+button.success:hover {
+  background: color-mix(in srgb, var(--git-added) 85%, black);
+}
+button.warn {
+  background: color-mix(in srgb, var(--warning) 20%, transparent);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+button.warn:hover {
+  background: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+/* Action destructive secondaire (supprimer, abandonner) : contour rouge, sans remplissage. */
+button.danger-btn {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  background: transparent;
+}
+button.danger-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+button:is(.danger, .success):disabled:hover {
+  background: inherit;
+}
 
 kbd {
   font-family: var(--mono);

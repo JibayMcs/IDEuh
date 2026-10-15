@@ -28,7 +28,8 @@
     "retry": "Retry",
     "open": "Open",
     "copyPath": "Copy path",
-    "copyRelativePath": "Copy relative path"
+    "copyRelativePath": "Copy relative path",
+    "ok": "OK"
   },
   "time": {
     "justNow": "just now",

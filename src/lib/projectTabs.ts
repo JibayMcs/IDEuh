@@ -2,7 +2,7 @@
 // (voir tabs.rs). Ici : l'onglet de cette vue, la liste des onglets, et les actions.
 import { createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./dialogs";
 import { t } from "./i18n";
 import { listen } from "./events";
 import { api, type TabsInfo } from "./api";
