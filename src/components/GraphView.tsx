@@ -70,6 +70,7 @@ import {
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
 import { BookmarkPlus, Camera, Check, Network, Pause, Pencil, Play, Scaling, Sparkles, Stop, Trash } from "./Icon";
+import ExecutorSelect from "./ExecutorSelect";
 import ChoiceField from "./ChoiceField";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
@@ -497,6 +498,14 @@ export default function GraphView(props: { id: number }) {
             </div>
           </Show>
           <div class="graph-config">
+            <label class="task-field" title={t("orchestrator.plannerExecutorHint")}>
+              <span>{t("orchestrator.plannerExecutor")}</span>
+              <ExecutorSelect
+                value={config().plannerExecutor ?? "claude"}
+                disabled={!draft()}
+                onChange={(plannerExecutor) => update({ plannerExecutor })}
+              />
+            </label>
             <label class="task-field" title={t("orchestrator.executor.hint")}>
               <span>{t("orchestrator.executor.label")}</span>
               <select

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::{Error, Result};
+use crate::orchestrator::Executor;
 use crate::platform::Slash;
 use crate::watch::Watcher;
 
@@ -297,6 +298,42 @@ impl Default for Tasks {
     }
 }
 
+/// Assistant de chaque rôle : Claude Code, Codex CLI, ou un modèle local servi par Ollama et
+/// piloté par Codex CLI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Assistants {
+    /// Conversations du panneau.
+    pub conversations: Executor,
+    /// Sessions des tâches créées à la main.
+    pub tasks: Executor,
+    /// Planner des nouveaux graphes.
+    pub planner: Executor,
+    /// Agents et nœuds (relecture, exploration) des nouveaux graphes ; chaque graphe et chaque
+    /// nœud peut en changer.
+    pub agents: Executor,
+    /// Relecture des tâches.
+    pub review: Executor,
+    /// Messages de commit générés.
+    pub commit: Executor,
+    /// Modèle de Codex (sessions et appels ponctuels) ; vide = celui de ~/.codex/config.toml.
+    pub codex_model: String,
+}
+
+impl Default for Assistants {
+    fn default() -> Self {
+        Self {
+            conversations: Executor::Claude,
+            tasks: Executor::Claude,
+            planner: Executor::Claude,
+            agents: Executor::Claude,
+            review: Executor::Claude,
+            commit: Executor::Claude,
+            codex_model: String::new(),
+        }
+    }
+}
+
 /// Alertes de bureau.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -339,6 +376,7 @@ pub struct Settings {
     pub editor: Editor,
     pub terminal: Terminal,
     pub claude: Claude,
+    pub assistants: Assistants,
     pub security: Security,
     pub git: Git,
     pub tasks: Tasks,
@@ -586,6 +624,21 @@ bypass_args = [{bypass_args}]
 # revient plus, ni pour les worktrees des tâches. Jamais pour / ni le dossier personnel.
 trust_projects = {trust_projects}
 
+[assistants]
+# Assistant de chaque rôle : "claude" (Claude Code), "codex" (Codex CLI) ou "local" (modèle
+# servi par Ollama, piloté par Codex CLI). conversations = panneau de conversations ;
+# tasks = tâches créées à la main ; planner = Planner des graphes ; agents = agents et nœuds
+# des nouveaux graphes (modifiable par graphe et par nœud) ; review = relecture des tâches ;
+# commit = messages de commit générés
+conversations = "{as_conversations}"
+tasks = "{as_tasks}"
+planner = "{as_planner}"
+agents = "{as_agents}"
+review = "{as_review}"
+commit = "{as_commit}"
+# Modèle de Codex (gpt-5.5…) ; vide = celui de ~/.codex/config.toml
+codex_model = {codex_model}
+
 [security]
 # true = aucune restriction : accès aux fichiers hors du projet, et Claude lancé avec
 # les options claude.bypass_args
@@ -630,8 +683,7 @@ review_model = {review_model}
 # target/ par worktree, vidé à l'ouverture du projet au-delà de build_dir_max_gb Gio (0 = jamais)
 shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
-# Agents des graphes sous Codex ou un modèle local (Ollama) : chemin de Codex CLI, vide =
-# détection automatique
+# Chemin de Codex CLI (assistants "codex" et "local"), vide = détection automatique
 codex_binary = {codex_binary}
 
 [notifications]
@@ -701,6 +753,13 @@ disabled = [{plugins_disabled}]
         args = list(&s.claude.args),
         bypass_args = list(&s.claude.bypass_args),
         trust_projects = s.claude.trust_projects,
+        as_conversations = s.assistants.conversations,
+        as_tasks = s.assistants.tasks,
+        as_planner = s.assistants.planner,
+        as_agents = s.assistants.agents,
+        as_review = s.assistants.review,
+        as_commit = s.assistants.commit,
+        codex_model = q(&s.assistants.codex_model),
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),

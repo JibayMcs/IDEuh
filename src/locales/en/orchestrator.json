@@ -239,7 +239,7 @@
   },
   "executor": {
     "label": "Executor",
-    "hint": "Tool running the agents: Claude Code, Codex CLI (OpenAI models), or a local model served by Ollama and driven by Codex. Explorations, reviews and the Planner stay on Claude.",
+    "hint": "Tool running agents, reviews and explorations: Claude Code, Codex CLI (OpenAI models), or a local model served by Ollama and driven by Codex.",
     "claude": "Claude",
     "codex": "Codex",
     "local": "Local model",
@@ -395,5 +395,7 @@
       "waiting": "Waiting for a slot in the checks queue…",
       "conflict": "Merge conflict in the run branch:"
     }
-  }
+  },
+  "plannerExecutor": "Planner assistant",
+  "plannerExecutorHint": "Who splits the objectives: Claude, Codex or a local model."
 }

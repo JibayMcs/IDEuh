@@ -219,6 +219,7 @@ static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = Laz
 fn run_planner(
     root: &Path,
     settings: &crate::settings::Settings,
+    engine: Executor,
     model: &str,
     prompt: &str,
     graph: Option<i64>,
@@ -229,6 +230,7 @@ fn run_planner(
     PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
     let out = Oneshot {
         what: "Planner",
+        engine,
         model,
         tools: Tools::ReadOnly,
         schema: Some(PLAN_SCHEMA),
@@ -250,6 +252,12 @@ fn run_planner(
 pub struct PlanRequest {
     pub objective: String,
     pub planner_model: Option<String>,
+    /// Assistant du Planner (sinon celui des préférences).
+    #[serde(default)]
+    pub planner_executor: Option<Executor>,
+    /// Exécuteur des agents du graphe (sinon celui des préférences).
+    #[serde(default)]
+    pub executor: Option<Executor>,
     pub max_tasks: Option<u32>,
 }
 
@@ -263,10 +271,17 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
     if let Some(m) = req.planner_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         config.planner_model = m.to_string();
     }
+    if let Some(e) = req.planner_executor {
+        config.planner_executor = e;
+    }
+    if let Some(e) = req.executor {
+        config.executor = e;
+    }
     let max = req.max_tasks.unwrap_or(8).clamp(1, 30);
     let mut plan = run_planner(
         root,
         settings,
+        config.planner_executor,
         &config.planner_model,
         &planner_prompt(root, objective, max, None),
         None,
@@ -313,7 +328,14 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     };
     let max = (current.tasks.len() as u32 + 4).clamp(4, 30);
     let prompt = planner_prompt(root, &graph.objective, max, Some((&current, feedback.trim())));
-    let mut plan = run_planner(root, settings, &graph.config.planner_model, &prompt, Some(id))?;
+    let mut plan = run_planner(
+        root,
+        settings,
+        graph.config.planner_executor,
+        &graph.config.planner_model,
+        &prompt,
+        Some(id),
+    )?;
     let repos = crate::repos::ids(root);
     default_repo(&mut plan.tasks, &repos);
     let errors = validate(&plan, &repos);
@@ -375,5 +397,27 @@ mod tests {
         let p = parse_plan(out).unwrap();
         assert_eq!(p.tasks[0].locks[0].mode, LockMode::Exclusive);
         assert!(p.tasks[0].checks.is_empty() && p.tasks[0].command.is_none());
+    }
+
+    /// Planner sous Codex (réseau, compte) : `cargo test planner_codex_live -- --ignored`.
+    #[test]
+    #[ignore]
+    fn planner_codex_live() {
+        let out = crate::codex_cli::oneshot(
+            &crate::settings::Settings::default(),
+            Executor::Codex,
+            "Planner",
+            None,
+            Some(PLAN_SCHEMA),
+            Duration::from_secs(300),
+            None,
+            &std::env::temp_dir(),
+            "Planifie en deux tâches agent : écrire README.md puis CHANGELOG.md (la seconde dépend de la première). Ne lis aucun fichier.",
+        )
+        .unwrap();
+        let mut plan = parse_plan(&out).unwrap();
+        default_repo(&mut plan.tasks, &[String::new()]);
+        assert_eq!(plan.tasks.len(), 2, "{plan:?}");
+        assert!(validate(&plan, &[String::new()]).is_empty(), "{plan:?}");
     }
 }

@@ -8,6 +8,7 @@ import { ask } from "./dialogs";
 import {
   api,
   type FixRequest,
+  type Executor,
   type Graph,
   type GraphConfig,
   type NodeAction,
@@ -84,12 +85,17 @@ export function openGraph(id: number) {
   void loadGraph(id);
 }
 
-export async function planGraph(objective: string, plannerModel: string, maxTasks: number) {
+export async function planGraph(
+  objective: string,
+  plannerModel: string,
+  maxTasks: number,
+  engines: { plannerExecutor: Executor; executor: Executor },
+) {
   const root = state.project?.root;
   if (!root || planning()) return false;
   setPlanning({ objective, since: Date.now() });
   try {
-    const planned = await api.graphPlan(root, { objective, plannerModel, maxTasks });
+    const planned = await api.graphPlan(root, { objective, plannerModel, maxTasks, ...engines });
     setGraphs(planned.graph.id, planned);
     await refreshGraphs();
     openGraph(planned.graph.id);

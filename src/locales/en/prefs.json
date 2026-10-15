@@ -6,6 +6,7 @@
     "appearance": "Appearance",
     "editor": "Editor",
     "terminal": "Terminal",
+    "assistants": "Assistants",
     "claude": "Claude",
     "security": "Security",
     "git": "Git",
@@ -140,7 +141,7 @@
     "buildDirMaxGb": "Maximum size (GiB)",
     "buildDirMaxGbHint": "Beyond that, the folder is emptied when the project opens and after a run is merged (0 = never).",
     "codexBinary": "Codex CLI",
-    "codexBinaryHint": "For graph agents running on Codex or a local model (Ollama).",
+    "codexBinaryHint": "Path to Codex CLI, for the Codex and local model (Ollama) assistants.",
     "codexBinaryAuto": "auto-detect",
     "agentModel": "Agent model",
     "agentModelHint": "For new graphs: an alias (opus, sonnet, haiku) or a full model ID (claude-opus-5-5…).",
@@ -191,5 +192,23 @@
     "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change.",
     "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events.",
     "permissions": "permissions: {list}"
+  },
+  "assistants": {
+    "all": "Everything on:",
+    "conversations": "Conversations",
+    "conversationsHint": "Assistant for new conversations in the panel (open conversations keep theirs).",
+    "tasks": "Tasks",
+    "tasksHint": "Assistant for tasks created by hand (each task can pick another when created).",
+    "planner": "Planner",
+    "plannerHint": "Splits objectives into a task graph (can be changed for each planning).",
+    "agents": "Graph agents",
+    "agentsHint": "Agents, reviews and explorations of new graphs (can be changed per graph and per node).",
+    "review": "Task review",
+    "reviewHint": "Read-only reviewer after passing checks.",
+    "commit": "Commit messages",
+    "commitHint": "“Generate” button of the Changes panel.",
+    "codexModel": "Codex model",
+    "codexModelHint": "For everything that goes through Codex (gpt-5.5…). Empty: the one from ~/.codex/config.toml.",
+    "codexModelDefault": "the one from ~/.codex/config.toml"
   }
 }

@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use serde_json::Value;
 use tauri::Manager;
@@ -268,24 +267,15 @@ pub(super) fn command(
             cmd
         }
         Executor::Codex | Executor::Local => {
-            if row.executor == Executor::Local {
-                ollama_ready()?;
-            }
             let shared = crate::tasks::storage::shared_target_for(&ctx.root, &ctx.settings.tasks);
-            let mut cmd = Command::new(codex_program(&ctx.settings.tasks.codex_binary)?);
-            cmd.current_dir(cwd);
-            crate::process::child_env(&mut cmd);
-            cmd.arg("exec");
             let resume = row.executor_session.as_deref().filter(|_| started);
+            let model = row
+                .model
+                .clone()
+                .or_else(|| Some(ctx.settings.assistants.codex_model.clone()));
+            let mut cmd = crate::codex_cli::exec_command(&ctx.settings, row.executor, cwd, model.as_deref())?;
             if let Some(session) = resume {
                 cmd.args(["resume", session]);
-            }
-            cmd.args(["--json", "--skip-git-repo-check"]);
-            if let Some(model) = row.model.as_deref() {
-                cmd.args(["-m", model]);
-            }
-            if row.executor == Executor::Local {
-                cmd.args(["-c", "model_provider=\"ollama\""]);
             }
             if row.autonomy == crate::tasks::Autonomy::Bypass {
                 cmd.arg("--dangerously-bypass-approvals-and-sandbox");
@@ -320,38 +310,6 @@ pub(super) fn command(
         cmd.env(k, v);
     }
     Ok(cmd)
-}
-
-/// Codex CLI : chemin des réglages, sinon recherché dans le PATH et les dossiers d'outils.
-fn codex_program(configured: &str) -> Result<std::path::PathBuf> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        return Ok(configured.into());
-    }
-    crate::tasks::find_in_path("codex").ok_or_else(|| {
-        Error::msg(
-            "Codex CLI introuvable : installez-le (npm install -g @openai/codex) ou indiquez son \
-             chemin dans Préférences > Tâches",
-        )
-    })
-}
-
-/// Serveur Ollama joignable (adresse de `OLLAMA_HOST`, sinon locale par défaut).
-fn ollama_ready() -> Result<()> {
-    let host = std::env::var("OLLAMA_HOST").unwrap_or_default();
-    let host = host.trim().trim_start_matches("http://");
-    let addr = if host.is_empty() { "127.0.0.1:11434" } else { host };
-    let reachable = std::net::ToSocketAddrs::to_socket_addrs(addr)
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok());
-    if reachable {
-        Ok(())
-    } else {
-        Err(Error::msg(format!(
-            "Ollama ne répond pas ({addr}) : lancez « ollama serve » (ou le service ollama), puis relancez le nœud"
-        )))
-    }
 }
 
 #[cfg(test)]

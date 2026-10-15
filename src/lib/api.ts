@@ -366,6 +366,8 @@ export interface GraphConfig {
   /** Pause automatique à ce pourcentage d'une limite du quota (0 = jamais). */
   pauseAt: number;
   executor: Executor;
+  /** Assistant du Planner (replanification). */
+  plannerExecutor: Executor;
 }
 
 export interface Graph {
@@ -841,8 +843,16 @@ export const api = {
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),
   runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),
-  graphPlan: (root: string, request: { objective: string; plannerModel: string | null; maxTasks: number | null }) =>
-    invoke<Planned>("graph_plan", { root, request }),
+  graphPlan: (
+    root: string,
+    request: {
+      objective: string;
+      plannerModel: string | null;
+      plannerExecutor: Executor;
+      executor: Executor;
+      maxTasks: number | null;
+    },
+  ) => invoke<Planned>("graph_plan", { root, request }),
   graphReplan: (root: string, id: number, feedback: string) => invoke<Planned>("graph_replan", { root, id, feedback }),
   graphPlanCancel: (root: string) => invoke<void>("graph_plan_cancel", { root }),
   graphList: (root: string) => invoke<GraphSummary[]>("graph_list", { root }),

@@ -169,7 +169,15 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = format!("graphe-{}-{}", ctx.graph, node.id);
     let turn = crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id));
-    let mut review = crate::reviewer::run_reviewer(cwd, &input, &model, &ctx.settings, &key, (&ctx.root, turn))?;
+    let mut review = crate::reviewer::run_reviewer(
+        cwd,
+        &input,
+        node.executor_in(&graph.config),
+        &model,
+        &ctx.settings,
+        &key,
+        (&ctx.root, turn),
+    )?;
     // Un point écarté qui revient à l'identique ne bloque plus.
     review
         .findings
@@ -230,6 +238,7 @@ complet, pas de spéculation.
     ctx.activity(&node.id, "exploration".into());
     let out = crate::claude_cli::Oneshot {
         what: "exploration",
+        engine: node.executor_in(&graph.config),
         model: &model,
         tools: crate::claude_cli::Tools::ReadOnly,
         schema: Some(""),

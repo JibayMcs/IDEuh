@@ -878,7 +878,8 @@ pub async fn git_generate_message(
         }
 
         let out = crate::claude_cli::Oneshot {
-            what: "claude",
+            what: "message de commit",
+            engine: settings.assistants.commit,
             model: settings.git.commit_model.trim(),
             tools: crate::claude_cli::Tools::None,
             schema: None,

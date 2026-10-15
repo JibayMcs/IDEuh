@@ -102,10 +102,12 @@ pub enum Tools {
 }
 
 /// Appel `claude -p` sans session, sans MCP ni réglages utilisateur : consigne sur stdin,
-/// réponse sur stdout (texte brut, ou JSON avec `schema` pour une sortie structurée).
+/// réponse sur stdout (texte brut, ou JSON avec `schema` pour une sortie structurée). Avec un
+/// autre assistant (`engine`), `codex exec` répond au même format (codex_cli.rs).
 pub struct Oneshot<'a> {
     /// Nom de l'appel dans les messages d'erreur (« Planner », « relecture »…).
     pub what: &'a str,
+    pub engine: crate::orchestrator::Executor,
     pub model: &'a str,
     pub tools: Tools,
     /// `Some` : `--output-format json`, avec `--json-schema` si non vide.
@@ -119,6 +121,46 @@ pub struct Oneshot<'a> {
 impl Oneshot<'_> {
     /// Lance l'appel dans `cwd` et rend la sortie standard.
     pub fn run(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        use crate::orchestrator::Executor;
+        let model = crate::orchestrator::model_for(self.engine, self.model, &settings.assistants.codex_model);
+        let started = crate::turns::now_ms();
+        let out = if self.engine == Executor::Claude {
+            self.run_claude(settings, cwd, prompt)
+        } else {
+            crate::codex_cli::oneshot(
+                settings,
+                self.engine,
+                self.what,
+                model.as_deref(),
+                self.schema,
+                self.timeout,
+                self.cancel,
+                cwd,
+                prompt,
+            )
+        };
+        if let Some((root, kind, turn)) = &self.record {
+            use crate::turns::{Outcome, Usage};
+            let (outcome, usage) = match &out {
+                Ok(stdout) => {
+                    let failed = self.schema.is_some() && json_reply(stdout, self.what).is_err();
+                    let outcome = if failed { Outcome::Error } else { Outcome::Done };
+                    (outcome, Usage::from_claude_reply(stdout))
+                }
+                Err(e) if e.to_string() == "annulé" => (Outcome::Cancelled, Usage::default()),
+                Err(_) => (Outcome::Error, Usage::default()),
+            };
+            let turn = crate::turns::Turn {
+                executor: self.engine.as_str().into(),
+                model: model.or_else(|| turn.model.clone().filter(|_| self.engine == Executor::Claude)),
+                ..turn.clone()
+            };
+            crate::turns::record(root, *kind, &turn, started, outcome, &usage);
+        }
+        out
+    }
+
+    fn run_claude(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
         crate::conversations::claude_program(&settings.claude.binary)?;
         let mut cmd = claude_command(&settings.claude.binary, cwd);
         cmd.args(["-p", "--model", self.model]);
@@ -141,22 +183,7 @@ impl Oneshot<'_> {
         if let Some(cancel) = self.cancel {
             run = run.cancel(cancel);
         }
-        let started = crate::turns::now_ms();
-        let out = run.exec(cmd).map(|o| o.stdout);
-        if let Some((root, kind, turn)) = &self.record {
-            use crate::turns::{Outcome, Usage};
-            let (outcome, usage) = match &out {
-                Ok(stdout) => {
-                    let failed = json_reply(stdout, self.what).is_err();
-                    let outcome = if failed { Outcome::Error } else { Outcome::Done };
-                    (outcome, Usage::from_claude_reply(stdout))
-                }
-                Err(e) if e.to_string() == "annulé" => (Outcome::Cancelled, Usage::default()),
-                Err(_) => (Outcome::Error, Usage::default()),
-            };
-            crate::turns::record(root, *kind, turn, started, outcome, &usage);
-        }
-        out
+        run.exec(cmd).map(|o| o.stdout)
     }
 }
 

@@ -193,12 +193,12 @@ pub fn validate(plan: &Plan, repos: &[String]) -> Vec<String> {
     errors
 }
 
-/// Projet à un seul dépôt, dans un sous-dossier : les nœuds sans dépôt y travaillent.
+/// Projet à un seul dépôt : tous les nœuds y travaillent (y compris quand ce dépôt est dans un
+/// sous-dossier, ou quand le Planner a rempli `repo` sans objet, ce que la sortie stricte de
+/// Codex l'oblige à faire).
 pub(crate) fn default_repo(tasks: &mut [PlannedTask], repos: &[String]) {
-    if let [only] = repos
-        && !only.is_empty()
-    {
-        for t in tasks.iter_mut().filter(|t| t.repo.is_empty()) {
+    if let [only] = repos {
+        for t in tasks.iter_mut() {
             t.repo = only.clone();
         }
     }
@@ -273,6 +273,19 @@ crate::sql_enum::sql_enum! {
 /// Alias de modèles de Claude : sans objet pour un autre exécuteur.
 const CLAUDE_ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
+/// Modèle à passer à `executor` ; `None` : celui par défaut de l'exécuteur (un modèle de Claude
+/// ne veut rien dire pour Codex ou un modèle local, qui prennent alors `codex_model`).
+pub fn model_for(executor: Executor, model: &str, codex_model: &str) -> Option<String> {
+    let model = model.trim();
+    let claude = CLAUDE_ALIASES.contains(&model) || model.starts_with("claude-");
+    match executor {
+        _ if model.is_empty() && executor == Executor::Claude => None,
+        Executor::Claude => Some(model.to_string()),
+        _ if model.is_empty() || claude => Some(codex_model.trim().to_string()).filter(|m| !m.is_empty()),
+        _ => Some(model.to_string()),
+    }
+}
+
 /// Réglages d'exécution, choisis sur l'écran d'approbation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -287,6 +300,8 @@ pub struct GraphConfig {
     pub pause_at: u32,
     /// Exécuteur des agents (chaque tâche peut le remplacer).
     pub executor: Executor,
+    /// Assistant du Planner (replanification).
+    pub planner_executor: Executor,
 }
 
 impl GraphConfig {
@@ -306,6 +321,8 @@ impl GraphConfig {
                 agent_model: pick(&s.tasks.agent_model, &d.agent_model),
                 planner_model: pick(&s.tasks.planner_model, &d.planner_model),
                 autonomy: s.tasks.autonomy,
+                executor: s.assistants.agents,
+                planner_executor: s.assistants.planner,
                 ..d
             };
         }
@@ -322,6 +339,7 @@ impl Default for GraphConfig {
             autonomy: Autonomy::Auto,
             pause_at: 90,
             executor: Executor::Claude,
+            planner_executor: Executor::Claude,
         }
     }
 }

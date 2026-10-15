@@ -1,6 +1,7 @@
 mod alerts;
 mod claude_cli;
 mod clipboard;
+mod codex_cli;
 mod conversations;
 mod dap;
 mod dotnet;

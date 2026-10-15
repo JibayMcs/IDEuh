@@ -321,7 +321,15 @@ pub fn review(
     let input = prompt(&task, &diff, truncated, &gates, &rules(cwd));
     let model = settings.tasks.review_model.trim().to_string();
     let turn = crate::turns::Turn::claude(&model).task(id);
-    let review = run_reviewer(cwd, &input, &model, settings, id, (root, turn))?;
+    let review = run_reviewer(
+        cwd,
+        &input,
+        settings.assistants.review,
+        &model,
+        settings,
+        id,
+        (root, turn),
+    )?;
 
     db.execute(
         "INSERT INTO reviews (task_id, at, fingerprint, model, review) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -362,6 +370,7 @@ pub fn review(
 pub fn run_reviewer(
     cwd: &Path,
     input: &str,
+    engine: crate::orchestrator::Executor,
     model: &str,
     settings: &crate::settings::Settings,
     key: &str,
@@ -371,6 +380,7 @@ pub fn run_reviewer(
     RUNNING.lock().unwrap().insert(key.to_string(), cancel.clone());
     let out = Oneshot {
         what: "relecture",
+        engine,
         model,
         tools: Tools::ReadOnly,
         schema: Some(SCHEMA),

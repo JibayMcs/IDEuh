@@ -1,4 +1,6 @@
-import { CLAUDE_MODELS } from "../lib/api";
+import { modelSuggestions, type Executor } from "../lib/api";
+import { settings } from "../lib/settings";
+import ExecutorSelect from "./ExecutorSelect";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../lib/i18n";
 import {
@@ -24,16 +26,22 @@ const PLANNER_KEY = "ideuh.plannerModel";
 function Dialog() {
   void refreshTemplates();
   const [objective, setObjective] = createSignal("");
-  const [model, setModel] = createSignal(localStorage.getItem(PLANNER_KEY) ?? "opus");
+  const [model, setModel] = createSignal(
+    settings.assistants.planner === "claude" ? (localStorage.getItem(PLANNER_KEY) ?? "opus") : "",
+  );
   const [maxTasks, setMaxTasks] = createSignal(8);
+  // Assistants du Planner et des agents : ceux des préférences, modifiables pour ce graphe.
+  const [plannerExecutor, setPlannerExecutor] = createSignal<Executor>(settings.assistants.planner);
+  const [executor, setExecutor] = createSignal<Executor>(settings.assistants.agents);
   const [now, setNow] = createSignal(Date.now());
   const timer = window.setInterval(() => setNow(Date.now()), 1000);
   onCleanup(() => clearInterval(timer));
 
   const submit = async () => {
     if (!objective().trim() || planning()) return;
-    localStorage.setItem(PLANNER_KEY, model());
-    if (await planGraph(objective().trim(), model().trim() || "opus", maxTasks())) closeOrchestrate();
+    if (plannerExecutor() === "claude") localStorage.setItem(PLANNER_KEY, model());
+    const engines = { plannerExecutor: plannerExecutor(), executor: executor() };
+    if (await planGraph(objective().trim(), model().trim(), maxTasks(), engines)) closeOrchestrate();
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") closeOrchestrate();
@@ -68,9 +76,29 @@ function Dialog() {
             }}
           />
           <div class="task-form-row">
+            <label class="task-field" title={t("orchestrator.plannerExecutorHint")}>
+              <span>{t("orchestrator.plannerExecutor")}</span>
+              <ExecutorSelect
+                value={plannerExecutor()}
+                onChange={(e) => {
+                  setPlannerExecutor(e);
+                  // Un modèle de Claude ne veut rien dire pour Codex : celui de Codex par défaut.
+                  setModel(e === "claude" ? (localStorage.getItem(PLANNER_KEY) ?? "opus") : "");
+                }}
+              />
+            </label>
             <label class="task-field" title={t("orchestrator.plannerHint")}>
               <span>{t("orchestrator.planner")}</span>
-              <ChoiceField value={model()} options={CLAUDE_MODELS} onChange={setModel} />
+              <ChoiceField
+                value={model()}
+                options={modelSuggestions(plannerExecutor())}
+                empty={plannerExecutor() === "claude" ? undefined : t("orchestrator.executor.defaultModel")}
+                onChange={setModel}
+              />
+            </label>
+            <label class="task-field" title={t("orchestrator.executor.hint")}>
+              <span>{t("orchestrator.executor.label")}</span>
+              <ExecutorSelect value={executor()} onChange={setExecutor} />
             </label>
             <label class="task-field">
               <span>{t("orchestrator.maxTasks")}</span>

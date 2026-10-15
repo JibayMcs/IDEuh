@@ -5,6 +5,7 @@ import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "./events";
+import type { Executor } from "./api";
 
 export type ThemeSetting = "dark" | "light" | "system";
 /** « auto » = langue du système. */
@@ -30,6 +31,17 @@ export interface Settings {
   terminal: { fontSize: number; shell: string; webglRenderer: boolean; scrollback: number };
   /** Options de lancement de Claude : une option (et sa valeur) par entrée. */
   claude: { binary: string; args: string[]; bypassArgs: string[]; trustProjects: boolean };
+  /** Assistant de chaque rôle : Claude Code, Codex CLI ou un modèle local (Ollama, via Codex). */
+  assistants: {
+    conversations: Executor;
+    tasks: Executor;
+    planner: Executor;
+    agents: Executor;
+    review: Executor;
+    commit: Executor;
+    /** Modèle de Codex ; vide = celui de ~/.codex/config.toml. */
+    codexModel: string;
+  };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   /** Raccourcis personnalisés : identifiant de commande → combinaison(s), "" = désactivé. */
@@ -101,6 +113,15 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   },
   terminal: { fontSize: 13, shell: "", webglRenderer: false, scrollback: 10000 },
   claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS], trustProjects: true },
+  assistants: {
+    conversations: "claude",
+    tasks: "claude",
+    planner: "claude",
+    agents: "claude",
+    review: "claude",
+    commit: "claude",
+    codexModel: "",
+  },
   lsp: {},
   keys: {},
   plugins: { disabled: [] },

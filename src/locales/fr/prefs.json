@@ -6,6 +6,7 @@
     "appearance": "Apparence",
     "editor": "Éditeur",
     "terminal": "Terminal",
+    "assistants": "Assistants",
     "claude": "Claude",
     "security": "Sécurité",
     "git": "Git",
@@ -140,7 +141,7 @@
     "buildDirMaxGb": "Taille maximale (Gio)",
     "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
     "codexBinary": "Codex CLI",
-    "codexBinaryHint": "Pour les agents de graphe sous Codex ou un modèle local (Ollama).",
+    "codexBinaryHint": "Chemin de Codex CLI, pour les assistants Codex et modèle local (Ollama).",
     "codexBinaryAuto": "détection automatique",
     "agentModel": "Modèle des agents",
     "agentModelHint": "Pour les nouveaux graphes : un alias (opus, sonnet, haiku) ou un identifiant complet (claude-opus-5-5…).",
@@ -191,5 +192,23 @@
     "intro": "Une extension est un dossier de {dir} contenant plugin.json (nom, permissions, panneau) et main.js ; le script appelle l'objet global ideuh. Rechargez après une modification.",
     "security": "Chaque extension s'exécute isolée (iframe sans accès à Tauri ni au reste de l'interface) et n'agit que par l'API ideuh, selon ses permissions : editor, fs (lecture des fichiers du projet), terminal, events.",
     "permissions": "permissions : {list}"
+  },
+  "assistants": {
+    "all": "Tout sur :",
+    "conversations": "Conversations",
+    "conversationsHint": "Assistant des nouvelles conversations du panneau (les conversations ouvertes gardent le leur).",
+    "tasks": "Tâches",
+    "tasksHint": "Assistant des tâches créées à la main (chaque tâche peut en changer à sa création).",
+    "planner": "Planner",
+    "plannerHint": "Découpe les objectifs en graphe de tâches (modifiable à chaque planification).",
+    "agents": "Agents des graphes",
+    "agentsHint": "Agents, relectures et explorations des nouveaux graphes (modifiable par graphe et par nœud).",
+    "review": "Relecture des tâches",
+    "reviewHint": "Relecteur en lecture seule après des vérifications réussies.",
+    "commit": "Messages de commit",
+    "commitHint": "Bouton « Générer » du panneau Modifications.",
+    "codexModel": "Modèle de Codex",
+    "codexModelHint": "Pour tout ce qui passe par Codex (gpt-5.5…). Vide : celui de ~/.codex/config.toml.",
+    "codexModelDefault": "celui de ~/.codex/config.toml"
   }
 }

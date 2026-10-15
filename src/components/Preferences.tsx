@@ -27,6 +27,10 @@ import { openFile } from "../lib/tabs";
 import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
 import { Close } from "./Icon";
+import ExecutorSelect from "./ExecutorSelect";
+
+/** Rôles dont l'assistant se choisit (Préférences > Assistants). */
+const ASSISTANT_ROLES = ["conversations", "tasks", "planner", "agents", "review", "commit"] as const;
 import ChoiceField from "./ChoiceField";
 
 const [open, setOpen] = createSignal(false);
@@ -248,6 +252,7 @@ function PreferencesDialog() {
     "appearance",
     "editor",
     "terminal",
+    "assistants",
     "claude",
     "security",
     "git",
@@ -412,6 +417,48 @@ function PreferencesDialog() {
                   type="checkbox"
                   checked={draft.terminal.webglRenderer}
                   onChange={(e) => setDraft("terminal", "webglRenderer", e.currentTarget.checked)}
+                />
+              </Row>
+            </Show>
+
+            <Show when={section() === "assistants"}>
+              <div class="pref-block assistants-all">
+                <span>{t("prefs.assistants.all")}</span>
+                <For each={["claude", "codex"] as const}>
+                  {(x) => (
+                    <button onClick={() => ASSISTANT_ROLES.forEach((role) => setDraft("assistants", role, x))}>
+                      {t(`orchestrator.executor.${x}`)}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <For each={ASSISTANT_ROLES}>
+                {(role) => (
+                  <Row label={t(`prefs.assistants.${role}`)} hint={t(`prefs.assistants.${role}Hint`)}>
+                    <ExecutorSelect
+                      value={draft.assistants[role]}
+                      noLocal={role === "conversations" || role === "tasks"}
+                      onChange={(v) => setDraft("assistants", role, v)}
+                    />
+                  </Row>
+                )}
+              </For>
+              <Row label={t("prefs.assistants.codexModel")} hint={t("prefs.assistants.codexModelHint")}>
+                <input
+                  type="text"
+                  class="mono"
+                  value={draft.assistants.codexModel}
+                  placeholder={t("prefs.assistants.codexModelDefault")}
+                  onInput={(e) => setDraft("assistants", "codexModel", e.currentTarget.value)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.codexBinary")} hint={t("prefs.tasks.codexBinaryHint")}>
+                <input
+                  type="text"
+                  class="mono"
+                  value={draft.tasks.codexBinary}
+                  placeholder={t("prefs.tasks.codexBinaryAuto")}
+                  onInput={(e) => setDraft("tasks", "codexBinary", e.currentTarget.value)}
                 />
               </Row>
             </Show>
@@ -639,15 +686,6 @@ function PreferencesDialog() {
                   value={draft.tasks.buildDirMaxGb}
                   disabled={!draft.tasks.sharedBuildDir}
                   onInput={(e) => setDraft("tasks", "buildDirMaxGb", num(e.currentTarget.value, 20))}
-                />
-              </Row>
-              <Row label={t("prefs.tasks.codexBinary")} hint={t("prefs.tasks.codexBinaryHint")}>
-                <input
-                  type="text"
-                  class="mono"
-                  value={draft.tasks.codexBinary}
-                  placeholder={t("prefs.tasks.codexBinaryAuto")}
-                  onInput={(e) => setDraft("tasks", "codexBinary", e.currentTarget.value)}
                 />
               </Row>
               <Show when={state.project}>
