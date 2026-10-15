@@ -116,29 +116,30 @@ button:disabled:hover {
 button.primary:disabled:hover {
   background: var(--accent);
 }
-/* Variantes : action risquée (rouge), réussite ou validation (vert), prudence (orange). */
-button.danger {
+/* Variantes des boutons texte (les boutons-icônes gardent leur propre style) : action risquée
+   (rouge), réussite ou validation (vert), prudence (orange). */
+button.danger:not(.icon-btn) {
   background: var(--danger);
   border-color: var(--danger);
   color: white;
 }
-button.danger:hover {
+button.danger:not(.icon-btn):hover {
   background: color-mix(in srgb, var(--danger) 85%, black);
 }
-button.success {
+button.success:not(.icon-btn) {
   background: var(--git-added);
   border-color: var(--git-added);
   color: white;
 }
-button.success:hover {
+button.success:not(.icon-btn):hover {
   background: color-mix(in srgb, var(--git-added) 85%, black);
 }
-button.warn {
+button.warn:not(.icon-btn) {
   background: color-mix(in srgb, var(--warning) 20%, transparent);
   border-color: var(--warning);
   color: var(--warning);
 }
-button.warn:hover {
+button.warn:not(.icon-btn):hover {
   background: color-mix(in srgb, var(--warning) 32%, transparent);
 }
 /* Action destructive secondaire (supprimer, abandonner) : contour rouge, sans remplissage. */
@@ -150,7 +151,7 @@ button.danger-btn {
 button.danger-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
 }
-button:is(.danger, .success):disabled:hover {
+button:is(.danger, .success):not(.icon-btn):disabled:hover {
   background: inherit;
 }
 
