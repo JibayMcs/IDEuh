@@ -9,6 +9,7 @@ const node = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({
   title: `Nœud ${id}`,
   goal: "faire",
   kind: "agent",
+  repo: "",
   command: null,
   depends: [],
   paths: [],
@@ -49,7 +50,7 @@ const planned = (id: number, nodes: GraphNode[], status: Graph["status"] = "draf
     message: null,
     nodes,
     dismissed: [],
-    landing: null,
+    landings: [],
   },
   errors: [],
 });
@@ -136,7 +137,8 @@ describe("exécution", () => {
       graph_get: () => planned(5, [node("t1", { state: "running" })], "running"),
       graph_list: () => [{ id: 5, title: "G", status: "running", createdAt: 0, nodes: 1, merged: 0 }],
       task_list: () => [],
-      run_status: () => null,
+      run_list: () => [],
+      repo_list: () => [],
     });
     emit("graph:changed", { graphId: 5 });
     emit("graph:changed", { graphId: 5 });

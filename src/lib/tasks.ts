@@ -7,14 +7,23 @@ import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { ask } from "./dialogs";
-import { ACTIVE_STATES, api, type AlertKind, type Autonomy, type NewTask, type RunItem, type TaskInfo } from "./api";
+import {
+  ACTIVE_STATES,
+  api,
+  type AlertKind,
+  type Autonomy,
+  type NewTask,
+  type RepoRef,
+  type RunItem,
+  type TaskInfo,
+} from "./api";
 import { claudeStatus, isIdleReminder, submitToClaude } from "./claude";
 import { closeClaude, conversationTitle, openClaude, ownsSession } from "./conversations";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
 import { addTerminal, closeTerminal, refreshGit } from "./project";
 import { settings } from "./settings";
-import { notify, reportError, setState, state, tabId } from "./store";
+import { multiRepo, notify, reportError, setState, state, tabId } from "./store";
 import { openFile } from "./tabs";
 import { isMainWindow } from "./windowRole";
 
@@ -23,17 +32,74 @@ let loaded: Promise<void> | null = null;
 export async function refreshTasks() {
   const root = state.project?.root;
   if (!root) return;
-  const run = Promise.all([api.taskList(root), api.runStatus(root)]).then(
-    ([list, info]) => {
+  const run = Promise.all([api.taskList(root), api.runList(root), api.repoList(root)]).then(
+    ([list, runs, repos]) => {
       if (state.project?.root !== root) return;
       setState("tasks", reconcile(list, { key: "id" }));
-      setState("run", info ? reconcile(info, { key: "taskId" }) : null);
+      setState("runs", reconcile(runs, { key: "repo" }));
+      setRepos(repos);
     },
     (e) => reportError(e),
   );
   loaded = run;
   return run;
 }
+
+const repoKey = (root: string) => `ideuh.activeRepo:${root}`;
+
+/** Dépôts du projet ; le dépôt choisi pour le panneau Git reste valide (sinon : la racine si
+ *  c'en est un, sinon le premier). */
+function setRepos(repos: RepoRef[]) {
+  setState("repos", reconcile(repos, { key: "id" }));
+  const root = state.project?.root;
+  if (!root || repos.some((r) => r.id === state.activeRepo)) return;
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(repoKey(root));
+  } catch {
+    // Stockage indisponible : choix par défaut.
+  }
+  const next = repos.find((r) => r.id === saved) ?? repos.find((r) => r.id === "") ?? repos[0];
+  if (next && next.id !== state.activeRepo) {
+    setState("activeRepo", next.id);
+    void refreshGit();
+  }
+}
+
+/** Dépôts du projet, à l'ouverture (avant le premier état Git). */
+export async function refreshRepos() {
+  const root = state.project?.root;
+  if (!root) return;
+  const repos = await api.repoList(root).catch(() => []);
+  if (state.project?.root === root) setRepos(repos);
+}
+
+/** Change le dépôt du panneau Git (choix gardé par projet). */
+export function selectRepo(repo: string) {
+  const root = state.project?.root;
+  if (!root || state.activeRepo === repo) return;
+  if (state.focusTask) focusTask(null);
+  setState("activeRepo", repo);
+  try {
+    localStorage.setItem(repoKey(root), repo);
+  } catch {
+    // Stockage indisponible : choix pour cette session seulement.
+  }
+  void refreshGit();
+}
+
+/** Branche courante d'un dépôt du projet. */
+export const branchOf = (repo: string) =>
+  repo === state.activeRepo && !state.focusTask ? state.git.branch : state.repos.find((r) => r.id === repo)?.branch;
+
+/** Run ouvert d'un dépôt. */
+export const runOf = (repo: string) => state.runs.find((r) => r.repo === repo);
+
+/** Nom d'un dépôt pour l'interface. */
+export const repoLabel = (repo: string) => repo || (state.project?.name ?? ".");
+
+/** Préfixe « dépôt : » quand le projet en a plusieurs, rien sinon. */
+export const multiRepoLabel = (repo: string) => (multiRepo() ? `${repoLabel(repo)} : ` : "");
 
 /** Liste des tâches chargée (les sessions restaurées en ont besoin pour se lancer). */
 export function tasksLoaded(): Promise<void> {
@@ -42,7 +108,7 @@ export function tasksLoaded(): Promise<void> {
 
 export function resetTasks() {
   loaded = null;
-  setState({ tasks: [], run: null });
+  setState({ tasks: [], runs: [], repos: [], activeRepo: "" });
 }
 
 let timer: number | undefined;
@@ -411,7 +477,13 @@ export async function sendReview(task: TaskInfo) {
 listen("tasks:queue", () => scheduleTasksRefresh(150));
 
 /** Place de la tâche dans le run ouvert, s'il y en a une. */
-export const runItemOf = (taskId: string): RunItem | undefined => state.run?.items.find((i) => i.taskId === taskId);
+export const runItemOf = (taskId: string): RunItem | undefined => {
+  for (const run of state.runs) {
+    const item = run.items.find((i) => i.taskId === taskId);
+    if (item) return item;
+  }
+  return undefined;
+};
 
 /** Met la tâche dans la file : fusion dans `ideuh/run-N`, gates sur l'état intégré. */
 export async function enqueueTask(task: TaskInfo) {
@@ -457,18 +529,22 @@ export const cancelRun = () => state.project && void api.runCancel(state.project
 export const resumeRun = () => state.project && void api.runResume(state.project.root).catch(reportError);
 
 /** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. */
-export const mergeRun = async (cleanup: boolean) => (await mergeRunResult(cleanup)).ok;
+export const mergeRun = async (repo: string, cleanup: boolean) => (await mergeRunResult(repo, cleanup)).ok;
 
 /** Fusion du run, avec ce qu'il en est (rendu à Claude quand il l'a demandée par le MCP). */
-export async function mergeRunResult(cleanup: boolean): Promise<{ ok: boolean; message: string }> {
+export async function mergeRunResult(repo: string, cleanup: boolean): Promise<{ ok: boolean; message: string }> {
   const root = state.project?.root;
-  if (!root) return { ok: false, message: "" };
+  const run = runOf(repo);
+  if (!root || !run) return { ok: false, message: "" };
   try {
     if (cleanup)
-      for (const task of state.tasks.filter((x) => runItemOf(x.id)?.status === "integrated")) closeTaskViews(task);
+      for (const task of state.tasks.filter((x) =>
+        run.items.some((i) => i.taskId === x.id && i.status === "integrated"),
+      ))
+        closeTaskViews(task);
     // Onglets ouverts sur le worktree du run, qui disparaît.
-    setState("tabs", (tabs) => tabs.filter((x) => !x.wt));
-    let outcome = await api.runMerge(root, cleanup);
+    setState("tabs", (tabs) => tabs.filter((x) => x.wt !== run.worktree));
+    let outcome = await api.runMerge(root, repo, cleanup);
     if (outcome.kind === "localChanges") {
       const files = outcome.files;
       const ok = await ask(t("tasks.run.localChanges", { count: files.length, files: files.slice(0, 10).join("\n") }), {
@@ -478,7 +554,7 @@ export async function mergeRunResult(cleanup: boolean): Promise<{ ok: boolean; m
         cancelLabel: t("common.actions.cancel"),
       });
       if (!ok) return { ok: false, message: "" };
-      outcome = await api.runMerge(root, cleanup, true);
+      outcome = await api.runMerge(root, repo, cleanup, true);
     }
     let message = "";
     if (outcome.kind === "conflicts") {
@@ -498,9 +574,9 @@ export async function mergeRunResult(cleanup: boolean): Promise<{ ok: boolean; m
   }
 }
 
-export async function abandonRun() {
+export async function abandonRun(repo: string) {
   const root = state.project?.root;
-  const run = state.run;
+  const run = runOf(repo);
   if (!root || !run) return;
   const ok = await ask(t("tasks.run.abandonConfirm", { branch: run.branch }), {
     title: t("tasks.run.title"),
@@ -509,14 +585,14 @@ export async function abandonRun() {
     cancelLabel: t("common.actions.cancel"),
   });
   if (!ok) return;
-  await api.runAbandon(root).catch(reportError);
+  await api.runAbandon(root, repo).catch(reportError);
   await refreshTasks();
 }
 
 /** Run déjà fusionné hors d'IDEuh (sans que ce soit détectable) : clos comme fusionné. */
-export async function markRunMerged() {
+export async function markRunMerged(repo: string) {
   const root = state.project?.root;
-  const run = state.run;
+  const run = runOf(repo);
   if (!root || !run) return;
   const ok = await ask(t("tasks.run.markMergedConfirm", { branch: run.branch, target: run.target }), {
     title: t("tasks.run.title"),
@@ -524,13 +600,13 @@ export async function markRunMerged() {
     cancelLabel: t("common.actions.cancel"),
   });
   if (!ok) return;
-  await api.runMarkMerged(root).catch(reportError);
+  await api.runMarkMerged(root, repo).catch(reportError);
   await refreshTasks();
 }
 
 /** Diff d'un fichier du run : base du run / worktree du run. */
-export function openRunDiff(path: string, oldPath?: string | null) {
-  const run = state.run;
+export function openRunDiff(repo: string, path: string, oldPath?: string | null) {
+  const run = runOf(repo);
   if (!run) return;
   revealEditor();
   const id = tabId("task", path);

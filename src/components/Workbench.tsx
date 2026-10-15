@@ -4,7 +4,7 @@ import { resizePanel, showView, toggleView, zoneShown } from "../lib/layout";
 import { addTerminal, pickProject } from "../lib/project";
 import { openOrchestrate } from "../lib/orchestrator";
 import { capturingKeys, commandFor, comboOf, KEY_COMMANDS, type CommandId } from "../lib/keymap";
-import { state } from "../lib/store";
+import { hasRepos, state } from "../lib/store";
 import { closeTab, saveActive } from "../lib/tabs";
 import { openCommandPalette } from "./CommandPalette";
 import { createViewBodies, DockProvider, Zone } from "./Dock";
@@ -35,7 +35,7 @@ const ACTIONS: Record<CommandId, () => void> = {
   "file.save": () => void saveActive(),
   "tab.close": () => state.activeTab && void closeTab(state.activeTab),
   "project.open": () => void pickProject(),
-  "orchestrator.open": () => state.git.isRepo && openOrchestrate(),
+  "orchestrator.open": () => hasRepos() && openOrchestrate(),
 };
 
 /** Raccourcis globaux. Certains ne s'appliquent pas dans un terminal (Ctrl+S, Ctrl+W… y ont un sens). */

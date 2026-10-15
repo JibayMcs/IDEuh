@@ -4,7 +4,7 @@ import { Portal } from "solid-js/web";
 import { api, type TaskInfo } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
 import { t } from "../lib/i18n";
-import { shortcutLabel, state } from "../lib/store";
+import { hasRepos, shortcutLabel, state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
 import { settings } from "../lib/settings";
 import {
@@ -343,7 +343,7 @@ function TaskCard(props: { task: TaskInfo }) {
 
 /** Panneau Tâches : agents Claude en parallèle, chacun dans sa branche et son worktree. */
 export function TasksBody() {
-  const repo = () => state.git.isRepo;
+  const repo = () => hasRepos();
   return (
     <div class="tasks-panel">
       <Show when={repo()} fallback={<div class="empty-hint">{t("tasks.noRepo")}</div>}>
@@ -353,9 +353,7 @@ export function TasksBody() {
         <Show when={state.graphs.length || planning()}>
           <GraphList />
         </Show>
-        <Show when={state.run}>
-          <RunBar />
-        </Show>
+        <For each={state.runs}>{(run) => <RunBar run={run} />}</For>
         <Show when={state.tasks.length}>
           <TaskListHead />
         </Show>

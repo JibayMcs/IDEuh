@@ -595,7 +595,9 @@ export default function EditorArea() {
                   <span
                     class="tab-review"
                     title={t("editor.tab.task", {
-                      title: (tab.task && taskById(tab.task)?.title) || (state.run?.branch ?? ""),
+                      title:
+                        (tab.task && taskById(tab.task)?.title) ||
+                        (state.runs.find((r) => r.worktree === tab.wt)?.branch ?? ""),
                     })}
                   >
                     <GitFork size={12} />

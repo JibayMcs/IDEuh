@@ -32,7 +32,7 @@ import {
 } from "../lib/layout";
 import { addTerminal, pickProject } from "../lib/project";
 import { keyOf } from "../lib/keymap";
-import { reportError, shortcutLabel, state, type ViewId, VIEWS } from "../lib/store";
+import { hasRepos, reportError, shortcutLabel, state, type ViewId, VIEWS } from "../lib/store";
 import { activeTab, closeTab, saveActive } from "../lib/tabs";
 import { openBranchMenu } from "./BranchMenu";
 import { focusCommitMessage } from "./Changes";
@@ -159,7 +159,7 @@ function commands(): Command[] {
     {
       category: cat.claude,
       title: t("palette.cmd.newTask"),
-      when: () => project() && state.git.isRepo,
+      when: () => project() && hasRepos(),
       run: () => {
         showView("tasks");
         openTaskForm();
@@ -169,14 +169,14 @@ function commands(): Command[] {
       category: cat.claude,
       title: t("palette.cmd.orchestrate"),
       shortcut: keyOf("orchestrator.open"),
-      when: () => project() && state.git.isRepo,
+      when: () => project() && hasRepos(),
       run: openOrchestrate,
     },
     {
       category: cat.claude,
       title: t("palette.cmd.reviewRun"),
-      when: () => !!state.run,
-      run: openRunReview,
+      when: () => state.runs.length > 0,
+      run: () => openRunReview(),
     },
     {
       category: cat.claude,

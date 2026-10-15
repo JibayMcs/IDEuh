@@ -14,7 +14,7 @@ import { lspFilesChanged, startLsp } from "./lsp/manager";
 import { refreshIndexStatus, registerIndexProviders } from "./symbolIndex";
 import { checkMcp, resetMcp } from "./mcp";
 import { refreshGraphs } from "./orchestrator";
-import { refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
+import { refreshRepos, refreshTasks, resetTasks, scheduleTasksRefresh } from "./tasks";
 import { gitRoot, notify, reportError, setState, state, type Tab } from "./store";
 import { isMainWindow } from "./windowRole";
 
@@ -109,7 +109,7 @@ export async function openProject(path: string) {
       terminals: [],
       terminalInfo: {},
       focusTask: null,
-      run: null,
+      runs: [],
       graphs: [],
       activeTerminal: null,
       treeEdit: null,
@@ -124,6 +124,8 @@ export async function openProject(path: string) {
     resetTasks();
     void checkMcp(project.root);
     registerIndexProviders();
+    // Dépôt du panneau Git choisi avant le premier état Git.
+    await refreshRepos();
     await Promise.all([
       refreshIndexStatus(),
       refreshGit(),

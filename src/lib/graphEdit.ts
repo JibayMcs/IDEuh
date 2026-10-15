@@ -31,12 +31,19 @@ export function newNodeId(nodes: { id: string }[]): string {
 }
 
 /** Nœud vierge d'un type donné. */
-export function blankNode(kind: NodeKind, id: string, title: string, at?: { x: number; y: number }): EditNode {
+export function blankNode(
+  kind: NodeKind,
+  id: string,
+  title: string,
+  at?: { x: number; y: number },
+  repo = "",
+): EditNode {
   return {
     id,
     title,
     goal: "",
     kind,
+    repo,
     command: kind === "shell" ? "" : null,
     depends: [],
     paths: [],
@@ -130,6 +137,7 @@ export function editable(nodes: GraphNode[]): EditNode[] {
     title: n.title,
     goal: n.goal,
     kind: n.kind,
+    repo: n.repo ?? "",
     command: n.command ?? null,
     depends: [...n.depends],
     paths: [...n.paths],
