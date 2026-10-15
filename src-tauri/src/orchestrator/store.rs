@@ -115,22 +115,27 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
             },
         )
         .collect();
-    let landing = db
-        .query_row(
-            "SELECT r.number, r.status, r.target FROM runs r
-             JOIN run_items i ON i.run_id = r.id
-             JOIN graph_nodes n ON n.task_id = i.task_id
-             WHERE n.graph_id = ?1 AND i.status = 'integrated' ORDER BY r.id DESC LIMIT 1",
-            [id],
-            |r| {
-                Ok(Landing {
-                    run: r.get(0)?,
-                    status: r.get(1)?,
-                    target: r.get(2)?,
-                })
-            },
+    // Dernier run de chaque dépôt où une tâche du graphe a été intégrée.
+    let landings = db
+        .prepare(
+            "SELECT r.repo, r.number, r.status, r.target FROM runs r
+             WHERE r.id IN (SELECT MAX(r2.id) FROM runs r2
+                            JOIN run_items i ON i.run_id = r2.id
+                            JOIN graph_nodes n ON n.task_id = i.task_id
+                            WHERE n.graph_id = ?1 AND i.status = 'integrated' GROUP BY r2.repo)
+             ORDER BY r.repo",
         )
-        .optional()
+        .and_then(|mut s| {
+            s.query_map([id], |r| {
+                Ok(Landing {
+                    repo: r.get(0)?,
+                    run: r.get(1)?,
+                    status: r.get(2)?,
+                    target: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
         .map_err(sql)?;
     Ok(Graph {
         id,
@@ -143,7 +148,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         message,
         nodes,
         dismissed: serde_json::from_str(&dismissed).unwrap_or_default(),
-        landing,
+        landings,
     })
 }
 
@@ -209,11 +214,7 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
         crate::scheduler::recover(&root)?;
         let graph = load_graph(&open_db(&root)?, id)?;
         let errors = if graph.status.is_editable() {
-            validate(&Plan {
-                title: graph.title.clone(),
-                summary: graph.summary.clone(),
-                tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
-            })
+            validate(&plan_of(&graph), &crate::repos::ids(&root))
         } else {
             vec![]
         };
@@ -376,7 +377,7 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     }
     tx.commit().map_err(sql)?;
     let graph = load_graph(&db, id)?;
-    let errors = validate(&plan_of(&graph));
+    let errors = validate(&plan_of(&graph), &crate::repos::ids(root));
     Ok(Planned { graph, errors })
 }
 
@@ -390,7 +391,9 @@ pub(crate) fn plan_of(graph: &Graph) -> Plan {
 
 /// Graphe vide, construit à la main dans l'éditeur.
 pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedTask]) -> Result<Planned> {
-    crate::tasks::repo_paths(root, "")?;
+    let repos = crate::repos::require(root)?;
+    let mut nodes = nodes.to_vec();
+    super::default_repo(&mut nodes, &repos);
     let title = if title.trim().is_empty() {
         "Nouveau graphe"
     } else {
@@ -414,14 +417,14 @@ pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedT
         &Plan {
             title: title.to_string(),
             summary: String::new(),
-            tasks: nodes.to_vec(),
+            tasks: nodes.clone(),
         },
     )?;
     let graph = load_graph(&db, id)?;
     let errors = if nodes.is_empty() {
         vec![]
     } else {
-        validate(&plan_of(&graph))
+        validate(&plan_of(&graph), &repos)
     };
     Ok(Planned { graph, errors })
 }

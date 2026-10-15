@@ -70,6 +70,7 @@ fn node(id: &str, kind: NodeKind, title: &str, goal: &str, deps: &[&str]) -> Tem
             title: title.into(),
             goal: goal.into(),
             kind,
+            repo: String::new(),
             command: None,
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec![],
@@ -408,7 +409,17 @@ pub fn graph_from(root: &Path, id: &str, scope: Scope, objective: &str) -> Resul
     let edits: Vec<crate::orchestrator::NodeEdit> = nodes
         .into_iter()
         .map(|n| crate::orchestrator::NodeEdit {
-            task: n.task,
+            // Dépôt choisi à la création (projet à un seul dépôt, dans un sous-dossier).
+            task: PlannedTask {
+                repo: planned
+                    .graph
+                    .nodes
+                    .iter()
+                    .find(|g| g.id == n.task.id)
+                    .map(|g| g.repo.clone())
+                    .unwrap_or_default(),
+                ..n.task
+            },
             model: n.model,
             executor: None,
             x: n.x,
@@ -474,7 +485,7 @@ mod tests {
                 summary: String::new(),
                 tasks: instantiate(&t, "un objectif").into_iter().map(|n| n.task).collect(),
             };
-            let errors = crate::orchestrator::validate(&plan);
+            let errors = crate::orchestrator::validate(&plan, &[String::new()]);
             assert!(errors.is_empty(), "{id} : {errors:?}");
             assert!(
                 t.nodes.iter().any(|n| n.task.goal.contains(PLACEHOLDER)),

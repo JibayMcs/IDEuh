@@ -68,7 +68,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     let task_id = match &node.task_id {
         Some(t) if task_of(ctx, t).is_ok_and(|(_, i)| i.exists) => t.clone(),
         _ => {
-            let (branch, _) = crate::integration::open_or_create(&ctx.root, "")?;
+            let (branch, _) = crate::integration::open_or_create(&ctx.root, &node.repo)?;
             let created = crate::tasks::create(
                 &ctx.root,
                 NewTask {
@@ -78,7 +78,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     model,
                     autonomy: graph.config.autonomy,
                     executor: Some(node.executor_in(&graph.config)),
-                    repo: None,
+                    repo: Some(node.repo.clone()),
                 },
             )?;
             ctx.db()?
@@ -927,6 +927,7 @@ mod tests {
                 title: id.into(),
                 goal: String::new(),
                 kind: NodeKind::Agent,
+                repo: String::new(),
                 command: None,
                 depends: vec![],
                 paths: vec![],
@@ -975,7 +976,7 @@ mod tests {
             created_at: 0,
             message: None,
             dismissed: vec![],
-            landing: None,
+            landings: vec![],
             nodes: vec![ex, mid, leaf.clone()],
         };
         assert_eq!(explorations(&graph, &leaf), [("ex".to_string(), "rapport".to_string())]);

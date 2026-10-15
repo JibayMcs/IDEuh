@@ -43,17 +43,29 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
              à sable ; « edits » refuse les commandes sans interface) dans les réglages du graphe."
         ));
     }
-    let mut gates: Vec<Gate> = crate::gates::load(root).map(|c| c.gates).unwrap_or_default();
-    for n in &agents {
-        gates.extend(
-            n.checks
-                .iter()
-                .map(|c| Gate::new(&format!("{} : vérification", n.id), c, "")),
-        );
-    }
-    for g in gates.iter().filter(|g| g.enabled) {
-        if let Some(p) = missing_program(root, g) {
-            problems.push(p);
+    // Gates de chaque dépôt où travaille le graphe, et vérifications propres aux agents.
+    let mut repos: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind.uses_repo() && !n.state.is_done())
+        .map(|n| n.repo.as_str())
+        .collect();
+    repos.sort_unstable();
+    repos.dedup();
+    for repo in repos {
+        let dir = crate::tasks::repo_dir(root, repo);
+        let mut gates: Vec<Gate> = crate::gates::load(&dir).map(|c| c.gates).unwrap_or_default();
+        for n in agents.iter().filter(|n| n.repo == repo) {
+            gates.extend(
+                n.checks
+                    .iter()
+                    .map(|c| Gate::new(&format!("{} : vérification", n.id), c, "")),
+            );
+        }
+        for g in gates.iter().filter(|g| g.enabled) {
+            if let Some(p) = missing_program(&dir, g) {
+                problems.push(p);
+            }
         }
     }
     problems

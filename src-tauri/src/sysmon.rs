@@ -319,21 +319,20 @@ fn node_dirs(root: &Path) -> Vec<NodeDir> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map(|it| it.flatten().collect())
         .unwrap_or_default();
-    let run = crate::integration::run_info(root, "")
-        .ok()
-        .flatten()
-        .map(|r| PathBuf::from(r.worktree));
+    // Worktree du run ouvert de chaque dépôt.
+    let runs: std::collections::HashMap<String, PathBuf> = crate::integration::run_infos(root)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.repo, PathBuf::from(r.worktree)))
+        .collect();
     rows.into_iter()
         .filter_map(|(graph, node, slug, spec, graph_title)| {
-            let agent = spec.contains("\"kind\":\"agent\"");
+            let spec = serde_json::from_str::<serde_json::Value>(&spec).ok()?;
             let dir = match slug {
-                Some(s) if agent => root.join(crate::tasks::WORKTREES_DIR).join(s),
-                _ => run.clone()?,
+                Some(s) if spec["kind"] == "agent" => root.join(crate::tasks::WORKTREES_DIR).join(s),
+                _ => runs.get(spec["repo"].as_str().unwrap_or_default())?.clone(),
             };
-            let title = serde_json::from_str::<serde_json::Value>(&spec)
-                .ok()
-                .and_then(|v| v["title"].as_str().map(str::to_string))
-                .unwrap_or_default();
+            let title = spec["title"].as_str().unwrap_or_default().to_string();
             Some(NodeDir {
                 dir,
                 root: root.to_string_lossy().into_owned(),

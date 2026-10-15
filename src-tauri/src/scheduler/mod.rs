@@ -21,7 +21,7 @@ use tauri::{AppHandle, State};
 use crate::alerts::AlertKind;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
-use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, NodeState, Plan, load_graph, validate};
+use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, NodeState, load_graph, validate};
 use crate::settings::{Settings, SettingsState};
 use crate::tasks::{open_db, sql};
 
@@ -317,27 +317,27 @@ fn overlap(a: &str, b: &str) -> bool {
 
 /// Les verrous de `a` et `b` sont-ils incompatibles (au moins un exclusif sur une même zone) ?
 fn conflicts(a: &GraphNode, b: &GraphNode) -> bool {
-    a.locks.iter().any(|la| {
-        b.locks.iter().any(|lb| {
-            (la.mode == LockMode::Exclusive || lb.mode == LockMode::Exclusive) && overlap(&la.pattern, &lb.pattern)
+    // Verrous relatifs au dépôt du nœud : deux dépôts ne se gênent jamais.
+    a.repo == b.repo
+        && a.locks.iter().any(|la| {
+            b.locks.iter().any(|lb| {
+                (la.mode == LockMode::Exclusive || lb.mode == LockMode::Exclusive) && overlap(&la.pattern, &lb.pattern)
+            })
         })
-    })
 }
 
 /// Zones verrouillées en exclusif par les autres nœuds en cours : l'agent de `node` ne doit
 /// pas y écrire (le hook refuse). Jamais une zone que le nœud verrouille lui-même : les
 /// nœuds en attente ou intégrés ne gênent personne.
 fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
-    let own: Vec<&str> = graph
-        .nodes
-        .iter()
-        .filter(|n| n.id == node)
-        .flat_map(|n| n.locks.iter().map(|l| l.pattern.as_str()))
-        .collect();
+    let Some(me) = graph.nodes.iter().find(|n| n.id == node) else {
+        return vec![];
+    };
+    let own: Vec<&str> = me.locks.iter().map(|l| l.pattern.as_str()).collect();
     graph
         .nodes
         .iter()
-        .filter(|n| n.id != node && n.state.is_active())
+        .filter(|n| n.id != node && n.repo == me.repo && n.state.is_active())
         .flat_map(|n| n.locks.iter())
         .filter(|l| l.mode == LockMode::Exclusive && !own.iter().any(|o| overlap(o, &l.pattern)))
         .map(|l| l.pattern.clone())
@@ -371,11 +371,7 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     ) {
         return Err(Error::msg("ce graphe est terminé"));
     }
-    let errors = validate(&Plan {
-        title: graph.title.clone(),
-        summary: graph.summary.clone(),
-        tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
-    });
+    let errors = validate(&crate::orchestrator::store::plan_of(&graph), &crate::repos::ids(root));
     if !errors.is_empty() {
         return Err(Error::msg(format!("plan invalide : {}", errors.join(" ; "))));
     }
@@ -384,8 +380,19 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     if !problems.is_empty() {
         return Err(Error::msg(problems.join("\n\n")));
     }
-    // Branche d'intégration : les tâches partent de son état (et donc du travail de leurs dépendances).
-    crate::integration::open_or_create(root, "")?;
+    // Branche d'intégration de chaque dépôt du graphe : les tâches partent de son état (et donc
+    // du travail de leurs dépendances).
+    let mut repos: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind.uses_repo() && !n.state.is_done())
+        .map(|n| n.repo.as_str())
+        .collect();
+    repos.sort_unstable();
+    repos.dedup();
+    for repo in repos {
+        crate::integration::open_or_create(root, repo)?;
+    }
     set_status(&db, id, GraphStatus::Running, None)?;
     let runner = runner(root, id);
     // Une pause éventuelle doit être finie (nœuds remis en état) avant de repartir.
@@ -1022,6 +1029,7 @@ mod tests {
                 title: id.into(),
                 goal: String::new(),
                 kind: NodeKind::Agent,
+                repo: String::new(),
                 command: None,
                 depends: vec![],
                 paths: vec![],
@@ -1062,6 +1070,10 @@ mod tests {
         assert!(!conflicts(&a, &c));
         // Deux lectures ne se gênent pas.
         assert!(!conflicts(&b, &d));
+        // Même chemin dans deux dépôts : aucun conflit.
+        let mut front = node("f", &[("src/api/**", Exclusive)]);
+        front.task.repo = "front".into();
+        assert!(!conflicts(&a, &front));
         assert!(overlap("./package.json", "package.json"));
         assert!(!overlap("src/a.ts", "src/b.ts"));
     }
@@ -1080,7 +1092,7 @@ mod tests {
             created_at: 0,
             message: None,
             dismissed: vec![],
-            landing: None,
+            landings: vec![],
             nodes: vec![
                 GraphNode {
                     state: states[0],
@@ -1124,6 +1136,7 @@ mod tests {
             title: format!("Nœud {id}"),
             goal: format!("Message {id}"),
             kind,
+            repo: String::new(),
             command: command.map(String::from),
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec![],
@@ -1301,6 +1314,7 @@ mod tests {
             title: format!("Fichier {id}"),
             goal: format!("Lance d'abord la commande `sleep 25`, puis crée le fichier {id}.txt contenant le mot {id}."),
             kind: NodeKind::Agent,
+            repo: String::new(),
             command: None,
             depends: vec![],
             paths: vec![format!("{id}.txt")],
@@ -1425,6 +1439,7 @@ mod tests {
             title: format!("Fichier {id}"),
             goal: format!("Crée le fichier {id}.txt contenant le mot {id}, rien d'autre."),
             kind: NodeKind::Agent,
+            repo: String::new(),
             command: None,
             depends: vec![],
             paths: vec![format!("{id}.txt")],
@@ -1562,6 +1577,7 @@ mod tests {
             title: format!("Nœud {id}"),
             goal: goal.into(),
             kind: NodeKind::Agent,
+            repo: String::new(),
             command: None,
             depends: vec![],
             paths: vec!["m.py".into()],
