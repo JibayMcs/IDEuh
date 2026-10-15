@@ -240,6 +240,12 @@ export default function Canvas(props: {
   // Résolu une fois : relire `props.panel` recréerait le panneau.
   const panel = children(() => props.panel);
   const look = () => graphLook(props.graphId);
+  // Glisser et redimensionnement en cours : déclarés avant le placement, qui lit la taille en
+  // cours dès sa création.
+  /** Position en cours de déplacement (avant enregistrement). */
+  const [drag, setDrag] = createSignal<{ id: string; x: number; y: number } | null>(null);
+  /** Taille en cours de modification. */
+  const [sizing, setSizing] = createSignal<{ id: string; w: number; h: number } | null>(null);
   // Objectif et fusion : taille d'après leur texte (quatre lignes au plus), position choisie
   // à la main gardée avec l'affichage du graphe.
   const endpointText = (id: string) => (id === MERGE ? t("orchestrator.mergeHint") : plainText(props.objective));
@@ -281,10 +287,6 @@ export default function Canvas(props: {
     setViewSignal(v);
     setGraphViewState(props.graphId, { view: v });
   };
-  /** Position en cours de déplacement (avant enregistrement). */
-  const [drag, setDrag] = createSignal<{ id: string; x: number; y: number } | null>(null);
-  /** Taille en cours de modification. */
-  const [sizing, setSizing] = createSignal<{ id: string; w: number; h: number } | null>(null);
   /** Lien en train d'être tiré : nœud de départ et point visé (coordonnées du monde). */
   const [pulling, setPulling] = createSignal<{ from: string; x: number; y: number } | null>(null);
   const [edge, setEdge] = createSignal<{ from: string; to: string } | null>(null);
