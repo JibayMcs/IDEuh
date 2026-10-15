@@ -39,9 +39,9 @@ pub async fn task_launch(
 pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Result<TaskLaunch> {
     // Confiance au projet : couvre aussi les worktrees des tâches, qui sont dedans.
     crate::claude_cli::ensure_trusted(root, settings);
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
     if !task.exists {
         return Err(Error::msg(format!(
@@ -63,7 +63,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     }
     let vars = task_vars(root, &row, &task);
     super::ensure_prepared(
-        root,
+        &super::repo_dir(root, &row.repo),
         Path::new(&task.worktree),
         Path::new(&task.cwd),
         &vars,

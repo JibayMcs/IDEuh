@@ -278,9 +278,9 @@ pub fn review(
     if settings.tasks.review == ReviewMode::Off {
         return Err(Error::msg("relecture désactivée (Préférences > Tâches)"));
     }
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
+    let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
     if !task.exists {
         return Err(Error::msg(format!(
@@ -513,9 +513,9 @@ pub async fn task_review_details(root: String, id: String, app: AppHandle) -> Re
 pub async fn task_review_message(root: String, id: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
-        let (workdir, sub) = repo_paths(&root, "")?;
         let db = open_db(&root)?;
         let row = find(&db, &id)?;
+        let (workdir, sub) = repo_paths(&root, &row.repo)?;
         let task = info(&db, &root, (&workdir, &sub), &row);
         let stored = last(&db, &id)?.ok_or_else(|| Error::msg("aucune relecture"))?;
         repair_message(&task, &stored.review, "à la demande")

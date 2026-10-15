@@ -55,9 +55,9 @@ fn system_extra(graph: &Graph, cfg: &crate::settings::Tasks) -> String {
 }
 
 fn task_of(ctx: &Ctx, task_id: &str) -> Result<(crate::tasks::TaskRow, TaskInfo)> {
-    let (workdir, sub) = repo_paths(&ctx.root, "")?;
     let db = ctx.db()?;
     let row = find(&db, task_id)?;
+    let (workdir, sub) = repo_paths(&ctx.root, &row.repo)?;
     let info = info(&db, &ctx.root, (&workdir, &sub), &row);
     Ok((row, info))
 }
@@ -78,6 +78,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     model,
                     autonomy: graph.config.autonomy,
                     executor: Some(node.executor_in(&graph.config)),
+                    repo: None,
                 },
             )?;
             ctx.db()?
@@ -94,7 +95,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     // Worktree préparé (worktree.toml : copies, liens physiques, setup) avant tout tour.
     let vars = crate::tasks::task_vars(&ctx.root, &row, &task);
     crate::tasks::ensure_prepared(
-        &ctx.root,
+        &crate::tasks::repo_dir(&ctx.root, &row.repo),
         Path::new(&task.worktree),
         Path::new(&task.cwd),
         &vars,

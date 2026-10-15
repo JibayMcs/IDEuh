@@ -88,6 +88,8 @@ pub(crate) struct TaskRow {
     pub(crate) executor: Executor,
     /// Session de cet outil quand ce n'est pas Claude (fil de Codex), pour la reprendre.
     pub(crate) executor_session: Option<String>,
+    /// Dépôt de la tâche, relatif à la racine du projet (`""` : le dépôt racine).
+    pub(crate) repo: String,
 }
 
 /// Dernière vérification d'une tâche.
@@ -107,6 +109,8 @@ pub struct VerifySummary {
 #[serde(rename_all = "camelCase")]
 pub struct TaskInfo {
     pub id: String,
+    /// Dépôt de la tâche, relatif à la racine du projet (`""` : le dépôt racine).
+    pub repo: String,
     pub slug: String,
     pub title: String,
     pub prompt: String,
@@ -165,6 +169,12 @@ pub(crate) use worktree::*;
 // ---------------------------------------------------------------------------
 
 /// Racine du dépôt et chemin du projet dans le dépôt (vide si le projet est la racine).
+/// Dossier du dépôt `repo` du projet : sa configuration (`.ideuh/gates.toml`,
+/// `worktree.toml`) et ses dépendances à partager s'y trouvent. `""` : la racine du projet.
+pub(crate) fn repo_dir(root: &Path, repo: &str) -> PathBuf {
+    if repo.is_empty() { root.to_path_buf() } else { root.join(repo) }
+}
+
 /// Copie de travail du dépôt `repo` du projet (voir repos.rs) et sous-dossier visé dans
 /// celle-ci (projet situé dans un dépôt).
 pub(crate) fn repo_paths(root: &Path, repo: &str) -> Result<(PathBuf, PathBuf)> {
@@ -206,7 +216,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -349,6 +359,10 @@ const MIGRATIONS: [&str; 11] = [
          at INTEGER NOT NULL,
          PRIMARY KEY (sha, gate)
      );",
+    // Projets à plusieurs dépôts : dépôt de chaque tâche et de chaque run (`""` : la racine).
+    "ALTER TABLE tasks ADD COLUMN repo TEXT NOT NULL DEFAULT '';
+     ALTER TABLE runs ADD COLUMN repo TEXT NOT NULL DEFAULT '';
+     CREATE INDEX runs_repo_status ON runs (repo, status);",
 ];
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
@@ -396,6 +410,7 @@ fn read_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         needs_human: r.get("needs_human")?,
         executor: r.get("executor")?,
         executor_session: r.get("executor_session")?,
+        repo: r.get("repo")?,
     })
 }
 
@@ -425,7 +440,6 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
     if !root.join(STATE_DIR).join("ideuh.db").exists() {
         return Ok(vec![]);
     }
-    let (workdir, sub) = repo_paths(root, "")?;
     let db = open_db(root)?;
     let mut stmt = db
         .prepare("SELECT * FROM tasks WHERE removed_at IS NULL ORDER BY created_at")
@@ -434,11 +448,21 @@ pub fn list(root: &Path) -> Result<Vec<TaskInfo>> {
         .query_map([], read_row)
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(sql)?;
-    // Dépôt ouvert une fois pour toute la liste (une ouverture par tâche coûtait cher).
-    let repo = Repository::open(&workdir).ok();
+    // Chaque dépôt ouvert une fois pour toute la liste (une ouverture par tâche coûtait cher) ;
+    // une tâche dont le dépôt a disparu du projet est omise.
+    let mut repos: std::collections::HashMap<String, Option<(PathBuf, PathBuf, Repository)>> =
+        std::collections::HashMap::new();
     Ok(rows
         .iter()
-        .map(|row| task_info(&db, root, (&workdir, &sub), row, repo.as_ref()))
+        .filter_map(|row| {
+            let opened = repos.entry(row.repo.clone()).or_insert_with(|| {
+                let (workdir, sub) = repo_paths(root, &row.repo).ok()?;
+                let repo = Repository::open(&workdir).ok()?;
+                Some((workdir, sub, repo))
+            });
+            let (workdir, sub, repo) = opened.as_ref()?;
+            Some(task_info(&db, root, (workdir, sub), row, Some(repo)))
+        })
         .collect())
 }
 
@@ -511,6 +535,7 @@ fn task_info(
         .flatten();
     TaskInfo {
         id: row.id.clone(),
+        repo: row.repo.clone(),
         slug: row.slug.clone(),
         title: row.title.clone(),
         prompt: row.prompt.clone(),
@@ -618,7 +643,47 @@ mod tests {
             model: None,
             autonomy: Autonomy::Auto,
             executor: None,
+            repo: None,
         }
+    }
+
+    #[test]
+    fn task_in_a_nested_repository() {
+        // Racine sans dépôt, dépôt dans `api/` : la tâche y crée son worktree et sa branche.
+        let root = std::env::temp_dir().join(format!("ideuh-nested-{}", uuid::Uuid::new_v4()));
+        let api = root.join("api");
+        std::fs::create_dir_all(&api).unwrap();
+        let g = |args: &[&str]| crate::git_cli::git(&api, args, crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "T"]);
+        g(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(api.join("a.txt"), "a").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "init"]);
+        let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
+
+        // Sans dépôt précisé : la racine n'en est pas un.
+        assert!(create(&root, new("Racine")).is_err());
+        let t = create(
+            &root,
+            NewTask {
+                repo: Some("api".into()),
+                ..new("Dans l'API")
+            },
+        )
+        .unwrap()
+        .task;
+        assert_eq!(t.repo, "api");
+        assert_eq!(t.base_branch.as_deref(), Some("main"));
+        assert!(Path::new(&t.worktree).join("a.txt").exists());
+        let listed = list(&root).unwrap();
+        assert_eq!(listed.iter().map(|x| x.repo.as_str()).collect::<Vec<_>>(), ["api"]);
+        let branches = g(&["branch", "--list", "agent/*"]);
+        assert!(branches.contains(&t.branch), "{branches}");
+        remove(&root, &t.id, true).unwrap();
+        assert!(list(&root).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
