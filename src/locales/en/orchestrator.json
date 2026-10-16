@@ -91,7 +91,7 @@
     "parallelism": "Parallel tasks",
     "parallelismHint": "Tasks in flight at once (worktree, agent, checks)",
     "pauseAt": "Quota pause (%)",
-    "pauseAtHint": "Automatic pause when a Claude quota limit reaches this percentage (0 = never)",
+    "pauseAtHint": "Automatic pause when a Claude or Codex quota limit (depending on the graph assistants) reaches this percentage (0 = never)",
     "autonomy": "Autonomy"
   },
   "autonomy": {

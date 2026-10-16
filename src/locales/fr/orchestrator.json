@@ -91,7 +91,7 @@
     "parallelism": "Tâches en parallèle",
     "parallelismHint": "Tâches menées de front (worktree, agent, vérifications)",
     "pauseAt": "Pause quota (%)",
-    "pauseAtHint": "Pause automatique quand une limite du quota Claude atteint ce pourcentage (0 = jamais)",
+    "pauseAtHint": "Pause automatique quand une limite du quota Claude ou Codex (selon les assistants du graphe) atteint ce pourcentage (0 = jamais)",
     "autonomy": "Autonomie"
   },
   "autonomy": {

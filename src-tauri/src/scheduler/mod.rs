@@ -361,6 +361,32 @@ pub(crate) use interact::{FixRequest, fix, instruct};
 // Boucle d'ordonnancement
 // ---------------------------------------------------------------------------
 
+/// Assistants dont dépendent les nœuds restants du graphe (agents, relectures, explorations) :
+/// le quota le plus entamé parmi eux, avec le nom de l'assistant. Un modèle local n'a pas de
+/// quota.
+fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)> {
+    use crate::orchestrator::Executor;
+    let uses = |e: Executor| {
+        graph
+            .nodes
+            .iter()
+            .any(|n| n.kind.uses_repo() && !n.state.is_done() && n.executor_in(&graph.config) == e)
+    };
+    let worst = |u: crate::claude_cli::Usage| u.limits.iter().map(|l| l.percent).max().unwrap_or(0);
+    let mut quotas = Vec::new();
+    if uses(Executor::Claude)
+        && let Ok(u) = crate::claude_cli::read_usage(&settings.claude.binary)
+    {
+        quotas.push(("Claude", worst(u)));
+    }
+    if uses(Executor::Codex)
+        && let Ok(u) = crate::codex_sessions::usage()
+    {
+        quotas.push(("Codex", worst(u)));
+    }
+    quotas.into_iter().max_by_key(|(_, w)| *w)
+}
+
 /// Lance (ou reprend) l'exécution d'un graphe valide.
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
     let db = open_db(root)?;
@@ -499,13 +525,12 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         };
         if graph.config.pause_at > 0 && busy && last_quota.is_none_or(|t| t.elapsed().as_secs() >= every) {
             last_quota = Some(Instant::now());
-            if let Ok(usage) = crate::claude_cli::read_usage(&ctx.settings.claude.binary) {
-                let worst = usage.limits.iter().map(|l| l.percent).max().unwrap_or(0);
+            if let Some((name, worst)) = worst_quota(&ctx.settings, &graph) {
                 let paused = ctx.runner.quota_paused.load(Ordering::SeqCst);
                 if worst >= graph.config.pause_at && !paused {
                     ctx.runner.quota_paused.store(true, Ordering::SeqCst);
                     let msg = format!(
-                        "Quota Claude à {worst} % (seuil {} %) : pause, reprise automatique quand il redescend.",
+                        "Quota {name} à {worst} % (seuil {} %) : pause, reprise automatique quand il redescend.",
                         graph.config.pause_at
                     );
                     set_status(&db, ctx.graph, GraphStatus::Paused, Some(&msg))?;
