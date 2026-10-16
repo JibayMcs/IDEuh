@@ -46,6 +46,7 @@ const planned = (id: number, nodes: GraphNode[], status: Graph["status"] = "draf
       pauseAt: 90,
       executor: "claude",
       plannerExecutor: "claude",
+      escalate: false,
     },
     createdAt: 0,
     message: null,

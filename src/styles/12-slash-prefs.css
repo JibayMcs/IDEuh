@@ -120,3 +120,37 @@
   background: var(--bg-panel);
   border-color: var(--border-soft);
 }
+
+/* Échelles de modèles (Préférences > Assistants). */
+.pref-block.ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-block: 8px;
+}
+.ladder-head {
+  font-weight: 600;
+}
+.ladder-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ladder-row input.mono {
+  flex: 1;
+  min-width: 120px;
+}
+.ladder-row input.ladder-effort {
+  flex: 0 0 90px;
+  min-width: 70px;
+}
+.ladder-confirm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+}
+.pref-block.ladder .link-btn {
+  align-self: flex-start;
+}

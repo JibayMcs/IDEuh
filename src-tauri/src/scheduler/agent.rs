@@ -63,7 +63,17 @@ fn task_of(ctx: &Ctx, task_id: &str) -> Result<(crate::tasks::TaskRow, TaskInfo)
 }
 
 pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
-    let model = node.agent_model(&graph.config);
+    // Palier de l'escalade : son modèle, et une réparation (réglable) avant de monter.
+    let rung = node.rung_in(&graph.config, &ctx.settings.assistants);
+    let model = rung
+        .as_ref()
+        .map(|(_, r)| r.model.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .or_else(|| node.agent_model(&graph.config));
+    let mut budget = ctx.settings.clone();
+    if rung.is_some() {
+        budget.tasks.max_attempts = ctx.settings.assistants.repairs_per_rung;
+    }
     // Tâche du nœud : créée au premier lancement, depuis l'état intégré de ses dépendances.
     let task_id = match &node.task_id {
         Some(t) if task_of(ctx, t).is_ok_and(|(_, i)| i.exists) => t.clone(),
@@ -131,6 +141,17 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             prompt += &format!("\n\n## Consigne de l'utilisateur\n{}", i.trim());
         }
         agent_turn(ctx, &node.id, &task_id, &prompt, TurnKind::Agent)?;
+    } else if let (Some(i), Some((_, r))) = (&instruction, rung.as_ref().filter(|_| node.climb.is_some())) {
+        // Relais de l'escalade : l'agent reprend la session avec le rapport, sur un modèle plus fort.
+        let label = super::escalate::rung_label(r);
+        ctx.set(&node.id, NodeState::Running, Some(&format!("Montée : {label}")))?;
+        agent_turn(
+            ctx,
+            &node.id,
+            &task_id,
+            &super::escalate::climb_prompt(&label, i.trim()),
+            TurnKind::Repair,
+        )?;
     } else if let Some(i) = &instruction {
         // L'agent reprend sa session avec la consigne, puis vérifications et intégration.
         ctx.set(&node.id, NodeState::Running, Some("Consigne de l'utilisateur"))?;
@@ -177,7 +198,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 repair: true,
             };
             let id = node.id.clone();
-            let out = crate::tasks::verify_with(&ctx.root, &task_id, &opts, &ctx.settings.tasks, &checks, |g| {
+            let out = crate::tasks::verify_with(&ctx.root, &task_id, &opts, &budget.tasks, &checks, |g| {
                 ctx.activity(&id, format!("gate : {g}"))
             })?;
             // Vérification reprise mais en échec : on la refait pour de bon (réparation comprise).
@@ -211,6 +232,10 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                             .map(|r| r.name.as_str())
                             .collect();
                         let msg = format!("Vérifications toujours en échec : {}", failed.join(", "));
+                        let report = crate::gates::report(&node.title, &out.results);
+                        if super::escalate::escalate(ctx, &node.id, &msg, &report)? {
+                            return Ok(());
+                        }
                         return ctx.block(&node.id, AlertKind::Error, &msg);
                     }
                 }
@@ -224,7 +249,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     auto: true,
                     repair: review == ReviewMode::Blocking,
                 };
-                let rv = crate::reviewer::review(&ctx.root, &task_id, &opts, &ctx.settings)?;
+                let rv = crate::reviewer::review(&ctx.root, &task_id, &opts, &budget)?;
                 if review == ReviewMode::Blocking && !rv.approved {
                     match rv.repair {
                         Some(message) => {
@@ -233,7 +258,16 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                             continue;
                         }
                         None => {
-                            return ctx.block(&node.id, AlertKind::Error, "Relecture : points bloquants non résolus");
+                            let msg = "Relecture : points bloquants non résolus";
+                            let report = rv
+                                .review
+                                .as_ref()
+                                .map(|r| crate::reviewer::report_text(&node.title, r))
+                                .unwrap_or_else(|| msg.to_string());
+                            if super::escalate::escalate(ctx, &node.id, msg, &report)? {
+                                return Ok(());
+                            }
+                            return ctx.block(&node.id, AlertKind::Error, msg);
                         }
                     }
                 }
@@ -281,12 +315,16 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             Some(message) => {
                 // Conflit ou échec sur l'état intégré : l'agent intègre le run et corrige.
                 let (row, _) = task_of(ctx, &task_id)?;
-                match crate::tasks::next_attempt(&row, ctx.settings.tasks.max_attempts) {
+                match crate::tasks::next_attempt(&row, budget.tasks.max_attempts) {
                     Some(_) => {
                         crate::tasks::set_attempts(&ctx.db()?, &task_id, row.attempts + 1, false)?;
                         repair(ctx, &node.id, &task_id, &message)?;
                     }
                     None => {
+                        let msg = "intégration en échec (conflit ou vérifications sur l'état intégré)";
+                        if super::escalate::escalate(ctx, &node.id, msg, &message)? {
+                            return Ok(());
+                        }
                         return ctx.block(
                             &node.id,
                             AlertKind::Error,
@@ -928,6 +966,7 @@ mod tests {
                 goal: String::new(),
                 kind: NodeKind::Agent,
                 repo: String::new(),
+                climb: None,
                 command: None,
                 depends: vec![],
                 paths: vec![],

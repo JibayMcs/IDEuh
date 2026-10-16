@@ -345,6 +345,7 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
 }
 
 mod agent;
+mod escalate;
 mod executors;
 pub(crate) mod interact;
 mod nodes;
@@ -1055,6 +1056,7 @@ mod tests {
                 goal: String::new(),
                 kind: NodeKind::Agent,
                 repo: String::new(),
+                climb: None,
                 command: None,
                 depends: vec![],
                 paths: vec![],
@@ -1162,6 +1164,7 @@ mod tests {
             goal: format!("Message {id}"),
             kind,
             repo: String::new(),
+            climb: None,
             command: command.map(String::from),
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec![],
@@ -1340,6 +1343,7 @@ mod tests {
             goal: format!("Lance d'abord la commande `sleep 25`, puis crée le fichier {id}.txt contenant le mot {id}."),
             kind: NodeKind::Agent,
             repo: String::new(),
+            climb: None,
             command: None,
             depends: vec![],
             paths: vec![format!("{id}.txt")],
@@ -1465,6 +1469,7 @@ mod tests {
             goal: format!("Crée le fichier {id}.txt contenant le mot {id}, rien d'autre."),
             kind: NodeKind::Agent,
             repo: String::new(),
+            climb: None,
             command: None,
             depends: vec![],
             paths: vec![format!("{id}.txt")],
@@ -1603,6 +1608,7 @@ mod tests {
             goal: goal.into(),
             kind: NodeKind::Agent,
             repo: String::new(),
+            climb: None,
             command: None,
             depends: vec![],
             paths: vec!["m.py".into()],

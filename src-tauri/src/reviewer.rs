@@ -325,6 +325,7 @@ pub fn review(
         cwd,
         &input,
         settings.assistants.review,
+        "",
         &model,
         settings,
         id,
@@ -367,10 +368,12 @@ pub fn review(
 }
 
 /// Lance le relecteur (lecture seule, sortie structurée) dans `cwd`, annulable sous `key`.
+#[allow(clippy::too_many_arguments)]
 pub fn run_reviewer(
     cwd: &Path,
     input: &str,
     engine: crate::orchestrator::Executor,
+    effort: &str,
     model: &str,
     settings: &crate::settings::Settings,
     key: &str,
@@ -381,6 +384,7 @@ pub fn run_reviewer(
     let out = Oneshot {
         what: "relecture",
         engine,
+        effort,
         model,
         tools: Tools::ReadOnly,
         schema: Some(SCHEMA),

@@ -162,10 +162,15 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         "",
         &crate::reviewer::project_rules(cwd),
     );
+    // Premier palier de l'escalade quand le graphe escalade : une relecture courante n'a pas
+    // besoin du modèle le plus cher.
+    let rung = node.rung_in(&graph.config, &ctx.settings.assistants).map(|(_, r)| r);
     let model = node
         .model
         .clone()
+        .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
         .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
+    let effort = rung.map(|r| r.effort).unwrap_or_default();
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = format!("graphe-{}-{}", ctx.graph, node.id);
     let turn = crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id));
@@ -173,6 +178,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         cwd,
         &input,
         node.executor_in(&graph.config),
+        &effort,
         &model,
         &ctx.settings,
         &key,
@@ -234,11 +240,19 @@ complet, pas de spéculation.
 ",
         graph.title
     );
-    let model = node.model.clone().unwrap_or_else(|| graph.config.agent_model.clone());
+    // Exploration : beaucoup de lecture, peu de jugement, le premier palier suffit.
+    let rung = node.rung_in(&graph.config, &ctx.settings.assistants).map(|(_, r)| r);
+    let model = node
+        .model
+        .clone()
+        .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
+        .unwrap_or_else(|| graph.config.agent_model.clone());
+    let effort = rung.map(|r| r.effort).unwrap_or_default();
     ctx.activity(&node.id, "exploration".into());
     let out = crate::claude_cli::Oneshot {
         what: "exploration",
         engine: node.executor_in(&graph.config),
+        effort: &effort,
         model: &model,
         tools: crate::claude_cli::Tools::ReadOnly,
         schema: Some(""),

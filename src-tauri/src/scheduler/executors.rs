@@ -240,6 +240,23 @@ pub(super) fn command(
     extra: &str,
 ) -> Result<Command> {
     let cwd = Path::new(&task.cwd);
+    // Palier du nœud (escalade) : son modèle et son effort de raisonnement priment.
+    let rung = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .and_then(|n| n.rung_in(&graph.config, &ctx.settings.assistants))
+        .map(|(_, r)| r);
+    let mut laddered;
+    let row = match &rung {
+        Some(r) if !r.model.trim().is_empty() => {
+            laddered = row.clone();
+            laddered.model = Some(r.model.trim().to_string());
+            &laddered
+        }
+        _ => row,
+    };
+    let effort = rung.map(|r| r.effort.trim().to_string()).filter(|e| !e.is_empty());
     let mut cmd = match row.executor {
         Executor::Claude => {
             let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true)?;
@@ -251,8 +268,11 @@ pub(super) fn command(
             } else {
                 cmd.args(["--session-id", &row.session_id]);
             }
-            cmd.args(options)
-                .args(["--output-format", "stream-json", "--verbose"])
+            cmd.args(options);
+            if let Some(e) = &effort {
+                cmd.args(["--effort", e]);
+            }
+            cmd.args(["--output-format", "stream-json", "--verbose"])
                 .arg(prompt)
                 .env(
                     crate::hooks::DENY_ENV,
@@ -276,6 +296,12 @@ pub(super) fn command(
             let mut cmd = crate::codex_cli::exec_command(&ctx.settings, row.executor, cwd, model.as_deref())?;
             if let Some(session) = resume {
                 cmd.args(["resume", session]);
+            }
+            if let Some(e) = &effort {
+                cmd.args([
+                    "-c",
+                    &format!("model_reasoning_effort={}", toml::Value::String(e.clone())),
+                ]);
             }
             if row.autonomy == crate::tasks::Autonomy::Bypass {
                 cmd.arg("--dangerously-bypass-approvals-and-sandbox");

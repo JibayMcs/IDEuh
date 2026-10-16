@@ -7,6 +7,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "./events";
 import type { Executor } from "./api";
 
+/** Palier d'escalade : modèle, effort de raisonnement ("" = défaut), montée à valider. */
+export interface Rung {
+  model: string;
+  effort: string;
+  confirm: boolean;
+}
+
 export type ThemeSetting = "dark" | "light" | "system";
 /** « auto » = langue du système. */
 export type LanguageSetting = "auto" | "fr" | "en";
@@ -41,6 +48,11 @@ export interface Settings {
     commit: Executor;
     /** Modèle de Codex ; vide = celui de ~/.codex/config.toml. */
     codexModel: string;
+    /** Escalade des agents des graphes, et réparations sur un palier avant de monter. */
+    escalation: boolean;
+    repairsPerRung: number;
+    claudeLadder: Rung[];
+    codexLadder: Rung[];
   };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
@@ -121,6 +133,21 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     review: "claude",
     commit: "claude",
     codexModel: "",
+    escalation: true,
+    repairsPerRung: 1,
+    claudeLadder: [
+      { model: "haiku", effort: "", confirm: false },
+      { model: "sonnet", effort: "", confirm: false },
+      { model: "opus", effort: "", confirm: false },
+      { model: "fable", effort: "", confirm: true },
+    ],
+    codexLadder: [
+      { model: "gpt-6-luna", effort: "low", confirm: false },
+      { model: "gpt-6-luna", effort: "medium", confirm: false },
+      { model: "gpt-6.1-sol", effort: "medium", confirm: false },
+      { model: "gpt-6.1-sol", effort: "high", confirm: false },
+      { model: "gpt-6-astra", effort: "high", confirm: true },
+    ],
   },
   lsp: {},
   keys: {},

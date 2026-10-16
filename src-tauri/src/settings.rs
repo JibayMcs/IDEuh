@@ -318,6 +318,45 @@ pub struct Assistants {
     pub commit: Executor,
     /// Modèle de Codex (sessions et appels ponctuels) ; vide = celui de ~/.codex/config.toml.
     pub codex_model: String,
+    /// Escalade des agents des graphes : un nœud qui bute monte d'un palier (nouveau nœud
+    /// greffé, même tâche, modèle plus fort).
+    pub escalation: bool,
+    /// Réparations sur un même palier avant de monter.
+    pub repairs_per_rung: u32,
+    /// Paliers des agents sous Claude, du plus économique au plus puissant.
+    pub claude_ladder: Vec<Rung>,
+    /// Paliers des agents sous Codex.
+    pub codex_ladder: Vec<Rung>,
+}
+
+/// Palier d'escalade : modèle et effort de raisonnement ; `confirm` : la montée vers ce palier
+/// attend votre accord.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Rung {
+    pub model: String,
+    /// Vide = celui par défaut de l'outil.
+    pub effort: String,
+    pub confirm: bool,
+}
+
+fn rung(model: &str, effort: &str, confirm: bool) -> Rung {
+    Rung {
+        model: model.into(),
+        effort: effort.into(),
+        confirm,
+    }
+}
+
+impl Assistants {
+    /// Paliers d'un exécuteur (aucun pour un modèle local).
+    pub fn ladder(&self, executor: Executor) -> &[Rung] {
+        match executor {
+            Executor::Claude => &self.claude_ladder,
+            Executor::Codex => &self.codex_ladder,
+            Executor::Local => &[],
+        }
+    }
 }
 
 impl Default for Assistants {
@@ -330,6 +369,21 @@ impl Default for Assistants {
             review: Executor::Claude,
             commit: Executor::Claude,
             codex_model: String::new(),
+            escalation: true,
+            repairs_per_rung: 1,
+            claude_ladder: vec![
+                rung("haiku", "", false),
+                rung("sonnet", "", false),
+                rung("opus", "", false),
+                rung("fable", "", true),
+            ],
+            codex_ladder: vec![
+                rung("gpt-6-luna", "low", false),
+                rung("gpt-6-luna", "medium", false),
+                rung("gpt-6.1-sol", "medium", false),
+                rung("gpt-6.1-sol", "high", false),
+                rung("gpt-6-astra", "high", true),
+            ],
         }
     }
 }
@@ -557,6 +611,24 @@ pub fn render(s: &Settings) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let list = |v: &[String]| v.iter().map(|e| q(e)).collect::<Vec<_>>().join(", ");
+    let ladder = |v: &[Rung]| {
+        let rungs: Vec<String> = v
+            .iter()
+            .map(|r| {
+                format!(
+                    "\n  {{ model = {}, effort = {}, confirm = {} }}",
+                    q(&r.model),
+                    q(&r.effort),
+                    r.confirm
+                )
+            })
+            .collect();
+        if rungs.is_empty() {
+            String::new()
+        } else {
+            format!("{},\n", rungs.join(","))
+        }
+    };
     let keys: String = s
         .keys
         .iter()
@@ -636,8 +708,18 @@ planner = "{as_planner}"
 agents = "{as_agents}"
 review = "{as_review}"
 commit = "{as_commit}"
-# Modèle de Codex (gpt-5.5…) ; vide = celui de ~/.codex/config.toml
+# Modèle de Codex (gpt-6.1-sol…) ; vide = celui de ~/.codex/config.toml
 codex_model = {codex_model}
+# Escalade des agents des graphes : un nœud qui bute (vérifications, relecture ou intégration
+# toujours en échec après repairs_per_rung réparation(s)) monte d'un palier : un nœud est
+# greffé au graphe, il reprend la même session avec le modèle suivant. Un palier
+# confirm = true attend votre accord.
+escalation = {escalation}
+repairs_per_rung = {repairs_per_rung}
+# Paliers, du plus économique au plus puissant : modèle, effort de raisonnement ("" = défaut
+# de l'outil ; Claude : low, medium, high, xhigh, max ; Codex : low, medium, high, xhigh…)
+claude_ladder = [{claude_ladder}]
+codex_ladder = [{codex_ladder}]
 
 [security]
 # true = aucune restriction : accès aux fichiers hors du projet, et Claude lancé avec
@@ -760,6 +842,10 @@ disabled = [{plugins_disabled}]
         as_review = s.assistants.review,
         as_commit = s.assistants.commit,
         codex_model = q(&s.assistants.codex_model),
+        escalation = s.assistants.escalation,
+        repairs_per_rung = s.assistants.repairs_per_rung,
+        claude_ladder = ladder(&s.assistants.claude_ladder),
+        codex_ladder = ladder(&s.assistants.codex_ladder),
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),

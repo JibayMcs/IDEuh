@@ -2095,3 +2095,15 @@
 .graph-endpoint:hover .graph-resize {
   opacity: 0.6;
 }
+
+/* Escalade : lien vers le relais (palier supérieur) et puce de son modèle. */
+.graph-edges path.climb {
+  stroke: color-mix(in srgb, var(--warning) 85%, transparent);
+  stroke-dasharray: 5 4;
+}
+.chip.climb-chip {
+  color: var(--warning);
+}
+.graph-state.state-escalated {
+  color: var(--warning);
+}

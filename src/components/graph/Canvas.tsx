@@ -40,12 +40,47 @@ import { plainText } from "../../lib/inlineMarkdown";
 import ChatText from "./ChatText";
 import { KindIcon } from "./kinds";
 import { NodeProgress, nodeTimer } from "./NodeProgress";
-import { Camera, ChevronDown, ChevronUp, Close, Cpu, Eye, EyeOff, Fit, GitMerge, Lock, Retry, Target } from "../Icon";
+import {
+  ArrowUp,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Close,
+  Cpu,
+  Eye,
+  EyeOff,
+  Fit,
+  GitMerge,
+  Lock,
+  Retry,
+  Target,
+} from "../Icon";
+import { settings, type Rung } from "../../lib/settings";
+
+/** Palier de l'escalade d'un nœud, comme le backend (`GraphNode::rung_in`) : celui de sa
+ *  montée, sinon le premier quand le graphe escalade et que le nœud n'a pas de modèle à lui. */
+export function nodeRung(node: GraphNode, config: GraphConfig): { index: number; rung: Rung } | undefined {
+  const executor = agentExecutor(node, config);
+  const ladder =
+    executor === "claude"
+      ? settings.assistants.claudeLadder
+      : executor === "codex"
+        ? settings.assistants.codexLadder
+        : [];
+  const index = node.climb ? node.climb.rung : config.escalate && !node.model ? 0 : -1;
+  const rung = ladder[index];
+  return rung ? { index, rung } : undefined;
+}
+
+/** « gpt-6.1-sol · high » */
+export const rungLabel = (r: Rung) =>
+  [r.model.trim() || t("orchestrator.executor.defaultModel"), r.effort.trim()].filter(Boolean).join(" · ");
 
 /** Exécuteur et modèle d'un agent, tels qu'ils seront lancés (« Codex · gpt-5-codex »). */
 export function agentLabel(node: GraphNode, config: GraphConfig) {
   const executor = agentExecutor(node, config);
-  const model = agentModel(node, config) ?? t("orchestrator.executor.defaultModel");
+  const rung = nodeRung(node, config);
+  const model = rung ? rungLabel(rung.rung) : (agentModel(node, config) ?? t("orchestrator.executor.defaultModel"));
   return executor === "claude" ? model : `${t(`orchestrator.executor.${executor}`)} · ${model}`;
 }
 
@@ -143,7 +178,12 @@ function NodeCard(props: {
           </span>
         </Show>
         <Show when={n().kind === "agent"}>
-          <span class="chip">{agentLabel(n(), props.config)}</span>
+          <span class="chip" classList={{ "climb-chip": !!n().climb }} title={n().climb?.reason}>
+            <Show when={n().climb}>
+              <ArrowUp size={11} />
+            </Show>
+            {agentLabel(n(), props.config)}
+          </span>
         </Show>
         <Show when={n().kind === "shell"}>
           <code>{n().command}</code>
@@ -810,6 +850,7 @@ export default function Canvas(props: {
                       done: from() === "merged",
                       flowing: !!from() && ACTIVE_STATES.includes(from()!),
                       selected: selected(),
+                      climb: byId().get(e.to)?.climb?.from === e.from,
                     }}
                   />
                   <Show when={props.editing && real(e)}>

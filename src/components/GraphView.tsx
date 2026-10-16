@@ -423,7 +423,7 @@ export default function GraphView(props: { id: number }) {
             <TemplateForm graph={props.id} name={g().title} onDone={() => setSaving(false)} />
           </Show>
           <div class="graph-progress-bar">
-            <span class="ok" style={{ flex: count((s) => s === "merged" || s === "skipped") }} />
+            <span class="ok" style={{ flex: count((s) => s === "merged" || s === "skipped" || s === "escalated") }} />
             <span class="run" style={{ flex: count((s) => ACTIVE_STATES.includes(s as never)) }} />
             <span class="wait" style={{ flex: count((s) => s === "blocked" || s === "failed") }} />
             <span class="idle" style={{ flex: count((s) => s === "pending" || s === "ready") }} />
@@ -538,6 +538,14 @@ export default function GraphView(props: { id: number }) {
                   update({ parallelism: Math.max(1, Math.min(8, parseInt(e.currentTarget.value, 10) || 1)) })
                 }
               />
+            </label>
+            <label class="task-field task-check" title={t("orchestrator.config.escalateHint")}>
+              <input
+                type="checkbox"
+                checked={config().escalate ?? false}
+                onChange={(e) => update({ escalate: e.currentTarget.checked })}
+              />
+              <span>{t("orchestrator.config.escalate")}</span>
             </label>
             <label class="task-field" title={t("orchestrator.config.pauseAtHint")}>
               <span>{t("orchestrator.config.pauseAt")}</span>

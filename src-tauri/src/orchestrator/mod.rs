@@ -89,6 +89,9 @@ pub struct PlannedTask {
     /// Dépôt où travaille le nœud, relatif à la racine du projet (`""` : le dépôt racine).
     #[serde(default)]
     pub repo: String,
+    /// Nœud greffé par l'escalade : palier et nœud qu'il prend en relais.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climb: Option<Climb>,
     /// Commande d'un nœud `shell`.
     #[serde(default)]
     pub command: Option<String>,
@@ -106,6 +109,18 @@ pub struct PlannedTask {
     #[serde(default)]
     pub checks: Vec<String>,
     pub risk: Risk,
+}
+
+/// Montée d'un palier (orchestration en escalade).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Climb {
+    /// Palier de l'échelle de l'exécuteur (0 = le plus économique).
+    pub rung: u32,
+    /// Nœud qui a buté, pris en relais (même tâche, même session).
+    pub from: String,
+    /// Ce qui a déclenché la montée (vérifications, relecture, intégration).
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -302,6 +317,8 @@ pub struct GraphConfig {
     pub executor: Executor,
     /// Assistant du Planner (replanification).
     pub planner_executor: Executor,
+    /// Escalade des agents (échelle de modèles des préférences).
+    pub escalate: bool,
 }
 
 impl GraphConfig {
@@ -323,6 +340,7 @@ impl GraphConfig {
                 autonomy: s.tasks.autonomy,
                 executor: s.assistants.agents,
                 planner_executor: s.assistants.planner,
+                escalate: s.assistants.escalation,
                 ..d
             };
         }
@@ -340,6 +358,7 @@ impl Default for GraphConfig {
             pause_at: 90,
             executor: Executor::Claude,
             planner_executor: Executor::Claude,
+            escalate: false,
         }
     }
 }
@@ -364,6 +383,8 @@ crate::sql_enum::sql_enum! {
         /// Arrêté en attente de l'utilisateur.
         Blocked = "blocked",
         Skipped = "skipped",
+        /// A buté : un nœud greffé (palier supérieur) a pris le relais.
+        Escalated = "escalated",
     }
 }
 
@@ -384,7 +405,7 @@ impl NodeState {
 
     /// Libère les dépendants.
     pub fn is_done(self) -> bool {
-        matches!(self, NodeState::Merged | NodeState::Skipped)
+        matches!(self, NodeState::Merged | NodeState::Skipped | NodeState::Escalated)
     }
 
     /// Pas encore démarré : modifiable et supprimable.
@@ -445,6 +466,22 @@ impl GraphNode {
     /// Exécuteur de l'agent du nœud.
     pub fn executor_in(&self, config: &GraphConfig) -> Executor {
         self.executor.unwrap_or(config.executor)
+    }
+
+    /// Palier du nœud dans l'échelle de son exécuteur, et ce palier : celui de sa montée, sinon
+    /// le premier quand le graphe escalade (un modèle choisi pour le nœud n'escalade pas).
+    pub fn rung_in(
+        &self,
+        config: &GraphConfig,
+        assistants: &crate::settings::Assistants,
+    ) -> Option<(u32, crate::settings::Rung)> {
+        let ladder = assistants.ladder(self.executor_in(config));
+        let index = match &self.climb {
+            Some(c) => c.rung,
+            None if config.escalate && self.model.is_none() && self.kind.uses_repo() => 0,
+            None => return None,
+        };
+        ladder.get(index as usize).map(|r| (index, r.clone()))
     }
 
     /// Modèle de l'agent du nœud ; `None` : celui par défaut de l'exécuteur (un alias de
@@ -533,6 +570,7 @@ pub(super) mod tests {
             goal: "faire".into(),
             kind: NodeKind::Agent,
             repo: String::new(),
+            climb: None,
             command: None,
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec!["src/**".into()],

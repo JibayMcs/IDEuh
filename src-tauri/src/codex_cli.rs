@@ -265,6 +265,7 @@ pub(crate) fn oneshot(
     engine: Executor,
     what: &str,
     model: Option<&str>,
+    effort: &str,
     schema: Option<&str>,
     timeout: Duration,
     cancel: Option<&crate::process::Cancel>,
@@ -275,6 +276,15 @@ pub(crate) fn oneshot(
     // Lecture seule, jamais de question (personne pour répondre), rien dans l'historique de
     // Codex.
     cmd.args(["-s", "read-only", "-c", "approval_policy=\"never\"", "--ephemeral"]);
+    if !effort.trim().is_empty() {
+        cmd.args([
+            "-c",
+            &format!(
+                "model_reasoning_effort={}",
+                toml::Value::String(effort.trim().to_string())
+            ),
+        ]);
+    }
     let schema_file = match schema.filter(|s| !s.is_empty()) {
         Some(s) => {
             let value: Value = serde_json::from_str(s)?;
@@ -382,6 +392,7 @@ mod tests {
             Executor::Codex,
             "test",
             None,
+            "",
             Some(schema),
             Duration::from_secs(180),
             None,

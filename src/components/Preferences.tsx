@@ -443,6 +443,77 @@ function PreferencesDialog() {
                   </Row>
                 )}
               </For>
+              <Row label={t("prefs.assistants.escalation")} hint={t("prefs.assistants.escalationHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.assistants.escalation}
+                  onChange={(e) => setDraft("assistants", "escalation", e.currentTarget.checked)}
+                />
+              </Row>
+              <Row label={t("prefs.assistants.repairsPerRung")} hint={t("prefs.assistants.repairsPerRungHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  max="5"
+                  value={draft.assistants.repairsPerRung}
+                  onInput={(e) =>
+                    setDraft(
+                      "assistants",
+                      "repairsPerRung",
+                      Math.max(0, Math.min(5, parseInt(e.currentTarget.value, 10) || 0)),
+                    )
+                  }
+                />
+              </Row>
+              <For each={["claudeLadder", "codexLadder"] as const}>
+                {(key) => (
+                  <div class="pref-block ladder">
+                    <div class="ladder-head">{t(`prefs.assistants.${key}`)}</div>
+                    <For each={draft.assistants[key]}>
+                      {(rung, i) => (
+                        <div class="ladder-row">
+                          <span class="tree-dim">{i() + 1}</span>
+                          <input
+                            class="mono"
+                            value={rung.model}
+                            placeholder={t("prefs.assistants.rungModel")}
+                            onInput={(e) => setDraft("assistants", key, i(), "model", e.currentTarget.value)}
+                          />
+                          <input
+                            class="mono ladder-effort"
+                            value={rung.effort}
+                            placeholder={t("prefs.assistants.rungEffort")}
+                            onInput={(e) => setDraft("assistants", key, i(), "effort", e.currentTarget.value)}
+                          />
+                          <label class="ladder-confirm" title={t("prefs.assistants.rungConfirmHint")}>
+                            <input
+                              type="checkbox"
+                              checked={rung.confirm}
+                              onChange={(e) => setDraft("assistants", key, i(), "confirm", e.currentTarget.checked)}
+                            />
+                            {t("prefs.assistants.rungConfirm")}
+                          </label>
+                          <button
+                            class="icon-btn"
+                            title={t("common.actions.delete")}
+                            onClick={() => setDraft("assistants", key, (list) => list.filter((_, j) => j !== i()))}
+                          >
+                            <Close />
+                          </button>
+                        </div>
+                      )}
+                    </For>
+                    <button
+                      class="link-btn"
+                      onClick={() =>
+                        setDraft("assistants", key, (list) => [...list, { model: "", effort: "", confirm: false }])
+                      }
+                    >
+                      {t("prefs.assistants.addRung")}
+                    </button>
+                  </div>
+                )}
+              </For>
               <Row label={t("prefs.assistants.codexModel")} hint={t("prefs.assistants.codexModelHint")}>
                 <input
                   type="text"

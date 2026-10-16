@@ -108,6 +108,8 @@ pub struct Oneshot<'a> {
     /// Nom de l'appel dans les messages d'erreur (« Planner », « relecture »…).
     pub what: &'a str,
     pub engine: crate::orchestrator::Executor,
+    /// Effort de raisonnement (vide = celui par défaut de l'outil).
+    pub effort: &'a str,
     pub model: &'a str,
     pub tools: Tools,
     /// `Some` : `--output-format json`, avec `--json-schema` si non vide.
@@ -132,6 +134,7 @@ impl Oneshot<'_> {
                 self.engine,
                 self.what,
                 model.as_deref(),
+                self.effort,
                 self.schema,
                 self.timeout,
                 self.cancel,
@@ -164,6 +167,9 @@ impl Oneshot<'_> {
         crate::conversations::claude_program(&settings.claude.binary)?;
         let mut cmd = claude_command(&settings.claude.binary, cwd);
         cmd.args(["-p", "--model", self.model]);
+        if !self.effort.trim().is_empty() {
+            cmd.args(["--effort", self.effort.trim()]);
+        }
         match self.tools {
             Tools::None => cmd.args(["--tools", ""]),
             Tools::ReadOnly => cmd.args(["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"]),

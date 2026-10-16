@@ -370,3 +370,10 @@
   max-height: 60vh;
   overflow: auto;
 }
+
+/* Case à cocher dans une rangée de réglages (escalade du graphe). */
+.task-field.task-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}

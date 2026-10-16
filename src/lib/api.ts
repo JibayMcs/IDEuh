@@ -269,6 +269,8 @@ export interface PlannedTask {
   kind: NodeKind;
   /** Dépôt où travaille le nœud (`""` : le dépôt racine). */
   repo: string;
+  /** Nœud greffé par l'escalade : palier, nœud relayé, et pourquoi. */
+  climb?: { rung: number; from: string; reason: string } | null;
   command?: string | null;
   depends: string[];
   paths: string[];
@@ -290,7 +292,8 @@ export type NodeState =
   | "merged"
   | "failed"
   | "blocked"
-  | "skipped";
+  | "skipped"
+  | "escalated";
 
 /** États où un fil de l'ordonnanceur travaille sur le nœud. */
 export const ACTIVE_STATES: NodeState[] = ["running", "verifying", "repairing", "reviewing", "queued", "integrating"];
@@ -370,6 +373,8 @@ export interface GraphConfig {
   executor: Executor;
   /** Assistant du Planner (replanification). */
   plannerExecutor: Executor;
+  /** Escalade des agents (échelle de modèles des préférences). */
+  escalate: boolean;
 }
 
 export interface Graph {

@@ -231,6 +231,7 @@ fn run_planner(
     let out = Oneshot {
         what: "Planner",
         engine,
+        effort: "",
         model,
         tools: Tools::ReadOnly,
         schema: Some(PLAN_SCHEMA),
@@ -408,6 +409,7 @@ mod tests {
             Executor::Codex,
             "Planner",
             None,
+            "",
             Some(PLAN_SCHEMA),
             Duration::from_secs(300),
             None,

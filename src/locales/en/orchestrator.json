@@ -51,7 +51,8 @@
     "merged": "integrated",
     "failed": "failed",
     "blocked": "your call",
-    "skipped": "skipped"
+    "skipped": "skipped",
+    "escalated": "escalated"
   },
   "kind": {
     "agent": "agent",
@@ -92,7 +93,9 @@
     "parallelismHint": "Tasks in flight at once (worktree, agent, checks)",
     "pauseAt": "Quota pause (%)",
     "pauseAtHint": "Automatic pause when a Claude or Codex quota limit (depending on the graph assistants) reaches this percentage (0 = never)",
-    "autonomy": "Autonomy"
+    "autonomy": "Autonomy",
+    "escalate": "Escalation",
+    "escalateHint": "An agent that gets stuck hands over to a grafted node on the next rung (Preferences > Assistants)."
   },
   "autonomy": {
     "auto": "Agents work on their own, commands in the Claude Code sandbox",

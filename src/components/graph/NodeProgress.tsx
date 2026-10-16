@@ -14,7 +14,7 @@ const AGENT_STEPS: { id: string; states: NodeState[] }[] = [
 
 /** Étape en cours (indice), ou -1 avant le départ, ou le nombre d'étapes une fois intégré. */
 export function stepOf(node: Pick<GraphNode, "kind" | "state">): number {
-  if (node.state === "merged" || node.state === "skipped") return AGENT_STEPS.length;
+  if (node.state === "merged" || node.state === "skipped" || node.state === "escalated") return AGENT_STEPS.length;
   return AGENT_STEPS.findIndex((s) => s.states.includes(node.state));
 }
 

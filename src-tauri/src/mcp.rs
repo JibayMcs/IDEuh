@@ -195,6 +195,8 @@ fn config_schema() -> Value {
             "agentModel": { "type": "string", "description": "Modèle des agents : alias (opus, sonnet, haiku) ou identifiant complet (claude-opus-5-5…)." },
             "parallelism": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Tâches menées de front." },
             "autonomy": { "type": "string", "enum": ["auto", "edits", "bypass"], "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)." },
+            "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant des agents (chaque nœud peut en changer)." },
+            "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." }
         }
     })
@@ -887,7 +889,7 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
     let mut v = serde_json::to_value(current)?;
     if let (Some(base), Some(patch)) = (v.as_object_mut(), patch.as_object()) {
         for (k, val) in patch {
-            if ["agentModel", "parallelism", "autonomy", "pauseAt"].contains(&k.as_str()) {
+            if ["agentModel", "parallelism", "autonomy", "pauseAt", "executor", "escalate"].contains(&k.as_str()) {
                 base.insert(k.clone(), val.clone());
             }
         }

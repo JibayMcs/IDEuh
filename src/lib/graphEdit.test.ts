@@ -65,6 +65,7 @@ describe("agent d'un nœud", () => {
     pauseAt: 90,
     executor: "claude",
     plannerExecutor: "claude",
+    escalate: false,
   };
 
   it("hérite du graphe, sauf alias de Claude pour un autre exécuteur", () => {

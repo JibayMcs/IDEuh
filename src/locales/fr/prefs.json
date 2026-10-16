@@ -209,6 +209,17 @@
     "commitHint": "Bouton « Générer » du panneau Modifications.",
     "codexModel": "Modèle de Codex",
     "codexModelHint": "Pour tout ce qui passe par Codex (gpt-5.5…). Vide : celui de ~/.codex/config.toml.",
-    "codexModelDefault": "celui de ~/.codex/config.toml"
+    "codexModelDefault": "celui de ~/.codex/config.toml",
+    "escalation": "Escalade des agents",
+    "escalationHint": "Dans les nouveaux graphes, un agent qui bute (vérifications, relecture ou intégration toujours en échec) passe le relais à un nœud greffé, sur le palier suivant : même tâche, même session, modèle plus fort.",
+    "repairsPerRung": "Réparations par palier",
+    "repairsPerRungHint": "Tentatives de réparation sur un même palier avant de monter.",
+    "claudeLadder": "Paliers Claude (du plus économique au plus puissant)",
+    "codexLadder": "Paliers Codex (du plus économique au plus puissant)",
+    "rungModel": "modèle",
+    "rungEffort": "effort",
+    "rungConfirm": "à valider",
+    "rungConfirmHint": "La montée vers ce palier attend votre accord (le nœud s'arrête, « Relancer » pour monter).",
+    "addRung": "Ajouter un palier"
   }
 }

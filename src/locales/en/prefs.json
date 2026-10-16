@@ -209,6 +209,17 @@
     "commitHint": "“Generate” button of the Changes panel.",
     "codexModel": "Codex model",
     "codexModelHint": "For everything that goes through Codex (gpt-5.5…). Empty: the one from ~/.codex/config.toml.",
-    "codexModelDefault": "the one from ~/.codex/config.toml"
+    "codexModelDefault": "the one from ~/.codex/config.toml",
+    "escalation": "Agent escalation",
+    "escalationHint": "In new graphs, an agent that gets stuck (checks, review or integration still failing) hands over to a grafted node on the next rung: same task, same session, stronger model.",
+    "repairsPerRung": "Repairs per rung",
+    "repairsPerRungHint": "Repair attempts on the same rung before climbing.",
+    "claudeLadder": "Claude rungs (cheapest to most powerful)",
+    "codexLadder": "Codex rungs (cheapest to most powerful)",
+    "rungModel": "model",
+    "rungEffort": "effort",
+    "rungConfirm": "confirm",
+    "rungConfirmHint": "Climbing to this rung waits for your approval (the node stops, “Retry” to climb).",
+    "addRung": "Add a rung"
   }
 }
