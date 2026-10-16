@@ -202,7 +202,11 @@
       "exists": "{to} dépend déjà de {from}.",
       "cycle": "Lien refusé : {from} dépend déjà de {to}, ce serait une boucle."
     },
-    "inherited": "Hérité"
+    "inherited": "Hérité",
+    "tier": "Palier de départ",
+    "tierHint": "Graphe qui escalade : une tâche difficile peut démarrer plus haut dans l'échelle (le dernier palier, à valider, n'est jamais un départ).",
+    "effort": "Effort de raisonnement",
+    "effortHint": "Avec un modèle propre au nœud (sinon celui du palier)."
   },
   "empty": "Graphe vide",
   "emptyHint": "Construire le graphe vous-même dans l'éditeur, sans le Planner",

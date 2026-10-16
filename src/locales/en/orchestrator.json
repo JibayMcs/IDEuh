@@ -202,7 +202,11 @@
       "exists": "{to} already depends on {from}.",
       "cycle": "Link refused: {from} already depends on {to}, it would loop."
     },
-    "inherited": "Inherited"
+    "inherited": "Inherited",
+    "tier": "Starting rung",
+    "tierHint": "Escalating graph: a hard task can start higher on the ladder (the last rung, which needs approval, is never a start).",
+    "effort": "Reasoning effort",
+    "effortHint": "With a model of the node's own (otherwise the rung's)."
   },
   "empty": "Empty graph",
   "emptyHint": "Build the graph yourself in the editor, without the Planner",

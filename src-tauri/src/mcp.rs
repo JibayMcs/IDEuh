@@ -128,9 +128,18 @@ Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
 Un nœud se modifie tant qu'il n'a pas démarré (graphe en brouillon, ou en pause pour ses nœuds \
-en attente). Les modèles des agents : un alias (`opus`, `sonnet`, `haiku`) ou un identifiant \
-complet (`claude-opus-5-5`…), dans config.agentModel ou `model` par nœud ; par défaut ceux des \
-préférences d'IDEuh. Un agent arrêté sur un mauvais chemin : node_action stop (tout de suite), \
+en attente). Modèles et coût : chaque nœud tourne sous l'assistant du graphe (config.executor : \
+claude, codex ou local) ou le sien (`executor`). Quand le graphe escalade (config.escalate, \
+d'office pour les nouveaux graphes), laisse `model` vide : le nœud démarre au premier palier de \
+l'échelle de son assistant (project_config_get > assistants.ladders : modèle et effort de \
+raisonnement par palier), et s'il bute après ses réparations, IDEuh greffe un nœud relais sur \
+le palier suivant (même tâche, même session) ; la dernière montée attend l'accord de \
+l'utilisateur. `tier` fait démarrer plus haut une tâche vraiment difficile (architecture, bug \
+retors) ; garde le bas de l'échelle pour ce qui lit beaucoup et décide peu (explorations, \
+modifications mécaniques, tests). Un `model` (alias `opus`, `sonnet`, `haiku` ou identifiant \
+complet), avec au besoin son `effort` (low, medium, high, xhigh, max), fixe le nœud : il \
+n'escalade plus. Ne choisis jamais le modèle le plus cher par défaut : le quota de l'utilisateur \
+en dépend. Un agent arrêté sur un mauvais chemin : node_action stop (tout de suite), \
 puis reset (nouveau worktree depuis l'état intégré, tentatives remises à zéro) ou retry. Pour \
 tout reprendre : graph_cancel ou graph_delete avec cleanup (worktrees et branches agent/* \
 supprimés) et run_abandon (branche d'intégration ideuh/run-* supprimée).
@@ -181,7 +190,9 @@ fn node_schema() -> Value {
             "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Critères d'acceptation vérifiables." },
             "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)." },
             "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
-            "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe)." }
+            "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
+            "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },
+            "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." }
         },
         "required": ["id"]
     })
@@ -345,7 +356,7 @@ fn tools() -> Value {
         ),
         tool(
             "project_config_get",
-            "Configuration du projet pour les graphes : gates retenues (déclarées dans .ideuh/gates.toml, sinon détectées), préparation des worktrees (.ideuh/worktree.toml), configurations d'exécution (.ideuh/run.toml).",
+            "Configuration du projet pour les graphes : dépôts (champ repo des nœuds), gates retenues (déclarées dans .ideuh/gates.toml, sinon détectées), préparation des worktrees (.ideuh/worktree.toml), configurations d'exécution (.ideuh/run.toml), et assistants des préférences avec les échelles d'escalade (lecture seule).",
             json!({}),
             &[],
         ),
@@ -776,7 +787,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             crate::tabs::emit_project(app, root, "tasks:queue", ());
             Ok(json!("Run abandonné : branche et worktree d'intégration supprimés."))
         }
-        "project_config_get" => project_config(root),
+        "project_config_get" => project_view(app, root),
         "project_config_set" => {
             if let Some(g) = a.get("gates").filter(|g| !g.is_null()) {
                 let gates: Vec<crate::gates::Gate> =
@@ -788,7 +799,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                     serde_json::from_value(w.clone()).map_err(|e| Error::msg(format!("worktree : {e}")))?;
                 crate::tasks::setup::save(root, &config)?;
             }
-            project_config(root)
+            project_view(app, root)
         }
         "run_status" => Ok(
             match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
@@ -889,7 +900,16 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
     let mut v = serde_json::to_value(current)?;
     if let (Some(base), Some(patch)) = (v.as_object_mut(), patch.as_object()) {
         for (k, val) in patch {
-            if ["agentModel", "parallelism", "autonomy", "pauseAt", "executor", "escalate"].contains(&k.as_str()) {
+            if [
+                "agentModel",
+                "parallelism",
+                "autonomy",
+                "pauseAt",
+                "executor",
+                "escalate",
+            ]
+            .contains(&k.as_str())
+            {
                 base.insert(k.clone(), val.clone());
             }
         }
@@ -996,6 +1016,22 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<()> {
 }
 
 /// Configuration du projet pour les graphes (project_config_get).
+/// Configuration du projet, avec les assistants et les échelles d'escalade des préférences
+/// (lecture seule : ce sont les réglages de l'utilisateur).
+fn project_view(app: &AppHandle, root: &Path) -> Result<Value> {
+    let mut v = project_config(root)?;
+    let a = app.state::<SettingsState>().get().assistants;
+    v["assistants"] = json!({
+        "planner": a.planner,
+        "agents": a.agents,
+        "review": a.review,
+        "escalation": a.escalation,
+        "repairsPerRung": a.repairs_per_rung,
+        "ladders": { "claude": a.claude_ladder, "codex": a.codex_ladder },
+    });
+    Ok(v)
+}
+
 fn project_config(root: &Path) -> Result<Value> {
     let gates = crate::gates::load(root)?;
     let worktree = crate::tasks::setup::load(root)?;

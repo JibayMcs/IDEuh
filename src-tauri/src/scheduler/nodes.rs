@@ -170,7 +170,10 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         .clone()
         .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
         .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
-    let effort = rung.map(|r| r.effort).unwrap_or_default();
+    let effort = rung
+        .map(|r| r.effort)
+        .or_else(|| node.effort.clone())
+        .unwrap_or_default();
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = format!("graphe-{}-{}", ctx.graph, node.id);
     let turn = crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id));
@@ -247,7 +250,10 @@ complet, pas de spéculation.
         .clone()
         .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
         .unwrap_or_else(|| graph.config.agent_model.clone());
-    let effort = rung.map(|r| r.effort).unwrap_or_default();
+    let effort = rung
+        .map(|r| r.effort)
+        .or_else(|| node.effort.clone())
+        .unwrap_or_default();
     ctx.activity(&node.id, "exploration".into());
     let out = crate::claude_cli::Oneshot {
         what: "exploration",

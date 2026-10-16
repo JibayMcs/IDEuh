@@ -256,7 +256,16 @@ pub(super) fn command(
         }
         _ => row,
     };
-    let effort = rung.map(|r| r.effort.trim().to_string()).filter(|e| !e.is_empty());
+    let own = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .and_then(|n| n.effort.clone())
+        .filter(|e| !e.trim().is_empty());
+    let effort = match rung {
+        Some(r) => Some(r.effort.trim().to_string()).filter(|e| !e.is_empty()),
+        None => own.map(|e| e.trim().to_string()),
+    };
     let mut cmd = match row.executor {
         Executor::Claude => {
             let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true)?;

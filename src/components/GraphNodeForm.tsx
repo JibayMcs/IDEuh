@@ -13,6 +13,8 @@ import { editNodes } from "../lib/orchestrator";
 import { Close } from "./Icon";
 import ChoiceField from "./ChoiceField";
 import { RepoSelect } from "./RepoSelect";
+import { settings } from "../lib/settings";
+import { rungLabel } from "./graph/Canvas";
 import { multiRepo } from "../lib/store";
 
 export const NODE_KINDS: NodeKind[] = [
@@ -82,6 +84,11 @@ export default function GraphNodeForm(props: {
     onChange: (text: string) => set({ [key]: toLines(text) }),
   });
   const has = (...kinds: NodeKind[]) => kinds.includes(n().kind);
+  /** Échelle de l'assistant du nœud (palier de départ). */
+  const ladder = () => {
+    const x = agentExecutor(n(), props.config);
+    return x === "claude" ? settings.assistants.claudeLadder : x === "codex" ? settings.assistants.codexLadder : [];
+  };
 
   return (
     <aside class="graph-details graph-form">
@@ -163,6 +170,40 @@ export default function GraphNodeForm(props: {
             onChange={(v) => set({ model: v.trim() || null })}
           />
         </label>
+        <Show
+          when={n().model}
+          fallback={
+            <Show when={props.config.escalate && ladder().length > 1}>
+              <label class="graph-form-field" title={t("orchestrator.form.tierHint")}>
+                <span>{t("orchestrator.form.tier")}</span>
+                <select
+                  onChange={(e) => {
+                    const v = parseInt(e.currentTarget.value, 10);
+                    set({ tier: v > 0 ? v : null });
+                  }}
+                >
+                  <For each={ladder().slice(0, -1)}>
+                    {(r, i) => (
+                      <option value={i()} selected={(n().tier ?? 0) === i()}>
+                        {i() + 1}. {rungLabel(r)}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
+          }
+        >
+          <label class="graph-form-field" title={t("orchestrator.form.effortHint")}>
+            <span>{t("orchestrator.form.effort")}</span>
+            <ChoiceField
+              value={n().effort ?? ""}
+              options={["low", "medium", "high", "xhigh", "max"]}
+              empty={t("orchestrator.form.inherited")}
+              onChange={(v) => set({ effort: v.trim() || null })}
+            />
+          </label>
+        </Show>
       </Show>
       <Show when={has("agent", "check", "test")}>
         <label class="graph-form-field">

@@ -67,7 +67,8 @@ export function nodeRung(node: GraphNode, config: GraphConfig): { index: number;
       : executor === "codex"
         ? settings.assistants.codexLadder
         : [];
-  const index = node.climb ? node.climb.rung : config.escalate && !node.model ? 0 : -1;
+  const start = Math.min(node.tier ?? 0, Math.max(0, ladder.length - 2));
+  const index = node.climb ? node.climb.rung : config.escalate && !node.model ? start : -1;
   const rung = ladder[index];
   return rung ? { index, rung } : undefined;
 }

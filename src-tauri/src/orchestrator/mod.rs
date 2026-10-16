@@ -92,6 +92,14 @@ pub struct PlannedTask {
     /// Nœud greffé par l'escalade : palier et nœud qu'il prend en relais.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub climb: Option<Climb>,
+    /// Effort de raisonnement propre au nœud (low, medium, high…), avec son modèle à lui ;
+    /// sinon celui du palier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Palier de départ dans l'échelle quand le graphe escalade (0 = le plus économique) :
+    /// une tâche difficile démarre plus haut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u32>,
     /// Commande d'un nœud `shell`.
     #[serde(default)]
     pub command: Option<String>,
@@ -478,7 +486,11 @@ impl GraphNode {
         let ladder = assistants.ladder(self.executor_in(config));
         let index = match &self.climb {
             Some(c) => c.rung,
-            None if config.escalate && self.model.is_none() && self.kind.uses_repo() => 0,
+            // Palier de départ demandé, borné à l'échelle (le dernier attend toujours un accord :
+            // on ne démarre jamais dessus).
+            None if config.escalate && self.model.is_none() && self.kind.uses_repo() => {
+                self.tier.unwrap_or(0).min(ladder.len().saturating_sub(2) as u32)
+            }
             None => return None,
         };
         ladder.get(index as usize).map(|r| (index, r.clone()))
@@ -571,6 +583,8 @@ pub(super) mod tests {
             kind: NodeKind::Agent,
             repo: String::new(),
             climb: None,
+            effort: None,
+            tier: None,
             command: None,
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec!["src/**".into()],

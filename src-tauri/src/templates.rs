@@ -72,6 +72,8 @@ fn node(id: &str, kind: NodeKind, title: &str, goal: &str, deps: &[&str]) -> Tem
             kind,
             repo: String::new(),
             climb: None,
+            effort: None,
+            tier: None,
             command: None,
             depends: deps.iter().map(|d| d.to_string()).collect(),
             paths: vec![],

@@ -271,6 +271,10 @@ export interface PlannedTask {
   repo: string;
   /** Nœud greffé par l'escalade : palier, nœud relayé, et pourquoi. */
   climb?: { rung: number; from: string; reason: string } | null;
+  /** Effort de raisonnement propre au nœud (avec son modèle à lui). */
+  effort?: string | null;
+  /** Palier de départ quand le graphe escalade (0 = le plus économique). */
+  tier?: number | null;
   command?: string | null;
   depends: string[];
   paths: string[];

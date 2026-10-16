@@ -967,6 +967,8 @@ mod tests {
                 kind: NodeKind::Agent,
                 repo: String::new(),
                 climb: None,
+                effort: None,
+                tier: None,
                 command: None,
                 depends: vec![],
                 paths: vec![],
