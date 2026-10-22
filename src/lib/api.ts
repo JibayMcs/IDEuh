@@ -571,6 +571,19 @@ export interface NodeUsage {
   main: string;
 }
 
+export interface Disk {
+  mount: string;
+  total: number;
+  used: number;
+  free: number;
+  project: boolean;
+}
+
+export interface IdeuhSpace {
+  worktrees: number;
+  state: number;
+}
+
 export interface SystemStats {
   cpu: number;
   cores: number[];
@@ -581,6 +594,8 @@ export interface SystemStats {
   load: [number, number, number];
   top: ProcUsage[];
   nodes: NodeUsage[];
+  disks: Disk[];
+  ideuh: IdeuhSpace | null;
 }
 
 export interface GateResult {
