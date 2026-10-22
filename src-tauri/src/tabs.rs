@@ -334,7 +334,7 @@ pub fn open_folder(app: &AppHandle, path: Option<&Path>) -> Result<String> {
             label
         }
     };
-    activate(&app, &label)?;
+    activate(app, &label)?;
     Ok(label)
 }
 
