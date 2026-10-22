@@ -93,7 +93,16 @@ pub(crate) fn interactive_args(
 /// Ajouté en fin de fichier : le reste (commentaires compris) n'est pas réécrit.
 pub(crate) fn trust_in(config: &Path, dir: &Path, home: Option<&Path>) -> Result<bool> {
     use crate::platform::{Canonicalize, Slash};
-    let dir = dir.canonical().unwrap_or_else(|_| dir.to_path_buf());
+    // Dossier absent : on canonise son ancêtre existant le plus proche, pour comparer aux
+    // chemins déjà enregistrés (sous Windows, un nom court comme RUNNER~1 sinon reste tel quel).
+    let dir = dir
+        .ancestors()
+        .find_map(|a| {
+            let rest = dir.strip_prefix(a).ok()?;
+            let c = a.canonical().ok()?;
+            Some(if rest.as_os_str().is_empty() { c } else { c.join(rest) })
+        })
+        .unwrap_or_else(|| dir.to_path_buf());
     if dir.parent().is_none() || home.is_some_and(|h| dir == h || h.starts_with(&dir)) {
         return Ok(false);
     }

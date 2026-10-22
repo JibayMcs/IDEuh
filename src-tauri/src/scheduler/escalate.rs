@@ -248,6 +248,8 @@ mod tests {
         assert_eq!((second.as_str(), p2.state), ("a-p2", NodeState::Blocked));
         assert_eq!(node_of(&graph, "b").unwrap().depends, ["a-p2"]);
         assert!(graft(&db, &graph, &p2, &assistants, "x", "y").unwrap().is_none());
+        // Sous Windows, la base ouverte empêche de supprimer le dossier.
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
