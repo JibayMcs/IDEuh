@@ -101,9 +101,39 @@ fn fix_id(graph: &Graph, node: &str) -> String {
         .unwrap()
 }
 
+/// Palier de départ de la prochaine correction de `node` : les corrections déjà faites pour
+/// son nœud d'origine (relais compris) donnent le rang, `correction_rungs` le palier.
+fn correction_tier(graph: &Graph, node: &GraphNode, rungs: &[u32]) -> Option<u32> {
+    let first = super::escalate::origin(graph, node);
+    let chain: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| super::escalate::origin(graph, n).id == first.id)
+        .map(|n| n.id.as_str())
+        .collect();
+    let done = graph
+        .nodes
+        .iter()
+        .filter(|m| {
+            chain.iter().any(|c| {
+                m.id.strip_prefix(c)
+                    .and_then(|r| r.strip_prefix("-correction-"))
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+        .count();
+    rungs.get(done).or(rungs.last()).copied()
+}
+
 /// Ajoute le nœud de correction (sans dépendance : il part du travail intégré) et fait
 /// dépendre de lui le nœud arrêté, remis en attente. Renvoie l'identifiant du nouveau nœud.
-pub(super) fn add_fix_node(db: &Connection, graph: &Graph, node: &GraphNode, prompt: &str) -> Result<String> {
+pub(super) fn add_fix_node(
+    db: &Connection,
+    graph: &Graph,
+    node: &GraphNode,
+    prompt: &str,
+    rungs: &[u32],
+) -> Result<String> {
     let id = fix_id(graph, &node.id);
     let task = PlannedTask {
         id: id.clone(),
@@ -113,7 +143,7 @@ pub(super) fn add_fix_node(db: &Connection, graph: &Graph, node: &GraphNode, pro
         repo: node.repo.clone(),
         climb: None,
         effort: None,
-        tier: None,
+        tier: correction_tier(graph, node, rungs),
         command: None,
         depends: vec![],
         paths: vec![],
@@ -194,14 +224,14 @@ fn correctable(root: &Path, graph: &Graph, node: &GraphNode) -> Result<()> {
 
 /// Corrige un nœud arrêté. Renvoie l'identifiant du nœud de correction (`None` : seulement
 /// des points écartés, le nœud est relancé tel quel).
-pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest) -> Result<Option<String>> {
+pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]) -> Result<Option<String>> {
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
     correctable(root, &graph, &n)?;
     dismiss(&db, &graph, &n, &request.dismiss)?;
     match fix_prompt(&graph, &n, request) {
-        Some(prompt) => add_fix_node(&db, &graph, &n, &prompt).map(Some),
+        Some(prompt) => add_fix_node(&db, &graph, &n, &prompt, rungs).map(Some),
         None if !request.dismiss.is_empty() => {
             db.execute(
                 "UPDATE graph_nodes SET state = 'ready', message = NULL, attempts = 0
@@ -248,10 +278,12 @@ pub async fn graph_node_fix(
     node: String,
     request: FixRequest,
     app: AppHandle,
+    settings: State<'_, SettingsState>,
 ) -> Result<Option<String>> {
     let root = guard::check(&app, &root)?;
     let target = root.clone();
-    let created = blocking(move || fix(&root, id, &node, &request)).await?;
+    let rungs = settings.get().assistants.correction_rungs;
+    let created = blocking(move || fix(&root, id, &node, &request, &rungs)).await?;
     crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(created)
 }
@@ -349,7 +381,7 @@ mod tests {
         }
 
         // Rien de coché ni de consigne : refusé.
-        assert!(fix(&root, id, "rev", &FixRequest::default()).is_err());
+        assert!(fix(&root, id, "rev", &FixRequest::default(), &[0, 1, 2]).is_err());
         // Deux points cochés, un écarté, une consigne.
         let fixed = fix(
             &root,
@@ -360,11 +392,19 @@ mod tests {
                 dismiss: vec![(2, "hors du dépôt".into())],
                 instruction: "Garde l'API publique".into(),
             },
+            &[0, 1, 2],
         )
         .unwrap()
         .unwrap();
         assert_eq!(fixed, "rev-correction-1");
         let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        // Rang de correction -> palier : la 1re au palier 0, la 2e au 1, la dernière valeur répétée.
+        assert_eq!(node_of(&graph, &fixed).unwrap().tier, Some(0));
+        let rev = node_of(&graph, "rev").unwrap();
+        assert_eq!(correction_tier(&graph, &rev, &[0, 1, 2]), Some(1));
+        assert_eq!(correction_tier(&graph, &rev, &[0]), Some(0));
+        assert_eq!(correction_tier(&graph, &rev, &[0, 2]), Some(2));
+        assert_eq!(correction_tier(&graph, &rev, &[]), None);
         let fix_node = node_of(&graph, &fixed).unwrap();
         assert_eq!(fix_node.kind, NodeKind::Agent);
         assert_eq!(fix_node.state, NodeState::Pending);
@@ -394,7 +434,9 @@ mod tests {
         assert!(crate::orchestrator::validate(&plan, &[String::new()]).is_empty());
 
         // Commande en échec : son rapport part dans la correction, même sans consigne.
-        let shell_fix = fix(&root, id, "tests", &FixRequest::default()).unwrap().unwrap();
+        let shell_fix = fix(&root, id, "tests", &FixRequest::default(), &[0, 1, 2])
+            .unwrap()
+            .unwrap();
         let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
         let goal = &node_of(&graph, &shell_fix).unwrap().goal;
         assert!(
