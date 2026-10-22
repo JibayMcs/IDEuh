@@ -273,6 +273,24 @@ export default function GraphView(props: { id: number }) {
     edit((nodes) => removeNode(nodes, id));
     setSelected(null);
   };
+  /** Suppression d'une sélection : une seule confirmation, seuls les nœuds modifiables partent. */
+  const deleteNodes = async (ids: string[]) => {
+    if (ids.length === 1) return deleteNode(ids[0]);
+    const editableIds = ids.filter((id) => {
+      const n = g().nodes.find((x) => x.id === id);
+      return n && nodeEditable(g().status, n.state);
+    });
+    if (!editableIds.length) return notify(t("orchestrator.form.lockedNode", { id: ids[0] }));
+    const ok = await ask(t("orchestrator.form.deleteManyConfirm", { count: editableIds.length }), {
+      title: t("orchestrator.title"),
+      kind: "warning",
+      okLabel: t("common.actions.delete"),
+      cancelLabel: t("common.actions.cancel"),
+    });
+    if (!ok) return;
+    edit((nodes) => editableIds.reduce((acc, id) => removeNode(acc, id), nodes));
+    setSelected(null);
+  };
   const duplicate = (id: string) => {
     const copy = newNodeId(g().nodes);
     edit((nodes) => duplicateNode(nodes, id, t("orchestrator.form.copySuffix")));
@@ -582,7 +600,7 @@ export default function GraphView(props: { id: number }) {
             objective={g().objective}
             onLink={link}
             onUnlink={unlink}
-            onDeleteNode={(id) => void deleteNode(id)}
+            onDeleteNodes={(ids) => void deleteNodes(ids)}
             register={(c) => (canvas = c)}
             panel={<Show when={panelNode()}>{(n) => nodePanel(n)}</Show>}
           />

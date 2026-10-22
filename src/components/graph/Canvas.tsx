@@ -1,4 +1,15 @@
-import { children, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import {
+  children,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+  untrack,
+} from "solid-js";
 import { multiRepo } from "../../lib/store";
 import { repoLabel } from "../../lib/tasks";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
@@ -34,7 +45,8 @@ import {
   toggleNodeOpen,
 } from "../../lib/nodeView";
 import { nodeMedia, unseenCount } from "../../lib/graphMedia";
-import { moveNode, nodeEditable, nodeActivity } from "../../lib/orchestrator";
+import { moveNodes, nodeEditable, nodeActivity } from "../../lib/orchestrator";
+import { movedGroup, nodesInRect, rectBetween, snappedOffset, toggleId, type Rect } from "../../lib/graphSelection";
 import { sampleFrames } from "../../lib/perf";
 import { plainText } from "../../lib/inlineMarkdown";
 import ChatText from "./ChatText";
@@ -277,7 +289,8 @@ export default function Canvas(props: {
   objective: string;
   onLink: (from: string, to: string) => void;
   onUnlink: (from: string, to: string) => void;
-  onDeleteNode: (id: string) => void;
+  /** Suppression (avec confirmation) des nœuds sélectionnés. */
+  onDeleteNodes: (ids: string[]) => void;
   register: (canvas: CanvasApi) => void;
   /** Panneau du nœud sélectionné, accroché à lui. */
   panel?: JSX.Element;
@@ -292,6 +305,18 @@ export default function Canvas(props: {
   // cours dès sa création.
   /** Position en cours de déplacement (avant enregistrement). */
   const [drag, setDrag] = createSignal<{ id: string; x: number; y: number } | null>(null);
+  /** Nœuds sélectionnés (le dernier cliqué est `props.selected`, auquel le panneau s'accroche). */
+  const [group, setGroup] = createSignal<ReadonlySet<string>>(new Set());
+  /** Déplacement groupé en cours : nœuds concernés et décalage commun (avant enregistrement). */
+  const [groupDrag, setGroupDrag] = createSignal<{ ids: ReadonlySet<string>; dx: number; dy: number } | null>(null);
+  /** Rectangle de sélection en cours (coordonnées du monde). */
+  const [band, setBand] = createSignal<Rect | null>(null);
+  // Sélection posée de l'extérieur (nouveau nœud, panneau) : le groupe la suit.
+  createEffect(() => {
+    const id = props.selected;
+    if (!id) setGroup(new Set<string>());
+    else if (!untrack(group).has(id)) setGroup(new Set([id]));
+  });
   /** Taille en cours de modification. */
   const [sizing, setSizing] = createSignal<{ id: string; w: number; h: number } | null>(null);
   // Objectif et fusion : taille d'après leur texte (quatre lignes au plus), position choisie
@@ -446,7 +471,10 @@ export default function Canvas(props: {
     edgeEnds(pos(e.from), size(e.from), pos(e.to), size(e.to), ports()(e), look().dir);
   const pos = (id: string) => {
     const d = drag();
-    return d && d.id === id ? d : layout().nodes.get(id)!;
+    if (d && d.id === id) return d;
+    const base = layout().nodes.get(id)!;
+    const g = groupDrag();
+    return g && g.ids.has(id) ? { ...base, x: base.x + g.dx, y: base.y + g.dy } : base;
   };
   const size = (id: string) => {
     const s = sizing();
@@ -581,6 +609,7 @@ export default function Canvas(props: {
     if (e.button !== 0) return;
     stopAnimation();
     host.focus();
+    if (e.shiftKey) return onBandDown(e);
     const start = { x: e.clientX, y: e.clientY, v: view() };
     let moved = false;
     // Une mise à jour par image : la souris peut envoyer plusieurs positions entre deux.
@@ -604,6 +633,7 @@ export default function Canvas(props: {
       apply();
       if (moved) stopMoving();
       if (!moved) {
+        setGroup(new Set<string>());
         props.onSelect(null);
         setEndpointOpen(null);
         setEdge(null);
@@ -613,12 +643,53 @@ export default function Canvas(props: {
     window.addEventListener("pointerup", up);
   };
 
-  /** Clic : sélection ; glisser : déplacement du nœud (position enregistrée). */
+  /** Rectangle de sélection tiré sur le fond avec Maj : sélectionne les cartes qu'il touche. */
+  const onBandDown = (e: PointerEvent) => {
+    const from = world(e.clientX, e.clientY);
+    let moved = false;
+    const move = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      moved = true;
+      setEdge(null);
+      const r = rectBetween(from, world(ev.clientX, ev.clientY));
+      setBand(r);
+      const boxes = props.nodes.map((n) => ({ ...pos(n.id), ...size(n.id), id: n.id }));
+      setGroup(new Set(nodesInRect(r, boxes)));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setBand(null);
+      if (!moved) return;
+      const ids = [...group()];
+      if (!ids.length) props.onSelect(null);
+      else if (!props.selected || !group().has(props.selected)) props.onSelect(ids[ids.length - 1]);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  /** Clic : sélection (Ctrl/Maj : ajoute ou retire) ; glisser : déplacement du nœud ou du groupe. */
   const onNodeDown = (id: string, e: PointerEvent) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     host.focus();
-    const p = layout().nodes.get(id)!;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      setEdge(null);
+      const next = toggleId(group(), id);
+      setGroup(next);
+      if (next.has(id)) props.onSelect(id);
+      else if (props.selected === id) {
+        const rest = [...next];
+        props.onSelect(rest.length ? rest[rest.length - 1] : null);
+      }
+      return;
+    }
+    // Glisser un nœud du groupe déplace tout le groupe ; sinon le nœud seul.
+    const members = group().has(id) && group().size > 1 ? [...group()].filter((m) => layout().nodes.has(m)) : [id];
+    const starts = members.map((m) => ({ ...layout().nodes.get(m)!, id: m }));
+    const anchor = layout().nodes.get(id)!;
+    const ids = new Set(members);
     const start = { x: e.clientX, y: e.clientY };
     const z = view().z;
     let moving = false;
@@ -627,16 +698,17 @@ export default function Canvas(props: {
       const dy = (ev.clientY - start.y) / z;
       if (!moving && Math.hypot(dx, dy) < 4) return;
       moving = true;
-      setDrag({ id, x: snap(p.x + dx), y: snap(p.y + dy) });
+      setGroupDrag({ ids, ...snappedOffset(anchor, dx, dy, SNAP) });
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      const d = drag();
-      if (moving && d) moveNode(props.graphId, id, d.x, d.y);
-      setDrag(null);
+      const d = groupDrag();
+      if (moving && d) moveNodes(props.graphId, movedGroup(starts, { dx: d.dx, dy: d.dy }));
+      setGroupDrag(null);
       if (!moving) {
         setEdge(null);
+        setGroup(new Set([id]));
         props.onSelect(id);
       }
     };
@@ -742,6 +814,13 @@ export default function Canvas(props: {
 
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest("input, textarea, select, .node-panel")) return;
+    if (e.key === "Escape") {
+      setGroup(new Set<string>());
+      props.onSelect(null);
+      setEdge(null);
+      setEndpointOpen(null);
+      return;
+    }
     if (e.key === "f" || e.key === "F") {
       fit();
       e.preventDefault();
@@ -752,7 +831,8 @@ export default function Canvas(props: {
     if (sel) {
       props.onUnlink(sel.from, sel.to);
       setEdge(null);
-    } else if (props.selected) props.onDeleteNode(props.selected);
+    } else if (group().size) props.onDeleteNodes([...group()]);
+    else if (props.selected) props.onDeleteNodes([props.selected]);
     else return;
     e.preventDefault();
   };
@@ -934,6 +1014,19 @@ export default function Canvas(props: {
             </span>
           )}
         </For>
+        <Show when={band()}>
+          {(r) => (
+            <div
+              class="graph-band"
+              style={{
+                left: `${r().x1}px`,
+                top: `${r().y1}px`,
+                width: `${r().x2 - r().x1}px`,
+                height: `${r().y2 - r().y1}px`,
+              }}
+            />
+          )}
+        </Show>
         <Show when={edge()}>
           {(sel) => {
             const mid = () => {
@@ -960,7 +1053,7 @@ export default function Canvas(props: {
           {(id) => (
             <div
               class="graph-slot"
-              classList={{ dragging: drag()?.id === id || sizing()?.id === id }}
+              classList={{ dragging: drag()?.id === id || !!groupDrag()?.ids.has(id) || sizing()?.id === id }}
               style={{
                 left: `${pos(id).x}px`,
                 top: `${pos(id).y}px`,
@@ -1002,7 +1095,7 @@ export default function Canvas(props: {
                   <NodeCard
                     graph={props.graphId}
                     node={node()}
-                    selected={props.selected === node().id}
+                    selected={props.selected === node().id || group().has(node().id)}
                     invalid={props.invalid.has(node().id)}
                     locked={!nodeEditable(props.status, node().state)}
                     editing={props.editing}

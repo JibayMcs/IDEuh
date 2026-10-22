@@ -237,6 +237,13 @@
 .graph-slot {
   position: absolute;
 }
+/* Rectangle de sélection (Maj + glisser sur le fond). */
+.graph-band {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
 .graph-node {
   height: 100%;
   box-sizing: border-box;

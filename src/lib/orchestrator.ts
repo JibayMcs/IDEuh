@@ -448,6 +448,18 @@ export function moveNode(id: number, node: string, x: number, y: number) {
   if (root) void api.graphPositions(root, id, [[node, x, y]]).catch(reportError);
 }
 
+/** Nouvelles positions de plusieurs nœuds (déplacement groupé), enregistrées en un seul appel. */
+export function moveNodes(id: number, moves: [string, number, number][]) {
+  const data = graphs[id];
+  if (!data || !moves.length) return;
+  for (const [node, x, y] of moves) {
+    const index = data.graph.nodes.findIndex((n) => n.id === node);
+    if (index >= 0) setGraphs(id, "graph", "nodes", index, { x, y });
+  }
+  const root = state.project?.root;
+  if (root) void api.graphPositions(root, id, moves).catch(reportError);
+}
+
 /** « Réorganiser » : toutes les positions reviennent à la disposition automatique. */
 export function resetLayout(id: number) {
   const data = graphs[id];
