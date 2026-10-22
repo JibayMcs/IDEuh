@@ -314,7 +314,7 @@ fn load_recents(app: &AppHandle) -> Result<Vec<String>> {
     }
 }
 
-fn push_recent(app: &AppHandle, root: &Path) -> Result<()> {
+pub fn push_recent(app: &AppHandle, root: &Path) -> Result<()> {
     let root = root.slash();
     let mut list = load_recents(app)?;
     list.retain(|p| p != &root);
@@ -344,9 +344,28 @@ pub fn recent_projects(app: AppHandle) -> Result<Vec<String>> {
 /// Dossier passé en argument (`ideuh ~/mon-projet`), s'il existe.
 #[tauri::command]
 pub fn startup_project() -> Option<String> {
-    std::env::args()
+    let args: Vec<String> = std::env::args().collect();
+    let cwd = std::env::current_dir().ok()?;
+    folder_from_args(&args, &cwd).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Dossier désigné par une ligne de commande (`args[0]` est l'exécutable) : premier argument
+/// qui n'est pas une option, résolu par rapport à `cwd`, s'il est un dossier existant. Les modes
+/// `--hook`, `--mcp` et `--install` (sous-processus de Claude) ne désignent jamais de dossier.
+pub fn folder_from_args(args: &[String], cwd: &Path) -> Option<PathBuf> {
+    if is_cli_mode(args) {
+        return None;
+    }
+    args.iter()
         .skip(1)
-        .find(|a| !a.starts_with('-') && Path::new(a).is_dir())
+        .find(|a| !a.starts_with('-'))
+        .map(|a| cwd.join(a))
+        .filter(|p| p.is_dir())
+}
+
+/// Lancement en mode sous-processus (`--hook`, `--mcp`, `--install`).
+pub fn is_cli_mode(args: &[String]) -> bool {
+    matches!(args.get(1).map(String::as_str), Some("--hook" | "--mcp" | "--install"))
 }
 
 /// Onglet fermé : ses watchers et ses processus (terminaux, sessions, serveurs de langage,
@@ -364,6 +383,45 @@ pub fn closed(app: &AppHandle, label: &str, root: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn folder_from_args_resolves_against_cwd() {
+        let base = std::env::temp_dir().join(format!("ideuh-args-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("proj")).unwrap();
+        std::fs::write(base.join("file.txt"), "").unwrap();
+        assert_eq!(
+            folder_from_args(&argv(&["ideuh", "proj"]), &base),
+            Some(base.join("proj"))
+        );
+        assert_eq!(folder_from_args(&argv(&["ideuh", "."]), &base), Some(base.join(".")));
+        assert_eq!(
+            folder_from_args(&argv(&["ideuh", "--foo", "proj"]), &base),
+            Some(base.join("proj"))
+        );
+        let abs = base.join("proj");
+        let a = argv(&["ideuh", abs.to_str().unwrap()]);
+        assert_eq!(folder_from_args(&a, Path::new("/nope")), Some(abs));
+        assert_eq!(folder_from_args(&argv(&["ideuh"]), &base), None);
+        assert_eq!(folder_from_args(&argv(&["ideuh", "--verbose"]), &base), None);
+        assert_eq!(folder_from_args(&argv(&["ideuh", "missing"]), &base), None);
+        assert_eq!(folder_from_args(&argv(&["ideuh", "file.txt"]), &base), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cli_modes_never_name_a_folder() {
+        let base = std::env::temp_dir();
+        for mode in ["--hook", "--mcp", "--install"] {
+            assert!(is_cli_mode(&argv(&["ideuh", mode, "x"])));
+            assert_eq!(folder_from_args(&argv(&["ideuh", mode, "."]), &base), None);
+        }
+        assert!(!is_cli_mode(&argv(&["ideuh", "."])));
+        assert!(!is_cli_mode(&argv(&["ideuh"])));
+    }
 
     #[test]
     fn skip_dir_spares_only_what_the_callback_uses() {
