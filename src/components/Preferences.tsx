@@ -477,13 +477,28 @@ function PreferencesDialog() {
                             setDraft("assistants", "correctionRungs", i(), parseInt(e.currentTarget.value, 10))
                           }
                         >
-                          <For each={draft.assistants.claudeLadder}>
-                            {(r, j) => (
-                              <option value={j()}>
-                                {j() + 1} · {r.model}
-                                {r.effort ? ` · ${r.effort}` : ""}
-                              </option>
+                          {/* Indice commun aux deux échelles : chaque option montre les deux modèles. */}
+                          <For
+                            each={Array.from(
+                              {
+                                length: Math.min(
+                                  draft.assistants.claudeLadder.length,
+                                  draft.assistants.codexLadder.length,
+                                ),
+                              },
+                              (_, j) => j,
                             )}
+                          >
+                            {(j) => {
+                              const label = (r: { model: string; effort: string }) =>
+                                `${r.model}${r.effort ? ` · ${r.effort}` : ""}`;
+                              return (
+                                <option value={j}>
+                                  {j + 1} · Claude {label(draft.assistants.claudeLadder[j])} / Codex{" "}
+                                  {label(draft.assistants.codexLadder[j])}
+                                </option>
+                              );
+                            }}
                           </For>
                         </select>
                       </label>

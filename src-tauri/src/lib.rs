@@ -126,6 +126,7 @@ pub fn run() {
             fs::read_file,
             fs::write_file,
             fs::write_file_bytes,
+            fs::export_png,
             fs::paths_exist,
             clipboard::clipboard_read,
             clipboard::clipboard_copy_files,

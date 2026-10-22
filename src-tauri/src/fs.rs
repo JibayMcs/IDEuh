@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
@@ -105,15 +106,47 @@ pub async fn write_file(path: String, content: String, app: AppHandle) -> Result
     Ok(())
 }
 
-/// Écrit des octets (donnés en base64) : export d'images, que `write_file` (texte) ne sait pas faire.
-#[tauri::command]
-pub async fn write_file_bytes(path: String, base64: String, app: AppHandle) -> Result<()> {
+/// Décode `base64` et écrit le résultat dans `target`, chemin déjà autorisé.
+fn write_base64(target: &Path, base64: &str) -> Result<()> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64.trim())
         .map_err(|e| Error::msg(format!("données invalides : {e}")))?;
-    std::fs::write(guard::check(&app, &path)?, bytes)?;
+    std::fs::write(target, bytes)?;
     Ok(())
+}
+
+/// Écrit des octets (donnés en base64) : export d'images, que `write_file` (texte) ne sait pas faire.
+#[tauri::command]
+pub async fn write_file_bytes(path: String, base64: String, app: AppHandle) -> Result<()> {
+    let target = guard::check(&app, &path)?;
+    write_base64(&target, &base64)
+}
+
+/// Export PNG : le dialogue d'enregistrement est ouvert ici, et seul le fichier qu'il renvoie
+/// est écrit, sans passer par `guard::check` (qui reste inchangé pour les autres écritures).
+/// Renvoie le chemin écrit, `None` si l'utilisateur annule.
+#[tauri::command]
+pub async fn export_png(title: String, file_name: String, base64: String, app: AppHandle) -> Result<Option<String>> {
+    blocking(move || {
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .set_title(title)
+            .add_filter("PNG", &["png"])
+            .set_file_name(file_name)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| Error::msg(e.to_string()))?;
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+            return Err(Error::msg("le fichier exporté doit avoir l'extension .png"));
+        }
+        write_base64(&path, &base64)?;
+        Ok(Some(path.slash()))
+    })
+    .await
 }
 
 /// Nom de fichier saisi par l'utilisateur : pas de séparateur ni de `..`,
@@ -322,6 +355,33 @@ mod tests {
 
     use super::*;
     use crate::platform::Canonicalize;
+
+    #[test]
+    fn write_base64_rejects_invalid_data_and_writes_valid() {
+        let dir = std::env::temp_dir().join(format!("ideuh-fs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("image.png");
+        assert!(write_base64(&target, "pas du base64 !").is_err());
+        assert!(!target.exists(), "rien ne doit être écrit");
+        write_base64(&target, "aGVsbG8=").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_file_bytes_refuses_paths_outside_the_project() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-fs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("projet")).unwrap();
+        std::fs::create_dir_all(tmp.join("dehors")).unwrap();
+        let roots = [tmp.join("projet").canonical().unwrap()];
+        // `write_file_bytes` n'écrit qu'après cette autorisation : hors des racines, elle échoue.
+        let refused = tmp.join("dehors").join("image.png");
+        assert!(guard::authorize(&refused, &roots).is_err());
+        assert!(!refused.exists());
+        let allowed = roots[0].join("image.png");
+        assert_eq!(guard::authorize(&allowed, &roots).unwrap(), allowed);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
 
     #[test]
     fn detects_binary() {

@@ -2,7 +2,6 @@
 // dans un canvas hors écran, à une échelle d'export, à partir de la géométrie et des styles
 // calculés des éléments. Le texte est tracé en vectoriel par le canvas (net à toute échelle) et
 // les coordonnées sont celles du monde : zoom et position de la vue n'y changent rien.
-import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { t } from "./i18n";
 import { notify } from "./store";
@@ -248,7 +247,7 @@ function backdrop(host: HTMLElement): string {
 /** Le graphe entier en canvas (`host` : la zone `.graph-canvas`). */
 export async function renderGraph(host: HTMLElement): Promise<HTMLCanvasElement> {
   const world = host.querySelector<HTMLElement>(".graph-world");
-  if (!world) throw new Error("graphe introuvable");
+  if (!world) throw new Error(t("orchestrator.look.exportUnavailable"));
   // Zoom et décalage actuels de la vue : retirés des coordonnées mesurées.
   const m = new DOMMatrixReadOnly(getComputedStyle(world).transform);
   const zoom = m.a || 1;
@@ -266,7 +265,7 @@ export async function renderGraph(host: HTMLElement): Promise<HTMLCanvasElement>
     maxX = Math.max(maxX, (r.right - wr.left) / zoom);
     maxY = Math.max(maxY, (r.bottom - wr.top) / zoom);
   }
-  if (!isFinite(minX)) throw new Error("graphe vide");
+  if (!isFinite(minX)) throw new Error(t("orchestrator.look.exportEmpty"));
   minX -= PAD;
   minY -= PAD;
   const width = maxX - minX + PAD;
@@ -278,7 +277,7 @@ export async function renderGraph(host: HTMLElement): Promise<HTMLCanvasElement>
   canvas.width = Math.max(1, Math.ceil(width * scale));
   canvas.height = Math.max(1, Math.ceil(height * scale));
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas indisponible");
+  if (!ctx) throw new Error(t("orchestrator.look.exportUnavailable"));
   ctx.fillStyle = paint(ctx, backdrop(host), "#1e1e1e");
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.scale(scale, scale);
@@ -299,21 +298,22 @@ const safeName = (s: string) =>
     .trim()
     .slice(0, 60);
 
-/** Exporte le graphe en PNG : dialogue d'enregistrement, puis écriture par le backend. */
+/**
+ * Exporte le graphe en PNG : le rendu, puis le backend ouvre le dialogue d'enregistrement et
+ * n'écrit que le fichier choisi (annulé : rien).
+ */
 export async function exportGraphPng(host: HTMLElement, id: number, title: string) {
   try {
-    const path = await save({
-      title: t("orchestrator.look.exportPng"),
-      defaultPath: `graphe-${id}-${safeName(title) || "sans-titre"}.png`,
-      filters: [{ name: "PNG", extensions: ["png"] }],
-    });
-    if (!path) return;
     const canvas = await renderGraph(host);
     const base64 = canvas.toDataURL("image/png").split(",")[1] ?? "";
-    await api.writeFileBytes(path, base64);
-    notify(t("orchestrator.look.exportDone", { path }), "info");
+    const path = await api.exportPng(
+      t("orchestrator.look.exportPng"),
+      `graphe-${id}-${safeName(title) || "sans-titre"}.png`,
+      base64,
+    );
+    if (path) notify(t("orchestrator.look.exportDone", { path }), "info");
   } catch (e) {
     console.error(e);
-    notify(String(e));
+    notify(t("orchestrator.look.exportFailed", { reason: e instanceof Error ? e.message : String(e) }));
   }
 }

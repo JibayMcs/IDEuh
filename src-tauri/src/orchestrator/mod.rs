@@ -489,7 +489,9 @@ impl GraphNode {
             // Palier de départ demandé, borné à l'échelle (le dernier attend toujours un accord :
             // on ne démarre jamais dessus).
             None if config.escalate && self.model.is_none() && self.kind.uses_repo() => {
-                self.tier.unwrap_or(0).min(ladder.len().saturating_sub(2) as u32)
+                // Avec un seul palier (le dernier), rien ne démarre sans accord : pas de départ.
+                let last_free = ladder.len().checked_sub(2)? as u32;
+                self.tier.unwrap_or(0).min(last_free)
             }
             None => return None,
         };
@@ -608,6 +610,56 @@ pub(super) mod tests {
 
     fn root() -> Vec<String> {
         vec![String::new()]
+    }
+
+    #[test]
+    fn rung_in_never_starts_on_the_last_rung() {
+        use crate::settings::Assistants;
+        let node = |tier: Option<u32>| GraphNode {
+            task: PlannedTask { tier, ..task("a", &[]) },
+            model: None,
+            executor: None,
+            state: NodeState::Pending,
+            attempts: 0,
+            message: None,
+            task_id: None,
+            output: None,
+            x: None,
+            y: None,
+            review: None,
+            instruction: None,
+            since: None,
+        };
+        let config = GraphConfig {
+            escalate: true,
+            ..Default::default()
+        };
+        let rung = |m: &str| crate::settings::Rung {
+            model: m.into(),
+            ..Default::default()
+        };
+        // Un seul palier, c'est le dernier : il attend l'accord, on ne démarre donc pas dessus.
+        let one = Assistants {
+            claude_ladder: vec![rung("opus")],
+            ..Default::default()
+        };
+        assert!(node(None).rung_in(&config, &one).is_none());
+        assert!(node(Some(3)).rung_in(&config, &one).is_none());
+        // Deux paliers : le départ reste sur le premier, même demandé plus haut.
+        let two = Assistants {
+            claude_ladder: vec![rung("haiku"), rung("opus")],
+            ..Default::default()
+        };
+        assert_eq!(
+            node(Some(5)).rung_in(&config, &two).map(|(i, r)| (i, r.model)),
+            Some((0, "haiku".into()))
+        );
+        // Trois paliers : le départ demandé est borné au deuxième (le dernier reste réservé).
+        let three = Assistants {
+            claude_ladder: vec![rung("haiku"), rung("sonnet"), rung("opus")],
+            ..Default::default()
+        };
+        assert_eq!(node(Some(5)).rung_in(&config, &three).map(|(i, _)| i), Some(1));
     }
 
     #[test]

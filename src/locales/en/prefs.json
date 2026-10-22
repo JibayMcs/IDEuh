@@ -215,7 +215,7 @@
     "repairsPerRung": "Repairs per rung",
     "repairsPerRungHint": "Repair attempts on the same rung before climbing.",
     "correctionRungs": "Successive fixes",
-    "correctionRungsHint": "Starting rung of each fix of the same node (index in the Claude ladder; Codex uses the same index). The last value applies to the following ones; the last rung is never reached without approval.",
+    "correctionRungsHint": "Starting rung of each fix of the same node (index in the Claude ladder; Codex uses the same index). Only applies when escalation is on. The last value applies to the following ones; the last rung is never reached without approval.",
     "correctionRank": "Fix {n}",
     "addCorrectionRank": "Add a rank",
     "claudeLadder": "Claude rungs (cheapest to most powerful)",
