@@ -68,7 +68,37 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
             }
         }
     }
+    if let Some((_, free)) = crate::sysmon::measure(root) {
+        let worktrees = crate::sysmon::ideuh_space(root).map(|s| s.worktrees);
+        problems.extend(low_space(free, worktrees));
+    }
     problems
+}
+
+/// Espace libre minimal de la partition du projet pour lancer un graphe.
+const MIN_FREE: u64 = 5 * 1024 * 1024 * 1024;
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} Go", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+/// Problème signalé quand l'espace libre est sous le seuil (`worktrees` : place prise par les
+/// worktrees des agents, si connue).
+fn low_space(free: u64, worktrees: Option<u64>) -> Option<String> {
+    if free >= MIN_FREE {
+        return None;
+    }
+    let taken = worktrees
+        .map(|w| format!(" Les worktrees des agents occupent {}.", gib(w)))
+        .unwrap_or_default();
+    Some(format!(
+        "Il ne reste que {} libres sur la partition du projet (seuil : {}).{taken} Libérez de la \
+         place avant de lancer : supprimez les worktrees des tâches terminées (intégrez ou \
+         supprimez les graphes finis avec l'option de nettoyage) et videz le dossier \
+         .agent-worktrees/.target si besoin.",
+        gib(free),
+        gib(MIN_FREE)
+    ))
 }
 
 /// Pas de bac à sable de Claude Code sous Windows (bubblewrap n'existe que sous Linux).
@@ -196,6 +226,16 @@ fn prepared(root: &Path, rel: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flags_low_free_space() {
+        use super::{MIN_FREE, low_space};
+        assert!(low_space(MIN_FREE, None).is_none());
+        assert!(low_space(MIN_FREE + 1, Some(1)).is_none());
+        let p = low_space(MIN_FREE - 1, None).unwrap();
+        assert!(p.contains("5.0 Go") && !p.contains("occupent"));
+        assert!(low_space(1 << 30, Some(3 << 30)).unwrap().contains("occupent 3.0 Go"));
+    }
+
     use super::*;
 
     #[test]

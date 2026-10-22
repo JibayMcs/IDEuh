@@ -62,6 +62,222 @@ pub struct SystemStats {
     pub top: Vec<ProcUsage>,
     /// Part de chaque nœud en cours des graphes des projets ouverts.
     pub nodes: Vec<NodeUsage>,
+    /// Partitions utiles (projet courant d'abord), sans doublon de périphérique.
+    pub disks: Vec<Disk>,
+    /// Place prise par IDEuh pour le projet courant (dernière valeur calculée, sinon rien).
+    pub ideuh: Option<IdeuhSpace>,
+}
+
+/// Une partition mesurée.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Disk {
+    /// Point de montage (ou lecteur sous Windows).
+    pub mount: String,
+    pub total: u64,
+    pub used: u64,
+    pub free: u64,
+    /// Partition du projet courant.
+    pub project: bool,
+}
+
+/// Place prise par IDEuh pour un projet, en octets.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeuhSpace {
+    /// Worktrees des agents, dossier cible partagé compris.
+    pub worktrees: u64,
+    /// Dossier d'état du projet.
+    pub state: u64,
+}
+
+/// Total et libre d'une partition, en octets.
+pub(crate) fn measure(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `c` est une chaîne C valide, `st` est écrit par l'appel.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        let frag = st.f_frsize as u64;
+        let total = st.f_blocks as u64 * frag;
+        Some((total, (st.f_bavail as u64 * frag).min(total)))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        unsafe extern "system" {
+            fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: `wide` est terminée par un zéro, les sorties sont des entiers valides.
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+        (ok != 0).then_some((total, avail.min(total)))
+    }
+}
+
+/// Identité du périphérique d'un chemin et son point de montage.
+fn device_and_mount(path: &Path) -> Option<(u64, PathBuf)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let path = path.canonicalize().ok()?;
+        let dev = std::fs::metadata(&path).ok()?.dev();
+        // Le point de montage : le plus haut ancêtre sur le même périphérique.
+        let mut mount = path.clone();
+        for a in path.ancestors().skip(1) {
+            match std::fs::metadata(a) {
+                Ok(m) if m.dev() == dev => mount = a.to_path_buf(),
+                _ => break,
+            }
+        }
+        Some((dev, mount))
+    }
+    #[cfg(windows)]
+    {
+        use std::hash::{Hash, Hasher};
+        use std::path::Component;
+        let path = dunce::canonicalize(path).ok()?;
+        let prefix = match path.components().next()? {
+            Component::Prefix(p) => p.as_os_str().to_string_lossy().to_uppercase(),
+            _ => return None,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        prefix.hash(&mut h);
+        Some((h.finish(), PathBuf::from(format!("{prefix}\\"))))
+    }
+}
+
+/// Partitions des chemins donnés (le premier est celui du projet), un seul relevé par
+/// périphérique.
+fn disks_of(paths: &[PathBuf]) -> Vec<Disk> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        let Some((dev, mount)) = device_and_mount(p) else {
+            continue;
+        };
+        if seen.contains(&dev) {
+            continue;
+        }
+        let Some((total, free)) = measure(&mount).or_else(|| measure(p)) else {
+            continue;
+        };
+        seen.push(dev);
+        out.push(Disk {
+            mount: mount.to_string_lossy().into_owned(),
+            total,
+            used: total.saturating_sub(free),
+            free,
+            project: i == 0,
+        });
+    }
+    out
+}
+
+/// Partitions utiles pour un projet : la sienne, `/`, le dossier personnel, le dossier
+/// temporaire (sous Windows : le lecteur du projet et celui du système).
+fn useful_disks(root: Option<&Path>) -> Vec<Disk> {
+    let mut paths: Vec<PathBuf> = root.map(Path::to_path_buf).into_iter().collect();
+    #[cfg(unix)]
+    paths.push(PathBuf::from("/"));
+    #[cfg(windows)]
+    paths.push(PathBuf::from(format!(
+        "{}\\",
+        std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
+    )));
+    paths.extend(dirs::home_dir());
+    paths.push(std::env::temp_dir());
+    let mut disks = disks_of(&paths);
+    // Sans projet, la première partition n'est celle d'aucun projet.
+    if root.is_none() {
+        for d in &mut disks {
+            d.project = false;
+        }
+    }
+    disks
+}
+
+/// Taille d'un dossier : liens symboliques non suivis, fichiers en liens physiques comptés
+/// une seule fois (`seen` : périphérique et inode, partagé entre les dossiers d'un calcul).
+fn dir_size(dir: &Path, seen: &mut std::collections::HashSet<(u64, u64)>) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(m) = e.path().symlink_metadata() else { continue };
+            if m.is_symlink() {
+                continue;
+            }
+            if m.is_dir() {
+                stack.push(e.path());
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if m.nlink() > 1 && !seen.insert((m.dev(), m.ino())) {
+                    continue;
+                }
+                // Blocs réellement alloués (fichiers creux).
+                total += m.blocks() * 512;
+            }
+            #[cfg(windows)]
+            {
+                let _ = &seen;
+                total += m.len();
+            }
+        }
+    }
+    total
+}
+
+/// Au plus un calcul toutes les cinq minutes par projet.
+const SPACE_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct SpaceEntry {
+    value: Option<IdeuhSpace>,
+    at: Option<Instant>,
+    running: bool,
+}
+
+static SPACE: Mutex<Option<std::collections::HashMap<PathBuf, SpaceEntry>>> = Mutex::new(None);
+
+fn compute_space(root: &Path) -> IdeuhSpace {
+    let mut seen = std::collections::HashSet::new();
+    let worktrees = dir_size(&root.join(crate::tasks::WORKTREES_DIR), &mut seen);
+    let state = dir_size(&root.join(crate::tasks::STATE_DIR), &mut seen);
+    IdeuhSpace { worktrees, state }
+}
+
+/// Dernière place connue prise par IDEuh pour le projet ; relance un calcul en tâche de fond
+/// si la valeur a plus de cinq minutes. Ne parcourt jamais le disque dans l'appelant.
+pub(crate) fn ideuh_space(root: &Path) -> Option<IdeuhSpace> {
+    let mut guard = SPACE.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard
+        .get_or_insert_with(Default::default)
+        .entry(root.to_path_buf())
+        .or_default();
+    let stale = entry.at.is_none_or(|t| t.elapsed() >= SPACE_TTL);
+    let value = entry.value;
+    if stale && !entry.running {
+        entry.running = true;
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let v = compute_space(&root);
+            let mut guard = SPACE.lock().unwrap_or_else(|e| e.into_inner());
+            let e = guard.get_or_insert_with(Default::default).entry(root).or_default();
+            e.value = Some(v);
+            e.at = Some(Instant::now());
+            e.running = false;
+        });
+    }
+    value
 }
 
 struct Sample {
@@ -209,6 +425,8 @@ fn take_sample() -> Arc<Sample> {
             ],
             top,
             nodes: vec![],
+            disks: vec![],
+            ideuh: None,
         },
         cpu_times,
         proc_times,
@@ -270,6 +488,8 @@ fn take_sample() -> Arc<Sample> {
             load: [0.0; 3],
             top,
             nodes: vec![],
+            disks: vec![],
+            ideuh: None,
         },
         procs,
     });
@@ -390,8 +610,10 @@ fn node_usage(procs: &[ProcUsage], dirs: &[NodeDir]) -> Vec<NodeUsage> {
 #[tauri::command]
 pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<SystemStats> {
     let mut roots = crate::tabs::roots(&app);
+    let mut here = None;
     if let Some(r) = root {
         let r = crate::guard::check(&app, &r)?;
+        here = Some(r.clone());
         if !roots.contains(&r) {
             roots.push(r);
         }
@@ -403,6 +625,8 @@ pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<System
         if !dirs.is_empty() {
             stats.nodes = node_usage(&s.procs, &dirs);
         }
+        stats.disks = useful_disks(here.as_deref());
+        stats.ideuh = here.as_deref().and_then(ideuh_space);
         Ok(stats)
     })
     .await
@@ -481,6 +705,38 @@ mod tests {
             (u[1].root.as_str(), u[1].node_title.as_str(), u[1].procs),
             ("/q", "Tâche t1", 1)
         );
+    }
+
+    #[test]
+    fn measures_a_partition() {
+        let (total, free) = measure(&std::env::temp_dir()).expect("mesure");
+        assert!(total > 0 && free <= total);
+    }
+
+    #[test]
+    fn dedups_partitions_by_device() {
+        let tmp = std::env::temp_dir();
+        let disks = disks_of(&[tmp.clone(), tmp.join("."), tmp]);
+        assert_eq!(disks.len(), 1);
+        assert!(disks[0].project && disks[0].total > 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn counts_hard_links_once_and_skips_symlinks() {
+        let dir = std::env::temp_dir().join(format!("ideuh-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("a/f"), vec![1u8; 64 * 1024]).unwrap();
+        std::fs::hard_link(dir.join("a/f"), dir.join("b/g")).unwrap();
+        let alone = dir_size(&dir.join("a"), &mut Default::default());
+        assert!(alone >= 64 * 1024);
+        assert_eq!(dir_size(&dir, &mut Default::default()), alone);
+        // Un lien symbolique vers le dossier lui-même n'est pas suivi.
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        assert_eq!(dir_size(&dir, &mut Default::default()), alone);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

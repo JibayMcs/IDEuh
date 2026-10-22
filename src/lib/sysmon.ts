@@ -39,5 +39,8 @@ export function watchSystem(): () => void {
 export const nodeUsage = (graph: number, node: string): NodeUsage | undefined =>
   system()?.nodes.find((n) => n.root === state.project?.root && n.graphId === graph && n.nodeId === node);
 
+/** Niveau d'occupation d'un disque : avertissement au-delà de 85 %, critique au-delà de 95 %. */
+export const diskLevel = (percent: number) => (percent > 95 ? "high" : percent > 85 ? "mid" : "low");
+
 /** Niveau d'une charge en pourcentage, pour la couleur des barres. */
 export const loadLevel = (percent: number) => (percent >= 85 ? "high" : percent >= 60 ? "mid" : "low");
