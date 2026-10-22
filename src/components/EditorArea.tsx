@@ -55,6 +55,12 @@ import { copyText } from "../lib/clipboard";
 import { Claude, CodeXml, Columns2, Diff, Eye, GitFork, Workflow } from "./Icon";
 import { fromUriPath } from "../lib/platform";
 
+/** Infobulle de l'onglet d'un graphe : son identifiant (celui du MCP) et son titre. */
+function graphTabTitle(path: string) {
+  const id = graphIdOf(path);
+  return `#${id} ${state.graphs.find((g) => g.id === id)?.title ?? ""}`.trim();
+}
+
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
   // .env, .env.* et *.env : les extensions de Monaco ne couvrent pas `.env.local`.
@@ -579,7 +585,7 @@ export default function EditorArea() {
                   }
                 }}
                 onContextMenu={(e) => tabMenu(e, tab)}
-                title={tab.path}
+                title={tab.kind === "graph" ? graphTabTitle(tab.path) : tab.path}
               >
                 <Show when={tab.kind === "diff"}>
                   <span class="tab-diff">±</span>

@@ -67,9 +67,23 @@ import {
   setGraphViewState,
   setSectionOpen,
 } from "../lib/nodeView";
+import GraphId from "./graph/GraphId";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
-import { BookmarkPlus, Camera, Check, Network, Pause, Pencil, Play, Scaling, Sparkles, Stop, Trash } from "./Icon";
+import {
+  BookmarkPlus,
+  Camera,
+  Check,
+  ImageDown,
+  Network,
+  Pause,
+  Pencil,
+  Play,
+  Scaling,
+  Sparkles,
+  Stop,
+  Trash,
+} from "./Icon";
 import ExecutorSelect from "./ExecutorSelect";
 import ChoiceField from "./ChoiceField";
 
@@ -179,7 +193,12 @@ export default function GraphView(props: { id: number }) {
         )
       : new Set<string>();
   });
-  let canvas: CanvasApi = { center: () => ({ x: 0, y: 0 }), positions: () => new Map(), fitCards: () => {} };
+  let canvas: CanvasApi = {
+    center: () => ({ x: 0, y: 0 }),
+    positions: () => new Map(),
+    fitCards: () => {},
+    exportPng: async () => {},
+  };
   /**
    * Modification de la structure : les nœuds encore placés automatiquement reçoivent leur
    * position actuelle, sinon ils bougeraient tous au recalcul de la disposition.
@@ -324,6 +343,7 @@ export default function GraphView(props: { id: number }) {
                 onChange={(e) => void renameGraph(props.id, e.currentTarget.value, g().objective)}
               />
             </Show>
+            <GraphId id={props.id} />
             <span class={`graph-status status-${g().status}`}>{t(`orchestrator.status.${g().status}`)}</span>
             <span class="tree-dim" title={new Date(g().createdAt * 1000).toLocaleString(locale())}>
               {t("orchestrator.createdAgo", { ago: relativeTime(g().createdAt, clock()) })}
@@ -376,6 +396,13 @@ export default function GraphView(props: { id: number }) {
                 onClick={() => canvas.fitCards()}
               >
                 <Scaling />
+              </button>
+              <button
+                class="icon-btn graph-act"
+                title={`${t("orchestrator.look.exportPng")} : ${t("orchestrator.look.exportPngHint")}`}
+                onClick={() => void canvas.exportPng(g().title)}
+              >
+                <ImageDown />
               </button>
               <button
                 class="icon-btn graph-act"

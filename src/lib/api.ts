@@ -713,6 +713,7 @@ export const api = {
   readDir: (path: string) => invoke<DirEntry[]>("read_dir", { path }),
   readFile: (path: string) => invoke<FileContent>("read_file", { path }),
   writeFile: (path: string, content: string) => invoke<void>("write_file", { path, content }),
+  writeFileBytes: (path: string, base64: string) => invoke<void>("write_file_bytes", { path, base64 }),
   pathsExist: (paths: string[]) => invoke<boolean[]>("paths_exist", { paths }),
   indexStatus: (root: string) => invoke<IndexStatus>("index_status", { root }),
   indexSearch: (root: string, query: string, limit?: number) =>

@@ -10,6 +10,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { exportGraphPng } from "../../lib/graphExport";
 import { multiRepo } from "../../lib/store";
 import { repoLabel } from "../../lib/tasks";
 import { ACTIVE_STATES, type Graph, type GraphConfig, type GraphNode } from "../../lib/api";
@@ -260,6 +261,8 @@ export interface CanvasApi {
   positions: () => Map<string, { x: number; y: number }>;
   /** Chaque carte à la taille de son contenu (titre, pastilles). */
   fitCards: () => void;
+  /** Tout le graphe en PNG haute résolution (dialogue d'enregistrement), quel que soit le zoom. */
+  exportPng: (title: string) => Promise<void>;
 }
 
 const SNAP = 8;
@@ -529,6 +532,7 @@ export default function Canvas(props: {
       return world(r.left + r.width / 2 - NODE_W / 2, r.top + r.height / 2 - NODE_H / 2);
     },
     positions: () => new Map([...layout().nodes].map(([id, p]) => [id, { x: p.x, y: p.y }])),
+    exportPng: (title) => exportGraphPng(host, props.graphId, title),
     fitCards: () => {
       for (const n of props.nodes) {
         const card = host.querySelector<HTMLElement>(`.graph-node[data-node="${CSS.escape(n.id)}"]`);
