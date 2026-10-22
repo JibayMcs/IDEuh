@@ -64,6 +64,14 @@ pub fn install_cli(language: &str) -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Instance unique, identifiée par l'application et non par le chemin du binaire (l'AppImage
+        // change de point de montage à chaque lancement). Les modes --hook/--mcp/--install sont
+        // traités dans main() avant d'arriver ici.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let (app, cwd) = (app.clone(), std::path::PathBuf::from(cwd));
+            // Hors du thread appelant : la création d'une vue peut attendre la boucle principale.
+            std::thread::spawn(move || tabs::handle_second_instance(&app, &argv, &cwd));
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -117,6 +125,8 @@ pub fn run() {
             fs::read_dir,
             fs::read_file,
             fs::write_file,
+            fs::write_file_bytes,
+            fs::export_png,
             fs::paths_exist,
             clipboard::clipboard_read,
             clipboard::clipboard_copy_files,

@@ -465,6 +465,64 @@ function PreferencesDialog() {
                   }
                 />
               </Row>
+              <Row label={t("prefs.assistants.correctionRungs")} hint={t("prefs.assistants.correctionRungsHint")}>
+                <div class="ladder-row">
+                  <For each={draft.assistants.correctionRungs}>
+                    {(rung, i) => (
+                      <label class="ladder-confirm">
+                        {t("prefs.assistants.correctionRank", { n: i() + 1 })}
+                        <select
+                          value={rung}
+                          onChange={(e) =>
+                            setDraft("assistants", "correctionRungs", i(), parseInt(e.currentTarget.value, 10))
+                          }
+                        >
+                          {/* Indice commun aux deux échelles : chaque option montre les deux modèles. */}
+                          <For
+                            each={Array.from(
+                              {
+                                length: Math.min(
+                                  draft.assistants.claudeLadder.length,
+                                  draft.assistants.codexLadder.length,
+                                ),
+                              },
+                              (_, j) => j,
+                            )}
+                          >
+                            {(j) => {
+                              const label = (r: { model: string; effort: string }) =>
+                                `${r.model}${r.effort ? ` · ${r.effort}` : ""}`;
+                              return (
+                                <option value={j}>
+                                  {j + 1} · Claude {label(draft.assistants.claudeLadder[j])} / Codex{" "}
+                                  {label(draft.assistants.codexLadder[j])}
+                                </option>
+                              );
+                            }}
+                          </For>
+                        </select>
+                      </label>
+                    )}
+                  </For>
+                  <button
+                    class="link-btn"
+                    onClick={() =>
+                      setDraft("assistants", "correctionRungs", (list) => [...list, list[list.length - 1] ?? 0])
+                    }
+                  >
+                    {t("prefs.assistants.addCorrectionRank")}
+                  </button>
+                  <Show when={draft.assistants.correctionRungs.length > 1}>
+                    <button
+                      class="icon-btn"
+                      title={t("common.actions.delete")}
+                      onClick={() => setDraft("assistants", "correctionRungs", (list) => list.slice(0, -1))}
+                    >
+                      <Close />
+                    </button>
+                  </Show>
+                </div>
+              </Row>
               <For each={["claudeLadder", "codexLadder"] as const}>
                 {(key) => (
                   <div class="pref-block ladder">

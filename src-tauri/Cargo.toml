@@ -63,6 +63,7 @@ tree-sitter-cpp = "0.23"
 tree-sitter-ruby = "0.23"
 tree-sitter-gdscript = "6"
 tree-sitter-kotlin-ng = "1"
+tauri-plugin-single-instance = "2"
 
 # Windows : socket Unix (AF_UNIX) des hooks et du MCP, processus et ressources de la machine
 # (ce que Linux donne par `/proc`). Voir platform.rs.

@@ -67,9 +67,23 @@ import {
   setGraphViewState,
   setSectionOpen,
 } from "../lib/nodeView";
+import GraphId from "./graph/GraphId";
 import GraphStats from "./graph/GraphStats";
 import AutonomyIcons from "./AutonomyIcons";
-import { BookmarkPlus, Camera, Check, Network, Pause, Pencil, Play, Scaling, Sparkles, Stop, Trash } from "./Icon";
+import {
+  BookmarkPlus,
+  Camera,
+  Check,
+  ImageDown,
+  Network,
+  Pause,
+  Pencil,
+  Play,
+  Scaling,
+  Sparkles,
+  Stop,
+  Trash,
+} from "./Icon";
 import ExecutorSelect from "./ExecutorSelect";
 import ChoiceField from "./ChoiceField";
 
@@ -179,7 +193,12 @@ export default function GraphView(props: { id: number }) {
         )
       : new Set<string>();
   });
-  let canvas: CanvasApi = { center: () => ({ x: 0, y: 0 }), positions: () => new Map(), fitCards: () => {} };
+  let canvas: CanvasApi = {
+    center: () => ({ x: 0, y: 0 }),
+    positions: () => new Map(),
+    fitCards: () => {},
+    exportPng: async () => {},
+  };
   /**
    * Modification de la structure : les nœuds encore placés automatiquement reçoivent leur
    * position actuelle, sinon ils bougeraient tous au recalcul de la disposition.
@@ -273,6 +292,24 @@ export default function GraphView(props: { id: number }) {
     edit((nodes) => removeNode(nodes, id));
     setSelected(null);
   };
+  /** Suppression d'une sélection : une seule confirmation, seuls les nœuds modifiables partent. */
+  const deleteNodes = async (ids: string[]) => {
+    if (ids.length === 1) return deleteNode(ids[0]);
+    const editableIds = ids.filter((id) => {
+      const n = g().nodes.find((x) => x.id === id);
+      return n && nodeEditable(g().status, n.state);
+    });
+    if (!editableIds.length) return notify(t("orchestrator.form.lockedNode", { id: ids[0] }));
+    const ok = await ask(t("orchestrator.form.deleteManyConfirm", { count: editableIds.length }), {
+      title: t("orchestrator.title"),
+      kind: "warning",
+      okLabel: t("common.actions.delete"),
+      cancelLabel: t("common.actions.cancel"),
+    });
+    if (!ok) return;
+    edit((nodes) => editableIds.reduce((acc, id) => removeNode(acc, id), nodes));
+    setSelected(null);
+  };
   const duplicate = (id: string) => {
     const copy = newNodeId(g().nodes);
     edit((nodes) => duplicateNode(nodes, id, t("orchestrator.form.copySuffix")));
@@ -306,6 +343,7 @@ export default function GraphView(props: { id: number }) {
                 onChange={(e) => void renameGraph(props.id, e.currentTarget.value, g().objective)}
               />
             </Show>
+            <GraphId id={props.id} />
             <span class={`graph-status status-${g().status}`}>{t(`orchestrator.status.${g().status}`)}</span>
             <span class="tree-dim" title={new Date(g().createdAt * 1000).toLocaleString(locale())}>
               {t("orchestrator.createdAgo", { ago: relativeTime(g().createdAt, clock()) })}
@@ -358,6 +396,13 @@ export default function GraphView(props: { id: number }) {
                 onClick={() => canvas.fitCards()}
               >
                 <Scaling />
+              </button>
+              <button
+                class="icon-btn graph-act"
+                title={`${t("orchestrator.look.exportPng")} : ${t("orchestrator.look.exportPngHint")}`}
+                onClick={() => void canvas.exportPng(g().title)}
+              >
+                <ImageDown />
               </button>
               <button
                 class="icon-btn graph-act"
@@ -582,7 +627,7 @@ export default function GraphView(props: { id: number }) {
             objective={g().objective}
             onLink={link}
             onUnlink={unlink}
-            onDeleteNode={(id) => void deleteNode(id)}
+            onDeleteNodes={(ids) => void deleteNodes(ids)}
             register={(c) => (canvas = c)}
             panel={<Show when={panelNode()}>{(n) => nodePanel(n)}</Show>}
           />

@@ -323,6 +323,9 @@ pub struct Assistants {
     pub escalation: bool,
     /// Réparations sur un même palier avant de monter.
     pub repairs_per_rung: u32,
+    /// Palier de départ de chaque correction successive d'un même nœud (indice dans l'échelle) ;
+    /// la dernière valeur vaut pour les suivantes. Borné au palier avant le dernier.
+    pub correction_rungs: Vec<u32>,
     /// Paliers des agents sous Claude, du plus économique au plus puissant.
     pub claude_ladder: Vec<Rung>,
     /// Paliers des agents sous Codex.
@@ -371,6 +374,7 @@ impl Default for Assistants {
             codex_model: String::new(),
             escalation: true,
             repairs_per_rung: 1,
+            correction_rungs: vec![0, 1, 2],
             claude_ladder: vec![
                 rung("haiku", "", false),
                 rung("sonnet", "", false),
@@ -716,6 +720,10 @@ codex_model = {codex_model}
 # confirm = true attend votre accord.
 escalation = {escalation}
 repairs_per_rung = {repairs_per_rung}
+# Palier de départ des corrections successives d'un même nœud (0 = premier palier de
+# l'échelle) : la 1re correction au palier 0, la 2e au 1, la 3e au 2 ; la dernière valeur
+# vaut pour les suivantes. Jamais le dernier palier, qui attend votre accord.
+correction_rungs = [{correction_rungs}]
 # Paliers, du plus économique au plus puissant : modèle, effort de raisonnement ("" = défaut
 # de l'outil ; Claude : low, medium, high, xhigh, max ; Codex : low, medium, high, xhigh…)
 claude_ladder = [{claude_ladder}]
@@ -844,6 +852,13 @@ disabled = [{plugins_disabled}]
         codex_model = q(&s.assistants.codex_model),
         escalation = s.assistants.escalation,
         repairs_per_rung = s.assistants.repairs_per_rung,
+        correction_rungs = s
+            .assistants
+            .correction_rungs
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
         claude_ladder = ladder(&s.assistants.claude_ladder),
         codex_ladder = ladder(&s.assistants.codex_ladder),
         bypass = s.security.bypass_permissions,
@@ -1079,6 +1094,7 @@ mod tests {
         s.keys.insert("palette".into(), String::new());
         s.plugins.disabled = vec!["exemple".into()];
         s.appearance.show_system = false;
+        s.assistants.correction_rungs = vec![0, 2];
         s.tasks.serial_tests = false;
         s.tasks.allow_mcp = false;
         s.tasks.agent_model = "claude-opus-5-5".into();

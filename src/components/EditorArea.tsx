@@ -15,6 +15,7 @@ import { api, basename, type FileContent, type Hunk } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
 import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
+import { isDotenvFile } from "../lib/languages/dotenv";
 import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
 import { graphIdOf } from "../lib/orchestrator";
@@ -54,8 +55,16 @@ import { copyText } from "../lib/clipboard";
 import { Claude, CodeXml, Columns2, Diff, Eye, GitFork, Workflow } from "./Icon";
 import { fromUriPath } from "../lib/platform";
 
+/** Infobulle de l'onglet d'un graphe : son identifiant (celui du MCP) et son titre. */
+function graphTabTitle(path: string) {
+  const id = graphIdOf(path);
+  return `#${id} ${state.graphs.find((g) => g.id === id)?.title ?? ""}`.trim();
+}
+
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
+  // .env, .env.* et *.env : les extensions de Monaco ne couvrent pas `.env.local`.
+  if (isDotenvFile(name)) return "dotenv";
   const lang = monaco.languages
     .getLanguages()
     .find((l) => l.filenames?.some((f) => f.toLowerCase() === name) || l.extensions?.some((e) => name.endsWith(e)));
@@ -576,7 +585,7 @@ export default function EditorArea() {
                   }
                 }}
                 onContextMenu={(e) => tabMenu(e, tab)}
-                title={tab.path}
+                title={tab.kind === "graph" ? graphTabTitle(tab.path) : tab.path}
               >
                 <Show when={tab.kind === "diff"}>
                   <span class="tab-diff">±</span>

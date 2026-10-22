@@ -3,6 +3,7 @@ import * as monaco from "monaco-editor";
 import { createEffect, createRoot } from "solid-js";
 import { effectiveTheme, monoFontStack, settings } from "./settings";
 import { registerGdscript } from "./languages/gdscript";
+import { registerDotenv } from "./languages/dotenv";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import JsonWorker from "monaco-editor/language/json/json.worker.js?worker";
 import CssWorker from "monaco-editor/language/css/css.worker.js?worker";
@@ -77,6 +78,11 @@ monaco.editor.defineTheme("ideuh-dark", {
     { token: "annotation.gd", foreground: "b3ae60" },
     { token: "constant.gd", foreground: "c77dbb" },
     { token: "string.special.gd", foreground: "c77dbb" },
+    // Fichiers .env (jetons propres, suffixe .env).
+    { token: "key.env", foreground: "56a8f5" },
+    { token: "variable.env", foreground: "c77dbb" },
+    { token: "constant.env", foreground: "cf8e6d" },
+    { token: "string.link.env", foreground: "3d9bd4", fontStyle: "underline" },
   ],
   colors: {
     "editor.background": "#1e1f22",
@@ -108,6 +114,10 @@ monaco.editor.defineTheme("ideuh-light", {
     { token: "annotation.gd", foreground: "9e880d" },
     { token: "constant.gd", foreground: "871094" },
     { token: "string.special.gd", foreground: "871094" },
+    { token: "key.env", foreground: "00627a" },
+    { token: "variable.env", foreground: "871094" },
+    { token: "constant.env", foreground: "0033b3" },
+    { token: "string.link.env", foreground: "1750eb", fontStyle: "underline" },
   ],
   colors: {
     "editor.background": "#ffffff",
@@ -150,5 +160,6 @@ createRoot(() => {
 });
 
 registerGdscript();
+registerDotenv();
 
 export { monaco };

@@ -37,7 +37,7 @@ fn climb_id(graph: &Graph, base: &str, rung: u32) -> String {
 }
 
 /// Nœud d'origine d'une chaîne de montées (le premier qui a buté).
-fn origin<'a>(graph: &'a Graph, node: &'a GraphNode) -> &'a GraphNode {
+pub(super) fn origin<'a>(graph: &'a Graph, node: &'a GraphNode) -> &'a GraphNode {
     let mut current = node;
     while let Some(from) = current.climb.as_ref().map(|c| c.from.as_str())
         && let Some(prev) = graph.nodes.iter().find(|n| n.id == from)

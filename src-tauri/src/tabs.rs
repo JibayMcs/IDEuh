@@ -286,8 +286,34 @@ pub fn tabs_list(app: AppHandle) -> TabsInfo {
 /// Nouvel onglet : sur un projet (déjà ouvert : son onglet est activé), ou vide (accueil).
 #[tauri::command]
 pub fn tab_new(path: Option<String>, app: AppHandle) -> Result<String> {
+    open_folder(&app, path.map(PathBuf::from).as_deref())
+}
+
+/// Seconde invocation d'`ideuh` : ouvre le dossier demandé (ajouté aux récents) et met la
+/// fenêtre au premier plan, dé-réduite.
+pub fn handle_second_instance(app: &AppHandle, argv: &[String], cwd: &Path) {
+    if let Some(dir) = crate::project::folder_from_args(argv, cwd) {
+        match open_folder(app, Some(&dir)) {
+            Ok(_) => {
+                if let Ok(root) = dir.canonical() {
+                    let _ = crate::project::push_recent(app, &root);
+                }
+            }
+            Err(e) => eprintln!("[ideuh] ouverture de {} : {e}", dir.display()),
+        }
+    }
+    if let Some(w) = app.get_window(WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Ouvre un dossier en onglet (activé s'il est déjà ouvert), ou un onglet vide sans dossier.
+/// Partagé entre `tab_new` et l'instance unique.
+pub fn open_folder(app: &AppHandle, path: Option<&Path>) -> Result<String> {
     let root = match path {
-        Some(p) => Some(PathBuf::from(&p).canonical()?.slash()),
+        Some(p) => Some(p.canonical()?.slash()),
         None => None,
     };
     let label = {
@@ -308,7 +334,7 @@ pub fn tab_new(path: Option<String>, app: AppHandle) -> Result<String> {
             label
         }
     };
-    activate(&app, &label)?;
+    activate(app, &label)?;
     Ok(label)
 }
 

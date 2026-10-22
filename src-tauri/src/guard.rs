@@ -42,21 +42,10 @@ fn is_allowed(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|r| path.starts_with(r))
 }
 
-/// Vérifie qu'un chemin est autorisé et le renvoie résolu.
-pub fn check(app: &AppHandle, path: impl AsRef<Path>) -> Result<PathBuf> {
-    let path = path.as_ref();
-    if app.state::<SettingsState>().get().security.bypass_permissions {
-        return Ok(path.to_path_buf());
-    }
+/// Vérifie qu'un chemin est dans une des racines autorisées et le renvoie résolu.
+pub fn authorize(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     let resolved = resolve(path)?;
-    // Projets ouverts dans les onglets.
-    let mut roots = crate::tabs::roots(app);
-    if let Some(dir) = settings_path().ok().and_then(|p| p.parent().map(Path::to_path_buf))
-        && let Ok(dir) = dir.canonical()
-    {
-        roots.push(dir);
-    }
-    if is_allowed(&resolved, &roots) {
+    if is_allowed(&resolved, roots) {
         Ok(resolved)
     } else {
         Err(Error::msg(format!(
@@ -64,6 +53,22 @@ pub fn check(app: &AppHandle, path: impl AsRef<Path>) -> Result<PathBuf> {
             path.display()
         )))
     }
+}
+
+/// Vérifie qu'un chemin est autorisé et le renvoie résolu.
+pub fn check(app: &AppHandle, path: impl AsRef<Path>) -> Result<PathBuf> {
+    let path = path.as_ref();
+    if app.state::<SettingsState>().get().security.bypass_permissions {
+        return Ok(path.to_path_buf());
+    }
+    // Projets ouverts dans les onglets.
+    let mut roots = crate::tabs::roots(app);
+    if let Some(dir) = settings_path().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+        && let Ok(dir) = dir.canonical()
+    {
+        roots.push(dir);
+    }
+    authorize(path, &roots)
 }
 
 #[cfg(test)]
