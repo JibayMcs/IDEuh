@@ -117,6 +117,7 @@ pub fn run() {
             fs::read_dir,
             fs::read_file,
             fs::write_file,
+            fs::write_file_bytes,
             fs::paths_exist,
             clipboard::clipboard_read,
             clipboard::clipboard_copy_files,

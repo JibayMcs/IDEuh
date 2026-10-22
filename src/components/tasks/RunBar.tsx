@@ -5,6 +5,7 @@ import { state } from "../../lib/store";
 import { cancelRun, multiRepoLabel, resumeRun } from "../../lib/tasks";
 import type { RunInfo } from "../../lib/api";
 import { deleteGraph, graphTabId, openGraph, planning } from "../../lib/orchestrator";
+import GraphId from "../graph/GraphId";
 import { openRunReview } from "../RunReview";
 import { showContextMenu } from "../ContextMenu";
 import { ChevronDown, ChevronRight, Workflow } from "../Icon";
@@ -62,6 +63,7 @@ export function GraphList() {
             <span class="tab-graph">
               <Workflow size={12} />
             </span>
+            <GraphId id={g.id} />
             <span class="graph-list-title">{g.title}</span>
             <span class={`graph-status status-${g.status}`}>{t(`orchestrator.status.${g.status}`)}</span>
             <span class="tree-dim">

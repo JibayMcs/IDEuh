@@ -105,6 +105,17 @@ pub async fn write_file(path: String, content: String, app: AppHandle) -> Result
     Ok(())
 }
 
+/// Écrit des octets (donnés en base64) : export d'images, que `write_file` (texte) ne sait pas faire.
+#[tauri::command]
+pub async fn write_file_bytes(path: String, base64: String, app: AppHandle) -> Result<()> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64.trim())
+        .map_err(|e| Error::msg(format!("données invalides : {e}")))?;
+    std::fs::write(guard::check(&app, &path)?, bytes)?;
+    Ok(())
+}
+
 /// Nom de fichier saisi par l'utilisateur : pas de séparateur ni de `..`,
 /// sinon « renommer » pourrait déplacer le fichier n'importe où.
 fn valid_name(name: &str) -> Result<()> {

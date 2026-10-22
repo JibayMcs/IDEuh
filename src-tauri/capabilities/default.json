@@ -19,6 +19,7 @@
     "core:window:allow-is-focused",
     "dialog:allow-open",
     "dialog:allow-ask",
+    "dialog:allow-save",
     "notification:allow-is-permission-granted",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text",
