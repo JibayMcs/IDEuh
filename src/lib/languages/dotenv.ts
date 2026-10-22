@@ -4,10 +4,50 @@
 import * as monaco from "monaco-editor";
 import { api, basename, dirname } from "../api";
 
+/**
+ * Extensions de langages connus : `.env.d.ts` ou `.env.json` restent des fichiers de ces langages
+ * (coloration de Monaco), pas des fichiers d'environnement.
+ */
+const CODE_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".jsonc",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".xml",
+  ".ini",
+  ".md",
+  ".txt",
+  ".html",
+  ".css",
+  ".scss",
+  ".py",
+  ".rb",
+  ".php",
+  ".rs",
+  ".go",
+  ".java",
+  ".kt",
+  ".cs",
+  ".sh",
+  ".ps1",
+  ".sql",
+  ".vue",
+  ".svelte",
+]);
+
 /** Nom de fichier (en minuscules) d'un fichier d'environnement : .env, .env.*, *.env. */
 export function isDotenvFile(name: string): boolean {
   const lower = name.toLowerCase();
-  return lower === ".env" || lower.startsWith(".env.") || lower.endsWith(".env");
+  if (lower === ".env") return true;
+  if (lower.startsWith(".env.")) return !CODE_EXTENSIONS.has(lower.slice(lower.lastIndexOf(".")));
+  return lower.endsWith(".env");
 }
 
 /** Clés définies (`CLE=valeur`, `export CLE=valeur`) dans un contenu .env, sans doublon. */

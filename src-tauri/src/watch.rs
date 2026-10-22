@@ -236,21 +236,6 @@ mod tests {
     use super::*;
     use notify::event::{CreateKind, RemoveKind};
 
-    /// La limite de watches inotify est partagée par tous les processus de l'utilisateur : quand
-    /// d'autres (éditeurs, serveurs de développement, autres agents) l'épuisent un moment, le
-    /// test attend qu'elle se libère au lieu d'échouer sur une erreur étrangère au code testé.
-    fn retry_at_limit(mut open: impl FnMut() -> Result<Watcher>) -> Watcher {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            match open() {
-                Err(e) if e.to_string().contains("watch limit") && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-                r => return r.unwrap(),
-            }
-        }
-    }
-
     #[test]
     fn only_real_changes_count() {
         assert!(!is_change(&EventKind::Access(AccessKind::Open(AccessMode::Any))));
@@ -270,12 +255,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "x").unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let _w = retry_at_limit(|| {
-            let tx = tx.clone();
-            watch(&dir, RecursiveMode::Recursive, Duration::from_millis(100), move |p| {
-                let _ = tx.send(p);
-            })
-        });
+        let _w = watch(&dir, RecursiveMode::Recursive, Duration::from_millis(100), move |p| {
+            let _ = tx.send(p);
+        })
+        .unwrap();
         // Événements tardifs de la création du fichier (machine chargée) : ignorés.
         while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
 
@@ -302,17 +285,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
         let dir = dir.canonicalize().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let w = retry_at_limit(|| {
-            let tx = tx.clone();
-            watch_tree(
-                &dir,
-                Duration::from_millis(100),
-                |p| p.ends_with("node_modules"),
-                move |p| {
-                    let _ = tx.send(p);
-                },
-            )
-        });
+        let w = watch_tree(
+            &dir,
+            Duration::from_millis(100),
+            |p| p.ends_with("node_modules"),
+            move |p| {
+                let _ = tx.send(p);
+            },
+        )
+        .unwrap();
         // Parcours en arrière-plan : attendu avant de vérifier.
         while !w._tree.lock().unwrap().ready {
             std::thread::sleep(Duration::from_millis(10));

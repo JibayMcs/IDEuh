@@ -14,6 +14,12 @@ describe("fichiers d'environnement", () => {
     }
   });
 
+  it("laisse aux langages connus les .env.* qui en portent l'extension", () => {
+    for (const name of [".env.d.ts", ".env.json", ".env.yaml", ".env.md", ".env.Config.TS"]) {
+      expect(isDotenvFile(name), name).toBe(false);
+    }
+  });
+
   it("extrait les clés des affectations, avec export, sans doublon", () => {
     const content = [
       "# APP_NAME=commenté",

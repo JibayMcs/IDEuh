@@ -215,7 +215,7 @@
     "repairsPerRung": "Réparations par palier",
     "repairsPerRungHint": "Tentatives de réparation sur un même palier avant de monter.",
     "correctionRungs": "Corrections successives",
-    "correctionRungsHint": "Palier de départ de chaque correction d'un même nœud (indice dans l'échelle Claude ; Codex : même indice). La dernière valeur vaut pour les suivantes ; le dernier palier n'est jamais atteint sans accord.",
+    "correctionRungsHint": "Palier de départ de chaque correction d'un même nœud (indice dans l'échelle Claude ; Codex : même indice). Ne joue que si l'escalade est active. La dernière valeur vaut pour les suivantes ; le dernier palier n'est jamais atteint sans accord.",
     "correctionRank": "Correction {n}",
     "addCorrectionRank": "Ajouter un rang",
     "claudeLadder": "Paliers Claude (du plus économique au plus puissant)",

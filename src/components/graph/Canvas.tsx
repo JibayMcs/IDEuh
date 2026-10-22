@@ -80,8 +80,10 @@ export function nodeRung(node: GraphNode, config: GraphConfig): { index: number;
       : executor === "codex"
         ? settings.assistants.codexLadder
         : [];
-  const start = Math.min(node.tier ?? 0, Math.max(0, ladder.length - 2));
-  const index = node.climb ? node.climb.rung : config.escalate && !node.model ? start : -1;
+  // Le dernier palier attend toujours un accord : sans palier avant lui, rien ne démarre.
+  const last = ladder.length - 2;
+  const start = Math.min(node.tier ?? 0, last);
+  const index = node.climb ? node.climb.rung : config.escalate && !node.model && last >= 0 ? start : -1;
   const rung = ladder[index];
   return rung ? { index, rung } : undefined;
 }
@@ -689,8 +691,13 @@ export default function Canvas(props: {
       }
       return;
     }
-    // Glisser un nœud du groupe déplace tout le groupe ; sinon le nœud seul.
-    const members = group().has(id) && group().size > 1 ? [...group()].filter((m) => layout().nodes.has(m)) : [id];
+    // Glisser un nœud du groupe déplace tout le groupe (sauf ses nœuds verrouillés) ; sinon le nœud seul.
+    const editable = (m: string) => {
+      const node = byId().get(m);
+      return !!node && nodeEditable(props.status, node.state);
+    };
+    const members =
+      group().has(id) && group().size > 1 ? [...group()].filter((m) => layout().nodes.has(m) && editable(m)) : [id];
     const starts = members.map((m) => ({ ...layout().nodes.get(m)!, id: m }));
     const anchor = layout().nodes.get(id)!;
     const ids = new Set(members);
