@@ -196,6 +196,7 @@
     "handle": "Tirer pour créer un lien vers un autre nœud",
     "copySuffix": "(copie)",
     "deleteConfirm": "Supprimer le nœud « {title} » et ses liens ?",
+    "deleteManyConfirm": "Supprimer ces {count} nœuds et leurs liens ?",
     "lockedNode": "Le nœud {id} a déjà démarré : il ne peut plus changer.",
     "refusal": {
       "self": "Un nœud ne peut pas dépendre de lui-même.",

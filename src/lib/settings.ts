@@ -51,6 +51,8 @@ export interface Settings {
     /** Escalade des agents des graphes, et réparations sur un palier avant de monter. */
     escalation: boolean;
     repairsPerRung: number;
+    /** Palier de départ (indice dans l'échelle) de chaque correction successive d'un même nœud ; la dernière valeur vaut pour les suivantes. */
+    correctionRungs: number[];
     claudeLadder: Rung[];
     codexLadder: Rung[];
   };
@@ -135,6 +137,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     codexModel: "",
     escalation: true,
     repairsPerRung: 1,
+    correctionRungs: [0, 1, 2],
     claudeLadder: [
       { model: "haiku", effort: "", confirm: false },
       { model: "sonnet", effort: "", confirm: false },

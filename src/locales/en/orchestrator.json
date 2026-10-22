@@ -196,6 +196,7 @@
     "handle": "Drag to link to another node",
     "copySuffix": "(copy)",
     "deleteConfirm": "Delete node \"{title}\" and its links?",
+    "deleteManyConfirm": "Delete these {count} nodes and their links?",
     "lockedNode": "Node {id} has already started: it can no longer change.",
     "refusal": {
       "self": "A node can't depend on itself.",

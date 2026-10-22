@@ -15,6 +15,7 @@ import { api, basename, type FileContent, type Hunk } from "../lib/api";
 import { discardAndReload, docState, getViewState, openDocument, saveViewState, setDocState } from "../lib/documents";
 import { locale, t } from "../lib/i18n";
 import { editorOptions, monaco } from "../lib/monaco";
+import { isDotenvFile } from "../lib/languages/dotenv";
 import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
 import { graphIdOf } from "../lib/orchestrator";
@@ -62,6 +63,8 @@ function graphTabTitle(path: string) {
 
 function languageFor(path: string): string {
   const name = basename(path).toLowerCase();
+  // .env, .env.* et *.env : les extensions de Monaco ne couvrent pas `.env.local`.
+  if (isDotenvFile(name)) return "dotenv";
   const lang = monaco.languages
     .getLanguages()
     .find((l) => l.filenames?.some((f) => f.toLowerCase() === name) || l.extensions?.some((e) => name.endsWith(e)));

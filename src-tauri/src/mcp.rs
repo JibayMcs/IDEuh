@@ -739,7 +739,13 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                     .collect(),
                 instruction: a["instruction"].as_str().unwrap_or("").to_string(),
             };
-            let created = crate::scheduler::fix(root, id, &node()?, &request)?;
+            let created = crate::scheduler::fix(
+                root,
+                id,
+                &node()?,
+                &request,
+                &app.state::<SettingsState>().get().assistants.correction_rungs,
+            )?;
             changed(app, root, id);
             Ok(json!(match created {
                 Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
@@ -1027,6 +1033,7 @@ fn project_view(app: &AppHandle, root: &Path) -> Result<Value> {
         "review": a.review,
         "escalation": a.escalation,
         "repairsPerRung": a.repairs_per_rung,
+        "correctionRungs": a.correction_rungs,
         "ladders": { "claude": a.claude_ladder, "codex": a.codex_ladder },
     });
     Ok(v)
