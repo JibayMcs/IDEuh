@@ -11,11 +11,35 @@ export interface AskOptions {
   kind?: DialogKind;
   okLabel?: string;
   cancelLabel?: string;
+  /**
+   * Faux : un clic en dehors ou Échap ne répond rien (la boîte reste ouverte, elle secoue) ;
+   * il faut choisir un bouton. Vrai par défaut.
+   */
+  dismissible?: boolean;
 }
 
 export interface OpenDialog extends AskOptions {
   message: string;
   resolve: (ok: boolean) => void;
+}
+
+/** Geste de l'utilisateur sur une boîte : clic sur le fond, Échap, Entrée. */
+export type DialogGesture = "backdrop" | "escape" | "enter";
+
+/**
+ * Réponse que vaut un geste, ou `undefined` si le geste ne répond rien (la boîte reste ouverte).
+ * `focused` : bouton qui a le focus (`other` si aucun des deux boutons).
+ */
+export function dialogAnswer(
+  gesture: DialogGesture,
+  { dismissible = true, focused }: { dismissible?: boolean; focused: "ok" | "cancel" | "other" },
+): boolean | undefined {
+  if (dismissible) return gesture === "enter" ? true : false;
+  if (gesture !== "enter") return undefined;
+  // Entrée n'agit que sur le bouton qui a le focus, comme un bouton natif.
+  if (focused === "ok") return true;
+  if (focused === "cancel") return false;
+  return undefined;
 }
 
 const queue: OpenDialog[] = [];

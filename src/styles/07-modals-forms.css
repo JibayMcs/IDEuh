@@ -322,6 +322,30 @@
 .ideuh-dialog.kind-error {
   border-top-color: var(--danger);
 }
+/* Boîte non refermable (lib/dialogs.ts, dismissible: false) : un clic à côté la fait secouer. */
+.ideuh-dialog.nudged {
+  animation: ideuh-dialog-nudge 0.4s ease-in-out;
+}
+@keyframes ideuh-dialog-nudge {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-6px);
+  }
+  40%,
+  80% {
+    transform: translateX(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ideuh-dialog.nudged {
+    animation: none;
+    outline: 2px solid var(--accent);
+  }
+}
 .ideuh-dialog-body {
   display: flex;
   gap: 14px;

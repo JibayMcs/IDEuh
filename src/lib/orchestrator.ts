@@ -212,6 +212,7 @@ listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
           title: t("orchestrator.mcp.title"),
           okLabel: t("orchestrator.mcp.run"),
           cancelLabel: t("orchestrator.mcp.refuse"),
+          dismissible: false,
         },
       );
       reply(ok);
@@ -220,6 +221,7 @@ listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
         title: t("orchestrator.mcp.title"),
         okLabel: t("orchestrator.mcp.merge"),
         cancelLabel: t("orchestrator.mcp.refuse"),
+        dismissible: false,
       });
       if (!ok) return reply(false);
       const result = await mergeRunResult(p.repo ?? "", p.cleanup);
