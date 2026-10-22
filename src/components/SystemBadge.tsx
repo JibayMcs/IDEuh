@@ -3,17 +3,17 @@ import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { dismissOnOutside } from "../lib/popover";
 import { graphs, openGraph, setSelection } from "../lib/orchestrator";
-import { loadLevel, system, watchSystem } from "../lib/sysmon";
-import { Cpu, Memory } from "./Icon";
-import type { NodeUsage } from "../lib/api";
+import { diskLevel, loadLevel, system, watchSystem } from "../lib/sysmon";
+import { Cpu, HardDrive, Memory } from "./Icon";
+import type { Disk, NodeUsage } from "../lib/api";
 import { activateTab, tabsInfo } from "../lib/projectTabs";
 import { state } from "../lib/store";
 
-function Bar(props: { percent: number; small?: boolean }) {
+function Bar(props: { percent: number; small?: boolean; disk?: boolean }) {
   return (
     <span class="usage-bar" classList={{ small: props.small }}>
       <span
-        class={`usage-fill level-${loadLevel(props.percent)}`}
+        class={`usage-fill level-${(props.disk ? diskLevel : loadLevel)(props.percent)}`}
         style={{ width: `${Math.min(100, Math.max(0, props.percent))}%` }}
       />
     </span>
@@ -21,6 +21,7 @@ function Bar(props: { percent: number; small?: boolean }) {
 }
 
 const pct = (n: number) => `${Math.round(n)} %`;
+const diskPct = (d: Disk) => (d.total ? (d.used * 100) / d.total : 0);
 
 /**
  * Ressources de la machine dans la barre de titre : processeur et mémoire en barres ; un clic
@@ -40,6 +41,7 @@ export default function SystemBadge() {
     const s = system();
     return s && s.memTotal ? (s.memUsed * 100) / s.memTotal : 0;
   };
+  const disk = () => system()?.disks.find((d) => d.project);
   /** Nœuds en cours par projet : celui de l'onglet d'abord, puis les autres projets ouverts. */
   const byProject = () => {
     const here = state.project?.root;
@@ -80,6 +82,15 @@ export default function SystemBadge() {
               <Memory size={13} />
               <Bar percent={mem()} small />
               <span class={`usage-pct sys-pct level-${loadLevel(mem())}`}>{pct(mem())}</span>
+              <Show when={disk()}>
+                {(d) => (
+                  <>
+                    <HardDrive size={13} />
+                    <Bar percent={diskPct(d())} small disk />
+                    <span class={`usage-pct sys-pct level-${diskLevel(diskPct(d()))}`}>{pct(diskPct(d()))}</span>
+                  </>
+                )}
+              </Show>
             </>
           )}
         </Show>
@@ -126,6 +137,41 @@ export default function SystemBadge() {
                 </div>
               </Show>
             </div>
+            <Show when={s().disks.length}>
+              <div class="menu-label">{t("system.disks")}</div>
+              <For each={s().disks}>
+                {(d) => (
+                  <div class="usage-limit">
+                    <div class="usage-limit-head">
+                      <span class="sys-proc-name" title={d.mount}>
+                        {d.mount}
+                      </span>
+                      <span>
+                        {formatBytes(d.used)} / {formatBytes(d.total)}
+                      </span>
+                    </div>
+                    <Bar percent={diskPct(d)} disk />
+                    <div class="usage-limit-head tree-dim">
+                      <span>{t("system.diskFree", { free: formatBytes(d.free) })}</span>
+                      <span>{pct(diskPct(d))}</span>
+                    </div>
+                  </div>
+                )}
+              </For>
+              <Show when={s().ideuh}>
+                {(u) => (
+                  <div class="usage-limit-head tree-dim sys-ideuh" title={t("system.ideuhHint")}>
+                    <span>{t("system.ideuh")}</span>
+                    <span>
+                      {t("system.ideuhSizes", {
+                        worktrees: formatBytes(u().worktrees),
+                        state: formatBytes(u().state),
+                      })}
+                    </span>
+                  </div>
+                )}
+              </Show>
+            </Show>
             <Show when={s().nodes.length}>
               <div class="menu-label">{t("system.nodes")}</div>
               <For each={byProject()}>
