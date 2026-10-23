@@ -1,4 +1,4 @@
-import { createEffect, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import {
   EXECUTORS,
   modelSuggestions,
@@ -15,6 +15,8 @@ import ChoiceField from "./ChoiceField";
 import { RepoSelect } from "./RepoSelect";
 import { settings } from "../lib/settings";
 import { rungLabel } from "./graph/Canvas";
+import LinesInput, { toLines } from "./graph/LinesInput";
+import ReadOnlyErrors from "./graph/ReadOnlyErrors";
 import { multiRepo } from "../lib/store";
 
 export const NODE_KINDS: NodeKind[] = [
@@ -29,41 +31,6 @@ export const NODE_KINDS: NodeKind[] = [
   "notify",
 ];
 
-/** Une valeur par ligne, lignes vides ignorées. */
-const toLines = (v: string) =>
-  v
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-/**
- * Zone de texte éditée ligne à ligne. Le texte n'est réécrit que s'il diffère vraiment de ce
- * qui est tapé, sinon la ligne vide qu'on vient d'ouvrir disparaîtrait.
- */
-function LinesInput(props: {
-  value: string;
-  parse: (text: string) => unknown;
-  same: (text: string) => boolean;
-  onChange: (text: string) => void;
-  rows?: number;
-  placeholder?: string;
-}) {
-  let el!: HTMLTextAreaElement;
-  createEffect(() => {
-    const v = props.value;
-    if (!props.same(el.value)) el.value = v;
-  });
-  return (
-    <textarea
-      ref={el}
-      class="graph-form-lines"
-      rows={props.rows ?? 3}
-      placeholder={props.placeholder}
-      onInput={(e) => props.onChange(e.currentTarget.value)}
-    />
-  );
-}
-
 /** Formulaire d'un nœud modifiable : les changements sont appliqués et enregistrés aussitôt. */
 export default function GraphNodeForm(props: {
   graph: number;
@@ -77,10 +44,10 @@ export default function GraphNodeForm(props: {
   const shared = () => t("orchestrator.lock.shared");
   const set = (patch: Partial<EditNode>) =>
     editNodes(props.graph, (nodes) => nodes.map((x) => (x.id === n().id ? { ...x, ...patch } : x)));
-  const lines = (key: "checks" | "acceptance" | "paths") => ({
-    value: n()[key].join("\n"),
+  const lines = (key: "checks" | "acceptance" | "paths" | "readOnlyPaths") => ({
+    value: (n()[key] ?? []).join("\n"),
     parse: toLines,
-    same: (text: string) => JSON.stringify(toLines(text)) === JSON.stringify(n()[key]),
+    same: (text: string) => JSON.stringify(toLines(text)) === JSON.stringify(n()[key] ?? []),
     onChange: (text: string) => set({ [key]: toLines(text) }),
   });
   const has = (...kinds: NodeKind[]) => kinds.includes(n().kind);
@@ -225,6 +192,14 @@ export default function GraphNodeForm(props: {
         <label class="graph-form-field">
           <span>{t("orchestrator.detail.paths")}</span>
           <LinesInput {...lines("paths")} placeholder="src/lib/**" />
+        </label>
+      </Show>
+      <Show when={has("agent", "explore", "review")}>
+        <label class="graph-form-field">
+          <span>{t("orchestrator.detail.readOnlyPaths")}</span>
+          <LinesInput {...lines("readOnlyPaths")} placeholder="~/Programming/Rust/autre-projet" />
+          <ReadOnlyErrors paths={n().readOnlyPaths ?? []} />
+          <span class="tree-dim graph-form-hint">{t("orchestrator.form.readOnlyPathsHint")}</span>
         </label>
       </Show>
       <label class="graph-form-field">

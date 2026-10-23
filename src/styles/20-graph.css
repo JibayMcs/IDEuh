@@ -596,6 +596,9 @@
   font-size: 11px;
   line-height: 1.35;
 }
+.graph-form-error {
+  color: var(--danger);
+}
 .graph-form-deps {
   display: flex;
   flex-wrap: wrap;

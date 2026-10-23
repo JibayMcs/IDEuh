@@ -6,6 +6,10 @@ import { recordEvent, timedInvoke as invoke } from "./perf";
 export interface TabsInfo {
   tabs: { label: string; root: string | null; loaded: boolean }[];
   active: string;
+  /** Onglets globaux (pages web de la fenêtre), dans l'ordre de la barre. */
+  web?: { id: string; url: string; title?: string | null }[];
+  /** Onglet global affiché par-dessus le projet actif. */
+  activeWeb?: string | null;
 }
 
 export interface ProjectInfo {
@@ -281,6 +285,8 @@ export interface PlannedTask {
   locks: { pattern: string; mode: "exclusive" | "shared" }[];
   acceptance: string[];
   checks: string[];
+  /** Dossiers en lecture seule pour l'agent, en plus de ceux du graphe (absents : aucun). */
+  readOnlyPaths?: string[];
   risk: "low" | "medium" | "high";
 }
 
@@ -379,6 +385,8 @@ export interface GraphConfig {
   plannerExecutor: Executor;
   /** Escalade des agents (échelle de modèles des préférences). */
   escalate: boolean;
+  /** Dossiers en lecture seule pour tous les agents du graphe (absents : aucun). */
+  readOnlyPaths?: string[];
 }
 
 export interface Graph {
@@ -474,9 +482,9 @@ export interface RunItem {
 /** Issue de la fusion d'un run : faite, refusée (fichiers locaux modifiés qui seraient
  *  écrasés), ou faite avec conflits entre le run et ces modifications remises en place. */
 export type MergeOutcome =
-  | { kind: "merged"; summary: string }
+  | { kind: "merged"; summary: string; notes?: string[] }
   | { kind: "localChanges"; files: string[] }
-  | { kind: "conflicts"; summary: string; files: string[] };
+  | { kind: "conflicts"; summary: string; files: string[]; notes?: string[] };
 
 /** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
 export interface RunInfo {
@@ -725,6 +733,9 @@ export const api = {
   tabNew: (path: string | null) => invoke<string>("tab_new", { path }),
   tabActivate: (label: string) => invoke<void>("tab_activate", { label }),
   tabClose: (label: string) => invoke<void>("tab_close", { label }),
+  tabWebOpen: (id: string, url: string, title?: string) => invoke<void>("tab_web_open", { id, url, title }),
+  tabWebClose: (id: string, keep: boolean) => invoke<void>("tab_web_close", { id, keep }),
+  tabWebReorder: (ids: string[]) => invoke<void>("tab_web_reorder", { ids }),
   startupProject: () => invoke<string | null>("startup_project"),
 
   readDir: (path: string) => invoke<DirEntry[]>("read_dir", { path }),
@@ -873,6 +884,8 @@ export const api = {
   runFiles: (root: string, repo: string) => invoke<CommitFile[]>("run_files", { root, repo }),
   runMerge: (root: string, repo: string, cleanup: boolean, stash = false) =>
     invoke<MergeOutcome>("run_merge", { root, repo, cleanup, stash }),
+  /** Raison qui retient la fusion du run du dépôt (`null` : elle peut se faire). */
+  runMergeBlocker: (root: string, repo: string) => invoke<string | null>("run_merge_blocker", { root, repo }),
   runAbandon: (root: string, repo: string) => invoke<void>("run_abandon", { root, repo }),
   runMarkMerged: (root: string, repo: string) => invoke<void>("run_mark_merged", { root, repo }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),

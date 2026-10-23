@@ -24,7 +24,9 @@ export type CommandId =
   | "file.save"
   | "tab.close"
   | "project.open"
-  | "orchestrator.open";
+  | "orchestrator.open"
+  | "web.open"
+  | "web.toggle";
 
 export interface KeyCommand {
   id: CommandId;
@@ -50,6 +52,9 @@ export const KEY_COMMANDS: KeyCommand[] = [
   { id: "tab.close", defaults: ["Ctrl+W"], terminal: false },
   { id: "project.open", defaults: ["Ctrl+O"], terminal: false },
   { id: "orchestrator.open", defaults: ["Ctrl+Shift+O"], terminal: false },
+  // Pages web natives : l'ouverture n'a pas de raccourci par défaut (à régler dans Préférences).
+  { id: "web.open", defaults: [], terminal: false },
+  { id: "web.toggle", defaults: ["Ctrl+Alt+B"], terminal: false },
 ];
 
 const MODIFIERS = ["Ctrl", "Alt", "Shift", "Meta"] as const;

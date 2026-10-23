@@ -247,6 +247,89 @@ pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
 // Fusion et suppression
 // ---------------------------------------------------------------------------
 
+/// Issue de [`commit_work`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorkCommit {
+    /// Rien à commiter.
+    Clean,
+    /// Travail commité sur la branche de la tâche.
+    Committed,
+    /// Fusion en cours, résolue et indexée par l'agent : terminée par IDEuh.
+    MergeFinished,
+    /// Fusion en cours avec des conflits restants : rien n'est commité. Contient le message.
+    Unresolved(String),
+}
+
+/// Fichiers encore en conflit dans le worktree : entrées non fusionnées de l'index, puis
+/// marqueurs de conflit dans les fichiers indexés (après `git add -A`).
+fn conflicts_left(wt: &Path) -> Vec<String> {
+    let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"], LOCAL_TIMEOUT).unwrap_or_default();
+    let mut files: Vec<String> = unmerged.lines().map(str::to_string).collect();
+    // `git add -A` est voulu ici, même si la fusion est ensuite refusée : `git grep --cached`
+    // ne lit que l'index, et c'est le contenu indexé qui serait commité. Indexer le worktree
+    // permet donc de voir les marqueurs exactement là où ils seraient commités. Rien n'est
+    // commité ni résolu pour autant : MERGE_HEAD reste en place et la fusion reste en cours.
+    if files.is_empty() && git(wt, &["add", "-A"], LOCAL_TIMEOUT).is_ok() {
+        // Seuls les fichiers que la fusion apporte (du point de départ commun à MERGE_HEAD)
+        // peuvent porter un marqueur de conflit : un fichier sans rapport avec elle (exemple de
+        // conflit dans une documentation, fixture) ne doit jamais bloquer la tâche.
+        let touched = git(wt, &["diff", "-z", "--name-only", "HEAD...MERGE_HEAD"], LOCAL_TIMEOUT).unwrap_or_default();
+        let mut args = vec![
+            "grep",
+            "--cached",
+            "-l",
+            "-I",
+            "-E",
+            "-e",
+            "^<<<<<<< ",
+            "-e",
+            "^>>>>>>> ",
+            "--",
+        ];
+        // Chemins littéraux d'office (GIT_LITERAL_PATHSPECS posé par `git_cmd`).
+        let specs: Vec<String> = touched
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_string)
+            .collect();
+        args.extend(specs.iter().map(String::as_str));
+        // `git grep` sort en erreur quand rien ne correspond : aucun marqueur.
+        if !specs.is_empty() {
+            let marked = git(wt, &args, LOCAL_TIMEOUT).unwrap_or_default();
+            files.extend(marked.lines().map(str::to_string));
+        }
+    }
+    files
+}
+
+/// Commite le travail laissé dans le worktree d'une tâche. Si une fusion y est en cours
+/// (`MERGE_HEAD`) : terminée par `git commit --no-edit` une fois tous les conflits résolus
+/// (l'agent n'a pas la signature GPG de l'utilisateur, IDEuh si) ; sinon rien n'est commité.
+pub(crate) fn commit_work(wt: &Path, msg: &str) -> Result<WorkCommit> {
+    let merging = git(wt, &["rev-parse", "--git-path", "MERGE_HEAD"], LOCAL_TIMEOUT)
+        .map(|p| wt.join(p.trim()))
+        .is_ok_and(|p| p.is_file());
+    if merging {
+        let left = conflicts_left(wt);
+        if !left.is_empty() {
+            return Ok(WorkCommit::Unresolved(format!(
+                "fusion en cours avec {} fichier(s) encore en conflit, non commitée : {}",
+                left.len(),
+                left.join(", ")
+            )));
+        }
+        git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+        git(wt, &["commit", "-q", "--no-edit"], LOCAL_TIMEOUT)?;
+        return Ok(WorkCommit::MergeFinished);
+    }
+    if git(wt, &["status", "--porcelain"], LOCAL_TIMEOUT)?.trim().is_empty() {
+        return Ok(WorkCommit::Clean);
+    }
+    git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+    git(wt, &["commit", "-q", "-m", msg], LOCAL_TIMEOUT)?;
+    Ok(WorkCommit::Committed)
+}
+
 /// Fusionne la branche de la tâche dans la branche courante du projet (`--no-ff`, pour que
 /// l'historique garde la tâche groupée). Le travail non commité est d'abord commité.
 #[tauri::command]
@@ -262,9 +345,10 @@ pub fn merge(root: &Path, id: &str) -> Result<String> {
     let task = info(&db, root, (&workdir, &sub), &row);
     let worktree = PathBuf::from(&task.worktree);
     if task.uncommitted > 0 {
-        git(&worktree, &["add", "-A"], LOCAL_TIMEOUT)?;
         let msg = format!("{} (travail en cours de la tâche)", row.title);
-        git(&worktree, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
+        if let WorkCommit::Unresolved(why) = commit_work(&worktree, &msg)? {
+            return Err(Error::msg(why));
+        }
     }
     let msg = format!("Tâche : {}", row.title);
     git(&workdir, &["merge", "--no-ff", "-m", &msg, &task.branch], LOCAL_TIMEOUT)?;

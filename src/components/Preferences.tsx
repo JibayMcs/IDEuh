@@ -8,6 +8,7 @@ import {
   type Settings,
   settings,
   settingsPath,
+  validMemoryMax,
 } from "../lib/settings";
 import { api, CLAUDE_MODELS } from "../lib/api";
 import { invoke } from "@tauri-apps/api/core";
@@ -817,6 +818,27 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("tasks", "buildDirMaxGb", num(e.currentTarget.value, 20))}
                 />
               </Row>
+              <Row label={t("prefs.tasks.loopThreshold")} hint={t("prefs.tasks.loopThresholdHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  max="20"
+                  value={draft.tasks.loopThreshold}
+                  onInput={(e) => setDraft("tasks", "loopThreshold", num(e.currentTarget.value, 3))}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.memoryMax")} hint={t("prefs.tasks.memoryMaxHint")}>
+                <input
+                  type="text"
+                  class="mono"
+                  value={draft.tasks.memoryMax}
+                  placeholder={t("prefs.tasks.memoryMaxNone")}
+                  onInput={(e) => setDraft("tasks", "memoryMax", e.currentTarget.value.trim())}
+                />
+                <Show when={!validMemoryMax(draft.tasks.memoryMax)}>
+                  <span class="pref-hint keys-clash">{t("prefs.tasks.memoryMaxInvalid")}</span>
+                </Show>
+              </Row>
               <Show when={state.project}>
                 <div class="pref-block">
                   <button
@@ -922,7 +944,12 @@ function PreferencesDialog() {
           </Show>
           <span class="spacer" />
           <button onClick={() => setOpen(false)}>{t("common.actions.cancel")}</button>
-          <button class="primary" onClick={() => void save()}>
+          <button
+            class="primary"
+            disabled={!validMemoryMax(draft.tasks.memoryMax)}
+            title={validMemoryMax(draft.tasks.memoryMax) ? undefined : t("prefs.tasks.memoryMaxInvalid")}
+            onClick={() => void save()}
+          >
             {t("common.actions.save")}
           </button>
         </footer>

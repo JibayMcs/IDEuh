@@ -264,6 +264,12 @@ pub struct Tasks {
     pub build_dir_max_gb: u32,
     /// Chemin de Codex CLI, pour les agents sous Codex ou un modèle local ; vide = détection.
     pub codex_binary: String,
+    /// Limite de mémoire par nœud (« 8G ») : agent et vérifications dans un scope systemd
+    /// (Linux, `systemd-run --user`) ; vide = aucune.
+    pub memory_max: String,
+    /// Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant
+    /// de bloquer le nœud (0 = pas de détection).
+    pub loop_threshold: u32,
 }
 
 impl Tasks {
@@ -294,6 +300,8 @@ impl Default for Tasks {
             shared_build_dir: true,
             build_dir_max_gb: 20,
             codex_binary: String::new(),
+            memory_max: String::new(),
+            loop_threshold: 3,
         }
     }
 }
@@ -775,6 +783,12 @@ shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
 # Chemin de Codex CLI (assistants "codex" et "local"), vide = détection automatique
 codex_binary = {codex_binary}
+# Limite de mémoire par nœud, par exemple "8G" : l'agent et les vérifications tournent dans un
+# scope `systemd-run --user` (Linux, sans swap). Vide = aucune limite ; sans systemd, sans effet.
+memory_max = {memory_max}
+# Agent qui tourne en rond : après ce nombre de tours consécutifs sans aucun changement du
+# worktree et avec la même réponse, le nœud est bloqué en attente de votre décision (0 = jamais)
+loop_threshold = {loop_threshold}
 
 [notifications]
 # Alertes de bureau : graphe terminé (on_done), échec (on_error), action attendue de votre
@@ -884,6 +898,8 @@ disabled = [{plugins_disabled}]
         shared_build_dir = s.tasks.shared_build_dir,
         build_dir_max_gb = s.tasks.build_dir_max_gb,
         codex_binary = q(&s.tasks.codex_binary),
+        memory_max = q(&s.tasks.memory_max),
+        loop_threshold = s.tasks.loop_threshold,
         plugins_disabled = list(&s.plugins.disabled),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
@@ -941,6 +957,7 @@ pub fn init(app: &AppHandle) -> SettingsState {
     if let Some(e) = error {
         eprintln!("{e}");
     }
+    crate::platform::set_memory_max(&settings.tasks.memory_max);
     let watcher = settings_path().ok().and_then(|path| watch(app, path).ok());
     SettingsState {
         current: RwLock::new(settings),
@@ -968,6 +985,7 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
                     let state = app.state::<SettingsState>();
                     let old = state.get();
                     if old != new {
+                        crate::platform::set_memory_max(&new.tasks.memory_max);
                         *state.current.write().unwrap() = new.clone();
                         crate::index::settings_changed(&app, &old, &new);
                         let _ = app.emit("settings:changed", new);
@@ -1024,6 +1042,7 @@ fn monospace_families(fc_list: &str) -> Vec<String> {
 #[tauri::command]
 pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
     write(&settings)?;
+    crate::platform::set_memory_max(&settings.tasks.memory_max);
     let old = state.get();
     *state.current.write().unwrap() = settings.clone();
     crate::index::settings_changed(&app, &old, &settings);

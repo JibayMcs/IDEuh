@@ -3,7 +3,7 @@
     "title": "Claude pilote l'orchestrateur",
     "runConfirm_one": "Claude veut lancer le graphe « {title} » ({count} nœud, {parallelism} en parallèle, agents : {model}, autonomie : {autonomy}). Les agents vont travailler et consommer du quota.",
     "runConfirm_other": "Claude veut lancer le graphe « {title} » ({count} nœuds, {parallelism} en parallèle, agents : {model}, autonomie : {autonomy}). Les agents vont travailler et consommer du quota.",
-    "mergeConfirm": "Claude veut fusionner le run {branch} dans {target}.",
+    "mergeConfirm": "Claude veut fusionner le run {branch} dans {target}. Un graphe en pause devra intégrer la nouvelle base à sa reprise.",
     "run": "Lancer",
     "merge": "Fusionner",
     "refuse": "Refuser"
@@ -85,6 +85,7 @@
     "acceptance": "Critères d'acceptation",
     "checks": "Vérifications propres",
     "depends": "Dépend de",
+    "readOnlyPaths": "Dossiers en lecture seule",
     "paths": "Fichiers prévus",
     "locks": "Verrous",
     "command": "Commande",
@@ -99,6 +100,8 @@
     "pauseAtHint": "Pause automatique quand une limite du quota Claude ou Codex (selon les assistants du graphe) atteint ce pourcentage (0 = jamais)",
     "autonomy": "Autonomie",
     "escalate": "Escalade",
+    "readOnlyPaths": "Dossiers en lecture seule",
+    "readOnlyPathsHint": "Pour tous les agents du graphe, en plus de ceux de chaque nœud. Un dossier par ligne, absolu ou ~/… : lu, jamais modifié.",
     "escalateHint": "Un agent qui bute passe le relais à un nœud greffé, sur le palier suivant (Préférences > Assistants)."
   },
   "autonomy": {
@@ -194,6 +197,9 @@
     "noDeps": "aucune",
     "unlink": "Retirer ce lien",
     "linkHint": "Pour lier deux nœuds, tirez depuis la poignée ronde d'un nœud jusqu'à un autre.",
+    "readOnlyPathsHint": "Un dossier par ligne, absolu ou ~/… : l'agent peut le lire, jamais le modifier. Cumulé avec les dossiers du graphe. Un dossier absent est refusé.",
+    "readOnlyPattern": "« {path} » : nom avec un caractère de motif ({chars}), la lecture seule ne serait pas garantie. Renommez le dossier.",
+    "readOnlyProject": "« {path} » : un dossier en lecture seule ne peut pas être, contenir ni se trouver dans le dépôt du projet, les worktrees des tâches ou le dossier de build partagé.",
     "locksHint": "Un motif par ligne ; « (partagé) » en fin de ligne pour un verrou partagé, sinon exclusif.",
     "duplicate": "Dupliquer",
     "delete": "Supprimer le nœud",

@@ -48,6 +48,8 @@ pub struct Runner {
     taken: Mutex<HashSet<String>>,
     /// Nœuds dont l'utilisateur a arrêté l'agent : le nœud attend sa décision.
     stopped: Mutex<HashSet<String>>,
+    /// Nœuds dont le journal signale déjà le repli de la limite mémoire (une fois par nœud).
+    limit_warned: Mutex<HashSet<String>>,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -299,20 +301,120 @@ fn set_status(db: &Connection, graph: i64, status: GraphStatus, message: Option<
 // Verrous
 // ---------------------------------------------------------------------------
 
-/// Préfixe littéral d'un motif (avant le premier caractère spécial).
-fn literal_prefix(pattern: &str) -> &str {
-    let end = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
-    &pattern[..end]
+const SPECIAL: [char; 4] = ['*', '?', '[', '{'];
+
+fn has_special(s: &str) -> bool {
+    s.contains(SPECIAL)
 }
 
-/// Deux motifs peuvent-ils désigner un même fichier ? Approximation prudente : l'un des
-/// préfixes littéraux prolonge l'autre.
+/// Le motif de segment `pat` accepte-t-il `text` ? (`*`, `?`, classes `[...]`.) Les accolades
+/// ne sont pas interprétées : un motif qui en contient accepte tout (prudence).
+fn seg_match(pat: &[char], text: &[char]) -> bool {
+    match pat.first() {
+        None => text.is_empty(),
+        Some('{') => true,
+        Some('*') => (0..=text.len()).any(|k| seg_match(&pat[1..], &text[k..])),
+        Some('?') => !text.is_empty() && seg_match(&pat[1..], &text[1..]),
+        Some('[') => {
+            let Some(close) = pat.iter().skip(2).position(|&c| c == ']').map(|p| p + 2) else {
+                // Classe non fermée : caractère littéral.
+                return text.first() == Some(&'[') && seg_match(&pat[1..], &text[1..]);
+            };
+            let Some(&c) = text.first() else { return false };
+            let mut set = &pat[1..close];
+            let negated = matches!(set.first(), Some('!' | '^'));
+            if negated {
+                set = &set[1..];
+            }
+            let mut found = false;
+            let mut i = 0;
+            while i < set.len() {
+                if i + 2 < set.len() && set[i + 1] == '-' {
+                    found |= set[i] <= c && c <= set[i + 2];
+                    i += 3;
+                } else {
+                    found |= set[i] == c;
+                    i += 1;
+                }
+            }
+            found != negated && seg_match(&pat[close + 1..], &text[1..])
+        }
+        Some(&p) => text.first() == Some(&p) && seg_match(&pat[1..], &text[1..]),
+    }
+}
+
+/// Deux segments peuvent-ils désigner le même nom ? Sans joker : égalité. Un seul avec joker :
+/// il doit accepter le littéral. Deux avec jokers : prudence, sauf si leurs parties fixes en
+/// tête ou en queue sont incompatibles.
+fn seg_overlap(a: &str, b: &str) -> bool {
+    match (has_special(a), has_special(b)) {
+        (false, false) => a == b,
+        (true, false) => seg_match(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>()),
+        (false, true) => seg_overlap(b, a),
+        (true, true) => {
+            let head = |s: &'_ str| s[..s.find(SPECIAL).unwrap_or(s.len())].to_string();
+            let tail = |s: &'_ str| {
+                let start = s.rfind(['*', '?', ']', '}']).map_or(0, |i| i + 1);
+                s[start..].to_string()
+            };
+            let (ha, hb) = (head(a), head(b));
+            let (ta, tb) = (tail(a), tail(b));
+            (ha.starts_with(&hb) || hb.starts_with(&ha)) && (ta.ends_with(&tb) || tb.ends_with(&ta))
+        }
+    }
+}
+
+/// Segments d'un motif, découpés sur `/` comme sur `\` (chemins écrits à la Windows). Sous
+/// Windows et macOS, dont les systèmes de fichiers ignorent la casse, en minuscules.
+fn segments(pattern: &str) -> Vec<String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    let pattern = pattern.to_lowercase();
+    pattern
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(str::to_string)
+        .collect()
+}
+
+/// Deux motifs peuvent-ils désigner un même chemin ? Comparaison segment par segment, `**`
+/// valant zéro ou plusieurs segments ; un motif qui désigne un dossier recouvre son contenu.
+/// Prudent en cas de doute.
 fn overlap(a: &str, b: &str) -> bool {
-    let (pa, pb) = (
-        literal_prefix(a.trim_start_matches("./")),
-        literal_prefix(b.trim_start_matches("./")),
-    );
-    pa.starts_with(pb) || pb.starts_with(pa)
+    fn go(a: &[String], b: &[String], i: usize, j: usize, seen: &mut HashSet<(usize, usize)>) -> bool {
+        if i == a.len() || j == b.len() {
+            return true;
+        }
+        if !seen.insert((i, j)) {
+            return false;
+        }
+        if a[i] == "**" || b[j] == "**" {
+            return (a[i] == "**" && go(a, b, i + 1, j, seen))
+                || (b[j] == "**" && go(a, b, i, j + 1, seen))
+                || (a[i] == "**" && go(a, b, i, j + 1, seen))
+                || (b[j] == "**" && go(a, b, i + 1, j, seen));
+        }
+        seg_overlap(&a[i], &b[j]) && go(a, b, i + 1, j + 1, seen)
+    }
+    go(&segments(a), &segments(b), 0, 0, &mut HashSet::new())
+}
+
+/// Raison pour laquelle le nœud prêt `n` ne démarre pas, si le verrou en est la cause.
+fn lock_wait(holders: &[&GraphNode], n: &GraphNode) -> Option<String> {
+    holders.iter().find(|a| conflicts(a, n)).map(|a| {
+        let pattern = n
+            .locks
+            .iter()
+            .filter(|ln| {
+                a.locks.iter().any(|la| {
+                    (la.mode == LockMode::Exclusive || ln.mode == LockMode::Exclusive)
+                        && overlap(&la.pattern, &ln.pattern)
+                })
+            })
+            .map(|l| l.pattern.as_str())
+            .next()
+            .unwrap_or("");
+        format!("en attente : verrou {pattern} tenu par {}", a.id)
+    })
 }
 
 /// Les verrous de `a` et `b` sont-ils incompatibles (au moins un exclusif sur une même zone) ?
@@ -350,6 +452,7 @@ mod executors;
 pub(crate) mod interact;
 mod nodes;
 pub(crate) mod preflight;
+mod stall;
 
 use nodes::{node_of, run_node};
 
@@ -398,7 +501,11 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     ) {
         return Err(Error::msg("ce graphe est terminé"));
     }
-    let errors = validate(&crate::orchestrator::store::plan_of(&graph), &crate::repos::ids(root));
+    let errors = validate(
+        &crate::orchestrator::store::plan_of(&graph),
+        root,
+        &crate::repos::ids(root),
+    );
     if !errors.is_empty() {
         return Err(Error::msg(format!("plan invalide : {}", errors.join(" ; "))));
     }
@@ -545,6 +652,9 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             }
         }
         if ctx.runner.quota_paused.load(Ordering::SeqCst) {
+            for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
+                note_wait(ctx, &db, n, "en attente : quota");
+            }
             std::thread::sleep(TICK);
             continue;
         }
@@ -554,16 +664,21 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             let running = ctx.runner.active.lock().unwrap();
             graph.nodes.iter().filter(|n| running.contains(&n.id)).collect()
         };
-        let mut slots = (graph.config.parallelism.max(1) as usize).saturating_sub(active.len());
+        let parallelism = graph.config.parallelism.max(1) as usize;
+        let mut slots = parallelism.saturating_sub(active.len());
         let mut started: Vec<&GraphNode> = Vec::new();
         for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
-            if slots == 0 {
-                break;
-            }
             if ctx.runner.active.lock().unwrap().contains(&n.id) {
                 continue;
             }
-            if active.iter().chain(started.iter()).any(|a| conflicts(a, n)) {
+            if slots == 0 {
+                let busy = parallelism.saturating_sub(slots);
+                note_wait(ctx, &db, n, &format!("en attente : parallélisme {busy}/{parallelism}"));
+                continue;
+            }
+            let holders: Vec<&GraphNode> = active.iter().chain(started.iter()).copied().collect();
+            if let Some(reason) = lock_wait(&holders, n) {
+                note_wait(ctx, &db, n, &reason);
                 continue;
             }
             spawn_node(ctx, n.id.clone());
@@ -571,6 +686,20 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             slots -= 1;
         }
         std::thread::sleep(TICK);
+    }
+}
+
+/// Écrit la raison de l'attente d'un nœud prêt, seulement si elle a changé (effacée au démarrage).
+fn note_wait(ctx: &Ctx, db: &Connection, n: &GraphNode, reason: &str) {
+    if n.message.as_deref() == Some(reason) {
+        return;
+    }
+    let done = db.execute(
+        "UPDATE graph_nodes SET message = ?1 WHERE graph_id = ?2 AND node_id = ?3 AND state = ?4",
+        params![reason, ctx.graph, n.id, NodeState::Ready],
+    );
+    if done.is_ok() {
+        ctx.changed();
     }
 }
 
@@ -1068,7 +1197,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
 /// des commits : refusé, rien n'est déclaré intégré à tort. Tout est vérifié avant le commit :
 /// un refus de la file ne laisse pas un travail commité sur un nœud inchangé.
 fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeState, Option<&'static str>)> {
-    use crate::git_cli::{LOCAL_TIMEOUT, git};
+    use crate::tasks::worktree::{WorkCommit, commit_work};
     let Some(task_id) = n.task_id.as_deref().filter(|_| n.kind.uses_repo()) else {
         return Ok((NodeState::Merged, None));
     };
@@ -1095,9 +1224,10 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
         // Même règle que les commits de tâche existants : `git add -A`, fichiers ignorés exclus,
         // tout le reste du worktree est embarqué.
         let wt = Path::new(&task.worktree);
-        git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
         let msg = format!("{} (travail validé à la main)", task.title);
-        git(wt, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
+        if let WorkCommit::Unresolved(why) = commit_work(wt, &msg)? {
+            return Err(Error::msg(why));
+        }
     }
     crate::integration::enqueue(root, task_id)?;
     Ok((
@@ -1215,6 +1345,7 @@ mod tests {
                     .collect(),
                 acceptance: vec![],
                 checks: vec![],
+                read_only_paths: vec![],
                 risk: Risk::Low,
             },
             model: None,
@@ -1249,6 +1380,54 @@ mod tests {
         assert!(!conflicts(&a, &front));
         assert!(overlap("./package.json", "package.json"));
         assert!(!overlap("src/a.ts", "src/b.ts"));
+    }
+
+    #[test]
+    fn overlap_compares_segments() {
+        assert!(!overlap("src/locales/*/a.json", "src/locales/*/b.json"));
+        assert!(overlap("src/locales/fr/a.json", "src/locales/*/a.json"));
+        assert!(overlap("src/**", "src/lib/x.ts"));
+        assert!(overlap("src/lib", "src/lib/x.ts"));
+        assert!(overlap("src/lib/", "./src/lib/x.ts"));
+        assert!(!overlap("src/a/**", "src/b/**"));
+        assert!(overlap("*.json", "package.json"));
+        assert!(!overlap("*.json", "package.toml"));
+        assert!(overlap("**/x.ts", "src/lib/x.ts"));
+        assert!(!overlap("src/lib/x.ts", "src/lib/y.ts"));
+        assert!(!overlap("src/lib", "src/libs/x.ts"));
+        assert!(overlap("src/[ab].ts", "src/a.ts"));
+        assert!(!overlap("src/[ab].ts", "src/c.ts"));
+        assert!(!overlap("src/*.ts", "src/*.rs"));
+        assert!(overlap("src/a*.ts", "src/*b.ts"));
+    }
+
+    #[test]
+    fn overlap_splits_on_backslashes() {
+        assert!(overlap(r"src\lib\x.ts", "src/lib/x.ts"));
+        assert!(overlap(r".\src\**", "src/lib/x.ts"));
+        assert!(!overlap(r"src\a\**", "src/b/x.ts"));
+    }
+
+    #[test]
+    fn overlap_case_follows_file_system() {
+        // Windows et macOS ignorent la casse des noms de fichiers ; Linux non.
+        let insensitive = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(overlap("src/Lib/X.ts", "src/lib/x.ts"), insensitive);
+        assert_eq!(overlap("SRC/*.TS", "src/a.ts"), insensitive);
+        assert!(overlap("src/lib/x.ts", "src/lib/x.ts"));
+    }
+
+    #[test]
+    fn wait_reason_names_lock_and_holder() {
+        use LockMode::*;
+        let held = node("i5", &[("src/locales/*/app.json", Exclusive)]);
+        let free = node("i6", &[("src/locales/*/orchestrator.json", Exclusive)]);
+        let blocked = node("i7", &[("src/locales/fr/app.json", Shared)]);
+        assert_eq!(lock_wait(&[&held], &free), None);
+        assert_eq!(
+            lock_wait(&[&held], &blocked).as_deref(),
+            Some("en attente : verrou src/locales/fr/app.json tenu par i5")
+        );
     }
 
     #[test]
@@ -1319,6 +1498,7 @@ mod tests {
             locks: vec![],
             acceptance: vec![],
             checks: checks.iter().map(|c| c.to_string()).collect(),
+            read_only_paths: vec![],
             risk: crate::orchestrator::Risk::Low,
         };
         let nodes = [
@@ -1569,6 +1749,31 @@ mod tests {
     }
 
     #[test]
+    fn done_refuses_a_merge_left_in_conflict() {
+        let (root, id, task_id) = done_fixture("conflict");
+        let db = open_db(&root).unwrap();
+        let row = crate::tasks::find(&db, &task_id).unwrap();
+        let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        let wt = Path::new(&task.worktree);
+        // La même ligne modifiée sur main et dans la tâche, puis main fusionnée dans la tâche.
+        std::fs::write(root.join("a.txt"), "main").unwrap();
+        crate::git_cli::git(&root, &["commit", "-qam", "main"], lc).unwrap();
+        std::fs::write(wt.join("a.txt"), "tache").unwrap();
+        crate::git_cli::git(wt, &["commit", "-qam", "tache"], lc).unwrap();
+        assert!(crate::git_cli::git(wt, &["merge", "main"], lc).is_err());
+        let head = crate::git_cli::git(wt, &["rev-parse", "HEAD"], lc).unwrap();
+        // Conflit non résolu : refusé, rien n'est commité ni mis en file.
+        let err = node_action(&root, id, "a", NodeAction::Done).unwrap_err().to_string();
+        assert!(err.contains("a.txt") && err.contains("conflit"), "{err}");
+        assert_eq!(node_row(&root, id, "a").0, "blocked");
+        assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
+        assert_eq!(crate::git_cli::git(wt, &["rev-parse", "HEAD"], lc).unwrap(), head);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn done_with_missing_worktree_and_no_commit_is_merged() {
         let (root, id, task_id) = done_fixture("gone");
         let db = open_db(&root).unwrap();
@@ -1598,7 +1803,7 @@ mod tests {
             agent::sync_model(&db, &task_id, model).unwrap();
             let row = crate::tasks::find(&db, &task_id).unwrap();
             let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
-            let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true).unwrap();
+            let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &[]).unwrap();
             args.windows(2).any(|w| w[0] == "--model" && w[1] == "opus")
         };
         assert!(!start(None));
@@ -1606,6 +1811,43 @@ mod tests {
         assert!(start(Some("opus")));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_only_dirs_reach_the_agent_as_read_only() {
+        let (root, _, task_id) = done_fixture("readonly");
+        // Hors du projet : un dossier du dépôt serait refusé.
+        let dir = PathBuf::from(format!("{}-autre-projet", root.display()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = open_db(&root).unwrap();
+        let row = crate::tasks::find(&db, &task_id).unwrap();
+        let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+        let read_only = crate::orchestrator::read_only_dirs(&root, &[dir.to_string_lossy().into_owned()], &[]).unwrap();
+        let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &read_only).unwrap();
+        // `--add-dir` suivi de son dossier, puis d'un autre drapeau (il ne doit pas avaler la consigne).
+        let at = args.iter().position(|a| a == "--add-dir").expect("--add-dir");
+        assert_eq!(args[at + 1], read_only[0], "{args:?}");
+        assert!(args[at + 2].starts_with("--"), "{args:?}");
+        // Réglages : écriture refusée dans le dossier, lecture et bac à sable en lecture seule.
+        let settings = args.iter().skip_while(|a| *a != "--settings").nth(1).unwrap();
+        let text = std::fs::read_to_string(settings).unwrap_or_else(|_| settings.clone());
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let deny = json["permissions"]["deny"].to_string();
+        // Même syntaxe que les règles de permission (`//c/...` sous Windows).
+        let abs = crate::hooks::permission_path(&read_only[0]);
+        assert!(deny.contains(&format!("Edit({abs}/**)")), "{deny}");
+        assert!(!deny.contains("Read("), "{deny}");
+        assert_eq!(
+            json["sandbox"]["filesystem"]["denyWrite"],
+            serde_json::json!([read_only[0]])
+        );
+        assert_eq!(
+            json["sandbox"]["filesystem"]["allowRead"],
+            serde_json::json!([read_only[0]])
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1711,6 +1953,7 @@ mod tests {
             locks: vec![],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: crate::orchestrator::Risk::Low,
         };
         let db = open_db(&root).unwrap();
@@ -1839,6 +2082,7 @@ mod tests {
             locks: vec![],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: crate::orchestrator::Risk::Low,
         };
         let db = open_db(&root).unwrap();
@@ -1980,6 +2224,7 @@ mod tests {
             locks: vec![],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: crate::orchestrator::Risk::Low,
         };
         let db = open_db(&root).unwrap();

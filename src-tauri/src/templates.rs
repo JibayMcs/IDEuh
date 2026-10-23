@@ -80,6 +80,7 @@ fn node(id: &str, kind: NodeKind, title: &str, goal: &str, deps: &[&str]) -> Tem
             locks: vec![],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: Risk::Low,
         },
         model: None,
@@ -488,7 +489,7 @@ mod tests {
                 summary: String::new(),
                 tasks: instantiate(&t, "un objectif").into_iter().map(|n| n.task).collect(),
             };
-            let errors = crate::orchestrator::validate(&plan, &[String::new()]);
+            let errors = crate::orchestrator::validate(&plan, std::path::Path::new("/projet"), &[String::new()]);
             assert!(errors.is_empty(), "{id} : {errors:?}");
             assert!(
                 t.nodes.iter().any(|n| n.task.goal.contains(PLACEHOLDER)),

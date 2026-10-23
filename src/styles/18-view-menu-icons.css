@@ -97,6 +97,104 @@
   white-space: pre-wrap;
   font-size: 12px;
 }
+/* Pages web natives : la vue native recouvre exactement .web-host */
+.web-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.web-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-panel);
+}
+.web-address {
+  flex: 1;
+  min-width: 0;
+  margin: 0 4px;
+  padding: 3px 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+}
+.web-address:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.web-address.loading {
+  color: var(--text-dim);
+}
+.web-host {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+}
+.web-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px;
+}
+.web-prompt {
+  z-index: 160;
+}
+.web-place {
+  outline: none;
+}
+.web-place .menu-label {
+  padding: 8px 10px 4px;
+}
+.web-move-wrap {
+  position: relative;
+  display: flex;
+}
+.web-move-menu {
+  top: 28px;
+  left: auto;
+  right: 0;
+  min-width: 220px;
+}
+/* Onglet global affiché : toute la zone sous la barre des onglets, par-dessus le projet. */
+.app {
+  position: relative;
+}
+.window-page {
+  position: absolute;
+  top: 38px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* Sous les menus (100), au-dessus de l'espace de travail. */
+  z-index: 50;
+  background: var(--bg);
+}
+.project-tab.web-tab.active {
+  background: var(--bg-hover);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.project-tab.web-tab:hover .project-tab-close,
+.project-tab.web-tab.active .project-tab-close {
+  opacity: 0.7;
+}
+/* Un onglet global est tenu : les autres peuvent recevoir sa place. */
+.project-tab.web-tab.target:hover {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* Le projet est recouvert par un onglet global : son onglet n'est plus souligné. */
+.project-tab.mine.covered {
+  background: none;
+  box-shadow: none;
+  font-weight: normal;
+}
 .extensions-tabs {
   flex: 0 0 auto;
   height: var(--bar-h);

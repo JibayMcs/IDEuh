@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
@@ -180,7 +180,13 @@ pub struct Run<'a> {
     pub cancel: Option<&'a Cancel>,
     /// Fichier où recopier la sortie standard au fil de l'eau (suivi en direct).
     pub tee: Option<&'a std::path::Path>,
+    /// Applique la limite de mémoire `tasks.memory_max` (vérifications des tâches).
+    pub limited: bool,
 }
+
+/// Attente des fils de lecture après la mort du groupe : un orphelin échappé (setsid) peut
+/// garder les tubes ouverts, la sortie déjà lue est alors rendue telle quelle.
+const READER_GRACE: Duration = Duration::from_millis(500);
 
 impl<'a> Run<'a> {
     pub fn new(what: &'a str, timeout: Duration) -> Self {
@@ -190,7 +196,13 @@ impl<'a> Run<'a> {
             stdin: None,
             cancel: None,
             tee: None,
+            limited: false,
         }
+    }
+
+    pub fn memory_limited(mut self) -> Self {
+        self.limited = true;
+        self
     }
 
     pub fn tee(mut self, path: Option<&'a std::path::Path>) -> Self {
@@ -238,20 +250,34 @@ impl<'a> Run<'a> {
     /// Comme [`Run::exec`], mais une sortie en erreur n'en est pas une : le code et toute la
     /// sortie sont rendus (vérifications des tâches). Délai dépassé et annulation restent
     /// des erreurs.
+    ///
+    /// Limites connues : la sortie n'est lue que pendant [`READER_GRACE`] après la fin du
+    /// processus. Une sortie produite plus tard, par un orphelin qui survit au kill du groupe,
+    /// est perdue. Le kill vise le groupe (`pgid` = pid, posé par `setsid`) après `wait()` ; ce
+    /// numéro peut en théorie être réutilisé entre-temps, d'où un kill tardif (sans effet sur
+    /// un groupe absent). Sous Windows, le kill vise l'arbre du PID (`taskkill /T`) : une fois
+    /// `wait()` revenu, ce PID est libéré et peut désigner un autre processus. Le risque est
+    /// faible (le kill suit `wait()` de près), mais un processus étranger peut alors être tué
+    /// avec ses descendants.
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         child_env(&mut cmd);
-        cmd.stdin(if self.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        let piped_in = self.stdin.is_some();
+        let pipes = move |c: &mut Command| {
+            c.stdin(if piped_in { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        };
+        pipes(&mut cmd);
         crate::platform::new_group(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
+        // Repli silencieux si le scope mémoire ne démarre pas : les vérifications n'ont pas de
+        // journal de nœud où consigner l'avertissement.
+        let (mut child, _) = if self.limited {
+            crate::platform::spawn_limited(&mut cmd, &crate::platform::memory_max(), pipes)
+        } else {
+            cmd.spawn().map(|child| (child, None))
+        }
+        .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
         let pid = child.id();
         if let Some(cancel) = self.cancel {
             cancel.started(pid);
@@ -265,23 +291,24 @@ impl<'a> Run<'a> {
         }
         // Lecture en parallèle : un tube plein bloquerait le processus. La sortie standard est
         // recopiée à mesure dans `tee` s'il y en a un.
-        let read = |mut r: Box<dyn Read + Send>, tee: Option<std::fs::File>| {
+        let read = |mut r: Box<dyn Read + Send>, mut tee: Option<std::fs::File>| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let (done, wait) = std::sync::mpsc::channel();
+            let shared = buf.clone();
             std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let Some(mut tee) = tee else {
-                    let _ = r.read_to_end(&mut buf);
-                    return String::from_utf8_lossy(&buf).into_owned();
-                };
                 let mut chunk = [0u8; 8192];
                 while let Ok(n) = r.read(&mut chunk) {
                     if n == 0 {
                         break;
                     }
-                    buf.extend_from_slice(&chunk[..n]);
-                    let _ = tee.write_all(&chunk[..n]);
+                    shared.lock().unwrap().extend_from_slice(&chunk[..n]);
+                    if let Some(tee) = tee.as_mut() {
+                        let _ = tee.write_all(&chunk[..n]);
+                    }
                 }
-                String::from_utf8_lossy(&buf).into_owned()
-            })
+                let _ = done.send(());
+            });
+            (buf, wait)
         };
         let tee = self
             .tee
@@ -305,6 +332,9 @@ impl<'a> Run<'a> {
                 Err(e) => break Err(e.into()),
             }
         };
+        // Fin du processus : ce qui reste de son groupe (nœuds MSBuild, serveurs de build…) est
+        // tué, sinon il survit au tour et s'accumule.
+        crate::platform::kill(pid);
         let cancelled = self.cancel.is_some_and(Cancel::finished);
         let status = status?;
         if cancelled && !status.success() {
@@ -313,10 +343,20 @@ impl<'a> Run<'a> {
         Ok(Finished {
             success: status.success(),
             code: status.code(),
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
+            stdout: collect(out),
+            stderr: collect(err),
         })
     }
+}
+
+type Reader = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
+
+/// Sortie d'un fil de lecture ; si un orphelin hors du groupe garde le tube ouvert, on
+/// n'attend que [`READER_GRACE`] et on rend ce qui a été lu.
+fn collect((buf, wait): Reader) -> String {
+    let _ = wait.recv_timeout(READER_GRACE);
+    let bytes = buf.lock().unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]
@@ -409,6 +449,30 @@ mod tests {
             .unwrap();
         assert!(err.to_string().contains("pas de réponse"));
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    fn alive_matching(pattern: &str) -> bool {
+        Command::new("pgrep")
+            .args(["-f", pattern])
+            .stdout(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finish_kills_detached_children() {
+        let marker = format!("301.{}", uuid::Uuid::new_v4().as_u128() % 100000);
+        let started = Instant::now();
+        let f = Run::new("orphelin", Duration::from_secs(20))
+            .finish(sh(&format!("sleep {marker} & echo fini")))
+            .unwrap();
+        assert!(f.success);
+        assert_eq!(f.stdout, "fini\n");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!alive_matching(&format!("sleep {marker}")), "orphelin encore en vie");
     }
 
     #[test]

@@ -266,9 +266,10 @@ pub(super) fn command(
         Some(r) => Some(r.effort.trim().to_string()).filter(|e| !e.is_empty()),
         None => own.map(|e| e.trim().to_string()),
     };
+    let read_only = crate::orchestrator::read_only_of(&ctx.root, graph, node)?;
     let mut cmd = match row.executor {
         Executor::Claude => {
-            let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true)?;
+            let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true, &read_only)?;
             crate::conversations::claude_program(&ctx.settings.claude.binary)?;
             let mut cmd = crate::claude_cli::claude_command(&ctx.settings.claude.binary, cwd);
             cmd.arg("-p");
@@ -316,7 +317,10 @@ pub(super) fn command(
                 cmd.arg("--dangerously-bypass-approvals-and-sandbox");
             } else {
                 // Écritures limitées au worktree (et au dossier de build partagé), réseau permis
-                // pour les gestionnaires de paquets, comme le bac à sable de Claude.
+                // pour les gestionnaires de paquets, comme le bac à sable de Claude. Les dossiers en
+                // lecture seule sont hors de ces racines, donc refusés en écriture par ce bac à sable
+                // (comportement attendu de workspace-write, non vérifié ici : Codex ne tourne pas dans
+                // les tests).
                 cmd.args(["-c", "sandbox_mode=\"workspace-write\""])
                     .args(["-c", "sandbox_workspace_write.network_access=true"]);
                 if let Some(dir) = &shared {
@@ -328,7 +332,7 @@ pub(super) fn command(
             if resume.is_some() {
                 cmd.arg(prompt);
             } else {
-                let system = crate::tasks::agent_system_prompt(row, task, shared.as_deref(), extra);
+                let system = crate::tasks::agent_system_prompt(row, task, shared.as_deref(), extra, &read_only);
                 cmd.arg(format!("{system}\n\n---\n\n{prompt}"));
             }
             cmd

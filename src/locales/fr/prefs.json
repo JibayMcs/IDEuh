@@ -140,6 +140,12 @@
     "sharedBuildDirHint": "Les tâches compilent dans .agent-worktrees/.target au lieu d'un target/ par worktree (plusieurs Go chacun) ; les builds simultanés s'attendent.",
     "buildDirMaxGb": "Taille maximale (Gio)",
     "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
+    "memoryMax": "Limite de mémoire par nœud",
+    "memoryMaxHint": "Plafond de mémoire de l'agent et des vérifications d'un nœud, par exemple 8G ou 512M (Linux avec systemd seulement, sans swap ; sans effet ailleurs). Vide = aucune limite.",
+    "memoryMaxNone": "Aucune limite",
+    "memoryMaxInvalid": "Format invalide : un nombre suivi de K, M, G ou T (8G, 512M, 1.5G), ou un pourcentage de la mémoire (50%).",
+    "loopThreshold": "Détection des boucles",
+    "loopThresholdHint": "Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant de bloquer le nœud et de demander une décision (0 = jamais).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "Chemin de Codex CLI, pour les assistants Codex et modèle local (Ollama).",
     "codexBinaryAuto": "détection automatique",
@@ -185,12 +191,14 @@
       "file.save": "Enregistrer",
       "tab.close": "Fermer l'onglet",
       "project.open": "Ouvrir un dossier",
-      "orchestrator.open": "Orchestrer (graphe de tâches)"
+      "orchestrator.open": "Orchestrer (graphe de tâches)",
+      "web.open": "Ouvrir une page web…",
+      "web.toggle": "Afficher / masquer la page web"
     }
   },
   "plugins": {
     "intro": "Une extension est un dossier de {dir} contenant plugin.json (nom, permissions, panneau) et main.js ; le script appelle l'objet global ideuh. Rechargez après une modification.",
-    "security": "Chaque extension s'exécute isolée (iframe sans accès à Tauri ni au reste de l'interface) et n'agit que par l'API ideuh, selon ses permissions : editor, fs (lecture des fichiers du projet), terminal, events.",
+    "security": "Chaque extension s'exécute isolée (iframe sans accès à Tauri ni au reste de l'interface) et n'agit que par l'API ideuh, selon ses permissions : editor, fs (lecture des fichiers du projet), terminal, events, browser (pages web natives, adresses http et https).",
     "permissions": "permissions : {list}"
   },
   "assistants": {

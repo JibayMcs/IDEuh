@@ -6,6 +6,8 @@ import { produce, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, dirname, type FsChanged } from "./api";
+import { closeProjectWebPages, projectWebPages, restoreProjectWebPages, webIdOf, webPage } from "./browser";
+import type { SavedWebPage } from "./webPages";
 import { refreshConversations } from "./conversations";
 import { closeDocument, openPaths, reloadFromDisk } from "./documents";
 import { invalidateProjectFiles } from "./explorer";
@@ -27,6 +29,8 @@ interface Session {
   terminals: number;
   expanded: string[];
   recentFiles?: string[];
+  /** Pages web du projet (onglets de l'éditeur, panneau) ; les onglets globaux sont à part. */
+  webPages?: SavedWebPage[];
 }
 
 const sessionKey = (root: string) => `ideuh.session:${root}`;
@@ -48,6 +52,7 @@ function snapshot(): Session {
     terminals: state.terminals.length,
     expanded: Object.keys(state.expanded).filter((k) => state.expanded[k]),
     recentFiles: [...state.recentFiles],
+    webPages: projectWebPages(),
   };
 }
 
@@ -75,15 +80,22 @@ async function restoreSession(root: string) {
     return;
   }
   const recent = session.recentFiles ?? [];
-  const files = session.tabs.filter((t) => t.kind !== "graph").map((t) => t.path);
+  const files = session.tabs.filter((t) => t.kind !== "graph" && t.kind !== "web").map((t) => t.path);
   const paths = [...new Set([...files, ...session.expanded, ...recent])];
   const exists = await api.pathsExist(paths).catch(() => paths.map(() => false));
   const alive = new Set(paths.filter((_, i) => exists[i]));
   if (state.project?.root !== root) return;
 
+  // Pages web du projet : rouvertes à leur premier affichage, à leur dernière adresse.
+  restoreProjectWebPages(session.webPages);
   // Un onglet de commit montre l'historique : le fichier peut avoir disparu depuis. Un graphe
-  // n'est pas un fichier.
-  const tabs = session.tabs.filter((t) => t.kind === "commit" || t.kind === "graph" || alive.has(t.path));
+  // n'est pas un fichier ; une page web, seulement si elle a été retrouvée.
+  const tabs = session.tabs.filter(
+    (t) =>
+      t.kind === "commit" ||
+      t.kind === "graph" ||
+      (t.kind === "web" ? webPage(webIdOf(t.path))?.placement === "tab" : alive.has(t.path)),
+  );
   setState({
     tabs,
     activeTab: tabs.some((t) => t.id === session.activeTab) ? session.activeTab : (tabs[0]?.id ?? null),
@@ -100,6 +112,7 @@ export async function openProject(path: string) {
     const project = await api.projectOpen(path);
     saveSession();
     for (const p of openPaths()) closeDocument(p);
+    closeProjectWebPages();
     setState({
       project,
       tabs: [],

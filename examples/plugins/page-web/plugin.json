@@ -1,0 +1,8 @@
+{
+  "name": "Page web",
+  "version": "1.0.0",
+  "description": "Mémorise des adresses web et les ouvre en onglet global, en onglet de l'éditeur ou dans le panneau latéral.",
+  "main": "main.js",
+  "permissions": ["browser"],
+  "panel": { "title": "Page web" }
+}

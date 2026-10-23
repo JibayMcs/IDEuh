@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::executors::{self, Event};
 use super::nodes::explorations;
+use super::stall::{self, Stall};
 use super::*;
 use crate::gates::Gate;
 use crate::orchestrator::Executor;
@@ -147,7 +148,12 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     // travail inchangé vaut toujours, les gates (parfois longues) ne repartent pas.
     let mut reuse = false;
     if !agent_started(&row, &task) {
-        ctx.set(&node.id, NodeState::Running, None)?;
+        // Hors autonomie auto (ou sous Windows), la lecture seule n'est pas garantie : le nœud le signale.
+        let read_only = !crate::orchestrator::read_only_of(&ctx.root, graph, &node.id)?.is_empty();
+        let warning = read_only
+            .then(|| crate::orchestrator::read_only_warning(graph.config.autonomy))
+            .flatten();
+        ctx.set(&node.id, NodeState::Running, warning)?;
         let mut prompt = first_prompt(graph, node);
         if let Some(i) = &instruction {
             prompt += &format!("\n\n## Consigne de l'utilisateur\n{}", i.trim());
@@ -200,6 +206,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         }
     }
 
+    let mut stall = Stall::default();
     let live = crate::tasks::live_log(&ctx.root, &format!("task-{task_id}"));
     loop {
         if !std::mem::take(&mut in_queue) {
@@ -233,7 +240,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                         }
                         ctx.wait_running()?;
                         crate::gates::live_phase(Some(&live), "repair");
-                        repair(ctx, &node.id, &task_id, &message)?;
+                        if repair_tracked(ctx, &node.id, &task_id, &message, &mut stall)? {
+                            return Ok(());
+                        }
                         continue;
                     }
                     None => {
@@ -266,7 +275,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     match rv.repair {
                         Some(message) => {
                             crate::gates::live_phase(Some(&live), "repair");
-                            repair(ctx, &node.id, &task_id, &message)?;
+                            if repair_tracked(ctx, &node.id, &task_id, &message, &mut stall)? {
+                                return Ok(());
+                            }
                             continue;
                         }
                         None => {
@@ -330,7 +341,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 match crate::tasks::next_attempt(&row, budget.tasks.max_attempts) {
                     Some(_) => {
                         crate::tasks::set_attempts(&ctx.db()?, &task_id, row.attempts + 1, false)?;
-                        repair(ctx, &node.id, &task_id, &message)?;
+                        if repair_tracked(ctx, &node.id, &task_id, &message, &mut stall)? {
+                            return Ok(());
+                        }
                     }
                     None => {
                         let msg = "intégration en échec (conflit ou vérifications sur l'état intégré)";
@@ -350,7 +363,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
 }
 
 /// Tour de réparation : l'agent reprend sa session avec le rapport.
-fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
+fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<String> {
     let (row, _) = task_of(ctx, task_id)?;
     ctx.db()?
         .execute(
@@ -359,7 +372,31 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
         )
         .map_err(sql)?;
     ctx.set(node, NodeState::Repairing, Some(message))?;
-    agent_turn(ctx, node, task_id, message, TurnKind::Repair).map(|_| ())
+    agent_turn(ctx, node, task_id, message, TurnKind::Repair)
+}
+
+/// Réparation surveillée : si l'agent tourne en rond (worktree inchangé et même réponse sur
+/// `loop_threshold` tours consécutifs), le nœud passe `blocked` en demandant une décision.
+/// Renvoie `true` dans ce cas : il ne faut plus relancer ni escalader.
+fn repair_tracked(ctx: &Ctx, node: &str, task_id: &str, message: &str, stall: &mut Stall) -> Result<bool> {
+    let threshold = ctx.settings.tasks.loop_threshold;
+    if threshold == 0 {
+        repair(ctx, node, task_id, message)?;
+        return Ok(false);
+    }
+    let (_, task) = task_of(ctx, task_id)?;
+    let worktree = Path::new(&task.worktree);
+    let before = match stall.before() {
+        Some(fp) => fp,
+        None => stall::fingerprint(worktree)?,
+    };
+    let reply = repair(ctx, node, task_id, message)?;
+    let turns = stall.observe(Some(before), stall::fingerprint(worktree)?, &reply);
+    if turns < threshold {
+        return Ok(false);
+    }
+    ctx.block(node, AlertKind::Action, &stall::message(turns, stall.reply()))?;
+    Ok(true)
 }
 
 /// Consigne de reprise d'un tour interrompu.
@@ -424,11 +461,22 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         started,
         &system_extra(&graph, &ctx.settings.tasks),
     )?;
-    // Groupe propre (setsid) : il sera tué d'un coup.
+    // Groupe propre (setsid) : il sera tué d'un coup. Le scope mémoire enveloppe la commande,
+    // et le groupe s'applique à systemd-run comme à la commande.
     crate::platform::new_group(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
+    let (mut child, limit_warning) = crate::platform::spawn_limited(&mut cmd, &ctx.settings.tasks.memory_max, |c| {
+        // Mêmes tubes que ceux posés par `executors::command`.
+        c.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+    })
+    .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
+    // Repli sans limite mémoire : signalé au premier tour du nœud seulement, pas à chaque tour.
+    if let Some(warning) = limit_warning
+        && ctx.runner.limit_warned.lock().unwrap().insert(node.to_string())
+    {
+        ctx.activity(node, warning);
+    }
     let pid = child.id();
     ctx.runner.pids.lock().unwrap().insert(node.to_string(), pid);
     // Groupe de l'agent noté en base : après un plantage d'IDEuh, la reprise l'arrête.
@@ -519,6 +567,9 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         }
     }
     let status = child.wait()?;
+    // Ce qui reste du groupe de l'agent (serveurs de build, processus lancés en arrière-plan)
+    // ne survit pas à son tour.
+    crate::platform::kill(pid);
     done.store(true, Ordering::SeqCst);
     // Annulation ou fermeture d'IDEuh qui a tué l'agent avant que la veille ne le note : le
     // tour est interrompu, pas en erreur (sinon le nœud resterait bloqué à la reprise).
@@ -993,6 +1044,7 @@ mod tests {
                     .collect(),
                 acceptance: vec![],
                 checks: vec![],
+                read_only_paths: vec![],
                 risk: Risk::Low,
             },
             model: None,

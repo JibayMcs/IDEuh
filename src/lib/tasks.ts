@@ -558,11 +558,14 @@ export async function mergeRunResult(repo: string, cleanup: boolean): Promise<{ 
     }
     let message = "";
     if (outcome.kind === "conflicts") {
-      message = t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") });
+      message = [
+        t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") }),
+        ...(outcome.notes ?? []),
+      ].join(" ");
       notify(message);
       showView("changes");
     } else if (outcome.kind === "merged") {
-      message = t("tasks.run.merged", { summary: outcome.summary });
+      message = [t("tasks.run.merged", { summary: outcome.summary }), ...(outcome.notes ?? [])].join(" ");
       notify(message, "info");
     }
     return { ok: outcome.kind !== "localChanges", message };

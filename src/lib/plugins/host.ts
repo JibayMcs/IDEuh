@@ -5,6 +5,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api";
+import {
+  closeWebPage,
+  listWebPages,
+  moveWebPage,
+  onWebPageClosed,
+  openWebPage,
+  panelPage,
+  toggleWebPage,
+  webPage,
+} from "../browser";
+import { isPlacement, type WebPlacement } from "../webPages";
 import { openDocument } from "../documents";
 import { projectFiles } from "../explorer";
 import { addTerminal } from "../project";
@@ -56,7 +67,46 @@ const PERMISSION: Record<string, string | undefined> = {
   "fs.listFiles": "fs",
   "terminal.run": "terminal",
   "events.subscribe": "events",
+  "browser.open": "browser",
+  "browser.move": "browser",
+  "browser.toggle": "browser",
+  "browser.close": "browser",
+  "browser.list": "browser",
 };
+
+/** Page web native ouverte par chaque extension (une extension n'agit que sur les siennes). */
+const webOwners = new Map<string, string>();
+// Page fermée depuis l'IDE : elle ne reste pas dans la table.
+onWebPageClosed((page) => webOwners.delete(page));
+const ownPage = (plugin: string, page: unknown) => {
+  const id = String(page);
+  if (!webPage(id) || webOwners.get(id) !== plugin) throw new Error(`page web inconnue : ${id}`);
+  return id;
+};
+const checkedPlacement = (placement: unknown): WebPlacement => {
+  if (!isPlacement(placement))
+    throw new Error(`placement inconnu : ${String(placement)} (« window », « tab » ou « panel »)`);
+  return placement;
+};
+/** Le panneau est unique : celui d'une autre extension ne peut être ni pris ni fermé. */
+const panelFreeFor = (plugin: string) => {
+  const panel = panelPage();
+  if (panel && webOwners.get(panel.id) !== plugin) throw new Error("le panneau web est occupé par une autre extension");
+};
+
+/**
+ * Données persistantes de chaque extension (`ideuh.storage`) : gardées par l'IDE dans le
+ * stockage local de sa fenêtre, car l'iframe sandboxée n'a pas d'origine ni de stockage propre.
+ */
+const storageKey = (plugin: string) => `ideuh.plugin.${plugin}`;
+function pluginData(plugin: string): Record<string, unknown> {
+  try {
+    const data = JSON.parse(localStorage.getItem(storageKey(plugin)) ?? "{}");
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
 
 /** Liste les extensions et charge le code de celles qui sont actives. */
 export async function loadPlugins() {
@@ -93,14 +143,15 @@ function pluginOf(source: MessageEventSource | null) {
   return null;
 }
 
-async function dispatch(id: string, method: string, args: unknown[]): Promise<unknown> {
+/** Traite un appel d'extension (`ideuh.<méthode>`) : permissions du manifeste, puis l'action. */
+export async function dispatch(id: string, method: string, args: unknown[]): Promise<unknown> {
   const plugin = plugins().find((p) => p.id === id);
   const needed = PERMISSION[method];
   if (needed && !plugin?.manifest?.permissions.includes(needed))
     throw new Error(`permission « ${needed} » absente du manifeste (${method})`);
   const path = () => {
     const tab = activeTab();
-    return tab && tab.kind !== "graph" ? tab.path : null;
+    return tab && tab.kind !== "graph" && tab.kind !== "web" ? tab.path : null;
   };
   switch (method) {
     case "notify":
@@ -136,9 +187,47 @@ async function dispatch(id: string, method: string, args: unknown[]): Promise<un
       addTerminal({ cwd: root, title: String(args[1] ?? plugin?.manifest?.name ?? id), shellCommand: String(args[0]) });
       return showView("terminal");
     }
+    case "browser.open": {
+      const url = String(args[0]);
+      // Seules les adresses http(s) complètes : pas de schéma implicite pour une extension.
+      if (!/^https?:\/\//i.test(url)) throw new Error(`adresse http ou https attendue : ${url}`);
+      const options = (args[1] ?? {}) as { placement?: unknown; title?: unknown };
+      // Sans emplacement : onglet de l'éditeur, comme avant l'onglet global.
+      const placement = checkedPlacement(options.placement ?? "tab");
+      if (placement === "panel") panelFreeFor(id);
+      const page = openWebPage(url, {
+        placement,
+        title: typeof options.title === "string" ? options.title : undefined,
+      });
+      webOwners.set(page, id);
+      return page;
+    }
+    case "browser.move": {
+      const page = ownPage(id, args[0]);
+      const placement = checkedPlacement(args[1]);
+      if (placement === "panel" && panelPage()?.id !== page) panelFreeFor(id);
+      return moveWebPage(page, placement);
+    }
+    case "browser.toggle":
+      return toggleWebPage(ownPage(id, args[0]));
+    case "browser.close":
+      closeWebPage(ownPage(id, args[0]));
+      return;
+    case "browser.list":
+      return listWebPages().filter((p) => webOwners.get(p.id) === id);
     case "events.subscribe":
       subscriptions.set(id, new Set([...(subscriptions.get(id) ?? []), String(args[0])]));
       return;
+    case "storage.get":
+      return pluginData(id)[String(args[0])] ?? null;
+    case "storage.set": {
+      const data = pluginData(id);
+      data[String(args[0])] = args[1] ?? null;
+      localStorage.setItem(storageKey(id), JSON.stringify(data));
+      return;
+    }
+    case "panel.show":
+      return showView("extensions");
   }
   throw new Error(`méthode inconnue : ${method}`);
 }

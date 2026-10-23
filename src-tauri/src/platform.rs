@@ -33,6 +33,152 @@ pub fn new_group(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Limite de mémoire des vérifications (réglage `tasks.memory_max`, vide = aucune).
+static MEMORY_MAX: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Enregistre la limite de mémoire courante (au chargement et à chaque changement des réglages).
+pub fn set_memory_max(value: &str) {
+    *MEMORY_MAX.lock().unwrap() = value.trim().to_string();
+}
+
+pub fn memory_max() -> String {
+    MEMORY_MAX.lock().unwrap().clone()
+}
+
+/// Valeur de limite au format de systemd (`MemoryMax`) : un nombre suivi de K, M, G ou T, ou un
+/// pourcentage de la mémoire physique (au plus 100 %). Même règle que `validMemoryMax` de
+/// l'interface (src/lib/settings.ts).
+pub fn memory_max_valid(value: &str) -> bool {
+    let number = |s: &str| {
+        let (int, frac) = s.split_once('.').unwrap_or((s, "0"));
+        !int.is_empty()
+            && !frac.is_empty()
+            && int.bytes().all(|b| b.is_ascii_digit())
+            && frac.bytes().all(|b| b.is_ascii_digit())
+    };
+    if let Some(n) = value.strip_suffix('%') {
+        return number(n) && n.parse::<f64>().is_ok_and(|p| p <= 100.0);
+    }
+    value.strip_suffix(['K', 'M', 'G', 'T']).is_some_and(number)
+}
+
+/// Arguments de `systemd-run` pour un scope limité à `max` de mémoire, sans swap. La sonde et
+/// le lancement réel utilisent exactement les mêmes propriétés : un système qui accepte l'une
+/// doit accepter l'autre.
+fn scope_args(max: &str) -> [String; 8] {
+    [
+        "--user".into(),
+        "--scope".into(),
+        "--quiet".into(),
+        "-p".into(),
+        format!("MemoryMax={max}"),
+        "-p".into(),
+        "MemorySwapMax=0".into(),
+        "--".into(),
+    ]
+}
+
+/// Résultats de sonde par valeur de limite (une sonde par valeur, mémorisée).
+static PROBES: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Programme qui crée le scope mémoire.
+const SYSTEMD_RUN: &str = "systemd-run";
+
+/// `<runner> --user --scope` (systemd-run, un programme absent en test) accepte-t-il une limite
+/// `max` sur ce système ? (Linux seulement ; résultat mémorisé par programme et par valeur.)
+/// Refusé en cgroup v1, sans délégation mémoire ou sans session.
+fn scope_available(runner: &str, max: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let key = format!("{runner} {max}");
+        let mut probes = PROBES.lock().unwrap();
+        if let Some((_, ok)) = probes.iter().find(|(v, _)| *v == key) {
+            return *ok;
+        }
+        let ok = Command::new(runner)
+            .args(scope_args(max))
+            .arg("true")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        probes.push((key, ok));
+        ok
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (runner, max);
+        false
+    }
+}
+
+/// Copie de `cmd` enveloppée dans le scope de `max` par `runner` (programme, arguments,
+/// dossier, variables).
+fn wrap_with(runner: &str, cmd: &Command, max: &str) -> Command {
+    let mut wrapped = Command::new(runner);
+    wrapped.args(scope_args(max));
+    wrapped.arg(cmd.get_program()).args(cmd.get_args());
+    if let Some(dir) = cmd.get_current_dir() {
+        wrapped.current_dir(dir);
+    }
+    for (k, v) in cmd.get_envs() {
+        match v {
+            Some(v) => wrapped.env(k, v),
+            None => wrapped.env_remove(k),
+        };
+    }
+    wrapped
+}
+
+/// Lance `cmd` avec la limite mémoire `max` (vide = aucune). Si la valeur est invalide, si le
+/// scope est indisponible ou si l'enveloppe ne démarre pas, la commande est lancée sans limite :
+/// la limite ne fait jamais échouer un lancement. Rend l'enfant et, en cas de repli,
+/// l'avertissement à consigner.
+///
+/// `std::process::Command` ne permet pas de relire ses entrées/sorties : `stdio` les pose à
+/// nouveau sur l'enveloppe `systemd-run` (le même réglage que celui déjà posé sur `cmd`), pour
+/// que l'enfant garde ses tubes. Dossier, variables et groupe de processus sont recopiés ici.
+pub fn spawn_limited(
+    cmd: &mut Command,
+    max: &str,
+    stdio: impl Fn(&mut Command),
+) -> std::io::Result<(std::process::Child, Option<String>)> {
+    spawn_with(SYSTEMD_RUN, cmd, max, stdio)
+}
+
+/// [`spawn_limited`] avec le programme `runner` à la place de systemd-run (test du repli).
+fn spawn_with(
+    runner: &str,
+    cmd: &mut Command,
+    max: &str,
+    stdio: impl Fn(&mut Command),
+) -> std::io::Result<(std::process::Child, Option<String>)> {
+    let max = max.trim();
+    if max.is_empty() {
+        return cmd.spawn().map(|child| (child, None));
+    }
+    let warning = if !memory_max_valid(max) {
+        format!("limite mémoire « {max} » ignorée : valeur invalide (8G, 512M, 50%…), lancement sans limite")
+    } else if !scope_available(runner, max) {
+        format!(
+            "limite mémoire « {max} » ignorée : {runner} --user --scope indisponible sur ce \
+             système, lancement sans limite"
+        )
+    } else {
+        let mut wrapped = wrap_with(runner, cmd, max);
+        stdio(&mut wrapped);
+        new_group(&mut wrapped);
+        match wrapped.spawn() {
+            Ok(child) => return Ok((child, None)),
+            Err(e) => {
+                format!("limite mémoire « {max} » ignorée : {runner} n'a pas démarré ({e}), lancement sans limite")
+            }
+        }
+    };
+    cmd.spawn().map(|child| (child, Some(warning)))
+}
+
 /// Le processus lancé devient chef d'un nouveau groupe de processus (`setpgid`), en gardant
 /// le terminal : serveurs de langage, débogueurs. Arrêté avec ses enfants par [`stop_group`].
 pub fn process_group(cmd: &mut Command) -> &mut Command {
@@ -82,6 +228,12 @@ pub fn terminate(pid: u32) {
 }
 
 /// Tue un processus lancé par [`new_group`] et tout son groupe (SIGKILL).
+///
+/// Appelé après `wait()` (Run::finish, tours d'agent), le PID peut déjà être libéré. Sous
+/// Unix, le kill vise le groupe : un numéro réutilisé par un processus hors groupe n'est pas
+/// touché, sauf réutilisation du numéro de groupe lui-même. Sous Windows, `taskkill /T` vise
+/// l'arbre du PID : réutilisé entre-temps, il désignerait un autre processus, tué avec ses
+/// descendants. Le délai entre `wait()` et ce kill rend ce cas rare, sans l'exclure.
 pub fn kill(pid: u32) {
     #[cfg(unix)]
     // SAFETY: simple appel système ; le processus est chef de son groupe (setsid).
@@ -400,6 +552,104 @@ pub fn runtime_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_scope_has_the_limit_and_no_swap() {
+        // La sonde et le lancement utilisent les mêmes propriétés (voir scope_args).
+        let args = scope_args("8G");
+        assert!(args.contains(&"MemoryMax=8G".to_string()), "{args:?}");
+        assert!(args.contains(&"MemorySwapMax=0".to_string()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("--"));
+    }
+
+    #[test]
+    fn wrapped_command_keeps_program_args_and_env() {
+        let mut cmd = Command::new("echo");
+        cmd.args(["x", "y"])
+            .current_dir("/tmp")
+            .env("ZZ_TEST", "1")
+            .env_remove("ZZ_GONE");
+        let wrapped = wrap_with(SYSTEMD_RUN, &cmd, "2G");
+        assert_eq!(wrapped.get_program(), "systemd-run");
+        let args: Vec<_> = wrapped.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(
+            args.ends_with(&["--".into(), "echo".into(), "x".into(), "y".into()]),
+            "{args:?}"
+        );
+        assert_eq!(wrapped.get_current_dir(), Some(Path::new("/tmp")));
+        assert!(wrapped.get_envs().any(|(k, v)| k == "ZZ_TEST" && v.is_some()));
+    }
+
+    #[test]
+    fn spawn_limited_without_value_runs_the_command() {
+        let mut cmd = Command::new("true");
+        let (mut child, warning) = spawn_limited(&mut cmd, "  ", |_| {}).unwrap();
+        assert!(warning.is_none());
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn memory_max_follows_the_systemd_format() {
+        for ok in ["8G", "512M", "1.5G", "100K", "2T", "50%", "12.5%", "100%"] {
+            assert!(memory_max_valid(ok), "{ok}");
+        }
+        for bad in [
+            "", "8", "8g", "8 G", "8GB", "G", "-1G", ".5G", "1.G", "101%", "%", "infinity", "8G ",
+        ] {
+            assert!(!memory_max_valid(bad), "{bad}");
+        }
+    }
+
+    /// Repli quand systemd-run ne peut pas servir (simulé par un programme absent) : la commande
+    /// tourne sans limite, avec l'avertissement à consigner dans le journal du nœud.
+    #[test]
+    fn spawn_limited_falls_back_without_limit() {
+        let runner = "ideuh-systemd-run-absent";
+        let mut cmd = Command::new("true");
+        let (mut child, warning) = spawn_with(runner, &mut cmd, "1G", |_| {}).unwrap();
+        assert!(child.wait().unwrap().success());
+        let warning = warning.expect("avertissement de repli");
+        assert!(
+            warning.contains("ignorée") && warning.contains("sans limite"),
+            "{warning}"
+        );
+        // Valeur invalide : repli aussi, signalé comme tel.
+        let mut cmd = Command::new("true");
+        let (mut child, warning) = spawn_limited(&mut cmd, "8 gigas", |_| {}).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(warning.is_some_and(|w| w.contains("invalide")));
+    }
+
+    /// Lancement réel par le scope : la sortie capturée, le dossier et les variables arrivent.
+    /// Ignoré (avec un message) quand `systemd-run --user` n'accepte pas de scope ici.
+    #[test]
+    fn spawn_limited_through_the_scope_keeps_pipes_dir_and_env() {
+        use std::io::{Read, Write};
+        use std::process::Stdio;
+        if !scope_available(SYSTEMD_RUN, "1G") {
+            eprintln!("ignoré : systemd-run --user --scope indisponible sur ce système");
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let pipes = |c: &mut Command| {
+            c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        };
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "read l; echo out:$l:$ZZ_SCOPE:$(pwd -P); echo err >&2"])
+            .current_dir(&dir)
+            .env("ZZ_SCOPE", "ok");
+        pipes(&mut cmd);
+        let (mut child, warning) = spawn_limited(&mut cmd, "1G", pipes).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
+        child.stdin.take().unwrap().write_all(b"in\n").unwrap();
+        let (mut out, mut err) = (String::new(), String::new());
+        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert!(child.wait().unwrap().success());
+        let real = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(out.trim(), format!("out:in:ok:{}", real.display()));
+        assert_eq!(err.trim(), "err");
+    }
 
     #[test]
     fn shell_line_args_by_shell() {

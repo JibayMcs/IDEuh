@@ -140,6 +140,12 @@
     "sharedBuildDirHint": "Tasks build into .agent-worktrees/.target instead of one target/ per worktree (several GB each); simultaneous builds wait for each other.",
     "buildDirMaxGb": "Maximum size (GiB)",
     "buildDirMaxGbHint": "Beyond that, the folder is emptied when the project opens and after a run is merged (0 = never).",
+    "memoryMax": "Memory limit per node",
+    "memoryMaxHint": "Memory cap for a node's agent and checks, for example 8G or 512M (Linux with systemd only, no swap; no effect elsewhere). Empty = no limit.",
+    "memoryMaxNone": "No limit",
+    "memoryMaxInvalid": "Invalid format: a number followed by K, M, G or T (8G, 512M, 1.5G), or a percentage of memory (50%).",
+    "loopThreshold": "Loop detection",
+    "loopThresholdHint": "Consecutive turns with no worktree change and the same agent reply before the node is blocked and a decision is requested (0 = never).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "Path to Codex CLI, for the Codex and local model (Ollama) assistants.",
     "codexBinaryAuto": "auto-detect",
@@ -185,12 +191,14 @@
       "file.save": "Save",
       "tab.close": "Close tab",
       "project.open": "Open a folder",
-      "orchestrator.open": "Orchestrate (task graph)"
+      "orchestrator.open": "Orchestrate (task graph)",
+      "web.open": "Open a web page…",
+      "web.toggle": "Show / hide the web page"
     }
   },
   "plugins": {
     "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change.",
-    "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events.",
+    "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events, browser (native web pages, http and https addresses).",
     "permissions": "permissions: {list}"
   },
   "assistants": {

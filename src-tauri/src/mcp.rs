@@ -21,7 +21,10 @@ use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
 use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
-use crate::orchestrator::{GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, save_graph, validate};
+use crate::orchestrator::{
+    GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning, save_graph,
+    validate,
+};
 use crate::platform::Slash;
 use crate::scheduler::NodeAction;
 use crate::settings::SettingsState;
@@ -169,6 +172,10 @@ repris tant que leur fichier de verrou est identique.
 worktree (`DB_DATABASE = \"app_wt_{{slug}}\"`), sinon les agents en parallèle se marchent dessus.
 - `.ideuh/run.toml` : configurations d'exécution de l'utilisateur ([[config]] name, command, cwd, \
 env) ; sans rapport avec les graphes.
+Dossiers en lecture seule (`readOnlyPaths`, dans config ou sur un nœud, cumulés) : code d'un autre \
+projet, documentation, qu'un agent doit consulter sans jamais le modifier (par exemple l'audit d'un \
+projet voisin). Chemins absolus ou `~/…`, existants (un dossier absent est refusé). Les agents \
+Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, son bac à sable workspace-write n'écrit que dans le worktree (protection réelle en autonomie auto). Seule l'autonomie « auto » garantit la lecture seule, hors Windows (pas de bac à sable de Claude Code sous Windows natif) : en « bypass », en « edits » ou sous Windows, IDEuh le signale dans `warnings` sans l'empêcher.
 Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
 des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
 bloque le nœud au lieu d'envoyer l'agent en réparation.",
@@ -199,7 +206,8 @@ fn node_schema() -> Value {
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
             "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },
             "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
-            "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." }
+            "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." },
+            "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que l'agent du nœud peut lire mais jamais modifier, en plus de ceux du graphe (config.readOnlyPaths) : code d'un autre projet, documentation. Un dossier absent est refusé." }
         },
         "required": ["id"]
     })
@@ -217,7 +225,8 @@ fn config_schema() -> Value {
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
             "plannerExecutor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
-            "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." }
+            "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
+            "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
     })
 }
@@ -400,7 +409,7 @@ fn tools() -> Value {
         ),
         tool(
             "run_merge",
-            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises).",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
             json!({
                 "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
@@ -707,13 +716,15 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let id = graph()?;
             let upsert = a["upsert"].as_array().cloned().unwrap_or_default();
             let remove: Vec<String> = serde_json::from_value(a["remove"].clone()).unwrap_or_default();
-            let warnings = update_nodes(root, id, &upsert, &remove)?;
+            let mut warnings = update_nodes(root, id, &upsert, &remove)?;
+            warnings.extend(read_only_notice(root, id)?);
             changed(app, root, id);
             with_warnings(view(root, id)?, warnings)
         }
         "graph_update" => {
             let id = graph()?;
-            let warnings = update(root, id, a)?;
+            let mut warnings = update(root, id, a)?;
+            warnings.extend(read_only_notice(root, id)?);
             changed(app, root, id);
             with_warnings(view(root, id)?, warnings)
         }
@@ -850,7 +861,7 @@ fn view(root: &Path, id: i64) -> Result<Value> {
     crate::scheduler::recover(root)?;
     let graph = load_graph(&open_db(root)?, id)?;
     let errors = if graph.status.is_editable() {
-        validate(&store::plan_of(&graph), &crate::repos::ids(root))
+        validate(&store::plan_of(&graph), root, &crate::repos::ids(root))
     } else {
         vec![]
     };
@@ -961,7 +972,7 @@ fn with_warnings(view: Value, warnings: Vec<String>) -> Result<Value> {
 }
 
 /// Réglages : ceux donnés remplacent les actuels.
-fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
+fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
     check_keys(patch, &config_schema(), "réglage", "config")?;
     let mut v = serde_json::to_value(current)?;
     if let (Some(base), Some(patch)) = (v.as_object_mut(), patch.as_object()) {
@@ -975,6 +986,7 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
                 "plannerModel",
                 "plannerExecutor",
                 "escalate",
+                "readOnlyPaths",
             ]
             .contains(&k.as_str())
             {
@@ -982,14 +994,24 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
             }
         }
     }
-    serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))
+    let config: GraphConfig = serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))?;
+    read_only_dirs(root, &config.read_only_paths, &[])?;
+    Ok(config)
 }
 
 fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
     let id = new_graph(root, a)?;
     crate::tabs::emit_project(app, root, "graph:open", json!({ "graphId": id }));
     changed(app, root, id);
-    view(root, id)
+    with_warnings(view(root, id)?, read_only_notice(root, id)?)
+}
+
+/// Avertissement lecture seule du graphe, s'il a des dossiers de ce type hors autonomie auto.
+fn read_only_notice(root: &Path, id: i64) -> Result<Vec<String>> {
+    let graph = load_graph(&open_db(root)?, id)?;
+    let used = !graph.config.read_only_paths.is_empty() || graph.nodes.iter().any(|n| !n.read_only_paths.is_empty());
+    let notice = used.then(|| read_only_warning(graph.config.autonomy)).flatten();
+    Ok(notice.map(str::to_string).into_iter().collect())
 }
 
 /// Brouillon, réglages et nœuds d'un graphe créé par Claude. Réglages et nœuds sont vérifiés
@@ -997,7 +1019,7 @@ fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
 fn new_graph(root: &Path, a: &Value) -> Result<i64> {
     let config = a["config"]
         .is_object()
-        .then(|| merged_config(&GraphConfig::defaults(), &a["config"]))
+        .then(|| merged_config(root, &GraphConfig::defaults(), &a["config"]))
         .transpose()?;
     let title = a["title"].as_str().unwrap_or("");
     let objective = a["objective"].as_str().unwrap_or("");
@@ -1104,7 +1126,7 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<Vec<String>> {
         )?;
     }
     if a["config"].is_object() {
-        let config = merged_config(&graph.config, &a["config"])?;
+        let config = merged_config(root, &graph.config, &a["config"])?;
         if config.escalate
             && (config.agent_model != graph.config.agent_model || config.executor != graph.config.executor)
             && graph.nodes.iter().any(|n| n.model.is_none() && n.kind.uses_repo())
@@ -1172,7 +1194,7 @@ fn project_config(root: &Path) -> Result<Value> {
 
 fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
     let graph = load_graph(&open_db(root)?, id)?;
-    let errors = validate(&store::plan_of(&graph), &crate::repos::ids(root));
+    let errors = validate(&store::plan_of(&graph), root, &crate::repos::ids(root));
     if !errors.is_empty() {
         return Err(Error::msg(format!(
             "le plan a des problèmes, à corriger avant de lancer :\n- {}",
@@ -1205,6 +1227,10 @@ fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
 
 fn merge(app: &AppHandle, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
     let run = crate::integration::run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    // Inutile de demander l'accord de l'utilisateur pour une fusion qui sera refusée.
+    if let Some(reason) = crate::integration::merge_blocker(root, repo)? {
+        return Err(Error::msg(reason));
+    }
     let (ok, message) = ask_ui(
         app,
         root,
@@ -1426,7 +1452,7 @@ mod tests {
             err.to_string().contains("« gaol »") && err.to_string().contains("goal"),
             "{err}"
         );
-        let err = merged_config(&GraphConfig::default(), &json!({ "model": "opus" })).unwrap_err();
+        let err = merged_config(&root, &GraphConfig::default(), &json!({ "model": "opus" })).unwrap_err();
         assert!(
             err.to_string().contains("« model »") && err.to_string().contains("agentModel"),
             "{err}"
@@ -1590,6 +1616,7 @@ mod tests {
         assert!(err.to_string().contains("claude, codex ou local"), "{err}");
         // Réglages du Planner : appliqués, et déclarés dans le schéma.
         let c = merged_config(
+            &root,
             &GraphConfig::default(),
             &json!({ "plannerModel": "sonnet", "plannerExecutor": "codex" }),
         )
@@ -1602,6 +1629,35 @@ mod tests {
         assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());
         assert!(node_schema()["properties"]["executor"].is_object());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_only_paths_are_checked_and_expanded() {
+        use crate::platform::Canonicalize;
+        let base = std::env::temp_dir().join(format!("ideuh-mcp-ro-{}", uuid::Uuid::new_v4()));
+        let (dir, root) = (base.join("odasio"), base.join("projet"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let patch = json!({ "readOnlyPaths": [dir.to_string_lossy(), format!("{}/", dir.display())] });
+        let config = merged_config(&root, &GraphConfig::default(), &patch).unwrap();
+        // Les valeurs sont gardées telles quelles ; le dossier réel, lui, n'apparaît qu'une fois.
+        assert_eq!(config.read_only_paths.len(), 2);
+        assert_eq!(
+            read_only_dirs(&root, &config.read_only_paths, &[]).unwrap(),
+            vec![dir.canonical().unwrap().slash()]
+        );
+        // Un dossier absent est refusé avec son nom.
+        let missing = base.join("absent").to_string_lossy().into_owned();
+        let err = merged_config(&root, &GraphConfig::default(), &json!({ "readOnlyPaths": [missing] })).unwrap_err();
+        assert!(err.to_string().contains("introuvable"), "{err}");
+        // La racine du projet est refusée par une erreur explicite.
+        let patch = json!({ "readOnlyPaths": [root.to_string_lossy()] });
+        let err = merged_config(&root, &GraphConfig::default(), &patch).unwrap_err();
+        assert!(err.to_string().contains("racine du dépôt du projet"), "{err}");
+        // Présent dans le schéma du graphe et du nœud, pour que les clés soient acceptées.
+        assert!(config_schema()["properties"]["readOnlyPaths"].is_object());
+        assert!(node_schema()["properties"]["readOnlyPaths"].is_object());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

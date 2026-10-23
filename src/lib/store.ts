@@ -15,8 +15,9 @@ export interface Tab {
   /** file : éditeur ; diff : HEAD / copie de travail ; review : avant la conversation / maintenant ;
    *  commit : changements d'un commit (lecture seule) ; task : base de la tâche / son worktree ;
    *  graph : graphe de tâches de l'orchestrateur (`path` = `graph:<id>`) ;
-   *  merge : résolution d'un conflit à trois volets. */
-  kind: "file" | "diff" | "review" | "commit" | "task" | "graph" | "merge";
+   *  merge : résolution d'un conflit à trois volets ;
+   *  web : page web native (`path` = `web:<id>`, voir browser.ts). */
+  kind: "file" | "diff" | "review" | "commit" | "task" | "graph" | "merge" | "web";
   path: string;
   /** Conversation Claude dont on revoit les modifications (onglets « review »). */
   conv?: string;

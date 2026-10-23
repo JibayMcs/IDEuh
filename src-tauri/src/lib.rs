@@ -1,4 +1,5 @@
 mod alerts;
+mod browser;
 mod claude_cli;
 mod clipboard;
 mod codex_cli;
@@ -80,6 +81,7 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
         .manage(tabs::TabState::default())
+        .manage(browser::WebOwners::default())
         .manage(lsp::LspManager::default())
         .manage(dap::DapManager::default())
         .manage(index::IndexState::default())
@@ -104,6 +106,8 @@ pub fn run() {
                 webview.state::<pty::PtyManager>().kill_owned(label);
                 webview.state::<lsp::LspManager>().kill_owned(label);
                 webview.state::<dap::DapManager>().kill_owned(label);
+                // Interface rechargée : elle a perdu ses pages web, qui seraient orphelines.
+                browser::close_for_tab(webview.app_handle(), label);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -120,6 +124,13 @@ pub fn run() {
             sysmon::perf_dump,
             tabs::project_icon,
             tabs::tab_close,
+            tabs::tab_web_open,
+            tabs::tab_web_close,
+            tabs::tab_web_reorder,
+            browser::web_open,
+            browser::web_bounds,
+            browser::web_nav,
+            browser::web_close,
             project::recent_projects,
             project::startup_project,
             fs::read_dir,
@@ -282,6 +293,7 @@ pub fn run() {
             integration::run_mark_merged,
             integration::run_files,
             integration::run_merge,
+            integration::run_merge_blocker,
             integration::run_abandon,
             integration::run_resume,
             integration::run_cancel,

@@ -272,7 +272,7 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
         crate::scheduler::recover(&root)?;
         let graph = load_graph(&open_db(&root)?, id)?;
         let errors = if graph.status.is_editable() {
-            validate(&plan_of(&graph), &crate::repos::ids(&root))
+            validate(&plan_of(&graph), &root, &crate::repos::ids(&root))
         } else {
             vec![]
         };
@@ -286,6 +286,8 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
 }
 
 pub(crate) fn set_config(root: &Path, id: i64, config: &GraphConfig) -> Result<()> {
+    // Dossiers en lecture seule : refusés d'emblée s'ils n'existent pas.
+    read_only_dirs(root, &config.read_only_paths, &[])?;
     open_db(root)?
         .execute(
             "UPDATE graphs SET config = ?1 WHERE id = ?2",
@@ -506,7 +508,7 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     }
     tx.commit().map_err(sql)?;
     let graph = load_graph(&db, id)?;
-    let errors = validate(&plan_of(&graph), &crate::repos::ids(root));
+    let errors = validate(&plan_of(&graph), root, &crate::repos::ids(root));
     Ok(Planned {
         graph,
         errors,
@@ -557,7 +559,7 @@ pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedT
     let errors = if nodes.is_empty() {
         vec![]
     } else {
-        validate(&plan_of(&graph), &repos)
+        validate(&plan_of(&graph), root, &repos)
     };
     Ok(Planned {
         graph,

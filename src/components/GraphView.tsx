@@ -53,6 +53,8 @@ import { relativeTime } from "../lib/time";
 import { openRunReview } from "./RunReview";
 import ChatText from "./graph/ChatText";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
+import LinesInput, { toLines } from "./graph/LinesInput";
+import ReadOnlyErrors from "./graph/ReadOnlyErrors";
 import { KindIcon } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
 import { showContextMenu } from "./ContextMenu";
@@ -621,6 +623,19 @@ export default function GraphView(props: { id: number }) {
                   update({ pauseAt: Math.max(0, Math.min(100, parseInt(e.currentTarget.value, 10) || 0)) })
                 }
               />
+            </label>
+            <label class="task-field graph-read-only" title={t("orchestrator.config.readOnlyPathsHint")}>
+              <span>{t("orchestrator.config.readOnlyPaths")}</span>
+              <LinesInput
+                value={(config().readOnlyPaths ?? []).join("\n")}
+                parse={toLines}
+                same={(text) => JSON.stringify(toLines(text)) === JSON.stringify(config().readOnlyPaths ?? [])}
+                onChange={(text) => update({ readOnlyPaths: toLines(text) })}
+                disabled={!draft()}
+                rows={2}
+                placeholder="~/Programming/Rust/autre-projet"
+              />
+              <ReadOnlyErrors paths={config().readOnlyPaths ?? []} />
             </label>
             <div class="task-field">
               <span>{t("orchestrator.config.autonomy")}</span>

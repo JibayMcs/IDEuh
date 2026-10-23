@@ -147,6 +147,35 @@ pub fn settings_arg(name: &str, value: &serde_json::Value) -> String {
     }
 }
 
+/// Règles `permissions.deny` qui interdisent à Claude d'écrire dans les dossiers en lecture seule
+/// (`--add-dir` les ouvre en lecture, sans écriture : les règles ci-dessous la retirent). Hors
+/// autonomie auto, ces règles ne sont qu'un renfort : la lecture seule n'y est pas garantie.
+/// Une seule règle `Edit` par dossier : selon la documentation de Claude Code, elle couvre tous
+/// les outils d'écriture, et les règles de chemin sur `Write`, `NotebookEdit`… sont acceptées
+/// mais jamais appliquées (Claude Code les signale par des avertissements).
+pub fn read_only_deny(dirs: &[String]) -> Vec<String> {
+    dirs.iter()
+        .map(|d| format!("Edit({}/**)", permission_path(d)))
+        .collect()
+}
+
+/// Chemin absolu dans la syntaxe des règles de permission : `//` puis le chemin, en barres
+/// obliques. Sous Windows, `C:\Users\x` devient `//c/Users/x` (lecteur en minuscule), format
+/// documenté par Claude Code : « On Windows, paths are normalized to POSIX form before
+/// matching. C:\Users\alice becomes /c/Users/alice ». Le chemin n'est pas échappé : un dossier
+/// dont le nom contient un caractère de motif (`* ? [ ] { }`) est refusé en amont
+/// (`orchestrator::resolve_read_only`).
+pub(crate) fn permission_path(dir: &str) -> String {
+    let p = dir.trim().replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        format!("//{}{}", (b[0] as char).to_ascii_lowercase(), &p[2..])
+    } else {
+        format!("/{p}")
+    }
+}
+
 /// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
 pub fn settings_value() -> Option<serde_json::Value> {
     let exe = std::env::current_exe().ok()?;
@@ -281,6 +310,20 @@ mod tests {
         assert!(denied_write(&input("Edit", "/wt/src/ui/page.ts"), deny).is_none());
         // Lecture : jamais refusée.
         assert!(denied_write(&input("Read", "/wt/package.json"), deny).is_none());
+    }
+
+    #[test]
+    fn read_only_dirs_refuse_writes_only() {
+        // Une seule règle Edit : elle couvre tous les outils d'écriture.
+        let rules = read_only_deny(&["/home/u/odasio".into()]);
+        assert_eq!(rules, vec!["Edit(//home/u/odasio/**)".to_string()]);
+    }
+
+    #[test]
+    fn read_only_dirs_windows_paths() {
+        // Chemins Windows, barres inversées ou obliques, barre finale : la même règle.
+        let rules = read_only_deny(&[r"C:\Users\x\projet".into(), "C:/Users/x/projet/".into()]);
+        assert_eq!(rules, vec!["Edit(//c/Users/x/projet/**)".to_string(); 2]);
     }
 
     #[test]
