@@ -1,4 +1,5 @@
 mod alerts;
+mod browser;
 mod claude_cli;
 mod clipboard;
 mod codex_cli;
@@ -104,6 +105,8 @@ pub fn run() {
                 webview.state::<pty::PtyManager>().kill_owned(label);
                 webview.state::<lsp::LspManager>().kill_owned(label);
                 webview.state::<dap::DapManager>().kill_owned(label);
+                // Interface rechargée : elle a perdu ses pages web, qui seraient orphelines.
+                browser::close_for_tab(webview.app_handle(), label);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -120,6 +123,10 @@ pub fn run() {
             sysmon::perf_dump,
             tabs::project_icon,
             tabs::tab_close,
+            browser::web_open,
+            browser::web_bounds,
+            browser::web_nav,
+            browser::web_close,
             project::recent_projects,
             project::startup_project,
             fs::read_dir,

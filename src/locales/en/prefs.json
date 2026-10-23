@@ -187,12 +187,14 @@
       "file.save": "Save",
       "tab.close": "Close tab",
       "project.open": "Open a folder",
-      "orchestrator.open": "Orchestrate (task graph)"
+      "orchestrator.open": "Orchestrate (task graph)",
+      "web.open": "Open a web page…",
+      "web.toggle": "Show / hide the web page"
     }
   },
   "plugins": {
     "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change.",
-    "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events.",
+    "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events, browser (native web pages, http and https addresses).",
     "permissions": "permissions: {list}"
   },
   "assistants": {

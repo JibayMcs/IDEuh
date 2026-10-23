@@ -43,6 +43,8 @@ import { openSymbolSearch } from "./SymbolSearch";
 import { openFileOutline } from "../lib/symbolIndex";
 import { undoLastRefactor } from "../lib/refactor/apply";
 import { dismissOnOutside } from "../lib/popover";
+import { toggleWebPage, webPages } from "../lib/browser";
+import { openWebPrompt } from "./WebPage";
 
 interface Command {
   category: string;
@@ -141,6 +143,21 @@ function commands(): Command[] {
       run: async () => {
         for (const tab of [...state.tabs]) await closeTab(tab.id);
       },
+    },
+    // Pages web natives
+    {
+      category: cat.view,
+      title: t("web.openCmd"),
+      shortcut: keyOf("web.open"),
+      when: project,
+      run: openWebPrompt,
+    },
+    {
+      category: cat.view,
+      title: t("web.toggleCmd"),
+      shortcut: keyOf("web.toggle"),
+      when: () => project() && webPages.length > 0,
+      run: () => toggleWebPage(),
     },
     // Claude
     {

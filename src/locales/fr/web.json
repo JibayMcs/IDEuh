@@ -1,0 +1,14 @@
+{
+  "title": "Page web",
+  "invalidUrl": "Adresse web refusée (seules les adresses http et https sont ouvertes) : {url}",
+  "none": "Aucune page web ouverte",
+  "back": "Page précédente",
+  "forward": "Page suivante",
+  "reload": "Recharger",
+  "openExternal": "Ouvrir dans le navigateur du système",
+  "close": "Fermer la page web",
+  "panelEmpty": "Aucune page web dans ce panneau.",
+  "prompt": "Adresse web (https://…)",
+  "openCmd": "Ouvrir une page web…",
+  "toggleCmd": "Afficher / masquer la page web"
+}

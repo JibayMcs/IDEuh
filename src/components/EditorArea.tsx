@@ -20,6 +20,8 @@ import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
 import { graphIdOf } from "../lib/orchestrator";
 import GraphView from "./GraphView";
+import WebPage from "./WebPage";
+import { webIdOf, webPage, webTitle } from "../lib/browser";
 import {
   changeByPath,
   gitRootFor,
@@ -52,7 +54,7 @@ import FileIcon from "./FileIcon";
 import { type MenuItem, showContextMenu } from "./ContextMenu";
 import { renameSymbol } from "../lib/refactor/commands";
 import { copyText } from "../lib/clipboard";
-import { Claude, CodeXml, Columns2, Diff, Eye, GitFork, Workflow } from "./Icon";
+import { Claude, CodeXml, Columns2, Diff, Eye, GitFork, Globe, Workflow } from "./Icon";
 import { fromUriPath } from "../lib/platform";
 
 /** Infobulle de l'onglet d'un graphe : son identifiant (celui du MCP) et son titre. */
@@ -114,7 +116,7 @@ export default function EditorArea() {
   const originalModels = new Map<string, monaco.editor.ITextModel>();
   const emptyModels = new Map<string, monaco.editor.ITextModel>();
 
-  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "merge" | "media" | "none">("none");
+  const [mode, setMode] = createSignal<"editor" | "diff" | "graph" | "merge" | "web" | "media" | "none">("none");
   /** Présentation d'un fichier Markdown : source, scindée (source et aperçu) ou aperçu seul. */
   const mdView = (): MarkdownMode => {
     const path = shown();
@@ -401,6 +403,7 @@ export default function EditorArea() {
       file: "ideuh-head",
       graph: "ideuh-head",
       merge: "ideuh-head",
+      web: "ideuh-head",
     }[tab.kind];
     return textModel(originalModels, tab, textOf(content), scheme);
   }
@@ -508,7 +511,7 @@ export default function EditorArea() {
           setPlaceholder({ kind: "none" });
           return;
         }
-        if (tab.kind === "graph" || tab.kind === "merge") {
+        if (tab.kind === "graph" || tab.kind === "merge" || tab.kind === "web") {
           setPlaceholder({ kind: "none" });
           setMode(tab.kind);
           return;
@@ -585,7 +588,13 @@ export default function EditorArea() {
                   }
                 }}
                 onContextMenu={(e) => tabMenu(e, tab)}
-                title={tab.kind === "graph" ? graphTabTitle(tab.path) : tab.path}
+                title={
+                  tab.kind === "graph"
+                    ? graphTabTitle(tab.path)
+                    : tab.kind === "web"
+                      ? (webPage(webIdOf(tab.path))?.url ?? tab.path)
+                      : tab.path
+                }
               >
                 <Show when={tab.kind === "diff"}>
                   <span class="tab-diff">±</span>
@@ -620,10 +629,20 @@ export default function EditorArea() {
                 <Show
                   when={tab.kind === "graph"}
                   fallback={
-                    <>
-                      <FileIcon path={tab.path} />
-                      <span class="tab-name">{basename(tab.path)}</span>
-                    </>
+                    <Show
+                      when={tab.kind === "web"}
+                      fallback={
+                        <>
+                          <FileIcon path={tab.path} />
+                          <span class="tab-name">{basename(tab.path)}</span>
+                        </>
+                      }
+                    >
+                      <span class="tab-graph">
+                        <Globe size={12} />
+                      </span>
+                      <span class="tab-name">{webTitle(webIdOf(tab.path))}</span>
+                    </Show>
                   }
                 >
                   <span class="tab-graph">
@@ -696,6 +715,9 @@ export default function EditorArea() {
         <Show when={mode() === "graph" && activeTab()?.kind === "graph" ? activeTab() : undefined} keyed>
           {(tab) => <GraphView id={graphIdOf(tab.path)} />}
         </Show>
+        <Show when={mode() === "web" && activeTab()?.kind === "web" ? activeTab() : undefined} keyed>
+          {(tab) => <WebPage id={webIdOf(tab.path)} />}
+        </Show>
         <Show when={mode() === "merge" && activeTab()?.kind === "merge" ? activeTab() : undefined} keyed>
           {(tab) => <MergeView path={tab.path} />}
         </Show>
@@ -756,7 +778,7 @@ function tabMenu(e: MouseEvent, tab: Tab) {
     { label: t("menu.tabs.closeAll"), action: () => void closeTabs(state.tabs.map((x) => x.id)) },
   ];
   // Un graphe n'est pas un fichier : seulement la fermeture.
-  if (tab.kind === "graph") return showContextMenu(e, closing);
+  if (tab.kind === "graph" || tab.kind === "web") return showContextMenu(e, closing);
   showContextMenu(e, [
     ...closing,
     "separator",

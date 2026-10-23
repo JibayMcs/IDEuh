@@ -6,6 +6,7 @@
 // déplacement et au masquage.
 
 import { ExtensionsActions, ExtensionsBody } from "./ExtensionsPanel";
+import { WebPanelActions, WebPanelBody } from "./WebPage";
 import { DebugActions, DebugBody } from "./DebugPanel";
 import { createContext, For, type JSX, onMount, Show, useContext } from "solid-js";
 import { insertionIndex, startDrag } from "../lib/drag";
@@ -74,6 +75,7 @@ const DEFS: Record<ViewId, ViewDef> = {
   debug: { bar: DebugActions, body: () => <DebugBody /> },
   extensions: { bar: ExtensionsActions, body: () => <ExtensionsBody /> },
   node: { bar: NodeSectionActions, body: () => <NodeSection /> },
+  web: { bar: WebPanelActions, body: () => <WebPanelBody /> },
 };
 
 /** Titre d'un panneau, dans la langue courante. */

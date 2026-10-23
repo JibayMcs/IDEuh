@@ -6,6 +6,7 @@ import { openOrchestrate } from "../lib/orchestrator";
 import { capturingKeys, commandFor, comboOf, KEY_COMMANDS, type CommandId } from "../lib/keymap";
 import { hasRepos, state } from "../lib/store";
 import { closeTab, saveActive } from "../lib/tabs";
+import { toggleWebPage } from "../lib/browser";
 import { openCommandPalette } from "./CommandPalette";
 import { createViewBodies, DockProvider, Zone } from "./Dock";
 import EditorArea from "./EditorArea";
@@ -15,6 +16,7 @@ import { focusSearch } from "./Search";
 import { openSymbolSearch } from "./SymbolSearch";
 import { openFileOutline } from "../lib/symbolIndex";
 import ResizeHandle from "./ResizeHandle";
+import { openWebPrompt } from "./WebPage";
 
 /** Action de chaque commande à raccourci (combinaisons : lib/keymap.ts et réglages). */
 const ACTIONS: Record<CommandId, () => void> = {
@@ -36,6 +38,8 @@ const ACTIONS: Record<CommandId, () => void> = {
   "tab.close": () => state.activeTab && void closeTab(state.activeTab),
   "project.open": () => void pickProject(),
   "orchestrator.open": () => hasRepos() && openOrchestrate(),
+  "web.open": () => openWebPrompt(),
+  "web.toggle": () => toggleWebPage(),
 };
 
 /** Raccourcis globaux. Certains ne s'appliquent pas dans un terminal (Ctrl+S, Ctrl+W… y ont un sens). */

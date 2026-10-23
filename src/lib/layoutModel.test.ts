@@ -27,8 +27,10 @@ describe("normalizeLayout", () => {
     expect(layout.zones.left).toEqual(["files", "node"]);
     expect(layout.hidden.node).toBe(true);
     expect(layout.collapsed.changes).toBe(true);
-    // Tâches : en tête de la zone droite, au-dessus de Claude ; Extensions à la fin.
-    expect(layout.zones.right).toEqual(["tasks", "claude", "extensions"]);
+    // Tâches : en tête de la zone droite, au-dessus de Claude ; Extensions et Page web à la fin.
+    expect(layout.zones.right).toEqual(["tasks", "claude", "extensions", "web"]);
+    // Page web : masquée tant qu'aucune page n'est ouverte.
+    expect(layout.hidden.web).toBe(true);
     expect(layout.zones.bottom[0]).toBe("terminal");
   });
 });

@@ -75,7 +75,7 @@ async function restoreSession(root: string) {
     return;
   }
   const recent = session.recentFiles ?? [];
-  const files = session.tabs.filter((t) => t.kind !== "graph").map((t) => t.path);
+  const files = session.tabs.filter((t) => t.kind !== "graph" && t.kind !== "web").map((t) => t.path);
   const paths = [...new Set([...files, ...session.expanded, ...recent])];
   const exists = await api.pathsExist(paths).catch(() => paths.map(() => false));
   const alive = new Set(paths.filter((_, i) => exists[i]));

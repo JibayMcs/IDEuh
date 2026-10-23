@@ -252,6 +252,7 @@ fn activate(app: &AppHandle, label: &str) -> Result<()> {
         if let Some(w) = app.get_webview(&t.label) {
             let _ = w.hide();
         }
+        crate::browser::hide_for_tab(app, &t.label);
     }
     if let Some(w) = app.get_webview(label) {
         let _ = w.show();
@@ -442,6 +443,7 @@ pub fn tab_close(label: String, app: AppHandle) -> Result<()> {
     };
     // Hors du verrou : le ménage consulte les onglets restants.
     crate::project::closed(&app, &tab.label, tab.root.as_deref().map(Path::new));
+    crate::browser::close_for_tab(&app, &tab.label);
     if let Some(w) = app.get_webview(&tab.label) {
         let _ = w.close();
     }
