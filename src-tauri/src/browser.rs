@@ -1,0 +1,341 @@
+//! Pages web natives : une vue web Tauri enfant de la fenêtre principale, posée sur une zone
+//! de l'interface (onglet de l'éditeur ou panneau latéral). Contrairement à une iframe, elle
+//! n'est soumise ni à `X-Frame-Options` ni à l'isolation des extensions.
+//!
+//! Sécurité : la page est distante, donc hors de toute capacité Tauri (voir
+//! capabilities/default.json : aucune entrée `remote`, ses commandes IPC sont refusées).
+//! Seules les adresses http et https sont chargées, au départ comme en navigation. Les
+//! cookies vivent dans un dossier de données propre (`web-pages`), séparé de l'interface.
+//!
+//! Chaque vue s'appelle `web-<onglet>-<id>` : elle appartient à l'onglet de projet qui l'a
+//! ouverte, qui reçoit ses changements (`web:changed`) et la ferme avec lui.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use tauri::webview::{PageLoadEvent, WebviewBuilder};
+use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+
+use crate::error::{Error, Result};
+
+const WINDOW: &str = "main";
+const PREFIX: &str = "web-";
+
+/// Rectangle en pixels CSS de l'interface, dans le repère de la vue qui l'a mesuré.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Taille de la zone d'affichage de l'interface en pixels CSS (`innerWidth`, `innerHeight`).
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Viewport {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Changed {
+    id: String,
+    url: Option<String>,
+    title: Option<String>,
+    loading: Option<bool>,
+}
+
+/// Adresse à charger : http ou https, avec un hôte et sans identifiants incorporés.
+pub fn parse_url(raw: &str) -> Result<Url> {
+    let raw = raw.trim();
+    let url = Url::parse(raw).map_err(|_| Error::msg(format!("adresse invalide : {raw}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Error::msg(format!(
+            "seules les adresses http et https sont permises : {raw}"
+        )));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(Error::msg(format!("adresse sans hôte : {raw}")));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Error::msg("adresse avec identifiants refusée"));
+    }
+    Ok(url)
+}
+
+/// Identifiant d'une page : lettres, chiffres, `-` et `_` (il entre dans le nom de la vue).
+fn checked_id(id: &str) -> Result<&str> {
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(Error::msg(format!("identifiant de page invalide : {id}")));
+    }
+    Ok(id)
+}
+
+fn label_of(tab: &str, id: &str) -> String {
+    format!("{PREFIX}{tab}-{id}")
+}
+
+/// Rectangle en pixels logiques de la fenêtre : le zoom de l'interface (pixels CSS ≠ pixels
+/// logiques) se déduit du rapport entre la taille de la fenêtre et celle de la page.
+pub fn scale_rect(
+    rect: Rect,
+    window: (f64, f64),
+    viewport: Viewport,
+) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
+    if viewport.width < 1.0 || viewport.height < 1.0 {
+        return None;
+    }
+    let (sx, sy) = (window.0 / viewport.width, window.1 / viewport.height);
+    let (x, y) = ((rect.x * sx).round().max(0.0), (rect.y * sy).round().max(0.0));
+    let (w, h) = ((rect.width * sx).round(), (rect.height * sy).round());
+    if !(w >= 1.0 && h >= 1.0) {
+        return None;
+    }
+    Some((LogicalPosition::new(x, y), LogicalSize::new(w, h)))
+}
+
+fn emit(app: &AppHandle, tab: &str, change: Changed) {
+    let _ = app.emit_to(EventTarget::webview(tab), "web:changed", change);
+}
+
+fn data_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_data_dir().ok()?.join("web-pages");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn place(app: &AppHandle, view: &Webview, rect: Rect, viewport: Viewport, visible: bool) -> Result<()> {
+    let window = app
+        .get_window(WINDOW)
+        .ok_or_else(|| Error::msg("fenêtre principale introuvable"))?;
+    let scale = window.scale_factor().map_err(|e| Error::msg(e.to_string()))?;
+    let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
+    let logical = (size.width as f64 / scale, size.height as f64 / scale);
+    match scale_rect(rect, logical, viewport) {
+        Some((pos, size)) if visible => {
+            view.set_bounds(tauri::Rect {
+                position: pos.into(),
+                size: size.into(),
+            })
+            .map_err(|e| Error::msg(e.to_string()))?;
+            let _ = view.show();
+        }
+        _ => {
+            let _ = view.hide();
+        }
+    }
+    Ok(())
+}
+
+/// Ouvre (ou charge à nouveau) la page `id` de l'onglet appelant, sur le rectangle donné.
+#[tauri::command]
+pub fn web_open(
+    id: String,
+    url: String,
+    rect: Rect,
+    viewport: Viewport,
+    visible: bool,
+    caller: Webview,
+    app: AppHandle,
+) -> Result<()> {
+    let id = checked_id(&id)?.to_string();
+    let url = parse_url(&url)?;
+    let tab = caller.label().to_string();
+    let label = label_of(&tab, &id);
+    if let Some(view) = app.get_webview(&label) {
+        view.navigate(url).map_err(|e| Error::msg(e.to_string()))?;
+        return place(&app, &view, rect, viewport, visible);
+    }
+    let window = app
+        .get_window(WINDOW)
+        .ok_or_else(|| Error::msg("fenêtre principale introuvable"))?;
+    let (nav_app, nav_tab, nav_id) = (app.clone(), tab.clone(), id.clone());
+    let (load_app, load_tab, load_id) = (app.clone(), tab.clone(), id.clone());
+    let (title_app, title_tab, title_id) = (app.clone(), tab.clone(), id.clone());
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
+        // Une navigation hors http(s) (file:, javascript:, schémas d'application) est bloquée.
+        .on_navigation(move |u| {
+            let ok = matches!(u.scheme(), "http" | "https") || u.as_str() == "about:blank";
+            if ok {
+                emit(
+                    &nav_app,
+                    &nav_tab,
+                    Changed {
+                        id: nav_id.clone(),
+                        url: Some(u.to_string()),
+                        title: None,
+                        loading: Some(true),
+                    },
+                );
+            }
+            ok
+        })
+        .on_page_load(move |_, payload| {
+            emit(
+                &load_app,
+                &load_tab,
+                Changed {
+                    id: load_id.clone(),
+                    url: Some(payload.url().to_string()),
+                    title: None,
+                    loading: Some(payload.event() == PageLoadEvent::Started),
+                },
+            );
+        })
+        .on_document_title_changed(move |_, title| {
+            emit(
+                &title_app,
+                &title_tab,
+                Changed {
+                    id: title_id.clone(),
+                    url: None,
+                    title: Some(title),
+                    loading: None,
+                },
+            );
+        });
+    #[cfg(not(windows))]
+    if let Some(dir) = data_dir(&app) {
+        builder = builder.data_directory(dir);
+    }
+    let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
+    let view = window
+        .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
+        .map_err(|e| Error::msg(format!("page web : {e}")))?;
+    place(&app, &view, rect, viewport, visible)
+}
+
+/// Déplace, redimensionne, affiche ou masque la page `id` (zone suivie par l'interface).
+#[tauri::command]
+pub fn web_bounds(
+    id: String,
+    rect: Rect,
+    viewport: Viewport,
+    visible: bool,
+    caller: Webview,
+    app: AppHandle,
+) -> Result<()> {
+    let label = label_of(caller.label(), checked_id(&id)?);
+    match app.get_webview(&label) {
+        Some(view) => place(&app, &view, rect, viewport, visible),
+        None => Ok(()),
+    }
+}
+
+/// Retour, avant, rechargement, ou nouvelle adresse (`go`, http et https seulement).
+#[tauri::command]
+pub fn web_nav(id: String, action: String, url: Option<String>, caller: Webview, app: AppHandle) -> Result<()> {
+    let label = label_of(caller.label(), checked_id(&id)?);
+    let Some(view) = app.get_webview(&label) else {
+        return Err(Error::msg("page web fermée"));
+    };
+    match action.as_str() {
+        "back" => view.eval("history.back()"),
+        "forward" => view.eval("history.forward()"),
+        "reload" => view.reload(),
+        "go" => view.navigate(parse_url(url.as_deref().unwrap_or_default())?),
+        other => return Err(Error::msg(format!("action inconnue : {other}"))),
+    }
+    .map_err(|e| Error::msg(e.to_string()))
+}
+
+#[tauri::command]
+pub fn web_close(id: String, caller: Webview, app: AppHandle) -> Result<()> {
+    if let Some(view) = app.get_webview(&label_of(caller.label(), checked_id(&id)?)) {
+        let _ = view.close();
+    }
+    Ok(())
+}
+
+/// Ferme les pages d'un onglet de projet (onglet fermé ou interface rechargée).
+pub fn close_for_tab(app: &AppHandle, tab: &str) {
+    let prefix = format!("{PREFIX}{tab}-");
+    for (label, view) in app.webviews() {
+        if label.starts_with(&prefix) {
+            let _ = view.close();
+        }
+    }
+}
+
+/// Masque les pages d'un onglet qui passe en arrière-plan (celles de l'onglet activé sont
+/// réaffichées par son interface).
+pub fn hide_for_tab(app: &AppHandle, tab: &str) {
+    let prefix = format!("{PREFIX}{tab}-");
+    for (label, view) in app.webviews() {
+        if label.starts_with(&prefix) {
+            let _ = view.hide();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_http_and_https() {
+        assert!(parse_url("https://example.com/a?b=1#c").is_ok());
+        assert!(parse_url("  http://localhost:3000  ").is_ok());
+        for bad in [
+            "",
+            "example.com",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<b>x</b>",
+            "ftp://example.com",
+            "ideuh://localhost/index.html",
+            "https://",
+            "https://user:pw@example.com",
+            "mailto:a@b.c",
+        ] {
+            assert!(parse_url(bad).is_err(), "{bad} devrait être refusée");
+        }
+    }
+
+    #[test]
+    fn page_ids_are_safe_view_names() {
+        assert!(checked_id("page-1_a").is_ok());
+        for bad in ["", "a b", "a/b", "../x", "é"] {
+            assert!(checked_id(bad).is_err(), "{bad}");
+        }
+        assert_eq!(label_of("tab-2", "p1"), "web-tab-2-p1");
+    }
+
+    #[test]
+    fn rect_follows_interface_zoom() {
+        let rect = Rect {
+            x: 100.0,
+            y: 40.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        let same = Viewport {
+            width: 1000.0,
+            height: 800.0,
+        };
+        let (pos, size) = scale_rect(rect, (1000.0, 800.0), same).unwrap();
+        assert_eq!((pos.x, pos.y, size.width, size.height), (100.0, 40.0, 400.0, 300.0));
+        // Interface zoomée à 125 % : la page mesure 800 pixels CSS pour 1000 logiques.
+        let zoomed = Viewport {
+            width: 800.0,
+            height: 640.0,
+        };
+        let (pos, size) = scale_rect(rect, (1000.0, 800.0), zoomed).unwrap();
+        assert_eq!((pos.x, pos.y, size.width, size.height), (125.0, 50.0, 500.0, 375.0));
+        // Zone vide ou page sans taille : la vue se masque.
+        let empty = Rect { width: 0.0, ..rect };
+        assert!(scale_rect(empty, (1000.0, 800.0), same).is_none());
+        assert!(
+            scale_rect(
+                rect,
+                (1000.0, 800.0),
+                Viewport {
+                    width: 0.0,
+                    height: 0.0
+                }
+            )
+            .is_none()
+        );
+    }
+}

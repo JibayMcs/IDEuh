@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window (project tabs) and the detached node windows",
+  "description": "Capability for the main window (project tabs) and the detached node windows. No remote entry on purpose: native web pages (web-*, remote http/https content) get no IPC access",
   "windows": [
     "main",
     "node-*"

@@ -10,7 +10,8 @@
     "tasks": "Tasks",
     "debug": "Debug",
     "extensions": "Extensions",
-    "node": "Node"
+    "node": "Node",
+    "web": "Web page"
   },
   "zones": {
     "left": "left",

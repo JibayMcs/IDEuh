@@ -12,6 +12,7 @@ import CommandPalette from "./components/CommandPalette";
 import SymbolSearch from "./components/SymbolSearch";
 import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
+import { WebPromptHost } from "./components/WebPage";
 import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
 import { initLayout } from "./lib/layout";
@@ -47,6 +48,7 @@ export default function App() {
       <OrchestrateDialog />
       <ContextMenuHost />
       <QuickOpen />
+      <WebPromptHost />
       <SymbolSearch />
       <CommandPalette />
       <RefactorPreview />

@@ -10,7 +10,8 @@
     "tasks": "Tâches",
     "debug": "Débogage",
     "extensions": "Extensions",
-    "node": "Nœud"
+    "node": "Nœud",
+    "web": "Page web"
   },
   "zones": {
     "left": "gauche",

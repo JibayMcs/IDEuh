@@ -5,6 +5,7 @@ import { createSignal } from "solid-js";
 import { produce } from "solid-js/store";
 import { ask } from "./dialogs";
 import { closeDocument, docState, saveDocument } from "./documents";
+import { closeWebPage, webIdOf } from "./browser";
 import { setCursor } from "./explorer";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
@@ -63,6 +64,10 @@ export function openMerge(path: string) {
 export async function closeTab(id: string) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return;
+  if (tab.kind === "web") {
+    closeWebPage(webIdOf(tab.path));
+    return;
+  }
   const lastView = !state.tabs.some((t) => t.id !== id && t.path === tab.path);
   if (lastView && docState.dirty[tab.path]) {
     const discard = await ask(t("editor.unsaved.message", { path: tab.path }), {
@@ -134,7 +139,7 @@ export function activeTab(): Tab | undefined {
 
 export async function saveActive() {
   const tab = activeTab();
-  if (!tab) return;
+  if (!tab || tab.kind === "web") return;
   try {
     await saveDocument(tab.path);
     lspDidSave(tab.path);

@@ -34,7 +34,7 @@ pub struct Manifest {
     /// Script principal, relatif au dossier de l'extension.
     #[serde(default = "default_main")]
     pub main: String,
-    /// `editor`, `fs`, `terminal`, `events` ; commandes et notifications sont toujours permises.
+    /// `editor`, `fs`, `terminal`, `events`, `browser` (pages web natives, http et https) ; commandes et notifications sont toujours permises.
     #[serde(default)]
     pub permissions: Vec<String>,
     /// Panneau affiché dans la vue Extensions (l'extension y dessine son interface).

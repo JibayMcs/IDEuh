@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api";
+import { closeWebPage, listWebPages, openWebPage, toggleWebPage, webPage } from "../browser";
 import { openDocument } from "../documents";
 import { projectFiles } from "../explorer";
 import { addTerminal } from "../project";
@@ -56,6 +57,18 @@ const PERMISSION: Record<string, string | undefined> = {
   "fs.listFiles": "fs",
   "terminal.run": "terminal",
   "events.subscribe": "events",
+  "browser.open": "browser",
+  "browser.toggle": "browser",
+  "browser.close": "browser",
+  "browser.list": "browser",
+};
+
+/** Page web native ouverte par chaque extension (une extension n'agit que sur les siennes). */
+const webOwners = new Map<string, string>();
+const ownPage = (plugin: string, page: unknown) => {
+  const id = String(page);
+  if (!webPage(id) || webOwners.get(id) !== plugin) throw new Error(`page web inconnue : ${id}`);
+  return id;
 };
 
 /** Liste les extensions et charge le code de celles qui sont actives. */
@@ -100,7 +113,7 @@ async function dispatch(id: string, method: string, args: unknown[]): Promise<un
     throw new Error(`permission « ${needed} » absente du manifeste (${method})`);
   const path = () => {
     const tab = activeTab();
-    return tab && tab.kind !== "graph" ? tab.path : null;
+    return tab && tab.kind !== "graph" && tab.kind !== "web" ? tab.path : null;
   };
   switch (method) {
     case "notify":
@@ -136,6 +149,28 @@ async function dispatch(id: string, method: string, args: unknown[]): Promise<un
       addTerminal({ cwd: root, title: String(args[1] ?? plugin?.manifest?.name ?? id), shellCommand: String(args[0]) });
       return showView("terminal");
     }
+    case "browser.open": {
+      const url = String(args[0]);
+      // Seules les adresses http(s) complètes : pas de schéma implicite pour une extension.
+      if (!/^https?:\/\//i.test(url)) throw new Error(`adresse http ou https attendue : ${url}`);
+      const options = (args[1] ?? {}) as { placement?: unknown; title?: unknown };
+      if (options.placement !== undefined && options.placement !== "tab" && options.placement !== "panel")
+        throw new Error(`placement inconnu : ${String(options.placement)} (« tab » ou « panel »)`);
+      const page = openWebPage(url, {
+        placement: options.placement,
+        title: typeof options.title === "string" ? options.title : undefined,
+      });
+      webOwners.set(page, id);
+      return page;
+    }
+    case "browser.toggle":
+      return toggleWebPage(ownPage(id, args[0]));
+    case "browser.close":
+      closeWebPage(ownPage(id, args[0]));
+      webOwners.delete(String(args[0]));
+      return;
+    case "browser.list":
+      return listWebPages().filter((p) => webOwners.get(p.id) === id);
     case "events.subscribe":
       subscriptions.set(id, new Set([...(subscriptions.get(id) ?? []), String(args[0])]));
       return;

@@ -15,7 +15,8 @@ export type ViewId =
   | "search"
   | "debug"
   | "extensions"
-  | "node";
+  | "node"
+  | "web";
 export const VIEWS: ViewId[] = [
   "files",
   "changes",
@@ -28,11 +29,17 @@ export const VIEWS: ViewId[] = [
   "debug",
   "extensions",
   "node",
+  "web",
 ];
 /** Zone d'arrivée des panneaux ajoutés depuis l'enregistrement d'une disposition (en bas sinon). */
-const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = { tasks: "right", extensions: "right", node: "left" };
+const NEW_VIEW_ZONE: Partial<Record<ViewId, ZoneId>> = {
+  tasks: "right",
+  extensions: "right",
+  node: "left",
+  web: "right",
+};
 /** Panneaux qui arrivent masqués : le détail d'un nœud ne s'affiche là qu'une fois ancré. */
-const NEW_VIEW_HIDDEN: ViewId[] = ["node"];
+const NEW_VIEW_HIDDEN: ViewId[] = ["node", "web"];
 /** Parmi eux, ceux qui se placent en tête de leur zone (les autres à la fin). */
 const NEW_VIEW_FIRST: ViewId[] = ["tasks"];
 export const SHOW_KEY = { left: "showLeft", right: "showRight", bottom: "showBottom" } as const;
@@ -68,10 +75,10 @@ export const defaultLayout = (): Layout => ({
   showCenter: true,
   zones: {
     left: ["files", "changes", "search", "node"],
-    right: ["tasks", "claude", "extensions"],
+    right: ["tasks", "claude", "extensions", "web"],
     bottom: ["terminal", "debug", "problems", "history"],
   },
-  hidden: { node: true },
+  hidden: { node: true, web: true },
   collapsed: { problems: true, history: true, search: true, debug: true, extensions: true },
   weights: { files: 2, changes: 1, tasks: 2, claude: 3 },
   conversationsHeight: 180,
