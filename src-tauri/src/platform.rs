@@ -33,6 +33,69 @@ pub fn new_group(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Limite de mémoire des vérifications (réglage `tasks.memory_max`, vide = aucune).
+static MEMORY_MAX: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Enregistre la limite de mémoire courante (au chargement et à chaque changement des réglages).
+pub fn set_memory_max(value: &str) {
+    *MEMORY_MAX.lock().unwrap() = value.trim().to_string();
+}
+
+pub fn memory_max() -> String {
+    MEMORY_MAX.lock().unwrap().clone()
+}
+
+/// `systemd-run --user --scope` est-il utilisable ? (Linux seulement ; résultat mémorisé.)
+pub fn memory_scope_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OK.get_or_init(|| {
+            Command::new("systemd-run")
+                .args(["--user", "--scope", "--quiet", "-p", "MemoryMax=infinity", "true"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Enveloppe la commande dans un scope systemd limité à `max` de mémoire (« 8G »), sans swap.
+/// Rendue telle quelle si `max` est vide ou si systemd n'est pas utilisable (autre système,
+/// pas de session utilisateur) : la limite est une option, jamais un échec.
+pub fn with_memory_limit(cmd: Command, max: &str) -> Command {
+    let max = max.trim();
+    if max.is_empty() || !memory_scope_available() {
+        return cmd;
+    }
+    let mut wrapped = Command::new("systemd-run");
+    wrapped.args([
+        "--user",
+        "--scope",
+        "--quiet",
+        "-p",
+        &format!("MemoryMax={max}"),
+        "-p",
+        "MemorySwapMax=0",
+        "--",
+    ]);
+    wrapped.arg(cmd.get_program()).args(cmd.get_args());
+    if let Some(dir) = cmd.get_current_dir() {
+        wrapped.current_dir(dir);
+    }
+    for (k, v) in cmd.get_envs() {
+        match v {
+            Some(v) => wrapped.env(k, v),
+            None => wrapped.env_remove(k),
+        };
+    }
+    wrapped
+}
+
 /// Le processus lancé devient chef d'un nouveau groupe de processus (`setpgid`), en gardant
 /// le terminal : serveurs de langage, débogueurs. Arrêté avec ses enfants par [`stop_group`].
 pub fn process_group(cmd: &mut Command) -> &mut Command {

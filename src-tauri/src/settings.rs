@@ -264,6 +264,9 @@ pub struct Tasks {
     pub build_dir_max_gb: u32,
     /// Chemin de Codex CLI, pour les agents sous Codex ou un modèle local ; vide = détection.
     pub codex_binary: String,
+    /// Limite de mémoire par nœud (« 8G ») : agent et vérifications dans un scope systemd
+    /// (Linux, `systemd-run --user`) ; vide = aucune.
+    pub memory_max: String,
 }
 
 impl Tasks {
@@ -294,6 +297,7 @@ impl Default for Tasks {
             shared_build_dir: true,
             build_dir_max_gb: 20,
             codex_binary: String::new(),
+            memory_max: String::new(),
         }
     }
 }
@@ -775,6 +779,9 @@ shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
 # Chemin de Codex CLI (assistants "codex" et "local"), vide = détection automatique
 codex_binary = {codex_binary}
+# Limite de mémoire par nœud, par exemple "8G" : l'agent et les vérifications tournent dans un
+# scope `systemd-run --user` (Linux, sans swap). Vide = aucune limite ; sans systemd, sans effet.
+memory_max = {memory_max}
 
 [notifications]
 # Alertes de bureau : graphe terminé (on_done), échec (on_error), action attendue de votre
@@ -884,6 +891,7 @@ disabled = [{plugins_disabled}]
         shared_build_dir = s.tasks.shared_build_dir,
         build_dir_max_gb = s.tasks.build_dir_max_gb,
         codex_binary = q(&s.tasks.codex_binary),
+        memory_max = q(&s.tasks.memory_max),
         plugins_disabled = list(&s.plugins.disabled),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
@@ -941,6 +949,7 @@ pub fn init(app: &AppHandle) -> SettingsState {
     if let Some(e) = error {
         eprintln!("{e}");
     }
+    crate::platform::set_memory_max(&settings.tasks.memory_max);
     let watcher = settings_path().ok().and_then(|path| watch(app, path).ok());
     SettingsState {
         current: RwLock::new(settings),
@@ -968,6 +977,7 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
                     let state = app.state::<SettingsState>();
                     let old = state.get();
                     if old != new {
+                        crate::platform::set_memory_max(&new.tasks.memory_max);
                         *state.current.write().unwrap() = new.clone();
                         crate::index::settings_changed(&app, &old, &new);
                         let _ = app.emit("settings:changed", new);
@@ -1024,6 +1034,7 @@ fn monospace_families(fc_list: &str) -> Vec<String> {
 #[tauri::command]
 pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
     write(&settings)?;
+    crate::platform::set_memory_max(&settings.tasks.memory_max);
     let old = state.get();
     *state.current.write().unwrap() = settings.clone();
     crate::index::settings_changed(&app, &old, &settings);

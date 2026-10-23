@@ -88,6 +88,7 @@ export interface Settings {
     buildDirMaxGb: number;
     /** Chemin de Codex CLI (agents sous Codex ou modèle local) ; vide = détection. */
     codexBinary: string;
+    memoryMax: string;
   };
   /** Alertes de bureau : terminé, échec, action attendue ; seulement sans le focus. */
   notifications: { desktop: boolean; onDone: boolean; onError: boolean; onAction: boolean; onlyUnfocused: boolean };
@@ -172,6 +173,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     sharedBuildDir: true,
     buildDirMaxGb: 20,
     codexBinary: "",
+    memoryMax: "",
   },
   notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
   files: { watchExclude: [] },

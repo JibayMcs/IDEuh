@@ -469,6 +469,7 @@ pub fn run_all(
         let finished = Run::new(&gate.name, Duration::from_secs(gate.timeout.max(1)))
             .cancel(cancel)
             .tee(live)
+            .memory_limited()
             .finish(cmd);
         let duration_ms = started.elapsed().as_millis() as u64;
         let result = match finished {
