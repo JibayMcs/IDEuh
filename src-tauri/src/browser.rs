@@ -107,10 +107,11 @@ pub fn parse_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-/// Navigation permise dans la vue : http(s), et `about:blank` (page vide). Tout le reste
-/// (`file:`, `javascript:`, schémas d'application) est bloqué.
+/// Navigation permise dans la vue : `about:blank` (page vide) et les adresses qu'accepte
+/// `parse_url` (http ou https, avec un hôte, sans identifiants). Tout le reste (`file:`,
+/// `javascript:`, schémas d'application) est bloqué.
 pub fn navigation_allowed(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
+    url.as_str() == "about:blank" || parse_url(url.as_str()).is_ok()
 }
 
 /// Ce qu'on fait d'une demande de nouvelle fenêtre d'une page (`window.open`, `target=_blank`).
@@ -673,6 +674,7 @@ mod tests {
             "ideuh://localhost/index.html",
             "tauri://localhost/",
             "mailto:a@b.c",
+            "https://user:mdp@example.com/",
         ] {
             assert!(!allowed(bad), "{bad}");
         }

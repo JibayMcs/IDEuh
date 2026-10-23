@@ -159,6 +159,9 @@ async function retirerAdresse(adresse) {
   const page = await pageOuverte(adresse);
   if (page) await ideuh.browser.close(page);
   await modifierAdresse(adresse, (adresses, i) => void adresses.splice(i, 1));
+  // La commande « afficher / masquer » ne doit pas rouvrir une adresse retirée.
+  const derniere = await lire(DERNIERE, null);
+  if (derniere?.url === adresse.url) await ideuh.storage.set(DERNIERE, null);
 }
 
 // Nouvel emplacement préféré ; la page ouverte y est déplacée (même vue, même session).
@@ -193,7 +196,10 @@ async function afficherMasquer() {
   if (!derniere) return ideuh.notify("Aucune page web ouverte depuis cette extension", "info");
   const page = await pageOuverte(derniere);
   if (page) return ideuh.browser.toggle(page);
-  await ouvrirAdresse(derniere);
+  // Fermée entre-temps : rouverte seulement si l'adresse est encore enregistrée.
+  const adresse = (await lire(ADRESSES, [])).find((a) => a.url === derniere.url);
+  if (!adresse) return ideuh.notify("Cette adresse n'est plus enregistrée", "info");
+  await ouvrirAdresse(adresse);
 }
 
 // Commandes « Page web : déplacer vers… » : la dernière page ouverte change d'emplacement.
@@ -203,6 +209,10 @@ async function deplacerDerniere(emplacement) {
   if (!page) return ideuh.notify("Aucune page web ouverte depuis cette extension", "info");
   await ideuh.browser.move(page, emplacement);
   await ideuh.storage.set(DERNIERE, { ...derniere, emplacement });
+  // L'emplacement préféré de l'adresse suit : « Ouvrir » la ramène là où elle a été déplacée.
+  await modifierAdresse(derniere, (adresses, i) => {
+    adresses[i] = { ...adresses[i], emplacement };
+  });
 }
 
 ideuh.commands.register({
