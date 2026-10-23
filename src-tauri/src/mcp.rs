@@ -784,12 +784,12 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                 .ok_or_else(|| Error::msg("action inconnue (stop, retry, reset, done, skip ou reject)"))?;
             let queued = crate::scheduler::node_action(root, id, &node()?, action)?;
             if queued {
-                crate::integration::spawn_worker(app.clone(), root.to_path_buf(), app.state::<SettingsState>().get());
+                crate::scheduler::start_integration(app, root, id, &node()?);
             }
             changed(app, root, id);
             Ok(json!(match (action, queued) {
                 (NodeAction::Done, true) => {
-                    "Nœud : done. Travail validé : son intégration est lancée dans le run.".to_string()
+                    "Nœud : done. Travail commité et mis dans la file d'intégration du run : le nœud est « integrating », puis « merged » une fois fusionné (ou « blocked » en cas de conflit), même graphe en pause.".to_string()
                 }
                 _ => format!("Nœud : {}.", action.as_str()),
             }))
