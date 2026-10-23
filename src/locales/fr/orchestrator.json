@@ -3,7 +3,7 @@
     "title": "Claude pilote l'orchestrateur",
     "runConfirm_one": "Claude veut lancer le graphe « {title} » ({count} nœud, {parallelism} en parallèle, agents : {model}, autonomie : {autonomy}). Les agents vont travailler et consommer du quota.",
     "runConfirm_other": "Claude veut lancer le graphe « {title} » ({count} nœuds, {parallelism} en parallèle, agents : {model}, autonomie : {autonomy}). Les agents vont travailler et consommer du quota.",
-    "mergeConfirm": "Claude veut fusionner le run {branch} dans {target}.",
+    "mergeConfirm": "Claude veut fusionner le run {branch} dans {target}. Un graphe en pause devra intégrer la nouvelle base à sa reprise.",
     "run": "Lancer",
     "merge": "Fusionner",
     "refuse": "Refuser"

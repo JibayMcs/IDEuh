@@ -3,7 +3,7 @@
     "title": "Claude drives the orchestrator",
     "runConfirm_one": "Claude wants to run the graph “{title}” ({count} node, {parallelism} in parallel, agents: {model}, autonomy: {autonomy}). The agents will work and use quota.",
     "runConfirm_other": "Claude wants to run the graph “{title}” ({count} nodes, {parallelism} in parallel, agents: {model}, autonomy: {autonomy}). The agents will work and use quota.",
-    "mergeConfirm": "Claude wants to merge the run {branch} into {target}.",
+    "mergeConfirm": "Claude wants to merge the run {branch} into {target}. A paused graph will have to integrate the new base when it resumes.",
     "run": "Run",
     "merge": "Merge",
     "refuse": "Refuse"
