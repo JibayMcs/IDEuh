@@ -147,6 +147,18 @@ pub fn settings_arg(name: &str, value: &serde_json::Value) -> String {
     }
 }
 
+/// Règles `permissions.deny` qui interdisent à Claude d'écrire dans les dossiers en lecture seule
+/// (`--add-dir` les ouvre en lecture, sans écriture : les règles ci-dessous la retirent). Chemins
+/// absolus, écrits `//chemin` comme le veut Claude Code.
+pub fn read_only_deny(dirs: &[String]) -> Vec<String> {
+    dirs.iter()
+        .flat_map(|d| {
+            let abs = d.trim_start_matches('/');
+            WRITE_TOOLS.iter().map(move |(tool, _)| format!("{tool}(//{abs}/**)"))
+        })
+        .collect()
+}
+
 /// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
 pub fn settings_value() -> Option<serde_json::Value> {
     let exe = std::env::current_exe().ok()?;
@@ -281,6 +293,15 @@ mod tests {
         assert!(denied_write(&input("Edit", "/wt/src/ui/page.ts"), deny).is_none());
         // Lecture : jamais refusée.
         assert!(denied_write(&input("Read", "/wt/package.json"), deny).is_none());
+    }
+
+    #[test]
+    fn read_only_dirs_refuse_writes_only() {
+        let rules = read_only_deny(&["/home/u/odasio".into()]);
+        assert_eq!(rules.len(), WRITE_TOOLS.len(), "{rules:?}");
+        assert!(rules.contains(&"Edit(//home/u/odasio/**)".to_string()), "{rules:?}");
+        assert!(rules.contains(&"Write(//home/u/odasio/**)".to_string()), "{rules:?}");
+        assert!(rules.iter().all(|r| !r.starts_with("Read(")), "{rules:?}");
     }
 
     #[test]

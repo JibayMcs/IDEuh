@@ -148,7 +148,15 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     // travail inchangé vaut toujours, les gates (parfois longues) ne repartent pas.
     let mut reuse = false;
     if !agent_started(&row, &task) {
-        ctx.set(&node.id, NodeState::Running, None)?;
+        // Codex n'a pas d'équivalent à `--add-dir` : les dossiers en lecture seule ne lui sont que
+        // rappelés dans sa consigne, le nœud le signale.
+        let codex_read_only = node.executor_in(&graph.config) != crate::orchestrator::Executor::Claude
+            && !crate::orchestrator::read_only_of(graph, &node.id)?.is_empty();
+        let warning = codex_read_only.then_some(
+            "Codex n'a pas d'équivalent à --add-dir : les dossiers en lecture seule ne figurent que dans \
+             sa consigne, et leur protection en écriture repose sur son bac à sable (absent en autonomie bypass).",
+        );
+        ctx.set(&node.id, NodeState::Running, warning)?;
         let mut prompt = first_prompt(graph, node);
         if let Some(i) = &instruction {
             prompt += &format!("\n\n## Consigne de l'utilisateur\n{}", i.trim());
@@ -1030,6 +1038,7 @@ mod tests {
                     .collect(),
                 acceptance: vec![],
                 checks: vec![],
+                read_only_paths: vec![],
                 risk: Risk::Low,
             },
             model: None,

@@ -281,6 +281,8 @@ export interface PlannedTask {
   locks: { pattern: string; mode: "exclusive" | "shared" }[];
   acceptance: string[];
   checks: string[];
+  /** Dossiers en lecture seule pour l'agent, en plus de ceux du graphe (absents : aucun). */
+  readOnlyPaths?: string[];
   risk: "low" | "medium" | "high";
 }
 
@@ -379,6 +381,8 @@ export interface GraphConfig {
   plannerExecutor: Executor;
   /** Escalade des agents (échelle de modèles des préférences). */
   escalate: boolean;
+  /** Dossiers en lecture seule pour tous les agents du graphe (absents : aucun). */
+  readOnlyPaths?: string[];
 }
 
 export interface Graph {

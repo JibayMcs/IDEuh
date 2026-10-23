@@ -7,10 +7,12 @@
 //! est dans planner.rs, l'enregistrement et l'édition des graphes dans store.rs.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{Error, Result};
+use crate::platform::Slash;
 use crate::tasks::Autonomy;
 
 pub(crate) mod planner;
@@ -116,6 +118,9 @@ pub struct PlannedTask {
     /// Commandes de vérification propres à la tâche (en plus des gates du projet).
     #[serde(default)]
     pub checks: Vec<String>,
+    /// Dossiers en lecture seule pour l'agent (absolus, ou `~/…`), en plus de ceux du graphe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_paths: Vec<String>,
     pub risk: Risk,
 }
 
@@ -154,6 +159,47 @@ fn valid_pattern(p: &str) -> bool {
         && !Path::new(p)
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+}
+
+/// Dossier en lecture seule tel qu'il est donné à l'agent : `~` développé, absolu, existant.
+pub fn resolve_read_only(path: &str) -> std::result::Result<PathBuf, String> {
+    let p = path.trim();
+    let dir = match p.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('/')) {
+        Some(rest) => dirs::home_dir()
+            .ok_or_else(|| format!("« {p} » : dossier personnel introuvable"))?
+            .join(rest.trim_start_matches('/')),
+        None => PathBuf::from(p),
+    };
+    if !dir.is_absolute() {
+        return Err(format!("« {p} » : chemin absolu attendu (ou ~/…)"));
+    }
+    if !dir.is_dir() {
+        return Err(format!("dossier en lecture seule introuvable : « {p} »"));
+    }
+    Ok(dir.components().collect())
+}
+
+/// Dossiers en lecture seule d'un agent : ceux du graphe, puis ceux du nœud, cumulés sans doublon
+/// et résolus. Erreur explicite pour un dossier absent.
+pub fn read_only_dirs(graph: &[String], node: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for p in graph.iter().chain(node).filter(|p| !p.trim().is_empty()) {
+        let dir = resolve_read_only(p).map_err(Error::msg)?.slash();
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    Ok(out)
+}
+
+/// Dossiers en lecture seule du nœud `node` d'un graphe (réglages du graphe compris).
+pub fn read_only_of(graph: &Graph, node: &str) -> Result<Vec<String>> {
+    let own = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == node)
+        .map_or(&[][..], |n| n.read_only_paths.as_slice());
+    read_only_dirs(&graph.config.read_only_paths, own)
 }
 
 /// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell,
@@ -198,6 +244,11 @@ pub fn validate(plan: &Plan, repos: &[String]) -> Vec<String> {
                     "{} : chemin invalide « {p} » (relatif au projet, sans ..)",
                     t.id
                 ));
+            }
+        }
+        for p in &t.read_only_paths {
+            if let Err(e) = resolve_read_only(p) {
+                errors.push(format!("{} : {e}", t.id));
             }
         }
     }
@@ -327,6 +378,9 @@ pub struct GraphConfig {
     pub planner_executor: Executor,
     /// Escalade des agents (échelle de modèles des préférences).
     pub escalate: bool,
+    /// Dossiers en lecture seule pour tous les agents du graphe (absolus, ou `~/…`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_paths: Vec<String>,
 }
 
 impl GraphConfig {
@@ -367,6 +421,7 @@ impl Default for GraphConfig {
             executor: Executor::Claude,
             planner_executor: Executor::Claude,
             escalate: false,
+            read_only_paths: vec![],
         }
     }
 }
@@ -596,6 +651,7 @@ pub(super) mod tests {
             }],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: Risk::Low,
         }
     }
@@ -697,5 +753,37 @@ pub(super) mod tests {
         a.repo = "docs".into();
         let errs = validate(&plan(vec![a]), &repos);
         assert!(errs.iter().any(|e| e.contains("dépôt inconnu « docs »")), "{errs:?}");
+    }
+
+    #[test]
+    fn read_only_paths_accumulate_and_expand() {
+        let base = std::env::temp_dir().join(format!("ideuh-ro-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        // Réglages du graphe puis du nœud, cumulés ; un doublon (avec une barre finale) ne compte qu'une fois.
+        let graph = vec![a.to_string_lossy().into_owned(), format!("{}/", a.display())];
+        let node = vec![b.to_string_lossy().into_owned(), "  ".into()];
+        assert_eq!(read_only_dirs(&graph, &node).unwrap(), vec![a.slash(), b.slash()]);
+        // `~` désigne le dossier personnel.
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(resolve_read_only("~").unwrap(), home);
+            assert_eq!(resolve_read_only("~/").unwrap(), home);
+        }
+        // Un dossier absent est refusé explicitement, comme un chemin relatif.
+        let missing = base.join("absent").to_string_lossy().into_owned();
+        let err = read_only_dirs(&[], &[missing]).unwrap_err().to_string();
+        assert!(err.contains("introuvable"), "{err}");
+        assert!(read_only_dirs(&["relatif".into()], &[]).is_err());
+        // La validation du plan le signale par nœud.
+        let mut t = task("t1", &[]);
+        t.read_only_paths = vec![base.join("absent").to_string_lossy().into_owned()];
+        let errs = validate(&plan(vec![t]), &root());
+        assert!(
+            errs.iter()
+                .any(|e| e.starts_with("t1 : dossier en lecture seule introuvable")),
+            "{errs:?}"
+        );
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

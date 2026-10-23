@@ -21,7 +21,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
 use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
-use crate::orchestrator::{GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, save_graph, validate};
+use crate::orchestrator::{
+    GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, save_graph, validate,
+};
 use crate::platform::Slash;
 use crate::scheduler::NodeAction;
 use crate::settings::SettingsState;
@@ -169,6 +171,10 @@ repris tant que leur fichier de verrou est identique.
 worktree (`DB_DATABASE = \"app_wt_{{slug}}\"`), sinon les agents en parallèle se marchent dessus.
 - `.ideuh/run.toml` : configurations d'exécution de l'utilisateur ([[config]] name, command, cwd, \
 env) ; sans rapport avec les graphes.
+Dossiers en lecture seule (`readOnlyPaths`, dans config ou sur un nœud, cumulés) : code d'un autre \
+projet, documentation, qu'un agent doit consulter sans jamais le modifier (par exemple l'audit d'un \
+projet voisin). Chemins absolus ou `~/…`, existants (un dossier absent est refusé). Les agents \
+Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, le nœud le signale.
 Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
 des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
 bloque le nœud au lieu d'envoyer l'agent en réparation.",
@@ -199,7 +205,8 @@ fn node_schema() -> Value {
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
             "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },
             "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
-            "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." }
+            "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." },
+            "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que l'agent du nœud peut lire mais jamais modifier, en plus de ceux du graphe (config.readOnlyPaths) : code d'un autre projet, documentation. Un dossier absent est refusé." }
         },
         "required": ["id"]
     })
@@ -217,7 +224,8 @@ fn config_schema() -> Value {
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
             "plannerExecutor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
-            "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." }
+            "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
+            "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
     })
 }
@@ -975,6 +983,7 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
                 "plannerModel",
                 "plannerExecutor",
                 "escalate",
+                "readOnlyPaths",
             ]
             .contains(&k.as_str())
             {
@@ -982,7 +991,9 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
             }
         }
     }
-    serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))
+    let config: GraphConfig = serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))?;
+    read_only_dirs(&config.read_only_paths, &[])?;
+    Ok(config)
 }
 
 fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
@@ -1606,6 +1617,26 @@ mod tests {
         assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());
         assert!(node_schema()["properties"]["executor"].is_object());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_only_paths_are_checked_and_expanded() {
+        let base = std::env::temp_dir().join(format!("ideuh-mcp-ro-{}", uuid::Uuid::new_v4()));
+        let dir = base.join("odasio");
+        std::fs::create_dir_all(&dir).unwrap();
+        let patch = json!({ "readOnlyPaths": [dir.to_string_lossy(), format!("{}/", dir.display())] });
+        let config = merged_config(&GraphConfig::default(), &patch).unwrap();
+        // Les valeurs sont gardées telles quelles ; le dossier réel, lui, n'apparaît qu'une fois.
+        assert_eq!(config.read_only_paths.len(), 2);
+        assert_eq!(read_only_dirs(&config.read_only_paths, &[]).unwrap(), vec![dir.slash()]);
+        // Un dossier absent est refusé avec son nom.
+        let missing = base.join("absent").to_string_lossy().into_owned();
+        let err = merged_config(&GraphConfig::default(), &json!({ "readOnlyPaths": [missing] })).unwrap_err();
+        assert!(err.to_string().contains("introuvable"), "{err}");
+        // Présent dans le schéma du graphe et du nœud, pour que les clés soient acceptées.
+        assert!(config_schema()["properties"]["readOnlyPaths"].is_object());
+        assert!(node_schema()["properties"]["readOnlyPaths"].is_object());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

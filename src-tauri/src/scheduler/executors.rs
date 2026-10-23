@@ -266,9 +266,10 @@ pub(super) fn command(
         Some(r) => Some(r.effort.trim().to_string()).filter(|e| !e.is_empty()),
         None => own.map(|e| e.trim().to_string()),
     };
+    let read_only = crate::orchestrator::read_only_of(graph, node)?;
     let mut cmd = match row.executor {
         Executor::Claude => {
-            let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true)?;
+            let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true, &read_only)?;
             crate::conversations::claude_program(&ctx.settings.claude.binary)?;
             let mut cmd = crate::claude_cli::claude_command(&ctx.settings.claude.binary, cwd);
             cmd.arg("-p");
@@ -328,7 +329,7 @@ pub(super) fn command(
             if resume.is_some() {
                 cmd.arg(prompt);
             } else {
-                let system = crate::tasks::agent_system_prompt(row, task, shared.as_deref(), extra);
+                let system = crate::tasks::agent_system_prompt(row, task, shared.as_deref(), extra, &read_only);
                 cmd.arg(format!("{system}\n\n---\n\n{prompt}"));
             }
             cmd

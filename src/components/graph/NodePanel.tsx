@@ -392,6 +392,15 @@ export default function NodePanel(props: {
                 <Chips items={n().paths} mono />
               </Section>
             </Show>
+            <Show when={n().readOnlyPaths?.length}>
+              <Section
+                id="readOnlyPaths"
+                title={t("orchestrator.detail.readOnlyPaths")}
+                count={n().readOnlyPaths?.length ?? 0}
+              >
+                <Chips items={n().readOnlyPaths ?? []} mono />
+              </Section>
+            </Show>
             <Show when={n().locks.length}>
               <Section id="locks" title={t("orchestrator.detail.locks")} count={n().locks.length}>
                 <div class="np-chips">
