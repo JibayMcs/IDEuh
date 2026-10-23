@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
-use crate::orchestrator::{GraphConfig, NodeEdit, PlannedTask, load_graph, save_graph, validate};
+use crate::orchestrator::{GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, save_graph, validate};
 use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
 use crate::scheduler::NodeAction;
@@ -128,7 +128,10 @@ Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
 Un nœud se modifie tant qu'il n'a pas démarré (graphe en brouillon, ou en pause pour ses nœuds \
-en attente). Modèles et coût : chaque nœud tourne sous l'assistant du graphe (config.executor : \
+en attente). Sur un nœud démarré mais arrêté (graphe en pause, nœud ni running, verifying, \
+repairing, integrating ni merged), seuls `model`, `effort` et `tier` changent, pour son prochain \
+démarrage (retry ou reprise, session conservée) ; le reste (goal, checks, paths, depends…) est \
+ignoré et signalé dans `warnings`, et un paramètre ou un champ inconnu est refusé. Modèles et coût : chaque nœud tourne sous l'assistant du graphe (config.executor : \
 claude, codex ou local) ou le sien (`executor`). Quand le graphe escalade (config.escalate, \
 d'office pour les nouveaux graphes), laisse `model` vide : le nœud démarre au premier palier de \
 l'échelle de son assistant (project_config_get > assistants.ladders : modèle et effort de \
@@ -255,7 +258,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_update_nodes",
-            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Seuls les nœuds pas encore démarrés se modifient. Renvoie le graphe et les problèmes du plan.",
+            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il ne tourne pas (ni running, verifying, repairing, integrating, merged), et servent à son prochain démarrage (retry, reprise) avec sa session ; les autres champs sont ignorés et listés dans `warnings`. Renvoie `warnings`, le graphe et les problèmes du plan.",
             json!({
                 "graphId": graph_id,
                 "upsert": { "type": "array", "items": node_schema() },
@@ -265,7 +268,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_update",
-            "Change le titre, l'objectif ou les réglages d'exécution d'un graphe.",
+            "Change le titre, l'objectif ou les réglages d'exécution d'un graphe. Renvoie `warnings` (par exemple agentModel ou executor changé alors que l'escalade est active : sans effet sur les nœuds sans model propre) et le graphe.",
             json!({
                 "graphId": graph_id,
                 "title": { "type": "string" },
@@ -682,6 +685,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     let root = crate::guard::check(app, &call.root)?;
     let root = root.as_path();
     let a = &call.args;
+    check_tool_args(&call.tool, a)?;
     let graph = || a["graphId"].as_i64().ok_or_else(|| Error::msg("graphId manquant"));
     let node = || {
         a["nodeId"]
@@ -697,15 +701,15 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let id = graph()?;
             let upsert = a["upsert"].as_array().cloned().unwrap_or_default();
             let remove: Vec<String> = serde_json::from_value(a["remove"].clone()).unwrap_or_default();
-            update_nodes(root, id, &upsert, &remove)?;
+            let warnings = update_nodes(root, id, &upsert, &remove)?;
             changed(app, root, id);
-            view(root, id)
+            with_warnings(view(root, id)?, warnings)
         }
         "graph_update" => {
             let id = graph()?;
-            update(root, id, a)?;
+            let warnings = update(root, id, a)?;
             changed(app, root, id);
-            view(root, id)
+            with_warnings(view(root, id)?, warnings)
         }
         "graph_run" => run(app, root, graph()?),
         "graph_pause" => {
@@ -901,8 +905,50 @@ fn prune(v: Value) -> Value {
     }
 }
 
+/// Refuse les clés de `given` absentes de `schema` (propriétés déclarées), en citant celles
+/// attendues. `project` est retiré des outils par le serveur avant l'appel, mais reste permis.
+fn check_keys(given: &Value, schema: &Value, kind: &str, target: &str) -> Result<()> {
+    let (Some(given), Some(props)) = (given.as_object(), schema["properties"].as_object()) else {
+        return Ok(());
+    };
+    let unknown: Vec<String> = given
+        .keys()
+        .filter(|k| k.as_str() != "project" && !props.contains_key(*k))
+        .map(|k| format!("« {k} »"))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let expected: Vec<&str> = props.keys().map(String::as_str).filter(|k| *k != "project").collect();
+    Err(Error::msg(format!(
+        "{kind} inconnu {} pour {target} ; attendus : {}",
+        unknown.join(", "),
+        expected.join(", ")
+    )))
+}
+
+/// Paramètres de premier niveau d'un outil, vérifiés sur son schéma déclaré.
+fn check_tool_args(tool: &str, args: &Value) -> Result<()> {
+    let list = tools();
+    match list.as_array().and_then(|l| l.iter().find(|t| t["name"] == tool)) {
+        Some(t) => check_keys(args, &t["inputSchema"], "paramètre", tool),
+        None => Ok(()),
+    }
+}
+
+/// Réponse d'un outil de modification : `warnings` en tête (vide si rien n'a été ignoré).
+fn with_warnings(view: Value, warnings: Vec<String>) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    out.insert("warnings".into(), json!(warnings));
+    if let Value::Object(o) = view {
+        out.extend(o);
+    }
+    Ok(Value::Object(out))
+}
+
 /// Réglages : ceux donnés remplacent les actuels.
 fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
+    check_keys(patch, &config_schema(), "réglage", "config")?;
     let mut v = serde_json::to_value(current)?;
     if let (Some(base), Some(patch)) = (v.as_object_mut(), patch.as_object()) {
         for (k, val) in patch {
@@ -943,7 +989,7 @@ fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
 
 /// Ajouts, modifications partielles et suppressions de nœuds, enregistrés comme depuis
 /// l'éditeur (mêmes règles : seuls les nœuds pas encore démarrés changent).
-fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Result<()> {
+fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Result<Vec<String>> {
     let graph = load_graph(&open_db(root)?, id)?;
     let mut edits: Vec<NodeEdit> = graph
         .nodes
@@ -963,6 +1009,7 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
         }
     }
     for patch in upsert {
+        check_keys(patch, &node_schema(), "champ", "un nœud")?;
         let Some(node_id) = patch["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(Error::msg("nœud sans identifiant (`id`)"));
         };
@@ -998,11 +1045,13 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
             }),
         }
     }
-    save_graph(root, id, &edits)?;
-    Ok(())
+    let saved = save_graph(root, id, &edits)?;
+    Ok(saved.warnings.iter().map(NodeWarning::message).collect())
 }
 
-fn update(root: &Path, id: i64, a: &Value) -> Result<()> {
+/// Titre, objectif et réglages ; renvoie ce qui n'aura pas l'effet attendu.
+fn update(root: &Path, id: i64, a: &Value) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
     let graph = load_graph(&open_db(root)?, id)?;
     if a["title"].is_string() || a["objective"].is_string() {
         if !graph.status.is_editable() {
@@ -1016,9 +1065,19 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<()> {
         )?;
     }
     if a["config"].is_object() {
-        store::set_config(root, id, &merged_config(&graph.config, &a["config"])?)?;
+        let config = merged_config(&graph.config, &a["config"])?;
+        if config.escalate
+            && (config.agent_model != graph.config.agent_model || config.executor != graph.config.executor)
+            && graph.nodes.iter().any(|n| n.model.is_none() && n.kind.uses_repo())
+        {
+            warnings.push(
+                "escalade active : agentModel n'est utilisé que si l'escalade est coupée ; fixez model ou tier sur les nœuds"
+                    .to_string(),
+            );
+        }
+        store::set_config(root, id, &config)?;
     }
-    Ok(())
+    Ok(warnings)
 }
 
 /// Configuration du projet pour les graphes (project_config_get).
@@ -1304,6 +1363,124 @@ mod tests {
         // Nœud nouveau sans titre : erreur lisible.
         let err = update_nodes(&root, id, &[json!({ "id": "t9" })], &[]).unwrap_err();
         assert!(err.to_string().contains("« t9 »"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unknown_parameters_and_keys_are_refused() {
+        let err = check_tool_args("graph_update_nodes", &json!({ "graphId": 1, "nodes": [] })).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "paramètre inconnu « nodes » pour graph_update_nodes ; attendus : graphId, upsert, remove"
+        );
+        check_tool_args(
+            "graph_update_nodes",
+            &json!({ "graphId": 1, "upsert": [], "project": "p" }),
+        )
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-strict-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        let err = update_nodes(&root, id, &[json!({ "id": "t1", "title": "A", "gaol": "x" })], &[]).unwrap_err();
+        assert!(
+            err.to_string().contains("« gaol »") && err.to_string().contains("goal"),
+            "{err}"
+        );
+        let err = merged_config(&GraphConfig::default(), &json!({ "model": "opus" })).unwrap_err();
+        assert!(
+            err.to_string().contains("« model »") && err.to_string().contains("agentModel"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Graphe en pause dont le nœud t1 est dans l'état donné.
+    fn paused_with_node(state: &str) -> (PathBuf, i64) {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-stopped-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        update_nodes(
+            &root,
+            id,
+            &[json!({ "id": "t1", "title": "Faire", "goal": "faire" })],
+            &[],
+        )
+        .unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'paused' WHERE id = ?1", [id])
+            .unwrap();
+        db.execute("UPDATE graph_nodes SET state = ?1 WHERE node_id = 't1'", [state])
+            .unwrap();
+        (root, id)
+    }
+
+    #[test]
+    fn stopped_node_takes_model_effort_and_tier_but_not_goal() {
+        let (root, id) = paused_with_node("blocked");
+        let warnings = update_nodes(
+            &root,
+            id,
+            &[json!({ "id": "t1", "model": "opus", "effort": "high", "tier": 1, "goal": "autre chose" })],
+            &[],
+        )
+        .unwrap();
+        let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        let t1 = &g.nodes[0];
+        assert_eq!(
+            (t1.model.as_deref(), t1.effort.as_deref(), t1.tier, t1.goal.as_str()),
+            (Some("opus"), Some("high"), Some(1), "faire")
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("« t1 »") && warnings[0].contains("goal"),
+            "{warnings:?}"
+        );
+        assert!(warnings[0].starts_with("« t1 » : goal ignoré"), "{warnings:?}");
+        // Sans changement de contenu : aucun avertissement.
+        assert!(
+            update_nodes(&root, id, &[json!({ "id": "t1", "tier": 0 })], &[])
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn running_node_ignores_everything_with_a_warning() {
+        let (root, id) = paused_with_node("running");
+        let warnings = update_nodes(&root, id, &[json!({ "id": "t1", "model": "opus" })], &[]).unwrap();
+        let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(g.nodes[0].model, None);
+        assert!(
+            warnings[0].contains("model") && warnings[0].contains("en cours"),
+            "{warnings:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn agent_model_with_escalation_warns() {
+        let (root, id) = paused_with_node("pending");
+        let warnings = update(
+            &root,
+            id,
+            &json!({ "config": { "escalate": true, "agentModel": "opus" } }),
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("escalade active"), "{warnings:?}");
+        // Réglage appliqué malgré l'avertissement ; un changement sans rapport n'en produit pas.
+        let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(g.config.agent_model, "opus");
+        assert!(
+            update(&root, id, &json!({ "config": { "parallelism": 3 } }))
+                .unwrap()
+                .is_empty()
+        );
+        let v = with_warnings(view(&root, id).unwrap(), warnings).unwrap();
+        assert_eq!(v.as_object().unwrap().keys().next().unwrap(), "warnings");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
