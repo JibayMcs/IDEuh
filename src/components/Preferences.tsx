@@ -817,6 +817,15 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("tasks", "buildDirMaxGb", num(e.currentTarget.value, 20))}
                 />
               </Row>
+              <Row label={t("prefs.tasks.loopThreshold")} hint={t("prefs.tasks.loopThresholdHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  max="20"
+                  value={draft.tasks.loopThreshold}
+                  onInput={(e) => setDraft("tasks", "loopThreshold", num(e.currentTarget.value, 3))}
+                />
+              </Row>
               <Show when={state.project}>
                 <div class="pref-block">
                   <button
