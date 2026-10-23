@@ -111,10 +111,19 @@ fn wrap_in_scope(cmd: &Command, max: &str) -> Command {
 /// Lance `cmd` avec la limite mémoire `max` (vide = aucune). Si le scope enveloppé ne démarre
 /// pas, la commande est relancée sans enveloppe : la limite ne fait jamais échouer un lancement.
 /// Rend l'enfant et, dans ce cas de repli, l'avertissement à consigner.
-pub fn spawn_limited(cmd: &mut Command, max: &str) -> std::io::Result<(std::process::Child, Option<String>)> {
+///
+/// `std::process::Command` ne permet pas de relire ses entrées/sorties : `stdio` les pose à
+/// nouveau sur l'enveloppe `systemd-run` (le même réglage que celui déjà posé sur `cmd`), pour
+/// que l'enfant garde ses tubes. Dossier, variables et groupe de processus sont recopiés ici.
+pub fn spawn_limited(
+    cmd: &mut Command,
+    max: &str,
+    stdio: impl Fn(&mut Command),
+) -> std::io::Result<(std::process::Child, Option<String>)> {
     let max = max.trim();
     if !max.is_empty() && memory_scope_available(max) {
         let mut wrapped = wrap_in_scope(cmd, max);
+        stdio(&mut wrapped);
         new_group(&mut wrapped);
         match wrapped.spawn() {
             Ok(child) => return Ok((child, None)),
@@ -525,9 +534,40 @@ mod tests {
     #[test]
     fn spawn_limited_without_value_runs_the_command() {
         let mut cmd = Command::new("true");
-        let (mut child, warning) = spawn_limited(&mut cmd, "  ").unwrap();
+        let (mut child, warning) = spawn_limited(&mut cmd, "  ", |_| {}).unwrap();
         assert!(warning.is_none());
         assert!(child.wait().unwrap().success());
+    }
+
+    /// Lancement réel par le scope : la sortie capturée, le dossier et les variables arrivent.
+    /// Ignoré (avec un message) quand `systemd-run --user` n'accepte pas de scope ici.
+    #[test]
+    fn spawn_limited_through_the_scope_keeps_pipes_dir_and_env() {
+        use std::io::{Read, Write};
+        use std::process::Stdio;
+        if !memory_scope_available("1G") {
+            eprintln!("ignoré : systemd-run --user --scope indisponible sur ce système");
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let pipes = |c: &mut Command| {
+            c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        };
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "read l; echo out:$l:$ZZ_SCOPE:$(pwd -P); echo err >&2"])
+            .current_dir(&dir)
+            .env("ZZ_SCOPE", "ok");
+        pipes(&mut cmd);
+        let (mut child, warning) = spawn_limited(&mut cmd, "1G", pipes).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
+        child.stdin.take().unwrap().write_all(b"in\n").unwrap();
+        let (mut out, mut err) = (String::new(), String::new());
+        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert!(child.wait().unwrap().success());
+        let real = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(out.trim(), format!("out:in:ok:{}", real.display()));
+        assert_eq!(err.trim(), "err");
     }
 
     #[test]

@@ -266,24 +266,34 @@ fn conflicts_left(wt: &Path) -> Vec<String> {
     let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"], LOCAL_TIMEOUT).unwrap_or_default();
     let mut files: Vec<String> = unmerged.lines().map(str::to_string).collect();
     if files.is_empty() && git(wt, &["add", "-A"], LOCAL_TIMEOUT).is_ok() {
+        // Seuls les fichiers que la fusion apporte (du point de départ commun à MERGE_HEAD)
+        // peuvent porter un marqueur de conflit : un fichier sans rapport avec elle (exemple de
+        // conflit dans une documentation, fixture) ne doit jamais bloquer la tâche.
+        let touched = git(wt, &["diff", "-z", "--name-only", "HEAD...MERGE_HEAD"], LOCAL_TIMEOUT).unwrap_or_default();
+        let mut args = vec![
+            "grep",
+            "--cached",
+            "-l",
+            "-I",
+            "-E",
+            "-e",
+            "^<<<<<<< ",
+            "-e",
+            "^>>>>>>> ",
+            "--",
+        ];
+        // Chemins littéraux d'office (GIT_LITERAL_PATHSPECS posé par `git_cmd`).
+        let specs: Vec<String> = touched
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_string)
+            .collect();
+        args.extend(specs.iter().map(String::as_str));
         // `git grep` sort en erreur quand rien ne correspond : aucun marqueur.
-        let marked = git(
-            wt,
-            &[
-                "grep",
-                "--cached",
-                "-l",
-                "-I",
-                "-E",
-                "-e",
-                "^<<<<<<< ",
-                "-e",
-                "^>>>>>>> ",
-            ],
-            LOCAL_TIMEOUT,
-        )
-        .unwrap_or_default();
-        files.extend(marked.lines().map(str::to_string));
+        if !specs.is_empty() {
+            let marked = git(wt, &args, LOCAL_TIMEOUT).unwrap_or_default();
+            files.extend(marked.lines().map(str::to_string));
+        }
     }
     files
 }

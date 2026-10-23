@@ -2,8 +2,10 @@
 //! de l'interface (onglet de l'éditeur ou panneau latéral). Contrairement à une iframe, elle
 //! n'est soumise ni à `X-Frame-Options` ni à l'isolation des extensions.
 //!
-//! Sécurité : la page est distante, donc hors de toute capacité Tauri (voir
-//! capabilities/default.json : aucune entrée `remote`, ses commandes IPC sont refusées).
+//! Sécurité : la page est distante, donc hors de toute capacité Tauri. Dans Tauri 2, une origine
+//! distante (http/https) n'accède à l'IPC que si une capacité la déclare dans `remote.urls` :
+//! aucune capacité du dossier capabilities n'a d'entrée `remote` (gardé par un test de
+//! `src/lib/browser.test.ts`), ses commandes IPC sont donc refusées.
 //! Seules les adresses http et https sont chargées, au départ comme en navigation. Les
 //! cookies vivent dans un dossier de données propre (`web-pages`), séparé de l'interface.
 //!
@@ -13,7 +15,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tauri::webview::{PageLoadEvent, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
 
 use crate::error::{Error, Result};
@@ -62,6 +64,24 @@ pub fn parse_url(raw: &str) -> Result<Url> {
         return Err(Error::msg("adresse avec identifiants refusée"));
     }
     Ok(url)
+}
+
+/// Ce qu'on fait d'une demande de nouvelle fenêtre d'une page (`window.open`, `target=_blank`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum NewWindow {
+    /// Adresse http(s) : ouverte dans le navigateur du système.
+    System(String),
+    /// Tout le reste (schéma interne, `javascript:`, `file:`…) : refusé.
+    Deny,
+}
+
+/// Décision pour une nouvelle fenêtre : jamais une fenêtre d'IDEuh, qui échapperait au filtre
+/// de navigation de la vue.
+pub fn new_window_decision(url: &Url) -> NewWindow {
+    match parse_url(url.as_str()) {
+        Ok(url) => NewWindow::System(url.to_string()),
+        Err(_) => NewWindow::Deny,
+    }
 }
 
 /// Identifiant d'une page : lettres, chiffres, `-` et `_` (il entre dans le nom de la vue).
@@ -170,6 +190,13 @@ pub fn web_open(
                 );
             }
             ok
+        })
+        // Une page ne peut ouvrir aucune fenêtre : http(s) part dans le navigateur du système.
+        .on_new_window(|url, _| {
+            if let NewWindow::System(link) = new_window_decision(&url) {
+                let _ = crate::fs::open_url(link);
+            }
+            NewWindowResponse::Deny
         })
         .on_page_load(move |_, payload| {
             emit(
@@ -291,6 +318,27 @@ mod tests {
             "mailto:a@b.c",
         ] {
             assert!(parse_url(bad).is_err(), "{bad} devrait être refusée");
+        }
+    }
+
+    #[test]
+    fn new_windows_open_in_the_system_browser_or_are_denied() {
+        let decide = |raw: &str| new_window_decision(&Url::parse(raw).unwrap());
+        assert_eq!(
+            decide("https://example.com/a?b=1"),
+            NewWindow::System("https://example.com/a?b=1".into())
+        );
+        assert!(matches!(decide("http://localhost:3000/"), NewWindow::System(_)));
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "about:blank",
+            "ideuh://localhost/index.html",
+            "mailto:a@b.c",
+            "https://user:pw@example.com/",
+        ] {
+            assert_eq!(decide(bad), NewWindow::Deny, "{bad}");
         }
     }
 

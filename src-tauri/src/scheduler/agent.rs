@@ -464,8 +464,13 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     // Groupe propre (setsid) : il sera tué d'un coup. Le scope mémoire enveloppe la commande,
     // et le groupe s'applique à systemd-run comme à la commande.
     crate::platform::new_group(&mut cmd);
-    let (mut child, limit_warning) = crate::platform::spawn_limited(&mut cmd, &ctx.settings.tasks.memory_max)
-        .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
+    let (mut child, limit_warning) = crate::platform::spawn_limited(&mut cmd, &ctx.settings.tasks.memory_max, |c| {
+        // Mêmes tubes que ceux posés par `executors::command`.
+        c.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+    })
+    .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
     if let Some(warning) = limit_warning {
         ctx.activity(node, warning);
     }

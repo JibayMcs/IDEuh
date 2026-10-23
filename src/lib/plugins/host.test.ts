@@ -33,6 +33,21 @@ describe("API browser des extensions", () => {
     await expect(dispatch("p2", "browser.toggle", [page])).rejects.toThrow("page web inconnue");
   });
 
+  it("le panneau web appartient à l'extension qui l'occupe", async () => {
+    const panel = (await dispatch("p1", "browser.open", ["https://example.test/", { placement: "panel" }])) as string;
+    await expect(dispatch("p2", "browser.open", ["https://autre.test/", { placement: "panel" }])).rejects.toThrow(
+      "panneau web est occupé",
+    );
+    await expect(dispatch("p2", "browser.close", [panel])).rejects.toThrow("page web inconnue");
+    await expect(dispatch("p2", "browser.toggle", [panel])).rejects.toThrow("page web inconnue");
+    // Le propriétaire peut le rouvrir ; une fois fermé, une autre extension peut le prendre.
+    await dispatch("p1", "browser.open", ["https://example.test/b", { placement: "panel" }]);
+    await dispatch("p1", "browser.close", [panel]);
+    await expect(dispatch("p2", "browser.open", ["https://autre.test/", { placement: "panel" }])).resolves.toBe(panel);
+    expect(await dispatch("p1", "browser.list", [])).not.toContainEqual(expect.objectContaining({ id: panel }));
+    await dispatch("p2", "browser.close", [panel]);
+  });
+
   it("une page fermée depuis l'IDE disparaît aussi de la liste de son extension", async () => {
     const page = (await dispatch("p1", "browser.open", ["https://example.test/"])) as string;
     closeWebPage(page);
