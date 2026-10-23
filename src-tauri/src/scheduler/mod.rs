@@ -1573,6 +1573,31 @@ mod tests {
     }
 
     #[test]
+    fn done_refuses_a_merge_left_in_conflict() {
+        let (root, id, task_id) = done_fixture("conflict");
+        let db = open_db(&root).unwrap();
+        let row = crate::tasks::find(&db, &task_id).unwrap();
+        let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        let wt = Path::new(&task.worktree);
+        // La même ligne modifiée sur main et dans la tâche, puis main fusionnée dans la tâche.
+        std::fs::write(root.join("a.txt"), "main").unwrap();
+        crate::git_cli::git(&root, &["commit", "-qam", "main"], lc).unwrap();
+        std::fs::write(wt.join("a.txt"), "tache").unwrap();
+        crate::git_cli::git(wt, &["commit", "-qam", "tache"], lc).unwrap();
+        assert!(crate::git_cli::git(wt, &["merge", "main"], lc).is_err());
+        let head = crate::git_cli::git(wt, &["rev-parse", "HEAD"], lc).unwrap();
+        // Conflit non résolu : refusé, rien n'est commité ni mis en file.
+        let err = node_action(&root, id, "a", NodeAction::Done).unwrap_err().to_string();
+        assert!(err.contains("a.txt") && err.contains("conflit"), "{err}");
+        assert_eq!(node_row(&root, id, "a").0, "blocked");
+        assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
+        assert_eq!(crate::git_cli::git(wt, &["rev-parse", "HEAD"], lc).unwrap(), head);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn done_with_missing_worktree_and_no_commit_is_merged() {
         let (root, id, task_id) = done_fixture("gone");
         let db = open_db(&root).unwrap();

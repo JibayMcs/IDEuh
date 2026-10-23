@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setSettingsStore } from "./settings";
+import { setSettingsStore, validMemoryMax } from "./settings";
 import { formatCost, formatDuration, formatTokens } from "./format";
+
+describe("limite de mémoire des Préférences", () => {
+  it("suit le format de systemd", () => {
+    for (const ok of ["", "8G", "512M", "1.5G", "100K", "2T", "50%", "12.5%", "100%"]) {
+      expect(validMemoryMax(ok), ok).toBe(true);
+    }
+    for (const bad of ["8", "8g", "8 G", "8GB", "G", "-1G", ".5G", "1.G", "101%", "%", "infinity"]) {
+      expect(validMemoryMax(bad), bad).toBe(false);
+    }
+  });
+});
 
 describe("formats des statistiques", () => {
   afterEach(() => setSettingsStore("appearance", "language", "fr"));

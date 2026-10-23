@@ -216,8 +216,12 @@ pub(crate) fn agent_options(
     }
     // Hooks d'état (travaille / attend) et, en mode auto, bac à sable de Claude Code.
     let mut extra = crate::hooks::settings_value().unwrap_or_else(|| serde_json::json!({}));
-    // Dossiers en lecture seule : ouverts à Claude sans qu'il puisse y écrire (règles d'écriture
-    // refusées, et bac à sable en lecture seule en mode auto).
+    // Dossiers en lecture seule : ouverts à Claude sans qu'il puisse y écrire (règle `Edit`
+    // refusée, et bac à sable en lecture seule en mode auto). Essai réel sous Linux, autonomie
+    // auto, avec sandbox.filesystem.allowRead et denyWrite sur le dossier et la règle Edit : la
+    // lecture passe ; `echo > fichier`, l'outil Write et `sed -i` sont refusés. Sous Windows
+    // natif, Claude Code n'a pas de bac à sable (« On native Windows, Claude Code runs commands
+    // unsandboxed ») : seule la règle Edit protège, pas les commandes (avertissement et consigne).
     if !read_only.is_empty() {
         for dir in read_only {
             args.extend(["--add-dir".to_string(), dir.clone()]);
@@ -272,7 +276,9 @@ pub(crate) fn agent_system_prompt(
             " Dossiers en lecture seule (tu peux les consulter, jamais les modifier) : {}.",
             read_only.join(", ")
         );
-        if row.autonomy != Autonomy::Auto {
+        if cfg!(windows) {
+            system += " Sous Windows, cette lecture seule n'est pas garantie pour tes commandes : respecte-la.";
+        } else if row.autonomy != Autonomy::Auto {
             system += " Hors autonomie « auto », cette lecture seule n'est pas garantie : respecte-la.";
         }
     }

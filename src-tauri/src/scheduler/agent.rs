@@ -148,7 +148,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     // travail inchangé vaut toujours, les gates (parfois longues) ne repartent pas.
     let mut reuse = false;
     if !agent_started(&row, &task) {
-        // Hors autonomie auto, la lecture seule n'est pas garantie : le nœud le signale.
+        // Hors autonomie auto (ou sous Windows), la lecture seule n'est pas garantie : le nœud le signale.
         let read_only = !crate::orchestrator::read_only_of(graph, &node.id)?.is_empty();
         let warning = read_only
             .then(|| crate::orchestrator::read_only_warning(graph.config.autonomy))

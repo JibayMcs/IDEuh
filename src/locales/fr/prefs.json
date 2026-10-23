@@ -143,6 +143,7 @@
     "memoryMax": "Limite de mémoire par nœud",
     "memoryMaxHint": "Plafond de mémoire de l'agent et des vérifications d'un nœud, par exemple 8G ou 512M (Linux avec systemd seulement, sans swap ; sans effet ailleurs). Vide = aucune limite.",
     "memoryMaxNone": "Aucune limite",
+    "memoryMaxInvalid": "Format invalide : un nombre suivi de K, M, G ou T (8G, 512M, 1.5G), ou un pourcentage de la mémoire (50%).",
     "loopThreshold": "Détection des boucles",
     "loopThresholdHint": "Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant de bloquer le nœud et de demander une décision (0 = jamais).",
     "codexBinary": "Codex CLI",

@@ -115,6 +115,18 @@ export const claudeOptions = (bypass = settings.security.bypassPermissions) => [
   ...(bypass ? settings.claude.bypassArgs : []),
 ];
 
+/**
+ * Limite de mémoire au format de systemd (miroir de `platform::memory_max_valid`) : vide, un
+ * nombre suivi de K, M, G ou T, ou un pourcentage de la mémoire (au plus 100 %).
+ */
+export function validMemoryMax(value: string): boolean {
+  const v = value.trim();
+  if (v === "") return true;
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(v);
+  if (percent) return parseFloat(percent[1]) <= 100;
+  return /^\d+(?:\.\d+)?[KMGT]$/.test(v);
+}
+
 export type AnalysisMode = "on-demand" | "auto" | "off";
 export type ReviewMode = "off" | "manual" | "advisory" | "blocking";
 
