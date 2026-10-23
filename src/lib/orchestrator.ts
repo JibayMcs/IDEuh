@@ -433,6 +433,8 @@ async function saveGraph(id: number) {
   try {
     const out = await api.graphSave(root, id, editable(data.graph.nodes));
     setGraphs(id, "errors", out.errors);
+    // Modifications ignorées (nœud déjà démarré) : affichées dans l'éditeur jusqu'à la suivante.
+    setGraphs(id, "warnings", out.warnings ?? []);
   } catch (e) {
     reportError(e);
     await loadGraph(id);

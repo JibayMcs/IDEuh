@@ -32,6 +32,10 @@
   "replanning": "The Planner is revising the graph…",
   "feedbackPlaceholder": "What's wrong with this plan (tasks to merge, to split, order, omissions…)",
   "invalid": "Invalid plan: replan before running anything.",
+  "warnings": {
+    "title": "Changes not applied:",
+    "line": "« {node} »: {fields} ignored: {reason}"
+  },
   "status": {
     "draft": "draft",
     "running": "running",

@@ -312,6 +312,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
     Ok(Planned {
         graph: load_graph(&db, id)?,
         errors,
+        warnings: vec![],
     })
 }
 
@@ -349,6 +350,7 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     Ok(Planned {
         graph: load_graph(&db, id)?,
         errors,
+        warnings: vec![],
     })
 }
 

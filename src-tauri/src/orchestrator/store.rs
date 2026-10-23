@@ -20,6 +20,64 @@ pub struct Planned {
     pub graph: Graph,
     /// Problèmes relevés par la validation (le graphe reste en brouillon, non exécutable).
     pub errors: Vec<String>,
+    /// Champs d'un enregistrement ignorés (nœud démarré), par nœud.
+    #[serde(default)]
+    pub warnings: Vec<NodeWarning>,
+}
+
+/// Champs d'un nœud que l'enregistrement a ignorés, et pourquoi.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeWarning {
+    pub node: String,
+    pub fields: Vec<String>,
+    pub reason: String,
+}
+
+impl NodeWarning {
+    pub fn message(&self) -> String {
+        format!(
+            "« {} » : {} ignoré : {}",
+            self.node,
+            self.fields.join(", "),
+            self.reason
+        )
+    }
+}
+
+/// États où l'agent du nœud tourne, attend la relecture ou la file d'intégration, ou où
+/// l'intégration est faite : plus rien ne se change (le réglage n'aurait pas d'effet).
+fn is_busy(state: NodeState) -> bool {
+    matches!(
+        state,
+        NodeState::Running
+            | NodeState::Verifying
+            | NodeState::Repairing
+            | NodeState::Reviewing
+            | NodeState::Queued
+            | NodeState::Integrating
+            | NodeState::Merged
+    )
+}
+
+/// Clés (hors `id`) dont la valeur diffère entre deux tâches.
+fn changed_keys(a: &PlannedTask, b: &PlannedTask) -> Vec<String> {
+    let (a, b) = (
+        serde_json::to_value(a).unwrap_or_default(),
+        serde_json::to_value(b).unwrap_or_default(),
+    );
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return vec![];
+    };
+    let mut keys: Vec<String> = a
+        .keys()
+        .chain(b.keys())
+        .filter(|k| k.as_str() != "id" && a.get(*k) != b.get(*k))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
@@ -218,7 +276,11 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
         } else {
             vec![]
         };
-        Ok(Planned { graph, errors })
+        Ok(Planned {
+            graph,
+            errors,
+            warnings: vec![],
+        })
     })
     .await
 }
@@ -292,8 +354,9 @@ pub struct NodeEdit {
 }
 
 /// Enregistre le graphe édité : brouillon modifiable en entier ; en pause, seuls les nœuds
-/// pas encore démarrés changent (les autres gardent leur contenu, seule leur position bouge).
-/// Renvoie le graphe et les problèmes du plan (validation en direct).
+/// pas encore démarrés changent. Les autres gardent leur contenu (leur position bouge, et
+/// model, effort et tier aussi tant qu'ils ne tournent pas) ; ce qui est ignoré est signalé
+/// par nœud dans `warnings`. Renvoie le graphe et les problèmes du plan (validation en direct).
 pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     let mut db = open_db(root)?;
     let graph = load_graph(&db, id)?;
@@ -310,6 +373,7 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
             n.title
         )));
     }
+    let mut warnings = Vec::new();
     let tx = db.transaction().map_err(sql)?;
     for n in &graph.nodes {
         if !kept.contains(n.id.as_str()) {
@@ -324,11 +388,76 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
         let model = e.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
         match current.get(e.task.id.as_str()) {
             Some(n) if locked(n) => {
-                tx.execute(
-                    "UPDATE graph_nodes SET position = ?1, x = ?2, y = ?3 WHERE graph_id = ?4 AND node_id = ?5",
-                    params![i as i64, e.x, e.y, id, e.task.id],
-                )
-                .map_err(sql)?;
+                // Un nœud démarré garde son contenu ; model, effort et tier se changent tant
+                // qu'il ne tourne pas (ils servent à son prochain démarrage). Un nœud relayé
+                // (escaladé) ne change plus : c'est son relais qui reprend la tâche.
+                let busy = is_busy(n.state);
+                let relayed = n.state == NodeState::Escalated;
+                let frozen = busy || relayed;
+                let new_model = model.map(str::to_string);
+                let tuning = [
+                    ("model", new_model != n.model),
+                    ("effort", e.task.effort != n.task.effort),
+                    ("tier", e.task.tier != n.task.tier),
+                ];
+                let mut ignored = changed_keys(&n.task, &e.task);
+                ignored.retain(|k| k != "effort" && k != "tier");
+                if e.executor.is_some() && e.executor != n.executor {
+                    ignored.push("executor".into());
+                }
+                let relay = graph
+                    .nodes
+                    .iter()
+                    .find(|r| r.climb.as_ref().is_some_and(|c| c.from == n.id))
+                    .map(|r| r.id.as_str());
+                let reason = match n.state {
+                    _ if relayed => format!(
+                        "le nœud a buté : son relais « {} » reprend la tâche, c'est lui qu'il faut modifier",
+                        relay.unwrap_or("du palier suivant")
+                    ),
+                    NodeState::Merged => "le nœud est intégré : rien ne change".to_string(),
+                    NodeState::Queued => {
+                        "le nœud attend dans la file d'intégration : rien ne change tant qu'il y est".to_string()
+                    }
+                    NodeState::Reviewing => "le nœud est en relecture : rien ne change tant qu'elle dure".to_string(),
+                    _ if busy => format!(
+                        "le nœud est en cours (état {}) : rien ne change tant qu'il tourne ; arrêtez-le d'abord (node_action stop)",
+                        n.state.as_str()
+                    ),
+                    _ => format!(
+                        "le nœud a déjà démarré (état {}) : seuls model, effort et tier se changent",
+                        n.state.as_str()
+                    ),
+                };
+                if frozen {
+                    ignored.extend(tuning.iter().filter(|(_, c)| *c).map(|(k, _)| k.to_string()));
+                }
+                if !ignored.is_empty() {
+                    warnings.push(NodeWarning {
+                        node: e.task.id.clone(),
+                        fields: ignored,
+                        reason,
+                    });
+                }
+                if frozen {
+                    tx.execute(
+                        "UPDATE graph_nodes SET position = ?1, x = ?2, y = ?3 WHERE graph_id = ?4 AND node_id = ?5",
+                        params![i as i64, e.x, e.y, id, e.task.id],
+                    )
+                    .map_err(sql)?;
+                } else {
+                    let spec = PlannedTask {
+                        effort: e.task.effort.clone(),
+                        tier: e.task.tier,
+                        ..n.task.clone()
+                    };
+                    tx.execute(
+                        "UPDATE graph_nodes SET position = ?1, spec = ?2, model = ?3, x = ?4, y = ?5
+                         WHERE graph_id = ?6 AND node_id = ?7",
+                        params![i as i64, serde_json::to_string(&spec)?, model, e.x, e.y, id, e.task.id],
+                    )
+                    .map_err(sql)?;
+                }
             }
             Some(_) => {
                 tx.execute(
@@ -378,7 +507,11 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     tx.commit().map_err(sql)?;
     let graph = load_graph(&db, id)?;
     let errors = validate(&plan_of(&graph), &crate::repos::ids(root));
-    Ok(Planned { graph, errors })
+    Ok(Planned {
+        graph,
+        errors,
+        warnings,
+    })
 }
 
 pub(crate) fn plan_of(graph: &Graph) -> Plan {
@@ -426,7 +559,11 @@ pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedT
     } else {
         validate(&plan_of(&graph), &repos)
     };
-    Ok(Planned { graph, errors })
+    Ok(Planned {
+        graph,
+        errors,
+        warnings: vec![],
+    })
 }
 
 #[tauri::command]
