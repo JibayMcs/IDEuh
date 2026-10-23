@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::platform::Slash;
+use crate::platform::{Canonicalize, Slash};
 use crate::tasks::Autonomy;
 
 pub(crate) mod planner;
@@ -167,8 +167,14 @@ const HOME_SEPARATORS: &[char] = &['/', '\\'];
 #[cfg(not(windows))]
 const HOME_SEPARATORS: &[char] = &['/'];
 
-/// Dossier en lecture seule tel qu'il est donné à l'agent : `~` développé, absolu, existant.
-pub fn resolve_read_only(path: &str) -> std::result::Result<PathBuf, String> {
+/// Caractères de motif des règles de permission (`Edit(//chemin/**)`) : dans un nom de dossier,
+/// ils seraient lus comme un motif et la règle pourrait ne plus couvrir le dossier.
+const PATTERN_CHARS: &[char] = &['*', '?', '[', ']', '{', '}'];
+
+/// Dossier en lecture seule tel qu'il est donné à l'agent : `~` développé, absolu, existant,
+/// canonique (liens symboliques et `..` résolus), sans caractère de motif, et hors du projet
+/// `root` (dépôt, worktrees des tâches, dossier de build partagé).
+pub fn resolve_read_only(path: &str, root: &Path) -> std::result::Result<PathBuf, String> {
     let p = path.trim();
     let dir = match p
         .strip_prefix('~')
@@ -185,15 +191,63 @@ pub fn resolve_read_only(path: &str) -> std::result::Result<PathBuf, String> {
     if !dir.is_dir() {
         return Err(format!("dossier en lecture seule introuvable : « {p} »"));
     }
-    Ok(dir.components().collect())
+    let dir = dir
+        .canonical()
+        .map_err(|e| format!("« {p} » : chemin illisible ({e})"))?;
+    let name = format!("{p} {}", dir.display());
+    if let Some(c) = name.chars().find(|c| PATTERN_CHARS.contains(c)) {
+        return Err(format!(
+            "« {p} » : le caractère « {c} » est un caractère de motif (* ? [ ] {{ }}) dans les règles \
+             d'écriture, la lecture seule ne serait pas garantie ; renommez le dossier"
+        ));
+    }
+    if let Some(why) = inside_project(&dir, root) {
+        return Err(format!(
+            "« {p} » {why} : un dossier en lecture seule doit rester hors du dépôt du projet, des \
+             worktrees des tâches et du dossier de build partagé"
+        ));
+    }
+    Ok(dir)
 }
 
-/// Dossiers en lecture seule d'un agent : ceux du graphe, puis ceux du nœud, cumulés sans doublon
-/// et résolus. Erreur explicite pour un dossier absent.
-pub fn read_only_dirs(graph: &[String], node: &[String]) -> Result<Vec<String>> {
+/// Lien du dossier canonique `dir` avec le projet `root` (racine du dépôt, dossier des
+/// worktrees, worktree d'une tâche, dossier de build partagé), ou rien s'il en est séparé.
+fn inside_project(dir: &Path, root: &Path) -> Option<String> {
+    use crate::tasks::{WORKTREES_DIR, storage::SHARED_TARGET};
+    let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
+    let worktrees = root.join(WORKTREES_DIR);
+    if let Ok(rest) = dir.strip_prefix(&worktrees) {
+        let mut parts = rest.components();
+        return Some(match (parts.next(), parts.next()) {
+            (None, _) => "est le dossier des worktrees des tâches (.agent-worktrees)".into(),
+            (Some(first), deeper) => {
+                let what = if first.as_os_str() == SHARED_TARGET {
+                    "le dossier de build partagé"
+                } else {
+                    "le worktree d'une tâche"
+                };
+                format!("{} {what}", if deeper.is_some() { "se trouve dans" } else { "est" })
+            }
+        });
+    }
+    let why = if dir == root {
+        "est la racine du dépôt du projet"
+    } else if root.starts_with(dir) {
+        "contient le dépôt du projet et les worktrees de ses tâches"
+    } else if dir.starts_with(&root) {
+        "se trouve dans le dépôt du projet"
+    } else {
+        return None;
+    };
+    Some(why.into())
+}
+
+/// Dossiers en lecture seule d'un agent du projet `root` : ceux du graphe, puis ceux du nœud,
+/// cumulés sans doublon et résolus. Erreur explicite pour un dossier absent ou refusé.
+pub fn read_only_dirs(root: &Path, graph: &[String], node: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for p in graph.iter().chain(node).filter(|p| !p.trim().is_empty()) {
-        let dir = resolve_read_only(p).map_err(Error::msg)?.slash();
+        let dir = resolve_read_only(p, root).map_err(Error::msg)?.slash();
         if !out.contains(&dir) {
             out.push(dir);
         }
@@ -201,14 +255,14 @@ pub fn read_only_dirs(graph: &[String], node: &[String]) -> Result<Vec<String>> 
     Ok(out)
 }
 
-/// Dossiers en lecture seule du nœud `node` d'un graphe (réglages du graphe compris).
-pub fn read_only_of(graph: &Graph, node: &str) -> Result<Vec<String>> {
+/// Dossiers en lecture seule du nœud `node` d'un graphe du projet `root` (réglages du graphe compris).
+pub fn read_only_of(root: &Path, graph: &Graph, node: &str) -> Result<Vec<String>> {
     let own = graph
         .nodes
         .iter()
         .find(|n| n.id == node)
         .map_or(&[][..], |n| n.read_only_paths.as_slice());
-    read_only_dirs(&graph.config.read_only_paths, own)
+    read_only_dirs(root, &graph.config.read_only_paths, own)
 }
 
 /// La lecture seule est garantie : autonomie « auto », hors Windows. En « auto », la protection
@@ -238,8 +292,8 @@ pub fn read_only_warning(autonomy: Autonomy) -> Option<&'static str> {
 }
 
 /// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell,
-/// dépôts (`repos` : ceux du projet).
-pub fn validate(plan: &Plan, repos: &[String]) -> Vec<String> {
+/// dépôts (`repos` : ceux du projet `root`).
+pub fn validate(plan: &Plan, root: &Path, repos: &[String]) -> Vec<String> {
     let mut errors = Vec::new();
     if plan.tasks.is_empty() {
         errors.push("le plan ne contient aucune tâche".into());
@@ -282,7 +336,7 @@ pub fn validate(plan: &Plan, repos: &[String]) -> Vec<String> {
             }
         }
         for p in &t.read_only_paths {
-            if let Err(e) = resolve_read_only(p) {
+            if let Err(e) = resolve_read_only(p, root) {
                 errors.push(format!("{} : {e}", t.id));
             }
         }
@@ -703,6 +757,11 @@ pub(super) mod tests {
         vec![String::new()]
     }
 
+    /// Projet fictif des plans sans dossier en lecture seule.
+    fn project() -> &'static Path {
+        Path::new("/projet")
+    }
+
     #[test]
     fn rung_in_never_starts_on_the_last_rung() {
         use crate::settings::Assistants;
@@ -755,12 +814,13 @@ pub(super) mod tests {
 
     #[test]
     fn validates_dependencies_and_paths() {
-        assert!(validate(&plan(vec![task("t1", &[]), task("t2", &["t1"])]), &root()).is_empty());
-        let errs = validate(&plan(vec![task("t1", &["t9"]), task("t1", &[])]), &root());
+        assert!(validate(&plan(vec![task("t1", &[]), task("t2", &["t1"])]), project(), &root()).is_empty());
+        let errs = validate(&plan(vec![task("t1", &["t9"]), task("t1", &[])]), project(), &root());
         assert!(errs.iter().any(|e| e.contains("inconnue « t9 »")), "{errs:?}");
         assert!(errs.iter().any(|e| e.contains("en double")), "{errs:?}");
         let errs = validate(
             &plan(vec![task("a", &["c"]), task("b", &["a"]), task("c", &["b"])]),
+            project(),
             &root(),
         );
         assert!(
@@ -770,7 +830,7 @@ pub(super) mod tests {
         let mut bad = task("t1", &[]);
         bad.paths = vec!["../secret".into(), "/etc/passwd".into()];
         bad.kind = NodeKind::Shell;
-        let errs = validate(&plan(vec![bad]), &root());
+        let errs = validate(&plan(vec![bad]), project(), &root());
         assert_eq!(errs.len(), 3, "{errs:?}");
     }
 
@@ -781,12 +841,12 @@ pub(super) mod tests {
         a.repo = "api".into();
         let mut human = task("h", &["t1"]);
         human.kind = NodeKind::Human;
-        assert!(validate(&plan(vec![a.clone(), human.clone()]), &repos).is_empty());
+        assert!(validate(&plan(vec![a.clone(), human.clone()]), project(), &repos).is_empty());
         // Sans dépôt racine : à choisir ; dépôt inexistant : refusé ; un nœud humain n'en a pas.
-        let errs = validate(&plan(vec![task("t1", &[]), human]), &repos);
+        let errs = validate(&plan(vec![task("t1", &[]), human]), project(), &repos);
         assert!(errs.len() == 1 && errs[0].contains("dépôt à choisir"), "{errs:?}");
         a.repo = "docs".into();
-        let errs = validate(&plan(vec![a]), &repos);
+        let errs = validate(&plan(vec![a]), project(), &repos);
         assert!(errs.iter().any(|e| e.contains("dépôt inconnu « docs »")), "{errs:?}");
     }
 
@@ -799,19 +859,23 @@ pub(super) mod tests {
         // Réglages du graphe puis du nœud, cumulés ; un doublon (avec une barre finale) ne compte qu'une fois.
         let graph = vec![a.to_string_lossy().into_owned(), format!("{}/", a.display())];
         let node = vec![b.to_string_lossy().into_owned(), "  ".into()];
-        assert_eq!(read_only_dirs(&graph, &node).unwrap(), vec![a.slash(), b.slash()]);
+        let (a, b) = (a.canonical().unwrap(), b.canonical().unwrap());
+        assert_eq!(
+            read_only_dirs(project(), &graph, &node).unwrap(),
+            vec![a.slash(), b.slash()]
+        );
         // `~` désigne le dossier personnel.
-        if let Some(home) = dirs::home_dir() {
-            assert_eq!(resolve_read_only("~").unwrap(), home);
-            assert_eq!(resolve_read_only("~/").unwrap(), home);
+        if let Some(home) = dirs::home_dir().and_then(|h| h.canonical().ok()) {
+            assert_eq!(resolve_read_only("~", project()).unwrap(), home);
+            assert_eq!(resolve_read_only("~/", project()).unwrap(), home);
             // `~\` : accepté sous Windows seulement (ailleurs, `\` est un caractère de nom).
-            assert_eq!(resolve_read_only(r"~\").is_ok(), cfg!(windows));
+            assert_eq!(resolve_read_only(r"~\", project()).is_ok(), cfg!(windows));
         }
         // Un dossier absent est refusé explicitement, comme un chemin relatif.
         let missing = base.join("absent").to_string_lossy().into_owned();
-        let err = read_only_dirs(&[], &[missing]).unwrap_err().to_string();
+        let err = read_only_dirs(project(), &[], &[missing]).unwrap_err().to_string();
         assert!(err.contains("introuvable"), "{err}");
-        assert!(read_only_dirs(&["relatif".into()], &[]).is_err());
+        assert!(read_only_dirs(project(), &["relatif".into()], &[]).is_err());
         // Avertissement : seule l'autonomie auto garantit la lecture seule, et jamais sous Windows.
         assert_eq!(read_only_warning(Autonomy::Auto).is_some(), cfg!(windows));
         assert!(read_only_warning(Autonomy::Bypass).is_some_and(|w| w.contains("auto")));
@@ -819,12 +883,94 @@ pub(super) mod tests {
         // La validation du plan le signale par nœud.
         let mut t = task("t1", &[]);
         t.read_only_paths = vec![base.join("absent").to_string_lossy().into_owned()];
-        let errs = validate(&plan(vec![t]), &root());
+        let errs = validate(&plan(vec![t]), project(), &root());
         assert!(
             errs.iter()
                 .any(|e| e.starts_with("t1 : dossier en lecture seule introuvable")),
             "{errs:?}"
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn read_only_paths_are_canonical() {
+        let base = std::env::temp_dir().join(format!("ideuh-ro-canon-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        // « .. » résolu : `a/../b` désigne `b`, et la règle d'écriture porte sur le chemin réel.
+        let dotted = a.join("..").join("b").to_string_lossy().into_owned();
+        let b = b.canonical().unwrap();
+        assert_eq!(resolve_read_only(&dotted, project()).unwrap(), b);
+        let dirs = read_only_dirs(project(), &[dotted], &[]).unwrap();
+        assert!(!dirs[0].contains(".."), "{dirs:?}");
+        // Lien symbolique résolu vers sa cible.
+        #[cfg(unix)]
+        {
+            let link = base.join("lien");
+            std::os::unix::fs::symlink(&b, &link).unwrap();
+            assert_eq!(resolve_read_only(&link.to_string_lossy(), project()).unwrap(), b);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn read_only_paths_refuse_pattern_characters() {
+        let base = std::env::temp_dir().join(format!("ideuh-ro-glob-{}", std::process::id()));
+        // `?` et `*` sont interdits dans les noms de fichiers sous Windows.
+        let names: &[&str] = if cfg!(windows) {
+            &["a[b]", "a{b}"]
+        } else {
+            &["a*b", "a?b", "a[b]", "a{b}"]
+        };
+        for name in names {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let err = resolve_read_only(&dir.to_string_lossy(), project()).unwrap_err();
+            assert!(err.contains("caractère de motif") && err.contains("renommez"), "{err}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn read_only_paths_stay_out_of_the_project() {
+        use crate::tasks::{WORKTREES_DIR, storage::SHARED_TARGET};
+        let base = std::env::temp_dir().join(format!("ideuh-ro-proj-{}", std::process::id()));
+        let root = base.join("projet");
+        let worktrees = root.join(WORKTREES_DIR);
+        let task_dir = worktrees.join("tache");
+        let target = worktrees.join(SHARED_TARGET);
+        for d in [task_dir.join("src"), target.join("debug"), root.join("docs")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let refused = |dir: &Path, why: &str| {
+            let err = resolve_read_only(&dir.to_string_lossy(), &root).unwrap_err();
+            assert!(err.contains(why) && err.contains("hors du dépôt du projet"), "{err}");
+        };
+        refused(&root, "est la racine du dépôt du projet");
+        refused(&base, "contient le dépôt du projet");
+        refused(&root.join("docs"), "se trouve dans le dépôt du projet");
+        refused(&worktrees, "est le dossier des worktrees");
+        refused(&task_dir, "est le worktree d'une tâche");
+        refused(&task_dir.join("src"), "se trouve dans le worktree d'une tâche");
+        refused(&target, "est le dossier de build partagé");
+        refused(&target.join("debug"), "se trouve dans le dossier de build partagé");
+        // Même par un détour (« .. ») : le chemin est d'abord résolu.
+        refused(&root.join("docs").join(".."), "est la racine du dépôt du projet");
+        // Le refus remonte par la validation du plan comme par les réglages du graphe.
+        let mut t = task("t1", &[]);
+        t.read_only_paths = vec![root.to_string_lossy().into_owned()];
+        let errs = validate(&plan(vec![t]), &root, &[String::new()]);
+        assert!(
+            errs.iter()
+                .any(|e| e.starts_with("t1 : ") && e.contains("racine du dépôt")),
+            "{errs:?}"
+        );
+        assert!(read_only_dirs(&root, &[task_dir.to_string_lossy().into_owned()], &[]).is_err());
+        // Un dossier voisin du projet, lui, est accepté.
+        let other = base.join("autre");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(resolve_read_only(&other.to_string_lossy(), &root).is_ok());
         std::fs::remove_dir_all(base).unwrap();
     }
 }

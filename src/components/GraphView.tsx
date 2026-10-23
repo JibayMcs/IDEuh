@@ -54,6 +54,7 @@ import { openRunReview } from "./RunReview";
 import ChatText from "./graph/ChatText";
 import GraphNodeForm, { NODE_KINDS } from "./GraphNodeForm";
 import LinesInput, { toLines } from "./graph/LinesInput";
+import ReadOnlyErrors from "./graph/ReadOnlyErrors";
 import { KindIcon } from "./graph/kinds";
 import Canvas, { type CanvasApi } from "./graph/Canvas";
 import { showContextMenu } from "./ContextMenu";
@@ -634,6 +635,7 @@ export default function GraphView(props: { id: number }) {
                 rows={2}
                 placeholder="~/Programming/Rust/autre-projet"
               />
+              <ReadOnlyErrors paths={config().readOnlyPaths ?? []} />
             </label>
             <div class="task-field">
               <span>{t("orchestrator.config.autonomy")}</span>

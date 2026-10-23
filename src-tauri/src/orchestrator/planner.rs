@@ -288,7 +288,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
         None,
     )?;
     default_repo(&mut plan.tasks, &repos);
-    let errors = validate(&plan, &repos);
+    let errors = validate(&plan, root, &repos);
     let db = open_db(root)?;
     db.execute(
         "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES (?1, ?2, ?3, 'draft', ?4, ?5)",
@@ -340,7 +340,7 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     )?;
     let repos = crate::repos::ids(root);
     default_repo(&mut plan.tasks, &repos);
-    let errors = validate(&plan, &repos);
+    let errors = validate(&plan, root, &repos);
     db.execute(
         "UPDATE graphs SET title = ?1, summary = ?2 WHERE id = ?3",
         params![plan.title, plan.summary, id],
@@ -422,6 +422,9 @@ mod tests {
         let mut plan = parse_plan(&out).unwrap();
         default_repo(&mut plan.tasks, &[String::new()]);
         assert_eq!(plan.tasks.len(), 2, "{plan:?}");
-        assert!(validate(&plan, &[String::new()]).is_empty(), "{plan:?}");
+        assert!(
+            validate(&plan, Path::new("/projet"), &[String::new()]).is_empty(),
+            "{plan:?}"
+        );
     }
 }

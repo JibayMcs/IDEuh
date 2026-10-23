@@ -255,7 +255,10 @@ impl<'a> Run<'a> {
     /// processus. Une sortie produite plus tard, par un orphelin qui survit au kill du groupe,
     /// est perdue. Le kill vise le groupe (`pgid` = pid, posé par `setsid`) après `wait()` ; ce
     /// numéro peut en théorie être réutilisé entre-temps, d'où un kill tardif (sans effet sur
-    /// un groupe absent).
+    /// un groupe absent). Sous Windows, le kill vise l'arbre du PID (`taskkill /T`) : une fois
+    /// `wait()` revenu, ce PID est libéré et peut désigner un autre processus. Le risque est
+    /// faible (le kill suit `wait()` de près), mais un processus étranger peut alors être tué
+    /// avec ses descendants.
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         child_env(&mut cmd);

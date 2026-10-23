@@ -149,7 +149,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     let mut reuse = false;
     if !agent_started(&row, &task) {
         // Hors autonomie auto (ou sous Windows), la lecture seule n'est pas garantie : le nœud le signale.
-        let read_only = !crate::orchestrator::read_only_of(graph, &node.id)?.is_empty();
+        let read_only = !crate::orchestrator::read_only_of(&ctx.root, graph, &node.id)?.is_empty();
         let warning = read_only
             .then(|| crate::orchestrator::read_only_warning(graph.config.autonomy))
             .flatten();
@@ -471,7 +471,10 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
             .stderr(std::process::Stdio::piped());
     })
     .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
-    if let Some(warning) = limit_warning {
+    // Repli sans limite mémoire : signalé au premier tour du nœud seulement, pas à chaque tour.
+    if let Some(warning) = limit_warning
+        && ctx.runner.limit_warned.lock().unwrap().insert(node.to_string())
+    {
         ctx.activity(node, warning);
     }
     let pid = child.id();
