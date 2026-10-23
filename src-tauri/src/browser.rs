@@ -132,6 +132,165 @@ fn data_dir(app: &AppHandle) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Linux (WebKitGTK) : sous GTK, `Window::add_child` (tauri-runtime-wry 2.12,
+/// `WebviewKind::WindowChild`) construit la vue par `build_gtk(default_vbox)` : wry l'ajoute à
+/// la `GtkBox` verticale de la fenêtre par `pack_start(vue, true, true, 0)`, et son
+/// `set_bounds` n'agit que sur une vue X11 enfant ou posée dans un `GtkFixed`, donc jamais ici.
+/// Une page affichée avec l'interface se partageait la hauteur avec elle (la page en dessous,
+/// sur toute la largeur, l'interface écrasée en haut), quoi qu'on lui demande. Les onglets de
+/// projet s'en sortaient parce qu'un seul est visible à la fois (une vue masquée ne prend pas de
+/// place dans la boîte).
+///
+/// D'où cette couche, construite dans la boîte de la fenêtre : un `GtkOverlay` dont l'enfant
+/// principal est une boîte où vivent les vues des onglets de projet (comme avant), et dont la
+/// couche du dessus est un `GtkFixed` transparent aux clics (`overlay-pass-through` : seules ses
+/// vues reçoivent les événements, le reste passe à l'interface) où sont posées les pages. Le
+/// `GtkFixed` donne à ses enfants leur taille naturelle (pour WebKit, celle du contenu) : après
+/// sa propre répartition (`size-allocate`), chaque page reçoit exactement son rectangle. Les
+/// vues ne changent ainsi jamais la taille de l'interface : rien ne relance sa mise en page.
+/// Fonctionne de même sous X11 et Wayland (pures vues GTK, pas de fenêtre X11 enfant).
+#[cfg(target_os = "linux")]
+mod layer {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use gtk::prelude::*;
+
+    const OVERLAY: &str = "ideuh-overlay";
+    const TABS: &str = "ideuh-tabs";
+
+    thread_local! {
+        /// Rectangle de chaque page (pixels logiques de la fenêtre), par nom de vue. GTK ne se
+        /// manipule que sur le fil principal : tout passe par `Webview::with_webview`.
+        static RECTS: RefCell<HashMap<String, gtk::Allocation>> = RefCell::default();
+    }
+
+    /// Couches de la fenêtre dont `vbox` est la boîte : celle des onglets et celle des pages,
+    /// créées au premier appel.
+    fn layers(vbox: &gtk::Box) -> Option<(gtk::Box, gtk::Fixed)> {
+        let overlay = vbox
+            .children()
+            .into_iter()
+            .find(|c| c.widget_name() == OVERLAY)
+            .and_then(|c| c.downcast::<gtk::Overlay>().ok())
+            .unwrap_or_else(|| {
+                let overlay = gtk::Overlay::new();
+                overlay.set_widget_name(OVERLAY);
+                let tabs = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                tabs.set_widget_name(TABS);
+                overlay.add(&tabs);
+                let pages = gtk::Fixed::new();
+                overlay.add_overlay(&pages);
+                overlay.set_overlay_pass_through(&pages, true);
+                pages.connect_size_allocate(place_pages);
+                vbox.pack_start(&overlay, true, true, 0);
+                // Pas `show_all` : les vues d'onglets masquées doivent le rester.
+                for w in [
+                    overlay.upcast_ref::<gtk::Widget>(),
+                    tabs.upcast_ref(),
+                    pages.upcast_ref(),
+                ] {
+                    w.show();
+                }
+                overlay
+            });
+        let tabs = overlay.child()?.downcast::<gtk::Box>().ok()?;
+        let pages = overlay
+            .children()
+            .into_iter()
+            .find_map(|c| c.downcast::<gtk::Fixed>().ok())?;
+        Some((tabs, pages))
+    }
+
+    /// Boîte de la fenêtre où wry vient de poser `view`, sauf si elle est déjà adoptée.
+    fn window_box(view: &gtk::Widget) -> Option<gtk::Box> {
+        let parent = view.parent()?.downcast::<gtk::Box>().ok()?;
+        (parent.widget_name() != TABS).then_some(parent)
+    }
+
+    /// Vue d'un onglet de projet : dans la couche des onglets.
+    pub fn adopt_tab(view: &gtk::Widget) {
+        let Some(vbox) = window_box(view) else { return };
+        let Some((tabs, _)) = layers(&vbox) else { return };
+        vbox.remove(view);
+        tabs.pack_start(view, true, true, 0);
+    }
+
+    /// Vue d'une page : dans la couche des pages, nommée `label` (clé de son rectangle).
+    pub fn adopt_page(view: &gtk::Widget, label: &str) {
+        let Some(vbox) = window_box(view) else { return };
+        let Some((_, pages)) = layers(&vbox) else { return };
+        vbox.remove(view);
+        view.set_widget_name(label);
+        pages.put(view, 0, 0);
+        let label = label.to_string();
+        view.connect_destroy(move |_| {
+            RECTS.with(|r| r.borrow_mut().remove(&label));
+        });
+    }
+
+    /// Nouveau rectangle d'une page : la couche se répartit à nouveau s'il a changé.
+    pub fn set_rect(view: &gtk::Widget, (x, y, width, height): (i32, i32, i32, i32)) {
+        let rect = gtk::Allocation::new(x, y, width, height);
+        let changed = RECTS.with(|r| r.borrow_mut().insert(view.widget_name().to_string(), rect) != Some(rect));
+        if changed && let Some(pages) = view.parent() {
+            pages.queue_allocate();
+        }
+    }
+
+    /// Après la répartition du `GtkFixed` : chaque page visible reçoit son rectangle exact.
+    fn place_pages(pages: &gtk::Fixed, area: &gtk::Allocation) {
+        RECTS.with(|rects| {
+            let rects = rects.borrow();
+            for child in pages.children() {
+                if let Some(r) = rects.get(child.widget_name().as_str())
+                    && child.is_visible()
+                {
+                    child.size_allocate(&gtk::Allocation::new(
+                        area.x() + r.x(),
+                        area.y() + r.y(),
+                        r.width(),
+                        r.height(),
+                    ));
+                }
+            }
+        });
+    }
+}
+
+/// Vue d'un onglet de projet tout juste créée (`tabs.rs`) : sous Linux, rangée dans la couche
+/// des onglets, sous celle des pages (voir `layer`). Ailleurs, rien à faire.
+pub fn adopt_tab_view(view: &Webview) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let _ = view.with_webview(|pw| layer::adopt_tab(pw.inner().upcast_ref()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = view;
+}
+
+/// Pose la vue d'une page sur son rectangle (pixels logiques de la fenêtre).
+#[cfg(target_os = "linux")]
+fn set_rect(view: &Webview, pos: LogicalPosition<f64>, size: LogicalSize<f64>) -> Result<()> {
+    use gtk::prelude::*;
+    // `scale_rect` arrondit déjà : la conversion est exacte.
+    let rect = (pos.x as i32, pos.y as i32, size.width as i32, size.height as i32);
+    view.with_webview(move |pw| layer::set_rect(pw.inner().upcast_ref(), rect))
+        .map_err(|e| Error::msg(e.to_string()))
+}
+
+/// Windows et macOS : `add_child` construit une vraie vue enfant (`build_as_child`), que
+/// `set_bounds` place à une position absolue dans la fenêtre.
+#[cfg(not(target_os = "linux"))]
+fn set_rect(view: &Webview, pos: LogicalPosition<f64>, size: LogicalSize<f64>) -> Result<()> {
+    view.set_bounds(tauri::Rect {
+        position: pos.into(),
+        size: size.into(),
+    })
+    .map_err(|e| Error::msg(e.to_string()))
+}
+
 fn place(app: &AppHandle, view: &Webview, rect: Rect, viewport: Viewport, visible: bool) -> Result<()> {
     let window = app
         .get_window(WINDOW)
@@ -141,11 +300,7 @@ fn place(app: &AppHandle, view: &Webview, rect: Rect, viewport: Viewport, visibl
     let logical = (size.width as f64 / scale, size.height as f64 / scale);
     match scale_rect(rect, logical, viewport) {
         Some((pos, size)) if visible => {
-            view.set_bounds(tauri::Rect {
-                position: pos.into(),
-                size: size.into(),
-            })
-            .map_err(|e| Error::msg(e.to_string()))?;
+            set_rect(view, pos, size)?;
             let _ = view.show();
         }
         _ => {
@@ -245,6 +400,15 @@ pub fn web_open(
     let view = window
         .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
         .map_err(|e| Error::msg(format!("page web : {e}")))?;
+    // Sous Linux, wry l'a empilée dans la boîte de la fenêtre : on la pose dans la couche des
+    // pages, avant toute répartition (même tour de la boucle GTK).
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let name = label.clone();
+        view.with_webview(move |pw| layer::adopt_page(pw.inner().upcast_ref(), &name))
+            .map_err(|e| Error::msg(e.to_string()))?;
+    }
     place(&app, &view, rect, viewport, visible)
 }
 

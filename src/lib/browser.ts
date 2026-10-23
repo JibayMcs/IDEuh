@@ -12,7 +12,7 @@ import { t } from "./i18n";
 import { revealEditor, showView, toggleView, viewVisible } from "./layout";
 import { isActiveTab, thisTab } from "./projectTabs";
 import { notify, reportError, setState, state, tabId } from "./store";
-import { normalizeWebUrl, pageTitle, webRect } from "./webUrl";
+import { frameBatch, normalizeWebUrl, overlayOpen, pageTitle, type Placement, samePlacement, webRect } from "./webUrl";
 
 export type WebPlacement = "tab" | "panel";
 
@@ -44,52 +44,71 @@ let seq = 0;
 const opened = new Set<string>();
 /** Zone (élément du DOM) où chaque page est affichée en ce moment. */
 const hosts = new Map<string, HTMLElement>();
-/** Dernier état envoyé à Rust, pour ne rien renvoyer d'inutile. */
-const sent = new Map<string, string>();
+/** Dernier placement envoyé à Rust, pour ne rien renvoyer d'inutile. */
+const sent = new Map<string, Placement>();
+/** Pages à renvoyer même sans changement (onglet réaffiché : Rust a masqué ses vues). */
+const forced = new Set<string>();
 
 /** Un menu, une palette ou une boîte de dialogue est ouvert : la vue native passerait dessus. */
 const [overlay, setOverlay] = createSignal(false);
-const OVERLAY = ".modal-backdrop, .menu, .quick-open, .context-menu";
 
 const viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 
-function wanted(id: string): { rect: ReturnType<typeof webRect>; visible: boolean } {
+function wanted(id: string): Placement {
   const host = hosts.get(id);
-  if (!host?.isConnected) return { rect: null, visible: false };
+  if (!host?.isConnected) return { rect: null, visible: false, viewport: viewport() };
   const b = host.getBoundingClientRect();
   const rect = webRect({ left: b.left, top: b.top, width: b.width, height: b.height }, viewport());
-  return { rect, visible: !!rect && !overlay() && isActiveTab() };
+  return { rect, visible: !!rect && !overlay() && isActiveTab(), viewport: viewport() };
 }
 
-/** Aligne la vue native sur sa zone (affichée seulement si la zone l'est). */
-function sync(id: string, force = false) {
+/**
+ * Aligne la vue native sur sa zone (affichée seulement si la zone l'est), et seulement si le
+ * placement a changé de plus d'un pixel : poser la vue ne doit pas relancer de mise en page.
+ */
+function sync(id: string) {
+  const force = forced.delete(id);
   if (!opened.has(id)) return;
-  const { rect, visible } = wanted(id);
-  const key = JSON.stringify([rect, visible, viewport()]);
-  if (!force && sent.get(id) === key) return;
-  sent.set(id, key);
-  const last = rect ?? { x: 0, y: 0, width: 0, height: 0 };
-  void invoke("web_bounds", { id, rect: last, viewport: viewport(), visible }).catch(() => {});
+  const next = wanted(id);
+  if (!force && samePlacement(sent.get(id), next)) return;
+  sent.set(id, next);
+  const rect = next.rect ?? { x: 0, y: 0, width: 0, height: 0 };
+  void invoke("web_bounds", { id, rect, viewport: next.viewport, visible: next.visible }).catch(() => {});
 }
 
-const syncAll = (force = false) => [...opened].forEach((id) => sync(id, force));
+/** Toutes les demandes d'une image sont regroupées : au plus un envoi par page et par image. */
+const request = frameBatch<string>((ids) => ids.forEach(sync));
+
+function requestSync(id: string, force = false) {
+  if (force) forced.add(id);
+  request(id);
+}
+
+const syncAll = (force = false) => [...opened].forEach((id) => requestSync(id, force));
 
 function openNative(id: string) {
   const page = webPage(id);
-  const { rect, visible } = wanted(id);
-  if (!page || !rect) return;
+  const placement = wanted(id);
+  if (!page || !placement.rect) return;
   opened.add(id);
-  sent.delete(id);
-  void invoke("web_open", { id, url: page.url, rect, viewport: viewport(), visible }).then(
-    () => sent.set(id, JSON.stringify([rect, visible, viewport()])),
+  sent.set(id, placement);
+  const { rect, visible } = placement;
+  void invoke("web_open", { id, url: page.url, rect, viewport: placement.viewport, visible }).then(
+    // La zone a pu bouger pendant la création : on vérifie à l'image suivante.
+    () => requestSync(id),
     (e) => {
       opened.delete(id);
+      sent.delete(id);
       reportError(e);
     },
   );
 }
 
-const observer = new ResizeObserver(() => syncAll());
+const observer = new ResizeObserver(() => {
+  // Zone encore vide à l'attache (pas encore mise en page) : la vue s'ouvre à sa première taille.
+  for (const id of hosts.keys()) if (!opened.has(id)) openNative(id);
+  syncAll();
+});
 
 /**
  * La zone `el` affiche la page `id` : la vue native la suit jusqu'à `detach` (qui la masque).
@@ -98,12 +117,14 @@ const observer = new ResizeObserver(() => syncAll());
 export function attachWebHost(id: string, el: HTMLElement): () => void {
   hosts.set(id, el);
   observer.observe(el);
-  if (opened.has(id)) sync(id, true);
+  if (opened.has(id)) requestSync(id, true);
   else openNative(id);
   return () => {
     if (hosts.get(id) === el) hosts.delete(id);
     observer.unobserve(el);
-    sync(id, true);
+    // Tout de suite, sans attendre l'image : la vue ne doit pas rester sur le contenu suivant.
+    forced.add(id);
+    sync(id);
   };
 }
 
@@ -212,7 +233,7 @@ if (thisTab) {
     createEffect(on([isActiveTab, overlay], () => syncAll(true), { defer: true }));
     window.addEventListener("resize", () => syncAll());
     // Une zone peut bouger sans changer de taille (panneau voisin redimensionné) : contrôle léger,
-    // tant qu'au moins une page existe.
+    // tant qu'au moins une page existe (rien n'est envoyé si rien n'a bougé).
     let poll: number | undefined;
     createEffect(() => {
       if (webPages.length && poll === undefined) poll = window.setInterval(() => syncAll(), 250);
@@ -221,14 +242,9 @@ if (thisTab) {
         poll = undefined;
       }
     });
-    let pending = false;
-    new MutationObserver(() => {
-      if (pending) return;
-      pending = true;
-      requestAnimationFrame(() => {
-        pending = false;
-        setOverlay(!!document.querySelector(OVERLAY));
-      });
-    }).observe(document.body, { childList: true, subtree: true });
+    // Menus et boîtes : vérifiés une fois par image au plus. Le signal ne change (et ne
+    // resynchronise) que si l'état change ; masquer la vue native ne touche pas au DOM.
+    const checkOverlay = frameBatch<null>(() => setOverlay(overlayOpen(document)));
+    new MutationObserver(() => checkOverlay(null)).observe(document.body, { childList: true, subtree: true });
   });
 }

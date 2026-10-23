@@ -98,9 +98,12 @@ fn spawn_webview(app: &AppHandle, label: &str, root: Option<&str>) -> Result<Web
         .initialization_script(&init)
         .auto_resize();
     let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
-    window
+    let view = window
         .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
-        .map_err(|e| Error::msg(format!("onglet : {e}")))
+        .map_err(|e| Error::msg(format!("onglet : {e}")))?;
+    // Sous Linux, sous la couche où les pages web sont posées à position absolue.
+    crate::browser::adopt_tab_view(&view);
+    Ok(view)
 }
 
 /// Démarrage : fenêtre principale (plein écran, au premier plan), onglets enregistrés et

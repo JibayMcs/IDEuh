@@ -2099,6 +2099,7 @@ dependencies = [
  "flate2",
  "git2",
  "globset",
+ "gtk",
  "hex",
  "ignore",
  "image",
