@@ -165,7 +165,7 @@ pub fn read_only_deny(dirs: &[String]) -> Vec<String> {
 /// matching. C:\Users\alice becomes /c/Users/alice ». Le chemin n'est pas échappé : un dossier
 /// dont le nom contient un caractère de motif (`* ? [ ] { }`) est refusé en amont
 /// (`orchestrator::resolve_read_only`).
-fn permission_path(dir: &str) -> String {
+pub(crate) fn permission_path(dir: &str) -> String {
     let p = dir.trim().replace('\\', "/");
     let p = p.trim_end_matches('/');
     let b = p.as_bytes();

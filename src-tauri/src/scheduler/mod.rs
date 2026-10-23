@@ -1663,8 +1663,9 @@ mod tests {
         let text = std::fs::read_to_string(settings).unwrap_or_else(|_| settings.clone());
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         let deny = json["permissions"]["deny"].to_string();
-        let abs = read_only[0].trim_start_matches('/');
-        assert!(deny.contains(&format!("Edit(//{abs}/**)")), "{deny}");
+        // Même syntaxe que les règles de permission (`//c/...` sous Windows).
+        let abs = crate::hooks::permission_path(&read_only[0]);
+        assert!(deny.contains(&format!("Edit({abs}/**)")), "{deny}");
         assert!(!deny.contains("Read("), "{deny}");
         assert_eq!(
             json["sandbox"]["filesystem"]["denyWrite"],
