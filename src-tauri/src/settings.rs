@@ -267,6 +267,9 @@ pub struct Tasks {
     /// Limite de mémoire par nœud (« 8G ») : agent et vérifications dans un scope systemd
     /// (Linux, `systemd-run --user`) ; vide = aucune.
     pub memory_max: String,
+    /// Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant
+    /// de bloquer le nœud (0 = pas de détection).
+    pub loop_threshold: u32,
 }
 
 impl Tasks {
@@ -298,6 +301,7 @@ impl Default for Tasks {
             build_dir_max_gb: 20,
             codex_binary: String::new(),
             memory_max: String::new(),
+            loop_threshold: 3,
         }
     }
 }
@@ -782,6 +786,9 @@ codex_binary = {codex_binary}
 # Limite de mémoire par nœud, par exemple "8G" : l'agent et les vérifications tournent dans un
 # scope `systemd-run --user` (Linux, sans swap). Vide = aucune limite ; sans systemd, sans effet.
 memory_max = {memory_max}
+# Agent qui tourne en rond : après ce nombre de tours consécutifs sans aucun changement du
+# worktree et avec la même réponse, le nœud est bloqué en attente de votre décision (0 = jamais)
+loop_threshold = {loop_threshold}
 
 [notifications]
 # Alertes de bureau : graphe terminé (on_done), échec (on_error), action attendue de votre
@@ -892,6 +899,7 @@ disabled = [{plugins_disabled}]
         build_dir_max_gb = s.tasks.build_dir_max_gb,
         codex_binary = q(&s.tasks.codex_binary),
         memory_max = q(&s.tasks.memory_max),
+        loop_threshold = s.tasks.loop_threshold,
         plugins_disabled = list(&s.plugins.disabled),
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",

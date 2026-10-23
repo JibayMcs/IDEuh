@@ -140,6 +140,8 @@
     "sharedBuildDirHint": "Les tâches compilent dans .agent-worktrees/.target au lieu d'un target/ par worktree (plusieurs Go chacun) ; les builds simultanés s'attendent.",
     "buildDirMaxGb": "Taille maximale (Gio)",
     "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
+    "loopThreshold": "Détection des boucles",
+    "loopThresholdHint": "Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant de bloquer le nœud et de demander une décision (0 = jamais).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "Chemin de Codex CLI, pour les assistants Codex et modèle local (Ollama).",
     "codexBinaryAuto": "détection automatique",

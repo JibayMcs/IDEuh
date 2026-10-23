@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::executors::{self, Event};
 use super::nodes::explorations;
+use super::stall::{self, Stall};
 use super::*;
 use crate::gates::Gate;
 use crate::orchestrator::Executor;
@@ -200,6 +201,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         }
     }
 
+    let mut stall = Stall::default();
     let live = crate::tasks::live_log(&ctx.root, &format!("task-{task_id}"));
     loop {
         if !std::mem::take(&mut in_queue) {
@@ -233,7 +235,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                         }
                         ctx.wait_running()?;
                         crate::gates::live_phase(Some(&live), "repair");
-                        repair(ctx, &node.id, &task_id, &message)?;
+                        if repair_tracked(ctx, &node.id, &task_id, &message, &mut stall)? {
+                            return Ok(());
+                        }
                         continue;
                     }
                     None => {
@@ -266,7 +270,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     match rv.repair {
                         Some(message) => {
                             crate::gates::live_phase(Some(&live), "repair");
-                            repair(ctx, &node.id, &task_id, &message)?;
+                            if repair_tracked(ctx, &node.id, &task_id, &message, &mut stall)? {
+                                return Ok(());
+                            }
                             continue;
                         }
                         None => {
@@ -330,7 +336,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 match crate::tasks::next_attempt(&row, budget.tasks.max_attempts) {
                     Some(_) => {
                         crate::tasks::set_attempts(&ctx.db()?, &task_id, row.attempts + 1, false)?;
-                        repair(ctx, &node.id, &task_id, &message)?;
+                        if repair_tracked(ctx, &node.id, &task_id, &message, &mut stall)? {
+                            return Ok(());
+                        }
                     }
                     None => {
                         let msg = "intégration en échec (conflit ou vérifications sur l'état intégré)";
@@ -350,7 +358,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
 }
 
 /// Tour de réparation : l'agent reprend sa session avec le rapport.
-fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
+fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<String> {
     let (row, _) = task_of(ctx, task_id)?;
     ctx.db()?
         .execute(
@@ -359,7 +367,31 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<()> {
         )
         .map_err(sql)?;
     ctx.set(node, NodeState::Repairing, Some(message))?;
-    agent_turn(ctx, node, task_id, message, TurnKind::Repair).map(|_| ())
+    agent_turn(ctx, node, task_id, message, TurnKind::Repair)
+}
+
+/// Réparation surveillée : si l'agent tourne en rond (worktree inchangé et même réponse sur
+/// `loop_threshold` tours consécutifs), le nœud passe `blocked` en demandant une décision.
+/// Renvoie `true` dans ce cas : il ne faut plus relancer ni escalader.
+fn repair_tracked(ctx: &Ctx, node: &str, task_id: &str, message: &str, stall: &mut Stall) -> Result<bool> {
+    let threshold = ctx.settings.tasks.loop_threshold;
+    if threshold == 0 {
+        repair(ctx, node, task_id, message)?;
+        return Ok(false);
+    }
+    let (_, task) = task_of(ctx, task_id)?;
+    let worktree = Path::new(&task.worktree);
+    let before = match stall.before() {
+        Some(fp) => fp,
+        None => stall::fingerprint(worktree)?,
+    };
+    let reply = repair(ctx, node, task_id, message)?;
+    let turns = stall.observe(Some(before), stall::fingerprint(worktree)?, &reply);
+    if turns < threshold {
+        return Ok(false);
+    }
+    ctx.block(node, AlertKind::Action, &stall::message(turns, stall.reply()))?;
+    Ok(true)
 }
 
 /// Consigne de reprise d'un tour interrompu.
