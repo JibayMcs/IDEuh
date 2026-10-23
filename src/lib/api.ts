@@ -474,9 +474,9 @@ export interface RunItem {
 /** Issue de la fusion d'un run : faite, refusée (fichiers locaux modifiés qui seraient
  *  écrasés), ou faite avec conflits entre le run et ces modifications remises en place. */
 export type MergeOutcome =
-  | { kind: "merged"; summary: string }
+  | { kind: "merged"; summary: string; notes?: string[] }
   | { kind: "localChanges"; files: string[] }
-  | { kind: "conflicts"; summary: string; files: string[] };
+  | { kind: "conflicts"; summary: string; files: string[]; notes?: string[] };
 
 /** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
 export interface RunInfo {
@@ -873,6 +873,8 @@ export const api = {
   runFiles: (root: string, repo: string) => invoke<CommitFile[]>("run_files", { root, repo }),
   runMerge: (root: string, repo: string, cleanup: boolean, stash = false) =>
     invoke<MergeOutcome>("run_merge", { root, repo, cleanup, stash }),
+  /** Raison qui retient la fusion du run du dépôt (`null` : elle peut se faire). */
+  runMergeBlocker: (root: string, repo: string) => invoke<string | null>("run_merge_blocker", { root, repo }),
   runAbandon: (root: string, repo: string) => invoke<void>("run_abandon", { root, repo }),
   runMarkMerged: (root: string, repo: string) => invoke<void>("run_mark_merged", { root, repo }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),

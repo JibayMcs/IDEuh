@@ -400,7 +400,7 @@ fn tools() -> Value {
         ),
         tool(
             "run_merge",
-            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises).",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet travaille encore sur ce dépôt (graphe en cours, ou nœud du dépôt en vérification, réparation, relecture, intégration ou file) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
             json!({
                 "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
@@ -1205,6 +1205,10 @@ fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
 
 fn merge(app: &AppHandle, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
     let run = crate::integration::run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    // Inutile de demander l'accord de l'utilisateur pour une fusion qui sera refusée.
+    if let Some(reason) = crate::integration::merge_blocker(root, repo)? {
+        return Err(Error::msg(reason));
+    }
     let (ok, message) = ask_ui(
         app,
         root,

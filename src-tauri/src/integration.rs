@@ -716,17 +716,21 @@ pub async fn run_files(root: String, repo: Option<String>, app: AppHandle) -> Re
 pub enum MergeOutcome {
     Merged {
         summary: String,
+        /// Suites à connaître après la fusion (graphes en pause dont les nœuds démarrés
+        /// devront intégrer la nouvelle base).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
     /// Fichiers modifiés (ou non suivis) chez l'utilisateur que le run modifie aussi : Git
     /// refuserait de les écraser. Rien n'est fait ; à mettre de côté d'abord.
-    LocalChanges {
-        files: Vec<String>,
-    },
+    LocalChanges { files: Vec<String> },
     /// Fusionné, mais les modifications remises après coup sont en conflit avec le run :
     /// à résoudre (elles restent aussi dans la remise, par sécurité).
     Conflicts {
         summary: String,
         files: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
 }
 
@@ -790,13 +794,19 @@ pub(crate) fn merge_branch(workdir: &Path, branch: &str, msg: &str, stash: bool)
         .trim()
         .to_string();
     if !stashed {
-        return Ok(MergeOutcome::Merged { summary });
+        return Ok(MergeOutcome::Merged {
+            summary,
+            notes: Vec::new(),
+        });
     }
     let mut pop = crate::git_cli::git_cmd(workdir);
     pop.args(["stash", "pop"]);
     let out = crate::process::Run::new("git stash pop", LOCAL_TIMEOUT).finish(pop)?;
     if out.success {
-        return Ok(MergeOutcome::Merged { summary });
+        return Ok(MergeOutcome::Merged {
+            summary,
+            notes: Vec::new(),
+        });
     }
     let files = lines(&git(
         workdir,
@@ -809,16 +819,117 @@ pub(crate) fn merge_branch(workdir: &Path, branch: &str, msg: &str, stash: bool)
             out.stderr.trim()
         )));
     }
-    Ok(MergeOutcome::Conflicts { summary, files })
+    Ok(MergeOutcome::Conflicts {
+        summary,
+        files,
+        notes: Vec::new(),
+    })
+}
+
+/// Graphes du projet qui retiennent la fusion du run du dépôt `repo` : `busy` travaillent
+/// encore dessus (graphe `running`, ou nœud du dépôt en cours), `paused` sont en pause avec
+/// des nœuds du dépôt déjà démarrés. Chaque entrée : numéro et titre du graphe.
+struct GraphHits {
+    busy: Vec<(i64, String)>,
+    paused: Vec<(i64, String)>,
+}
+
+/// Spec d'un nœud, réduite au dépôt où il travaille.
+#[derive(serde::Deserialize)]
+struct NodeSpec {
+    #[serde(default)]
+    repo: String,
+}
+
+fn graph_hits(db: &Connection, repo: &str) -> Result<GraphHits> {
+    use crate::orchestrator::{GraphStatus, NodeState};
+    let rows: Vec<(i64, String, GraphStatus, Option<String>, Option<NodeState>, bool)> = db
+        .prepare(
+            "SELECT g.id, g.title, g.status, n.spec, n.state, n.task_id IS NOT NULL
+             FROM graphs g LEFT JOIN graph_nodes n ON n.graph_id = g.id
+             WHERE g.status != 'deleted' ORDER BY g.id, n.position",
+        )
+        .and_then(|mut s| {
+            s.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sql)?;
+    let mut hits = GraphHits {
+        busy: Vec::new(),
+        paused: Vec::new(),
+    };
+    for (id, title, status, spec, state, started) in rows {
+        let on_repo = spec
+            .and_then(|s| serde_json::from_str::<NodeSpec>(&s).ok())
+            .is_some_and(|s| s.repo == repo);
+        if status == GraphStatus::Running || (on_repo && state.is_some_and(NodeState::is_active)) {
+            if !hits.busy.iter().any(|(b, _)| *b == id) {
+                hits.busy.push((id, title.clone()));
+            }
+        } else if status == GraphStatus::Paused && on_repo && started && state.is_some_and(|s| !s.is_done()) {
+            if !hits.paused.iter().any(|(p, _)| *p == id) {
+                hits.paused.push((id, title));
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// Raison du refus de fusionner le run du dépôt `repo` (`None` : rien ne la retient). Un
+/// graphe qui travaille encore dessus doit finir, ou être mis en pause.
+pub fn merge_blocker(root: &Path, repo: &str) -> Result<Option<String>> {
+    blocker_in(&open_db(root)?, repo)
+}
+
+fn blocker_in(db: &Connection, repo: &str) -> Result<Option<String>> {
+    let hits = graph_hits(db, repo)?;
+    if hits.busy.is_empty() {
+        return Ok(None);
+    }
+    let list = |graphs: &[(i64, String)]| {
+        graphs
+            .iter()
+            .map(|(id, title)| format!("#{id} « {title} »"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let many = hits.busy.len() > 1;
+    let (what, verb, end, pause) = if many {
+        ("les graphes", "travaillent", "qu'ils se terminent", "mets-les en pause")
+    } else {
+        ("le graphe", "travaille", "qu'il se termine", "mets-le en pause")
+    };
+    Ok(Some(format!(
+        "fusion refusée : {what} {} {verb} encore sur ce dépôt. Attends {end}, ou {pause} : un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base.",
+        list(&hits.busy)
+    )))
+}
+
+/// Suites à signaler après une fusion : les graphes en pause dont des nœuds du dépôt ont
+/// démarré devront intégrer la nouvelle base.
+fn paused_notes(db: &Connection, repo: &str) -> Result<Vec<String>> {
+    Ok(graph_hits(db, repo)?
+        .paused
+        .iter()
+        .map(|(id, title)| {
+            format!("Graphe #{id} « {title} » en pause : ses nœuds démarrés devront intégrer la nouvelle base.")
+        })
+        .collect())
 }
 
 /// Fusionne le run dans la branche de l'utilisateur, puis le ferme ; `cleanup` supprime les
 /// tâches intégrées (worktree et branche) ; `stash` met de côté les fichiers locaux qui
-/// gêneraient (voir `merge_branch`).
+/// gêneraient (voir `merge_branch`). Refusée tant qu'un graphe travaille encore sur le dépôt
+/// (voir `merge_blocker`).
 pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
     let (workdir, _) = repo_paths(root, repo_id)?;
     let db = open_db(root)?;
     let run = open_run(&db, repo_id)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    if let Some(reason) = blocker_in(&db, repo_id)? {
+        return Err(Error::msg(reason));
+    }
     if is_processing(root) {
         return Err(Error::msg("la file d'intégration est encore en cours"));
     }
@@ -850,9 +961,12 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
     drop(repo);
     let titles: Vec<&str> = integrated.iter().map(|(_, t)| t.as_str()).collect();
     let msg = format!("Run {} : {}", run.number, titles.join(", "));
-    let outcome = merge_branch(&workdir, &run.branch, &msg, stash)?;
+    let mut outcome = merge_branch(&workdir, &run.branch, &msg, stash)?;
     if matches!(outcome, MergeOutcome::LocalChanges { .. }) {
         return Ok(outcome);
+    }
+    if let MergeOutcome::Merged { notes, .. } | MergeOutcome::Conflicts { notes, .. } = &mut outcome {
+        *notes = paused_notes(&db, repo_id)?;
     }
     close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
     if cleanup {
@@ -881,6 +995,14 @@ fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status:
     )
     .map_err(sql)?;
     Ok(())
+}
+
+/// Raison qui retient la fusion du run du dépôt `repo` (`null` : aucune). Sert à griser le
+/// bouton de fusion avant le clic.
+#[tauri::command]
+pub async fn run_merge_blocker(root: String, repo: Option<String>, app: AppHandle) -> Result<Option<String>> {
+    let root = guard::check(&app, &root)?;
+    blocking(move || merge_blocker(&root, &repo.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -1274,7 +1396,7 @@ mod tests {
             .collect();
         assert_eq!(files, ["a.txt", "b.txt"]);
 
-        let MergeOutcome::Merged { summary } = merge_run(&root, "", true, false).unwrap() else {
+        let MergeOutcome::Merged { summary, .. } = merge_run(&root, "", true, false).unwrap() else {
             panic!("fusion attendue");
         };
         assert!(summary.contains("Run 1 : Nouveau fichier, Modifier a"), "{summary}");
@@ -1288,6 +1410,68 @@ mod tests {
             .map(|t| t.title)
             .collect();
         assert_eq!(left, ["Modifier a autrement", "Casse la gate"]);
+        for t in crate::tasks::list(&root).unwrap() {
+            crate::tasks::remove(&root, &t.id, true).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Graphe `id` (un seul nœud, qui travaille dans le dépôt `repo` à l'état `state`).
+    fn put_graph(db: &Connection, id: i64, title: &str, status: &str, repo: &str, state: &str) {
+        db.execute("DELETE FROM graph_nodes WHERE graph_id = ?1", [id]).unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO graphs (id, title, objective, summary, status, config, created_at)
+             VALUES (?1, ?2, '', '', ?3, '{}', 0)",
+            params![id, title, status],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id)
+             VALUES (?1, 'n1', 0, ?2, ?3, 't1')",
+            params![id, format!(r#"{{"repo":"{repo}"}}"#), state],
+        )
+        .unwrap();
+    }
+
+    /// La fusion attend la fin des graphes qui travaillent sur le dépôt, puis passe une fois
+    /// en pause : ses nœuds démarrés sont signalés.
+    #[test]
+    fn merge_waits_for_graphs_on_the_repo() {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let ok = task(&root, "Nouveau fichier", "b.txt", "b\n");
+        enqueue(&root, &ok.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &ok.id), ItemStatus::Integrated);
+
+        let db = open_db(&root).unwrap();
+        // Graphe qui tourne : refusé, même si son nœud n'est pas encore lancé.
+        put_graph(&db, 91, "Refonte", "running", "", "pending");
+        let reason = blocker_in(&db, "").unwrap().unwrap();
+        assert!(reason.contains("le graphe #91 « Refonte » travaille"), "{reason}");
+        let err = merge_run(&root, "", true, false).unwrap_err();
+        assert!(err.to_string().contains("#91 « Refonte »"), "{err}");
+        assert!(run_info(&root, "").unwrap().is_some());
+
+        // En pause avec un nœud du dépôt qui vérifie : toujours refusé.
+        put_graph(&db, 91, "Refonte", "paused", "", "verifying");
+        assert!(blocker_in(&db, "").unwrap().is_some());
+        // Le même nœud dans un autre dépôt ne retient pas la fusion de celui-ci.
+        put_graph(&db, 91, "Refonte", "paused", "api", "verifying");
+        assert!(blocker_in(&db, "").unwrap().is_none());
+
+        // En pause, nœud du dépôt arrêté : la fusion passe, et le graphe est signalé.
+        put_graph(&db, 91, "Refonte", "paused", "", "blocked");
+        assert!(blocker_in(&db, "").unwrap().is_none());
+        let MergeOutcome::Merged { notes, .. } = merge_run(&root, "", true, false).unwrap() else {
+            panic!("fusion attendue");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("Graphe #91 « Refonte » en pause"), "{notes:?}");
+        assert!(run_info(&root, "").unwrap().is_none());
+        assert!(root.join("b.txt").exists());
+        drop(db);
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }

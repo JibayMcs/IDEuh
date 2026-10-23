@@ -51,6 +51,20 @@ function RunReviewDialog(props: { repo: string }) {
     () => [state.project?.root, run().items.filter((i) => i.status === "integrated").length] as const,
     ([root]) => (root ? api.runFiles(root, props.repo).catch((e) => (reportError(e), [])) : Promise.resolve([])),
   );
+  // Graphe qui travaille encore sur le dépôt : la fusion est refusée, le bouton le dit.
+  const [blocker] = createResource(
+    () =>
+      [
+        state.project?.root,
+        props.repo,
+        state.graphs.map((g) => g.status).join(),
+        run().processing,
+        run()
+          .items.map((i) => i.status)
+          .join(),
+      ] as const,
+    ([root, repo]) => (root ? api.runMergeBlocker(root, repo).catch((e) => (reportError(e), null)) : null),
+  );
   const [cleanup, setCleanup] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const integrated = () => run().items.filter((i) => i.status === "integrated");
@@ -173,7 +187,8 @@ function RunReviewDialog(props: { repo: string }) {
           <button onClick={() => setOpen(false)}>{t("common.actions.close")}</button>
           <button
             class="success"
-            disabled={busy() || run().processing || !integrated().length || !onTarget()}
+            disabled={busy() || run().processing || !integrated().length || !onTarget() || !!blocker()}
+            title={blocker() ?? undefined}
             onClick={() => void merge()}
           >
             {busy() ? "…" : t("tasks.run.merge", { target: run().target })}
