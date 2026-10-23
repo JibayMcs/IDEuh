@@ -19,7 +19,10 @@ import SystemBadge from "./SystemBadge";
 import VersionBadge from "./VersionBadge";
 import { openPreferences } from "./Preferences";
 import { dismissOnOutside } from "../lib/popover";
-import { Check, ChevronDown, Close, Plus } from "./Icon";
+import { Check, ChevronDown, Close, Globe, Plus } from "./Icon";
+import { closeWebPage, showWebPage, webPage, webTitle } from "../lib/browser";
+import { reorderIds } from "../lib/webPages";
+import { pageTitle } from "../lib/webUrl";
 import { RepoSwitch } from "./RepoSelect";
 import {
   activateTab,
@@ -292,16 +295,24 @@ function ProjectBadge(props: { root: string; name: string }) {
  */
 function ProjectTabs() {
   const [menu, setMenu] = createSignal(false);
+  const [dragged, setDragged] = createSignal<string | null>(null);
+  // Relâché ailleurs : l'onglet tenu est lâché (après le relâchement sur un onglet, qui passe avant).
+  const drop = () => setTimeout(() => setDragged(null));
+  window.addEventListener("mouseup", drop);
+  onCleanup(() => window.removeEventListener("mouseup", drop));
   const title = (root: string | null) => (root ? basename(root) : t("titlebar.tabs.empty"));
+  const webTabs = () => tabsInfo().web ?? [];
+  const activeWeb = () => tabsInfo().activeWeb ?? null;
   return (
     <div class="project-tabs" data-tauri-drag-region>
       <For each={tabsInfo().tabs}>
         {(tab) => (
           <div
             class="project-tab"
-            classList={{ mine: tab.label === myLabel, unloaded: !tab.loaded }}
+            classList={{ mine: tab.label === myLabel, covered: !!activeWeb(), unloaded: !tab.loaded }}
             title={tab.root ?? t("titlebar.tabs.empty")}
-            onClick={() => (tab.label === myLabel ? setMenu(!menu()) : activateTab(tab.label))}
+            // Un onglet global recouvre le projet : un clic sur son onglet le réaffiche.
+            onClick={() => (tab.label === myLabel && !activeWeb() ? setMenu(!menu()) : activateTab(tab.label))}
             onMouseDown={(e) => e.button === 1 && (e.preventDefault(), closeTab(tab.label))}
           >
             <Show when={tab.root}>{(root) => <ProjectBadge root={root()} name={title(root())} />}</Show>
@@ -315,6 +326,48 @@ function ProjectTabs() {
               onClick={(e) => {
                 e.stopPropagation();
                 closeTab(tab.label);
+              }}
+            >
+              <Close size={11} />
+            </span>
+          </div>
+        )}
+      </For>
+      {/* Onglets globaux : pages web de la fenêtre, quel que soit le projet ; glisser pour les ranger. */}
+      <For each={webTabs()}>
+        {(tab) => (
+          <div
+            class="project-tab web-tab"
+            classList={{ active: activeWeb() === tab.id, target: !!dragged() && dragged() !== tab.id }}
+            title={webPage(tab.id)?.url ?? tab.url}
+            onClick={() => showWebPage(tab.id)}
+            onMouseDown={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                closeWebPage(tab.id);
+              } else if (e.button === 0) setDragged(tab.id);
+            }}
+            // Relâché sur un autre onglet global : l'onglet tenu prend sa place (souris, pas le
+            // glisser-déposer HTML, capté par la fenêtre sous Windows).
+            onMouseUp={() => {
+              const from = dragged();
+              setDragged(null);
+              if (!from || from === tab.id) return;
+              const ids = webTabs().map((w) => w.id);
+              const next = reorderIds(ids, from, tab.id);
+              if (next !== ids) void api.tabWebReorder(next).catch(reportError);
+            }}
+          >
+            <Globe size={12} />
+            <span class="project-tab-name">
+              {webPage(tab.id) ? webTitle(tab.id) : pageTitle(tab.title ?? undefined, tab.url)}
+            </span>
+            <span
+              class="project-tab-close"
+              title={t("web.close")}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeWebPage(tab.id);
               }}
             >
               <Close size={11} />

@@ -1,6 +1,7 @@
 //! Pages web natives : une vue web Tauri enfant de la fenêtre principale, posée sur une zone
-//! de l'interface (onglet de l'éditeur ou panneau latéral). Contrairement à une iframe, elle
-//! n'est soumise ni à `X-Frame-Options` ni à l'isolation des extensions.
+//! de l'interface (onglet global de la fenêtre, onglet de l'éditeur ou panneau latéral).
+//! Contrairement à une iframe, elle n'est soumise ni à `X-Frame-Options` ni à l'isolation des
+//! extensions.
 //!
 //! Sécurité : la page est distante, donc hors de toute capacité Tauri. Dans Tauri 2, une origine
 //! distante (http/https) n'accède à l'IPC que si une capacité la déclare dans `remote.urls` :
@@ -9,10 +10,16 @@
 //! Seules les adresses http et https sont chargées, au départ comme en navigation. Les
 //! cookies vivent dans un dossier de données propre (`web-pages`), séparé de l'interface.
 //!
-//! Chaque vue s'appelle `web-<onglet>-<id>` : elle appartient à l'onglet de projet qui l'a
-//! ouverte, qui reçoit ses changements (`web:changed`) et la ferme avec lui.
+//! Chaque vue s'appelle `web-<id>`, l'identifiant étant unique et stable (il est enregistré).
+//! Une page appartient soit à l'onglet de projet qui l'affiche (onglet de l'éditeur, panneau
+//! latéral), qui reçoit ses changements (`web:changed`) et la ferme avec lui, soit à toute la
+//! fenêtre (onglet global, voir `tabs.rs`) : tous les onglets reçoivent alors ses changements.
+//! Changer une page d'emplacement ne change que son propriétaire et son rectangle : la même vue
+//! est replacée, sans rechargement ni perte de session.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
@@ -22,6 +29,40 @@ use crate::error::{Error, Result};
 
 const WINDOW: &str = "main";
 const PREFIX: &str = "web-";
+
+/// Erreur de `web_open` quand la vue ne peut pas être posée sur l'interface (Linux : couche GTK
+/// introuvable). L'interface la reconnaît pour l'expliquer dans la langue de l'utilisateur.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const LAYER_ERROR: &str = "web-layer-unavailable";
+
+/// Propriétaire de chaque page ouverte : l'onglet de projet, ou aucun pour un onglet global.
+#[derive(Default)]
+pub struct WebOwners(Mutex<HashMap<String, Option<String>>>);
+
+fn set_owner(app: &AppHandle, id: &str, owner: Option<String>) {
+    app.state::<WebOwners>().0.lock().unwrap().insert(id.to_string(), owner);
+}
+
+fn owner_of(app: &AppHandle, id: &str) -> Option<Option<String>> {
+    app.state::<WebOwners>().0.lock().unwrap().get(id).cloned()
+}
+
+/// Pages retenues par `keep` (identifiant, propriétaire), retirées de la table si `forget`.
+fn pages_where(app: &AppHandle, keep: impl Fn(&str, Option<&str>) -> bool, forget: bool) -> Vec<String> {
+    let state = app.state::<WebOwners>();
+    let mut owners = state.0.lock().unwrap();
+    let ids: Vec<String> = owners
+        .iter()
+        .filter(|(id, owner)| keep(id, owner.as_deref()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    if forget {
+        for id in &ids {
+            owners.remove(id);
+        }
+    }
+    ids
+}
 
 /// Rectangle en pixels CSS de l'interface, dans le repère de la vue qui l'a mesuré.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -92,15 +133,15 @@ pub fn new_window_decision(url: &Url) -> NewWindow {
 }
 
 /// Identifiant d'une page : lettres, chiffres, `-` et `_` (il entre dans le nom de la vue).
-fn checked_id(id: &str) -> Result<&str> {
+pub fn checked_id(id: &str) -> Result<&str> {
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(Error::msg(format!("identifiant de page invalide : {id}")));
     }
     Ok(id)
 }
 
-fn label_of(tab: &str, id: &str) -> String {
-    format!("{PREFIX}{tab}-{id}")
+fn label_of(id: &str) -> String {
+    format!("{PREFIX}{id}")
 }
 
 /// Rectangle en pixels logiques de la fenêtre : le zoom de l'interface (pixels CSS ≠ pixels
@@ -122,8 +163,20 @@ pub fn scale_rect(
     Some((LogicalPosition::new(x, y), LogicalSize::new(w, h)))
 }
 
-fn emit(app: &AppHandle, tab: &str, change: Changed) {
-    let _ = app.emit_to(EventTarget::webview(tab), "web:changed", change);
+/// Changement d'une page : à l'onglet qui la possède, ou à tous pour un onglet global (dont
+/// l'adresse et le titre sont aussi enregistrés).
+fn emit(app: &AppHandle, change: Changed) {
+    let targets = match owner_of(app, &change.id) {
+        Some(Some(tab)) => vec![tab],
+        Some(None) => {
+            crate::tabs::web_changed(app, &change.id, change.url.as_deref(), change.title.as_deref());
+            crate::tabs::loaded_labels(app)
+        }
+        None => return,
+    };
+    for tab in targets {
+        let _ = app.emit_to(EventTarget::webview(tab), "web:changed", change.clone());
+    }
 }
 
 fn data_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -149,15 +202,27 @@ fn data_dir(app: &AppHandle) -> Option<PathBuf> {
 /// sa propre répartition (`size-allocate`), chaque page reçoit exactement son rectangle. Les
 /// vues ne changent ainsi jamais la taille de l'interface : rien ne relance sa mise en page.
 /// Fonctionne de même sous X11 et Wayland (pures vues GTK, pas de fenêtre X11 enfant).
+///
+/// Si la couche ne peut pas être posée (structure de la fenêtre inattendue, autre version de
+/// wry), la page n'est pas ouverte : `web_open` renvoie `LAYER_ERROR` plutôt que de la laisser
+/// dans la boîte, où elle repousserait l'interface.
 #[cfg(target_os = "linux")]
 mod layer {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use gtk::prelude::*;
 
     const OVERLAY: &str = "ideuh-overlay";
     const TABS: &str = "ideuh-tabs";
+
+    /// Une vue d'onglet de projet n'a pas pu être rangée : les pages ne peuvent pas être posées.
+    static BROKEN: AtomicBool = AtomicBool::new(false);
+
+    pub fn broken() -> bool {
+        BROKEN.load(Ordering::SeqCst)
+    }
 
     thread_local! {
         /// Rectangle de chaque page (pixels logiques de la fenêtre), par nom de vue. GTK ne se
@@ -202,24 +267,40 @@ mod layer {
         Some((tabs, pages))
     }
 
-    /// Boîte de la fenêtre où wry vient de poser `view`, sauf si elle est déjà adoptée.
+    /// Boîte de la fenêtre où wry vient de poser `view`.
     fn window_box(view: &gtk::Widget) -> Option<gtk::Box> {
-        let parent = view.parent()?.downcast::<gtk::Box>().ok()?;
-        (parent.widget_name() != TABS).then_some(parent)
+        view.parent()?.downcast::<gtk::Box>().ok()
     }
 
-    /// Vue d'un onglet de projet : dans la couche des onglets.
-    pub fn adopt_tab(view: &gtk::Widget) {
-        let Some(vbox) = window_box(view) else { return };
-        let Some((tabs, _)) = layers(&vbox) else { return };
-        vbox.remove(view);
-        tabs.pack_start(view, true, true, 0);
+    /// Vue d'un onglet de projet : dans la couche des onglets. Faux si elle n'a pas pu y être
+    /// rangée (les pages ne pourront alors pas être posées).
+    pub fn adopt_tab(view: &gtk::Widget) -> bool {
+        let done = match window_box(view) {
+            Some(parent) if parent.widget_name() == TABS => true,
+            Some(vbox) => match layers(&vbox) {
+                Some((tabs, _)) => {
+                    vbox.remove(view);
+                    tabs.pack_start(view, true, true, 0);
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        };
+        if !done {
+            BROKEN.store(true, Ordering::SeqCst);
+        }
+        done
     }
 
-    /// Vue d'une page : dans la couche des pages, nommée `label` (clé de son rectangle).
-    pub fn adopt_page(view: &gtk::Widget, label: &str) {
-        let Some(vbox) = window_box(view) else { return };
-        let Some((_, pages)) = layers(&vbox) else { return };
+    /// Vue d'une page : dans la couche des pages, nommée `label` (clé de son rectangle). Faux si
+    /// la couche est introuvable : la vue est restée dans la boîte de la fenêtre.
+    pub fn adopt_page(view: &gtk::Widget, label: &str) -> bool {
+        if view.parent().is_some_and(|p| p.is::<gtk::Fixed>()) {
+            return true;
+        }
+        let Some(vbox) = window_box(view) else { return false };
+        let Some((_, pages)) = layers(&vbox) else { return false };
         vbox.remove(view);
         view.set_widget_name(label);
         pages.put(view, 0, 0);
@@ -227,6 +308,7 @@ mod layer {
         view.connect_destroy(move |_| {
             RECTS.with(|r| r.borrow_mut().remove(&label));
         });
+        true
     }
 
     /// Nouveau rectangle d'une page : la couche se répartit à nouveau s'il a changé.
@@ -258,13 +340,29 @@ mod layer {
     }
 }
 
+/// Exécute `f` sur le widget GTK de la vue (fil principal) et rend son résultat : tout de suite
+/// depuis le fil principal (commandes synchrones), sinon après le passage de la boucle GTK.
+#[cfg(target_os = "linux")]
+fn on_gtk<T: Send + 'static>(view: &Webview, f: impl FnOnce(&gtk::Widget) -> T + Send + 'static) -> Option<T> {
+    use gtk::prelude::*;
+    let (tx, rx) = std::sync::mpsc::channel();
+    view.with_webview(move |pw| {
+        let _ = tx.send(f(pw.inner().upcast_ref()));
+    })
+    .ok()?;
+    rx.recv_timeout(std::time::Duration::from_secs(5)).ok()
+}
+
 /// Vue d'un onglet de projet tout juste créée (`tabs.rs`) : sous Linux, rangée dans la couche
-/// des onglets, sous celle des pages (voir `layer`). Ailleurs, rien à faire.
+/// des onglets, sous celle des pages (voir `layer`). En cas d'échec, les pages refuseront de
+/// s'ouvrir (`LAYER_ERROR`). Ailleurs, rien à faire.
 pub fn adopt_tab_view(view: &Webview) {
     #[cfg(target_os = "linux")]
-    {
-        use gtk::prelude::*;
-        let _ = view.with_webview(|pw| layer::adopt_tab(pw.inner().upcast_ref()));
+    if on_gtk(view, layer::adopt_tab) != Some(true) {
+        eprintln!(
+            "[ideuh] onglet {} : couche GTK des pages web introuvable, pages web désactivées",
+            view.label()
+        );
     }
     #[cfg(not(target_os = "linux"))]
     let _ = view;
@@ -310,31 +408,42 @@ fn place(app: &AppHandle, view: &Webview, rect: Rect, viewport: Viewport, visibl
     Ok(())
 }
 
-/// Ouvre (ou charge à nouveau) la page `id` de l'onglet appelant, sur le rectangle donné.
+/// Propriétaire demandé par l'appelant : la fenêtre (`global`) ou son onglet de projet.
+fn owner_for(caller: &Webview, global: bool) -> Option<String> {
+    (!global).then(|| caller.label().to_string())
+}
+
+/// Ouvre la page `id` sur le rectangle donné ; déjà ouverte (onglet global affiché par un autre
+/// onglet de projet, page déplacée), elle est seulement replacée, sans être rechargée.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn web_open(
     id: String,
     url: String,
     rect: Rect,
     viewport: Viewport,
     visible: bool,
+    global: bool,
     caller: Webview,
     app: AppHandle,
 ) -> Result<()> {
     let id = checked_id(&id)?.to_string();
     let url = parse_url(&url)?;
-    let tab = caller.label().to_string();
-    let label = label_of(&tab, &id);
+    let label = label_of(&id);
     if let Some(view) = app.get_webview(&label) {
-        view.navigate(url).map_err(|e| Error::msg(e.to_string()))?;
+        set_owner(&app, &id, owner_for(&caller, global));
         return place(&app, &view, rect, viewport, visible);
+    }
+    #[cfg(target_os = "linux")]
+    if layer::broken() {
+        return Err(Error::msg(LAYER_ERROR));
     }
     let window = app
         .get_window(WINDOW)
         .ok_or_else(|| Error::msg("fenêtre principale introuvable"))?;
-    let (nav_app, nav_tab, nav_id) = (app.clone(), tab.clone(), id.clone());
-    let (load_app, load_tab, load_id) = (app.clone(), tab.clone(), id.clone());
-    let (title_app, title_tab, title_id) = (app.clone(), tab.clone(), id.clone());
+    let (nav_app, nav_id) = (app.clone(), id.clone());
+    let (load_app, load_id) = (app.clone(), id.clone());
+    let (title_app, title_id) = (app.clone(), id.clone());
     let (open_app, open_label) = (app.clone(), label.clone());
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
         // Une navigation hors http(s) (file:, javascript:, schémas d'application) est bloquée.
@@ -343,7 +452,6 @@ pub fn web_open(
             if ok {
                 emit(
                     &nav_app,
-                    &nav_tab,
                     Changed {
                         id: nav_id.clone(),
                         url: Some(u.to_string()),
@@ -370,7 +478,6 @@ pub fn web_open(
         .on_page_load(move |_, payload| {
             emit(
                 &load_app,
-                &load_tab,
                 Changed {
                     id: load_id.clone(),
                     url: Some(payload.url().to_string()),
@@ -382,7 +489,6 @@ pub fn web_open(
         .on_document_title_changed(move |_, title| {
             emit(
                 &title_app,
-                &title_tab,
                 Changed {
                     id: title_id.clone(),
                     url: None,
@@ -397,43 +503,59 @@ pub fn web_open(
     let dir = data_dir(&app).ok_or_else(|| Error::msg("dossier des pages web introuvable"))?;
     builder = builder.data_directory(dir);
     let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
+    set_owner(&app, &id, owner_for(&caller, global));
     let view = window
         .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
-        .map_err(|e| Error::msg(format!("page web : {e}")))?;
+        .map_err(|e| {
+            forget(&app, &id);
+            Error::msg(format!("page web : {e}"))
+        })?;
     // Sous Linux, wry l'a empilée dans la boîte de la fenêtre : on la pose dans la couche des
-    // pages, avant toute répartition (même tour de la boucle GTK).
+    // pages, avant toute répartition (même tour de la boucle GTK). Sinon, elle est refermée
+    // plutôt que de repousser l'interface.
     #[cfg(target_os = "linux")]
     {
-        use gtk::prelude::*;
         let name = label.clone();
-        view.with_webview(move |pw| layer::adopt_page(pw.inner().upcast_ref(), &name))
-            .map_err(|e| Error::msg(e.to_string()))?;
+        if on_gtk(&view, move |w| layer::adopt_page(w, &name)) != Some(true) {
+            eprintln!("[ideuh] page web {id} : couche GTK introuvable, page refermée");
+            let _ = view.close();
+            forget(&app, &id);
+            return Err(Error::msg(LAYER_ERROR));
+        }
     }
     place(&app, &view, rect, viewport, visible)
 }
 
-/// Déplace, redimensionne, affiche ou masque la page `id` (zone suivie par l'interface).
+fn forget(app: &AppHandle, id: &str) {
+    app.state::<WebOwners>().0.lock().unwrap().remove(id);
+}
+
+/// Déplace, redimensionne, affiche ou masque la page `id` (zone suivie par l'interface) ; son
+/// propriétaire suit son emplacement (`global` : onglet de la fenêtre).
 #[tauri::command]
 pub fn web_bounds(
     id: String,
     rect: Rect,
     viewport: Viewport,
     visible: bool,
+    global: bool,
     caller: Webview,
     app: AppHandle,
 ) -> Result<()> {
-    let label = label_of(caller.label(), checked_id(&id)?);
-    match app.get_webview(&label) {
-        Some(view) => place(&app, &view, rect, viewport, visible),
+    let id = checked_id(&id)?;
+    match app.get_webview(&label_of(id)) {
+        Some(view) => {
+            set_owner(&app, id, owner_for(&caller, global));
+            place(&app, &view, rect, viewport, visible)
+        }
         None => Ok(()),
     }
 }
 
 /// Retour, avant, rechargement, ou nouvelle adresse (`go`, http et https seulement).
 #[tauri::command]
-pub fn web_nav(id: String, action: String, url: Option<String>, caller: Webview, app: AppHandle) -> Result<()> {
-    let label = label_of(caller.label(), checked_id(&id)?);
-    let Some(view) = app.get_webview(&label) else {
+pub fn web_nav(id: String, action: String, url: Option<String>, app: AppHandle) -> Result<()> {
+    let Some(view) = app.get_webview(&label_of(checked_id(&id)?)) else {
         return Err(Error::msg("page web fermée"));
     };
     match action.as_str() {
@@ -447,18 +569,24 @@ pub fn web_nav(id: String, action: String, url: Option<String>, caller: Webview,
 }
 
 #[tauri::command]
-pub fn web_close(id: String, caller: Webview, app: AppHandle) -> Result<()> {
-    if let Some(view) = app.get_webview(&label_of(caller.label(), checked_id(&id)?)) {
-        let _ = view.close();
-    }
+pub fn web_close(id: String, app: AppHandle) -> Result<()> {
+    close(&app, checked_id(&id)?);
     Ok(())
 }
 
-/// Ferme les pages d'un onglet de projet (onglet fermé ou interface rechargée).
+/// Ferme la vue d'une page (onglet global fermé, page fermée par l'interface).
+pub fn close(app: &AppHandle, id: &str) {
+    forget(app, id);
+    if let Some(view) = app.get_webview(&label_of(id)) {
+        let _ = view.close();
+    }
+}
+
+/// Ferme les pages d'un onglet de projet (onglet fermé ou interface rechargée). Les onglets
+/// globaux restent.
 pub fn close_for_tab(app: &AppHandle, tab: &str) {
-    let prefix = format!("{PREFIX}{tab}-");
-    for (label, view) in app.webviews() {
-        if label.starts_with(&prefix) {
+    for id in pages_where(app, |_, owner| owner == Some(tab), true) {
+        if let Some(view) = app.get_webview(&label_of(&id)) {
             let _ = view.close();
         }
     }
@@ -467,9 +595,20 @@ pub fn close_for_tab(app: &AppHandle, tab: &str) {
 /// Masque les pages d'un onglet qui passe en arrière-plan (celles de l'onglet activé sont
 /// réaffichées par son interface).
 pub fn hide_for_tab(app: &AppHandle, tab: &str) {
-    let prefix = format!("{PREFIX}{tab}-");
-    for (label, view) in app.webviews() {
-        if label.starts_with(&prefix) {
+    hide(app, pages_where(app, |_, owner| owner == Some(tab), false));
+}
+
+/// Masque les onglets globaux, sauf `except` (celui qui s'affiche, posé par l'interface).
+pub fn hide_global(app: &AppHandle, except: Option<&str>) {
+    hide(
+        app,
+        pages_where(app, |id, owner| owner.is_none() && Some(id) != except, false),
+    );
+}
+
+fn hide(app: &AppHandle, ids: Vec<String>) {
+    for id in ids {
+        if let Some(view) = app.get_webview(&label_of(&id)) {
             let _ = view.hide();
         }
     }
@@ -545,7 +684,8 @@ mod tests {
         for bad in ["", "a b", "a/b", "../x", "é"] {
             assert!(checked_id(bad).is_err(), "{bad}");
         }
-        assert_eq!(label_of("tab-2", "p1"), "web-tab-2-p1");
+        // Le nom de la vue ne dépend plus de l'onglet : une page déplacée garde sa vue.
+        assert_eq!(label_of("p1a2b3"), "web-p1a2b3");
     }
 
     #[test]

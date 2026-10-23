@@ -6,6 +6,10 @@ import { recordEvent, timedInvoke as invoke } from "./perf";
 export interface TabsInfo {
   tabs: { label: string; root: string | null; loaded: boolean }[];
   active: string;
+  /** Onglets globaux (pages web de la fenêtre), dans l'ordre de la barre. */
+  web?: { id: string; url: string; title?: string | null }[];
+  /** Onglet global affiché par-dessus le projet actif. */
+  activeWeb?: string | null;
 }
 
 export interface ProjectInfo {
@@ -729,6 +733,9 @@ export const api = {
   tabNew: (path: string | null) => invoke<string>("tab_new", { path }),
   tabActivate: (label: string) => invoke<void>("tab_activate", { label }),
   tabClose: (label: string) => invoke<void>("tab_close", { label }),
+  tabWebOpen: (id: string, url: string, title?: string) => invoke<void>("tab_web_open", { id, url, title }),
+  tabWebClose: (id: string, keep: boolean) => invoke<void>("tab_web_close", { id, keep }),
+  tabWebReorder: (ids: string[]) => invoke<void>("tab_web_reorder", { ids }),
   startupProject: () => invoke<string | null>("startup_project"),
 
   readDir: (path: string) => invoke<DirEntry[]>("read_dir", { path }),

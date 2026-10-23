@@ -43,8 +43,8 @@ import { openSymbolSearch } from "./SymbolSearch";
 import { openFileOutline } from "../lib/symbolIndex";
 import { undoLastRefactor } from "../lib/refactor/apply";
 import { dismissOnOutside } from "../lib/popover";
-import { toggleWebPage, webPages } from "../lib/browser";
-import { openWebPrompt } from "./WebPage";
+import { currentWebPage, toggleWebPage, webPages } from "../lib/browser";
+import { openMovePrompt, openWebPrompt } from "./WebPage";
 
 interface Command {
   category: string;
@@ -150,7 +150,7 @@ function commands(): Command[] {
       title: t("web.openCmd"),
       shortcut: keyOf("web.open"),
       when: project,
-      run: openWebPrompt,
+      run: () => openWebPrompt(),
     },
     {
       category: cat.view,
@@ -158,6 +158,15 @@ function commands(): Command[] {
       shortcut: keyOf("web.toggle"),
       when: () => project() && webPages.length > 0,
       run: () => toggleWebPage(),
+    },
+    {
+      category: cat.view,
+      title: t("web.moveCmd"),
+      when: () => project() && !!currentWebPage(),
+      run: () => {
+        const id = currentWebPage();
+        if (id) openMovePrompt(id);
+      },
     },
     // Claude
     {

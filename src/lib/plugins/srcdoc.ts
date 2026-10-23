@@ -59,6 +59,7 @@ const BOOTSTRAP = `
     terminal: { run: (command, title) => call("terminal.run", command, title) },
     browser: {
       open: (url, options) => call("browser.open", String(url), options && { placement: options.placement, title: options.title }),
+      move: (id, placement) => call("browser.move", id, placement),
       toggle: (id) => call("browser.toggle", id),
       close: (id) => call("browser.close", id),
       list: () => call("browser.list"),

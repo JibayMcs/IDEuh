@@ -6,14 +6,16 @@ import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api";
 import {
-  PANEL_PAGE,
   closeWebPage,
   listWebPages,
+  moveWebPage,
   onWebPageClosed,
   openWebPage,
+  panelPage,
   toggleWebPage,
   webPage,
 } from "../browser";
+import { isPlacement, type WebPlacement } from "../webPages";
 import { openDocument } from "../documents";
 import { projectFiles } from "../explorer";
 import { addTerminal } from "../project";
@@ -66,6 +68,7 @@ const PERMISSION: Record<string, string | undefined> = {
   "terminal.run": "terminal",
   "events.subscribe": "events",
   "browser.open": "browser",
+  "browser.move": "browser",
   "browser.toggle": "browser",
   "browser.close": "browser",
   "browser.list": "browser",
@@ -79,6 +82,16 @@ const ownPage = (plugin: string, page: unknown) => {
   const id = String(page);
   if (!webPage(id) || webOwners.get(id) !== plugin) throw new Error(`page web inconnue : ${id}`);
   return id;
+};
+const checkedPlacement = (placement: unknown): WebPlacement => {
+  if (!isPlacement(placement))
+    throw new Error(`placement inconnu : ${String(placement)} (« window », « tab » ou « panel »)`);
+  return placement;
+};
+/** Le panneau est unique : celui d'une autre extension ne peut être ni pris ni fermé. */
+const panelFreeFor = (plugin: string) => {
+  const panel = panelPage();
+  if (panel && webOwners.get(panel.id) !== plugin) throw new Error("le panneau web est occupé par une autre extension");
 };
 
 /**
@@ -179,17 +192,21 @@ export async function dispatch(id: string, method: string, args: unknown[]): Pro
       // Seules les adresses http(s) complètes : pas de schéma implicite pour une extension.
       if (!/^https?:\/\//i.test(url)) throw new Error(`adresse http ou https attendue : ${url}`);
       const options = (args[1] ?? {}) as { placement?: unknown; title?: unknown };
-      if (options.placement !== undefined && options.placement !== "tab" && options.placement !== "panel")
-        throw new Error(`placement inconnu : ${String(options.placement)} (« tab » ou « panel »)`);
-      // Le panneau est unique : celui d'une autre extension ne peut être ni pris ni fermé.
-      if (options.placement === "panel" && webPage(PANEL_PAGE) && webOwners.get(PANEL_PAGE) !== id)
-        throw new Error("le panneau web est occupé par une autre extension");
+      // Sans emplacement : onglet de l'éditeur, comme avant l'onglet global.
+      const placement = checkedPlacement(options.placement ?? "tab");
+      if (placement === "panel") panelFreeFor(id);
       const page = openWebPage(url, {
-        placement: options.placement,
+        placement,
         title: typeof options.title === "string" ? options.title : undefined,
       });
       webOwners.set(page, id);
       return page;
+    }
+    case "browser.move": {
+      const page = ownPage(id, args[0]);
+      const placement = checkedPlacement(args[1]);
+      if (placement === "panel" && panelPage()?.id !== page) panelFreeFor(id);
+      return moveWebPage(page, placement);
     }
     case "browser.toggle":
       return toggleWebPage(ownPage(id, args[0]));

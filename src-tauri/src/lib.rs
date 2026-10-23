@@ -81,6 +81,7 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(project::ProjectState::default())
         .manage(tabs::TabState::default())
+        .manage(browser::WebOwners::default())
         .manage(lsp::LspManager::default())
         .manage(dap::DapManager::default())
         .manage(index::IndexState::default())
@@ -123,6 +124,9 @@ pub fn run() {
             sysmon::perf_dump,
             tabs::project_icon,
             tabs::tab_close,
+            tabs::tab_web_open,
+            tabs::tab_web_close,
+            tabs::tab_web_reorder,
             browser::web_open,
             browser::web_bounds,
             browser::web_nav,

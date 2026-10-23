@@ -14,5 +14,11 @@ describe("exemple d'extension Page web", () => {
     const code = readFileSync(`${dir}/${manifest.main}`, "utf8");
     expect(() => new Function(code)).not.toThrow();
     expect(code).toContain("ideuh.browser.open");
+    expect(code).toContain("ideuh.browser.move");
+  });
+
+  it("propose les trois emplacements", () => {
+    const code = readFileSync(`${dir}/${manifest.main}`, "utf8");
+    for (const placement of ["window", "tab", "panel"]) expect(code).toMatch(new RegExp(`\\b${placement}:`));
   });
 });

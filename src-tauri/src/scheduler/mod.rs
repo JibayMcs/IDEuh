@@ -364,11 +364,15 @@ fn seg_overlap(a: &str, b: &str) -> bool {
     }
 }
 
-fn segments(pattern: &str) -> Vec<&str> {
+/// Segments d'un motif, découpés sur `/` comme sur `\` (chemins écrits à la Windows). Sous
+/// Windows et macOS, dont les systèmes de fichiers ignorent la casse, en minuscules.
+fn segments(pattern: &str) -> Vec<String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    let pattern = pattern.to_lowercase();
     pattern
-        .trim_start_matches("./")
-        .split('/')
+        .split(['/', '\\'])
         .filter(|s| !s.is_empty() && *s != ".")
+        .map(str::to_string)
         .collect()
 }
 
@@ -376,7 +380,7 @@ fn segments(pattern: &str) -> Vec<&str> {
 /// valant zéro ou plusieurs segments ; un motif qui désigne un dossier recouvre son contenu.
 /// Prudent en cas de doute.
 fn overlap(a: &str, b: &str) -> bool {
-    fn go(a: &[&str], b: &[&str], i: usize, j: usize, seen: &mut HashSet<(usize, usize)>) -> bool {
+    fn go(a: &[String], b: &[String], i: usize, j: usize, seen: &mut HashSet<(usize, usize)>) -> bool {
         if i == a.len() || j == b.len() {
             return true;
         }
@@ -389,7 +393,7 @@ fn overlap(a: &str, b: &str) -> bool {
                 || (a[i] == "**" && go(a, b, i, j + 1, seen))
                 || (b[j] == "**" && go(a, b, i + 1, j, seen));
         }
-        seg_overlap(a[i], b[j]) && go(a, b, i + 1, j + 1, seen)
+        seg_overlap(&a[i], &b[j]) && go(a, b, i + 1, j + 1, seen)
     }
     go(&segments(a), &segments(b), 0, 0, &mut HashSet::new())
 }
@@ -1395,6 +1399,22 @@ mod tests {
         assert!(!overlap("src/[ab].ts", "src/c.ts"));
         assert!(!overlap("src/*.ts", "src/*.rs"));
         assert!(overlap("src/a*.ts", "src/*b.ts"));
+    }
+
+    #[test]
+    fn overlap_splits_on_backslashes() {
+        assert!(overlap(r"src\lib\x.ts", "src/lib/x.ts"));
+        assert!(overlap(r".\src\**", "src/lib/x.ts"));
+        assert!(!overlap(r"src\a\**", "src/b/x.ts"));
+    }
+
+    #[test]
+    fn overlap_case_follows_file_system() {
+        // Windows et macOS ignorent la casse des noms de fichiers ; Linux non.
+        let insensitive = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(overlap("src/Lib/X.ts", "src/lib/x.ts"), insensitive);
+        assert_eq!(overlap("SRC/*.TS", "src/a.ts"), insensitive);
+        assert!(overlap("src/lib/x.ts", "src/lib/x.ts"));
     }
 
     #[test]
