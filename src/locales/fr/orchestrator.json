@@ -32,6 +32,10 @@
   "replanning": "Le Planner revoit le graphe…",
   "feedbackPlaceholder": "Ce qui ne va pas dans ce plan (tâches à fusionner, à découper, ordre, oublis…)",
   "invalid": "Plan invalide : à replanifier avant toute exécution.",
+  "warnings": {
+    "title": "Modifications non appliquées :",
+    "line": "« {node} » : {fields} ignoré : {reason}"
+  },
   "status": {
     "draft": "brouillon",
     "running": "en cours",

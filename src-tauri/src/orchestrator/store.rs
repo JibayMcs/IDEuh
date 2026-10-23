@@ -45,11 +45,18 @@ impl NodeWarning {
     }
 }
 
-/// États où l'agent du nœud tourne ou l'intégration est faite : plus rien ne se change.
+/// États où l'agent du nœud tourne, attend la relecture ou la file d'intégration, ou où
+/// l'intégration est faite : plus rien ne se change (le réglage n'aurait pas d'effet).
 fn is_busy(state: NodeState) -> bool {
     matches!(
         state,
-        NodeState::Running | NodeState::Verifying | NodeState::Repairing | NodeState::Integrating | NodeState::Merged
+        NodeState::Running
+            | NodeState::Verifying
+            | NodeState::Repairing
+            | NodeState::Reviewing
+            | NodeState::Queued
+            | NodeState::Integrating
+            | NodeState::Merged
     )
 }
 
@@ -382,8 +389,11 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
         match current.get(e.task.id.as_str()) {
             Some(n) if locked(n) => {
                 // Un nœud démarré garde son contenu ; model, effort et tier se changent tant
-                // qu'il ne tourne pas (ils servent à son prochain démarrage).
+                // qu'il ne tourne pas (ils servent à son prochain démarrage). Un nœud relayé
+                // (escaladé) ne change plus : c'est son relais qui reprend la tâche.
                 let busy = is_busy(n.state);
+                let relayed = n.state == NodeState::Escalated;
+                let frozen = busy || relayed;
                 let new_model = model.map(str::to_string);
                 let tuning = [
                     ("model", new_model != n.model),
@@ -395,23 +405,33 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
                 if e.executor.is_some() && e.executor != n.executor {
                     ignored.push("executor".into());
                 }
-                let reason = if busy {
-                    ignored.extend(tuning.iter().filter(|(_, c)| *c).map(|(k, _)| k.to_string()));
-                    format!(
-                        "le nœud est {} (état {}) : rien ne change tant qu'il tourne ; arrêtez-le d'abord (node_action stop)",
-                        if n.state == NodeState::Merged {
-                            "intégré"
-                        } else {
-                            "en cours"
-                        },
+                let relay = graph
+                    .nodes
+                    .iter()
+                    .find(|r| r.climb.as_ref().is_some_and(|c| c.from == n.id))
+                    .map(|r| r.id.as_str());
+                let reason = match n.state {
+                    _ if relayed => format!(
+                        "le nœud a buté : son relais « {} » reprend la tâche, c'est lui qu'il faut modifier",
+                        relay.unwrap_or("du palier suivant")
+                    ),
+                    NodeState::Merged => "le nœud est intégré : rien ne change".to_string(),
+                    NodeState::Queued => {
+                        "le nœud attend dans la file d'intégration : rien ne change tant qu'il y est".to_string()
+                    }
+                    NodeState::Reviewing => "le nœud est en relecture : rien ne change tant qu'elle dure".to_string(),
+                    _ if busy => format!(
+                        "le nœud est en cours (état {}) : rien ne change tant qu'il tourne ; arrêtez-le d'abord (node_action stop)",
                         n.state.as_str()
-                    )
-                } else {
-                    format!(
+                    ),
+                    _ => format!(
                         "le nœud a déjà démarré (état {}) : seuls model, effort et tier se changent",
                         n.state.as_str()
-                    )
+                    ),
                 };
+                if frozen {
+                    ignored.extend(tuning.iter().filter(|(_, c)| *c).map(|(k, _)| k.to_string()));
+                }
                 if !ignored.is_empty() {
                     warnings.push(NodeWarning {
                         node: e.task.id.clone(),
@@ -419,7 +439,7 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
                         reason,
                     });
                 }
-                if busy {
+                if frozen {
                     tx.execute(
                         "UPDATE graph_nodes SET position = ?1, x = ?2, y = ?3 WHERE graph_id = ?4 AND node_id = ?5",
                         params![i as i64, e.x, e.y, id, e.task.id],

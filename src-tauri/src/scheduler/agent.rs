@@ -54,6 +54,13 @@ fn system_extra(graph: &Graph, cfg: &crate::settings::Tasks) -> String {
     extra
 }
 
+/// Modèle de la tâche d'un nœud, tel qu'il sera passé à l'agent au prochain tour (`--model`).
+pub(super) fn sync_model(db: &Connection, task_id: &str, model: Option<&str>) -> Result<()> {
+    db.execute("UPDATE tasks SET model = ?1 WHERE id = ?2", params![model, task_id])
+        .map_err(sql)?;
+    Ok(())
+}
+
 fn task_of(ctx: &Ctx, task_id: &str) -> Result<(crate::tasks::TaskRow, TaskInfo)> {
     let db = ctx.db()?;
     let row = find(&db, task_id)?;
@@ -76,7 +83,12 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     }
     // Tâche du nœud : créée au premier lancement, depuis l'état intégré de ses dépendances.
     let task_id = match &node.task_id {
-        Some(t) if task_of(ctx, t).is_ok_and(|(_, i)| i.exists) => t.clone(),
+        Some(t) if task_of(ctx, t).is_ok_and(|(_, i)| i.exists) => {
+            // Tâche reprise (retry, reprise, relais) : son modèle est celui du nœud à ce démarrage,
+            // choisi peut-être sur un nœud arrêté, sans quoi l'agent garderait l'ancien.
+            sync_model(&ctx.db()?, t, model.as_deref())?;
+            t.clone()
+        }
         _ => {
             let (branch, _) = crate::integration::open_or_create(&ctx.root, &node.repo)?;
             let created = crate::tasks::create(
