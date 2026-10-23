@@ -282,6 +282,7 @@ pub fn run() {
             integration::run_mark_merged,
             integration::run_files,
             integration::run_merge,
+            integration::run_merge_blocker,
             integration::run_abandon,
             integration::run_resume,
             integration::run_cancel,
