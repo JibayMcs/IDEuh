@@ -1491,6 +1491,36 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Fusion en conflit avec les modifications locales remises : les graphes en pause sont
+    /// signalés aussi.
+    #[test]
+    fn conflicting_merge_keeps_the_paused_graph_notes() {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let t = task(&root, "Modifier a", "a.txt", "1\nA\n3\n");
+        enqueue(&root, &t.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &t.id), ItemStatus::Integrated);
+        let db = open_db(&root).unwrap();
+        put_graph(&db, 91, "Refonte", "paused", "", "blocked");
+        // Chez l'utilisateur : la même ligne, modifiée autrement et non commitée.
+        std::fs::write(root.join("a.txt"), "1\nU\n3\n").unwrap();
+        let outcome = merge_run(&root, "", true, true).unwrap();
+        let MergeOutcome::Conflicts { files, notes, .. } = outcome else {
+            panic!("conflit attendu : {outcome:?}");
+        };
+        assert_eq!(files, ["a.txt"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("Graphe #91 « Refonte » en pause"), "{notes:?}");
+        assert!(run_info(&root, "").unwrap().is_none());
+        drop(db);
+        for t in crate::tasks::list(&root).unwrap() {
+            crate::tasks::remove(&root, &t.id, true).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Projet sans dépôt à sa racine, avec deux dépôts imbriqués : un run par dépôt.
     #[test]
     fn one_run_per_repository() {

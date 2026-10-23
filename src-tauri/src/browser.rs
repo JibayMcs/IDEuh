@@ -66,11 +66,18 @@ pub fn parse_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// Navigation permise dans la vue : http(s), et `about:blank` (page vide). Tout le reste
+/// (`file:`, `javascript:`, schémas d'application) est bloqué.
+pub fn navigation_allowed(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
+}
+
 /// Ce qu'on fait d'une demande de nouvelle fenêtre d'une page (`window.open`, `target=_blank`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum NewWindow {
-    /// Adresse http(s) : ouverte dans le navigateur du système.
-    System(String),
+    /// Adresse http(s) : chargée dans la même vue. Jamais dans le navigateur du système sans
+    /// geste de l'utilisateur (une page pourrait sinon y ouvrir des onglets à volonté).
+    SameView(Url),
     /// Tout le reste (schéma interne, `javascript:`, `file:`…) : refusé.
     Deny,
 }
@@ -79,7 +86,7 @@ pub enum NewWindow {
 /// de navigation de la vue.
 pub fn new_window_decision(url: &Url) -> NewWindow {
     match parse_url(url.as_str()) {
-        Ok(url) => NewWindow::System(url.to_string()),
+        Ok(url) => NewWindow::SameView(url),
         Err(_) => NewWindow::Deny,
     }
 }
@@ -173,10 +180,11 @@ pub fn web_open(
     let (nav_app, nav_tab, nav_id) = (app.clone(), tab.clone(), id.clone());
     let (load_app, load_tab, load_id) = (app.clone(), tab.clone(), id.clone());
     let (title_app, title_tab, title_id) = (app.clone(), tab.clone(), id.clone());
+    let (open_app, open_label) = (app.clone(), label.clone());
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
         // Une navigation hors http(s) (file:, javascript:, schémas d'application) est bloquée.
         .on_navigation(move |u| {
-            let ok = matches!(u.scheme(), "http" | "https") || u.as_str() == "about:blank";
+            let ok = navigation_allowed(u);
             if ok {
                 emit(
                     &nav_app,
@@ -191,10 +199,16 @@ pub fn web_open(
             }
             ok
         })
-        // Une page ne peut ouvrir aucune fenêtre : http(s) part dans le navigateur du système.
-        .on_new_window(|url, _| {
-            if let NewWindow::System(link) = new_window_decision(&url) {
-                let _ = crate::fs::open_url(link);
+        // Une page ne peut ouvrir aucune fenêtre : http(s) est chargé dans la même vue, hors du
+        // rappel (la vue est en train de le traiter).
+        .on_new_window(move |url, _| {
+            if let NewWindow::SameView(url) = new_window_decision(&url) {
+                let (app, label) = (open_app.clone(), open_label.clone());
+                tauri::async_runtime::spawn(async move {
+                    if let Some(view) = app.get_webview(&label) {
+                        let _ = view.navigate(url);
+                    }
+                });
             }
             NewWindowResponse::Deny
         })
@@ -322,13 +336,13 @@ mod tests {
     }
 
     #[test]
-    fn new_windows_open_in_the_system_browser_or_are_denied() {
+    fn new_windows_open_in_the_same_view_or_are_denied() {
         let decide = |raw: &str| new_window_decision(&Url::parse(raw).unwrap());
         assert_eq!(
             decide("https://example.com/a?b=1"),
-            NewWindow::System("https://example.com/a?b=1".into())
+            NewWindow::SameView(Url::parse("https://example.com/a?b=1").unwrap())
         );
-        assert!(matches!(decide("http://localhost:3000/"), NewWindow::System(_)));
+        assert!(matches!(decide("http://localhost:3000/"), NewWindow::SameView(_)));
         for bad in [
             "javascript:alert(1)",
             "file:///etc/passwd",
@@ -339,6 +353,25 @@ mod tests {
             "https://user:pw@example.com/",
         ] {
             assert_eq!(decide(bad), NewWindow::Deny, "{bad}");
+        }
+    }
+
+    #[test]
+    fn navigation_stays_on_the_web() {
+        let allowed = |raw: &str| navigation_allowed(&Url::parse(raw).unwrap());
+        assert!(allowed("https://example.com/a"));
+        assert!(allowed("http://localhost:3000/"));
+        assert!(allowed("about:blank"));
+        for bad in [
+            "about:config",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "ideuh://localhost/index.html",
+            "tauri://localhost/",
+            "mailto:a@b.c",
+        ] {
+            assert!(!allowed(bad), "{bad}");
         }
     }
 

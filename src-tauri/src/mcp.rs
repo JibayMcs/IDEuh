@@ -175,7 +175,7 @@ env) ; sans rapport avec les graphes.
 Dossiers en lecture seule (`readOnlyPaths`, dans config ou sur un nœud, cumulés) : code d'un autre \
 projet, documentation, qu'un agent doit consulter sans jamais le modifier (par exemple l'audit d'un \
 projet voisin). Chemins absolus ou `~/…`, existants (un dossier absent est refusé). Les agents \
-Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, son bac à sable workspace-write n'écrit que dans le worktree (protection réelle en autonomie auto). Seule l'autonomie « auto » garantit la lecture seule : en « bypass » ou « edits », IDEuh le signale dans `warnings` sans l'empêcher.
+Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, son bac à sable workspace-write n'écrit que dans le worktree (protection réelle en autonomie auto). Seule l'autonomie « auto » garantit la lecture seule, hors Windows (pas de bac à sable de Claude Code sous Windows natif) : en « bypass », en « edits » ou sous Windows, IDEuh le signale dans `warnings` sans l'empêcher.
 Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
 des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
 bloque le nœud au lieu d'envoyer l'agent en réparation.",

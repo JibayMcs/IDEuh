@@ -143,6 +143,7 @@
     "memoryMax": "Memory limit per node",
     "memoryMaxHint": "Memory cap for a node's agent and checks, for example 8G or 512M (Linux with systemd only, no swap; no effect elsewhere). Empty = no limit.",
     "memoryMaxNone": "No limit",
+    "memoryMaxInvalid": "Invalid format: a number followed by K, M, G or T (8G, 512M, 1.5G), or a percentage of memory (50%).",
     "loopThreshold": "Loop detection",
     "loopThresholdHint": "Consecutive turns with no worktree change and the same agent reply before the node is blocked and a decision is requested (0 = never).",
     "codexBinary": "Codex CLI",

@@ -161,13 +161,22 @@ fn valid_pattern(p: &str) -> bool {
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
 }
 
+/// Séparateurs acceptés après `~` : `/`, et aussi `\` sous Windows (`~\projet`).
+#[cfg(windows)]
+const HOME_SEPARATORS: &[char] = &['/', '\\'];
+#[cfg(not(windows))]
+const HOME_SEPARATORS: &[char] = &['/'];
+
 /// Dossier en lecture seule tel qu'il est donné à l'agent : `~` développé, absolu, existant.
 pub fn resolve_read_only(path: &str) -> std::result::Result<PathBuf, String> {
     let p = path.trim();
-    let dir = match p.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('/')) {
+    let dir = match p
+        .strip_prefix('~')
+        .filter(|r| r.is_empty() || r.starts_with(HOME_SEPARATORS))
+    {
         Some(rest) => dirs::home_dir()
             .ok_or_else(|| format!("« {p} » : dossier personnel introuvable"))?
-            .join(rest.trim_start_matches('/')),
+            .join(rest.trim_start_matches(HOME_SEPARATORS)),
         None => PathBuf::from(p),
     };
     if !dir.is_absolute() {
@@ -202,16 +211,30 @@ pub fn read_only_of(graph: &Graph, node: &str) -> Result<Vec<String>> {
     read_only_dirs(&graph.config.read_only_paths, own)
 }
 
-/// Avertissement des dossiers en lecture seule, hors autonomie « auto » (rien en « auto »). En
-/// « auto », la protection est réelle : règles d'écriture et bac à sable de Claude ; bac à sable
-/// workspace-write de Codex, qui n'écrit que dans le worktree et le dossier de build partagé. En
-/// « bypass » ou « edits », elle ne repose que sur la consigne et sur les règles d'écriture.
+/// La lecture seule est garantie : autonomie « auto », hors Windows. En « auto », la protection
+/// est réelle : règles d'écriture et bac à sable de Claude ; bac à sable workspace-write de
+/// Codex, qui n'écrit que dans le worktree et le dossier de build partagé. En « bypass » ou
+/// « edits », elle ne repose que sur la consigne et sur les règles d'écriture. Sous Windows
+/// natif, Claude Code n'a pas de bac à sable (« On native Windows, Claude Code runs commands
+/// unsandboxed ») : ses commandes peuvent écrire même en « auto ».
+pub fn read_only_guaranteed(autonomy: Autonomy) -> bool {
+    autonomy == Autonomy::Auto && !cfg!(windows)
+}
+
+/// Avertissement des dossiers en lecture seule quand elle n'est pas garantie (rien sinon).
 pub fn read_only_warning(autonomy: Autonomy) -> Option<&'static str> {
-    (autonomy != Autonomy::Auto).then_some(
-        "Dossiers en lecture seule : hors autonomie « auto », la lecture seule ne repose que sur la \
-         consigne de l'agent et sur ses règles d'écriture, sans garantie. Seule l'autonomie « auto » \
-         la garantit.",
-    )
+    if read_only_guaranteed(autonomy) {
+        return None;
+    }
+    #[cfg(windows)]
+    let warning = "Dossiers en lecture seule : sous Windows, Claude Code n'a pas de bac à sable, la \
+                   lecture seule n'est pas garantie pour les commandes des agents, même en autonomie \
+                   « auto » : elle ne repose que sur leur consigne et sur leurs règles d'écriture.";
+    #[cfg(not(windows))]
+    let warning = "Dossiers en lecture seule : hors autonomie « auto », la lecture seule ne repose que \
+                   sur la consigne de l'agent et sur ses règles d'écriture, sans garantie. Seule \
+                   l'autonomie « auto » la garantit.";
+    Some(warning)
 }
 
 /// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell,
@@ -781,14 +804,16 @@ pub(super) mod tests {
         if let Some(home) = dirs::home_dir() {
             assert_eq!(resolve_read_only("~").unwrap(), home);
             assert_eq!(resolve_read_only("~/").unwrap(), home);
+            // `~\` : accepté sous Windows seulement (ailleurs, `\` est un caractère de nom).
+            assert_eq!(resolve_read_only(r"~\").is_ok(), cfg!(windows));
         }
         // Un dossier absent est refusé explicitement, comme un chemin relatif.
         let missing = base.join("absent").to_string_lossy().into_owned();
         let err = read_only_dirs(&[], &[missing]).unwrap_err().to_string();
         assert!(err.contains("introuvable"), "{err}");
         assert!(read_only_dirs(&["relatif".into()], &[]).is_err());
-        // Avertissement : seule l'autonomie auto garantit la lecture seule.
-        assert!(read_only_warning(Autonomy::Auto).is_none());
+        // Avertissement : seule l'autonomie auto garantit la lecture seule, et jamais sous Windows.
+        assert_eq!(read_only_warning(Autonomy::Auto).is_some(), cfg!(windows));
         assert!(read_only_warning(Autonomy::Bypass).is_some_and(|w| w.contains("auto")));
         assert!(read_only_warning(Autonomy::Edits).is_some());
         // La validation du plan le signale par nœud.
