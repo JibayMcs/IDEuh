@@ -85,6 +85,7 @@
     "acceptance": "Critères d'acceptation",
     "checks": "Vérifications propres",
     "depends": "Dépend de",
+    "readOnlyPaths": "Dossiers en lecture seule",
     "paths": "Fichiers prévus",
     "locks": "Verrous",
     "command": "Commande",
@@ -99,6 +100,8 @@
     "pauseAtHint": "Pause automatique quand une limite du quota Claude ou Codex (selon les assistants du graphe) atteint ce pourcentage (0 = jamais)",
     "autonomy": "Autonomie",
     "escalate": "Escalade",
+    "readOnlyPaths": "Dossiers en lecture seule",
+    "readOnlyPathsHint": "Pour tous les agents du graphe, en plus de ceux de chaque nœud. Un dossier par ligne, absolu ou ~/… : lu, jamais modifié.",
     "escalateHint": "Un agent qui bute passe le relais à un nœud greffé, sur le palier suivant (Préférences > Assistants)."
   },
   "autonomy": {
@@ -194,6 +197,7 @@
     "noDeps": "aucune",
     "unlink": "Retirer ce lien",
     "linkHint": "Pour lier deux nœuds, tirez depuis la poignée ronde d'un nœud jusqu'à un autre.",
+    "readOnlyPathsHint": "Un dossier par ligne, absolu ou ~/… : l'agent peut le lire, jamais le modifier. Cumulé avec les dossiers du graphe. Un dossier absent est refusé.",
     "locksHint": "Un motif par ligne ; « (partagé) » en fin de ligne pour un verrou partagé, sinon exclusif.",
     "duplicate": "Dupliquer",
     "delete": "Supprimer le nœud",

@@ -71,15 +71,16 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
             task.title
         )));
     }
+    let read_only = read_only_of_task(&db, &task)?;
     if row.executor != Executor::Claude {
-        return codex_launch(root, &row, &task, settings);
+        return codex_launch(root, &row, &task, settings, &read_only);
     }
     let mut args = if task.started {
         vec!["--resume".to_string(), row.session_id.clone()]
     } else {
         vec!["--session-id".to_string(), row.session_id.clone()]
     };
-    let (options, bypass) = agent_options(&row, &task, settings, "", false)?;
+    let (options, bypass) = agent_options(&row, &task, settings, "", false, &read_only)?;
     args.extend(options);
     // Première ouverture : la consigne part comme premier message de la session. Une tâche
     // menée par un autre exécuteur (Codex…) a déjà son agent : on la reprend à la main.
@@ -107,6 +108,15 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     })
 }
 
+/// Dossiers en lecture seule de la tâche : ceux du graphe qui la pilote, et de son nœud.
+fn read_only_of_task(db: &rusqlite::Connection, task: &TaskInfo) -> Result<Vec<String>> {
+    let Some(link) = &task.graph else {
+        return Ok(vec![]);
+    };
+    let graph = crate::orchestrator::load_graph(db, link.graph_id)?;
+    crate::orchestrator::read_only_of(&graph, &link.node_id)
+}
+
 /// Session interactive de Codex pour la tâche : reprise de son fil s'il existe (agent de
 /// graphe compris), sinon nouvelle session avec la consigne. L'autonomie devient le bac à sable
 /// et les approbations de Codex.
@@ -115,6 +125,7 @@ fn codex_launch(
     row: &TaskRow,
     task: &TaskInfo,
     settings: &crate::settings::Settings,
+    read_only: &[String],
 ) -> Result<TaskLaunch> {
     crate::codex_cli::ensure_trusted(Path::new(&task.worktree), settings);
     let mut args = Vec::new();
@@ -156,7 +167,7 @@ fn codex_launch(
     }
     // Première ouverture : consigne de la tâche (et règles du worktree) en premier message.
     if row.executor_session.is_none() && !row.prompt.is_empty() {
-        let system = agent_system_prompt(row, task, shared.as_deref(), "");
+        let system = agent_system_prompt(row, task, shared.as_deref(), "", read_only);
         args.push(format!("{system}\n\n---\n\n{}", row.prompt));
     }
     let vars = task_vars(root, row, task);
@@ -179,13 +190,15 @@ fn codex_launch(
 /// Options de Claude pour l'agent d'une tâche (modèle, autonomie, hooks, consigne système),
 /// communes à la session interactive et à l'agent sans interface de l'orchestrateur.
 /// `extra_prompt` complète la consigne système (critères d'acceptation…). `headless` :
-/// agent sans interface, personne pour accorder une permission.
+/// agent sans interface, personne pour accorder une permission. `read_only` : dossiers résolus
+/// (`orchestrator::read_only_dirs`), ouverts en lecture seule à l'agent.
 pub(crate) fn agent_options(
     row: &TaskRow,
     task: &TaskInfo,
     settings: &crate::settings::Settings,
     extra_prompt: &str,
     headless: bool,
+    read_only: &[String],
 ) -> Result<(Vec<String>, bool)> {
     let mut args = Vec::new();
     if let Some(model) = &row.model {
@@ -203,6 +216,14 @@ pub(crate) fn agent_options(
     }
     // Hooks d'état (travaille / attend) et, en mode auto, bac à sable de Claude Code.
     let mut extra = crate::hooks::settings_value().unwrap_or_else(|| serde_json::json!({}));
+    // Dossiers en lecture seule : ouverts à Claude sans qu'il puisse y écrire (règles d'écriture
+    // refusées, et bac à sable en lecture seule en mode auto).
+    if !read_only.is_empty() {
+        for dir in read_only {
+            args.extend(["--add-dir".to_string(), dir.clone()]);
+        }
+        extra["permissions"] = serde_json::json!({ "deny": crate::hooks::read_only_deny(read_only) });
+    }
     // Dossier de build Rust partagé par les worktrees (hors de celui de la tâche).
     let root = Path::new(&task.worktree).parent().and_then(Path::parent);
     let shared = root.and_then(|r| storage::shared_target_for(r, &settings.tasks));
@@ -211,19 +232,29 @@ pub(crate) fn agent_options(
         if let Some(dir) = &shared {
             extra["sandbox"]["filesystem"] = serde_json::json!({ "allowWrite": [dir] });
         }
+        if !read_only.is_empty() {
+            extra["sandbox"]["filesystem"]["allowRead"] = serde_json::json!(read_only);
+            extra["sandbox"]["filesystem"]["denyWrite"] = serde_json::json!(read_only);
+        }
     }
     args.extend([
         "--settings".to_string(),
         crate::hooks::settings_arg(&format!("task-{}", row.id), &extra),
     ]);
-    let system = agent_system_prompt(row, task, shared.as_deref(), extra_prompt);
+    let system = agent_system_prompt(row, task, shared.as_deref(), extra_prompt, read_only);
     args.extend(["--append-system-prompt".to_string(), system]);
     Ok((args, bypass))
 }
 
 /// Consigne système de l'agent d'une tâche (worktree, branche, dossier de build partagé),
 /// complétée par `extra_prompt` (agent de graphe : pas de commit, pas de questions…).
-pub(crate) fn agent_system_prompt(row: &TaskRow, task: &TaskInfo, shared: Option<&Path>, extra_prompt: &str) -> String {
+pub(crate) fn agent_system_prompt(
+    row: &TaskRow,
+    task: &TaskInfo,
+    shared: Option<&Path>,
+    extra_prompt: &str,
+    read_only: &[String],
+) -> String {
     let mut system = format!(
         "Tu travailles sur la tâche IDEuh « {} », dans un worktree Git dédié ({}) sur la branche {}. \
          Ne modifie rien en dehors de ce dossier.",
@@ -234,6 +265,12 @@ pub(crate) fn agent_system_prompt(row: &TaskRow, task: &TaskInfo, shared: Option
             " Les builds Rust de toutes les tâches partagent le dossier {} (CARGO_TARGET_DIR) : \
              les binaires compilés sont là, pas dans target/.",
             dir.slash()
+        );
+    }
+    if !read_only.is_empty() {
+        system += &format!(
+            " Dossiers en lecture seule (tu peux les consulter, jamais les modifier) : {}.",
+            read_only.join(", ")
         );
     }
     if extra_prompt.is_empty() {

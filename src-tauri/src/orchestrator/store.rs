@@ -286,6 +286,8 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
 }
 
 pub(crate) fn set_config(root: &Path, id: i64, config: &GraphConfig) -> Result<()> {
+    // Dossiers en lecture seule : refusés d'emblée s'ils n'existent pas.
+    read_only_dirs(&config.read_only_paths, &[])?;
     open_db(root)?
         .execute(
             "UPDATE graphs SET config = ?1 WHERE id = ?2",

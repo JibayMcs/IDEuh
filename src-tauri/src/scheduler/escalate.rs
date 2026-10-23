@@ -201,6 +201,7 @@ mod tests {
             locks: vec![],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: Risk::Low,
         }
     }

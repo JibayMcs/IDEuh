@@ -150,6 +150,7 @@ pub(super) fn add_fix_node(
         locks: vec![],
         acceptance: vec!["Les points demandés sont corrigés, sans régression.".into()],
         checks: vec![],
+        read_only_paths: vec![],
         risk: Risk::Medium,
     };
     let position: i64 = db
@@ -332,6 +333,7 @@ mod tests {
             locks: vec![],
             acceptance: vec![],
             checks: vec![],
+            read_only_paths: vec![],
             risk: Risk::Low,
         };
         let review = Review {

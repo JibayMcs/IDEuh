@@ -85,6 +85,7 @@
     "acceptance": "Acceptance criteria",
     "checks": "Own checks",
     "depends": "Depends on",
+    "readOnlyPaths": "Read-only folders",
     "paths": "Planned files",
     "locks": "Locks",
     "command": "Command",
@@ -99,6 +100,8 @@
     "pauseAtHint": "Automatic pause when a Claude or Codex quota limit (depending on the graph assistants) reaches this percentage (0 = never)",
     "autonomy": "Autonomy",
     "escalate": "Escalation",
+    "readOnlyPaths": "Read-only folders",
+    "readOnlyPathsHint": "For all the graph's agents, on top of each node's own. One folder per line, absolute or ~/…: read, never modified.",
     "escalateHint": "An agent that gets stuck hands over to a grafted node on the next rung (Preferences > Assistants)."
   },
   "autonomy": {
@@ -194,6 +197,7 @@
     "noDeps": "none",
     "unlink": "Remove this link",
     "linkHint": "To link two nodes, drag from a node's round handle to another node.",
+    "readOnlyPathsHint": "One folder per line, absolute or ~/…: the agent can read it, never modify it. Added to the graph's folders. A missing folder is refused.",
     "locksHint": "One pattern per line; \"(shared)\" at the end of a line for a shared lock, otherwise exclusive.",
     "duplicate": "Duplicate",
     "delete": "Delete node",
