@@ -993,6 +993,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
+    let mut message = None;
     let state = match action {
         NodeAction::Retry => {
             if let Some(t) = &n.task_id {
@@ -1005,7 +1006,11 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
             .map_err(sql)?;
             NodeState::Ready
         }
-        NodeAction::Done => NodeState::Merged,
+        NodeAction::Done => {
+            let (state, note) = hand_validated(root, &db, &n)?;
+            message = note;
+            state
+        }
         NodeAction::Skip => NodeState::Skipped,
         NodeAction::Reject => NodeState::Failed,
         NodeAction::Reset => {
@@ -1027,11 +1032,43 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         }
     };
     db.execute(
-        "UPDATE graph_nodes SET state = ?1, message = NULL WHERE graph_id = ?2 AND node_id = ?3",
-        params![state, id, node],
+        "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+        params![state, message, id, node],
     )
     .map_err(sql)?;
     log_event(&db, id, Some(node), action.as_str(), "décision de l'utilisateur")
+}
+
+/// « Terminé » sur un nœud : pour une tâche avec worktree, le travail validé à la main est
+/// commité puis mis dans la file d'intégration du run (les gates de l'agent ne sont pas
+/// relancées, celles de l'intégration oui). Le nœud repart `ready` : sa tâche déjà en file saute
+/// vérifications et relecture, et n'est `merged` qu'une fois réellement fusionnée. Sans travail à
+/// intégrer, ou sans dépôt, `merged` tout de suite.
+fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeState, Option<&'static str>)> {
+    use crate::git_cli::{LOCAL_TIMEOUT, git};
+    let Some(task_id) = n.task_id.as_deref().filter(|_| n.kind.uses_repo()) else {
+        return Ok((NodeState::Merged, None));
+    };
+    let Ok(row) = crate::tasks::find(db, task_id) else {
+        return Ok((NodeState::Merged, None));
+    };
+    let (workdir, sub) = crate::tasks::repo_paths(root, &row.repo)?;
+    let task = crate::tasks::info(db, root, (&workdir, &sub), &row);
+    if !task.exists {
+        return Ok((NodeState::Merged, Some("rien à intégrer")));
+    }
+    if task.uncommitted > 0 {
+        let wt = Path::new(&task.worktree);
+        git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+        let msg = format!("{} (travail validé à la main)", task.title);
+        git(wt, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
+    }
+    let task = crate::tasks::info(db, root, (&workdir, &sub), &row);
+    if task.ahead == 0 {
+        return Ok((NodeState::Merged, Some("rien à intégrer")));
+    }
+    crate::integration::enqueue(root, task_id)?;
+    Ok((NodeState::Ready, Some("Validée à la main : intégration dans le run")))
 }
 
 #[tauri::command]
@@ -1250,6 +1287,118 @@ mod tests {
         assert_eq!(status(), "done");
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Dépôt temporaire, graphe de deux nœuds (agent `a` avec sa tâche, human `h`).
+    fn done_fixture(tag: &str) -> (PathBuf, i64, String) {
+        use crate::orchestrator::PlannedTask;
+        let root = std::env::temp_dir().join(format!("ideuh-done-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let (branch, _) = crate::integration::open_or_create(&root, "").unwrap();
+        let created = crate::tasks::create(
+            &root,
+            crate::tasks::NewTask {
+                title: "Travail".into(),
+                prompt: String::new(),
+                base: Some(branch),
+                model: None,
+                autonomy: crate::tasks::Autonomy::Auto,
+                executor: None,
+                repo: Some(String::new()),
+            },
+        )
+        .unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', '', '', 'paused', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        for (i, (nid, kind)) in [("a", NodeKind::Agent), ("h", NodeKind::Human)].into_iter().enumerate() {
+            let mut n = node(nid, &[]).task;
+            n.kind = kind;
+            let spec = serde_json::to_string(&PlannedTask { ..n }).unwrap();
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id) VALUES (?1, ?2, ?3, ?4, 'blocked', ?5)",
+                params![id, nid, i as i64, spec, (nid == "a").then(|| created.task.id.clone())],
+            )
+            .unwrap();
+        }
+        (root, id, created.task.id)
+    }
+
+    fn node_row(root: &Path, id: i64, node: &str) -> (String, Option<String>) {
+        open_db(root)
+            .unwrap()
+            .query_row(
+                "SELECT state, message FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, node],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn done_integrates_uncommitted_agent_work() {
+        let (root, id, task_id) = done_fixture("work");
+        let task = crate::tasks::info(
+            &open_db(&root).unwrap(),
+            &root,
+            (&root, Path::new("")),
+            &crate::tasks::find(&open_db(&root).unwrap(), &task_id).unwrap(),
+        );
+        std::fs::write(Path::new(&task.worktree).join("new.txt"), "travail").unwrap();
+        node_action(&root, id, "a", NodeAction::Done).unwrap();
+        // Pas encore intégré : en file, le nœud repart pour attendre la fusion.
+        assert_eq!(node_row(&root, id, "a").0, "ready");
+        assert_eq!(
+            crate::integration::item_status(&root, &task_id).unwrap(),
+            Some(crate::integration::ItemStatus::Queued)
+        );
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        let log = crate::git_cli::git(Path::new(&task.worktree), &["log", "-1", "--format=%s"], lc).unwrap();
+        assert!(log.contains("validé à la main"), "{log}");
+        crate::integration::process(&root, &Settings::default(), &Default::default(), &|| {}).unwrap();
+        assert_eq!(
+            crate::integration::item_status(&root, &task_id).unwrap(),
+            Some(crate::integration::ItemStatus::Integrated)
+        );
+        let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
+        assert_eq!(std::fs::read_to_string(cwd.join("new.txt")).unwrap(), "travail");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn done_without_work_is_merged_directly() {
+        let (root, id, task_id) = done_fixture("empty");
+        node_action(&root, id, "a", NodeAction::Done).unwrap();
+        assert_eq!(
+            node_row(&root, id, "a"),
+            ("merged".into(), Some("rien à intégrer".into()))
+        );
+        assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn done_on_human_node_is_unchanged() {
+        let (root, id, _) = done_fixture("human");
+        node_action(&root, id, "h", NodeAction::Done).unwrap();
+        assert_eq!(node_row(&root, id, "h"), ("merged".into(), None));
         std::fs::remove_dir_all(root).unwrap();
     }
 
