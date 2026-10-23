@@ -71,6 +71,20 @@ const ownPage = (plugin: string, page: unknown) => {
   return id;
 };
 
+/**
+ * Données persistantes de chaque extension (`ideuh.storage`) : gardées par l'IDE dans le
+ * stockage local de sa fenêtre, car l'iframe sandboxée n'a pas d'origine ni de stockage propre.
+ */
+const storageKey = (plugin: string) => `ideuh.plugin.${plugin}`;
+function pluginData(plugin: string): Record<string, unknown> {
+  try {
+    const data = JSON.parse(localStorage.getItem(storageKey(plugin)) ?? "{}");
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Liste les extensions et charge le code de celles qui sont actives. */
 export async function loadPlugins() {
   try {
@@ -174,6 +188,16 @@ async function dispatch(id: string, method: string, args: unknown[]): Promise<un
     case "events.subscribe":
       subscriptions.set(id, new Set([...(subscriptions.get(id) ?? []), String(args[0])]));
       return;
+    case "storage.get":
+      return pluginData(id)[String(args[0])] ?? null;
+    case "storage.set": {
+      const data = pluginData(id);
+      data[String(args[0])] = args[1] ?? null;
+      localStorage.setItem(storageKey(id), JSON.stringify(data));
+      return;
+    }
+    case "panel.show":
+      return showView("extensions");
   }
   throw new Error(`méthode inconnue : ${method}`);
 }

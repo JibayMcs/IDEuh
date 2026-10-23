@@ -63,6 +63,11 @@ const BOOTSTRAP = `
       close: (id) => call("browser.close", id),
       list: () => call("browser.list"),
     },
+    storage: {
+      get: (key) => call("storage.get", String(key)),
+      set: (key, value) => call("storage.set", String(key), value),
+    },
+    panel: { show: () => call("panel.show") },
     events: {
       on: (event, f) => {
         if (!listeners.has(event)) {
