@@ -414,7 +414,7 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
     let started = agent_started(&row, &task);
-    let mut cmd = executors::command(
+    let cmd = executors::command(
         ctx,
         &graph,
         node,
@@ -425,6 +425,8 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         &system_extra(&graph, &ctx.settings.tasks),
     )?;
     // Groupe propre (setsid) : il sera tué d'un coup.
+    // Le scope mémoire enveloppe la commande avant, pour que setsid s'applique à systemd-run.
+    let mut cmd = crate::platform::with_memory_limit(cmd, &ctx.settings.tasks.memory_max);
     crate::platform::new_group(&mut cmd);
     let mut child = cmd
         .spawn()
@@ -519,6 +521,9 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         }
     }
     let status = child.wait()?;
+    // Ce qui reste du groupe de l'agent (serveurs de build, processus lancés en arrière-plan)
+    // ne survit pas à son tour.
+    crate::platform::kill(pid);
     done.store(true, Ordering::SeqCst);
     // Annulation ou fermeture d'IDEuh qui a tué l'agent avant que la veille ne le note : le
     // tour est interrompu, pas en erreur (sinon le nœud resterait bloqué à la reprise).
