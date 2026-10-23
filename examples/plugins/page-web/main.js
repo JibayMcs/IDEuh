@@ -44,7 +44,27 @@ document.body.replaceChildren(titre, form, liste);
 
 const lire = async (cle, defaut) => (await ideuh.storage.get(cle)) ?? defaut;
 
-function ligne(adresse, index) {
+// Toutes les lectures-modifications-écritures du stockage passent par cette file, une à la
+// fois : deux actions rapprochées (double clic, ajout puis retrait) ne se lisent plus avant
+// que la précédente ait écrit. Pendant ce temps, les boutons sont désactivés.
+let file = Promise.resolve();
+let operations = 0;
+function enSerie(tache) {
+  operations += 1;
+  majBoutons();
+  const resultat = file.then(tache);
+  file = resultat.catch(() => {});
+  return resultat.finally(() => {
+    operations -= 1;
+    majBoutons();
+  });
+}
+
+function majBoutons() {
+  for (const bouton of document.querySelectorAll("button")) bouton.disabled = operations > 0;
+}
+
+function ligne(adresse) {
   const li = document.createElement("li");
   const info = document.createElement("div");
   info.className = "info";
@@ -55,13 +75,14 @@ function ligne(adresse, index) {
   });
   info.append(nom, detail);
   const ouvrir = Object.assign(document.createElement("button"), { textContent: "Ouvrir" });
-  ouvrir.addEventListener("click", () => ouvrirAdresse(adresse).catch(signaler));
+  ouvrir.addEventListener("click", () => enSerie(() => ouvrirAdresse(adresse)).catch(signaler));
   const retirer = Object.assign(document.createElement("button"), { textContent: "Retirer" });
-  retirer.addEventListener("click", () => retirerAdresse(index).catch(signaler));
+  retirer.addEventListener("click", () => enSerie(() => retirerAdresse(adresse)).catch(signaler));
   li.append(info, ouvrir, retirer);
   return li;
 }
 
+// Lecture seule : à appeler depuis une tâche de la file (ou seule, au démarrage).
 async function afficherListe() {
   const adresses = await lire(ADRESSES, []);
   liste.replaceChildren(...adresses.map(ligne));
@@ -72,6 +93,7 @@ async function afficherListe() {
     });
     liste.append(vide);
   }
+  majBoutons();
 }
 
 const signaler = (err) => ideuh.notify(String(err && err.message ? err.message : err));
@@ -89,24 +111,35 @@ form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = champUrl.value.trim();
   if (!adresseValide(url)) return ideuh.notify("Adresse http ou https attendue");
-  const adresses = await lire(ADRESSES, []);
-  if (adresses.some((a) => a.url === url)) return ideuh.notify("Cette adresse est déjà enregistrée", "info");
   const nom = champNom.value.trim() || new URL(url).hostname;
-  adresses.push({ nom, url, emplacement: choixEmplacement.value });
-  await ideuh.storage.set(ADRESSES, adresses);
-  champNom.value = "";
-  champUrl.value = "";
-  await afficherListe();
+  const emplacement = choixEmplacement.value;
+  enSerie(async () => {
+    const adresses = await lire(ADRESSES, []);
+    if (adresses.some((a) => a.url === url)) return ideuh.notify("Cette adresse est déjà enregistrée", "info");
+    adresses.push({ nom, url, emplacement });
+    await ideuh.storage.set(ADRESSES, adresses);
+    champNom.value = "";
+    champUrl.value = "";
+    await afficherListe();
+  }).catch(signaler);
 });
 
-async function retirerAdresse(index) {
+// Retire l'adresse retrouvée par son URL et son emplacement (et non par sa position dans la
+// liste, qui peut avoir changé depuis le rendu).
+async function retirerAdresse(adresse) {
   const adresses = await lire(ADRESSES, []);
-  adresses.splice(index, 1);
-  await ideuh.storage.set(ADRESSES, adresses);
+  const index = adresses.findIndex((a) => a.url === adresse.url && a.emplacement === adresse.emplacement);
+  if (index < 0) {
+    ideuh.notify("Cette adresse n'est plus enregistrée", "info");
+  } else {
+    adresses.splice(index, 1);
+    await ideuh.storage.set(ADRESSES, adresses);
+  }
   await afficherListe();
 }
 
 // Ouvre l'adresse à son emplacement préféré et retient la dernière page ouverte.
+// À appeler depuis la file (enSerie) : écrit dans le stockage.
 async function ouvrirAdresse(adresse) {
   const page = await ideuh.browser.open(adresse.url, { placement: adresse.emplacement, title: adresse.nom });
   await ideuh.storage.set(DERNIERE, { ...adresse, page });
@@ -125,7 +158,7 @@ async function afficherMasquer() {
 ideuh.commands.register({
   id: "page-web.afficher-masquer",
   title: "Page web : afficher / masquer",
-  run: () => afficherMasquer().catch(signaler),
+  run: () => enSerie(afficherMasquer).catch(signaler),
 });
 
 // Commande « Page web : ouvrir… » : affiche le panneau pour choisir une adresse enregistrée.
@@ -135,4 +168,4 @@ ideuh.commands.register({
   run: () => ideuh.panel.show(),
 });
 
-afficherListe().catch(signaler);
+enSerie(afficherListe).catch(signaler);

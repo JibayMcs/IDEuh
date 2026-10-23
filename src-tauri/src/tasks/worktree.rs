@@ -265,6 +265,10 @@ pub enum WorkCommit {
 fn conflicts_left(wt: &Path) -> Vec<String> {
     let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"], LOCAL_TIMEOUT).unwrap_or_default();
     let mut files: Vec<String> = unmerged.lines().map(str::to_string).collect();
+    // `git add -A` est voulu ici, même si la fusion est ensuite refusée : `git grep --cached`
+    // ne lit que l'index, et c'est le contenu indexé qui serait commité. Indexer le worktree
+    // permet donc de voir les marqueurs exactement là où ils seraient commités. Rien n'est
+    // commité ni résolu pour autant : MERGE_HEAD reste en place et la fusion reste en cours.
     if files.is_empty() && git(wt, &["add", "-A"], LOCAL_TIMEOUT).is_ok() {
         // Seuls les fichiers que la fusion apporte (du point de départ commun à MERGE_HEAD)
         // peuvent porter un marqueur de conflit : un fichier sans rapport avec elle (exemple de
