@@ -301,20 +301,116 @@ fn set_status(db: &Connection, graph: i64, status: GraphStatus, message: Option<
 // Verrous
 // ---------------------------------------------------------------------------
 
-/// Préfixe littéral d'un motif (avant le premier caractère spécial).
-fn literal_prefix(pattern: &str) -> &str {
-    let end = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
-    &pattern[..end]
+const SPECIAL: [char; 4] = ['*', '?', '[', '{'];
+
+fn has_special(s: &str) -> bool {
+    s.contains(SPECIAL)
 }
 
-/// Deux motifs peuvent-ils désigner un même fichier ? Approximation prudente : l'un des
-/// préfixes littéraux prolonge l'autre.
+/// Le motif de segment `pat` accepte-t-il `text` ? (`*`, `?`, classes `[...]`.) Les accolades
+/// ne sont pas interprétées : un motif qui en contient accepte tout (prudence).
+fn seg_match(pat: &[char], text: &[char]) -> bool {
+    match pat.first() {
+        None => text.is_empty(),
+        Some('{') => true,
+        Some('*') => (0..=text.len()).any(|k| seg_match(&pat[1..], &text[k..])),
+        Some('?') => !text.is_empty() && seg_match(&pat[1..], &text[1..]),
+        Some('[') => {
+            let Some(close) = pat.iter().skip(2).position(|&c| c == ']').map(|p| p + 2) else {
+                // Classe non fermée : caractère littéral.
+                return text.first() == Some(&'[') && seg_match(&pat[1..], &text[1..]);
+            };
+            let Some(&c) = text.first() else { return false };
+            let mut set = &pat[1..close];
+            let negated = matches!(set.first(), Some('!' | '^'));
+            if negated {
+                set = &set[1..];
+            }
+            let mut found = false;
+            let mut i = 0;
+            while i < set.len() {
+                if i + 2 < set.len() && set[i + 1] == '-' {
+                    found |= set[i] <= c && c <= set[i + 2];
+                    i += 3;
+                } else {
+                    found |= set[i] == c;
+                    i += 1;
+                }
+            }
+            found != negated && seg_match(&pat[close + 1..], &text[1..])
+        }
+        Some(&p) => text.first() == Some(&p) && seg_match(&pat[1..], &text[1..]),
+    }
+}
+
+/// Deux segments peuvent-ils désigner le même nom ? Sans joker : égalité. Un seul avec joker :
+/// il doit accepter le littéral. Deux avec jokers : prudence, sauf si leurs parties fixes en
+/// tête ou en queue sont incompatibles.
+fn seg_overlap(a: &str, b: &str) -> bool {
+    match (has_special(a), has_special(b)) {
+        (false, false) => a == b,
+        (true, false) => seg_match(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>()),
+        (false, true) => seg_overlap(b, a),
+        (true, true) => {
+            let head = |s: &'_ str| s[..s.find(SPECIAL).unwrap_or(s.len())].to_string();
+            let tail = |s: &'_ str| {
+                let start = s.rfind(['*', '?', ']', '}']).map_or(0, |i| i + 1);
+                s[start..].to_string()
+            };
+            let (ha, hb) = (head(a), head(b));
+            let (ta, tb) = (tail(a), tail(b));
+            (ha.starts_with(&hb) || hb.starts_with(&ha)) && (ta.ends_with(&tb) || tb.ends_with(&ta))
+        }
+    }
+}
+
+fn segments(pattern: &str) -> Vec<&str> {
+    pattern
+        .trim_start_matches("./")
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect()
+}
+
+/// Deux motifs peuvent-ils désigner un même chemin ? Comparaison segment par segment, `**`
+/// valant zéro ou plusieurs segments ; un motif qui désigne un dossier recouvre son contenu.
+/// Prudent en cas de doute.
 fn overlap(a: &str, b: &str) -> bool {
-    let (pa, pb) = (
-        literal_prefix(a.trim_start_matches("./")),
-        literal_prefix(b.trim_start_matches("./")),
-    );
-    pa.starts_with(pb) || pb.starts_with(pa)
+    fn go(a: &[&str], b: &[&str], i: usize, j: usize, seen: &mut HashSet<(usize, usize)>) -> bool {
+        if i == a.len() || j == b.len() {
+            return true;
+        }
+        if !seen.insert((i, j)) {
+            return false;
+        }
+        if a[i] == "**" || b[j] == "**" {
+            return (a[i] == "**" && go(a, b, i + 1, j, seen))
+                || (b[j] == "**" && go(a, b, i, j + 1, seen))
+                || (a[i] == "**" && go(a, b, i, j + 1, seen))
+                || (b[j] == "**" && go(a, b, i + 1, j, seen));
+        }
+        seg_overlap(a[i], b[j]) && go(a, b, i + 1, j + 1, seen)
+    }
+    go(&segments(a), &segments(b), 0, 0, &mut HashSet::new())
+}
+
+/// Raison pour laquelle le nœud prêt `n` ne démarre pas, si le verrou en est la cause.
+fn lock_wait(holders: &[&GraphNode], n: &GraphNode) -> Option<String> {
+    holders.iter().find(|a| conflicts(a, n)).map(|a| {
+        let pattern = n
+            .locks
+            .iter()
+            .filter(|ln| {
+                a.locks.iter().any(|la| {
+                    (la.mode == LockMode::Exclusive || ln.mode == LockMode::Exclusive)
+                        && overlap(&la.pattern, &ln.pattern)
+                })
+            })
+            .map(|l| l.pattern.as_str())
+            .next()
+            .unwrap_or("");
+        format!("en attente : verrou {pattern} tenu par {}", a.id)
+    })
 }
 
 /// Les verrous de `a` et `b` sont-ils incompatibles (au moins un exclusif sur une même zone) ?
@@ -552,6 +648,9 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             }
         }
         if ctx.runner.quota_paused.load(Ordering::SeqCst) {
+            for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
+                note_wait(ctx, &db, n, "en attente : quota");
+            }
             std::thread::sleep(TICK);
             continue;
         }
@@ -561,16 +660,21 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             let running = ctx.runner.active.lock().unwrap();
             graph.nodes.iter().filter(|n| running.contains(&n.id)).collect()
         };
-        let mut slots = (graph.config.parallelism.max(1) as usize).saturating_sub(active.len());
+        let parallelism = graph.config.parallelism.max(1) as usize;
+        let mut slots = parallelism.saturating_sub(active.len());
         let mut started: Vec<&GraphNode> = Vec::new();
         for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
-            if slots == 0 {
-                break;
-            }
             if ctx.runner.active.lock().unwrap().contains(&n.id) {
                 continue;
             }
-            if active.iter().chain(started.iter()).any(|a| conflicts(a, n)) {
+            if slots == 0 {
+                let busy = parallelism.saturating_sub(slots);
+                note_wait(ctx, &db, n, &format!("en attente : parallélisme {busy}/{parallelism}"));
+                continue;
+            }
+            let holders: Vec<&GraphNode> = active.iter().chain(started.iter()).copied().collect();
+            if let Some(reason) = lock_wait(&holders, n) {
+                note_wait(ctx, &db, n, &reason);
                 continue;
             }
             spawn_node(ctx, n.id.clone());
@@ -578,6 +682,20 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             slots -= 1;
         }
         std::thread::sleep(TICK);
+    }
+}
+
+/// Écrit la raison de l'attente d'un nœud prêt, seulement si elle a changé (effacée au démarrage).
+fn note_wait(ctx: &Ctx, db: &Connection, n: &GraphNode, reason: &str) {
+    if n.message.as_deref() == Some(reason) {
+        return;
+    }
+    let done = db.execute(
+        "UPDATE graph_nodes SET message = ?1 WHERE graph_id = ?2 AND node_id = ?3 AND state = ?4",
+        params![reason, ctx.graph, n.id, NodeState::Ready],
+    );
+    if done.is_ok() {
+        ctx.changed();
     }
 }
 
@@ -1258,6 +1376,38 @@ mod tests {
         assert!(!conflicts(&a, &front));
         assert!(overlap("./package.json", "package.json"));
         assert!(!overlap("src/a.ts", "src/b.ts"));
+    }
+
+    #[test]
+    fn overlap_compares_segments() {
+        assert!(!overlap("src/locales/*/a.json", "src/locales/*/b.json"));
+        assert!(overlap("src/locales/fr/a.json", "src/locales/*/a.json"));
+        assert!(overlap("src/**", "src/lib/x.ts"));
+        assert!(overlap("src/lib", "src/lib/x.ts"));
+        assert!(overlap("src/lib/", "./src/lib/x.ts"));
+        assert!(!overlap("src/a/**", "src/b/**"));
+        assert!(overlap("*.json", "package.json"));
+        assert!(!overlap("*.json", "package.toml"));
+        assert!(overlap("**/x.ts", "src/lib/x.ts"));
+        assert!(!overlap("src/lib/x.ts", "src/lib/y.ts"));
+        assert!(!overlap("src/lib", "src/libs/x.ts"));
+        assert!(overlap("src/[ab].ts", "src/a.ts"));
+        assert!(!overlap("src/[ab].ts", "src/c.ts"));
+        assert!(!overlap("src/*.ts", "src/*.rs"));
+        assert!(overlap("src/a*.ts", "src/*b.ts"));
+    }
+
+    #[test]
+    fn wait_reason_names_lock_and_holder() {
+        use LockMode::*;
+        let held = node("i5", &[("src/locales/*/app.json", Exclusive)]);
+        let free = node("i6", &[("src/locales/*/orchestrator.json", Exclusive)]);
+        let blocked = node("i7", &[("src/locales/fr/app.json", Shared)]);
+        assert_eq!(lock_wait(&[&held], &free), None);
+        assert_eq!(
+            lock_wait(&[&held], &blocked).as_deref(),
+            Some("en attente : verrou src/locales/fr/app.json tenu par i5")
+        );
     }
 
     #[test]
