@@ -7,6 +7,7 @@
 //! relecture finale et la fusion du run, d'un clic.
 
 use crate::tasks::WorktreeVars;
+use crate::tasks::worktree::{WorkCommit, commit_work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -377,9 +378,11 @@ fn process_item(
     // Travail en cours de la tâche : commité sur sa branche avant la fusion.
     let task_wt = Path::new(&task.worktree);
     if task.uncommitted > 0 {
-        git(task_wt, &["add", "-A"], LOCAL_TIMEOUT)?;
         let msg = format!("{} (travail en cours de la tâche)", task.title);
-        git(task_wt, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
+        if let WorkCommit::Unresolved(why) = commit_work(task_wt, &msg)? {
+            set_item(db, run.id, task_id, ItemStatus::Blocked, Some(&why))?;
+            return Ok(());
+        }
     }
 
     let run_wt = run_worktree(root, &run.repo, run.number);
@@ -1118,7 +1121,8 @@ pub fn item_message(root: &Path, id: &str) -> Result<String> {
         Ok(format!(
             "Ta branche {what} {} (le travail déjà intégré des autres tâches). Rapport : {}. \
              Fusionne {} dans ta branche (git merge {}), résous les conflits ou corrige, relance les \
-             vérifications, puis committe : la tâche pourra être remise dans la file.",
+             vérifications, puis indexe (git add) sans committer la fusion : IDEuh la commite lui-même \
+             (signature comprise) et la tâche pourra être remise dans la file. Ne lance pas git commit.",
             run.branch,
             shown.slash(),
             run.branch,

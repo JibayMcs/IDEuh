@@ -152,6 +152,8 @@ pub struct GraphLink {
 }
 
 pub(crate) mod baseline;
+#[cfg(test)]
+mod merge_tests;
 pub(crate) mod session;
 pub(crate) mod setup;
 pub(crate) mod storage;

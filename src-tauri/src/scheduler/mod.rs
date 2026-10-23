@@ -1068,7 +1068,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
 /// des commits : refusé, rien n'est déclaré intégré à tort. Tout est vérifié avant le commit :
 /// un refus de la file ne laisse pas un travail commité sur un nœud inchangé.
 fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeState, Option<&'static str>)> {
-    use crate::git_cli::{LOCAL_TIMEOUT, git};
+    use crate::tasks::worktree::{WorkCommit, commit_work};
     let Some(task_id) = n.task_id.as_deref().filter(|_| n.kind.uses_repo()) else {
         return Ok((NodeState::Merged, None));
     };
@@ -1095,9 +1095,10 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
         // Même règle que les commits de tâche existants : `git add -A`, fichiers ignorés exclus,
         // tout le reste du worktree est embarqué.
         let wt = Path::new(&task.worktree);
-        git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
         let msg = format!("{} (travail validé à la main)", task.title);
-        git(wt, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
+        if let WorkCommit::Unresolved(why) = commit_work(wt, &msg)? {
+            return Err(Error::msg(why));
+        }
     }
     crate::integration::enqueue(root, task_id)?;
     Ok((
