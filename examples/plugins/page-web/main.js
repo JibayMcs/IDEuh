@@ -154,7 +154,12 @@ async function modifierAdresse(adresse, modifier) {
   await afficherListe();
 }
 
-const retirerAdresse = (adresse) => modifierAdresse(adresse, (adresses, i) => void adresses.splice(i, 1));
+// Retire l'adresse ; sa page, si elle est ouverte, est fermée aussi.
+async function retirerAdresse(adresse) {
+  const page = await pageOuverte(adresse);
+  if (page) await ideuh.browser.close(page);
+  await modifierAdresse(adresse, (adresses, i) => void adresses.splice(i, 1));
+}
 
 // Nouvel emplacement préféré ; la page ouverte y est déplacée (même vue, même session).
 async function changerEmplacement(adresse, emplacement) {

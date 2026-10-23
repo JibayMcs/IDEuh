@@ -830,7 +830,7 @@ pub(crate) fn merge_branch(workdir: &Path, branch: &str, msg: &str, stash: bool)
 }
 
 /// Graphes du projet qui retiennent la fusion du run du dépôt `repo` : `busy` travaillent
-/// encore dessus (graphe `running`, ou nœud du dépôt en cours), `paused` sont en pause avec
+/// encore dessus (graphe `running` avec un nœud actif sur le dépôt), `paused` sont en pause avec
 /// des nœuds du dépôt déjà démarrés. Chaque entrée : numéro et titre du graphe.
 struct GraphHits {
     busy: Vec<(i64, String)>,
@@ -869,8 +869,9 @@ fn graph_hits(db: &Connection, repo: &str) -> Result<GraphHits> {
         let on_repo = spec
             .and_then(|s| serde_json::from_str::<NodeSpec>(&s).ok())
             .is_some_and(|s| s.repo == repo);
-        // Comme un graphe en pause, un graphe en cours ne retient que le dépôt de ses nœuds actifs.
-        if on_repo && state.is_some_and(NodeState::is_active) {
+        // Seul un graphe en cours retient la fusion, par ses nœuds actifs sur le dépôt : la pause
+        // arrête agents et vérifications tout de suite, même si un nœud est resté « actif ».
+        if status == GraphStatus::Running && on_repo && state.is_some_and(NodeState::is_active) {
             if !hits.busy.iter().any(|(b, _)| *b == id) {
                 hits.busy.push((id, title.clone()));
             }
@@ -1467,9 +1468,9 @@ mod tests {
         assert!(err.to_string().contains("#91 « Refonte »"), "{err}");
         assert!(run_info(&root, "").unwrap().is_some());
 
-        // En pause avec un nœud du dépôt qui vérifie : toujours refusé.
+        // En pause avec un nœud du dépôt resté « en vérification » : la fusion passe.
         put_graph(&db, 91, "Refonte", "paused", "", "verifying");
-        assert!(blocker_in(&db, "").unwrap().is_some());
+        assert!(blocker_in(&db, "").unwrap().is_none());
         // Le même nœud dans un autre dépôt ne retient pas la fusion de celui-ci.
         put_graph(&db, 91, "Refonte", "paused", "api", "verifying");
         assert!(blocker_in(&db, "").unwrap().is_none());

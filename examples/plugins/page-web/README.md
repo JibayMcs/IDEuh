@@ -36,7 +36,8 @@ panneau Extensions).
   fenêtre, visible quel que soit le projet), onglet de l'éditeur du projet, ou panneau
   latéral « Page web ».
 - « Ouvrir » ouvre l'adresse à son emplacement préféré (ou l'affiche si elle est déjà
-  ouverte) ; « Retirer » la supprime. Changer l'emplacement d'une adresse dont la page est
+  ouverte) ; « Retirer » la supprime et ferme sa
+  page si elle est ouverte. Changer l'emplacement d'une adresse dont la page est
   ouverte y déplace la page, sans la recharger (`ideuh.browser.move`).
 - Commande de palette « Page web : afficher / masquer » : affiche ou masque la dernière
   page ouverte par l'extension (si elle a été fermée, elle est rouverte).
