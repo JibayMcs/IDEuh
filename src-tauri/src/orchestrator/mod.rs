@@ -16,7 +16,7 @@ use crate::tasks::Autonomy;
 pub(crate) mod planner;
 pub(crate) mod store;
 
-pub(crate) use store::{NodeEdit, Planned, create_graph, load_graph, save_graph};
+pub(crate) use store::{NodeEdit, NodeWarning, Planned, create_graph, load_graph, save_graph};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

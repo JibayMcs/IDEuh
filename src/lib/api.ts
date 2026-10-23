@@ -456,6 +456,8 @@ export interface Planned {
   graph: Graph;
   /** Problèmes du plan : le graphe reste un brouillon non exécutable. */
   errors: string[];
+  /** Champs ignorés à l'enregistrement (nœuds déjà démarrés), par nœud. */
+  warnings?: { node: string; fields: string[]; reason: string }[];
 }
 
 export type RunItemStatus = "queued" | "merging" | "verifying" | "integrated" | "conflict" | "failed" | "blocked";
