@@ -985,8 +985,10 @@ crate::sql_enum::sql_enum! {
     }
 }
 
-/// Décision sur un nœud arrêté (refusée si le nœud tourne encore).
-pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<()> {
+/// Décision sur un nœud arrêté (refusée si le nœud tourne encore). Renvoie `true` quand le
+/// travail validé à la main part à l'intégration : l'appelant lance alors la file
+/// (`integration::spawn_worker`), graphe en pause ou non.
+pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<bool> {
     if existing_runner(root, id).is_some_and(|run| run.active.lock().unwrap().contains(node)) {
         return Err(Error::msg("ce nœud est en cours d'exécution"));
     }
@@ -994,6 +996,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
     let mut message = None;
+    let mut queued = false;
     let state = match action {
         NodeAction::Retry => {
             if let Some(t) = &n.task_id {
@@ -1008,6 +1011,8 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         }
         NodeAction::Done => {
             let (state, note) = hand_validated(root, &db, &n)?;
+            // Seul « mis en file » rend le nœud prêt : c'est le cas où l'intégration part.
+            queued = state == NodeState::Ready;
             message = note;
             state
         }
@@ -1036,26 +1041,33 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         params![state, message, id, node],
     )
     .map_err(sql)?;
-    log_event(&db, id, Some(node), action.as_str(), "décision de l'utilisateur")
+    log_event(&db, id, Some(node), action.as_str(), "décision de l'utilisateur")?;
+    Ok(queued)
 }
 
 /// « Terminé » sur un nœud : pour une tâche avec worktree, le travail validé à la main est
 /// commité puis mis dans la file d'intégration du run (les gates de l'agent ne sont pas
 /// relancées, celles de l'intégration oui). Le nœud repart `ready` : sa tâche déjà en file saute
 /// vérifications et relecture, et n'est `merged` qu'une fois réellement fusionnée. Sans travail à
-/// intégrer, ou sans dépôt, `merged` tout de suite.
+/// intégrer, ou sans dépôt, `merged` tout de suite. Worktree supprimé alors que sa branche a des
+/// commits : refusé, rien n'est déclaré intégré à tort.
 fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeState, Option<&'static str>)> {
     use crate::git_cli::{LOCAL_TIMEOUT, git};
     let Some(task_id) = n.task_id.as_deref().filter(|_| n.kind.uses_repo()) else {
         return Ok((NodeState::Merged, None));
     };
-    let Ok(row) = crate::tasks::find(db, task_id) else {
-        return Ok((NodeState::Merged, None));
-    };
+    let row = crate::tasks::find(db, task_id)?;
     let (workdir, sub) = crate::tasks::repo_paths(root, &row.repo)?;
     let task = crate::tasks::info(db, root, (&workdir, &sub), &row);
     if !task.exists {
-        return Ok((NodeState::Merged, Some("rien à intégrer")));
+        if task.ahead == 0 {
+            return Ok((NodeState::Merged, Some("rien à intégrer")));
+        }
+        return Err(Error::msg(format!(
+            "le worktree de « {} » n'existe plus, alors que sa branche a {} commit(s) non intégré(s) : \
+             rien n'a été intégré. Restaurez le worktree (git worktree add) puis validez à nouveau.",
+            task.title, task.ahead
+        )));
     }
     if task.uncommitted > 0 {
         let wt = Path::new(&task.worktree);
@@ -1068,14 +1080,28 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
         return Ok((NodeState::Merged, Some("rien à intégrer")));
     }
     crate::integration::enqueue(root, task_id)?;
-    Ok((NodeState::Ready, Some("Validée à la main : intégration dans le run")))
+    Ok((
+        NodeState::Ready,
+        Some("Validée à la main : intégration lancée dans le run"),
+    ))
 }
 
 #[tauri::command]
-pub async fn graph_node_action(root: String, id: i64, node: String, action: NodeAction, app: AppHandle) -> Result<()> {
+pub async fn graph_node_action(
+    root: String,
+    id: i64,
+    node: String,
+    action: NodeAction,
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+) -> Result<()> {
     let root = guard::check(&app, &root)?;
     let target = root.clone();
-    blocking(move || node_action(&root, id, &node, action)).await?;
+    let r = root.clone();
+    let queued = blocking(move || node_action(&r, id, &node, action)).await?;
+    if queued {
+        crate::integration::spawn_worker(app.clone(), root, settings.get());
+    }
     crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
 }
@@ -1362,7 +1388,8 @@ mod tests {
             &crate::tasks::find(&open_db(&root).unwrap(), &task_id).unwrap(),
         );
         std::fs::write(Path::new(&task.worktree).join("new.txt"), "travail").unwrap();
-        node_action(&root, id, "a", NodeAction::Done).unwrap();
+        // Travail mis en file : l'appelant doit lancer l'intégration.
+        assert!(node_action(&root, id, "a", NodeAction::Done).unwrap());
         // Pas encore intégré : en file, le nœud repart pour attendre la fusion.
         assert_eq!(node_row(&root, id, "a").0, "ready");
         assert_eq!(
@@ -1385,7 +1412,8 @@ mod tests {
     #[test]
     fn done_without_work_is_merged_directly() {
         let (root, id, task_id) = done_fixture("empty");
-        node_action(&root, id, "a", NodeAction::Done).unwrap();
+        // Rien à intégrer : pas de file, donc rien à lancer.
+        assert!(!node_action(&root, id, "a", NodeAction::Done).unwrap());
         assert_eq!(
             node_row(&root, id, "a"),
             ("merged".into(), Some("rien à intégrer".into()))
@@ -1397,8 +1425,68 @@ mod tests {
     #[test]
     fn done_on_human_node_is_unchanged() {
         let (root, id, _) = done_fixture("human");
-        node_action(&root, id, "h", NodeAction::Done).unwrap();
+        assert!(!node_action(&root, id, "h", NodeAction::Done).unwrap());
         assert_eq!(node_row(&root, id, "h"), ("merged".into(), None));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn done_refuses_a_missing_worktree_with_commits() {
+        let (root, id, task_id) = done_fixture("lost");
+        let db = open_db(&root).unwrap();
+        let row = crate::tasks::find(&db, &task_id).unwrap();
+        let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        std::fs::write(Path::new(&task.worktree).join("new.txt"), "travail").unwrap();
+        crate::git_cli::git(Path::new(&task.worktree), &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(Path::new(&task.worktree), &["commit", "-qm", "travail"], lc).unwrap();
+        // Worktree supprimé, branche intacte : rien n'est déclaré intégré à tort.
+        crate::git_cli::git(&root, &["worktree", "remove", "--force", &task.worktree], lc).unwrap();
+        let err = node_action(&root, id, "a", NodeAction::Done).unwrap_err();
+        assert!(err.to_string().contains("n'existe plus"), "{err}");
+        assert_eq!(node_row(&root, id, "a").0, "blocked");
+        assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn done_with_missing_worktree_and_no_commit_is_merged() {
+        let (root, id, task_id) = done_fixture("gone");
+        let db = open_db(&root).unwrap();
+        let row = crate::tasks::find(&db, &task_id).unwrap();
+        let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+        crate::git_cli::git(
+            &root,
+            &["worktree", "remove", "--force", &task.worktree],
+            crate::git_cli::LOCAL_TIMEOUT,
+        )
+        .unwrap();
+        assert!(!node_action(&root, id, "a", NodeAction::Done).unwrap());
+        assert_eq!(
+            node_row(&root, id, "a"),
+            ("merged".into(), Some("rien à intégrer".into()))
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stopped_node_model_reaches_the_agent() {
+        let (root, _, task_id) = done_fixture("model");
+        let db = open_db(&root).unwrap();
+        let start = |model: Option<&str>| {
+            // Démarrage d'un tour : le modèle du nœud est repris par la tâche, puis passé à l'agent.
+            agent::sync_model(&db, &task_id, model).unwrap();
+            let row = crate::tasks::find(&db, &task_id).unwrap();
+            let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+            let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true).unwrap();
+            args.windows(2).any(|w| w[0] == "--model" && w[1] == "opus")
+        };
+        assert!(!start(None));
+        // Nœud arrêté passé à « opus » : au prochain démarrage, l'agent part sur opus.
+        assert!(start(Some("opus")));
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

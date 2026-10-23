@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
+use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
 use crate::orchestrator::{GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, save_graph, validate};
-use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
 use crate::scheduler::NodeAction;
 use crate::settings::SettingsState;
@@ -128,10 +128,13 @@ Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
 Un nœud se modifie tant qu'il n'a pas démarré (graphe en brouillon, ou en pause pour ses nœuds \
-en attente). Sur un nœud démarré mais arrêté (graphe en pause, nœud ni running, verifying, \
-repairing, integrating ni merged), seuls `model`, `effort` et `tier` changent, pour son prochain \
-démarrage (retry ou reprise, session conservée) ; le reste (goal, checks, paths, depends…) est \
-ignoré et signalé dans `warnings`, et un paramètre ou un champ inconnu est refusé. Modèles et coût : chaque nœud tourne sous l'assistant du graphe (config.executor : \
+en attente). Sur un nœud démarré mais arrêté (graphe en pause, nœud ni en cours (running, \
+verifying, repairing, reviewing, queued, integrating), ni intégré (merged)), seuls `model`, \
+`effort` et `tier` changent, pour son prochain démarrage (retry ou reprise, session conservée) ; \
+le reste (goal, checks, paths, depends…) est ignoré et signalé dans `warnings`, et un paramètre \
+ou un champ inconnu est refusé. Un nœud relayé (escalated : il a buté, son relais reprend la tâche) \
+ne change plus du tout : modifie le relais, dont l'identifiant est dans `warnings`. Modèles et \
+coût : chaque nœud tourne sous l'assistant du graphe (config.executor : \
 claude, codex ou local) ou le sien (`executor`). Quand le graphe escalade (config.escalate, \
 d'office pour les nouveaux graphes), laisse `model` vide : le nœud démarre au premier palier de \
 l'échelle de son assistant (project_config_get > assistants.ladders : modèle et effort de \
@@ -195,6 +198,7 @@ fn node_schema() -> Value {
             "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
             "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },
+            "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
             "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." }
         },
         "required": ["id"]
@@ -210,6 +214,8 @@ fn config_schema() -> Value {
             "parallelism": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Tâches menées de front." },
             "autonomy": { "type": "string", "enum": ["auto", "edits", "bypass"], "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)." },
             "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant des agents (chaque nœud peut en changer)." },
+            "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
+            "plannerExecutor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." }
         }
@@ -258,7 +264,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_update_nodes",
-            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il ne tourne pas (ni running, verifying, repairing, integrating, merged), et servent à son prochain démarrage (retry, reprise) avec sa session ; les autres champs sont ignorés et listés dans `warnings`. Renvoie `warnings`, le graphe et les problèmes du plan.",
+            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, le graphe et les problèmes du plan.",
             json!({
                 "graphId": graph_id,
                 "upsert": { "type": "array", "items": node_schema() },
@@ -331,7 +337,7 @@ fn tools() -> Value {
         ),
         tool(
             "node_action",
-            "Action sur un nœud : stop (arrête tout de suite l'agent en cours ; le nœud attend ensuite une décision), et sur un nœud arrêté : retry (nouvelle série de tentatives, l'agent reprend sa session), reset (repartir de zéro : worktree recréé depuis l'état intégré, tentatives remises à 0), done (fait ou validé à la main), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués).",
+            "Action sur un nœud : stop (arrête tout de suite l'agent en cours ; le nœud attend ensuite une décision), et sur un nœud arrêté : retry (nouvelle série de tentatives, l'agent reprend sa session), reset (repartir de zéro : worktree recréé depuis l'état intégré, tentatives remises à 0), done (fait ou validé à la main : le travail d'un nœud agent part aussitôt à l'intégration dans le run, graphe en pause ou non), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués).",
             json!({
                 "graphId": graph_id,
                 "nodeId": node_id,
@@ -776,9 +782,17 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             }
             let action = NodeAction::parse(name)
                 .ok_or_else(|| Error::msg("action inconnue (stop, retry, reset, done, skip ou reject)"))?;
-            crate::scheduler::node_action(root, id, &node()?, action)?;
+            let queued = crate::scheduler::node_action(root, id, &node()?, action)?;
+            if queued {
+                crate::integration::spawn_worker(app.clone(), root.to_path_buf(), app.state::<SettingsState>().get());
+            }
             changed(app, root, id);
-            Ok(json!(format!("Nœud : {}.", action.as_str())))
+            Ok(json!(match (action, queued) {
+                (NodeAction::Done, true) => {
+                    "Nœud : done. Travail validé : son intégration est lancée dans le run.".to_string()
+                }
+                _ => format!("Nœud : {}.", action.as_str()),
+            }))
         }
         "graph_cancel" => {
             let id = graph()?;
@@ -958,6 +972,8 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
                 "autonomy",
                 "pauseAt",
                 "executor",
+                "plannerModel",
+                "plannerExecutor",
                 "escalate",
             ]
             .contains(&k.as_str())
@@ -970,11 +986,24 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
 }
 
 fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
+    let id = new_graph(root, a)?;
+    crate::tabs::emit_project(app, root, "graph:open", json!({ "graphId": id }));
+    changed(app, root, id);
+    view(root, id)
+}
+
+/// Brouillon, réglages et nœuds d'un graphe créé par Claude. Réglages et nœuds sont vérifiés
+/// avant l'enregistrement : une erreur ne laisse ni graphe ni brouillon orphelin.
+fn new_graph(root: &Path, a: &Value) -> Result<i64> {
+    let config = a["config"]
+        .is_object()
+        .then(|| merged_config(&GraphConfig::defaults(), &a["config"]))
+        .transpose()?;
     let title = a["title"].as_str().unwrap_or("");
     let objective = a["objective"].as_str().unwrap_or("");
     let id = store::create_graph(root, title, objective, &[])?.graph.id;
-    if a["config"].is_object() {
-        store::set_config(root, id, &merged_config(&GraphConfig::defaults(), &a["config"])?)?;
+    if let Some(config) = config {
+        store::set_config(root, id, &config)?;
     }
     let nodes = a["nodes"].as_array().cloned().unwrap_or_default();
     if let Err(e) = update_nodes(root, id, &nodes, &[]) {
@@ -982,9 +1011,7 @@ fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
         let _ = open_db(root)?.execute("UPDATE graphs SET status = 'deleted' WHERE id = ?1", [id]);
         return Err(e);
     }
-    crate::tabs::emit_project(app, root, "graph:open", json!({ "graphId": id }));
-    changed(app, root, id);
-    view(root, id)
+    Ok(id)
 }
 
 /// Ajouts, modifications partielles et suppressions de nœuds, enregistrés comme depuis
@@ -1021,7 +1048,8 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
         let mut v = base;
         if let (Some(o), Some(p)) = (v.as_object_mut(), patch.as_object()) {
             for (k, val) in p {
-                if k != "model" && !val.is_null() {
+                // model et executor ne sont pas des champs du plan : ils se traitent à part.
+                if !matches!(k.as_str(), "model" | "executor") && !val.is_null() {
                     o.insert(k.clone(), val.clone());
                 }
             }
@@ -1029,17 +1057,28 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
         let task: PlannedTask =
             serde_json::from_value(v).map_err(|e| Error::msg(format!("nœud « {node_id} » invalide : {e}")))?;
         let model = patch["model"].as_str().map(str::to_string);
+        let executor = match patch.get("executor").filter(|x| !x.is_null()) {
+            Some(x) => Some(serde_json::from_value::<Executor>(x.clone()).map_err(|_| {
+                Error::msg(format!(
+                    "exécuteur de « {node_id} » inconnu : {x} (claude, codex ou local)"
+                ))
+            })?),
+            None => None,
+        };
         match existing {
             Some(e) => {
                 e.task = task;
                 if model.is_some() {
                     e.model = model;
                 }
+                if executor.is_some() {
+                    e.executor = executor;
+                }
             }
             None => edits.push(NodeEdit {
                 task,
                 model,
-                executor: None,
+                executor,
                 x: None,
                 y: None,
             }),
@@ -1481,6 +1520,108 @@ mod tests {
         );
         let v = with_warnings(view(&root, id).unwrap(), warnings).unwrap();
         assert_eq!(v.as_object().unwrap().keys().next().unwrap(), "warnings");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn busy_queued_and_reviewing_nodes_warn_instead_of_silently_ignoring() {
+        for state in ["queued", "reviewing"] {
+            let (root, id) = paused_with_node(state);
+            let warnings = update_nodes(&root, id, &[json!({ "id": "t1", "model": "opus" })], &[]).unwrap();
+            let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+            assert_eq!(g.nodes[0].model, None, "{state}");
+            assert_eq!(warnings.len(), 1, "{state} : {warnings:?}");
+            assert!(warnings[0].contains("model"), "{state} : {warnings:?}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn escalated_node_refuses_tuning_and_names_its_relay() {
+        let (root, id) = paused_with_node("escalated");
+        // Relais greffé sur t1 (même tâche, palier suivant), comme le fait l'escalade.
+        let relay = json!({
+            "id": "t1-p1", "title": "Faire · palier 2", "goal": "faire", "kind": "agent", "risk": "low",
+            "climb": { "rung": 1, "from": "t1", "reason": "bloqué" }
+        });
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, 't1-p1', 1, ?2, 'pending')",
+            rusqlite::params![id, relay.to_string()],
+        )
+        .unwrap();
+        drop(db);
+        let warnings = update_nodes(
+            &root,
+            id,
+            &[json!({ "id": "t1", "model": "opus", "effort": "high", "tier": 1 })],
+            &[],
+        )
+        .unwrap();
+        let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        let t1 = &g.nodes[0];
+        assert_eq!((t1.model.as_deref(), t1.effort.as_deref(), t1.tier), (None, None, None));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("t1-p1"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("model") && warnings[0].contains("tier"),
+            "{warnings:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn node_executor_and_planner_settings_are_applied() {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-exec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        update_nodes(
+            &root,
+            id,
+            &[json!({ "id": "t1", "title": "A", "executor": "codex" })],
+            &[],
+        )
+        .unwrap();
+        let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(g.nodes[0].executor, Some(Executor::Codex));
+        // Un exécuteur inconnu est refusé, avec les valeurs possibles.
+        let err = update_nodes(&root, id, &[json!({ "id": "t1", "executor": "gpt" })], &[]).unwrap_err();
+        assert!(err.to_string().contains("claude, codex ou local"), "{err}");
+        // Réglages du Planner : appliqués, et déclarés dans le schéma.
+        let c = merged_config(
+            &GraphConfig::default(),
+            &json!({ "plannerModel": "sonnet", "plannerExecutor": "codex" }),
+        )
+        .unwrap();
+        assert_eq!(
+            (c.planner_model.as_str(), c.planner_executor),
+            ("sonnet", Executor::Codex)
+        );
+        let props = &config_schema()["properties"];
+        assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());
+        assert!(node_schema()["properties"]["executor"].is_object());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_config_leaves_no_draft() {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        new_graph(
+            &root,
+            &json!({ "title": "Bon", "objective": "o", "nodes": [{ "id": "t1", "title": "A" }] }),
+        )
+        .unwrap();
+        let err = new_graph(
+            &root,
+            &json!({ "title": "Mauvais", "objective": "o", "nodes": [{ "id": "t1", "title": "A" }], "config": { "gaol": 1 } }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("« gaol »"), "{err}");
+        // Seul le graphe valable existe : pas de brouillon orphelin.
+        assert_eq!(store::list_graphs(&root).unwrap().len(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

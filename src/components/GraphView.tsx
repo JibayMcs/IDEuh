@@ -542,6 +542,24 @@ export default function GraphView(props: { id: number }) {
               </ul>
             </div>
           </Show>
+          <Show when={data()!.warnings?.length}>
+            <div class="banner graph-warnings">
+              <strong>{t("orchestrator.warnings.title")}</strong>
+              <ul>
+                <For each={data()!.warnings}>
+                  {(w) => (
+                    <li>
+                      {t("orchestrator.warnings.line", {
+                        node: w.node,
+                        fields: w.fields.join(", "),
+                        reason: w.reason,
+                      })}
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
+          </Show>
           <div class="graph-config">
             <label class="task-field" title={t("orchestrator.plannerExecutorHint")}>
               <span>{t("orchestrator.plannerExecutor")}</span>
