@@ -27,11 +27,26 @@ pub struct Tab {
     pub loaded: bool,
 }
 
+/// Onglet global : une page web de la fenêtre, indépendante des projets (voir browser.rs),
+/// affichée sous la barre des onglets quel que soit le projet actif.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTab {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabsInfo {
     pub tabs: Vec<Tab>,
     pub active: String,
+    /// Onglets globaux, dans l'ordre de la barre.
+    pub web: Vec<WebTab>,
+    /// Onglet global affiché par-dessus le projet actif (aucun : le projet).
+    pub active_web: Option<String>,
 }
 
 #[derive(Default)]
@@ -39,16 +54,53 @@ struct Inner {
     tabs: Vec<Tab>,
     active: String,
     next: u32,
+    web: Vec<WebTab>,
+    active_web: Option<String>,
 }
 
 #[derive(Default)]
 pub struct TabState(Mutex<Inner>);
 
-/// Onglets enregistrés : projets ouverts et onglet actif, rouverts au lancement suivant.
+/// Onglets enregistrés : projets ouverts, onglets globaux et onglet actif, rouverts au
+/// lancement suivant.
 #[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct Saved {
     roots: Vec<String>,
     active: usize,
+    #[serde(default)]
+    web: Vec<WebTab>,
+    #[serde(default)]
+    active_web: Option<String>,
+}
+
+/// Onglets globaux valides d'un fichier enregistré (adresse http(s), identifiant sûr, sans
+/// doublon), et l'actif s'il en fait partie.
+fn restored_web(saved: Vec<WebTab>, active: Option<String>) -> (Vec<WebTab>, Option<String>) {
+    let mut web: Vec<WebTab> = Vec::new();
+    for tab in saved {
+        let ok = crate::browser::checked_id(&tab.id).is_ok() && crate::browser::parse_url(&tab.url).is_ok();
+        if ok && !web.iter().any(|w| w.id == tab.id) {
+            web.push(tab);
+        }
+    }
+    let active = active.filter(|a| web.iter().any(|w| &w.id == a));
+    (web, active)
+}
+
+/// Nouvel ordre des onglets globaux : ceux de `ids` d'abord, dans cet ordre, puis les autres.
+fn reordered(web: &[WebTab], ids: &[String]) -> Vec<WebTab> {
+    let mut out: Vec<WebTab> =
+        ids.iter()
+            .filter_map(|id| web.iter().find(|w| &w.id == id))
+            .fold(Vec::new(), |mut acc, w| {
+                if !acc.contains(w) {
+                    acc.push(w.clone());
+                }
+                acc
+            });
+    out.extend(web.iter().filter(|w| !ids.contains(&w.id)).cloned());
+    out
 }
 
 fn saved_file(app: &AppHandle) -> Option<PathBuf> {
@@ -65,11 +117,14 @@ fn save(app: &AppHandle, inner: &Inner) {
         .filter(|t| t.root.is_some())
         .position(|t| t.label == inner.active)
         .unwrap_or(0);
+    let saved = Saved {
+        roots,
+        active,
+        web: inner.web.clone(),
+        active_web: inner.active_web.clone(),
+    };
     if let Some(file) = saved_file(app) {
-        let _ = std::fs::write(
-            file,
-            serde_json::to_string_pretty(&Saved { roots, active }).unwrap_or_default(),
-        );
+        let _ = std::fs::write(file, serde_json::to_string_pretty(&saved).unwrap_or_default());
     }
 }
 
@@ -77,6 +132,8 @@ fn info(inner: &Inner) -> TabsInfo {
     TabsInfo {
         tabs: inner.tabs.clone(),
         active: inner.active.clone(),
+        web: inner.web.clone(),
+        active_web: inner.active_web.clone(),
     }
 }
 
@@ -147,6 +204,7 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
     }
     let state = app.state::<TabState>();
     let mut inner = state.0.lock().unwrap();
+    (inner.web, inner.active_web) = restored_web(saved.web, saved.active_web);
     if roots.is_empty() {
         inner.tabs.push(Tab {
             label: "tab-1".into(),
@@ -261,9 +319,94 @@ fn activate(app: &AppHandle, label: &str) -> Result<()> {
         let _ = w.show();
         let _ = w.set_focus();
     }
+    // Le projet reprend toute la zone : plus d'onglet global par-dessus.
+    inner.active_web = None;
+    crate::browser::hide_global(app, None);
     inner.active = label.to_string();
     changed(app, &inner);
     Ok(())
+}
+
+/// Onglets de projet dont la vue existe (destinataires des changements d'un onglet global).
+pub fn loaded_labels(app: &AppHandle) -> Vec<String> {
+    let state = app.state::<TabState>();
+    let inner = state.0.lock().unwrap();
+    inner
+        .tabs
+        .iter()
+        .filter(|t| t.loaded)
+        .map(|t| t.label.clone())
+        .collect()
+}
+
+/// Adresse ou titre d'un onglet global changé par la navigation : enregistré pour le
+/// lancement suivant (les interfaces le reçoivent par `web:changed`).
+pub fn web_changed(app: &AppHandle, id: &str, url: Option<&str>, title: Option<&str>) {
+    let state = app.state::<TabState>();
+    let mut inner = state.0.lock().unwrap();
+    let Some(tab) = inner.web.iter_mut().find(|w| w.id == id) else {
+        return;
+    };
+    let url = url.filter(|u| crate::browser::parse_url(u).is_ok());
+    let before = tab.clone();
+    if let Some(url) = url {
+        tab.url = url.to_string();
+    }
+    if let Some(title) = title {
+        tab.title = Some(title.to_string()).filter(|t| !t.trim().is_empty());
+    }
+    if *tab != before {
+        save(app, &inner);
+    }
+}
+
+/// Ouvre (s'il n'existe pas) et affiche un onglet global, par-dessus le projet actif.
+#[tauri::command]
+pub fn tab_web_open(id: String, url: String, title: Option<String>, app: AppHandle) -> Result<()> {
+    crate::browser::checked_id(&id)?;
+    let url = crate::browser::parse_url(&url)?.to_string();
+    let state = app.state::<TabState>();
+    let mut inner = state.0.lock().unwrap();
+    if !inner.web.iter().any(|w| w.id == id) {
+        inner.web.push(WebTab {
+            id: id.clone(),
+            url,
+            title: title.filter(|t| !t.trim().is_empty()),
+        });
+    }
+    crate::browser::hide_global(&app, Some(&id));
+    inner.active_web = Some(id);
+    changed(&app, &inner);
+    Ok(())
+}
+
+/// Retire un onglet global : sa vue est fermée, sauf `keep` (page déplacée vers un onglet de
+/// l'éditeur ou le panneau, qui garde sa vue et sa session). Le projet reprend la zone.
+#[tauri::command]
+pub fn tab_web_close(id: String, keep: bool, app: AppHandle) -> Result<()> {
+    crate::browser::checked_id(&id)?;
+    {
+        let state = app.state::<TabState>();
+        let mut inner = state.0.lock().unwrap();
+        inner.web.retain(|w| w.id != id);
+        if inner.active_web.as_deref() == Some(id.as_str()) {
+            inner.active_web = None;
+        }
+        changed(&app, &inner);
+    }
+    if !keep {
+        crate::browser::close(&app, &id);
+    }
+    Ok(())
+}
+
+/// Nouvel ordre des onglets globaux (glisser-déposer dans la barre).
+#[tauri::command]
+pub fn tab_web_reorder(ids: Vec<String>, app: AppHandle) {
+    let state = app.state::<TabState>();
+    let mut inner = state.0.lock().unwrap();
+    inner.web = reordered(&inner.web, &ids);
+    changed(&app, &inner);
 }
 
 /// Met au premier plan l'onglet d'un projet (une question de Claude l'attend).
@@ -452,4 +595,68 @@ pub fn tab_close(label: String, app: AppHandle) -> Result<()> {
     }
     crate::mcp::announce(&app, &roots(&app));
     activate(&app, &next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn web(id: &str, url: &str) -> WebTab {
+        WebTab {
+            id: id.into(),
+            url: url.into(),
+            title: None,
+        }
+    }
+
+    #[test]
+    fn saved_web_tabs_are_checked() {
+        let (tabs, active) = restored_web(
+            vec![
+                web("p1", "https://example.com/"),
+                web("p1", "https://autre.test/"),
+                web("../x", "https://example.com/"),
+                web("p2", "file:///etc/passwd"),
+                web("p3", "http://localhost:3000/"),
+            ],
+            Some("p2".into()),
+        );
+        assert_eq!(
+            tabs,
+            vec![web("p1", "https://example.com/"), web("p3", "http://localhost:3000/")]
+        );
+        // L'onglet actif écarté n'est pas restauré.
+        assert_eq!(active, None);
+        let (_, active) = restored_web(vec![web("p3", "https://example.com/")], Some("p3".into()));
+        assert_eq!(active.as_deref(), Some("p3"));
+    }
+
+    #[test]
+    fn saved_tabs_read_older_files() {
+        // Fichier d'avant les onglets globaux : aucun onglet global.
+        let saved: Saved = serde_json::from_str(r#"{"roots":["/a"],"active":0}"#).unwrap();
+        assert!(saved.web.is_empty() && saved.active_web.is_none());
+        let saved: Saved = serde_json::from_str(
+            r#"{"roots":[],"active":0,"web":[{"id":"p1","url":"https://example.com/"}],"activeWeb":"p1"}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.web, vec![web("p1", "https://example.com/")]);
+        assert_eq!(saved.active_web.as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn web_tabs_reorder() {
+        let all = [
+            web("a", "https://a.test/"),
+            web("b", "https://b.test/"),
+            web("c", "https://c.test/"),
+        ];
+        let ids = |tabs: Vec<WebTab>| tabs.into_iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!(ids(reordered(&all, &["c".into(), "a".into()])), ["c", "a", "b"]);
+        // Identifiants inconnus ou répétés ignorés : aucun onglet perdu ni dupliqué.
+        assert_eq!(
+            ids(reordered(&all, &["x".into(), "b".into(), "b".into()])),
+            ["b", "a", "c"]
+        );
+    }
 }

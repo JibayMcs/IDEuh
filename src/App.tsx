@@ -12,7 +12,8 @@ import CommandPalette from "./components/CommandPalette";
 import SymbolSearch from "./components/SymbolSearch";
 import TitleBar from "./components/TitleBar";
 import Welcome from "./components/Welcome";
-import { WebPromptHost } from "./components/WebPage";
+import WebPage, { WebPromptHost } from "./components/WebPage";
+import { activeWindowPage } from "./lib/browser";
 import Workbench from "./components/Workbench";
 import { api } from "./lib/api";
 import { initLayout } from "./lib/layout";
@@ -39,6 +40,14 @@ export default function App() {
         {/* `keyed` : changer de projet remonte tout l'espace de travail (terminaux relancés dans le bon dossier). */}
         <Show when={state.project?.root} keyed fallback={<Welcome />}>
           {(_root) => <Workbench />}
+        </Show>
+        {/* Onglet global affiché : par-dessus le projet, qui reste monté (terminaux, éditeurs). */}
+        <Show when={activeWindowPage()} keyed>
+          {(id) => (
+            <div class="window-page">
+              <WebPage id={id} />
+            </div>
+          )}
         </Show>
       </ErrorBoundary>
       <Preferences />
