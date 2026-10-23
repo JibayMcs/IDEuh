@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeWebUrl, pageTitle, webRect } from "./webUrl";
+import { frameBatch, normalizeWebUrl, overlayOpen, pageTitle, sameRect, samePlacement, webRect } from "./webUrl";
 
 describe("normalizeWebUrl", () => {
   it("accepte http et https", () => {
@@ -52,6 +52,85 @@ describe("webRect", () => {
   it("renvoie null pour une zone vide ou hors fenêtre", () => {
     expect(webRect({ left: 10, top: 10, width: 0, height: 100 }, viewport)).toBeNull();
     expect(webRect({ left: 1000, top: 0, width: 100, height: 100 }, viewport)).toBeNull();
+  });
+});
+
+describe("sameRect et samePlacement", () => {
+  const rect = { x: 100, y: 40, width: 400, height: 300 };
+  const viewport = { width: 1000, height: 800 };
+  const placed = { rect, visible: true, viewport };
+  it("tolère un pixel d'écart", () => {
+    expect(sameRect(rect, { x: 101, y: 39, width: 401, height: 299 })).toBe(true);
+    expect(sameRect(rect, { ...rect, width: 402 })).toBe(false);
+    expect(sameRect(rect, { ...rect, x: 98 })).toBe(false);
+    expect(sameRect(rect, { ...rect, y: 40.4 }, 0)).toBe(false);
+  });
+  it("distingue une zone vide d'une zone", () => {
+    expect(sameRect(null, null)).toBe(true);
+    expect(sameRect(rect, null)).toBe(false);
+    expect(sameRect(null, rect)).toBe(false);
+  });
+  it("compare aussi la visibilité et la taille de l'interface", () => {
+    expect(samePlacement(undefined, placed)).toBe(false);
+    expect(samePlacement(placed, { ...placed, rect: { ...rect, x: 101 } })).toBe(true);
+    expect(samePlacement(placed, { ...placed, visible: false })).toBe(false);
+    expect(samePlacement(placed, { ...placed, viewport: { width: 1000, height: 820 } })).toBe(false);
+    expect(samePlacement(placed, { ...placed, viewport: { width: 1001, height: 800 } })).toBe(true);
+  });
+});
+
+describe("frameBatch", () => {
+  it("regroupe les demandes d'une image, chaque clé une seule fois", () => {
+    const frames: (() => void)[] = [];
+    const runs: string[][] = [];
+    const request = frameBatch<string>(
+      (keys) => runs.push(keys),
+      (cb) => frames.push(cb),
+    );
+    request("a");
+    request("b");
+    request("a");
+    expect(frames).toHaveLength(1);
+    expect(runs).toEqual([]);
+    frames.shift()!();
+    expect(runs).toEqual([["a", "b"]]);
+    // Image suivante : une nouvelle demande, un nouvel envoi.
+    request("a");
+    expect(frames).toHaveLength(1);
+    frames.shift()!();
+    expect(runs).toEqual([["a", "b"], ["a"]]);
+  });
+  it("une demande faite pendant l'envoi attend l'image suivante", () => {
+    const frames: (() => void)[] = [];
+    let runs = 0;
+    const request: (k: string) => void = frameBatch<string>(
+      () => {
+        runs++;
+        request("again");
+      },
+      (cb) => frames.push(cb),
+    );
+    request("a");
+    frames.shift()!();
+    expect(runs).toBe(1);
+    expect(frames).toHaveLength(1);
+  });
+});
+
+describe("overlayOpen", () => {
+  it("ne voit que les menus et boîtes ouverts, pas les classes voisines toujours présentes", () => {
+    const root = document.createElement("div");
+    root.innerHTML = `<div class="menu-label"></div><div class="menu-item"></div><div class="view-menu-wrap"></div>
+      <div class="quick-open-hint"></div>`;
+    expect(overlayOpen(root)).toBe(false);
+    for (const cls of ["menu", "menu view-menu", "context-menu", "quick-open", "modal-backdrop dialog-backdrop"]) {
+      const el = document.createElement("div");
+      el.className = cls;
+      root.append(el);
+      expect(overlayOpen(root), cls).toBe(true);
+      el.remove();
+    }
+    expect(overlayOpen(root)).toBe(false);
   });
 });
 
