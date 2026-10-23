@@ -148,15 +148,30 @@ pub fn settings_arg(name: &str, value: &serde_json::Value) -> String {
 }
 
 /// Règles `permissions.deny` qui interdisent à Claude d'écrire dans les dossiers en lecture seule
-/// (`--add-dir` les ouvre en lecture, sans écriture : les règles ci-dessous la retirent). Chemins
-/// absolus, écrits `//chemin` comme le veut Claude Code.
+/// (`--add-dir` les ouvre en lecture, sans écriture : les règles ci-dessous la retirent). Hors
+/// autonomie auto, ces règles ne sont qu'un renfort : la lecture seule n'y est pas garantie.
 pub fn read_only_deny(dirs: &[String]) -> Vec<String> {
     dirs.iter()
         .flat_map(|d| {
-            let abs = d.trim_start_matches('/');
-            WRITE_TOOLS.iter().map(move |(tool, _)| format!("{tool}(//{abs}/**)"))
+            let abs = permission_path(d);
+            WRITE_TOOLS.iter().map(move |(tool, _)| format!("{tool}({abs}/**)"))
         })
         .collect()
+}
+
+/// Chemin absolu dans la syntaxe des règles de permission : `//` puis le chemin, en barres
+/// obliques. Sous Windows, `C:\Users\x` devient `//c/Users/x` (lecteur en minuscule). Ce format
+/// Windows n'est pas vérifié contre Claude Code : une règle qui ne matche pas ferait sauter la
+/// protection en silence, à confirmer sur une machine Windows.
+fn permission_path(dir: &str) -> String {
+    let p = dir.trim().replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        format!("//{}{}", (b[0] as char).to_ascii_lowercase(), &p[2..])
+    } else {
+        format!("/{p}")
+    }
 }
 
 /// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
@@ -302,6 +317,16 @@ mod tests {
         assert!(rules.contains(&"Edit(//home/u/odasio/**)".to_string()), "{rules:?}");
         assert!(rules.contains(&"Write(//home/u/odasio/**)".to_string()), "{rules:?}");
         assert!(rules.iter().all(|r| !r.starts_with("Read(")), "{rules:?}");
+    }
+
+    #[test]
+    fn read_only_dirs_windows_paths() {
+        // Chemins Windows, barres inversées ou obliques, barre finale : la même règle.
+        let rules = read_only_deny(&[r"C:\Users\x\projet".into(), "C:/Users/x/projet/".into()]);
+        for tool in ["Edit", "Write"] {
+            assert!(rules.contains(&format!("{tool}(//c/Users/x/projet/**)")), "{rules:?}");
+        }
+        assert!(rules.iter().all(|r| !r.contains('\\') && !r.contains(':')), "{rules:?}");
     }
 
     #[test]

@@ -142,6 +142,7 @@ export function closeWebPage(id: string) {
   sent.delete(id);
   void invoke("web_close", { id }).catch(() => {});
   setWebPages((pages) => pages.filter((p) => p.id !== id));
+  closedHandlers.forEach((handler) => handler(id));
   if (page.placement === "tab") {
     const key = webTabId(id);
     const i = state.tabs.findIndex((x) => x.id === key);
@@ -165,6 +166,13 @@ export function toggleWebPage(id?: string) {
     revealEditor();
     setState("activeTab", key);
   }
+}
+
+const closedHandlers = new Set<(id: string) => void>();
+
+/** Appelé quand une page est fermée (depuis l'IDE ou par une extension). */
+export function onWebPageClosed(handler: (id: string) => void) {
+  closedHandlers.add(handler);
 }
 
 /** La page est actuellement affichée à l'écran. */
@@ -203,8 +211,16 @@ if (thisTab) {
     // Onglet de projet affiché ou masqué, menus ouverts : tout se resynchronise.
     createEffect(on([isActiveTab, overlay], () => syncAll(true), { defer: true }));
     window.addEventListener("resize", () => syncAll());
-    // Une zone peut bouger sans changer de taille (panneau voisin redimensionné) : contrôle léger.
-    window.setInterval(() => syncAll(), 250);
+    // Une zone peut bouger sans changer de taille (panneau voisin redimensionné) : contrôle léger,
+    // tant qu'au moins une page existe.
+    let poll: number | undefined;
+    createEffect(() => {
+      if (webPages.length && poll === undefined) poll = window.setInterval(() => syncAll(), 250);
+      else if (!webPages.length && poll !== undefined) {
+        window.clearInterval(poll);
+        poll = undefined;
+      }
+    });
     let pending = false;
     new MutationObserver(() => {
       if (pending) return;

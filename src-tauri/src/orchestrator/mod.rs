@@ -202,6 +202,18 @@ pub fn read_only_of(graph: &Graph, node: &str) -> Result<Vec<String>> {
     read_only_dirs(&graph.config.read_only_paths, own)
 }
 
+/// Avertissement des dossiers en lecture seule, hors autonomie « auto » (rien en « auto »). En
+/// « auto », la protection est réelle : règles d'écriture et bac à sable de Claude ; bac à sable
+/// workspace-write de Codex, qui n'écrit que dans le worktree et le dossier de build partagé. En
+/// « bypass » ou « edits », elle ne repose que sur la consigne et sur les règles d'écriture.
+pub fn read_only_warning(autonomy: Autonomy) -> Option<&'static str> {
+    (autonomy != Autonomy::Auto).then_some(
+        "Dossiers en lecture seule : hors autonomie « auto », la lecture seule ne repose que sur la \
+         consigne de l'agent et sur ses règles d'écriture, sans garantie. Seule l'autonomie « auto » \
+         la garantit.",
+    )
+}
+
 /// Problèmes du plan (vide = valide) : identifiants, dépendances, cycles, chemins, nœuds shell,
 /// dépôts (`repos` : ceux du projet).
 pub fn validate(plan: &Plan, repos: &[String]) -> Vec<String> {
@@ -775,6 +787,10 @@ pub(super) mod tests {
         let err = read_only_dirs(&[], &[missing]).unwrap_err().to_string();
         assert!(err.contains("introuvable"), "{err}");
         assert!(read_only_dirs(&["relatif".into()], &[]).is_err());
+        // Avertissement : seule l'autonomie auto garantit la lecture seule.
+        assert!(read_only_warning(Autonomy::Auto).is_none());
+        assert!(read_only_warning(Autonomy::Bypass).is_some_and(|w| w.contains("auto")));
+        assert!(read_only_warning(Autonomy::Edits).is_some());
         // La validation du plan le signale par nœud.
         let mut t = task("t1", &[]);
         t.read_only_paths = vec![base.join("absent").to_string_lossy().into_owned()];

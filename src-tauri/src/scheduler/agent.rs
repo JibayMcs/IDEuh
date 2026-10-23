@@ -148,14 +148,11 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     // travail inchangé vaut toujours, les gates (parfois longues) ne repartent pas.
     let mut reuse = false;
     if !agent_started(&row, &task) {
-        // Codex n'a pas d'équivalent à `--add-dir` : les dossiers en lecture seule ne lui sont que
-        // rappelés dans sa consigne, le nœud le signale.
-        let codex_read_only = node.executor_in(&graph.config) != crate::orchestrator::Executor::Claude
-            && !crate::orchestrator::read_only_of(graph, &node.id)?.is_empty();
-        let warning = codex_read_only.then_some(
-            "Codex n'a pas d'équivalent à --add-dir : les dossiers en lecture seule ne figurent que dans \
-             sa consigne, et leur protection en écriture repose sur son bac à sable (absent en autonomie bypass).",
-        );
+        // Hors autonomie auto, la lecture seule n'est pas garantie : le nœud le signale.
+        let read_only = !crate::orchestrator::read_only_of(graph, &node.id)?.is_empty();
+        let warning = read_only
+            .then(|| crate::orchestrator::read_only_warning(graph.config.autonomy))
+            .flatten();
         ctx.set(&node.id, NodeState::Running, warning)?;
         let mut prompt = first_prompt(graph, node);
         if let Some(i) = &instruction {
@@ -454,7 +451,7 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
     let started = agent_started(&row, &task);
-    let cmd = executors::command(
+    let mut cmd = executors::command(
         ctx,
         &graph,
         node,
@@ -464,13 +461,14 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         started,
         &system_extra(&graph, &ctx.settings.tasks),
     )?;
-    // Groupe propre (setsid) : il sera tué d'un coup.
-    // Le scope mémoire enveloppe la commande avant, pour que setsid s'applique à systemd-run.
-    let mut cmd = crate::platform::with_memory_limit(cmd, &ctx.settings.tasks.memory_max);
+    // Groupe propre (setsid) : il sera tué d'un coup. Le scope mémoire enveloppe la commande,
+    // et le groupe s'applique à systemd-run comme à la commande.
     crate::platform::new_group(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    let (mut child, limit_warning) = crate::platform::spawn_limited(&mut cmd, &ctx.settings.tasks.memory_max)
         .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
+    if let Some(warning) = limit_warning {
+        ctx.activity(node, warning);
+    }
     let pid = child.id();
     ctx.runner.pids.lock().unwrap().insert(node.to_string(), pid);
     // Groupe de l'agent noté en base : après un plantage d'IDEuh, la reprise l'arrête.

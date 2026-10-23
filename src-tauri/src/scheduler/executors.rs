@@ -317,7 +317,10 @@ pub(super) fn command(
                 cmd.arg("--dangerously-bypass-approvals-and-sandbox");
             } else {
                 // Écritures limitées au worktree (et au dossier de build partagé), réseau permis
-                // pour les gestionnaires de paquets, comme le bac à sable de Claude.
+                // pour les gestionnaires de paquets, comme le bac à sable de Claude. Les dossiers en
+                // lecture seule sont hors de ces racines, donc refusés en écriture par ce bac à sable
+                // (comportement attendu de workspace-write, non vérifié ici : Codex ne tourne pas dans
+                // les tests).
                 cmd.args(["-c", "sandbox_mode=\"workspace-write\""])
                     .args(["-c", "sandbox_workspace_write.network_access=true"]);
                 if let Some(dir) = &shared {

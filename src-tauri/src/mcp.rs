@@ -22,7 +22,8 @@ use tauri::{AppHandle, Manager};
 use crate::error::{Error, Result, blocking};
 use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
 use crate::orchestrator::{
-    GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, save_graph, validate,
+    GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning, save_graph,
+    validate,
 };
 use crate::platform::Slash;
 use crate::scheduler::NodeAction;
@@ -174,7 +175,7 @@ env) ; sans rapport avec les graphes.
 Dossiers en lecture seule (`readOnlyPaths`, dans config ou sur un nœud, cumulés) : code d'un autre \
 projet, documentation, qu'un agent doit consulter sans jamais le modifier (par exemple l'audit d'un \
 projet voisin). Chemins absolus ou `~/…`, existants (un dossier absent est refusé). Les agents \
-Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, le nœud le signale.
+Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, son bac à sable workspace-write n'écrit que dans le worktree (protection réelle en autonomie auto). Seule l'autonomie « auto » garantit la lecture seule : en « bypass » ou « edits », IDEuh le signale dans `warnings` sans l'empêcher.
 Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
 des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
 bloque le nœud au lieu d'envoyer l'agent en réparation.",
@@ -408,7 +409,7 @@ fn tools() -> Value {
         ),
         tool(
             "run_merge",
-            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet travaille encore sur ce dépôt (graphe en cours, ou nœud du dépôt en vérification, réparation, relecture, intégration ou file) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
             json!({
                 "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
@@ -715,13 +716,15 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let id = graph()?;
             let upsert = a["upsert"].as_array().cloned().unwrap_or_default();
             let remove: Vec<String> = serde_json::from_value(a["remove"].clone()).unwrap_or_default();
-            let warnings = update_nodes(root, id, &upsert, &remove)?;
+            let mut warnings = update_nodes(root, id, &upsert, &remove)?;
+            warnings.extend(read_only_notice(root, id)?);
             changed(app, root, id);
             with_warnings(view(root, id)?, warnings)
         }
         "graph_update" => {
             let id = graph()?;
-            let warnings = update(root, id, a)?;
+            let mut warnings = update(root, id, a)?;
+            warnings.extend(read_only_notice(root, id)?);
             changed(app, root, id);
             with_warnings(view(root, id)?, warnings)
         }
@@ -1000,7 +1003,15 @@ fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
     let id = new_graph(root, a)?;
     crate::tabs::emit_project(app, root, "graph:open", json!({ "graphId": id }));
     changed(app, root, id);
-    view(root, id)
+    with_warnings(view(root, id)?, read_only_notice(root, id)?)
+}
+
+/// Avertissement lecture seule du graphe, s'il a des dossiers de ce type hors autonomie auto.
+fn read_only_notice(root: &Path, id: i64) -> Result<Vec<String>> {
+    let graph = load_graph(&open_db(root)?, id)?;
+    let used = !graph.config.read_only_paths.is_empty() || graph.nodes.iter().any(|n| !n.read_only_paths.is_empty());
+    let notice = used.then(|| read_only_warning(graph.config.autonomy)).flatten();
+    Ok(notice.map(str::to_string).into_iter().collect())
 }
 
 /// Brouillon, réglages et nœuds d'un graphe créé par Claude. Réglages et nœuds sont vérifiés

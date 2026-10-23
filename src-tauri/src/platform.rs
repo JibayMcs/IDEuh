@@ -45,44 +45,56 @@ pub fn memory_max() -> String {
     MEMORY_MAX.lock().unwrap().clone()
 }
 
-/// `systemd-run --user --scope` est-il utilisable ? (Linux seulement ; résultat mémorisé.)
-pub fn memory_scope_available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *OK.get_or_init(|| {
-            Command::new("systemd-run")
-                .args(["--user", "--scope", "--quiet", "-p", "MemoryMax=infinity", "true"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    false
+/// Arguments de `systemd-run` pour un scope limité à `max` de mémoire, sans swap. La sonde et
+/// le lancement réel utilisent exactement les mêmes propriétés : un système qui accepte l'une
+/// doit accepter l'autre.
+fn scope_args(max: &str) -> [String; 8] {
+    [
+        "--user".into(),
+        "--scope".into(),
+        "--quiet".into(),
+        "-p".into(),
+        format!("MemoryMax={max}"),
+        "-p".into(),
+        "MemorySwapMax=0".into(),
+        "--".into(),
+    ]
 }
 
-/// Enveloppe la commande dans un scope systemd limité à `max` de mémoire (« 8G »), sans swap.
-/// Rendue telle quelle si `max` est vide ou si systemd n'est pas utilisable (autre système,
-/// pas de session utilisateur) : la limite est une option, jamais un échec.
-pub fn with_memory_limit(cmd: Command, max: &str) -> Command {
-    let max = max.trim();
-    if max.is_empty() || !memory_scope_available() {
-        return cmd;
+/// Résultats de sonde par valeur de limite (une sonde par valeur, mémorisée).
+static PROBES: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// `systemd-run --user --scope` accepte-t-il une limite `max` sur ce système ? (Linux seulement ;
+/// résultat mémorisé par valeur.) Refusé en cgroup v1, sans délégation mémoire ou sans session.
+pub fn memory_scope_available(max: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut probes = PROBES.lock().unwrap();
+        if let Some((_, ok)) = probes.iter().find(|(v, _)| v == max) {
+            return *ok;
+        }
+        let ok = Command::new("systemd-run")
+            .args(scope_args(max))
+            .arg("true")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        probes.push((max.to_string(), ok));
+        ok
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = max;
+        false
+    }
+}
+
+/// Copie de `cmd` enveloppée dans le scope de `max` (programme, arguments, dossier, variables).
+fn wrap_in_scope(cmd: &Command, max: &str) -> Command {
     let mut wrapped = Command::new("systemd-run");
-    wrapped.args([
-        "--user",
-        "--scope",
-        "--quiet",
-        "-p",
-        &format!("MemoryMax={max}"),
-        "-p",
-        "MemorySwapMax=0",
-        "--",
-    ]);
+    wrapped.args(scope_args(max));
     wrapped.arg(cmd.get_program()).args(cmd.get_args());
     if let Some(dir) = cmd.get_current_dir() {
         wrapped.current_dir(dir);
@@ -94,6 +106,25 @@ pub fn with_memory_limit(cmd: Command, max: &str) -> Command {
         };
     }
     wrapped
+}
+
+/// Lance `cmd` avec la limite mémoire `max` (vide = aucune). Si le scope enveloppé ne démarre
+/// pas, la commande est relancée sans enveloppe : la limite ne fait jamais échouer un lancement.
+/// Rend l'enfant et, dans ce cas de repli, l'avertissement à consigner.
+pub fn spawn_limited(cmd: &mut Command, max: &str) -> std::io::Result<(std::process::Child, Option<String>)> {
+    let max = max.trim();
+    if !max.is_empty() && memory_scope_available(max) {
+        let mut wrapped = wrap_in_scope(cmd, max);
+        new_group(&mut wrapped);
+        match wrapped.spawn() {
+            Ok(child) => return Ok((child, None)),
+            Err(e) => {
+                let warning = format!("limite mémoire ignorée : systemd-run n'a pas démarré ({e})");
+                return cmd.spawn().map(|child| (child, Some(warning)));
+            }
+        }
+    }
+    cmd.spawn().map(|child| (child, None))
 }
 
 /// Le processus lancé devient chef d'un nouveau groupe de processus (`setpgid`), en gardant
@@ -463,6 +494,41 @@ pub fn runtime_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_scope_has_the_limit_and_no_swap() {
+        // La sonde et le lancement utilisent les mêmes propriétés (voir scope_args).
+        let args = scope_args("8G");
+        assert!(args.contains(&"MemoryMax=8G".to_string()), "{args:?}");
+        assert!(args.contains(&"MemorySwapMax=0".to_string()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("--"));
+    }
+
+    #[test]
+    fn wrapped_command_keeps_program_args_and_env() {
+        let mut cmd = Command::new("echo");
+        cmd.args(["x", "y"])
+            .current_dir("/tmp")
+            .env("ZZ_TEST", "1")
+            .env_remove("ZZ_GONE");
+        let wrapped = wrap_in_scope(&cmd, "2G");
+        assert_eq!(wrapped.get_program(), "systemd-run");
+        let args: Vec<_> = wrapped.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(
+            args.ends_with(&["--".into(), "echo".into(), "x".into(), "y".into()]),
+            "{args:?}"
+        );
+        assert_eq!(wrapped.get_current_dir(), Some(Path::new("/tmp")));
+        assert!(wrapped.get_envs().any(|(k, v)| k == "ZZ_TEST" && v.is_some()));
+    }
+
+    #[test]
+    fn spawn_limited_without_value_runs_the_command() {
+        let mut cmd = Command::new("true");
+        let (mut child, warning) = spawn_limited(&mut cmd, "  ").unwrap();
+        assert!(warning.is_none());
+        assert!(child.wait().unwrap().success());
+    }
 
     #[test]
     fn shell_line_args_by_shell() {

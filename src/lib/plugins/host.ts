@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api";
-import { closeWebPage, listWebPages, openWebPage, toggleWebPage, webPage } from "../browser";
+import { closeWebPage, listWebPages, onWebPageClosed, openWebPage, toggleWebPage, webPage } from "../browser";
 import { openDocument } from "../documents";
 import { projectFiles } from "../explorer";
 import { addTerminal } from "../project";
@@ -65,6 +65,8 @@ const PERMISSION: Record<string, string | undefined> = {
 
 /** Page web native ouverte par chaque extension (une extension n'agit que sur les siennes). */
 const webOwners = new Map<string, string>();
+// Page fermée depuis l'IDE : elle ne reste pas dans la table.
+onWebPageClosed((page) => webOwners.delete(page));
 const ownPage = (plugin: string, page: unknown) => {
   const id = String(page);
   if (!webPage(id) || webOwners.get(id) !== plugin) throw new Error(`page web inconnue : ${id}`);
@@ -120,7 +122,8 @@ function pluginOf(source: MessageEventSource | null) {
   return null;
 }
 
-async function dispatch(id: string, method: string, args: unknown[]): Promise<unknown> {
+/** Traite un appel d'extension (`ideuh.<méthode>`) : permissions du manifeste, puis l'action. */
+export async function dispatch(id: string, method: string, args: unknown[]): Promise<unknown> {
   const plugin = plugins().find((p) => p.id === id);
   const needed = PERMISSION[method];
   if (needed && !plugin?.manifest?.permissions.includes(needed))
@@ -181,7 +184,6 @@ async function dispatch(id: string, method: string, args: unknown[]): Promise<un
       return toggleWebPage(ownPage(id, args[0]));
     case "browser.close":
       closeWebPage(ownPage(id, args[0]));
-      webOwners.delete(String(args[0]));
       return;
     case "browser.list":
       return listWebPages().filter((p) => webOwners.get(p.id) === id);

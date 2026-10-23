@@ -846,7 +846,9 @@ struct NodeSpec {
 
 fn graph_hits(db: &Connection, repo: &str) -> Result<GraphHits> {
     use crate::orchestrator::{GraphStatus, NodeState};
-    let rows: Vec<(i64, String, GraphStatus, Option<String>, Option<NodeState>, bool)> = db
+    // Graphe, titre, statut, spec du nœud, état du nœud, nœud lancé.
+    type Row = (i64, String, GraphStatus, Option<String>, Option<NodeState>, bool);
+    let rows: Vec<Row> = db
         .prepare(
             "SELECT g.id, g.title, g.status, n.spec, n.state, n.task_id IS NOT NULL
              FROM graphs g LEFT JOIN graph_nodes n ON n.graph_id = g.id
@@ -867,14 +869,18 @@ fn graph_hits(db: &Connection, repo: &str) -> Result<GraphHits> {
         let on_repo = spec
             .and_then(|s| serde_json::from_str::<NodeSpec>(&s).ok())
             .is_some_and(|s| s.repo == repo);
-        if status == GraphStatus::Running || (on_repo && state.is_some_and(NodeState::is_active)) {
+        // Comme un graphe en pause, un graphe en cours ne retient que le dépôt de ses nœuds actifs.
+        if on_repo && state.is_some_and(NodeState::is_active) {
             if !hits.busy.iter().any(|(b, _)| *b == id) {
                 hits.busy.push((id, title.clone()));
             }
-        } else if status == GraphStatus::Paused && on_repo && started && state.is_some_and(|s| !s.is_done()) {
-            if !hits.paused.iter().any(|(p, _)| *p == id) {
-                hits.paused.push((id, title));
-            }
+        } else if status == GraphStatus::Paused
+            && on_repo
+            && started
+            && state.is_some_and(|s| !s.is_done())
+            && !hits.paused.iter().any(|(p, _)| *p == id)
+        {
+            hits.paused.push((id, title));
         }
     }
     Ok(hits)
@@ -1450,8 +1456,11 @@ mod tests {
         assert_eq!(status(&root, &ok.id), ItemStatus::Integrated);
 
         let db = open_db(&root).unwrap();
-        // Graphe qui tourne : refusé, même si son nœud n'est pas encore lancé.
+        // Graphe qui tourne sans nœud actif sur le dépôt : la fusion passe, comme en pause.
         put_graph(&db, 91, "Refonte", "running", "", "pending");
+        assert!(blocker_in(&db, "").unwrap().is_none());
+        // Graphe qui tourne, nœud du dépôt en cours : refusé.
+        put_graph(&db, 91, "Refonte", "running", "", "running");
         let reason = blocker_in(&db, "").unwrap().unwrap();
         assert!(reason.contains("le graphe #91 « Refonte » travaille"), "{reason}");
         let err = merge_run(&root, "", true, false).unwrap_err();
