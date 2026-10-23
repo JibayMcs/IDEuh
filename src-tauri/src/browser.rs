@@ -195,10 +195,11 @@ pub fn web_open(
                 },
             );
         });
-    #[cfg(not(windows))]
-    if let Some(dir) = data_dir(&app) {
-        builder = builder.data_directory(dir);
-    }
+    // Sous Windows aussi : WebView2 veut un dossier de données distinct pour chaque environnement
+    // aux options différentes (doc de wry, `WebContext`), et celui de l'interface a le sien. Sans
+    // ce dossier, la page partagerait le profil de l'interface : on refuse plutôt.
+    let dir = data_dir(&app).ok_or_else(|| Error::msg("dossier des pages web introuvable"))?;
+    builder = builder.data_directory(dir);
     let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
     let view = window
         .add_child(builder, LogicalPosition::new(0.0, 0.0), size)

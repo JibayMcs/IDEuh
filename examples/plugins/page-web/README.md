@@ -5,12 +5,28 @@ et les ouvre dans un onglet de l'éditeur ou dans le panneau latéral.
 
 ## Installation
 
-Copier le dossier dans le dossier des extensions, puis recharger les extensions
-(Préférences > Extensions, ou le bouton de rechargement du panneau Extensions) :
+Copier le dossier dans le dossier des extensions d'IDEuh, `ideuh/plugins` à l'intérieur du
+dossier de configuration de l'utilisateur :
+
+- Linux : `~/.config/ideuh/plugins/`
+- macOS : `~/Library/Application Support/ideuh/plugins/`
+- Windows : `%APPDATA%\ideuh\plugins\`
+
+Sous Linux et macOS :
 
 ```sh
-cp -r examples/plugins/page-web ~/.config/ideuh/plugins/
+cp -r examples/plugins/page-web ~/.config/ideuh/plugins/   # Linux
+cp -r examples/plugins/page-web "$HOME/Library/Application Support/ideuh/plugins/"   # macOS
 ```
+
+Sous Windows (PowerShell) :
+
+```powershell
+Copy-Item -Recurse examples\plugins\page-web "$env:APPDATA\ideuh\plugins\"
+```
+
+Puis recharger les extensions (Préférences > Extensions, ou le bouton de rechargement du
+panneau Extensions).
 
 ## Utilisation
 

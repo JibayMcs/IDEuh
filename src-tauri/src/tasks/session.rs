@@ -272,6 +272,9 @@ pub(crate) fn agent_system_prompt(
             " Dossiers en lecture seule (tu peux les consulter, jamais les modifier) : {}.",
             read_only.join(", ")
         );
+        if row.autonomy != Autonomy::Auto {
+            system += " Hors autonomie « auto », cette lecture seule n'est pas garantie : respecte-la.";
+        }
     }
     if extra_prompt.is_empty() {
         system += " Committe ton travail sur cette branche, avec des messages clairs, quand il est \

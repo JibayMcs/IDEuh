@@ -250,12 +250,15 @@ impl<'a> Run<'a> {
     /// Comme [`Run::exec`], mais une sortie en erreur n'en est pas une : le code et toute la
     /// sortie sont rendus (vérifications des tâches). Délai dépassé et annulation restent
     /// des erreurs.
+    ///
+    /// Limites connues : la sortie n'est lue que pendant [`READER_GRACE`] après la fin du
+    /// processus. Une sortie produite plus tard, par un orphelin qui survit au kill du groupe,
+    /// est perdue. Le kill vise le groupe (`pgid` = pid, posé par `setsid`) après `wait()` ; ce
+    /// numéro peut en théorie être réutilisé entre-temps, d'où un kill tardif (sans effet sur
+    /// un groupe absent).
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         child_env(&mut cmd);
-        if self.limited {
-            cmd = crate::platform::with_memory_limit(cmd, &crate::platform::memory_max());
-        }
         cmd.stdin(if self.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -264,9 +267,14 @@ impl<'a> Run<'a> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
         crate::platform::new_group(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
+        // Repli silencieux si le scope mémoire ne démarre pas : les vérifications n'ont pas de
+        // journal de nœud où consigner l'avertissement.
+        let (mut child, _) = if self.limited {
+            crate::platform::spawn_limited(&mut cmd, &crate::platform::memory_max())
+        } else {
+            cmd.spawn().map(|child| (child, None))
+        }
+        .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
         let pid = child.id();
         if let Some(cancel) = self.cancel {
             cancel.started(pid);
@@ -462,14 +470,6 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         std::thread::sleep(Duration::from_millis(200));
         assert!(!alive_matching(&format!("sleep {marker}")), "orphelin encore en vie");
-    }
-
-    #[test]
-    fn memory_limit_is_noop_without_setting() {
-        let mut cmd = Command::new("echo");
-        cmd.arg("x");
-        let same = crate::platform::with_memory_limit(cmd, "");
-        assert_eq!(same.get_program(), "echo");
     }
 
     #[test]
