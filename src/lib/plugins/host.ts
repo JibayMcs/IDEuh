@@ -5,7 +5,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api";
-import { closeWebPage, listWebPages, onWebPageClosed, openWebPage, toggleWebPage, webPage } from "../browser";
+import {
+  PANEL_PAGE,
+  closeWebPage,
+  listWebPages,
+  onWebPageClosed,
+  openWebPage,
+  toggleWebPage,
+  webPage,
+} from "../browser";
 import { openDocument } from "../documents";
 import { projectFiles } from "../explorer";
 import { addTerminal } from "../project";
@@ -173,6 +181,9 @@ export async function dispatch(id: string, method: string, args: unknown[]): Pro
       const options = (args[1] ?? {}) as { placement?: unknown; title?: unknown };
       if (options.placement !== undefined && options.placement !== "tab" && options.placement !== "panel")
         throw new Error(`placement inconnu : ${String(options.placement)} (« tab » ou « panel »)`);
+      // Le panneau est unique : celui d'une autre extension ne peut être ni pris ni fermé.
+      if (options.placement === "panel" && webPage(PANEL_PAGE) && webOwners.get(PANEL_PAGE) !== id)
+        throw new Error("le panneau web est occupé par une autre extension");
       const page = openWebPage(url, {
         placement: options.placement,
         title: typeof options.title === "string" ? options.title : undefined,

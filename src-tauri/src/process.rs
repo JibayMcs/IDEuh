@@ -259,18 +259,18 @@ impl<'a> Run<'a> {
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         child_env(&mut cmd);
-        cmd.stdin(if self.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        let piped_in = self.stdin.is_some();
+        let pipes = move |c: &mut Command| {
+            c.stdin(if piped_in { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        };
+        pipes(&mut cmd);
         crate::platform::new_group(&mut cmd);
         // Repli silencieux si le scope mémoire ne démarre pas : les vérifications n'ont pas de
         // journal de nœud où consigner l'avertissement.
         let (mut child, _) = if self.limited {
-            crate::platform::spawn_limited(&mut cmd, &crate::platform::memory_max())
+            crate::platform::spawn_limited(&mut cmd, &crate::platform::memory_max(), pipes)
         } else {
             cmd.spawn().map(|child| (child, None))
         }

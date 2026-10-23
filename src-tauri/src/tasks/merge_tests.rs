@@ -66,6 +66,17 @@ fn merge_with_remaining_conflicts_is_left_alone() {
 }
 
 #[test]
+fn markers_in_unrelated_files_do_not_block_the_merge() {
+    let (dir, g) = merging_repo();
+    // Fichier versionné sans rapport avec la fusion, qui contient des marqueurs (documentation).
+    std::fs::write(dir.join("doc.md"), "<<<<<<< exemple\n=======\n>>>>>>> fin\n").unwrap();
+    std::fs::write(dir.join("a.txt"), "resolu\n").unwrap();
+    g(&["add", "-A"]);
+    assert_eq!(commit_work(&dir, "travail").unwrap(), WorkCommit::MergeFinished);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn plain_work_is_committed_once() {
     let (dir, g) = merging_repo();
     g(&["merge", "--abort"]);

@@ -826,6 +826,15 @@ function PreferencesDialog() {
                   onInput={(e) => setDraft("tasks", "loopThreshold", num(e.currentTarget.value, 3))}
                 />
               </Row>
+              <Row label={t("prefs.tasks.memoryMax")} hint={t("prefs.tasks.memoryMaxHint")}>
+                <input
+                  type="text"
+                  class="mono"
+                  value={draft.tasks.memoryMax}
+                  placeholder={t("prefs.tasks.memoryMaxNone")}
+                  onInput={(e) => setDraft("tasks", "memoryMax", e.currentTarget.value.trim())}
+                />
+              </Row>
               <Show when={state.project}>
                 <div class="pref-block">
                   <button
