@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::alerts::AlertKind;
 use crate::error::{Error, Result, blocking};
@@ -986,8 +986,8 @@ crate::sql_enum::sql_enum! {
 }
 
 /// Décision sur un nœud arrêté (refusée si le nœud tourne encore). Renvoie `true` quand le
-/// travail validé à la main part à l'intégration : l'appelant lance alors la file
-/// (`integration::spawn_worker`), graphe en pause ou non.
+/// travail validé à la main part à l'intégration : l'appelant lance alors la file et le suivi
+/// du nœud (`start_integration`), graphe en pause ou non.
 pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<bool> {
     if existing_runner(root, id).is_some_and(|run| run.active.lock().unwrap().contains(node)) {
         return Err(Error::msg("ce nœud est en cours d'exécution"));
@@ -995,6 +995,21 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
+    if n.state == NodeState::Escalated {
+        // Un nœud relayé n'a plus de décision à recevoir : c'est son relais qui porte la tâche.
+        let relay = graph
+            .nodes
+            .iter()
+            .find(|r| r.climb.as_ref().is_some_and(|c| c.from == n.id))
+            .map_or_else(
+                || "son nœud relais".to_string(),
+                |r| format!("le nœud relais « {} »", r.id),
+            );
+        return Err(Error::msg(format!(
+            "le nœud « {node} » a passé le relais à un palier supérieur : « {} » est à faire sur {relay}",
+            action.as_str(),
+        )));
+    }
     let mut message = None;
     let mut queued = false;
     let state = match action {
@@ -1011,8 +1026,8 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         }
         NodeAction::Done => {
             let (state, note) = hand_validated(root, &db, &n)?;
-            // Seul « mis en file » rend le nœud prêt : c'est le cas où l'intégration part.
-            queued = state == NodeState::Ready;
+            // Seul « mis en file » rend le nœud « integrating » : c'est le cas où l'intégration part.
+            queued = state == NodeState::Integrating;
             message = note;
             state
         }
@@ -1047,10 +1062,11 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
 
 /// « Terminé » sur un nœud : pour une tâche avec worktree, le travail validé à la main est
 /// commité puis mis dans la file d'intégration du run (les gates de l'agent ne sont pas
-/// relancées, celles de l'intégration oui). Le nœud repart `ready` : sa tâche déjà en file saute
-/// vérifications et relecture, et n'est `merged` qu'une fois réellement fusionnée. Sans travail à
-/// intégrer, ou sans dépôt, `merged` tout de suite. Worktree supprimé alors que sa branche a des
-/// commits : refusé, rien n'est déclaré intégré à tort.
+/// relancées, celles de l'intégration oui). Le nœud passe `integrating` (graphe en pause ou non)
+/// et n'est `merged` qu'une fois réellement fusionnée (voir [`follow_integration`]). Sans travail
+/// à intégrer, ou sans dépôt, `merged` tout de suite. Worktree supprimé alors que sa branche a
+/// des commits : refusé, rien n'est déclaré intégré à tort. Tout est vérifié avant le commit :
+/// un refus de la file ne laisse pas un travail commité sur un nœud inchangé.
 fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeState, Option<&'static str>)> {
     use crate::git_cli::{LOCAL_TIMEOUT, git};
     let Some(task_id) = n.task_id.as_deref().filter(|_| n.kind.uses_repo()) else {
@@ -1069,38 +1085,103 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
             task.title, task.ahead
         )));
     }
+    if task.ahead == 0 && task.uncommitted == 0 {
+        return Ok((NodeState::Merged, Some("rien à intégrer")));
+    }
+    if crate::integration::item_status(root, task_id)? == Some(crate::integration::ItemStatus::Integrated) {
+        return Err(Error::msg(format!("« {} » est déjà intégrée au run", task.title)));
+    }
     if task.uncommitted > 0 {
+        // Même règle que les commits de tâche existants : `git add -A`, fichiers ignorés exclus,
+        // tout le reste du worktree est embarqué.
         let wt = Path::new(&task.worktree);
         git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
         let msg = format!("{} (travail validé à la main)", task.title);
         git(wt, &["commit", "-q", "-m", &msg], LOCAL_TIMEOUT)?;
     }
-    let task = crate::tasks::info(db, root, (&workdir, &sub), &row);
-    if task.ahead == 0 {
-        return Ok((NodeState::Merged, Some("rien à intégrer")));
-    }
     crate::integration::enqueue(root, task_id)?;
     Ok((
-        NodeState::Ready,
-        Some("Validée à la main : intégration lancée dans le run"),
+        NodeState::Integrating,
+        Some("Validée à la main : travail commité, intégration en cours dans le run"),
     ))
 }
 
+/// Suit l'intégration d'un nœud validé à la main jusqu'à son terme, même graphe en pause : le
+/// nœud passe `merged`, ou `blocked` (message de la file) si la fusion ou les vérifications
+/// échouent. S'arrête si le nœud n'est plus `integrating` (décision de l'utilisateur, reprise).
+fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
+    std::thread::spawn(move || {
+        use crate::integration::ItemStatus;
+        let end = |state: NodeState, message: Option<String>| -> Result<()> {
+            let db = open_db(&root)?;
+            // Garde sur l'état : une décision prise entre-temps n'est pas écrasée.
+            let n = db
+                .execute(
+                    "UPDATE graph_nodes SET state = ?1, message = ?2
+                     WHERE graph_id = ?3 AND node_id = ?4 AND state = 'integrating'",
+                    params![state, message, id, node],
+                )
+                .map_err(sql)?;
+            if n > 0 {
+                log_event(
+                    &db,
+                    id,
+                    Some(&node),
+                    "integration",
+                    "intégration du travail validé à la main terminée",
+                )?;
+            }
+            Ok(())
+        };
+        let run = || -> Result<()> {
+            loop {
+                let db = open_db(&root)?;
+                let graph = load_graph(&db, id)?;
+                let n = node_of(&graph, &node)?;
+                let Some(task_id) = n.task_id.as_deref().filter(|_| n.state == NodeState::Integrating) else {
+                    return Ok(());
+                };
+                match crate::integration::item_status(&root, task_id)? {
+                    Some(s) if s.is_pending() => {}
+                    Some(ItemStatus::Integrated) => return end(NodeState::Merged, None),
+                    Some(_) => {
+                        let why = crate::integration::item_message(&root, task_id)?;
+                        return end(NodeState::Blocked, Some(why));
+                    }
+                    None => {
+                        return end(
+                            NodeState::Blocked,
+                            Some("Tâche absente de la file d'intégration".into()),
+                        );
+                    }
+                }
+                drop(db);
+                std::thread::sleep(TICK);
+            }
+        };
+        if let Err(e) = run() {
+            eprintln!("[ideuh] suivi de l'intégration du nœud {node} : {e}");
+        }
+        emit_changed(&app, &root, id);
+    });
+}
+
+/// Lance la file d'intégration après un « done » mis en file, et suit le nœud jusqu'au bout.
+pub(crate) fn start_integration(app: &AppHandle, root: &Path, id: i64, node: &str) {
+    let settings = app.state::<SettingsState>().get();
+    crate::integration::spawn_worker(app.clone(), root.to_path_buf(), settings);
+    follow_integration(app.clone(), root.to_path_buf(), id, node.to_string());
+}
+
 #[tauri::command]
-pub async fn graph_node_action(
-    root: String,
-    id: i64,
-    node: String,
-    action: NodeAction,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<()> {
+pub async fn graph_node_action(root: String, id: i64, node: String, action: NodeAction, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
     let target = root.clone();
     let r = root.clone();
+    let name = node.clone();
     let queued = blocking(move || node_action(&r, id, &node, action)).await?;
     if queued {
-        crate::integration::spawn_worker(app.clone(), root, settings.get());
+        start_integration(&app, &root, id, &name);
     }
     crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
     Ok(())
@@ -1390,8 +1471,8 @@ mod tests {
         std::fs::write(Path::new(&task.worktree).join("new.txt"), "travail").unwrap();
         // Travail mis en file : l'appelant doit lancer l'intégration.
         assert!(node_action(&root, id, "a", NodeAction::Done).unwrap());
-        // Pas encore intégré : en file, le nœud repart pour attendre la fusion.
-        assert_eq!(node_row(&root, id, "a").0, "ready");
+        // Pas encore intégré : le nœud l'indique, même graphe en pause.
+        assert_eq!(node_row(&root, id, "a").0, "integrating");
         assert_eq!(
             crate::integration::item_status(&root, &task_id).unwrap(),
             Some(crate::integration::ItemStatus::Queued)
@@ -1406,6 +1487,43 @@ mod tests {
         );
         let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert_eq!(std::fs::read_to_string(cwd.join("new.txt")).unwrap(), "travail");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn escalated_node_refuses_every_decision() {
+        let (root, id, _) = done_fixture("relay");
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "UPDATE graph_nodes SET state = 'escalated' WHERE graph_id = ?1 AND node_id = 'a'",
+            [id],
+        )
+        .unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        let mut spec = node_of(&graph, "a").unwrap().task.clone();
+        spec.id = "a-relais".into();
+        spec.climb = Some(crate::orchestrator::Climb {
+            rung: 1,
+            from: "a".into(),
+            reason: "test".into(),
+        });
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, 'a-relais', 99, ?2, 'pending')",
+            params![id, serde_json::to_string(&spec).unwrap()],
+        )
+        .unwrap();
+        for action in [
+            NodeAction::Done,
+            NodeAction::Retry,
+            NodeAction::Reset,
+            NodeAction::Skip,
+            NodeAction::Reject,
+        ] {
+            let err = node_action(&root, id, "a", action).unwrap_err().to_string();
+            assert!(err.contains("a-relais"), "{err}");
+            assert_eq!(node_row(&root, id, "a").0, "escalated");
+        }
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 
