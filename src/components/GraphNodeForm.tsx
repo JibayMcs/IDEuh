@@ -16,6 +16,7 @@ import { RepoSelect } from "./RepoSelect";
 import { settings } from "../lib/settings";
 import { rungLabel } from "./graph/Canvas";
 import LinesInput, { toLines } from "./graph/LinesInput";
+import ReadOnlyErrors from "./graph/ReadOnlyErrors";
 import { multiRepo } from "../lib/store";
 
 export const NODE_KINDS: NodeKind[] = [
@@ -197,6 +198,7 @@ export default function GraphNodeForm(props: {
         <label class="graph-form-field">
           <span>{t("orchestrator.detail.readOnlyPaths")}</span>
           <LinesInput {...lines("readOnlyPaths")} placeholder="~/Programming/Rust/autre-projet" />
+          <ReadOnlyErrors paths={n().readOnlyPaths ?? []} />
           <span class="tree-dim graph-form-hint">{t("orchestrator.form.readOnlyPathsHint")}</span>
         </label>
       </Show>

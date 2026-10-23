@@ -162,7 +162,9 @@ pub fn read_only_deny(dirs: &[String]) -> Vec<String> {
 /// Chemin absolu dans la syntaxe des règles de permission : `//` puis le chemin, en barres
 /// obliques. Sous Windows, `C:\Users\x` devient `//c/Users/x` (lecteur en minuscule), format
 /// documenté par Claude Code : « On Windows, paths are normalized to POSIX form before
-/// matching. C:\Users\alice becomes /c/Users/alice ».
+/// matching. C:\Users\alice becomes /c/Users/alice ». Le chemin n'est pas échappé : un dossier
+/// dont le nom contient un caractère de motif (`* ? [ ] { }`) est refusé en amont
+/// (`orchestrator::resolve_read_only`).
 fn permission_path(dir: &str) -> String {
     let p = dir.trim().replace('\\', "/");
     let p = p.trim_end_matches('/');

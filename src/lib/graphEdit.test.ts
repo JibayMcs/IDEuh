@@ -11,6 +11,7 @@ import {
   linkRefusal,
   newNodeId,
   parseLocks,
+  readOnlyRefusal,
   removeLink,
   removeNode,
   type EditNode,
@@ -74,5 +75,29 @@ describe("agent d'un nœud", () => {
     expect(agentModel({ model: null, executor: "codex" }, config)).toBeNull();
     expect(agentModel({ model: "gpt-5-codex", executor: "codex" }, config)).toBe("gpt-5-codex");
     expect(agentModel({ model: " ", executor: "local" }, { ...config, executor: "local" })).toBeNull();
+  });
+});
+
+describe("dossiers en lecture seule", () => {
+  it("refuse les caractères de motif", () => {
+    for (const p of ["/a/b*", "/a/b?", "/a/[b]", "/a/{b}", "~/x[1]"]) expect(readOnlyRefusal(p, "/p")).toBe("pattern");
+    expect(readOnlyRefusal("/home/u/autre", "/p")).toBeNull();
+  });
+
+  it("refuse le projet, ce qui le contient et ce qui s'y trouve", () => {
+    const root = "/home/u/projet";
+    expect(readOnlyRefusal("/home/u/projet/", root)).toBe("project");
+    expect(readOnlyRefusal("/home/u", root)).toBe("project");
+    expect(readOnlyRefusal("/home/u/projet/.agent-worktrees/.target", root)).toBe("project");
+    expect(readOnlyRefusal("/home/u/projet/.agent-worktrees/tache/src", root)).toBe("project");
+    // « .. » résolu : le détour mène bien au projet, et un voisin reste accepté.
+    expect(readOnlyRefusal("/home/u/autre/../projet/docs", root)).toBe("project");
+    expect(readOnlyRefusal("/home/u/projet/../autre", root)).toBeNull();
+    expect(readOnlyRefusal("/home/u/projet-bis", root)).toBeNull();
+    // Sous Windows : lecteur sans casse, barres obliques inverses.
+    expect(readOnlyRefusal("C:\\Users\\u\\projet\\src", "c:/Users/u/projet")).toBe("project");
+    // `~/…` et sans projet ouvert : laissés au backend.
+    expect(readOnlyRefusal("~/projet", root)).toBeNull();
+    expect(readOnlyRefusal("/home/u/projet", undefined)).toBeNull();
   });
 });

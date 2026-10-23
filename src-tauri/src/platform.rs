@@ -228,6 +228,12 @@ pub fn terminate(pid: u32) {
 }
 
 /// Tue un processus lancé par [`new_group`] et tout son groupe (SIGKILL).
+///
+/// Appelé après `wait()` (Run::finish, tours d'agent), le PID peut déjà être libéré. Sous
+/// Unix, le kill vise le groupe : un numéro réutilisé par un processus hors groupe n'est pas
+/// touché, sauf réutilisation du numéro de groupe lui-même. Sous Windows, `taskkill /T` vise
+/// l'arbre du PID : réutilisé entre-temps, il désignerait un autre processus, tué avec ses
+/// descendants. Le délai entre `wait()` et ce kill rend ce cas rare, sans l'exclure.
 pub fn kill(pid: u32) {
     #[cfg(unix)]
     // SAFETY: simple appel système ; le processus est chef de son groupe (setsid).

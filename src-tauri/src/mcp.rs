@@ -861,7 +861,7 @@ fn view(root: &Path, id: i64) -> Result<Value> {
     crate::scheduler::recover(root)?;
     let graph = load_graph(&open_db(root)?, id)?;
     let errors = if graph.status.is_editable() {
-        validate(&store::plan_of(&graph), &crate::repos::ids(root))
+        validate(&store::plan_of(&graph), root, &crate::repos::ids(root))
     } else {
         vec![]
     };
@@ -972,7 +972,7 @@ fn with_warnings(view: Value, warnings: Vec<String>) -> Result<Value> {
 }
 
 /// Réglages : ceux donnés remplacent les actuels.
-fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
+fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
     check_keys(patch, &config_schema(), "réglage", "config")?;
     let mut v = serde_json::to_value(current)?;
     if let (Some(base), Some(patch)) = (v.as_object_mut(), patch.as_object()) {
@@ -995,7 +995,7 @@ fn merged_config(current: &GraphConfig, patch: &Value) -> Result<GraphConfig> {
         }
     }
     let config: GraphConfig = serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))?;
-    read_only_dirs(&config.read_only_paths, &[])?;
+    read_only_dirs(root, &config.read_only_paths, &[])?;
     Ok(config)
 }
 
@@ -1019,7 +1019,7 @@ fn read_only_notice(root: &Path, id: i64) -> Result<Vec<String>> {
 fn new_graph(root: &Path, a: &Value) -> Result<i64> {
     let config = a["config"]
         .is_object()
-        .then(|| merged_config(&GraphConfig::defaults(), &a["config"]))
+        .then(|| merged_config(root, &GraphConfig::defaults(), &a["config"]))
         .transpose()?;
     let title = a["title"].as_str().unwrap_or("");
     let objective = a["objective"].as_str().unwrap_or("");
@@ -1126,7 +1126,7 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<Vec<String>> {
         )?;
     }
     if a["config"].is_object() {
-        let config = merged_config(&graph.config, &a["config"])?;
+        let config = merged_config(root, &graph.config, &a["config"])?;
         if config.escalate
             && (config.agent_model != graph.config.agent_model || config.executor != graph.config.executor)
             && graph.nodes.iter().any(|n| n.model.is_none() && n.kind.uses_repo())
@@ -1194,7 +1194,7 @@ fn project_config(root: &Path) -> Result<Value> {
 
 fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
     let graph = load_graph(&open_db(root)?, id)?;
-    let errors = validate(&store::plan_of(&graph), &crate::repos::ids(root));
+    let errors = validate(&store::plan_of(&graph), root, &crate::repos::ids(root));
     if !errors.is_empty() {
         return Err(Error::msg(format!(
             "le plan a des problèmes, à corriger avant de lancer :\n- {}",
@@ -1452,7 +1452,7 @@ mod tests {
             err.to_string().contains("« gaol »") && err.to_string().contains("goal"),
             "{err}"
         );
-        let err = merged_config(&GraphConfig::default(), &json!({ "model": "opus" })).unwrap_err();
+        let err = merged_config(&root, &GraphConfig::default(), &json!({ "model": "opus" })).unwrap_err();
         assert!(
             err.to_string().contains("« model »") && err.to_string().contains("agentModel"),
             "{err}"
@@ -1616,6 +1616,7 @@ mod tests {
         assert!(err.to_string().contains("claude, codex ou local"), "{err}");
         // Réglages du Planner : appliqués, et déclarés dans le schéma.
         let c = merged_config(
+            &root,
             &GraphConfig::default(),
             &json!({ "plannerModel": "sonnet", "plannerExecutor": "codex" }),
         )
@@ -1632,18 +1633,27 @@ mod tests {
 
     #[test]
     fn read_only_paths_are_checked_and_expanded() {
+        use crate::platform::Canonicalize;
         let base = std::env::temp_dir().join(format!("ideuh-mcp-ro-{}", uuid::Uuid::new_v4()));
-        let dir = base.join("odasio");
+        let (dir, root) = (base.join("odasio"), base.join("projet"));
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         let patch = json!({ "readOnlyPaths": [dir.to_string_lossy(), format!("{}/", dir.display())] });
-        let config = merged_config(&GraphConfig::default(), &patch).unwrap();
+        let config = merged_config(&root, &GraphConfig::default(), &patch).unwrap();
         // Les valeurs sont gardées telles quelles ; le dossier réel, lui, n'apparaît qu'une fois.
         assert_eq!(config.read_only_paths.len(), 2);
-        assert_eq!(read_only_dirs(&config.read_only_paths, &[]).unwrap(), vec![dir.slash()]);
+        assert_eq!(
+            read_only_dirs(&root, &config.read_only_paths, &[]).unwrap(),
+            vec![dir.canonical().unwrap().slash()]
+        );
         // Un dossier absent est refusé avec son nom.
         let missing = base.join("absent").to_string_lossy().into_owned();
-        let err = merged_config(&GraphConfig::default(), &json!({ "readOnlyPaths": [missing] })).unwrap_err();
+        let err = merged_config(&root, &GraphConfig::default(), &json!({ "readOnlyPaths": [missing] })).unwrap_err();
         assert!(err.to_string().contains("introuvable"), "{err}");
+        // La racine du projet est refusée par une erreur explicite.
+        let patch = json!({ "readOnlyPaths": [root.to_string_lossy()] });
+        let err = merged_config(&root, &GraphConfig::default(), &patch).unwrap_err();
+        assert!(err.to_string().contains("racine du dépôt du projet"), "{err}");
         // Présent dans le schéma du graphe et du nœud, pour que les clés soient acceptées.
         assert!(config_schema()["properties"]["readOnlyPaths"].is_object());
         assert!(node_schema()["properties"]["readOnlyPaths"].is_object());

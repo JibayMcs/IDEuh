@@ -198,6 +198,8 @@
     "unlink": "Remove this link",
     "linkHint": "To link two nodes, drag from a node's round handle to another node.",
     "readOnlyPathsHint": "One folder per line, absolute or ~/…: the agent can read it, never modify it. Added to the graph's folders. A missing folder is refused.",
+    "readOnlyPattern": "\"{path}\": name with a pattern character ({chars}), read-only access would not be guaranteed. Rename the folder.",
+    "readOnlyProject": "\"{path}\": a read-only folder cannot be, contain or be inside the project's repository, the tasks' worktrees or the shared build folder.",
     "locksHint": "One pattern per line; \"(shared)\" at the end of a line for a shared lock, otherwise exclusive.",
     "duplicate": "Duplicate",
     "delete": "Delete node",

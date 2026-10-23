@@ -18,7 +18,7 @@ import {
   type TemplateScope,
   ACTIVE_STATES,
 } from "./api";
-import { editable, type EditNode } from "./graphEdit";
+import { editable, readOnlyRefusal, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
@@ -130,6 +130,8 @@ export function setGraphConfig(id: number, config: GraphConfig) {
   setGraphs(id, "graph", "config", config);
   const root = state.project?.root;
   clearTimeout(configTimer);
+  // Dossier en lecture seule refusé : l'erreur est déjà sous le champ, rien n'est enregistré.
+  if ((config.readOnlyPaths ?? []).some((p) => readOnlyRefusal(p, root))) return;
   configTimer = window.setTimeout(() => root && void api.graphSetConfig(root, id, config).catch(reportError), 400);
 }
 

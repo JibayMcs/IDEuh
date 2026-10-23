@@ -433,7 +433,7 @@ mod tests {
             summary: String::new(),
             tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
         };
-        assert!(crate::orchestrator::validate(&plan, &[String::new()]).is_empty());
+        assert!(crate::orchestrator::validate(&plan, std::path::Path::new("/projet"), &[String::new()]).is_empty());
 
         // Commande en échec : son rapport part dans la correction, même sans consigne.
         let shell_fix = fix(&root, id, "tests", &FixRequest::default(), &[0, 1, 2])

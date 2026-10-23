@@ -266,7 +266,7 @@ pub(super) fn command(
         Some(r) => Some(r.effort.trim().to_string()).filter(|e| !e.is_empty()),
         None => own.map(|e| e.trim().to_string()),
     };
-    let read_only = crate::orchestrator::read_only_of(graph, node)?;
+    let read_only = crate::orchestrator::read_only_of(&ctx.root, graph, node)?;
     let mut cmd = match row.executor {
         Executor::Claude => {
             let (options, _) = crate::tasks::agent_options(row, task, &ctx.settings, extra, true, &read_only)?;

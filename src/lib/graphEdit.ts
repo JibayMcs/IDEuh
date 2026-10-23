@@ -168,3 +168,34 @@ export function invalidNodes(errors: string[], ids: string[]): Set<string> {
   }
   return out;
 }
+
+/** Composantes d'un chemin absolu, « . » et « .. » résolus (sans les liens symboliques). */
+function pathParts(path: string): string[] | null {
+  const p = path.trim().replace(/\\/g, "/");
+  const drive = /^[a-zA-Z]:/.exec(p)?.[0];
+  if (!drive && !p.startsWith("/")) return null;
+  const parts: string[] = drive ? [drive.toLowerCase()] : [];
+  for (const s of p.slice(drive?.length ?? 0).split("/")) {
+    if (s === "" || s === ".") continue;
+    if (s === "..") {
+      if (parts.length > (drive ? 1 : 0)) parts.pop();
+    } else parts.push(s);
+  }
+  return parts;
+}
+
+/**
+ * Refus d'un dossier en lecture seule visible dès l'éditeur : caractère de motif des règles
+ * d'écriture (* ? [ ] { }), ou dossier qui est, contient ou se trouve dans le projet `root` (son
+ * dépôt, les worktrees des tâches et le dossier de build partagé, qui sont dedans). Lecture du
+ * texte seulement : `~/…` et les liens symboliques sont laissés au backend, qui revérifie le
+ * chemin résolu.
+ */
+export function readOnlyRefusal(path: string, root: string | undefined): "pattern" | "project" | null {
+  if (/[*?[\]{}]/.test(path)) return "pattern";
+  const dir = pathParts(path);
+  const project = root ? pathParts(root) : null;
+  if (!dir || !project) return null;
+  const n = Math.min(dir.length, project.length);
+  return dir.slice(0, n).every((s, i) => s === project[i]) ? "project" : null;
+}

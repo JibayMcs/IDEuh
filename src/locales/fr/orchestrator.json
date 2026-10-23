@@ -198,6 +198,8 @@
     "unlink": "Retirer ce lien",
     "linkHint": "Pour lier deux nœuds, tirez depuis la poignée ronde d'un nœud jusqu'à un autre.",
     "readOnlyPathsHint": "Un dossier par ligne, absolu ou ~/… : l'agent peut le lire, jamais le modifier. Cumulé avec les dossiers du graphe. Un dossier absent est refusé.",
+    "readOnlyPattern": "« {path} » : nom avec un caractère de motif ({chars}), la lecture seule ne serait pas garantie. Renommez le dossier.",
+    "readOnlyProject": "« {path} » : un dossier en lecture seule ne peut pas être, contenir ni se trouver dans le dépôt du projet, les worktrees des tâches ou le dossier de build partagé.",
     "locksHint": "Un motif par ligne ; « (partagé) » en fin de ligne pour un verrou partagé, sinon exclusif.",
     "duplicate": "Dupliquer",
     "delete": "Supprimer le nœud",

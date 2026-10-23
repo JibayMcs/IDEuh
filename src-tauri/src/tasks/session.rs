@@ -71,7 +71,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
             task.title
         )));
     }
-    let read_only = read_only_of_task(&db, &task)?;
+    let read_only = read_only_of_task(root, &db, &task)?;
     if row.executor != Executor::Claude {
         return codex_launch(root, &row, &task, settings, &read_only);
     }
@@ -109,12 +109,12 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
 }
 
 /// Dossiers en lecture seule de la tâche : ceux du graphe qui la pilote, et de son nœud.
-fn read_only_of_task(db: &rusqlite::Connection, task: &TaskInfo) -> Result<Vec<String>> {
+fn read_only_of_task(root: &Path, db: &rusqlite::Connection, task: &TaskInfo) -> Result<Vec<String>> {
     let Some(link) = &task.graph else {
         return Ok(vec![]);
     };
     let graph = crate::orchestrator::load_graph(db, link.graph_id)?;
-    crate::orchestrator::read_only_of(&graph, &link.node_id)
+    crate::orchestrator::read_only_of(root, &graph, &link.node_id)
 }
 
 /// Session interactive de Codex pour la tâche : reprise de son fil s'il existe (agent de

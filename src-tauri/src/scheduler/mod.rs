@@ -48,6 +48,8 @@ pub struct Runner {
     taken: Mutex<HashSet<String>>,
     /// Nœuds dont l'utilisateur a arrêté l'agent : le nœud attend sa décision.
     stopped: Mutex<HashSet<String>>,
+    /// Nœuds dont le journal signale déjà le repli de la limite mémoire (une fois par nœud).
+    limit_warned: Mutex<HashSet<String>>,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -399,7 +401,11 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     ) {
         return Err(Error::msg("ce graphe est terminé"));
     }
-    let errors = validate(&crate::orchestrator::store::plan_of(&graph), &crate::repos::ids(root));
+    let errors = validate(
+        &crate::orchestrator::store::plan_of(&graph),
+        root,
+        &crate::repos::ids(root),
+    );
     if !errors.is_empty() {
         return Err(Error::msg(format!("plan invalide : {}", errors.join(" ; "))));
     }
@@ -1640,12 +1646,13 @@ mod tests {
     #[test]
     fn read_only_dirs_reach_the_agent_as_read_only() {
         let (root, _, task_id) = done_fixture("readonly");
-        let dir = root.join("autre-projet");
+        // Hors du projet : un dossier du dépôt serait refusé.
+        let dir = PathBuf::from(format!("{}-autre-projet", root.display()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = open_db(&root).unwrap();
         let row = crate::tasks::find(&db, &task_id).unwrap();
         let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
-        let read_only = crate::orchestrator::read_only_dirs(&[dir.to_string_lossy().into_owned()], &[]).unwrap();
+        let read_only = crate::orchestrator::read_only_dirs(&root, &[dir.to_string_lossy().into_owned()], &[]).unwrap();
         let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &read_only).unwrap();
         // `--add-dir` suivi de son dossier, puis d'un autre drapeau (il ne doit pas avaler la consigne).
         let at = args.iter().position(|a| a == "--add-dir").expect("--add-dir");
@@ -1669,6 +1676,7 @@ mod tests {
         );
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
