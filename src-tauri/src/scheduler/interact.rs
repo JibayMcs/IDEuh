@@ -515,7 +515,7 @@ mod tests {
         // Liste des nœuds pour le relecteur : un agent intégré sans commit est bloquant d'office.
         let graph = load_graph(&db, id).unwrap();
         let mut commits = HashMap::new();
-        let (text, auto) = super::nodes::node_overview(&graph, &commits);
+        let (text, auto) = super::nodes::node_overview(&graph, "", &commits);
         assert!(text.contains("Nœud impl [agent] : merged (aucun commit dans le run)"));
         assert_eq!(auto.len(), 1);
         assert_eq!(auto[0].severity, Severity::Blocker);
@@ -527,9 +527,13 @@ mod tests {
         .unwrap();
         let graph = load_graph(&db, id).unwrap();
         commits.insert("T1".to_string(), vec!["abc1234 Tâche : impl".to_string()]);
-        let (text, auto) = super::nodes::node_overview(&graph, &commits);
+        let (text, auto) = super::nodes::node_overview(&graph, "", &commits);
         assert!(auto.is_empty());
         assert!(text.contains("Nœud impl [agent] : merged\n    - abc1234 Tâche : impl"));
+        // Relecture d'un autre dépôt : ce nœud est relu avec son propre run, pas de point.
+        let (text, auto) = super::nodes::node_overview(&graph, "api", &HashMap::new());
+        assert!(auto.is_empty(), "{auto:?}");
+        assert!(text.contains("relu avec son propre run"));
 
         // Consigne : seulement pour un agent arrêté.
         assert!(instruct(&root, id, "suite", "fais ceci").is_err(), "nœud en attente");

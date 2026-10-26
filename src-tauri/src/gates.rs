@@ -334,9 +334,23 @@ const USAGE_HEAD_LINES: usize = 5;
 
 /// Résumé de tests d'un lanceur connu : des tests ont tourné, l'échec vient du code.
 fn has_test_summary(output: &str) -> bool {
-    ["test result:", "Tests  ", "Test Files", "passed", "failed"]
+    ["test result:", "Tests  ", "Test Files"]
         .iter()
         .any(|m| output.contains(m))
+        || counted_result(output)
+}
+
+/// Un compte de résultats (« 3 passed », « 1 failed ») : les mots seuls sont trop courants
+/// pour dire qu'une suite de tests a tourné.
+fn counted_result(output: &str) -> bool {
+    output.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.windows(2).any(|w| {
+            w[0].trim_end_matches(',').chars().all(|c| c.is_ascii_digit())
+                && !w[0].is_empty()
+                && matches!(w[1].trim_end_matches([',', ';', ')']), "passed" | "failed")
+        })
+    })
 }
 
 /// Erreur d'usage d'une commande de vérification (cargo, npm…) : seulement en tête de sortie
@@ -656,6 +670,12 @@ mod tests {
         let alone = "write error: No space left on device";
         assert!(env_failure_output(alone));
         assert_eq!(env_failure_line(alone), Some(alone));
+        // Le mot « failed » seul ne fait pas un résumé de tests : l'échec reste environnemental.
+        let worded = "npm warn install failed for a package\nError: Cannot find native binding";
+        assert!(env_failure_output(worded));
+        assert!(counted_result("Tests  2 failed | 10 passed"));
+        assert!(counted_result("test result: FAILED. 0 passed; 1 failed"));
+        assert!(!counted_result("build failed, waiting for other jobs"));
     }
 
     #[test]

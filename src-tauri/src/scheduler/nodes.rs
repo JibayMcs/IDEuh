@@ -134,7 +134,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     crate::integration::open_or_create(&ctx.root, &node.repo)?;
     let run = crate::integration::run_info(&ctx.root, &node.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
-    let (overview, mut automatic) = node_overview(graph, &run_commits(&run));
+    let (overview, mut automatic) = node_overview(graph, &node.repo, &run_commits(&run));
     automatic.retain(|f| !graph.dismissed.iter().any(|d| d.title == f.title && d.file == f.file));
     if diff.trim().is_empty() {
         if automatic.is_empty() {
@@ -263,7 +263,11 @@ fn run_commits(run: &crate::integration::RunInfo) -> HashMap<String, Vec<String>
 
 /// Liste des nœuds du graphe avec leur état et leurs commits dans le run, et les points
 /// bloquants automatiques : un nœud agent intégré qui n'a aucun commit dans le run.
-pub(super) fn node_overview(graph: &Graph, commits: &HashMap<String, Vec<String>>) -> (String, Vec<Finding>) {
+pub(super) fn node_overview(
+    graph: &Graph,
+    repo: &str,
+    commits: &HashMap<String, Vec<String>>,
+) -> (String, Vec<Finding>) {
     let mut text = String::new();
     let mut findings = Vec::new();
     for n in &graph.nodes {
@@ -273,6 +277,11 @@ pub(super) fn node_overview(graph: &Graph, commits: &HashMap<String, Vec<String>
             format!("{:?}", n.kind).to_lowercase(),
             n.state.as_str()
         );
+        // Graphe sur plusieurs dépôts : les commits des autres dépôts sont dans leur propre run.
+        if n.kind.uses_repo() && n.repo != repo {
+            text += &format!(" (dépôt « {} », relu avec son propre run)\n", n.repo);
+            continue;
+        }
         if n.kind == NodeKind::Agent {
             let list = n
                 .task_id
