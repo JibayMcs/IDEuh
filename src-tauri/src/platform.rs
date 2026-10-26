@@ -78,7 +78,8 @@ fn scope_args(max: &str) -> [String; 8] {
     ]
 }
 
-/// Résultats de sonde par valeur de limite (une sonde par valeur, mémorisée).
+/// Résultats de sonde par valeur de limite (une sonde par valeur, mémorisée). Linux seulement.
+#[cfg(target_os = "linux")]
 static PROBES: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
 
 /// Programme qui crée le scope mémoire.

@@ -451,6 +451,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
+    #[cfg(unix)]
     fn alive_matching(pattern: &str) -> bool {
         Command::new("pgrep")
             .args(["-f", pattern])
