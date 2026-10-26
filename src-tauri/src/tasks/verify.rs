@@ -380,6 +380,16 @@ pub(crate) fn failing_on_base(failed: &[GateResult], base: &HashMap<String, supe
         })
 }
 
+/// Gates à relancer sur la base pour les gates en échec ; `None` si l'une d'elles est inconnue
+/// ou désactivée (pas de référence possible : l'agent reste en cause).
+fn reference_gates<'a>(all: &'a [gates::Gate], failed: &[GateResult]) -> Option<Vec<&'a gates::Gate>> {
+    let wanted: Vec<&gates::Gate> = all
+        .iter()
+        .filter(|g| g.enabled && failed.iter().any(|r| r.name == g.name))
+        .collect();
+    (wanted.len() >= failed.len()).then_some(wanted)
+}
+
 /// Relance sur la base du run les gates qui échouent encore dans le worktree de la tâche, juste
 /// avant d'escalader. `true` : elles échouent aussi sur la base (environnement ou test instable),
 /// l'agent n'y est pour rien. Toute erreur (référence indisponible…) donne `false`.
@@ -401,18 +411,21 @@ pub(crate) fn also_failing_on_base(
         let task = info(&db, root, (&workdir, &sub), &row);
         let mut all = gates::load(&super::repo_dir(root, &row.repo))?.gates;
         all.extend_from_slice(extra);
-        let wanted: Vec<&gates::Gate> = all
-            .iter()
-            .filter(|g| g.enabled && failed.iter().any(|r| r.name == g.name))
-            .collect();
         let base_sha = super::baseline::baseline_sha(root, &row.repo, &row.base_sha);
-        if wanted.len() < failed.len() || base_sha.is_empty() {
+        let Some(wanted) = reference_gates(&all, &failed) else {
+            return Ok(false);
+        };
+        if base_sha.is_empty() {
             return Ok(false);
         }
-        let cancel = Cancel::new();
+        // Enregistré comme la vérification de la tâche : l'annulation (graphe en pause ou annulé)
+        // interrompt aussi le calcul de la référence.
+        let cancel = Arc::new(Cancel::new());
+        RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
         let _slot = SLOTS.acquire(cfg.test_slots());
-        let base = super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel)?;
-        Ok(failing_on_base(&failed, &base))
+        let base = super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel);
+        RUNNING.lock().unwrap().remove(id);
+        Ok(failing_on_base(&failed, &base?))
     };
     run().unwrap_or(false)
 }
@@ -588,6 +601,22 @@ mod tests {
         assert_eq!(record_env_failure(&mut seen, &sig, "n1"), 1);
         assert_eq!(record_env_failure(&mut seen, &sig, "n1"), 1);
         assert_eq!(record_env_failure(&mut seen, &sig, "n2"), 2);
+    }
+
+    #[test]
+    fn reference_needs_every_failed_gate_to_be_known() {
+        let all = vec![
+            gates::Gate::new("tests", "true", ""),
+            gates::Gate::new("lint", "true", ""),
+        ];
+        let failed = |names: &[&str]| names.iter().map(|n| gate(n, "", false, &[])).collect::<Vec<_>>();
+        assert_eq!(reference_gates(&all, &failed(&["tests"])).map(|w| w.len()), Some(1));
+        assert_eq!(
+            reference_gates(&all, &failed(&["tests", "lint"])).map(|w| w.len()),
+            Some(2)
+        );
+        // Gate inconnue de la référence : pas de décision, donc pas de « échoue aussi sur la base ».
+        assert!(reference_gates(&all, &failed(&["tests", "autre"])).is_none());
     }
 
     #[test]

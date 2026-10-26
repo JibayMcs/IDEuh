@@ -1760,6 +1760,62 @@ mod tests {
     }
 
     #[test]
+    fn same_env_failure_on_two_nodes_pauses_the_graph() {
+        use crate::orchestrator::PlannedTask;
+        let (root, id, _) = done_fixture("envpause");
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'running' WHERE id = ?1", [id])
+            .unwrap();
+        for (i, nid) in ["b", "c"].into_iter().enumerate() {
+            let spec = serde_json::to_string(&PlannedTask { ..node(nid, &[]).task }).unwrap();
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'running')",
+                params![id, nid, 10 + i as i64, spec],
+            )
+            .unwrap();
+        }
+        let ctx = Ctx {
+            app: None,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: Arc::new(Runner::default()),
+        };
+        let broken = |gate: &str| crate::gates::GateResult {
+            name: gate.into(),
+            command: "cmd".into(),
+            passed: false,
+            code: Some(127),
+            duration_ms: 0,
+            output: String::new(),
+            env_error: true,
+            failures: Vec::new(),
+            note: None,
+        };
+        let status = || -> String {
+            open_db(&root)
+                .unwrap()
+                .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        let sig = crate::tasks::env_signature(&[broken("tests")]).unwrap();
+        // Un premier nœud : bloqué, signature retenue, graphe inchangé.
+        ctx.block_env("a", &[broken("tests")]).unwrap();
+        assert_eq!(status(), "running");
+        assert_eq!(node_row(&root, id, "a").0, "blocked");
+        assert!(ctx.runner.env_failures.lock().unwrap().contains_key(&sig));
+        // Un nœud avec une autre signature : toujours pas de pause.
+        ctx.block_env("b", &[broken("lint")]).unwrap();
+        assert_eq!(status(), "running");
+        // Le même échec sur un second nœud : pause, signature retirée.
+        ctx.block_env("c", &[broken("tests")]).unwrap();
+        assert_eq!(status(), "paused");
+        assert!(!ctx.runner.env_failures.lock().unwrap().contains_key(&sig));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn done_without_work_is_merged_directly() {
         let (root, id, task_id) = done_fixture("empty");
         // Rien à intégrer : pas de file, donc rien à lancer.

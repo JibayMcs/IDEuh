@@ -150,6 +150,16 @@ fn version_parts(v: &str) -> Option<[u64; 3]> {
     Some([part()?, part()?, part()?])
 }
 
+/// Première version après la plage couverte par une version partielle (`20` -> 21.0.0,
+/// `20.3` -> 20.4.0, `20.3.1` -> 20.3.2).
+fn next(want: [u64; 3], given: usize) -> [u64; 3] {
+    match given {
+        1 => [want[0] + 1, 0, 0],
+        2 => [want[0], want[1] + 1, 0],
+        _ => [want[0], want[1], want[2] + 1],
+    }
+}
+
 /// Une version vérifie-t-elle une plage `engines` (`>=20.19.0 || ^22.12.0`, `~18`, `>=18 <23`…) ?
 /// `None` : plage non comprise (pas d'avertissement).
 fn node_satisfies(version: &str, range: &str) -> Option<bool> {
@@ -172,8 +182,9 @@ fn node_satisfies(version: &str, range: &str) -> Option<bool> {
             let given = rest.trim_start_matches('v').split('.').count();
             let pass = match op {
                 ">=" => v >= want,
-                ">" => v > want,
-                "<=" => v <= want,
+                // Borne partielle (`<=20`, `>20.3`) : toute la plage 20.x (20.3.x) est incluse.
+                ">" => v >= next(want, given),
+                "<=" => v < next(want, given),
                 "<" => v < want,
                 "^" => {
                     let upper = if want[0] > 0 {
@@ -230,6 +241,9 @@ fn inotify_usage() -> Option<(u64, u64)> {
         .trim()
         .parse()
         .ok()?;
+    // Une instance inotify héritée (fork, shell puis enfant) apparaît dans plusieurs processus :
+    // on ne la compte qu'une fois.
+    let mut seen = std::collections::HashSet::new();
     let mut used = 0;
     for proc in std::fs::read_dir("/proc").ok()?.flatten() {
         if !proc.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
@@ -243,8 +257,14 @@ fn inotify_usage() -> Option<(u64, u64)> {
             if !is_inotify {
                 continue;
             }
-            if let Ok(text) = std::fs::read_to_string(proc.path().join("fdinfo").join(fd.file_name())) {
-                used += text.lines().filter(|l| l.starts_with("inotify wd:")).count() as u64;
+            let Ok(text) = std::fs::read_to_string(proc.path().join("fdinfo").join(fd.file_name())) else {
+                continue;
+            };
+            let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("inotify wd:")).collect();
+            // Le noyau n'expose pas d'identifiant d'instance : deux descripteurs qui listent
+            // exactement les mêmes watches (wd, inode, périphérique) sont la même instance héritée.
+            if lines.is_empty() || seen.insert(lines.join("\n")) {
+                used += lines.len() as u64;
             }
         }
     }
@@ -430,6 +450,14 @@ mod tests {
         assert_eq!(node_satisfies("18.5.0", "~18.4.0"), Some(false));
         assert_eq!(node_satisfies("20.3.0", "20"), Some(true));
         assert_eq!(node_satisfies("20.3.0", "*"), Some(true));
+        assert_eq!(node_satisfies("20.3.0", "<=20"), Some(true));
+        assert_eq!(node_satisfies("21.0.0", "<=20"), Some(false));
+        assert_eq!(node_satisfies("20.3.0", ">20"), Some(false));
+        assert_eq!(node_satisfies("21.0.0", ">20"), Some(true));
+        assert_eq!(node_satisfies("20.3.5", "<=20.3"), Some(true));
+        assert_eq!(node_satisfies("20.4.0", ">20.3"), Some(true));
+        assert_eq!(node_satisfies("20.3.5", "<20"), Some(false));
+        assert_eq!(node_satisfies("19.9.0", "<20"), Some(true));
         assert_eq!(node_satisfies("20.3.0", "n'importe quoi"), None);
     }
 
