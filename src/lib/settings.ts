@@ -83,7 +83,7 @@ export interface Settings {
     /** Relecture par un second Claude : jamais, à la demande, informative ou bloquante. */
     review: ReviewMode;
     reviewModel: string;
-    /** Builds Rust des tâches dans `.agent-worktrees/.target`, vidé au-delà de `buildDirMaxGb`. */
+    /** Builds Rust des tâches dans `.ideuh/worktrees/.target`, vidé au-delà de `buildDirMaxGb`. */
     sharedBuildDir: boolean;
     buildDirMaxGb: number;
     /** Chemin de Codex CLI (agents sous Codex ou modèle local) ; vide = détection. */

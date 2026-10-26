@@ -219,7 +219,7 @@ fn inside_project(dir: &Path, root: &Path) -> Option<String> {
     if let Ok(rest) = dir.strip_prefix(&worktrees) {
         let mut parts = rest.components();
         return Some(match (parts.next(), parts.next()) {
-            (None, _) => "est le dossier des worktrees des tâches (.agent-worktrees)".into(),
+            (None, _) => "est le dossier des worktrees des tâches (.ideuh/worktrees)".into(),
             (Some(first), deeper) => {
                 let what = if first.as_os_str() == SHARED_TARGET {
                     "le dossier de build partagé"

@@ -250,7 +250,7 @@ static SPACE: Mutex<Option<std::collections::HashMap<PathBuf, SpaceEntry>>> = Mu
 
 fn compute_space(root: &Path) -> IdeuhSpace {
     let mut seen = std::collections::HashSet::new();
-    let worktrees = dir_size(&root.join(crate::tasks::WORKTREES_DIR), &mut seen);
+    let worktrees = dir_size(&crate::tasks::worktrees_dir(root), &mut seen);
     let state = dir_size(&root.join(crate::tasks::STATE_DIR), &mut seen);
     IdeuhSpace { worktrees, state }
 }
@@ -549,7 +549,7 @@ fn node_dirs(root: &Path) -> Vec<NodeDir> {
         .filter_map(|(graph, node, slug, spec, graph_title)| {
             let spec = serde_json::from_str::<serde_json::Value>(&spec).ok()?;
             let dir = match slug {
-                Some(s) if spec["kind"] == "agent" => root.join(crate::tasks::WORKTREES_DIR).join(s),
+                Some(s) if spec["kind"] == "agent" => crate::tasks::worktrees_dir(root).join(s),
                 _ => runs.get(spec["repo"].as_str().unwrap_or_default())?.clone(),
             };
             let title = spec["title"].as_str().unwrap_or_default().to_string();

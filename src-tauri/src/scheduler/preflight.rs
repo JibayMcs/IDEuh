@@ -299,7 +299,7 @@ fn low_space(free: u64, worktrees: Option<u64>) -> Option<String> {
         "Il ne reste que {} libres sur la partition du projet (seuil : {}).{taken} Libérez de la \
          place avant de lancer : supprimez les worktrees des tâches terminées (intégrez ou \
          supprimez les graphes finis avec l'option de nettoyage) et videz le dossier \
-         .agent-worktrees/.target si besoin.",
+         .ideuh/worktrees/.target si besoin.",
         gib(free),
         gib(MIN_FREE)
     ))

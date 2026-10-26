@@ -233,6 +233,47 @@ pub fn exclude_locally(root: &Path, dir: &str) -> Result<()> {
     Ok(())
 }
 
+/// Inverse de [`exclude_locally`] : retire de `.git/info/exclude` la ligne `/<dir>/` ajoutée par
+/// IDEuh (et son commentaire « Ajouté par IDEuh » juste au-dessus), sans toucher aux autres.
+pub fn unexclude_locally(root: &Path, dir: &str) -> Result<()> {
+    let Ok(repo) = Repository::discover(root) else {
+        return Ok(());
+    };
+    let Some(workdir) = repo.workdir() else {
+        return Ok(());
+    };
+    let rel = root
+        .canonical()?
+        .strip_prefix(workdir.canonical()?)
+        .map(|p| p.join(dir))
+        .unwrap_or_else(|_| std::path::PathBuf::from(dir));
+    let line = format!("/{}/", rel.to_string_lossy());
+    let exclude = repo.commondir().join("info").join("exclude");
+    let Ok(text) = std::fs::read_to_string(&exclude) else {
+        return Ok(());
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    if !lines.contains(&line.as_str()) {
+        return Ok(());
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    for l in lines {
+        if l == line {
+            if kept.last() == Some(&"# Ajouté par IDEuh") {
+                kept.pop();
+            }
+            continue;
+        }
+        kept.push(l);
+    }
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    std::fs::write(&exclude, out)?;
+    Ok(())
+}
+
 /// Résultat de [`git_ignore_path`].
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Dossier de build Rust commun aux worktrees, dans `.agent-worktrees/` (un slug de tâche
+/// Dossier de build Rust commun aux worktrees, dans `.ideuh/worktrees/` (un slug de tâche
 /// ne commence jamais par un point).
 pub const SHARED_TARGET: &str = ".target";
 
 pub fn shared_target(root: &Path) -> PathBuf {
-    root.join(WORKTREES_DIR).join(SHARED_TARGET)
+    worktrees_dir(root).join(SHARED_TARGET)
 }
 
 /// Projet Rust : `Cargo.toml` à la racine ou dans un sous-dossier direct (`src-tauri/`…).
@@ -283,7 +283,7 @@ mod tests {
         std::fs::write(root.join("app/Cargo.toml"), "").unwrap();
         let env = build_env(&root, &cfg);
         let dir = &env.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").unwrap().1;
-        assert!(Path::new(dir).is_dir() && dir.ends_with(".agent-worktrees/.target"));
+        assert!(Path::new(dir).is_dir() && dir.ends_with(".ideuh/worktrees/.target"));
         let off = crate::settings::Tasks {
             shared_build_dir: false,
             ..Default::default()

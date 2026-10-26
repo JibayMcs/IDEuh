@@ -1,6 +1,6 @@
 /* @refresh reload */
 // Tâches parallèles (palier 1 de l'orchestrateur) : chacune a sa branche `agent/<slug>`, son
-// worktree dans `.agent-worktrees/` et sa session Claude, ouverte dans le panneau Claude.
+// worktree dans `.ideuh/worktrees/` et sa session Claude, ouverte dans le panneau Claude.
 // Palier 2 : vérification par les gates quand l'agent termine son tour, et réparation (le
 // rapport lui est transmis, quelques tentatives, puis la main revient à l'utilisateur).
 import { createRoot, createEffect, on } from "solid-js";

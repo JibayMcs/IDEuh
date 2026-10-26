@@ -1,13 +1,13 @@
 //! Tâches parallèles (palier 1 de l'orchestrateur) : une tâche réunit une branche
-//! `agent/<slug>`, un worktree `.agent-worktrees/<slug>`, une session Claude et son environnement.
+//! `agent/<slug>`, un worktree `.ideuh/worktrees/<slug>`, une session Claude et son environnement.
 //! Plusieurs Claude travaillent ainsi en même temps sans jamais partager de dossier de
 //! travail (index Git, fichiers générés, verrous de dépendances…).
 //!
 //! Palier 2 : vérification par les gates (gates.rs) dans le worktree, et boucle de
 //! réparation (rapport transmis à l'agent, tentatives limitées, puis décision humaine).
 //!
-//! État persisté dans `.ideuh/ideuh.db` (SQLite). `.agent-worktrees/` est exclu de Git ;
-//! `.ideuh/` porte son propre `.gitignore` qui ne garde que `gates.toml` (versionnable).
+//! État persisté dans `.ideuh/ideuh.db` (SQLite). les worktrees et les conversations
+//! y vivent aussi. `.ideuh/` porte son propre `.gitignore` qui ne garde que les réglages partagés.
 //!
 //! Ce module : modèle, base de données, liste et état des tâches. Création, fusion et
 //! suppression dans worktree.rs, vérification dans verify.rs, session Claude dans session.rs.
@@ -25,8 +25,24 @@ use crate::guard;
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
 
-/// Dossier des worktrees des agents, à la racine du projet.
-pub const WORKTREES_DIR: &str = ".agent-worktrees";
+/// Dossier des worktrees des agents, relatif à la racine du projet (dans `.ideuh/`, donc
+/// ignoré par Git d'office). Contient aussi le dossier de build partagé et les copies de run.
+pub const WORKTREES_DIR: &str = ".ideuh/worktrees";
+/// Conversations de l'IDE (index des sessions), relatif à la racine du projet.
+pub const CONVERSATIONS_DIR: &str = ".ideuh/conversations";
+/// Anciens emplacements (avant `.ideuh/`), déplacés par [`migrate`].
+pub(crate) const LEGACY_WORKTREES_DIR: &str = ".agent-worktrees";
+pub(crate) const LEGACY_CONVERSATIONS_DIR: &str = ".conversations";
+
+/// Dossier des worktrees des agents d'un projet.
+pub fn worktrees_dir(root: &Path) -> PathBuf {
+    root.join(WORKTREES_DIR)
+}
+
+/// Dossier des conversations d'un projet.
+pub fn conversations_dir(root: &Path) -> PathBuf {
+    root.join(CONVERSATIONS_DIR)
+}
 
 /// Journal de suivi en direct des vérifications (sortie des gates, étapes) : `key` vaut
 /// `task-<id>` pour une tâche, `<graphe>-<nœud>` pour un nœud sans tâche.
@@ -154,6 +170,7 @@ pub struct GraphLink {
 pub(crate) mod baseline;
 #[cfg(test)]
 mod merge_tests;
+pub(crate) mod migrate;
 pub(crate) mod session;
 pub(crate) mod setup;
 pub(crate) mod storage;
@@ -373,7 +390,6 @@ const MIGRATIONS: [&str; 12] = [
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
-    crate::git::exclude_locally(root, WORKTREES_DIR)?;
     // Rapports écrits dans les worktrees (exclusion partagée par tous les worktrees).
     crate::git::exclude_locally(root, REPORTS_DIR)?;
     let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
@@ -487,7 +503,7 @@ fn task_info(
     listed: Option<&Repository>,
 ) -> TaskInfo {
     let cached = listed.is_some();
-    let worktree = root.join(WORKTREES_DIR).join(&row.slug);
+    let worktree = worktrees_dir(root).join(&row.slug);
     // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
     // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
     let cwd = if sub.as_os_str().is_empty() {
@@ -584,7 +600,7 @@ pub async fn task_files(root: String, id: String, app: AppHandle) -> Result<Vec<
 pub fn files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
     let db = open_db(root)?;
     let row = find(&db, id)?;
-    changed_files(&root.join(WORKTREES_DIR).join(&row.slug), &row.base_sha)
+    changed_files(&worktrees_dir(root).join(&row.slug), &row.base_sha)
 }
 
 /// Fichiers d'un worktree modifiés depuis une révision (commits et travail en cours).

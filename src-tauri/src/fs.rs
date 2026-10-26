@@ -60,7 +60,7 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
                 .and_then(|rel| repo.is_path_ignored(rel).ok())
                 .unwrap_or(false),
             _ => false,
-        } || name == crate::tasks::WORKTREES_DIR; // worktrees des tâches : exclus de Git, grisés
+        } || path.ends_with(crate::tasks::WORKTREES_DIR); // worktrees des tâches : exclus de Git, grisés
         entries.push(DirEntry {
             name,
             path: path.slash(),
@@ -444,13 +444,8 @@ mod tests {
     fn shows_task_worktrees_greyed() {
         let tmp = std::env::temp_dir().join(format!("ideuh-wt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(tmp.join(crate::tasks::WORKTREES_DIR)).unwrap();
-        let list = list_dir(&tmp).unwrap();
-        assert!(
-            list.iter()
-                .find(|e| e.name == crate::tasks::WORKTREES_DIR)
-                .unwrap()
-                .ignored
-        );
+        let list = list_dir(&tmp.join(crate::tasks::STATE_DIR)).unwrap();
+        assert!(list.iter().find(|e| e.name == "worktrees").unwrap().ignored);
         std::fs::remove_dir_all(tmp).unwrap();
     }
 }
