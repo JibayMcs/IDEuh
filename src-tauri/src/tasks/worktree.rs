@@ -65,7 +65,7 @@ fn unique_slug(db: &Connection, repo: &Repository, root: &Path, base: &str) -> R
         let taken_branch = repo
             .find_branch(&format!("{BRANCH_PREFIX}{slug}"), BranchType::Local)
             .is_ok();
-        let taken_dir = worktrees_dir(root).join(&slug).exists();
+        let taken_dir = super::worktree_path(root, &slug).exists();
         if !taken_db && !taken_branch && !taken_dir {
             return Ok(slug);
         }

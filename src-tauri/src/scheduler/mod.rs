@@ -87,11 +87,25 @@ pub(crate) fn running_graphs(root: &Path) -> Vec<String> {
         .collect();
     let Ok(db) = open_db(root) else { return vec![] };
     ids.iter()
-        .filter_map(|id| {
+        .map(|id| {
             db.query_row("SELECT title FROM graphs WHERE id = ?1", [id], |r| r.get(0))
-                .ok()
+                .unwrap_or_else(|_| format!("graphe {id}"))
         })
         .collect()
+}
+
+/// Test : un graphe « tourne » dans ce projet tant que le garde vit.
+#[cfg(test)]
+pub(crate) fn test_running(root: &Path) -> impl Drop + use<> {
+    const ID: i64 = 987_654;
+    runner(root, ID).scheduling.store(true, Ordering::SeqCst);
+    struct Running(PathBuf);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNERS.lock().unwrap().remove(&(self.0.clone(), ID));
+        }
+    }
+    Running(root.to_path_buf())
 }
 
 /// Libère l'exécution quand plus rien ne tourne.
@@ -544,11 +558,25 @@ fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
     // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
     // avant que des agents n'y travaillent.
-    for note in crate::tasks::migrate::migrate(root)? {
-        eprintln!("[ideuh] migration : {note}");
-    }
+    // Le verrou de migration est tenu jusqu'à l'enregistrement de l'exécution : pas de
+    // déplacement entre le contrôle des graphes actifs et le départ de celui-ci. Une migration
+    // incomplète n'empêche pas le lancement : les éléments restent là où ils sont.
+    let migration = crate::tasks::migrate::lock();
+    let report = crate::tasks::migrate::migrate_held(root, &migration)?;
+    report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
+    if let Some(warning) = report.warning() {
+        log_event(&db, id, None, "warning", &warning)?;
+        if let Some(app) = &app {
+            crate::alerts::alert(
+                app,
+                AlertKind::Action,
+                &format!("IDEuh : migration vers .ideuh/ ({})", graph.title),
+                &warning,
+            );
+        }
+    }
     if matches!(
         graph.status,
         GraphStatus::Done | GraphStatus::Cancelled | GraphStatus::Deleted
@@ -608,7 +636,9 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     }
     runner.stop.store(false, Ordering::SeqCst);
     runner.cancelled.store(false, Ordering::SeqCst);
-    if runner.scheduling.swap(true, Ordering::SeqCst) {
+    let already = runner.scheduling.swap(true, Ordering::SeqCst);
+    drop(migration);
+    if already {
         return Ok(());
     }
     let ctx = Ctx {
@@ -1459,6 +1489,32 @@ mod tests {
             instruction: None,
             since: None,
         }
+    }
+
+    /// Une migration incomplète n'empêche pas le lancement : la suite du lancement est atteinte
+    /// (ici le refus d'un graphe terminé) et l'avertissement est dans le journal du graphe.
+    #[test]
+    fn start_is_not_blocked_by_partial_migration() {
+        let root = std::env::temp_dir().join(format!("ideuh-start-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::create_dir_all(root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1")).unwrap();
+        std::fs::create_dir_all(root.join(crate::tasks::WORKTREES_DIR).join("t1")).unwrap();
+        let id = crate::orchestrator::create_graph(&root, "g", "", &[]).unwrap().graph.id;
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Done, None).unwrap();
+        let err = start(None, &root, id, &Settings::default()).unwrap_err().to_string();
+        assert!(err.contains("terminé"), "{err}");
+        let warning: String = db
+            .query_row(
+                "SELECT text FROM graph_events WHERE graph_id = ?1 AND kind = 'warning'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(warning.contains("t1") && warning.contains("existe déjà"), "{warning}");
+        assert!(root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

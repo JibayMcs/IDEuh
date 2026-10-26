@@ -64,12 +64,18 @@ pub async fn project_open(
     if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
         eprintln!("[ideuh] aperçu des médias indisponible : {e}");
     }
-    // Anciens `.conversations/` et `.agent-worktrees/` : déplacés dans `.ideuh/` (refusé tant
-    // qu'un graphe tourne ; l'ancien emplacement reste alors utilisable).
+    // Anciens `.conversations/` et `.agent-worktrees/` : déplacés dans `.ideuh/` élément par
+    // élément. Ce qui ne peut pas bouger (graphe actif, processus dedans, destination déjà
+    // présente…) reste à l'ancien emplacement, où le code le retrouve, et sera retenté.
     {
         let root = root.clone();
         match crate::error::blocking(move || crate::tasks::migrate::migrate(&root)).await {
-            Ok(notes) => notes.iter().for_each(|n| eprintln!("[ideuh] migration : {n}")),
+            Ok(report) => {
+                report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
+                if let Some(w) = report.warning() {
+                    eprintln!("[ideuh] {w}");
+                }
+            }
             Err(e) => eprintln!("[ideuh] {e}"),
         }
     }

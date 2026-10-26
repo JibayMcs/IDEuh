@@ -145,7 +145,7 @@ fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
     } else {
         format!("{RUN_DIR}{}-{number}", repo.replace(['/', '\\'], "-"))
     };
-    worktrees_dir(root).join(name)
+    crate::tasks::worktree_path(root, name)
 }
 
 fn run_cwd(worktree: &Path, sub: &Path) -> PathBuf {
