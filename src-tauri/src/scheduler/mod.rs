@@ -267,8 +267,10 @@ impl Ctx {
             &format!("IDEuh : graphe en pause ({})", graph.title),
             &message,
         );
-        set_status(&self.db()?, self.graph, GraphStatus::Paused, Some(&message))?;
-        self.runner.quota_paused.store(false, Ordering::SeqCst);
+        let db = self.db()?;
+        set_status(&db, self.graph, GraphStatus::Paused, Some(&message))?;
+        // Même arrêt qu'une pause manuelle : les nœuds déjà lancés ne continuent pas à dépenser.
+        stop_runner(&self.root, &db, self.graph, &self.runner);
         self.changed();
         Ok(())
     }
@@ -1072,9 +1074,16 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
     let db = open_db(root)?;
     set_status(&db, id, GraphStatus::Paused, Some(PAUSED))?;
-    let Some(runner) = existing_runner(root, id) else {
-        return Ok(());
-    };
+    if let Some(runner) = existing_runner(root, id) {
+        stop_runner(root, &db, id, &runner);
+    }
+    Ok(())
+}
+
+/// Arrête tout de suite les agents et vérifications en cours d'un graphe mis en pause
+/// (par l'utilisateur ou sur un échec d'environnement commun) : leurs nœuds redeviennent
+/// prêts, à reprendre.
+fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) {
     runner.stop.store(true, Ordering::SeqCst);
     runner.quota_paused.store(false, Ordering::SeqCst);
     // Tours arrêtés notés « interrompus » : ils reprendront, sans compter comme des échecs.
@@ -1084,7 +1093,7 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
         crate::platform::terminate(*pid);
     }
     // Vérifications en cours (gates des tâches) arrêtées aussi.
-    if let Ok(graph) = load_graph(&db, id) {
+    if let Ok(graph) = load_graph(db, id) {
         for t in graph.nodes.iter().filter_map(|n| n.task_id.clone()) {
             crate::tasks::task_verify_cancel(t);
         }
@@ -1107,7 +1116,6 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
             }
         }
     });
-    Ok(())
 }
 
 const PAUSED: &str = "En pause : les agents et vérifications en cours sont arrêtés ; ils reprendront là \
@@ -1305,33 +1313,49 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
     ))
 }
 
+/// Fin du suivi d'une intégration lancée à la main. Un nœud bloqué attend une décision : il
+/// est consigné comme tel (`blocked`), pour que `graph_wait` le signale comme nouveau.
+pub(crate) fn end_integration(
+    root: &Path,
+    id: i64,
+    node: &str,
+    state: NodeState,
+    message: Option<String>,
+) -> Result<()> {
+    let db = open_db(root)?;
+    // Garde sur l'état : une décision prise entre-temps n'est pas écrasée.
+    let n = db
+        .execute(
+            "UPDATE graph_nodes SET state = ?1, message = ?2
+             WHERE graph_id = ?3 AND node_id = ?4 AND state = 'integrating'",
+            params![state, message, id, node],
+        )
+        .map_err(sql)?;
+    if n == 0 {
+        return Ok(());
+    }
+    if state == NodeState::Blocked {
+        let why = message.as_deref().unwrap_or_default();
+        let text = format!("intégration du travail validé à la main bloquée : {why}");
+        log_event(&db, id, Some(node), "blocked", &text)
+    } else {
+        log_event(
+            &db,
+            id,
+            Some(node),
+            "integration",
+            "intégration du travail validé à la main terminée",
+        )
+    }
+}
+
 /// Suit l'intégration d'un nœud validé à la main jusqu'à son terme, même graphe en pause : le
 /// nœud passe `merged`, ou `blocked` (message de la file) si la fusion ou les vérifications
 /// échouent. S'arrête si le nœud n'est plus `integrating` (décision de l'utilisateur, reprise).
 fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
     std::thread::spawn(move || {
         use crate::integration::ItemStatus;
-        let end = |state: NodeState, message: Option<String>| -> Result<()> {
-            let db = open_db(&root)?;
-            // Garde sur l'état : une décision prise entre-temps n'est pas écrasée.
-            let n = db
-                .execute(
-                    "UPDATE graph_nodes SET state = ?1, message = ?2
-                     WHERE graph_id = ?3 AND node_id = ?4 AND state = 'integrating'",
-                    params![state, message, id, node],
-                )
-                .map_err(sql)?;
-            if n > 0 {
-                log_event(
-                    &db,
-                    id,
-                    Some(&node),
-                    "integration",
-                    "intégration du travail validé à la main terminée",
-                )?;
-            }
-            Ok(())
-        };
+        let end = |state: NodeState, message: Option<String>| end_integration(&root, id, &node, state, message);
         let run = || -> Result<()> {
             loop {
                 let db = open_db(&root)?;
@@ -1777,7 +1801,7 @@ mod tests {
         let db = open_db(&root).unwrap();
         db.execute("UPDATE graphs SET status = 'running' WHERE id = ?1", [id])
             .unwrap();
-        for (i, nid) in ["b", "c"].into_iter().enumerate() {
+        for (i, nid) in ["b", "c", "d"].into_iter().enumerate() {
             let spec = serde_json::to_string(&PlannedTask { ..node(nid, &[]).task }).unwrap();
             db.execute(
                 "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'running')",
@@ -1822,6 +1846,14 @@ mod tests {
         ctx.block_env("c", &[broken("tests")]).unwrap();
         assert_eq!(status(), "paused");
         assert!(!ctx.runner.env_failures.lock().unwrap().contains_key(&sig));
+        // Comme une pause manuelle : agents arrêtés, nœuds en cours remis à reprendre.
+        assert!(ctx.runner.stop.load(Ordering::SeqCst));
+        assert!(ctx.runner.cancelled.load(Ordering::SeqCst));
+        let t0 = Instant::now();
+        while node_row(&root, id, "d").0 != "ready" && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(node_row(&root, id, "d").0, "ready");
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

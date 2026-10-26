@@ -263,6 +263,9 @@ fn inotify_usage() -> Option<(u64, u64)> {
             let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("inotify wd:")).collect();
             // Le noyau n'expose pas d'identifiant d'instance : deux descripteurs qui listent
             // exactement les mêmes watches (wd, inode, périphérique) sont la même instance héritée.
+            // Limite connue : deux watchers indépendants sur le même dossier (deux vitest, par
+            // exemple) ont souvent ces mêmes lignes et ne sont comptés qu'une fois ; l'estimation
+            // peut donc sous-compter, et l'avertissement arriver un peu tard.
             if lines.is_empty() || seen.insert(lines.join("\n")) {
                 used += lines.len() as u64;
             }

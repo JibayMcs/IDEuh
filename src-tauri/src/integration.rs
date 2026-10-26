@@ -362,10 +362,8 @@ fn process_item(
                 let n = out
                     .review
                     .map(|r| {
-                        r.findings
-                            .iter()
-                            .filter(|f| f.severity != crate::reviewer::Severity::Minor)
-                            .count()
+                        use crate::reviewer::Severity;
+                        r.count(Severity::Blocker) + r.count(Severity::Major)
                     })
                     .unwrap_or(0);
                 let msg = format!("relecture : {n} point(s) bloquant(s) ou majeur(s)");
