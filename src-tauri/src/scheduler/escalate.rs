@@ -144,6 +144,10 @@ fn graft(
         ],
     )
     .map_err(sql)?;
+    // Montée à valider : une décision à consigner, que graph_wait relève.
+    if target.confirm {
+        log_event(db, graph.id, Some(&id), "blocked", message.as_deref().unwrap_or(""))?;
+    }
     // Les nœuds qui attendaient celui qui a buté attendent désormais son relais.
     for other in graph.nodes.iter().filter(|n| n.depends.contains(&node.id)) {
         let mut s = other.task.clone();

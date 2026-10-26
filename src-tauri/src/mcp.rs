@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
@@ -26,9 +27,10 @@ use crate::orchestrator::{
     validate,
 };
 use crate::platform::Slash;
-use crate::scheduler::NodeAction;
+use crate::reviewer::{Finding, Review};
+use crate::scheduler::{FixRequest, NodeAction};
 use crate::settings::SettingsState;
-use crate::tasks::open_db;
+use crate::tasks::{open_db, sql};
 
 /// Projet de la conversation, passé au serveur par `--mcp-config`.
 const PROJECT_ENV: &str = "IDEUH_PROJECT";
@@ -119,11 +121,15 @@ graph_update_nodes jusqu'à ce qu'il n'y en ait plus, et présente le plan en qu
 2. Lance-le (graph_run) : l'utilisateur confirme dans IDEuh ; un refus n'est pas une erreur à \
 contourner, demande-lui ce qu'il veut changer.
 3. Suis l'avancement avec graph_wait (il rend la main quand un nœud attend une décision, quand le \
-graphe s'arrête, ou au bout du délai). Un nœud `blocked` ou `failed` : lis son `message`, sa \
-relecture (`review.findings`, numérotés) ou son journal (node_log), puis node_fix (corriger des \
-points, en écarter d'autres avec une raison, consigne libre), node_instruct (consigne à l'agent \
-d'un nœud agent arrêté) ou node_action (retry, done, skip). N'écarte un point de relecture que s'il \
-est vraiment faux ou hors sujet, et dis-le à l'utilisateur.
+graphe s'arrête, ou au bout du délai). Rappelle-le avec `since` = le `cursor` de la réponse \
+précédente : il ne revient alors que pour une décision nouvelle (`new: true` dans `decisions`) ou \
+un arrêt survenu depuis, jamais pour une décision déjà vue (une montée à valider que tu as laissée \
+en attente, par exemple). Un nœud `blocked` ou `failed` : lis son `message`, sa relecture \
+(`review.findings`, points numérotés à partir de 1 : champ `number`) ou son journal (node_log), \
+puis node_fix (corriger des points, en écarter d'autres avec une raison, consigne libre ; `fix` et \
+`dismiss` prennent ces numéros, 0 est refusé), node_instruct (consigne à l'agent d'un nœud agent \
+arrêté) ou node_action (retry, done, skip). N'écarte un point de relecture que s'il est vraiment \
+faux ou hors sujet, et dis-le à l'utilisateur.
 4. Graphe terminé : résume ce qui a été fait, puis propose la fusion (run_merge, confirmée par \
 l'utilisateur).
 
@@ -306,10 +312,11 @@ fn tools() -> Value {
         ),
         tool(
             "graph_wait",
-            "Attend qu'un nœud ait besoin d'une décision (blocked, failed), que le graphe s'arrête (terminé, en pause, annulé) ou que le délai passe, puis renvoie l'état des nœuds. Rend la main tout de suite si c'est déjà le cas.",
+            "Attend qu'un nœud ait besoin d'une décision (blocked, failed), que le graphe s'arrête (terminé, en pause, annulé) ou que le délai passe, puis renvoie l'état des nœuds, les décisions en attente (`decisions`, avec leur relecture numérotée) et `cursor`. Sans `since`, rend la main tout de suite si un nœud attend déjà une décision ou si le graphe ne tourne plus. Avec `since` (le `cursor` de l'appel précédent), ne rend la main que pour une décision née depuis (`new: true`) ou un arrêt (pause, fin, annulation) survenu depuis : une décision déjà vue ne le réveille plus, elle reste listée avec `new: false`.",
             json!({
                 "graphId": graph_id,
                 "timeoutSeconds": { "type": "integer", "minimum": 10, "maximum": WAIT_MAX, "description": "Délai maximal (300 par défaut)." },
+                "since": { "type": "integer", "minimum": 0, "description": "`cursor` de l'appel précédent (0 ou absent : toutes les décisions sont nouvelles)." },
             }),
             &["graphId"],
         ),
@@ -325,15 +332,15 @@ fn tools() -> Value {
         ),
         tool(
             "node_fix",
-            "Nœud arrêté (relecture, vérification, commande, validation…) : un nœud de correction part avec les points choisis et la consigne, puis le nœud se relance. Les points écartés ne seront plus relevés par les relectures suivantes.",
+            "Nœud arrêté (relecture, vérification, commande, validation…) : un nœud de correction part avec les points choisis et la consigne, puis le nœud se relance. Les points écartés ne seront plus relevés par les relectures suivantes. Les points se désignent par leur numéro dans la relecture (`number`, à partir de 1) ; un numéro hors limites, 0 compris, est refusé. La réponse nomme chaque point traité.",
             json!({
                 "graphId": graph_id,
                 "nodeId": node_id,
-                "fix": { "type": "array", "items": { "type": "integer" }, "description": "Numéros des points de relecture à corriger (review.findings[].index)." },
+                "fix": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Numéros (à partir de 1) des points de relecture à corriger." },
                 "dismiss": { "type": "array", "items": { "type": "object", "properties": {
-                    "index": { "type": "integer" },
+                    "number": { "type": "integer", "minimum": 1, "description": "Numéro (à partir de 1) du point." },
                     "reason": { "type": "string" }
-                }, "required": ["index", "reason"] }, "description": "Points écartés, avec leur raison." },
+                }, "required": ["number", "reason"] }, "description": "Points écartés, avec leur raison." },
                 "instruction": { "type": "string", "description": "Consigne libre pour la correction." },
             }),
             &["graphId", "nodeId"],
@@ -737,7 +744,12 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                 "Graphe en pause : agents et vérifications arrêtés, reprise avec graph_run."
             ))
         }
-        "graph_wait" => wait(root, graph()?, a["timeoutSeconds"].as_u64().unwrap_or(300)),
+        "graph_wait" => wait(
+            root,
+            graph()?,
+            a["timeoutSeconds"].as_u64().unwrap_or(300),
+            a["since"].as_i64(),
+        ),
         "node_log" => {
             let limit = a["limit"].as_u64().unwrap_or(60).clamp(1, 300) as usize;
             let log = crate::scheduler::node_log(root, graph()?, &node()?, limit)?;
@@ -750,28 +762,28 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         }
         "node_fix" => {
             let id = graph()?;
-            let request = crate::scheduler::FixRequest {
-                findings: serde_json::from_value(a["fix"].clone()).unwrap_or_default(),
-                dismiss: a["dismiss"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|d| Some((d["index"].as_u64()? as usize, d["reason"].as_str()?.to_string())))
-                    .collect(),
-                instruction: a["instruction"].as_str().unwrap_or("").to_string(),
-            };
+            let node = node()?;
+            let current = load_graph(&open_db(root)?, id)?;
+            let target = current
+                .nodes
+                .iter()
+                .find(|n| n.id == node)
+                .ok_or_else(|| Error::msg(format!("nœud inconnu : {node}")))?;
+            let findings = target.review.as_ref().map_or(&[][..], |r| r.findings.as_slice());
+            let (request, lines) = fix_request(&target.title, findings, a)?;
             let created = crate::scheduler::fix(
                 root,
                 id,
-                &node()?,
+                &node,
                 &request,
                 &app.state::<SettingsState>().get().assistants.correction_rungs,
             )?;
             changed(app, root, id);
-            Ok(json!(match created {
+            let head = match created {
                 Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
                 None => "Points écartés ; le nœud se relance.".to_string(),
-            }))
+            };
+            Ok(json!(std::iter::once(head).chain(lines).collect::<Vec<_>>().join("\n")))
         }
         "node_instruct" => {
             let id = graph()?;
@@ -852,6 +864,67 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     }
 }
 
+/// Paramètres de `node_fix`. Les numéros (à partir de 1, comme `number` dans la relecture) sont
+/// convertis en indices internes ; renvoie aussi, pour chaque point traité, sa ligne de réponse.
+fn fix_request(node: &str, findings: &[Finding], a: &Value) -> Result<(FixRequest, Vec<String>)> {
+    let number = |v: &Value| -> Result<usize> {
+        let n = v
+            .as_i64()
+            .ok_or_else(|| Error::msg(format!("numéro de point invalide : {v}")))?;
+        match usize::try_from(n) {
+            Ok(n) if (1..=findings.len()).contains(&n) => Ok(n - 1),
+            _ if findings.is_empty() => Err(Error::msg(format!(
+                "« {node} » n'a pas de relecture : aucun point à numéroter"
+            ))),
+            _ => Err(Error::msg(format!(
+                "point n°{n} hors limites : la relecture de « {node} » a {} points, numérotés 1 à {}",
+                findings.len(),
+                findings.len()
+            ))),
+        }
+    };
+    let list = |key: &str| -> Result<&[Value]> {
+        match &a[key] {
+            Value::Null => Ok(&[]),
+            Value::Array(items) => Ok(items),
+            _ => Err(Error::msg(format!("« {key} » : liste de numéros attendue"))),
+        }
+    };
+    let mut fix: Vec<usize> = Vec::new();
+    for v in list("fix")? {
+        let i = number(v)?;
+        if !fix.contains(&i) {
+            fix.push(i);
+        }
+    }
+    let mut dismiss: Vec<(usize, String)> = Vec::new();
+    for d in list("dismiss")? {
+        let i = number(&d["number"])?;
+        let reason = d["reason"]
+            .as_str()
+            .ok_or_else(|| Error::msg(format!("point n°{} : raison manquante", i + 1)))?;
+        dismiss.push((i, reason.trim().to_string()));
+    }
+    if let Some((i, _)) = dismiss.iter().find(|(i, _)| fix.contains(i)) {
+        return Err(Error::msg(format!("point n°{} à la fois corrigé et écarté", i + 1)));
+    }
+    let mut lines: Vec<String> = fix
+        .iter()
+        .map(|i| format!("- point n°{} « {} » : corrigé", i + 1, findings[*i].title))
+        .collect();
+    lines.extend(
+        dismiss
+            .iter()
+            .map(|(i, reason)| format!("- point n°{} « {} » : écarté ({reason})", i + 1, findings[*i].title)),
+    );
+    let request = FixRequest {
+        findings: fix,
+        dismiss,
+        instruction: a["instruction"].as_str().unwrap_or("").to_string(),
+    };
+    Ok((request, lines))
+}
+
 fn changed(app: &AppHandle, root: &Path, id: i64) {
     crate::scheduler::emit_changed(app, root, id);
 }
@@ -881,20 +954,7 @@ fn view(root: &Path, id: i64) -> Result<Value> {
                     o.insert("output".into(), json!(format!("{cut}\n[… tronqué]")));
                 }
                 if let Some(review) = &n.review {
-                    let findings: Vec<Value> = review
-                        .findings
-                        .iter()
-                        .enumerate()
-                        .map(|(i, f)| {
-                            let mut f = serde_json::to_value(f).unwrap_or_default();
-                            f["index"] = json!(i);
-                            f
-                        })
-                        .collect();
-                    o.insert(
-                        "review".into(),
-                        json!({ "verdict": review.verdict, "summary": review.summary, "findings": findings }),
-                    );
+                    o.insert("review".into(), review_view(review));
                 }
             }
             prune(v)
@@ -911,6 +971,21 @@ fn view(root: &Path, id: i64) -> Result<Value> {
         "dismissed": graph.dismissed,
         "nodes": nodes,
     })))
+}
+
+/// Relecture pour Claude : points numérotés à partir de 1 (`number`, comme `node_fix` les prend).
+fn review_view(review: &Review) -> Value {
+    let findings: Vec<Value> = review
+        .findings
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let mut f = serde_json::to_value(f).unwrap_or_default();
+            f["number"] = json!(i + 1);
+            f
+        })
+        .collect();
+    json!({ "verdict": review.verdict, "summary": review.summary, "findings": findings })
 }
 
 /// Retire les champs nuls ou vides (moins de jetons pour Claude).
@@ -1254,30 +1329,103 @@ fn needs_attention(status: GraphStatus, states: &[(String, NodeState)]) -> bool 
             .any(|(_, s)| matches!(s, NodeState::Blocked | NodeState::Failed))
 }
 
-fn wait(root: &Path, id: i64, timeout: u64) -> Result<Value> {
+/// Numéro du dernier événement du graphe : curseur de `graph_wait`.
+fn last_event(db: &Connection, graph: i64) -> Result<i64> {
+    db.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM graph_events WHERE graph_id = ?1",
+        [graph],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
+/// Dernier événement de décision (`blocked`, `failed`) de chaque nœud, jusqu'au curseur `upto`.
+fn decision_events(db: &Connection, graph: i64, upto: i64) -> Result<HashMap<String, i64>> {
+    let mut stmt = db
+        .prepare(
+            "SELECT node_id, MAX(id) FROM graph_events
+             WHERE graph_id = ?1 AND id <= ?2 AND node_id IS NOT NULL AND kind IN ('blocked', 'failed')
+             GROUP BY node_id",
+        )
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(params![graph, upto], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(sql)?;
+    rows.collect::<rusqlite::Result<HashMap<String, i64>>>().map_err(sql)
+}
+
+/// Dernier arrêt du graphe (pause, fin, annulation) jusqu'au curseur `upto` ; 0 : aucun.
+fn last_stop(db: &Connection, graph: i64, upto: i64) -> Result<i64> {
+    db.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM graph_events
+         WHERE graph_id = ?1 AND id <= ?2 AND node_id IS NULL AND kind IN ('paused', 'done', 'cancelled')",
+        params![graph, upto],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
+/// État du graphe pour `graph_wait`, et s'il faut rendre la main. Sans `since`, tout nœud qui
+/// attend une décision compte. Avec `since`, seules comptent les décisions nées après lui et
+/// les arrêts survenus après lui ; le curseur renvoyé couvre exactement ce qui a été lu.
+fn look(root: &Path, id: i64, since: Option<i64>) -> Result<(bool, Value)> {
+    crate::scheduler::recover(root)?;
+    let db = open_db(root)?;
+    // Curseur lu avant l'état : tout événement qu'il couvre est déjà reflété dans l'état lu ensuite.
+    let cursor = last_event(&db, id)?;
+    let graph = load_graph(&db, id)?;
+    let decided = decision_events(&db, id, cursor)?;
+    let stopped = last_stop(&db, id, cursor)?;
+    let states: Vec<(String, NodeState)> = graph.nodes.iter().map(|n| (n.id.clone(), n.state)).collect();
+    let mut fresh = false;
+    let decisions: Vec<Value> = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.state, NodeState::Blocked | NodeState::Failed))
+        .map(|n| {
+            let new = since.is_none_or(|s| decided.get(&n.id).is_some_and(|at| *at > s));
+            fresh |= new;
+            prune(json!({
+                "id": n.id,
+                "title": n.title,
+                "state": n.state,
+                "message": n.message,
+                "new": new,
+                "review": n.review.as_ref().map(review_view),
+            }))
+        })
+        .collect();
+    let attention = match since {
+        None => needs_attention(graph.status, &states),
+        Some(s) => stopped > s || fresh,
+    };
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (_, s) in &states {
+        *counts.entry(s.as_str()).or_default() += 1;
+    }
+    let nodes: Vec<Value> = graph
+        .nodes
+        .iter()
+        .map(|n| prune(json!({ "id": n.id, "title": n.title, "state": n.state, "message": n.message })))
+        .collect();
+    let reply = json!({
+        "status": graph.status,
+        "message": graph.message,
+        "cursor": cursor,
+        "counts": counts,
+        "nodes": nodes,
+        "decisions": decisions,
+    });
+    Ok((attention, reply))
+}
+
+fn wait(root: &Path, id: i64, timeout: u64, since: Option<i64>) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(timeout.clamp(10, WAIT_MAX));
     loop {
-        crate::scheduler::recover(root)?;
-        let graph = load_graph(&open_db(root)?, id)?;
-        let states: Vec<(String, NodeState)> = graph.nodes.iter().map(|n| (n.id.clone(), n.state)).collect();
-        let attention = needs_attention(graph.status, &states);
+        let (attention, mut reply) = look(root, id, since)?;
         if attention || Instant::now() >= deadline {
-            let mut counts: HashMap<&str, usize> = HashMap::new();
-            for (_, s) in &states {
-                *counts.entry(s.as_str()).or_default() += 1;
-            }
-            let nodes: Vec<Value> = graph
-                .nodes
-                .iter()
-                .map(|n| prune(json!({ "id": n.id, "title": n.title, "state": n.state, "message": n.message })))
-                .collect();
-            return Ok(json!({
-                "status": graph.status,
-                "message": graph.message,
-                "timedOut": !attention,
-                "counts": counts,
-                "nodes": nodes,
-            }));
+            reply["timedOut"] = json!(!attention);
+            return Ok(reply);
         }
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -1375,6 +1523,130 @@ mod tests {
             }
         }
         assert!(instructions().contains("Maximise le parallélisme"));
+    }
+
+    fn finding(title: &str) -> Finding {
+        Finding {
+            severity: crate::reviewer::Severity::Major,
+            file: "src/a.rs".into(),
+            line: None,
+            title: title.into(),
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn graph_wait_since_skips_decisions_already_seen() {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-wait-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        update_nodes(
+            &root,
+            id,
+            &[
+                json!({ "id": "t1", "title": "Monter" }),
+                json!({ "id": "t2", "title": "Fixer" }),
+            ],
+            &[],
+        )
+        .unwrap();
+        // Un nœud qui attend une décision, consigné comme le fait le scheduler.
+        let decide = |node: &str, state: &str| {
+            let db = open_db(&root).unwrap();
+            db.execute(
+                "UPDATE graph_nodes SET state = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                params![state, id, node],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO graph_events (graph_id, node_id, at, kind, text) VALUES (?1, ?2, 0, ?3, '')",
+                params![id, node, state],
+            )
+            .unwrap();
+        };
+        // Statut « brouillon » : `recover` ne touche pas aux graphes sans runner ici.
+        decide("t1", "blocked");
+        let (attention, first) = look(&root, id, None).unwrap();
+        assert!(attention);
+        assert_eq!(first["decisions"][0]["new"], true);
+        let cursor = first["cursor"].as_i64().unwrap();
+        // Décision déjà vue : ne réveille pas, elle reste listée sans drapeau `new`.
+        let (attention, seen) = look(&root, id, Some(cursor)).unwrap();
+        assert!(!attention, "{seen}");
+        assert_eq!(seen["decisions"][0]["new"], false);
+        // Décision nouvelle : réveille, et seule celle-ci est marquée.
+        decide("t2", "blocked");
+        let (attention, next) = look(&root, id, Some(cursor)).unwrap();
+        assert!(attention);
+        assert_eq!(next["decisions"][0]["new"], false);
+        assert_eq!(next["decisions"][1]["new"], true);
+        // Arrêt survenu après le curseur : réveille aussi, même sans décision nouvelle.
+        let cursor = next["cursor"].as_i64().unwrap();
+        assert!(!look(&root, id, Some(cursor)).unwrap().0);
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'paused' WHERE id = ?1", [id])
+            .unwrap();
+        db.execute(
+            "INSERT INTO graph_events (graph_id, node_id, at, kind, text) VALUES (?1, NULL, 0, 'paused', '')",
+            [id],
+        )
+        .unwrap();
+        drop(db);
+        let (attention, paused) = look(&root, id, Some(cursor)).unwrap();
+        assert!(attention);
+        assert_eq!(paused["status"], "paused");
+        // Sans `since`, tout nœud qui attend une décision réveille toujours.
+        assert!(look(&root, id, None).unwrap().0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn node_fix_numbers_start_at_one() {
+        let findings = vec![finding("Panique"), finding("Test manquant"), finding("Roadmap")];
+        let (request, lines) = fix_request(
+            "Revue",
+            &findings,
+            &json!({ "fix": [1, 2, 2], "dismiss": [{ "number": 3, "reason": "hors dépôt" }], "instruction": "garde l'API" }),
+        )
+        .unwrap();
+        assert_eq!(request.findings, [0, 1]);
+        assert_eq!(request.dismiss, [(2, "hors dépôt".to_string())]);
+        assert_eq!(request.instruction, "garde l'API");
+        assert_eq!(
+            lines,
+            [
+                "- point n°1 « Panique » : corrigé",
+                "- point n°2 « Test manquant » : corrigé",
+                "- point n°3 « Roadmap » : écarté (hors dépôt)",
+            ]
+        );
+        // 0 et les numéros hors limites sont refusés, avec la plage.
+        for bad in [
+            json!({ "fix": [0] }),
+            json!({ "fix": [4] }),
+            json!({ "dismiss": [{ "number": 0, "reason": "x" }] }),
+        ] {
+            let err = fix_request("Revue", &findings, &bad).unwrap_err().to_string();
+            assert!(err.contains("numérotés 1 à 3"), "{err}");
+        }
+        assert!(
+            fix_request("Tests", &[], &json!({ "fix": [1] }))
+                .unwrap_err()
+                .to_string()
+                .contains("pas de relecture")
+        );
+        let both = json!({ "fix": [1], "dismiss": [{ "number": 1, "reason": "x" }] });
+        assert!(fix_request("Revue", &findings, &both).is_err());
+        // La relecture montre les mêmes numéros.
+        let review = Review {
+            verdict: "changes".into(),
+            summary: "s".into(),
+            findings: vec![finding("Panique"), finding("Test manquant"), finding("Roadmap")],
+        };
+        let view = review_view(&review);
+        assert_eq!(view["findings"][0]["number"], 1);
+        assert_eq!(view["findings"][2]["number"], 3);
     }
 
     #[test]
