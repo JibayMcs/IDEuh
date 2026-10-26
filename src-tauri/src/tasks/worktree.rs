@@ -111,10 +111,6 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     }
     let repo_id = new.repo.clone().unwrap_or_default();
     let (workdir, sub) = repo_paths(root, &repo_id)?;
-    // Dépôt imbriqué : les rapports écrits dans ses worktrees y sont exclus aussi.
-    if !repo_id.is_empty() {
-        crate::git::exclude_locally(&super::repo_dir(root, &repo_id), super::REPORTS_DIR)?;
-    }
     let repo = Repository::open(&workdir)?;
     let base = new.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let base_sha = match base {

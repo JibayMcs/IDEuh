@@ -261,10 +261,10 @@ mod tests {
 
     #[test]
     fn expands_variables() {
-        let v = WorktreeVars::new(Path::new("/p/.agent-worktrees/a"), "a", "id1", Path::new("/p"));
+        let v = WorktreeVars::new(Path::new("/p/.ideuh/worktrees/a"), "a", "id1", Path::new("/p"));
         assert_eq!(
             v.expand("DB=app_{slug} cd {worktree} && {root}/x {task_id}"),
-            "DB=app_a cd /p/.agent-worktrees/a && /p/x id1"
+            "DB=app_a cd /p/.ideuh/worktrees/a && /p/x id1"
         );
         assert!(!relative_ok("../x") && !relative_ok("/etc") && relative_ok("public/build"));
     }

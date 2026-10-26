@@ -39,6 +39,17 @@ pub fn worktrees_dir(root: &Path) -> PathBuf {
     root.join(WORKTREES_DIR)
 }
 
+/// Dossiers de worktrees qui existent : le nouveau, puis l'ancien tant que la migration y a
+/// laissé quelque chose (un processus y travaillait encore).
+pub fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![worktrees_dir(root)];
+    let old = root.join(LEGACY_WORKTREES_DIR);
+    if old.exists() {
+        dirs.push(old);
+    }
+    dirs
+}
+
 /// Dossier d'un worktree (tâche, copie de run) par son nom. Un élément que la migration vers
 /// `.ideuh/` n'a pas pu déplacer reste à l'ancien emplacement, qui prime tant qu'il existe
 /// (un nouveau nom ne peut pas le recouvrir : `unique_slug` regarde les deux).
@@ -64,8 +75,11 @@ pub fn live_log(root: &Path, key: &str) -> PathBuf {
 /// Dossier d'état d'IDEuh dans le projet (base SQLite, gates…).
 pub const STATE_DIR: &str = ".ideuh";
 const BRANCH_PREFIX: &str = "agent/";
-/// Rapports de vérification lus par l'agent, dans son worktree (exclus de Git).
-pub(crate) const REPORTS_DIR: &str = ".ideuh-reports";
+/// Rapports de vérification lus par l'agent, dans son worktree (sous `.ideuh/`, couvert par
+/// la liste blanche de `.ideuh/.gitignore`).
+pub(crate) const REPORTS_DIR: &str = ".ideuh/reports";
+/// Ancien dossier des rapports, à la racine des worktrees (retiré de `.git/info/exclude`).
+pub(crate) const LEGACY_REPORTS_DIR: &str = ".ideuh-reports";
 
 /// Niveau d'autonomie de la session Claude d'une tâche.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -402,8 +416,6 @@ const MIGRATIONS: [&str; 12] = [
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
-    // Rapports écrits dans les worktrees (exclusion partagée par tous les worktrees).
-    crate::git::exclude_locally(root, REPORTS_DIR)?;
     let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
         .map_err(sql)?;
@@ -813,7 +825,7 @@ mod tests {
         assert!(!out.passed && !out.skipped && out.attempts == 1);
         let msg = out.repair.unwrap();
         assert!(
-            msg.contains("tentative 1/3") && msg.contains(".ideuh-reports/gates-"),
+            msg.contains("tentative 1/3") && msg.contains(".ideuh/reports/gates-"),
             "{msg}"
         );
         // Le rapport est dans le worktree mais hors de Git.

@@ -138,10 +138,11 @@ impl WatchRepos {
 
     /// Sous-chemin d'un worktree de tâche : (dossier de la tâche, chemin dans le worktree).
     fn task_path<'a>(&self, p: &'a Path) -> Option<(std::ffi::OsString, &'a Path)> {
-        let inner = p
-            .strip_prefix(&self.root)
-            .ok()?
+        let rel = p.strip_prefix(&self.root).ok()?;
+        // Nouveau dossier des worktrees, puis l'ancien tant que la migration y a laissé des éléments.
+        let inner = rel
             .strip_prefix(crate::tasks::WORKTREES_DIR)
+            .or_else(|_| rel.strip_prefix(crate::tasks::LEGACY_WORKTREES_DIR))
             .ok()?;
         let mut parts = inner.components();
         // Le dossier des worktrees lui-même : nom vide.
@@ -161,7 +162,7 @@ impl WatchRepos {
             rest.to_path_buf()
         };
         if !self.worktrees.contains_key(slug)
-            && let Ok(repo) = git2::Repository::open(self.root.join(crate::tasks::WORKTREES_DIR).join(slug))
+            && let Ok(repo) = git2::Repository::open(crate::tasks::worktree_path(&self.root, slug))
         {
             self.worktrees.insert(slug.to_owned(), repo);
         }
@@ -202,9 +203,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         || rest.starts_with(crate::tasks::REPORTS_DIR)
                         || repos.ignored_in_task(&slug, rest, false);
                     if !noise {
-                        crate::tasks::storage::invalidate(Some(
-                            &repo_root.join(crate::tasks::WORKTREES_DIR).join(&slug),
-                        ));
+                        crate::tasks::storage::invalidate(Some(&crate::tasks::worktree_path(&repo_root, &slug)));
                         tasks = true;
                     }
                     continue;

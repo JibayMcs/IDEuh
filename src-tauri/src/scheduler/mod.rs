@@ -1039,10 +1039,11 @@ fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(sql)?;
-    let worktrees = crate::tasks::worktrees_dir(root);
+    // Ancien dossier compris : la migration y laisse un worktree où un processus travaille encore.
+    let worktrees = crate::tasks::worktree_dirs(root);
     for pid in pids {
         let cwd = crate::platform::proc_cwd(pid);
-        if cwd.is_some_and(|c| c.starts_with(&worktrees)) {
+        if cwd.is_some_and(|c| worktrees.iter().any(|w| c.starts_with(w))) {
             crate::platform::terminate(pid);
         }
     }
@@ -2118,6 +2119,47 @@ mod tests {
             .unwrap();
         assert_eq!(pid, None);
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Un agent resté dans l'ancien dossier des worktrees (migration reportée) est arrêté aussi.
+    #[test]
+    fn kill_orphans_in_legacy_worktrees() {
+        let root = std::env::temp_dir().join(format!("ideuh-orphan-{}", uuid::Uuid::new_v4()));
+        let wt = root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1");
+        std::fs::create_dir_all(&wt).unwrap();
+        let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
+        let wt = crate::platform::Canonicalize::canonical(wt.as_path()).unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', '', '', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        #[cfg(unix)]
+        let mut agent = std::process::Command::new("sleep");
+        #[cfg(unix)]
+        agent.arg("60");
+        #[cfg(windows)]
+        let mut agent = crate::platform::sh();
+        #[cfg(windows)]
+        agent.args(["-c", "sleep 60"]);
+        agent.current_dir(&wt);
+        let mut agent = crate::platform::new_group(&mut agent).spawn().unwrap();
+        let spec = serde_json::to_string(&node("t1", &[]).task).unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, pid) VALUES (?1, 't1', 0, ?2, 'running', ?3)",
+            params![id, spec, agent.id()],
+        )
+        .unwrap();
+        kill_orphans(&root, &db, id).unwrap();
+        let t0 = Instant::now();
+        while agent.try_wait().unwrap().is_none() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(agent.try_wait().unwrap().is_some());
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
