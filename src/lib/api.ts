@@ -512,7 +512,7 @@ export interface ReviewSummary {
   current: boolean;
 }
 
-export type Severity = "blocker" | "major" | "minor";
+export type Severity = "blocker" | "major" | "minor" | "external";
 
 export interface Finding {
   severity: Severity;

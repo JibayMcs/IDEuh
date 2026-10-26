@@ -9,6 +9,8 @@ import { runOf } from "../../lib/tasks";
 import { openRunReview } from "../RunReview";
 
 const SEVERITY = { blocker: "BLOQUANT", major: "MAJEUR", minor: "mineur" } as const;
+const severityLabel = (s: keyof typeof SEVERITY | "external") =>
+  s === "external" ? t("orchestrator.fix.external") : SEVERITY[s];
 
 /** Points de la relecture : corriger, écarter (avec une raison) ou laisser. */
 function Findings(props: {
@@ -24,7 +26,7 @@ function Findings(props: {
         {(f, i) => (
           <div class="node-finding" classList={{ [`sev-${f.severity}`]: true, off: props.choices[i()] !== "fix" }}>
             <div class="node-finding-head">
-              <span class={`finding-sev sev-${f.severity}`}>{SEVERITY[f.severity]}</span>
+              <span class={`finding-sev sev-${f.severity}`}>{severityLabel(f.severity)}</span>
               <span class="node-finding-title">{f.title}</span>
               <select
                 value={props.choices[i()]}
@@ -153,7 +155,7 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
             onClick={fix}
           >
             {mode() === "rerun"
-              ? t("orchestrator.fix.rerun")
+              ? t(kind() === "review" ? "orchestrator.fix.validate" : "orchestrator.fix.rerun")
               : kind() === "review"
                 ? t("orchestrator.fix.fixCount", { count: request().findings.length })
                 : t("orchestrator.fix.fix")}
