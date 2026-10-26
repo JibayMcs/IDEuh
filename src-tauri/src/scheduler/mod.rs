@@ -111,6 +111,23 @@ struct Changed {
     graph_id: i64,
 }
 
+/// Change l'état d'un nœud et le journalise : le même chemin pour le scheduler, le MCP et
+/// l'interface (la notification du changement reste à l'appelant).
+pub(crate) fn set_state(
+    db: &Connection,
+    graph: i64,
+    node: &str,
+    state: NodeState,
+    message: Option<&str>,
+) -> Result<()> {
+    db.execute(
+        "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+        params![state, message, graph, node],
+    )
+    .map_err(sql)?;
+    log_event(db, graph, Some(node), state.as_str(), message.unwrap_or(""))
+}
+
 /// Prévient l'interface qu'un graphe a changé (elle le recharge).
 pub(crate) fn emit_changed(app: &AppHandle, root: &Path, id: i64) {
     crate::tabs::emit_project(app, root, "graph:changed", Changed { graph_id: id });
@@ -188,13 +205,7 @@ impl Ctx {
     }
 
     fn set(&self, node: &str, state: NodeState, message: Option<&str>) -> Result<()> {
-        let db = self.db()?;
-        db.execute(
-            "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
-            params![state, message, self.graph, node],
-        )
-        .map_err(sql)?;
-        log_event(&db, self.graph, Some(node), state.as_str(), message.unwrap_or(""))?;
+        set_state(&self.db()?, self.graph, node, state, message)?;
         self.changed();
         Ok(())
     }

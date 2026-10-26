@@ -329,9 +329,25 @@ const USAGE_MARKERS: [&str; 4] = [
     "npm ERR! Missing script",
 ];
 
-/// Erreur d'usage d'une commande de vérification (cargo, npm…).
+/// Nombre de premières lignes non vides où une erreur d'usage doit apparaître pour compter.
+const USAGE_HEAD_LINES: usize = 5;
+
+/// Résumé de tests d'un lanceur connu : des tests ont tourné, l'échec vient du code.
+fn has_test_summary(output: &str) -> bool {
+    ["test result:", "Tests  ", "Test Files", "passed", "failed"]
+        .iter()
+        .any(|m| output.contains(m))
+}
+
+/// Erreur d'usage d'une commande de vérification (cargo, npm…) : seulement en tête de sortie
+/// (une suite de tests peut citer ces messages) et sans résumé de tests.
 pub fn command_usage_error(output: &str) -> bool {
-    USAGE_MARKERS.iter().any(|m| output.contains(m))
+    !has_test_summary(output)
+        && output
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(USAGE_HEAD_LINES)
+            .any(|l| USAGE_MARKERS.iter().any(|m| l.contains(m)))
 }
 
 /// Sortie typique d'un outil cassé plutôt que d'un code en échec : cache de compilation qui
@@ -346,10 +362,12 @@ pub fn env_failure_output(output: &str) -> bool {
 /// Ligne de la sortie qui trahit l'échec d'environnement : pour le message à l'utilisateur et
 /// pour reconnaître le même échec d'un nœud à l'autre.
 pub fn env_failure_line(output: &str) -> Option<&str> {
-    output
-        .lines()
-        .map(str::trim)
-        .find(|l| ENV_MARKERS.iter().chain(&USAGE_MARKERS).any(|m| l.contains(m)) || l.contains("MODULE_NOT_FOUND"))
+    let usage = command_usage_error(output);
+    output.lines().map(str::trim).find(|l| {
+        ENV_MARKERS.iter().any(|m| l.contains(m))
+            || l.contains("MODULE_NOT_FOUND")
+            || (usage && USAGE_MARKERS.iter().any(|m| l.contains(m)))
+    })
 }
 
 /// Codes de sortie du shell pour une commande introuvable (127) ou non exécutable (126).
@@ -637,6 +655,16 @@ mod tests {
             assert!(env_failure_output(out), "{out}");
         }
         assert!(!command_usage_error("assertion failed: unexpected argument"));
+        // Un test en échec qui cite l'erreur n'est pas une erreur d'environnement.
+        let cited = "running 1 test\ntest cli::bad_arg ... FAILED\n\nfailures:\n  error: unexpected argument 'x' found\n\ntest result: FAILED. 0 passed; 1 failed";
+        assert!(!command_usage_error(cited));
+        assert!(!env_failure_output(cited));
+        assert_eq!(env_failure_line(cited), None);
+        // Loin de la tête de sortie : pas retenue non plus.
+        assert!(!command_usage_error(
+            "a\nb\nc\nd\ne\nerror: unexpected argument 'x' found"
+        ));
+        assert!(command_usage_error("\n\nerror: unexpected argument 'x' found"));
         assert_eq!(
             env_failure_line("Compiling x\nerror: unexpected argument 'project' found\nUsage"),
             Some("error: unexpected argument 'project' found")
