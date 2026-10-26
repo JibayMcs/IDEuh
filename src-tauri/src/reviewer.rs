@@ -56,7 +56,7 @@ pub struct Review {
 }
 
 impl Review {
-    fn count(&self, s: Severity) -> usize {
+    pub(crate) fn count(&self, s: Severity) -> usize {
         self.findings.iter().filter(|f| f.severity == s).count()
     }
     /// Approuvée : aucun point bloquant ni majeur, quel que soit le verdict annoncé.
@@ -503,7 +503,17 @@ fn parse(stdout: &str) -> Result<Review> {
 }
 
 fn repair_message(task: &TaskInfo, review: &Review, label: &str) -> Result<String> {
-    let shown = crate::tasks::save_report(task, "review", &report_text(&task.title, review))?;
+    // Les points « hors dépôt » (rendu à l'écran, machine…) ne se corrigent pas dans le code.
+    let in_repo = Review {
+        findings: review
+            .findings
+            .iter()
+            .filter(|f| f.severity != Severity::External)
+            .cloned()
+            .collect(),
+        ..review.clone()
+    };
+    let shown = crate::tasks::save_report(task, "review", &report_text(&task.title, &in_repo))?;
     Ok(format!(
         "La relecture d'IDEuh demande des corrections ({label}) : {} point(s) bloquant(s) ou majeur(s). \
          Le rapport est dans {}. Corrige ce qui est justifié (explique brièvement ce que tu écartes), \

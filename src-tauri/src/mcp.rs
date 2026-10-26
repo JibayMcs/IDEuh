@@ -912,6 +912,12 @@ fn fix_request(node: &str, findings: &[Finding], a: &Value) -> Result<(FixReques
         let reason = d["reason"]
             .as_str()
             .ok_or_else(|| Error::msg(format!("point n°{} : raison manquante", i + 1)))?;
+        if dismiss.iter().any(|(j, _)| *j == i) {
+            return Err(Error::msg(format!(
+                "point n°{} écarté deux fois : une seule raison par point",
+                i + 1
+            )));
+        }
         dismiss.push((i, reason.trim().to_string()));
     }
     if let Some((i, _)) = dismiss.iter().find(|(i, _)| fix.contains(i)) {
@@ -1611,6 +1617,29 @@ mod tests {
     }
 
     #[test]
+    fn graph_wait_since_wakes_on_integration_blocked() {
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-wait-int-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        update_nodes(&root, id, &[json!({ "id": "t1", "title": "Monter" })], &[]).unwrap();
+        open_db(&root)
+            .unwrap()
+            .execute(
+                "UPDATE graph_nodes SET state = 'integrating' WHERE graph_id = ?1 AND node_id = 't1'",
+                [id],
+            )
+            .unwrap();
+        let cursor = look(&root, id, None).unwrap().1["cursor"].as_i64().unwrap();
+        // Intégration lancée à la main qui échoue : c'est une décision nouvelle.
+        crate::scheduler::end_integration(&root, id, "t1", NodeState::Blocked, Some("conflit".into())).unwrap();
+        let (attention, next) = look(&root, id, Some(cursor)).unwrap();
+        assert!(attention, "{next}");
+        assert_eq!(next["decisions"][0]["new"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn node_fix_numbers_start_at_one() {
         let findings = vec![finding("Panique"), finding("Test manquant"), finding("Roadmap")];
         let (request, lines) = fix_request(
@@ -1646,7 +1675,12 @@ mod tests {
                 .contains("pas de relecture")
         );
         let both = json!({ "fix": [1], "dismiss": [{ "number": 1, "reason": "x" }] });
-        assert!(fix_request("Revue", &findings, &both).is_err());
+        let err = fix_request("Revue", &findings, &both).unwrap_err().to_string();
+        assert!(err.contains("à la fois corrigé et écarté"), "{err}");
+        // Le même point écarté deux fois est refusé.
+        let twice = json!({ "dismiss": [{ "number": 2, "reason": "x" }, { "number": 2, "reason": "y" }] });
+        let err = fix_request("Revue", &findings, &twice).unwrap_err().to_string();
+        assert!(err.contains("point n°2 écarté deux fois"), "{err}");
         // La relecture montre les mêmes numéros.
         let review = Review {
             verdict: "changes".into(),

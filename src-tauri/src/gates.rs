@@ -350,11 +350,17 @@ pub fn command_usage_error(output: &str) -> bool {
             .any(|l| USAGE_MARKERS.iter().any(|m| l.contains(m)))
 }
 
+/// Signature d'une machine ou d'un outil cassé, sans résumé de tests (une suite de tests en
+/// échec peut citer ces messages : l'échec vient alors du code).
+fn env_marker_error(output: &str) -> bool {
+    !has_test_summary(output) && ENV_MARKERS.iter().any(|m| output.contains(m))
+}
+
 /// Sortie typique d'un outil cassé plutôt que d'un code en échec : cache de compilation qui
 /// refuse de démarrer, module Node introuvable (npx cassé…), binaire natif manquant, limites de
 /// la machine (watches inotify, disque plein, descripteurs), commande de vérification mal écrite.
 pub fn env_failure_output(output: &str) -> bool {
-    ENV_MARKERS.iter().any(|m| output.contains(m))
+    env_marker_error(output)
         || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
         || command_usage_error(output)
 }
@@ -363,8 +369,9 @@ pub fn env_failure_output(output: &str) -> bool {
 /// pour reconnaître le même échec d'un nœud à l'autre.
 pub fn env_failure_line(output: &str) -> Option<&str> {
     let usage = command_usage_error(output);
+    let system = env_marker_error(output);
     output.lines().map(str::trim).find(|l| {
-        ENV_MARKERS.iter().any(|m| l.contains(m))
+        (system && ENV_MARKERS.iter().any(|m| l.contains(m)))
             || l.contains("MODULE_NOT_FOUND")
             || (usage && USAGE_MARKERS.iter().any(|m| l.contains(m)))
     })
@@ -641,6 +648,14 @@ mod tests {
             assert!(env_failure_output(out), "{out}");
             assert!(!command_usage_error(out), "{out}");
         }
+        // Un test en échec qui cite le message n'est pas un échec d'environnement.
+        let cited = "running 1 test\ntest disk::full ... FAILED\n\nfailures:\n  write error: No space left on device\n\ntest result: FAILED. 0 passed; 1 failed";
+        assert!(!env_failure_output(cited));
+        assert_eq!(env_failure_line(cited), None);
+        // La même ligne seule l'est.
+        let alone = "write error: No space left on device";
+        assert!(env_failure_output(alone));
+        assert_eq!(env_failure_line(alone), Some(alone));
     }
 
     #[test]
