@@ -281,6 +281,7 @@
       "dismiss": "Dismiss",
       "leave": "Leave"
     },
+    "external": "check outside the repository",
     "reasonPlaceholder": "Reason: false positive, outside the repository, already done…",
     "extraPlaceholder": "Extra instruction for the fix (optional)",
     "instructionPlaceholder": "What to fix (optional for a failed check: its report is passed on)",
@@ -289,6 +290,7 @@
     "fix": "Fix",
     "fixHint": "Adds a Fix node that starts right away; this node runs again once the fix is integrated",
     "rerun": "Dismiss and run again",
+    "validate": "Dismiss and approve the review",
     "send": "Send instruction",
     "sendHint": "The agent resumes its session with this instruction, then checks and integration start again",
     "dismissed": "Dismissed points ({count})"

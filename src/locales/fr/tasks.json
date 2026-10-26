@@ -114,7 +114,8 @@
     "severity": {
       "blocker": "bloquant",
       "major": "majeur",
-      "minor": "mineur"
+      "minor": "mineur",
+      "external": "hors dépôt"
     }
   },
   "run": {

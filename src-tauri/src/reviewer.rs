@@ -30,6 +30,8 @@ pub enum Severity {
     Blocker,
     Major,
     Minor,
+    /// À vérifier hors du dépôt (à l'écran, autre plateforme, outil externe) : ne bloque rien.
+    External,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +76,7 @@ const SCHEMA: &str = r#"{
       "items": {
         "type": "object",
         "properties": {
-          "severity": { "type": "string", "enum": ["blocker", "major", "minor"] },
+          "severity": { "type": "string", "enum": ["blocker", "major", "minor", "external"] },
           "file": { "type": "string" },
           "line": { "type": "integer" },
           "title": { "type": "string" },
@@ -96,6 +98,7 @@ pub struct ReviewSummary {
     pub blockers: usize,
     pub majors: usize,
     pub minors: usize,
+    pub externals: usize,
     /// Le worktree n'a pas bougé depuis la revue.
     pub current: bool,
 }
@@ -134,6 +137,7 @@ pub fn summary(db: &Connection, task_id: &str, print: Option<&str>) -> Option<Re
         blockers: s.review.count(Severity::Blocker),
         majors: s.review.count(Severity::Major),
         minors: s.review.count(Severity::Minor),
+        externals: s.review.count(Severity::External),
         current: print.is_some_and(|p| p == s.fingerprint),
     })
 }
@@ -204,8 +208,13 @@ Cherche ce qui compte : bugs, régressions, API ou comportements cassés, cas li
 failles de sécurité, tests manquants pour du code nouveau ou modifié, écarts avec la consigne ou \
 avec les règles du projet. Ignore le style et les préférences personnelles. Chaque point cite un \
 fichier (chemin relatif) et, si possible, une ligne. Sévérité : blocker (ne doit pas être intégré), \
-major (à corriger avant intégration), minor (amélioration facultative). Verdict « approve » s'il n'y \
-a ni blocker ni major, sinon « changes ». Résumé en deux ou trois phrases, en français.
+major (à corriger avant intégration), minor (amélioration facultative), external (à vérifier hors du \
+dépôt). Verdict « approve » s'il n'y a ni blocker ni major, sinon « changes ». Résumé en deux ou trois \
+phrases, en français.
+
+Ce qui ne se tranche qu'à l'écran, sur une autre plateforme ou dans le comportement d'un outil \
+externe ne se déduit pas du dépôt : ne le classe jamais en blocker ni en major, même en cas de \
+doute. Relève-le en sévérité external (il ne bloque rien, l'utilisateur le vérifie lui-même).
 
 Tu ne juges que ce qui est dans le dépôt. Ce que la consigne demande hors du dépôt (notes, \
 documents ou outils externes, déploiement, comptes, réglages d'un service) ne peut pas apparaître \
@@ -410,6 +419,7 @@ pub fn report_text(title: &str, review: &Review) -> String {
             Severity::Blocker => "BLOQUANT",
             Severity::Major => "MAJEUR",
             Severity::Minor => "mineur",
+            Severity::External => "HORS DÉPÔT",
         };
         let at = f.line.map_or(f.file.clone(), |l| format!("{}:{l}", f.file));
         out += &format!("\n## [{sev}] {} ({at})\n\n{}\n", f.title, f.detail);
@@ -457,6 +467,7 @@ pub fn parse_report(text: &str) -> Option<Review> {
         let severity = match sev {
             "BLOQUANT" => Severity::Blocker,
             "MAJEUR" => Severity::Major,
+            "HORS DÉPÔT" => Severity::External,
             _ => Severity::Minor,
         };
         // « titre (fichier:ligne) » : le dernier groupe entre parenthèses (équilibrées, un
@@ -477,7 +488,9 @@ pub fn parse_report(text: &str) -> Option<Review> {
             detail: detail.trim().to_string(),
         });
     }
-    let approved = findings.iter().all(|f| f.severity == Severity::Minor);
+    let approved = findings
+        .iter()
+        .all(|f| matches!(f.severity, Severity::Minor | Severity::External));
     Some(Review {
         verdict: if approved { "approve" } else { "changes" }.into(),
         summary,
@@ -588,6 +601,23 @@ mod tests {
         assert!(!parse(out).unwrap().approved());
         let err = parse(r#"{"is_error":true,"result":"quota atteint"}"#).unwrap_err();
         assert!(err.to_string().contains("quota atteint"));
+    }
+
+    #[test]
+    fn external_points_do_not_block() {
+        let out = r#"{"is_error":false,"structured_output":{"verdict":"changes","summary":"s",
+            "findings":[{"severity":"external","file":"ui.tsx","title":"Rendu à l'écran","detail":"d"}]}}"#;
+        let r = parse(out).unwrap();
+        assert_eq!(r.findings[0].severity, Severity::External);
+        assert!(r.approved());
+        assert!(SCHEMA.contains("\"external\""));
+        assert!(prompt_for("b", "t", "c", "", false, "", "").contains("external"));
+        // Le rapport relu garde la catégorie.
+        let text = report_text("T", &r);
+        assert!(text.contains("[HORS DÉPÔT]"));
+        let back = parse_report(&text).unwrap();
+        assert_eq!(back.findings[0].severity, Severity::External);
+        assert!(back.approved());
     }
 
     #[test]

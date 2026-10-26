@@ -281,6 +281,7 @@
       "dismiss": "Écarter",
       "leave": "Laisser"
     },
+    "external": "à vérifier hors du dépôt",
     "reasonPlaceholder": "Raison : faux positif, hors du dépôt, déjà fait…",
     "extraPlaceholder": "Consigne supplémentaire pour la correction (facultatif)",
     "instructionPlaceholder": "Ce qu'il faut corriger (facultatif pour une vérification en échec : son rapport est transmis)",
@@ -289,6 +290,7 @@
     "fix": "Corriger",
     "fixHint": "Ajoute un nœud Correction qui part tout de suite ; ce nœud se relancera une fois la correction intégrée",
     "rerun": "Écarter et relancer",
+    "validate": "Écarter et valider la relecture",
     "send": "Envoyer la consigne",
     "sendHint": "L'agent reprend sa session avec cette consigne, puis vérifications et intégration repartent",
     "dismissed": "Points écartés ({count})"

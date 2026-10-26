@@ -436,7 +436,7 @@ export async function reviewTask(task: TaskInfo, opts: { auto?: boolean; repair?
   try {
     const out = await api.taskReview(root, task.id, { auto: !!opts.auto, repair: !!opts.repair });
     if (out.skipped || !out.review) return;
-    const points = out.review.findings.filter((f) => f.severity !== "minor").length;
+    const points = out.review.findings.filter((f) => f.severity !== "minor" && f.severity !== "external").length;
     if (out.approved) {
       notify(t("tasks.review.approved", { title: task.title, count: out.review.findings.length }), "info");
     } else if (out.repair) {
