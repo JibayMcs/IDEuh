@@ -220,8 +220,26 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
 fn run_commits(run: &crate::integration::RunInfo) -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
     let mut previous = run.base_sha.clone();
-    for item in &run.items {
-        let (crate::integration::ItemStatus::Integrated, Some(sha)) = (item.status, &item.sha) else {
+    // L'ordre des éléments du run n'est pas celui de l'intégration : on suit les commits de la branche.
+    let order: Vec<String> = crate::git_cli::git(
+        Path::new(&run.worktree),
+        &["rev-list", "--reverse", &format!("{}..HEAD", run.base_sha)],
+        crate::git_cli::LOCAL_TIMEOUT,
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(|l| l.trim().to_string())
+    .collect();
+    let position = |sha: &str| order.iter().position(|h| h.starts_with(sha));
+    let mut integrated: Vec<(usize, &crate::integration::RunItem)> = run
+        .items
+        .iter()
+        .filter(|i| i.status == crate::integration::ItemStatus::Integrated)
+        .filter_map(|i| Some((position(i.sha.as_deref().filter(|s| !s.is_empty())?)?, i)))
+        .collect();
+    integrated.sort_by_key(|(pos, _)| *pos);
+    for (_, item) in integrated {
+        let Some(sha) = &item.sha else {
             continue;
         };
         let range = format!("{previous}..{sha}");
@@ -276,7 +294,8 @@ pub(super) fn node_overview(graph: &Graph, commits: &HashMap<String, Vec<String>
                             title: format!("Nœud intégré sans commit : {}", n.title),
                             detail: format!(
                                 "Le nœud agent « {} » est marqué intégré mais aucun commit du run ne lui correspond : \
-                                 son travail n'est pas dans le run.",
+                                 son travail n'est peut-être pas dans le run. Vérifiez qu'il y est ; sinon refaites le \
+                                 nœud avec Repartir de zéro. S'il n'avait rien à changer, écartez ce point.",
                                 n.title
                             ),
                         });

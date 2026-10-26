@@ -282,6 +282,14 @@ pub(super) fn cancel_climb(db: &rusqlite::Connection, graph: &Graph, relay: &Gra
     )
     .map_err(sql)?;
     log_event(db, graph.id, Some(&climb.from), "cancel_climb", "montée annulée")?;
+    // Le nœud précédent attend de nouveau une décision : événement « blocked », comme graft.
+    log_event(
+        db,
+        graph.id,
+        Some(&climb.from),
+        "blocked",
+        "montée annulée : en attente de votre décision",
+    )?;
     Ok(())
 }
 

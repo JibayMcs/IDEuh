@@ -509,6 +509,7 @@ export interface ReviewSummary {
   blockers: number;
   majors: number;
   minors: number;
+  externals: number;
   current: boolean;
 }
 
