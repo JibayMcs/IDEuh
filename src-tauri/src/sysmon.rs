@@ -250,7 +250,7 @@ static SPACE: Mutex<Option<std::collections::HashMap<PathBuf, SpaceEntry>>> = Mu
 
 fn compute_space(root: &Path) -> IdeuhSpace {
     let mut seen = std::collections::HashSet::new();
-    let worktrees = dir_size(&root.join(crate::tasks::WORKTREES_DIR), &mut seen);
+    let worktrees = dir_size(&crate::tasks::worktrees_dir(root), &mut seen);
     let state = dir_size(&root.join(crate::tasks::STATE_DIR), &mut seen);
     IdeuhSpace { worktrees, state }
 }
@@ -549,7 +549,7 @@ fn node_dirs(root: &Path) -> Vec<NodeDir> {
         .filter_map(|(graph, node, slug, spec, graph_title)| {
             let spec = serde_json::from_str::<serde_json::Value>(&spec).ok()?;
             let dir = match slug {
-                Some(s) if spec["kind"] == "agent" => root.join(crate::tasks::WORKTREES_DIR).join(s),
+                Some(s) if spec["kind"] == "agent" => crate::tasks::worktree_path(root, s),
                 _ => runs.get(spec["repo"].as_str().unwrap_or_default())?.clone(),
             };
             let title = spec["title"].as_str().unwrap_or_default().to_string();
@@ -672,8 +672,8 @@ mod tests {
             cwd: Some(PathBuf::from(cwd)),
         };
         let procs = [
-            p(1, "/r/.agent-worktrees/a/src", 50.0),
-            p(2, "/r/.agent-worktrees/a", 150.0),
+            p(1, "/r/.ideuh/worktrees/a/src", 50.0),
+            p(2, "/r/.ideuh/worktrees/a", 150.0),
             p(3, "/r", 10.0),
         ];
         let dir = |root: &str, path: &str, node: &str| NodeDir {
@@ -689,11 +689,11 @@ mod tests {
             procs[0].clone(),
             procs[1].clone(),
             procs[2].clone(),
-            p(4, "/q/.agent-worktrees/b", 30.0),
+            p(4, "/q/.ideuh/worktrees/b", 30.0),
         ];
         let dirs = [
-            dir("/r", "/r/.agent-worktrees/a", "t1"),
-            dir("/q", "/q/.agent-worktrees/b", "t1"),
+            dir("/r", "/r/.ideuh/worktrees/a", "t1"),
+            dir("/q", "/q/.ideuh/worktrees/b", "t1"),
         ];
         let u = node_usage(&procs, &dirs);
         assert_eq!(u.len(), 2);

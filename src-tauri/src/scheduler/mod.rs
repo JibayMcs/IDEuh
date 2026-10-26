@@ -87,11 +87,25 @@ pub(crate) fn running_graphs(root: &Path) -> Vec<String> {
         .collect();
     let Ok(db) = open_db(root) else { return vec![] };
     ids.iter()
-        .filter_map(|id| {
+        .map(|id| {
             db.query_row("SELECT title FROM graphs WHERE id = ?1", [id], |r| r.get(0))
-                .ok()
+                .unwrap_or_else(|_| format!("graphe {id}"))
         })
         .collect()
+}
+
+/// Test : un graphe « tourne » dans ce projet tant que le garde vit.
+#[cfg(test)]
+pub(crate) fn test_running(root: &Path) -> impl Drop + use<> {
+    const ID: i64 = 987_654;
+    runner(root, ID).scheduling.store(true, Ordering::SeqCst);
+    struct Running(PathBuf);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNERS.lock().unwrap().remove(&(self.0.clone(), ID));
+        }
+    }
+    Running(root.to_path_buf())
 }
 
 /// Libère l'exécution quand plus rien ne tourne.
@@ -542,8 +556,27 @@ fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
+    // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
+    // avant que des agents n'y travaillent.
+    // Le verrou de migration est tenu jusqu'à l'enregistrement de l'exécution : pas de
+    // déplacement entre le contrôle des graphes actifs et le départ de celui-ci. Une migration
+    // incomplète n'empêche pas le lancement : les éléments restent là où ils sont.
+    let migration = crate::tasks::migrate::lock();
+    let report = crate::tasks::migrate::migrate_held(root, &migration)?;
+    report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
+    if let Some(warning) = report.warning() {
+        log_event(&db, id, None, "warning", &warning)?;
+        if let Some(app) = &app {
+            crate::alerts::alert(
+                app,
+                AlertKind::Action,
+                &format!("IDEuh : migration vers .ideuh/ ({})", graph.title),
+                &warning,
+            );
+        }
+    }
     if matches!(
         graph.status,
         GraphStatus::Done | GraphStatus::Cancelled | GraphStatus::Deleted
@@ -603,7 +636,9 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     }
     runner.stop.store(false, Ordering::SeqCst);
     runner.cancelled.store(false, Ordering::SeqCst);
-    if runner.scheduling.swap(true, Ordering::SeqCst) {
+    let already = runner.scheduling.swap(true, Ordering::SeqCst);
+    drop(migration);
+    if already {
         return Ok(());
     }
     let ctx = Ctx {
@@ -1004,10 +1039,11 @@ fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(sql)?;
-    let worktrees = root.join(crate::tasks::WORKTREES_DIR);
+    // Ancien dossier compris : la migration y laisse un worktree où un processus travaille encore.
+    let worktrees = crate::tasks::worktree_dirs(root);
     for pid in pids {
         let cwd = crate::platform::proc_cwd(pid);
-        if cwd.is_some_and(|c| c.starts_with(&worktrees)) {
+        if cwd.is_some_and(|c| worktrees.iter().any(|w| c.starts_with(w))) {
             crate::platform::terminate(pid);
         }
     }
@@ -1454,6 +1490,32 @@ mod tests {
             instruction: None,
             since: None,
         }
+    }
+
+    /// Une migration incomplète n'empêche pas le lancement : la suite du lancement est atteinte
+    /// (ici le refus d'un graphe terminé) et l'avertissement est dans le journal du graphe.
+    #[test]
+    fn start_is_not_blocked_by_partial_migration() {
+        let root = std::env::temp_dir().join(format!("ideuh-start-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::create_dir_all(root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1")).unwrap();
+        std::fs::create_dir_all(root.join(crate::tasks::WORKTREES_DIR).join("t1")).unwrap();
+        let id = crate::orchestrator::create_graph(&root, "g", "", &[]).unwrap().graph.id;
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Done, None).unwrap();
+        let err = start(None, &root, id, &Settings::default()).unwrap_err().to_string();
+        assert!(err.contains("terminé"), "{err}");
+        let warning: String = db
+            .query_row(
+                "SELECT text FROM graph_events WHERE graph_id = ?1 AND kind = 'warning'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(warning.contains("t1") && warning.contains("existe déjà"), "{warning}");
+        assert!(root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2004,7 +2066,7 @@ mod tests {
     #[test]
     fn recovers_after_crash() {
         let root = std::env::temp_dir().join(format!("ideuh-crash-{}", uuid::Uuid::new_v4()));
-        let wt = root.join(crate::tasks::WORKTREES_DIR).join("t1");
+        let wt = crate::tasks::worktrees_dir(&root).join("t1");
         std::fs::create_dir_all(&wt).unwrap();
         let db = open_db(&root).unwrap();
         db.execute(
@@ -2057,6 +2119,47 @@ mod tests {
             .unwrap();
         assert_eq!(pid, None);
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Un agent resté dans l'ancien dossier des worktrees (migration reportée) est arrêté aussi.
+    #[test]
+    fn kill_orphans_in_legacy_worktrees() {
+        let root = std::env::temp_dir().join(format!("ideuh-orphan-{}", uuid::Uuid::new_v4()));
+        let wt = root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1");
+        std::fs::create_dir_all(&wt).unwrap();
+        let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
+        let wt = crate::platform::Canonicalize::canonical(wt.as_path()).unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', '', '', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        #[cfg(unix)]
+        let mut agent = std::process::Command::new("sleep");
+        #[cfg(unix)]
+        agent.arg("60");
+        #[cfg(windows)]
+        let mut agent = crate::platform::sh();
+        #[cfg(windows)]
+        agent.args(["-c", "sleep 60"]);
+        agent.current_dir(&wt);
+        let mut agent = crate::platform::new_group(&mut agent).spawn().unwrap();
+        let spec = serde_json::to_string(&node("t1", &[]).task).unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, pid) VALUES (?1, 't1', 0, ?2, 'running', ?3)",
+            params![id, spec, agent.id()],
+        )
+        .unwrap();
+        kill_orphans(&root, &db, id).unwrap();
+        let t0 = Instant::now();
+        while agent.try_wait().unwrap().is_none() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(agent.try_wait().unwrap().is_some());
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{WORKTREES_DIR, WorktreeVars, open_db, sql};
+use super::{WorktreeVars, open_db, sql, worktree_path};
 use crate::error::Result;
 use crate::gates::{self, Gate, GateResult};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
@@ -158,7 +158,7 @@ pub(crate) fn reference(
         .map(|main| main.join(&sub))
         .unwrap_or_else(|| root.to_path_buf());
     let short: String = sha.chars().take(10).collect();
-    let wt = root.join(WORKTREES_DIR).join(format!(".baseline-{short}"));
+    let wt = worktree_path(root, format!(".baseline-{short}"));
     if wt.exists() {
         let _ = git(
             &workdir,
@@ -306,7 +306,7 @@ mod tests {
         assert!(stored(&open_db(&root).unwrap(), &sha, &gate).unwrap().is_some());
         assert!(
             !root
-                .join(WORKTREES_DIR)
+                .join(super::super::WORKTREES_DIR)
                 .join(format!(".baseline-{}", &sha[..10]))
                 .exists()
         );

@@ -1,13 +1,13 @@
 //! Tâches parallèles (palier 1 de l'orchestrateur) : une tâche réunit une branche
-//! `agent/<slug>`, un worktree `.agent-worktrees/<slug>`, une session Claude et son environnement.
+//! `agent/<slug>`, un worktree `.ideuh/worktrees/<slug>`, une session Claude et son environnement.
 //! Plusieurs Claude travaillent ainsi en même temps sans jamais partager de dossier de
 //! travail (index Git, fichiers générés, verrous de dépendances…).
 //!
 //! Palier 2 : vérification par les gates (gates.rs) dans le worktree, et boucle de
 //! réparation (rapport transmis à l'agent, tentatives limitées, puis décision humaine).
 //!
-//! État persisté dans `.ideuh/ideuh.db` (SQLite). `.agent-worktrees/` est exclu de Git ;
-//! `.ideuh/` porte son propre `.gitignore` qui ne garde que `gates.toml` (versionnable).
+//! État persisté dans `.ideuh/ideuh.db` (SQLite). les worktrees et les conversations
+//! y vivent aussi. `.ideuh/` porte son propre `.gitignore` qui ne garde que les réglages partagés.
 //!
 //! Ce module : modèle, base de données, liste et état des tâches. Création, fusion et
 //! suppression dans worktree.rs, vérification dans verify.rs, session Claude dans session.rs.
@@ -25,8 +25,47 @@ use crate::guard;
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
 
-/// Dossier des worktrees des agents, à la racine du projet.
-pub const WORKTREES_DIR: &str = ".agent-worktrees";
+/// Dossier des worktrees des agents, relatif à la racine du projet (dans `.ideuh/`, donc
+/// ignoré par Git d'office). Contient aussi le dossier de build partagé et les copies de run.
+pub const WORKTREES_DIR: &str = ".ideuh/worktrees";
+/// Conversations de l'IDE (index des sessions), relatif à la racine du projet.
+pub const CONVERSATIONS_DIR: &str = ".ideuh/conversations";
+/// Anciens emplacements (avant `.ideuh/`), déplacés par [`migrate`].
+pub(crate) const LEGACY_WORKTREES_DIR: &str = ".agent-worktrees";
+pub(crate) const LEGACY_CONVERSATIONS_DIR: &str = ".conversations";
+
+/// Dossier des worktrees des agents d'un projet.
+pub fn worktrees_dir(root: &Path) -> PathBuf {
+    root.join(WORKTREES_DIR)
+}
+
+/// Dossiers de worktrees qui existent : le nouveau, puis l'ancien tant que la migration y a
+/// laissé quelque chose (un processus y travaillait encore).
+pub fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![worktrees_dir(root)];
+    let old = root.join(LEGACY_WORKTREES_DIR);
+    if old.exists() {
+        dirs.push(old);
+    }
+    dirs
+}
+
+/// Dossier d'un worktree (tâche, copie de run) par son nom. Un élément que la migration vers
+/// `.ideuh/` n'a pas pu déplacer reste à l'ancien emplacement, qui prime tant qu'il existe
+/// (un nouveau nom ne peut pas le recouvrir : `unique_slug` regarde les deux).
+pub fn worktree_path(root: &Path, name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
+    let old = root.join(LEGACY_WORKTREES_DIR).join(name.as_ref());
+    if old.exists() {
+        old
+    } else {
+        worktrees_dir(root).join(name.as_ref())
+    }
+}
+
+/// Dossier des conversations d'un projet.
+pub fn conversations_dir(root: &Path) -> PathBuf {
+    root.join(CONVERSATIONS_DIR)
+}
 
 /// Journal de suivi en direct des vérifications (sortie des gates, étapes) : `key` vaut
 /// `task-<id>` pour une tâche, `<graphe>-<nœud>` pour un nœud sans tâche.
@@ -36,8 +75,11 @@ pub fn live_log(root: &Path, key: &str) -> PathBuf {
 /// Dossier d'état d'IDEuh dans le projet (base SQLite, gates…).
 pub const STATE_DIR: &str = ".ideuh";
 const BRANCH_PREFIX: &str = "agent/";
-/// Rapports de vérification lus par l'agent, dans son worktree (exclus de Git).
-pub(crate) const REPORTS_DIR: &str = ".ideuh-reports";
+/// Rapports de vérification lus par l'agent, dans son worktree (sous `.ideuh/`, couvert par
+/// la liste blanche de `.ideuh/.gitignore`).
+pub(crate) const REPORTS_DIR: &str = ".ideuh/reports";
+/// Ancien dossier des rapports, à la racine des worktrees (retiré de `.git/info/exclude`).
+pub(crate) const LEGACY_REPORTS_DIR: &str = ".ideuh-reports";
 
 /// Niveau d'autonomie de la session Claude d'une tâche.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,6 +196,7 @@ pub struct GraphLink {
 pub(crate) mod baseline;
 #[cfg(test)]
 mod merge_tests;
+pub(crate) mod migrate;
 pub(crate) mod session;
 pub(crate) mod setup;
 pub(crate) mod storage;
@@ -373,9 +416,6 @@ const MIGRATIONS: [&str; 12] = [
 
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
-    crate::git::exclude_locally(root, WORKTREES_DIR)?;
-    // Rapports écrits dans les worktrees (exclusion partagée par tous les worktrees).
-    crate::git::exclude_locally(root, REPORTS_DIR)?;
     let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
         .map_err(sql)?;
@@ -487,7 +527,7 @@ fn task_info(
     listed: Option<&Repository>,
 ) -> TaskInfo {
     let cached = listed.is_some();
-    let worktree = root.join(WORKTREES_DIR).join(&row.slug);
+    let worktree = worktree_path(root, &row.slug);
     // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
     // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
     let cwd = if sub.as_os_str().is_empty() {
@@ -584,7 +624,7 @@ pub async fn task_files(root: String, id: String, app: AppHandle) -> Result<Vec<
 pub fn files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
     let db = open_db(root)?;
     let row = find(&db, id)?;
-    changed_files(&root.join(WORKTREES_DIR).join(&row.slug), &row.base_sha)
+    changed_files(&worktree_path(root, &row.slug), &row.base_sha)
 }
 
 /// Fichiers d'un worktree modifiés depuis une révision (commits et travail en cours).
@@ -785,7 +825,7 @@ mod tests {
         assert!(!out.passed && !out.skipped && out.attempts == 1);
         let msg = out.repair.unwrap();
         assert!(
-            msg.contains("tentative 1/3") && msg.contains(".ideuh-reports/gates-"),
+            msg.contains("tentative 1/3") && msg.contains(".ideuh/reports/gates-"),
             "{msg}"
         );
         // Le rapport est dans le worktree mais hors de Git.

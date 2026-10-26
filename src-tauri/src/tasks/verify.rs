@@ -445,11 +445,12 @@ pub(crate) fn set_attempts(db: &Connection, id: &str, attempts: u32, needs_human
 }
 
 /// Environnement des gates : cache de compilation Rust partagé s'il est disponible.
-/// Écrit un rapport (`gates`, `review`…) dans le worktree, hors Git, et renvoie son chemin
+/// Écrit un rapport (`gates`, `review`…) dans le worktree, sous `.ideuh/` (hors Git), et renvoie son chemin
 /// tel que l'agent le voit (relatif au dossier de sa session quand c'est possible).
 pub(crate) fn save_report(task: &TaskInfo, kind: &str, content: &str) -> Result<PathBuf> {
     let worktree = Path::new(&task.worktree);
-    crate::git::exclude_locally(worktree, REPORTS_DIR)?;
+    // `.ideuh/.gitignore` du worktree (liste blanche) couvre le dossier des rapports.
+    super::ensure_state_dir(worktree)?;
     let dir = worktree.join(REPORTS_DIR);
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{kind}-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));

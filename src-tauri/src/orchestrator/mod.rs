@@ -213,13 +213,19 @@ pub fn resolve_read_only(path: &str, root: &Path) -> std::result::Result<PathBuf
 /// Lien du dossier canonique `dir` avec le projet `root` (racine du dépôt, dossier des
 /// worktrees, worktree d'une tâche, dossier de build partagé), ou rien s'il en est séparé.
 fn inside_project(dir: &Path, root: &Path) -> Option<String> {
-    use crate::tasks::{WORKTREES_DIR, storage::SHARED_TARGET};
+    use crate::tasks::storage::SHARED_TARGET;
     let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
-    let worktrees = root.join(WORKTREES_DIR);
-    if let Ok(rest) = dir.strip_prefix(&worktrees) {
+    // Ancien dossier compris tant que la migration y a laissé des worktrees.
+    let found = crate::tasks::worktree_dirs(&root)
+        .into_iter()
+        .find_map(|w| dir.strip_prefix(&w).ok().map(|rest| (w, rest.to_path_buf())));
+    if let Some((worktrees, rest)) = found {
         let mut parts = rest.components();
         return Some(match (parts.next(), parts.next()) {
-            (None, _) => "est le dossier des worktrees des tâches (.agent-worktrees)".into(),
+            (None, _) => format!(
+                "est le dossier des worktrees des tâches ({})",
+                worktrees.strip_prefix(&root).unwrap_or(&worktrees).slash()
+            ),
             (Some(first), deeper) => {
                 let what = if first.as_os_str() == SHARED_TARGET {
                     "le dossier de build partagé"

@@ -202,10 +202,9 @@ fn head_content(root: &Path, path: &Path) -> Result<Option<FileContent>> {
     Ok(Some(decode_text(blob.content().to_vec())))
 }
 
-/// Exclut un dossier du projet de Git sans toucher aux fichiers versionnés : ligne ajoutée
-/// une seule fois à `.git/info/exclude` (locale au clone).
-pub fn exclude_locally(root: &Path, dir: &str) -> Result<()> {
-    use std::io::Write;
+/// Retire de `.git/info/exclude` la ligne `/<dir>/` ajoutée jadis par IDEuh (et son commentaire
+/// « Ajouté par IDEuh » juste au-dessus), sans toucher aux autres.
+pub fn unexclude_locally(root: &Path, dir: &str) -> Result<()> {
     let Ok(repo) = Repository::discover(root) else {
         return Ok(());
     };
@@ -217,19 +216,30 @@ pub fn exclude_locally(root: &Path, dir: &str) -> Result<()> {
         .strip_prefix(workdir.canonical()?)
         .map(|p| p.join(dir))
         .unwrap_or_else(|_| std::path::PathBuf::from(dir));
-    // `dossier/` : libgit2 n'applique ce motif qu'aux chemins finissant par `/`.
-    if repo.is_path_ignored(rel.join("")).unwrap_or(false) {
+    let line = format!("/{}/", rel.to_string_lossy());
+    let exclude = repo.commondir().join("info").join("exclude");
+    let Ok(text) = std::fs::read_to_string(&exclude) else {
+        return Ok(());
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    if !lines.contains(&line.as_str()) {
         return Ok(());
     }
-    let exclude = repo.commondir().join("info").join("exclude");
-    std::fs::create_dir_all(exclude.parent().unwrap())?;
-    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&exclude)?;
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        writeln!(f)?;
+    let mut kept: Vec<&str> = Vec::new();
+    for l in lines {
+        if l == line {
+            if kept.last() == Some(&"# Ajouté par IDEuh") {
+                kept.pop();
+            }
+            continue;
+        }
+        kept.push(l);
     }
-    writeln!(f, "# Ajouté par IDEuh")?;
-    writeln!(f, "/{}/", rel.to_string_lossy())?;
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    std::fs::write(&exclude, out)?;
     Ok(())
 }
 

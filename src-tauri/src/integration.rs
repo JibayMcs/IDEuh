@@ -1,6 +1,6 @@
 //! File d'intégration des tâches (palier 2) : les tâches prêtes sont fusionnées une à une
 //! dans une branche `ideuh/run-N`, extraite dans son propre worktree
-//! (`.agent-worktrees/_run-N`). Après chaque fusion, les gates tournent sur l'état intégré :
+//! (`.ideuh/worktrees/_run-N`). Après chaque fusion, les gates tournent sur l'état intégré :
 //! deux tâches correctes séparément mais incompatibles ensemble sont détectées ici. En cas de
 //! conflit ou d'échec, la branche du run revient à son état précédent ; les branches des
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
@@ -26,7 +26,7 @@ use crate::guard;
 use crate::platform::Slash;
 use crate::process::Cancel;
 use crate::settings::{ReviewMode, Settings, SettingsState};
-use crate::tasks::{TaskInfo, WORKTREES_DIR, find, info, open_db, repo_paths, sql};
+use crate::tasks::{TaskInfo, find, info, open_db, repo_paths, sql, worktrees_dir};
 
 const RUN_BRANCH: &str = "ideuh/run-";
 /// Préfixe du worktree du run : un slug de tâche ne commence jamais par `_`.
@@ -145,7 +145,7 @@ fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
     } else {
         format!("{RUN_DIR}{}-{number}", repo.replace(['/', '\\'], "-"))
     };
-    root.join(WORKTREES_DIR).join(name)
+    crate::tasks::worktree_path(root, name)
 }
 
 fn run_cwd(worktree: &Path, sub: &Path) -> PathBuf {
@@ -192,7 +192,7 @@ fn ensure_run(root: &Path, db: &Connection, repo_id: &str, workdir: &Path, sub: 
     }
     let branch = format!("{RUN_BRANCH}{number}");
     let worktree = run_worktree(root, repo_id, number);
-    std::fs::create_dir_all(root.join(WORKTREES_DIR))?;
+    std::fs::create_dir_all(worktrees_dir(root))?;
     git(
         workdir,
         &["worktree", "add", "-b", &branch, &worktree.to_string_lossy(), &base],

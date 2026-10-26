@@ -64,6 +64,21 @@ pub async fn project_open(
     if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
         eprintln!("[ideuh] aperçu des médias indisponible : {e}");
     }
+    // Anciens `.conversations/` et `.agent-worktrees/` : déplacés dans `.ideuh/` élément par
+    // élément. Ce qui ne peut pas bouger (graphe actif, processus dedans, destination déjà
+    // présente…) reste à l'ancien emplacement, où le code le retrouve, et sera retenté.
+    {
+        let root = root.clone();
+        match crate::error::blocking(move || crate::tasks::migrate::migrate(&root)).await {
+            Ok(report) => {
+                report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
+                if let Some(w) = report.warning() {
+                    eprintln!("[ideuh] {w}");
+                }
+            }
+            Err(e) => eprintln!("[ideuh] {e}"),
+        }
+    }
     conversations::init(&root)?;
     // Sans surveillance, le projet s'ouvre quand même (rafraîchissements manuels).
     let watchers = [watch_project(&app, &root), watch_claude_sessions(&app, &root)]
@@ -123,10 +138,11 @@ impl WatchRepos {
 
     /// Sous-chemin d'un worktree de tâche : (dossier de la tâche, chemin dans le worktree).
     fn task_path<'a>(&self, p: &'a Path) -> Option<(std::ffi::OsString, &'a Path)> {
-        let inner = p
-            .strip_prefix(&self.root)
-            .ok()?
+        let rel = p.strip_prefix(&self.root).ok()?;
+        // Nouveau dossier des worktrees, puis l'ancien tant que la migration y a laissé des éléments.
+        let inner = rel
             .strip_prefix(crate::tasks::WORKTREES_DIR)
+            .or_else(|_| rel.strip_prefix(crate::tasks::LEGACY_WORKTREES_DIR))
             .ok()?;
         let mut parts = inner.components();
         // Le dossier des worktrees lui-même : nom vide.
@@ -146,7 +162,7 @@ impl WatchRepos {
             rest.to_path_buf()
         };
         if !self.worktrees.contains_key(slug)
-            && let Ok(repo) = git2::Repository::open(self.root.join(crate::tasks::WORKTREES_DIR).join(slug))
+            && let Ok(repo) = git2::Repository::open(crate::tasks::worktree_path(&self.root, slug))
         {
             self.worktrees.insert(slug.to_owned(), repo);
         }
@@ -187,9 +203,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         || rest.starts_with(crate::tasks::REPORTS_DIR)
                         || repos.ignored_in_task(&slug, rest, false);
                     if !noise {
-                        crate::tasks::storage::invalidate(Some(
-                            &repo_root.join(crate::tasks::WORKTREES_DIR).join(&slug),
-                        ));
+                        crate::tasks::storage::invalidate(Some(&crate::tasks::worktree_path(&repo_root, &slug)));
                         tasks = true;
                     }
                     continue;
@@ -228,8 +242,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                         continue;
                     }
                     // Événements dans target/, node_modules/… : bruit pur pendant un build.
-                    // `.conversations` est ignoré par Git mais reste affiché dans l'arbre.
-                    if !rel.starts_with(".conversations") && repo.is_path_ignored(rel).unwrap_or(false) {
+                    if repo.is_path_ignored(rel).unwrap_or(false) {
                         continue;
                     }
                 } else if let Ok(rel) = p.strip_prefix(&repo_root)
@@ -259,6 +272,11 @@ fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + S
     let root = root.to_path_buf();
     let mut repos = WatchRepos::open(&root);
     move |dir| {
+        // `.ideuh` se parcourt pour atteindre `worktrees/` ; ses autres sous-dossiers (journaux,
+        // médias, conversations) sont ignorés comme le reste de l'état d'IDEuh.
+        if dir == root.join(crate::tasks::STATE_DIR) {
+            return false;
+        }
         if let Some((slug, rest)) = repos.task_path(dir) {
             return slug == crate::tasks::storage::SHARED_TARGET
                 || rest.starts_with(crate::tasks::REPORTS_DIR)
@@ -281,9 +299,7 @@ fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + S
                 !(name == "refs" || name == "worktrees" || name.starts_with("rebase-"))
             });
         }
-        !rel.as_os_str().is_empty()
-            && !rel.starts_with(".conversations")
-            && repo.is_path_ignored(format!("{}/", rel.display())).unwrap_or(false)
+        !rel.as_os_str().is_empty() && repo.is_path_ignored(format!("{}/", rel.display())).unwrap_or(false)
     }
 }
 
@@ -428,7 +444,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ideuh-skip-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("wiki")).unwrap();
         git2::Repository::init(&root).unwrap();
-        std::fs::write(root.join(".gitignore"), "/.agent-worktrees/\n").unwrap();
+        std::fs::create_dir_all(root.join(crate::tasks::STATE_DIR)).unwrap();
+        std::fs::write(root.join(crate::tasks::STATE_DIR).join(".gitignore"), "*\n").unwrap();
         std::fs::write(root.join("wiki/.gitignore"), "node_modules/\n").unwrap();
         let root = crate::platform::Canonicalize::canonical(root.as_path()).unwrap();
         let mut skip = skip_dir(&root, Vec::new());
@@ -441,7 +458,7 @@ mod tests {
             root.join(".git"),
             root.join(".git/refs/heads"),
             root.join(".git/worktrees/a"),
-            root.join(".conversations"),
+            root.join(crate::tasks::STATE_DIR),
             wt(""),
             wt("a"),
             wt("a/wiki/src"),
@@ -453,6 +470,8 @@ mod tests {
             root.join(".git/objects"),
             root.join("wiki/node_modules"),
             wt("a/wiki/node_modules"),
+            root.join(crate::tasks::STATE_DIR).join("logs"),
+            crate::tasks::conversations_dir(&root),
             wt(crate::tasks::storage::SHARED_TARGET),
             wt(&format!("a/{}", crate::tasks::REPORTS_DIR)),
         ] {
@@ -478,6 +497,7 @@ mod tests {
             root.join("api"),
             root.join("api/src"),
             root.join("api/.git/refs/heads"),
+            root.join(crate::tasks::STATE_DIR),
             root.join(crate::tasks::WORKTREES_DIR).join("a"),
         ] {
             assert!(!skip(&kept), "{} écarté à tort", kept.display());
@@ -486,7 +506,7 @@ mod tests {
             root.join("api/target"),
             root.join("api/.git/objects"),
             root.join("docs/node_modules"),
-            root.join(crate::tasks::STATE_DIR),
+            root.join(crate::tasks::STATE_DIR).join("logs"),
         ] {
             assert!(skip(&skipped), "{} surveillé à tort", skipped.display());
         }

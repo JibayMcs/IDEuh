@@ -65,7 +65,7 @@ fn unique_slug(db: &Connection, repo: &Repository, root: &Path, base: &str) -> R
         let taken_branch = repo
             .find_branch(&format!("{BRANCH_PREFIX}{slug}"), BranchType::Local)
             .is_ok();
-        let taken_dir = root.join(WORKTREES_DIR).join(&slug).exists();
+        let taken_dir = super::worktree_path(root, &slug).exists();
         if !taken_db && !taken_branch && !taken_dir {
             return Ok(slug);
         }
@@ -111,10 +111,6 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     }
     let repo_id = new.repo.clone().unwrap_or_default();
     let (workdir, sub) = repo_paths(root, &repo_id)?;
-    // Dépôt imbriqué : les rapports écrits dans ses worktrees y sont exclus aussi.
-    if !repo_id.is_empty() {
-        crate::git::exclude_locally(&super::repo_dir(root, &repo_id), super::REPORTS_DIR)?;
-    }
     let repo = Repository::open(&workdir)?;
     let base = new.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let base_sha = match base {
@@ -135,8 +131,8 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     let db = open_db(root)?;
     let slug = unique_slug(&db, &repo, root, &slugify(&title))?;
     let branch = format!("{BRANCH_PREFIX}{slug}");
-    let worktree = root.join(WORKTREES_DIR).join(&slug);
-    std::fs::create_dir_all(root.join(WORKTREES_DIR))?;
+    let worktree = worktrees_dir(root).join(&slug);
+    std::fs::create_dir_all(worktrees_dir(root))?;
     let wt = worktree.slash();
     git(
         &workdir,
