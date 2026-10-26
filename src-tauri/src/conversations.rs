@@ -125,8 +125,12 @@ pub struct TitleCache(Mutex<HashMap<PathBuf, CachedTitle>>);
 // Chemins
 // ---------------------------------------------------------------------------
 
+/// Index des conversations. Tant que la migration vers `.ideuh/` n'a pas déplacé l'ancien
+/// (reportée : graphe actif…), c'est lui qui est lu et mis à jour, la migration le reprendra.
 fn index_path(root: &Path) -> PathBuf {
-    crate::tasks::conversations_dir(root).join(INDEX)
+    let new = crate::tasks::conversations_dir(root).join(INDEX);
+    let old = root.join(crate::tasks::LEGACY_CONVERSATIONS_DIR).join(INDEX);
+    if !new.exists() && old.exists() { old } else { new }
 }
 
 /// Claude Code range les sessions dans `~/.claude/projects/` en remplaçant
@@ -246,16 +250,19 @@ fn load_index(root: &Path) -> Result<Index> {
 }
 
 fn save_index(root: &Path, index: &Index) -> Result<()> {
-    std::fs::create_dir_all(crate::tasks::conversations_dir(root))?;
+    let path = index_path(root);
+    let dir = path.parent().unwrap_or(root);
+    std::fs::create_dir_all(dir)?;
     // Écriture atomique : un crash pendant la sauvegarde ne doit pas corrompre l'index.
-    let tmp = crate::tasks::conversations_dir(root).join(".index.json.tmp");
+    let tmp = dir.join(".index.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(index)?)?;
-    std::fs::rename(tmp, index_path(root))?;
+    std::fs::rename(tmp, path)?;
     Ok(())
 }
 
-/// Sérialise les lecture-modification-écriture de l'index entre commandes concurrentes.
-static INDEX_LOCK: Mutex<()> = Mutex::new(());
+/// Sérialise les lecture-modification-écriture de l'index entre commandes concurrentes (et la
+/// migration, qui déplace l'ancien index).
+pub(crate) static INDEX_LOCK: Mutex<()> = Mutex::new(());
 
 fn update_index(root: &Path, f: impl FnOnce(&mut Index) -> Result<()>) -> Result<()> {
     let _guard = INDEX_LOCK.lock().unwrap();
@@ -265,8 +272,8 @@ fn update_index(root: &Path, f: impl FnOnce(&mut Index) -> Result<()>) -> Result
 }
 
 /// Prépare `.ideuh/conversations/` à l'ouverture d'un projet (Git l'ignore via `.ideuh/.gitignore`).
+/// Un ancien index pas encore migré reste en place : aucun index vide ne le masque.
 pub fn init(root: &Path) -> Result<()> {
-    std::fs::create_dir_all(crate::tasks::conversations_dir(root))?;
     if !index_path(root).exists() {
         save_index(
             root,
@@ -807,6 +814,31 @@ mod tests {
         // Le dossier ne doit plus apparaître dans les changements Git.
         let st = crate::git::status(&tmp).unwrap();
         assert!(st.changes.is_empty());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    /// Migration reportée : l'ancien index reste lu et mis à jour, aucun index vide ne le masque.
+    #[test]
+    fn reads_legacy_index_until_migrated() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-legacy-{}", uuid::Uuid::new_v4()));
+        let old = tmp.join(crate::tasks::LEGACY_CONVERSATIONS_DIR);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join(INDEX),
+            r#"{"version":1,"sessions":[{"id":"a","title":"a","createdAt":"2026-01-01T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+        init(&tmp).unwrap();
+        assert!(!crate::tasks::conversations_dir(&tmp).join(INDEX).exists());
+        assert_eq!(load_index(&tmp).unwrap().sessions[0].id, "a");
+        update_index(&tmp, |index| {
+            index.sessions[0].title = Some("b".into());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!crate::tasks::conversations_dir(&tmp).join(INDEX).exists());
+        let text = std::fs::read_to_string(old.join(INDEX)).unwrap();
+        assert!(text.contains(r#""title": "b""#), "{text}");
         std::fs::remove_dir_all(tmp).unwrap();
     }
 }
