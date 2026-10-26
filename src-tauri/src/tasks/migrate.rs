@@ -51,9 +51,42 @@ impl Report {
     }
 }
 
-/// Anciens dossiers encore présents dans le projet ?
+/// Anciens dossiers encore présents dans le projet ? Un `.conversations/` qui ne contient plus que
+/// des doublons déjà signalés, inchangés depuis, ne compte pas : rien de neuf à tenter.
 pub(crate) fn pending(root: &Path) -> bool {
-    root.join(LEGACY_WORKTREES_DIR).exists() || root.join(LEGACY_CONVERSATIONS_DIR).exists()
+    root.join(LEGACY_WORKTREES_DIR).exists()
+        || (root.join(LEGACY_CONVERSATIONS_DIR).exists() && !duplicates_reported(root))
+}
+
+/// Doublons laissés dans `.conversations/` à la dernière migration, notés dans ce fichier de
+/// `.ideuh/` (nom, taille, date de chaque fichier) pour ne pas relancer la même fusion à chaque
+/// ouverture.
+const DUPLICATES_NOTE: &str = "migration-conversations-doublons";
+
+/// État de `.conversations/` : une ligne par fichier (nom, taille, date de modification).
+fn legacy_conversations_state(root: &Path) -> Option<String> {
+    let mut lines = std::fs::read_dir(root.join(LEGACY_CONVERSATIONS_DIR))
+        .ok()?
+        .flatten()
+        .map(|e| {
+            let meta = e.metadata().ok();
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            let size = meta.map_or(0, |m| m.len());
+            format!("{}\t{size}\t{modified}", e.file_name().to_string_lossy())
+        })
+        .collect::<Vec<_>>();
+    lines.sort();
+    Some(lines.join("\n"))
+}
+
+/// Les doublons de `.conversations/` ont-ils déjà été signalés, sans changement depuis ?
+fn duplicates_reported(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(super::STATE_DIR).join(DUPLICATES_NOTE))
+        .is_ok_and(|note| legacy_conversations_state(root).is_some_and(|state| state == note))
 }
 
 /// Déplace les anciens dossiers vers `.ideuh/` (verrou pris ici).
@@ -65,7 +98,7 @@ pub(crate) fn migrate(root: &Path) -> Result<Report> {
 pub(crate) fn migrate_held(root: &Path, _guard: &Guard) -> Result<Report> {
     let mut report = Report::default();
     if pending(root) {
-        let running = crate::scheduler::running_graphs(root);
+        let running = active_graphs(root);
         if !running.is_empty() {
             report.pending.push(format!(
                 "reportée, un graphe tourne ({}) ; elle reprendra une fois le graphe terminé ou en pause",
@@ -73,10 +106,14 @@ pub(crate) fn migrate_held(root: &Path, _guard: &Guard) -> Result<Report> {
             ));
             return Ok(report);
         }
-        match merge_conversations(root) {
-            Ok(Some(note)) => report.done.push(note),
-            Ok(None) => {}
-            Err(e) => report.pending.push(format!("conversations : {e}")),
+        if !duplicates_reported(root) {
+            // Aucune écriture de l'index pendant qu'il change de dossier.
+            let _index = crate::conversations::INDEX_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = merge_conversations(root, &mut report) {
+                report.pending.push(format!("conversations : {e}"));
+            }
         }
         let (notes, errors) = move_worktrees(root);
         report.done.extend(notes);
@@ -95,22 +132,53 @@ pub(crate) fn migrate_held(root: &Path, _guard: &Guard) -> Result<Report> {
     Ok(report)
 }
 
+/// Graphes actifs du projet : ceux qui tournent dans cette instance, et ceux que la base dit en
+/// cours (autre instance d'IDEuh, ou plantage pas encore rattrapé par la reprise).
+fn active_graphs(root: &Path) -> Vec<String> {
+    let mut titles = crate::scheduler::running_graphs(root);
+    if !root.join(super::STATE_DIR).join("ideuh.db").exists() {
+        return titles;
+    }
+    let running = super::open_db(root).and_then(|db| {
+        db.prepare("SELECT title FROM graphs WHERE status = 'running'")
+            .and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(sql)
+    });
+    match running {
+        Ok(running) => {
+            for title in running {
+                if !titles.contains(&title) {
+                    titles.push(title);
+                }
+            }
+        }
+        // Base illisible : dans le doute, la migration attend.
+        Err(e) => titles.push(format!("base illisible : {e}")),
+    }
+    titles
+}
+
 /// `.conversations/` → `.ideuh/conversations/`, en fusionnant si les deux existent (l'index est
-/// fusionné par identifiant de session, les autres fichiers présents des deux côtés restent).
-fn merge_conversations(root: &Path) -> Result<Option<String>> {
+/// fusionné par identifiant de session, les autres fichiers présents des deux côtés restent et
+/// sont signalés une fois, voir [`DUPLICATES_NOTE`]).
+fn merge_conversations(root: &Path, report: &mut Report) -> Result<()> {
     let old = root.join(LEGACY_CONVERSATIONS_DIR);
     let new = root.join(CONVERSATIONS_DIR);
     if !old.is_dir() {
-        return Ok(None);
+        return Ok(());
     }
     super::ensure_state_dir(root)?;
     if !new.exists() {
         std::fs::rename(&old, &new)?;
-        return Ok(Some(format!(
-            "{LEGACY_CONVERSATIONS_DIR} déplacé vers {CONVERSATIONS_DIR}"
-        )));
+        report
+            .done
+            .push(format!("{LEGACY_CONVERSATIONS_DIR} déplacé vers {CONVERSATIONS_DIR}"));
+        return Ok(());
     }
-    let mut left = 0;
+    let mut left = Vec::new();
     for entry in std::fs::read_dir(&old)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -119,18 +187,33 @@ fn merge_conversations(root: &Path) -> Result<Option<String>> {
             merge_index(&entry.path(), &dest)?;
             std::fs::remove_file(entry.path())?;
         } else if dest.exists() {
-            left += 1;
+            left.push(name.to_string_lossy().into_owned());
         } else {
             std::fs::rename(entry.path(), dest)?;
         }
     }
-    // Reste : fichiers présents des deux côtés, jamais écrasés.
-    let _ = std::fs::remove_dir(&old);
-    Ok(Some(if left == 0 {
-        format!("{LEGACY_CONVERSATIONS_DIR} fusionné dans {CONVERSATIONS_DIR}")
-    } else {
-        format!("{LEGACY_CONVERSATIONS_DIR} fusionné dans {CONVERSATIONS_DIR} ({left} fichier(s) en double laissé(s))")
-    }))
+    report
+        .done
+        .push(format!("{LEGACY_CONVERSATIONS_DIR} fusionné dans {CONVERSATIONS_DIR}"));
+    let note = root.join(super::STATE_DIR).join(DUPLICATES_NOTE);
+    if left.is_empty() {
+        let _ = std::fs::remove_dir(&old);
+        let _ = std::fs::remove_file(note);
+        return Ok(());
+    }
+    // Reste : fichiers présents des deux côtés, jamais écrasés. Signalé une fois : tant que
+    // `.conversations/` ne change pas, la fusion n'est pas relancée.
+    left.sort();
+    report.pending.push(format!(
+        "{} fichier(s) de {LEGACY_CONVERSATIONS_DIR} déjà présent(s) dans {CONVERSATIONS_DIR}, laissé(s) \
+         en place ({}) : à comparer puis supprimer à la main",
+        left.len(),
+        left.join(", ")
+    ));
+    if let Some(state) = legacy_conversations_state(root) {
+        std::fs::write(note, state)?;
+    }
+    Ok(())
 }
 
 /// Ajoute à l'index `into` les sessions de `from` qu'il ne connaît pas (écriture atomique).
@@ -418,7 +501,22 @@ mod tests {
         std::fs::write(old.join("seul.txt"), "seul").unwrap();
         std::fs::write(new.join("note.txt"), "nouveau").unwrap();
 
-        migrate(&root).unwrap();
+        let report = migrate(&root).unwrap();
+        let warning = report.warning().unwrap();
+        assert!(
+            warning.contains("note.txt") && !warning.contains("seul.txt"),
+            "{warning}"
+        );
+        // Rien n'a changé : pas de nouvelle tentative ni de nouvel avertissement.
+        assert!(!pending(&root));
+        let again = migrate(&root).unwrap();
+        assert!(again.done.is_empty() && again.pending.is_empty(), "{again:?}");
+        // Un changement dans l'ancien dossier relance la fusion.
+        std::fs::write(old.join("autre.txt"), "autre").unwrap();
+        assert!(pending(&root));
+        let again = migrate(&root).unwrap();
+        assert!(again.warning().unwrap().contains("note.txt"));
+        assert!(new.join("autre.txt").exists() && !pending(&root));
         let index: crate::conversations::Index =
             serde_json::from_str(&std::fs::read_to_string(new.join("index.json")).unwrap()).unwrap();
         let mut ids: Vec<_> = index.sessions.iter().map(|s| s.id.as_str()).collect();
@@ -457,6 +555,33 @@ mod tests {
         assert!(report.done.is_empty());
         assert!(report.warning().unwrap().contains("un graphe tourne"));
         assert!(wt.join("a.txt").exists() && !root.join(WORKTREES_DIR).join("t1").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Graphe en cours d'après la base, sans exécution dans cette instance (autre instance
+    /// d'IDEuh, plantage) : la migration attend aussi.
+    #[test]
+    fn refuses_while_the_database_says_a_graph_runs() {
+        let root = project();
+        let wt = legacy_worktree(&root, "t1");
+        let db = super::super::open_db(&root).unwrap();
+        db.execute_batch(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at)
+             VALUES ('Ailleurs', '', '', 'running', '{}', 0)",
+        )
+        .unwrap();
+        let report = migrate(&root).unwrap();
+        let warning = report.warning().unwrap();
+        assert!(
+            warning.contains("un graphe tourne") && warning.contains("Ailleurs"),
+            "{warning}"
+        );
+        assert!(wt.join("a.txt").exists() && !root.join(WORKTREES_DIR).join("t1").exists());
+        // En pause, il ne retient plus la migration.
+        db.execute_batch("UPDATE graphs SET status = 'paused'").unwrap();
+        drop(db);
+        assert!(migrate(&root).unwrap().pending.is_empty());
+        assert!(root.join(WORKTREES_DIR).join("t1/a.txt").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
