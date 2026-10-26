@@ -21,10 +21,11 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
+use crate::integration::RunInfo;
 use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
 use crate::orchestrator::{
-    GraphConfig, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning,
-    save_graph, validate,
+    GraphConfig, GraphNode, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs,
+    read_only_warning, save_graph, validate,
 };
 use crate::platform::Slash;
 use crate::reviewer::{Finding, Review};
@@ -40,6 +41,8 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const WAIT_MAX: u64 = 15 * 60;
 /// Sorties des nœuds (rapports) au-delà : tronquées dans `graph_get`.
 const OUTPUT_CHARS: usize = 6_000;
+/// Dernières lignes de la sortie d'une vérification en échec, dans `run_status`.
+const GATE_LINES: usize = 60;
 
 // ---------------------------------------------------------------------------
 // Configuration passée à Claude
@@ -132,6 +135,8 @@ arrêté) ou node_action (retry, done, skip ; cancel_climb sur une montée à va
 faux ou hors sujet, et dis-le à l'utilisateur.
 4. Graphe terminé : résume ce qui a été fait, puis propose la fusion (run_merge, confirmée par \
 l'utilisateur).
+
+Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_get renvoient un résumé du graphe (réglages, état, message, problèmes du plan et, pour chaque nœud, id, titre, kind, état, message, dépendances, modèle, effort, palier) : ni consigne ni sortie. Pour la consigne ou la sortie d'un nœud, graph_get avec `nodeIds` (détail complet de ces nœuds) ; `detail: full` renvoie tout. graph_get garde les relectures en attente de décision, points numérotés. run_status ne montre la sortie que des vérifications en échec (60 dernières lignes) ; `full: true` montre toute la sortie.
 
 Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
@@ -262,13 +267,17 @@ fn tools() -> Value {
         ),
         tool(
             "graph_get",
-            "Graphe complet : réglages, nœuds (état, consigne, dépendances, message, relecture numérotée, rapport) et problèmes du plan.",
-            json!({ "graphId": graph_id }),
+            "Graphe : résumé par défaut (réglages, état, problèmes du plan, et pour chaque nœud : état, message, dépendances, modèle, palier ; ni consigne ni sortie). Les relectures en attente de décision y figurent, points numérotés. `nodeIds` : détail complet (consigne, relecture, sortie) de ces nœuds seulement. `detail: full` : tout, objectif et points écartés compris.",
+            json!({
+                "graphId": graph_id,
+                "detail": { "type": "string", "enum": ["summary", "full"], "description": "summary par défaut." },
+                "nodeIds": { "type": "array", "items": { "type": "string" }, "description": "Nœuds dont le détail complet est renvoyé." },
+            }),
             &["graphId"],
         ),
         tool(
             "graph_create",
-            "Crée un graphe en brouillon (ouvert dans l'éditeur de l'utilisateur) avec ses nœuds. Renvoie le graphe et les problèmes du plan à corriger.",
+            "Crée un graphe en brouillon (ouvert dans l'éditeur de l'utilisateur) avec ses nœuds. Renvoie un résumé du graphe (sans consignes ni sorties : graph_get avec `nodeIds` pour les lire) et les problèmes du plan à corriger.",
             json!({
                 "title": { "type": "string", "description": "Titre court." },
                 "objective": { "type": "string", "description": "Objectif du graphe, en quelques phrases." },
@@ -279,7 +288,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_update_nodes",
-            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, le graphe et les problèmes du plan.",
+            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, un résumé du graphe (sans consignes ni sorties) et les problèmes du plan.",
             json!({
                 "graphId": graph_id,
                 "upsert": { "type": "array", "items": node_schema() },
@@ -289,7 +298,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_update",
-            "Change le titre, l'objectif ou les réglages d'exécution d'un graphe. Renvoie `warnings` (par exemple agentModel ou executor changé alors que l'escalade est active : sans effet sur les nœuds sans model propre) et le graphe.",
+            "Change le titre, l'objectif ou les réglages d'exécution d'un graphe. Renvoie `warnings` (par exemple agentModel ou executor changé alors que l'escalade est active : sans effet sur les nœuds sans model propre) et un résumé du graphe.",
             json!({
                 "graphId": graph_id,
                 "title": { "type": "string" },
@@ -410,8 +419,11 @@ fn tools() -> Value {
         ),
         tool(
             "run_status",
-            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications.",
-            json!({ "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." } }),
+            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
+            json!({
+                "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." },
+                "full": { "type": "boolean", "description": "Toute la sortie de toutes les vérifications (false par défaut)." },
+            }),
             &[],
         ),
         tool(
@@ -717,7 +729,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     };
     match call.tool.as_str() {
         "graph_list" => Ok(serde_json::to_value(store::list_graphs(root)?)?),
-        "graph_get" => view(root, graph()?),
+        "graph_get" => view(root, graph()?, &Detail::of_get(a)?),
         "graph_create" => create(app, root, a),
         "graph_update_nodes" => {
             let id = graph()?;
@@ -726,14 +738,14 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let mut warnings = update_nodes(root, id, &upsert, &remove)?;
             warnings.extend(read_only_notice(root, id)?);
             changed(app, root, id);
-            with_warnings(view(root, id)?, warnings)
+            with_warnings(view(root, id, &Detail::default())?, warnings)
         }
         "graph_update" => {
             let id = graph()?;
             let mut warnings = update(root, id, a)?;
             warnings.extend(read_only_notice(root, id)?);
             changed(app, root, id);
-            with_warnings(view(root, id)?, warnings)
+            with_warnings(view(root, id, &Detail::default())?, warnings)
         }
         "graph_run" => run(app, root, graph()?),
         "graph_pause" => {
@@ -857,12 +869,10 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             }
             project_view(app, root)
         }
-        "run_status" => Ok(
-            match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
-                Some(run) => serde_json::to_value(run)?,
-                None => json!("Aucun run ouvert : rien n'a encore été intégré."),
-            },
-        ),
+        "run_status" => match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
+            Some(run) => run_view(run, a["full"].as_bool().unwrap_or(false)),
+            None => Ok(json!("Aucun run ouvert : rien n'a encore été intégré.")),
+        },
         "run_merge" => merge(
             app,
             root,
@@ -944,10 +954,45 @@ fn changed(app: &AppHandle, root: &Path, id: i64) {
     crate::scheduler::emit_changed(app, root, id);
 }
 
-/// Graphe lisible par Claude : champs vides omis, relecture numérotée, rapports tronqués.
-fn view(root: &Path, id: i64) -> Result<Value> {
+/// Niveau de détail d'un graphe renvoyé à Claude : par défaut le résumé, sans consignes ni sorties.
+#[derive(Default)]
+struct Detail {
+    /// Tous les nœuds en entier, objectif et points écartés compris.
+    full: bool,
+    /// Nœuds dont le détail complet est renvoyé (`nodeIds`).
+    nodes: Vec<String>,
+    /// Relectures des nœuds en attente de décision, points numérotés.
+    reviews: bool,
+}
+
+impl Detail {
+    /// Paramètres `detail` et `nodeIds` de graph_get : résumé, relectures en attente comprises.
+    fn of_get(a: &Value) -> Result<Self> {
+        let full = match a["detail"].as_str() {
+            None | Some("summary") => false,
+            Some("full") => true,
+            Some(other) => return Err(Error::msg(format!("detail inconnu : {other} (summary ou full)"))),
+        };
+        let nodes = match &a["nodeIds"] {
+            Value::Null => vec![],
+            v => serde_json::from_value(v.clone())
+                .map_err(|_| Error::msg("« nodeIds » : liste d'identifiants de nœuds attendue"))?,
+        };
+        Ok(Self {
+            full,
+            nodes,
+            reviews: true,
+        })
+    }
+}
+
+/// Graphe lisible par Claude : champs vides omis, selon `detail` (résumé par défaut).
+fn view(root: &Path, id: i64, detail: &Detail) -> Result<Value> {
     crate::scheduler::recover(root)?;
     let graph = load_graph(&open_db(root)?, id)?;
+    if let Some(missing) = detail.nodes.iter().find(|n| !graph.nodes.iter().any(|g| g.id == **n)) {
+        return Err(Error::msg(format!("nœud inconnu : {missing}")));
+    }
     let errors = if graph.status.is_editable() {
         validate(&store::plan_of(&graph), root, &crate::repos::ids(root))
     } else {
@@ -957,35 +1002,99 @@ fn view(root: &Path, id: i64) -> Result<Value> {
         .nodes
         .iter()
         .map(|n| {
-            let mut v = serde_json::to_value(n).unwrap_or_default();
-            if let Some(o) = v.as_object_mut() {
-                for k in ["x", "y", "taskId"] {
-                    o.remove(k);
-                }
-                if let Some(text) = &n.output
-                    && text.chars().count() > OUTPUT_CHARS
-                {
-                    let cut: String = text.chars().take(OUTPUT_CHARS).collect();
-                    o.insert("output".into(), json!(format!("{cut}\n[… tronqué]")));
-                }
-                if let Some(review) = &n.review {
-                    o.insert("review".into(), review_view(review));
-                }
+            if detail.full || detail.nodes.contains(&n.id) {
+                full_node(n)
+            } else {
+                node_summary(n, detail.reviews)
             }
-            prune(v)
         })
         .collect();
-    Ok(prune(json!({
+    let mut out = json!({
         "id": graph.id,
         "title": graph.title,
-        "objective": graph.objective,
         "status": graph.status,
         "message": graph.message,
         "config": graph.config,
         "errors": errors,
-        "dismissed": graph.dismissed,
         "nodes": nodes,
-    })))
+    });
+    if detail.full {
+        out["objective"] = json!(graph.objective);
+        out["dismissed"] = json!(graph.dismissed);
+    }
+    Ok(prune(out))
+}
+
+/// Nœud en résumé : de quoi suivre le plan, sans consigne ni sortie. La relecture n'y figure que
+/// si `reviews` et que le nœud attend une décision.
+fn node_summary(n: &GraphNode, reviews: bool) -> Value {
+    let pending = matches!(n.state, NodeState::Blocked | NodeState::Failed);
+    let review = n.review.as_ref().filter(|_| reviews && pending).map(review_view);
+    prune(json!({
+        "id": n.id,
+        "title": n.title,
+        "kind": n.kind,
+        "state": n.state,
+        "message": n.message,
+        "depends": n.depends,
+        "repo": n.repo,
+        "model": n.model,
+        "effort": n.effort,
+        "tier": n.tier,
+        "executor": n.executor,
+        "review": review,
+    }))
+}
+
+/// Nœud en entier : consigne, sortie (tronquée si très longue) et relecture numérotée.
+fn full_node(n: &GraphNode) -> Value {
+    let mut v = serde_json::to_value(n).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        for k in ["x", "y", "taskId"] {
+            o.remove(k);
+        }
+        if let Some(text) = &n.output
+            && text.chars().count() > OUTPUT_CHARS
+        {
+            let cut: String = text.chars().take(OUTPUT_CHARS).collect();
+            o.insert("output".into(), json!(format!("{cut}\n[… tronqué]")));
+        }
+        if let Some(review) = &n.review {
+            o.insert("review".into(), review_view(review));
+        }
+    }
+    prune(v)
+}
+
+/// Run pour Claude : la sortie des vérifications seulement quand elles échouent, et seulement leurs
+/// dernières lignes ; `full` donne toute la sortie de toutes.
+fn run_view(run: RunInfo, full: bool) -> Result<Value> {
+    let mut v = serde_json::to_value(run)?;
+    for item in v["items"].as_array_mut().into_iter().flatten() {
+        for gate in item["results"].as_array_mut().into_iter().flatten() {
+            if full {
+                continue;
+            }
+            if gate["passed"].as_bool().unwrap_or(false) {
+                if let Some(o) = gate.as_object_mut() {
+                    o.remove("output");
+                }
+            } else if let Some(cut) = gate["output"].as_str().map(|o| tail(o, GATE_LINES)) {
+                gate["output"] = json!(cut);
+            }
+        }
+    }
+    Ok(v)
+}
+
+/// Les `lines` dernières lignes de `text`, précédées de la mention de ce qui a été coupé.
+fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    if all.len() <= lines {
+        return text.to_string();
+    }
+    let cut = all.len() - lines;
+    format!("[… {cut} lignes plus anciennes tronquées]\n{}", all[cut..].join("\n"))
 }
 
 /// Relecture pour Claude : points numérotés à partir de 1 (`number`, comme `node_fix` les prend).
@@ -1093,7 +1202,7 @@ fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
     let id = new_graph(root, a)?;
     crate::tabs::emit_project(app, root, "graph:open", json!({ "graphId": id }));
     changed(app, root, id);
-    with_warnings(view(root, id)?, read_only_notice(root, id)?)
+    with_warnings(view(root, id, &Detail::default())?, read_only_notice(root, id)?)
 }
 
 /// Avertissement lecture seule du graphe, s'il a des dossiers de ce type hors autonomie auto.
@@ -1693,6 +1802,115 @@ mod tests {
     }
 
     #[test]
+    fn graph_summary_hides_goals_and_outputs_until_asked() {
+        let (root, id) = paused_with_node("blocked");
+        let review = Review {
+            verdict: "changes".into(),
+            summary: "s".into(),
+            findings: vec![finding("Panique"), finding("Test manquant")],
+        };
+        open_db(&root)
+            .unwrap()
+            .execute(
+                "UPDATE graph_nodes SET output = 'rapport', review = ?1 WHERE node_id = 't1'",
+                [serde_json::to_string(&review).unwrap()],
+            )
+            .unwrap();
+        // Résumé de graph_get : ni consigne ni sortie, mais la relecture en attente de décision.
+        let summary = view(&root, id, &Detail::of_get(&json!({})).unwrap()).unwrap();
+        let t1 = &summary["nodes"][0];
+        assert!(t1.get("goal").is_none() && t1.get("output").is_none(), "{summary}");
+        assert_eq!(t1["review"]["findings"][1]["number"], 2);
+        assert!(summary.get("objective").is_none() && summary.get("dismissed").is_none());
+        // Réponse d'une modification : résumé sans relecture.
+        let light = view(&root, id, &Detail::default()).unwrap();
+        assert!(light["nodes"][0].get("review").is_none(), "{light}");
+        // Détail complet sur demande : tout, objectif compris.
+        let full = view(
+            &root,
+            id,
+            &Detail {
+                full: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(full["nodes"][0]["goal"], "faire");
+        assert_eq!(full["nodes"][0]["output"], "rapport");
+        assert_eq!(full["objective"], "objectif");
+        // Certains nœuds seulement (`nodeIds`), les autres restent en résumé.
+        let some = view(&root, id, &Detail::of_get(&json!({ "nodeIds": ["t1"] })).unwrap()).unwrap();
+        assert_eq!(some["nodes"][0]["goal"], "faire");
+        assert!(Detail::of_get(&json!({ "detail": "tout" })).is_err());
+        let err = view(&root, id, &Detail::of_get(&json!({ "nodeIds": ["t9"] })).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("t9"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn run_status_shows_output_only_for_failed_gates() {
+        let make_run = || {
+            let long: String = (1..=100).map(|i| format!("ligne {i}\n")).collect();
+            let gate = |name: &str, passed: bool| crate::gates::GateResult {
+                name: name.into(),
+                command: "cmd".into(),
+                passed,
+                code: Some(if passed { 0 } else { 1 }),
+                duration_ms: 1200,
+                output: long.clone(),
+                env_error: false,
+                failures: vec![],
+                note: None,
+            };
+            RunInfo {
+                repo: String::new(),
+                number: 1,
+                branch: "ideuh/run-1".into(),
+                target: "main".into(),
+                worktree: String::new(),
+                cwd: String::new(),
+                base_sha: String::new(),
+                created_at: 0,
+                processing: false,
+                items: vec![crate::integration::RunItem {
+                    task_id: "t1".into(),
+                    title: "Monter".into(),
+                    status: crate::integration::ItemStatus::Verifying,
+                    message: None,
+                    results: Some(vec![gate("tests", true), gate("lint", false)]),
+                    sha: None,
+                }],
+            }
+        };
+        // Gate réussie : nom, réussite, code et durée, sans sortie.
+        let v = run_view(make_run(), false).unwrap();
+        let passed = &v["items"][0]["results"][0];
+        assert!(passed.get("output").is_none(), "{v}");
+        assert_eq!(
+            (
+                passed["name"].as_str(),
+                passed["passed"].as_bool(),
+                passed["durationMs"].as_u64()
+            ),
+            (Some("tests"), Some(true), Some(1200))
+        );
+        // Gate en échec : seulement ses 60 dernières lignes, avec la mention de la troncature.
+        let out = v["items"][0]["results"][1]["output"].as_str().unwrap();
+        assert!(
+            out.starts_with("[… 40 lignes plus anciennes tronquées]\nligne 41\n"),
+            "{out}"
+        );
+        assert!(out.ends_with("ligne 100"));
+        assert_eq!(out.lines().count(), 61);
+        // `full` : toute la sortie de toutes les gates, sans troncature.
+        let all = run_view(make_run(), true).unwrap();
+        assert!(all["items"][0]["results"][0]["output"].is_string());
+        let out = all["items"][0]["results"][1]["output"].as_str().unwrap();
+        assert_eq!(out.lines().count(), 100);
+        assert!(!out.contains("tronquées"));
+    }
+
+    #[test]
     fn prunes_empty_fields() {
         let v = prune(json!({ "a": null, "b": [], "c": "", "d": 0, "e": [1], "f": "x" }));
         assert_eq!(v, json!({ "d": 0, "e": [1], "f": "x" }));
@@ -1736,7 +1954,7 @@ mod tests {
         assert_eq!(t2.depends, ["t1"]);
         // Suppression : retiré aussi des dépendances.
         update_nodes(&root, id, &[], &["t1".into()]).unwrap();
-        let v = view(&root, id).unwrap();
+        let v = view(&root, id, &Detail::default()).unwrap();
         assert_eq!(v["nodes"].as_array().unwrap().len(), 2);
         assert!(v["nodes"][0].get("depends").is_none(), "{v}");
         assert!(v.get("errors").is_none(), "{v}");
@@ -1859,7 +2077,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let v = with_warnings(view(&root, id).unwrap(), warnings).unwrap();
+        let v = with_warnings(view(&root, id, &Detail::default()).unwrap(), warnings).unwrap();
         assert_eq!(v.as_object().unwrap().keys().next().unwrap(), "warnings");
         std::fs::remove_dir_all(root).unwrap();
     }
