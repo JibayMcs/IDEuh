@@ -75,6 +75,187 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
     problems
 }
 
+/// Avertissements avant de lancer un graphe (le lancement n'est pas bloqué) : une machine qui
+/// ferait échouer les vérifications de tous les nœuds sans que les agents y puissent quelque chose.
+pub(crate) fn warnings(root: &Path, graph: &Graph) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut repos: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind.uses_repo() && !n.state.is_done())
+        .map(|n| n.repo.as_str())
+        .collect();
+    repos.sort_unstable();
+    repos.dedup();
+    if let Some(node) = node_version() {
+        for repo in repos {
+            let dir = crate::tasks::repo_dir(root, repo);
+            out.extend(node_engine_warnings(&dir, &node));
+        }
+    }
+    out.extend(inotify_usage().and_then(|(max, used)| inotify_warning(max, used)));
+    out
+}
+
+/// Version de Node du PATH de l'utilisateur (`22.1.0`), si Node est installé.
+fn node_version() -> Option<String> {
+    let node = crate::tasks::find_in_path("node")?;
+    let out = std::process::Command::new(node).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = text.trim().trim_start_matches('v');
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Paquets dont `engines.node` est contrôlé : le projet et les outils de test (leurs binaires
+/// optionnels sautés par npm sous un Node trop ancien font échouer vitest).
+const ENGINE_PACKAGES: [&str; 4] = ["", "node_modules/vitest", "node_modules/vite", "node_modules/rolldown"];
+
+fn node_engine_warnings(dir: &Path, node: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for pkg in ENGINE_PACKAGES {
+        let file = dir.join(pkg).join("package.json");
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(range) = json["engines"]["node"].as_str() else {
+            continue;
+        };
+        if node_satisfies(node, range) == Some(false) {
+            let name = if pkg.is_empty() {
+                "le projet"
+            } else {
+                &pkg["node_modules/".len()..]
+            };
+            out.push(format!(
+                "Node {node} (PATH) ne satisfait pas engines.node « {range} » de {name} : npm peut sauter \
+                 des binaires optionnels et les tests échoueraient (« Cannot find native binding »). \
+                 Passez à une version de Node compatible puis réinstallez les dépendances."
+            ));
+        }
+    }
+    out
+}
+
+fn version_parts(v: &str) -> Option<[u64; 3]> {
+    let mut it = v.trim().trim_start_matches(['v', '=']).split('.');
+    let mut part = || -> Option<u64> {
+        match it.next() {
+            None | Some("x" | "X" | "*") => Some(0),
+            Some(p) => p.split(['-', '+']).next()?.parse().ok(),
+        }
+    };
+    Some([part()?, part()?, part()?])
+}
+
+/// Une version vérifie-t-elle une plage `engines` (`>=20.19.0 || ^22.12.0`, `~18`, `>=18 <23`…) ?
+/// `None` : plage non comprise (pas d'avertissement).
+fn node_satisfies(version: &str, range: &str) -> Option<bool> {
+    let v = version_parts(version)?;
+    let mut any = false;
+    for alt in range.split("||") {
+        let mut ok = true;
+        let mut tokens = alt.split_whitespace();
+        while let Some(tok) = tokens.next() {
+            // « >= 18 » : l'opérateur peut être séparé de la version.
+            let (op, rest) = ["<=", ">=", "<", ">", "^", "~", "="]
+                .iter()
+                .find_map(|op| tok.strip_prefix(op).map(|r| (*op, r)))
+                .unwrap_or(("=", tok));
+            let rest = if rest.is_empty() { tokens.next()? } else { rest };
+            if matches!(rest, "*" | "x" | "X") {
+                continue;
+            }
+            let want = version_parts(rest)?;
+            let given = rest.trim_start_matches('v').split('.').count();
+            let pass = match op {
+                ">=" => v >= want,
+                ">" => v > want,
+                "<=" => v <= want,
+                "<" => v < want,
+                "^" => {
+                    let upper = if want[0] > 0 {
+                        [want[0] + 1, 0, 0]
+                    } else if want[1] > 0 {
+                        [0, want[1] + 1, 0]
+                    } else {
+                        [0, 0, want[2] + 1]
+                    };
+                    v >= want && v < upper
+                }
+                "~" => {
+                    let upper = if given == 1 {
+                        [want[0] + 1, 0, 0]
+                    } else {
+                        [want[0], want[1] + 1, 0]
+                    };
+                    v >= want && v < upper
+                }
+                _ => match given {
+                    1 => v[0] == want[0],
+                    2 => v[..2] == want[..2],
+                    _ => v == want,
+                },
+            };
+            ok &= pass;
+        }
+        any |= ok;
+    }
+    Some(any)
+}
+
+/// Avertissement quand les watches inotify libres passent sous 10 % de la limite de l'utilisateur.
+fn inotify_warning(max: u64, used: u64) -> Option<String> {
+    if max == 0 {
+        return None;
+    }
+    let free = max.saturating_sub(used);
+    (free * 10 < max).then(|| {
+        format!(
+            "Il ne reste que {free} watches inotify libres sur {max} (limite fs.inotify.max_user_watches) : \
+             les surveillances de fichiers (vitest, watchers) échoueraient avec « OS file watch limit \
+             reached ». Fermez les outils qui surveillent beaucoup de fichiers ou relevez la limite \
+             (sudo sysctl fs.inotify.max_user_watches=524288)."
+        )
+    })
+}
+
+/// (limite, watches utilisés par les processus de l'utilisateur), sous Linux.
+#[cfg(target_os = "linux")]
+fn inotify_usage() -> Option<(u64, u64)> {
+    let max: u64 = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let mut used = 0;
+    for proc in std::fs::read_dir("/proc").ok()?.flatten() {
+        if !proc.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(proc.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let is_inotify = std::fs::read_link(fd.path()).is_ok_and(|l| l.to_string_lossy() == "anon_inode:inotify");
+            if !is_inotify {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(proc.path().join("fdinfo").join(fd.file_name())) {
+                used += text.lines().filter(|l| l.starts_with("inotify wd:")).count() as u64;
+            }
+        }
+    }
+    Some((max, used))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn inotify_usage() -> Option<(u64, u64)> {
+    None
+}
+
 /// Espace libre minimal de la partition du projet pour lancer un graphe.
 const MIN_FREE: u64 = 5 * 1024 * 1024 * 1024;
 
@@ -237,6 +418,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn checks_node_against_engines() {
+        assert_eq!(node_satisfies("22.1.0", "^20.19.0 || >=22.12.0"), Some(false));
+        assert_eq!(node_satisfies("22.12.0", "^20.19.0 || >=22.12.0"), Some(true));
+        assert_eq!(node_satisfies("20.19.4", "^20.19.0 || >=22.12.0"), Some(true));
+        assert_eq!(node_satisfies("18.20.0", ">=20"), Some(false));
+        assert_eq!(node_satisfies("20.0.0", ">= 20"), Some(true));
+        assert_eq!(node_satisfies("24.1.0", ">=18 <23"), Some(false));
+        assert_eq!(node_satisfies("18.5.0", "~18.4.0"), Some(false));
+        assert_eq!(node_satisfies("20.3.0", "20"), Some(true));
+        assert_eq!(node_satisfies("20.3.0", "*"), Some(true));
+        assert_eq!(node_satisfies("20.3.0", "n'importe quoi"), None);
+    }
+
+    #[test]
+    fn warns_when_node_is_too_old_for_a_package() {
+        let dir = std::env::temp_dir().join(format!("ideuh-engines-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("node_modules/vitest")).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"engines":{"node":">=18"}}"#).unwrap();
+        std::fs::write(
+            dir.join("node_modules/vitest/package.json"),
+            r#"{"engines":{"node":"^20.19.0 || >=22.12.0"}}"#,
+        )
+        .unwrap();
+        let w = node_engine_warnings(&dir, "20.10.0");
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("vitest") && w[0].contains("20.10.0"));
+        assert!(node_engine_warnings(&dir, "22.12.0").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn warns_below_ten_percent_of_inotify_watches() {
+        assert!(inotify_warning(8192, 0).is_none());
+        assert!(inotify_warning(8192, 7000).is_none());
+        let w = inotify_warning(8192, 7400).unwrap();
+        assert!(w.contains("792") && w.contains("8192"));
+        assert!(inotify_warning(8192, 9000).is_some());
+        assert!(inotify_warning(0, 0).is_none());
+    }
 
     #[test]
     fn finds_the_program_of_a_command() {

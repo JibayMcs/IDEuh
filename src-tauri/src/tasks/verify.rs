@@ -299,20 +299,122 @@ pub(crate) fn env_error_message(results: &[GateResult]) -> String {
         .iter()
         .filter(|r| r.env_error)
         .map(|r| {
+            let line = gates::env_failure_line(&r.output);
             let why = match r.code {
+                _ if gates::command_usage_error(&r.output) => format!(
+                    "la commande de vérification est fautive (erreur d'usage : {}), aucun test n'a tourné",
+                    line.unwrap_or("arguments refusés")
+                ),
                 Some(127) => "commande introuvable (code 127)".to_string(),
                 Some(126) => "commande non exécutable (code 126)".to_string(),
-                _ => r.output.lines().last().unwrap_or("lancement impossible").to_string(),
+                _ => line
+                    .or_else(|| r.output.lines().last())
+                    .unwrap_or("lancement impossible")
+                    .to_string(),
             };
             format!("« {} » (`{}`) : {why}", r.name, r.command)
         })
         .collect();
+    let advice = if results
+        .iter()
+        .any(|r| r.env_error && gates::command_usage_error(&r.output))
+    {
+        "Corrigez la commande de vérification (.ideuh/gates.toml ou la vérification du nœud)"
+    } else {
+        "Vérifiez la préparation des worktrees (.ideuh/worktree.toml : dépendances, .env…), la \
+         machine (Node, limites inotify, espace disque) ou les commandes des gates (.ideuh/gates.toml)"
+    };
     format!(
-        "Environnement cassé, l'agent ne peut pas le corriger : {}. Vérifiez la préparation des \
-         worktrees (.ideuh/worktree.toml : dépendances, .env…) ou les commandes des gates \
-         (.ideuh/gates.toml), puis relancez.",
+        "Environnement cassé, l'agent ne peut pas le corriger : {}. {advice}, puis relancez.",
         broken.join(" ; ")
     )
+}
+
+/// Signature de l'échec d'environnement d'un nœud (gate et message d'erreur), pour reconnaître
+/// le même échec d'un nœud à l'autre. `None` : pas d'échec d'environnement.
+pub(crate) fn env_signature(results: &[GateResult]) -> Option<String> {
+    let r = results.iter().find(|r| r.env_error)?;
+    let why = match (gates::env_failure_line(&r.output), r.code) {
+        (Some(line), _) => line.to_string(),
+        (None, Some(c @ (126 | 127))) => format!("code {c}"),
+        (None, _) => r.output.lines().last().unwrap_or("").trim().to_string(),
+    };
+    // Chemins, nombres et guillemets varient d'un worktree à l'autre : seuls les mots comptent.
+    let words: Vec<&str> = why
+        .split_whitespace()
+        .filter(|t| !t.contains(['/', '\\']))
+        .flat_map(|t| t.split(|c: char| !c.is_alphabetic() && c != '_' && c != '-'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    Some(format!("{}\u{1f}{}", gate_key(&r.name), words.join(" ").to_lowercase()))
+}
+
+/// Nom d'une gate sans le préfixe du nœud des vérifications propres (« n1 : vérification 2 »
+/// et « n2 : vérification 2 » sont la même vérification).
+fn gate_key(name: &str) -> &str {
+    name.split_once(" : ").map_or(name, |(_, rest)| rest)
+}
+
+/// Un nœud de plus touché par l'échec `sig` : renvoie le nombre de nœuds distincts touchés.
+pub(crate) fn record_env_failure(
+    seen: &mut HashMap<String, std::collections::BTreeSet<String>>,
+    sig: &str,
+    node: &str,
+) -> usize {
+    let nodes = seen.entry(sig.to_string()).or_default();
+    nodes.insert(node.to_string());
+    nodes.len()
+}
+
+/// Décision « échec aussi sur la base » : toutes les gates en échec de la tâche échouent aussi
+/// sur la base du run, avec les mêmes tests s'ils sont connus. Alors ce n'est pas l'agent.
+pub(crate) fn failing_on_base(failed: &[GateResult], base: &HashMap<String, super::baseline::Baseline>) -> bool {
+    !failed.is_empty()
+        && failed.iter().all(|r| {
+            let mut r = r.clone();
+            r.passed = false;
+            base.get(&r.name).is_some_and(|b| {
+                super::baseline::apply(&mut r, b);
+                r.passed
+            })
+        })
+}
+
+/// Relance sur la base du run les gates qui échouent encore dans le worktree de la tâche, juste
+/// avant d'escalader. `true` : elles échouent aussi sur la base (environnement ou test instable),
+/// l'agent n'y est pour rien. Toute erreur (référence indisponible…) donne `false`.
+pub(crate) fn also_failing_on_base(
+    root: &Path,
+    id: &str,
+    results: &[GateResult],
+    extra: &[gates::Gate],
+    cfg: &crate::settings::Tasks,
+) -> bool {
+    let failed: Vec<GateResult> = results.iter().filter(|r| !r.passed).cloned().collect();
+    if failed.is_empty() {
+        return false;
+    }
+    let run = || -> Result<bool> {
+        let db = open_db(root)?;
+        let row = find(&db, id)?;
+        let (workdir, sub) = repo_paths(root, &row.repo)?;
+        let task = info(&db, root, (&workdir, &sub), &row);
+        let mut all = gates::load(&super::repo_dir(root, &row.repo))?.gates;
+        all.extend_from_slice(extra);
+        let wanted: Vec<&gates::Gate> = all
+            .iter()
+            .filter(|g| g.enabled && failed.iter().any(|r| r.name == g.name))
+            .collect();
+        let base_sha = super::baseline::baseline_sha(root, &row.repo, &row.base_sha);
+        if wanted.len() < failed.len() || base_sha.is_empty() {
+            return Ok(false);
+        }
+        let cancel = Cancel::new();
+        let _slot = SLOTS.acquire(cfg.test_slots());
+        let base = super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel)?;
+        Ok(failing_on_base(&failed, &base))
+    };
+    run().unwrap_or(false)
 }
 
 /// Tentative de réparation suivante (« tentative 2/3 »), ou `None` si elles sont épuisées.
@@ -423,4 +525,92 @@ pub async fn gates_config(root: String, app: AppHandle) -> Result<gates::GatesCo
 pub async fn gates_edit(root: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
     blocking(move || gates::ensure_file(&root).map(|p| p.slash())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::baseline::Baseline;
+
+    fn gate(name: &str, output: &str, env_error: bool, failures: &[&str]) -> GateResult {
+        GateResult {
+            name: name.into(),
+            command: "cmd".into(),
+            passed: false,
+            code: Some(1),
+            duration_ms: 0,
+            output: output.into(),
+            env_error,
+            failures: failures.iter().map(|s| s.to_string()).collect(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn names_the_faulty_check_command() {
+        let r = gate(
+            "tests",
+            "error: unexpected argument 'project' found\nUsage: cargo test",
+            true,
+            &[],
+        );
+        let msg = env_error_message(&[r]);
+        assert!(msg.contains("commande de vérification est fautive"), "{msg}");
+        assert!(msg.contains("unexpected argument 'project'"), "{msg}");
+        let r = gate("vitest", "Error: Cannot find native binding.\nfoo", true, &[]);
+        let msg = env_error_message(&[r]);
+        assert!(
+            msg.contains("Cannot find native binding") && !msg.contains("fautive"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn recognises_the_same_env_failure_across_nodes() {
+        let a = gate(
+            "n1 : vérification 1",
+            "Error: OS file watch limit reached (/tmp/a/x)",
+            true,
+            &[],
+        );
+        let b = gate(
+            "n2 : vérification 1",
+            "Error: OS file watch limit reached (/tmp/b/y)",
+            true,
+            &[],
+        );
+        let c = gate("n2 : vérification 1", "No space left on device", true, &[]);
+        assert_eq!(env_signature(std::slice::from_ref(&a)), env_signature(&[b]));
+        assert_ne!(env_signature(std::slice::from_ref(&a)), env_signature(&[c]));
+        assert_eq!(env_signature(&[gate("t", "boom", false, &[])]), None);
+        let sig = env_signature(&[a]).unwrap();
+        let mut seen = HashMap::new();
+        assert_eq!(record_env_failure(&mut seen, &sig, "n1"), 1);
+        assert_eq!(record_env_failure(&mut seen, &sig, "n1"), 1);
+        assert_eq!(record_env_failure(&mut seen, &sig, "n2"), 2);
+    }
+
+    #[test]
+    fn decides_when_gates_also_fail_on_the_base() {
+        let base = |failed, failures: &[&str]| Baseline {
+            failed,
+            failures: failures.iter().map(|s| s.to_string()).collect(),
+        };
+        let mut map = HashMap::new();
+        map.insert("tests".to_string(), base(true, &["A::a"]));
+        map.insert("lint".to_string(), base(false, &[]));
+        // Même échec sur la base : pas l'agent.
+        assert!(failing_on_base(&[gate("tests", "", false, &["A::a"])], &map));
+        assert!(failing_on_base(&[gate("tests", "", false, &[])], &map));
+        // Nouvel échec, gate qui passait sur la base, gate inconnue, rien en échec : l'agent est en cause.
+        assert!(!failing_on_base(&[gate("tests", "", false, &["A::a", "B::b"])], &map));
+        assert!(!failing_on_base(&[gate("lint", "", false, &[])], &map));
+        assert!(!failing_on_base(&[gate("autre", "", false, &[])], &map));
+        assert!(!failing_on_base(&[], &map));
+        // Une seule gate propre à l'agent suffit à l'incriminer.
+        assert!(!failing_on_base(
+            &[gate("tests", "", false, &[]), gate("lint", "", false, &[])],
+            &map
+        ));
+    }
 }

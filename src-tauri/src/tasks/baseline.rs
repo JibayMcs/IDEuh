@@ -119,7 +119,7 @@ fn stored(db: &Connection, sha: &str, gate: &Gate) -> Result<Option<Baseline>> {
 
 /// Référence des gates `wanted` sur `sha` : enregistrée, sinon calculée dans un worktree
 /// temporaire (préparé comme les autres), puis gardée en base.
-fn reference(
+pub(crate) fn reference(
     root: &Path,
     cwd: &Path,
     sha: &str,
