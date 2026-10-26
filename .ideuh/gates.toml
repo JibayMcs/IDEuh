@@ -45,6 +45,16 @@ dir = ""
 timeout = 300
 enabled = true
 
+# Clippy sous Linux et pour Windows (cible GNU : paquet mingw-w64 et
+# `rustup target add x86_64-pc-windows-gnu`) : le code propre à une plateforme (`cfg`) est
+# vérifié des deux côtés, comme le fera la CI.
+[[gate]]
+name = "clippy"
+command = "cargo clippy --all-targets --quiet -- -D warnings && cargo clippy --target x86_64-pc-windows-gnu --all-targets --quiet -- -D warnings"
+dir = "src-tauri"
+timeout = 1800
+enabled = true
+
 [[gate]]
 name = "tests Rust"
 command = "cargo test --lib --quiet"
