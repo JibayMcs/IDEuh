@@ -128,7 +128,7 @@ en attente, par exemple). Un nœud `blocked` ou `failed` : lis son `message`, sa
 (`review.findings`, points numérotés à partir de 1 : champ `number`) ou son journal (node_log), \
 puis node_fix (corriger des points, en écarter d'autres avec une raison, consigne libre ; `fix` et \
 `dismiss` prennent ces numéros, 0 est refusé), node_instruct (consigne à l'agent d'un nœud agent \
-arrêté) ou node_action (retry, done, skip). N'écarte un point de relecture que s'il est vraiment \
+arrêté) ou node_action (retry, done, skip ; cancel_climb sur une montée à valider dont tu ne veux pas). N'écarte un point de relecture que s'il est vraiment \
 faux ou hors sujet, et dis-le à l'utilisateur.
 4. Graphe terminé : résume ce qui a été fait, puis propose la fusion (run_merge, confirmée par \
 l'utilisateur).
@@ -353,11 +353,11 @@ fn tools() -> Value {
         ),
         tool(
             "node_action",
-            "Action sur un nœud : stop (arrête tout de suite l'agent en cours ; le nœud attend ensuite une décision), et sur un nœud arrêté : retry (nouvelle série de tentatives, l'agent reprend sa session), reset (repartir de zéro : worktree recréé depuis l'état intégré, tentatives remises à 0), done (fait ou validé à la main : le travail d'un nœud agent part aussitôt à l'intégration dans le run, graphe en pause ou non), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués).",
+            "Action sur un nœud : stop (arrête tout de suite l'agent en cours ; le nœud attend ensuite une décision), et sur un nœud arrêté : retry (nouvelle série de tentatives, l'agent reprend sa session), reset (repartir de zéro : worktree recréé depuis l'état intégré, tentatives remises à 0), done (fait ou validé à la main : le travail d'un nœud agent part aussitôt à l'intégration dans le run, graphe en pause ou non), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués), cancel_climb (sur un relais « montée à valider » : le retire sans relancer, le nœud précédent reste arrêté en attente de décision). retry et reset sur un nœud retirent aussi ses relais pas encore démarrés (dépendants rebranchés sur lui) ; un relais déjà démarré fait refuser l'action.",
             json!({
                 "graphId": graph_id,
                 "nodeId": node_id,
-                "action": { "type": "string", "enum": ["stop", "retry", "reset", "done", "skip", "reject"] },
+                "action": { "type": "string", "enum": ["stop", "retry", "reset", "done", "skip", "reject", "cancel_climb"] },
             }),
             &["graphId", "nodeId", "action"],
         ),
@@ -803,8 +803,9 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                     "Aucun agent en cours sur ce nœud."
                 }));
             }
-            let action = NodeAction::parse(name)
-                .ok_or_else(|| Error::msg("action inconnue (stop, retry, reset, done, skip ou reject)"))?;
+            let action = NodeAction::parse(name).ok_or_else(|| {
+                Error::msg("action inconnue (stop, retry, reset, done, skip, reject ou cancel_climb)")
+            })?;
             let queued = crate::scheduler::node_action(root, id, &node()?, action)?;
             if queued {
                 crate::scheduler::start_integration(app, root, id, &node()?);

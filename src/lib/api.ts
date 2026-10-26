@@ -263,7 +263,7 @@ export interface TaskInfo {
 }
 
 export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "test" | "review" | "explore" | "notify";
-export type NodeAction = "retry" | "done" | "skip" | "reject" | "reset";
+export type NodeAction = "retry" | "done" | "skip" | "reject" | "reset" | "cancel_climb";
 export type AlertKind = "done" | "error" | "action";
 
 export interface PlannedTask {

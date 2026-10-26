@@ -1159,6 +1159,8 @@ crate::sql_enum::sql_enum! {
         Reject = "reject",
         /// Repartir de zéro : nouveau worktree depuis l'état intégré, tentatives remises à 0.
         Reset = "reset",
+        /// Annuler la montée : retire le relais en attente d'accord, le nœud précédent reste arrêté.
+        CancelClimb = "cancel_climb",
     }
 }
 
@@ -1172,7 +1174,12 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
-    if n.state == NodeState::Escalated {
+    if action == NodeAction::CancelClimb {
+        escalate::cancel_climb(&db, &graph, &n)?;
+        return Ok(false);
+    }
+    let relaunch = matches!(action, NodeAction::Retry | NodeAction::Reset);
+    if n.state == NodeState::Escalated && !relaunch {
         // Un nœud relayé n'a plus de décision à recevoir : c'est son relais qui porte la tâche.
         let relay = graph
             .nodes
@@ -1191,6 +1198,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let mut queued = false;
     let state = match action {
         NodeAction::Retry => {
+            escalate::drop_relays(&db, &graph, &n)?;
             if let Some(t) = &n.task_id {
                 crate::tasks::set_attempts(&db, t, 0, false)?;
             }
@@ -1210,10 +1218,12 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         }
         NodeAction::Skip => NodeState::Skipped,
         NodeAction::Reject => NodeState::Failed,
+        NodeAction::CancelClimb => unreachable!("traité plus haut"),
         NodeAction::Reset => {
             if n.state == NodeState::Merged {
                 return Err(Error::msg("ce nœud est déjà intégré"));
             }
+            escalate::drop_relays(&db, &graph, &n)?;
             if let Some(t) = &n.task_id {
                 crate::tasks::remove(root, t, true)?;
                 db.execute("DELETE FROM run_items WHERE task_id = ?1", [t])
@@ -1719,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn escalated_node_refuses_every_decision() {
+    fn escalated_node_refuses_verdicts() {
         let (root, id, _) = done_fixture("relay");
         let db = open_db(&root).unwrap();
         db.execute(
@@ -1740,13 +1750,7 @@ mod tests {
             params![id, serde_json::to_string(&spec).unwrap()],
         )
         .unwrap();
-        for action in [
-            NodeAction::Done,
-            NodeAction::Retry,
-            NodeAction::Reset,
-            NodeAction::Skip,
-            NodeAction::Reject,
-        ] {
+        for action in [NodeAction::Done, NodeAction::Skip, NodeAction::Reject] {
             let err = node_action(&root, id, "a", action).unwrap_err().to_string();
             assert!(err.contains("a-relais"), "{err}");
             assert_eq!(node_row(&root, id, "a").0, "escalated");
