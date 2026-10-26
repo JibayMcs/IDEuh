@@ -4,6 +4,7 @@
 use super::agent::run_agent;
 use super::*;
 use crate::gates::Gate;
+use crate::reviewer::{Finding, Review, Severity};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -103,7 +104,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     };
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
     if results.iter().any(|r| r.env_error) {
-        return ctx.block(&node.id, AlertKind::Error, &crate::tasks::env_error_message(&results));
+        return ctx.block_env(&node.id, &results);
     }
     let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
     if failed.is_empty() {
@@ -133,9 +134,20 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     crate::integration::open_or_create(&ctx.root, &node.repo)?;
     let run = crate::integration::run_info(&ctx.root, &node.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
+    let (overview, mut automatic) = node_overview(graph, &node.repo, &run_commits(&run));
+    automatic.retain(|f| !graph.dismissed.iter().any(|d| d.title == f.title && d.file == f.file));
     if diff.trim().is_empty() {
-        ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
-        return ctx.set(&node.id, NodeState::Merged, None);
+        if automatic.is_empty() {
+            ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
+            return ctx.set(&node.id, NodeState::Merged, None);
+        }
+        // Rien à montrer au modèle : seuls les points automatiques comptent.
+        let review = Review {
+            verdict: "changes".into(),
+            summary: "Aucun changement intégré dans le run, alors que des nœuds agent sont marqués intégrés.".into(),
+            findings: automatic,
+        };
+        return finish_review(ctx, node, review);
     }
     let cwd = Path::new(&run.cwd);
     let mut consigne = if node.goal.trim().is_empty() {
@@ -153,6 +165,10 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
             consigne += &format!("\n- {} ({}) : {}", d.title, d.file, d.reason);
         }
     }
+    consigne += &format!(
+        "\n\n## Nœuds du graphe et leurs commits dans le run\nRecoupe le diff avec cette liste : ce qu'un nœud \
+         prétend avoir fait doit se retrouver dans ses commits.\n{overview}"
+    );
     let input = crate::reviewer::prompt_for(
         &run.branch,
         &node.title,
@@ -191,6 +207,118 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     review
         .findings
         .retain(|f| !graph.dismissed.iter().any(|d| d.title == f.title && d.file == f.file));
+    // Les nœuds intégrés sans commit sont bloquants d'office, sans passer par le modèle.
+    review.findings.splice(0..0, automatic);
+    if !review.approved() {
+        review.verdict = "changes".into();
+    }
+    finish_review(ctx, node, review)
+}
+
+/// Commits de chaque tâche intégrée au run (`hash titre`), par identifiant de tâche : ce qui
+/// sépare le sommet du run après la tâche précédente de celui laissé par elle.
+fn run_commits(run: &crate::integration::RunInfo) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    let mut previous = run.base_sha.clone();
+    // L'ordre des éléments du run n'est pas celui de l'intégration : on suit les commits de la branche.
+    let order: Vec<String> = crate::git_cli::git(
+        Path::new(&run.worktree),
+        &["rev-list", "--reverse", &format!("{}..HEAD", run.base_sha)],
+        crate::git_cli::LOCAL_TIMEOUT,
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(|l| l.trim().to_string())
+    .collect();
+    let position = |sha: &str| order.iter().position(|h| h.starts_with(sha));
+    let mut integrated: Vec<(usize, &crate::integration::RunItem)> = run
+        .items
+        .iter()
+        .filter(|i| i.status == crate::integration::ItemStatus::Integrated)
+        .filter_map(|i| Some((position(i.sha.as_deref().filter(|s| !s.is_empty())?)?, i)))
+        .collect();
+    integrated.sort_by_key(|(pos, _)| *pos);
+    for (_, item) in integrated {
+        let Some(sha) = &item.sha else {
+            continue;
+        };
+        let range = format!("{previous}..{sha}");
+        let log = crate::git_cli::git(
+            Path::new(&run.worktree),
+            &["log", "--format=%h %s", &range],
+            crate::git_cli::LOCAL_TIMEOUT,
+        )
+        .unwrap_or_default();
+        out.insert(
+            item.task_id.clone(),
+            log.lines()
+                .map(str::to_string)
+                .filter(|l| !l.trim().is_empty())
+                .collect(),
+        );
+        previous = sha.clone();
+    }
+    out
+}
+
+/// Liste des nœuds du graphe avec leur état et leurs commits dans le run, et les points
+/// bloquants automatiques : un nœud agent intégré qui n'a aucun commit dans le run.
+pub(super) fn node_overview(
+    graph: &Graph,
+    repo: &str,
+    commits: &HashMap<String, Vec<String>>,
+) -> (String, Vec<Finding>) {
+    let mut text = String::new();
+    let mut findings = Vec::new();
+    for n in &graph.nodes {
+        text += &format!(
+            "- {} [{}] : {}",
+            n.title,
+            format!("{:?}", n.kind).to_lowercase(),
+            n.state.as_str()
+        );
+        // Graphe sur plusieurs dépôts : les commits des autres dépôts sont dans leur propre run.
+        if n.kind.uses_repo() && n.repo != repo {
+            text += &format!(" (dépôt « {} », relu avec son propre run)\n", n.repo);
+            continue;
+        }
+        if n.kind == NodeKind::Agent {
+            let list = n
+                .task_id
+                .as_ref()
+                .and_then(|t| commits.get(t))
+                .filter(|c| !c.is_empty());
+            match list {
+                Some(list) => {
+                    text += "\n";
+                    text += &list.iter().map(|c| format!("    - {c}")).collect::<Vec<_>>().join("\n");
+                }
+                None => {
+                    text += " (aucun commit dans le run)";
+                    if n.state == NodeState::Merged {
+                        findings.push(Finding {
+                            severity: Severity::Blocker,
+                            file: "(graphe)".into(),
+                            line: None,
+                            title: format!("Nœud intégré sans commit : {}", n.title),
+                            detail: format!(
+                                "Le nœud agent « {} » est marqué intégré mais aucun commit du run ne lui correspond : \
+                                 son travail n'est peut-être pas dans le run. Vérifiez qu'il y est ; sinon refaites le \
+                                 nœud avec Repartir de zéro. S'il n'avait rien à changer, écartez ce point.",
+                                n.title
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        text += "\n";
+    }
+    (text, findings)
+}
+
+/// Enregistre la relecture du nœud et le termine, ou l'arrête sur ses points bloquants.
+fn finish_review(ctx: &Ctx, node: &GraphNode, review: Review) -> Result<()> {
     ctx.set_output(&node.id, &crate::reviewer::report_text(&node.title, &review))?;
     ctx.db()?
         .execute(
@@ -204,7 +332,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         let n = review
             .findings
             .iter()
-            .filter(|f| f.severity != crate::reviewer::Severity::Minor)
+            .filter(|f| matches!(f.severity, Severity::Blocker | Severity::Major))
             .count();
         ctx.block(
             &node.id,

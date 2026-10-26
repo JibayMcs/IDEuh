@@ -226,11 +226,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             }
             if !out.passed {
                 if out.env_error {
-                    return ctx.block(
-                        &node.id,
-                        AlertKind::Error,
-                        &crate::tasks::env_error_message(&out.results),
-                    );
+                    return ctx.block_env(&node.id, &out.results);
                 }
                 match out.repair {
                     Some(message) => {
@@ -252,6 +248,19 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                             .filter(|r| !r.passed)
                             .map(|r| r.name.as_str())
                             .collect();
+                        // Les mêmes gates échouent-elles sur la base du run ? Alors ce n'est pas l'agent.
+                        ctx.activity(&node.id, "gates en échec relancées sur la base du run".into());
+                        if crate::tasks::also_failing_on_base(&ctx.root, &task_id, &out.results, &checks, &budget.tasks)
+                        {
+                            return ctx.block(
+                                &node.id,
+                                AlertKind::Error,
+                                &format!(
+                                    "Pas d'escalade : {} déjà en échec sur la base du run (environnement ou test instable)",
+                                    failed.join(", ")
+                                ),
+                            );
+                        }
                         let msg = format!("Vérifications toujours en échec : {}", failed.join(", "));
                         let report = crate::gates::report(&node.title, &out.results);
                         if super::escalate::escalate(ctx, &node.id, &msg, &report)? {

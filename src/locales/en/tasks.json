@@ -114,7 +114,8 @@
     "severity": {
       "blocker": "blocker",
       "major": "major",
-      "minor": "minor"
+      "minor": "minor",
+      "external": "outside repo"
     }
   },
   "run": {

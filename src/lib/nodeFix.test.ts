@@ -9,6 +9,10 @@ describe("correction d'un nœud", () => {
     expect([f("blocker"), f("major"), f("minor")].map(defaultChoice)).toEqual(["fix", "fix", "leave"]);
   });
 
+  it("laisse d'office les points externes", () => {
+    expect([f("external")].map(defaultChoice)).toEqual(["leave"]);
+  });
+
   it("construit la demande et devine son effet", () => {
     const req = fixRequest(["fix", "dismiss", "leave", "fix"], ["", " hors du dépôt ", "", ""], "  ");
     expect(req).toEqual({ findings: [0, 3], dismiss: [[1, "hors du dépôt"]], instruction: "" });

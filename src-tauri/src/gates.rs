@@ -310,10 +310,85 @@ pub struct GateResult {
     pub note: Option<String>,
 }
 
+/// Signatures d'une machine ou d'un outil cassé (l'agent n'y peut rien) dans la sortie d'une gate.
+const ENV_MARKERS: [&str; 6] = [
+    "sccache: error:",
+    "Cannot find native binding",
+    "OS file watch limit reached",
+    "inotify watch limit reached",
+    "No space left on device",
+    "Too many open files",
+];
+
+/// Signatures d'une commande de vérification mal écrite (erreur d'usage de l'outil lancé) :
+/// aucun test n'a tourné, la faute est dans `.ideuh/gates.toml` ou la vérification du nœud.
+const USAGE_MARKERS: [&str; 4] = [
+    "error: unexpected argument",
+    "error: unrecognized subcommand",
+    "npm error Missing script",
+    "npm ERR! Missing script",
+];
+
+/// Nombre de premières lignes non vides où une erreur d'usage doit apparaître pour compter.
+const USAGE_HEAD_LINES: usize = 5;
+
+/// Résumé de tests d'un lanceur connu : des tests ont tourné, l'échec vient du code.
+fn has_test_summary(output: &str) -> bool {
+    ["test result:", "Tests  ", "Test Files"]
+        .iter()
+        .any(|m| output.contains(m))
+        || counted_result(output)
+}
+
+/// Un compte de résultats (« 3 passed », « 1 failed ») : les mots seuls sont trop courants
+/// pour dire qu'une suite de tests a tourné.
+fn counted_result(output: &str) -> bool {
+    output.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.windows(2).any(|w| {
+            w[0].trim_end_matches(',').chars().all(|c| c.is_ascii_digit())
+                && !w[0].is_empty()
+                && matches!(w[1].trim_end_matches([',', ';', ')']), "passed" | "failed")
+        })
+    })
+}
+
+/// Erreur d'usage d'une commande de vérification (cargo, npm…) : seulement en tête de sortie
+/// (une suite de tests peut citer ces messages) et sans résumé de tests.
+pub fn command_usage_error(output: &str) -> bool {
+    !has_test_summary(output)
+        && output
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(USAGE_HEAD_LINES)
+            .any(|l| USAGE_MARKERS.iter().any(|m| l.contains(m)))
+}
+
+/// Signature d'une machine ou d'un outil cassé, sans résumé de tests (une suite de tests en
+/// échec peut citer ces messages : l'échec vient alors du code).
+fn env_marker_error(output: &str) -> bool {
+    !has_test_summary(output) && ENV_MARKERS.iter().any(|m| output.contains(m))
+}
+
 /// Sortie typique d'un outil cassé plutôt que d'un code en échec : cache de compilation qui
-/// refuse de démarrer, module Node introuvable (npx cassé…).
+/// refuse de démarrer, module Node introuvable (npx cassé…), binaire natif manquant, limites de
+/// la machine (watches inotify, disque plein, descripteurs), commande de vérification mal écrite.
 pub fn env_failure_output(output: &str) -> bool {
-    output.contains("sccache: error:") || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
+    env_marker_error(output)
+        || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
+        || command_usage_error(output)
+}
+
+/// Ligne de la sortie qui trahit l'échec d'environnement : pour le message à l'utilisateur et
+/// pour reconnaître le même échec d'un nœud à l'autre.
+pub fn env_failure_line(output: &str) -> Option<&str> {
+    let usage = command_usage_error(output);
+    let system = env_marker_error(output);
+    output.lines().map(str::trim).find(|l| {
+        (system && ENV_MARKERS.iter().any(|m| l.contains(m)))
+            || l.contains("MODULE_NOT_FOUND")
+            || (usage && USAGE_MARKERS.iter().any(|m| l.contains(m)))
+    })
 }
 
 /// Codes de sortie du shell pour une commande introuvable (127) ou non exécutable (126).
@@ -577,6 +652,59 @@ mod tests {
             "Error: Cannot find module '../lib/cli.js'\n  code: 'MODULE_NOT_FOUND'"
         ));
         assert!(!env_failure_output("test result: FAILED. 1 passed; 1 failed"));
+        for out in [
+            "Error: Cannot find native binding. npm has a bug related to optional dependencies",
+            "Error: OS file watch limit reached. (ENOSPC)",
+            "inotify watch limit reached",
+            "write error: No space left on device",
+            "EMFILE: Too many open files, watch",
+        ] {
+            assert!(env_failure_output(out), "{out}");
+            assert!(!command_usage_error(out), "{out}");
+        }
+        // Un test en échec qui cite le message n'est pas un échec d'environnement.
+        let cited = "running 1 test\ntest disk::full ... FAILED\n\nfailures:\n  write error: No space left on device\n\ntest result: FAILED. 0 passed; 1 failed";
+        assert!(!env_failure_output(cited));
+        assert_eq!(env_failure_line(cited), None);
+        // La même ligne seule l'est.
+        let alone = "write error: No space left on device";
+        assert!(env_failure_output(alone));
+        assert_eq!(env_failure_line(alone), Some(alone));
+        // Le mot « failed » seul ne fait pas un résumé de tests : l'échec reste environnemental.
+        let worded = "npm warn install failed for a package\nError: Cannot find native binding";
+        assert!(env_failure_output(worded));
+        assert!(counted_result("Tests  2 failed | 10 passed"));
+        assert!(counted_result("test result: FAILED. 0 passed; 1 failed"));
+        assert!(!counted_result("build failed, waiting for other jobs"));
+    }
+
+    #[test]
+    fn spots_faulty_check_commands() {
+        for out in [
+            "error: unexpected argument 'project' found\n\nUsage: cargo test [OPTIONS]",
+            "error: unrecognized subcommand 'tset'",
+            "npm error Missing script: \"verify\"",
+            "npm ERR! Missing script: \"verify\"",
+        ] {
+            assert!(command_usage_error(out), "{out}");
+            assert!(env_failure_output(out), "{out}");
+        }
+        assert!(!command_usage_error("assertion failed: unexpected argument"));
+        // Un test en échec qui cite l'erreur n'est pas une erreur d'environnement.
+        let cited = "running 1 test\ntest cli::bad_arg ... FAILED\n\nfailures:\n  error: unexpected argument 'x' found\n\ntest result: FAILED. 0 passed; 1 failed";
+        assert!(!command_usage_error(cited));
+        assert!(!env_failure_output(cited));
+        assert_eq!(env_failure_line(cited), None);
+        // Loin de la tête de sortie : pas retenue non plus.
+        assert!(!command_usage_error(
+            "a\nb\nc\nd\ne\nerror: unexpected argument 'x' found"
+        ));
+        assert!(command_usage_error("\n\nerror: unexpected argument 'x' found"));
+        assert_eq!(
+            env_failure_line("Compiling x\nerror: unexpected argument 'project' found\nUsage"),
+            Some("error: unexpected argument 'project' found")
+        );
+        assert_eq!(env_failure_line("test result: FAILED"), None);
     }
 
     #[test]

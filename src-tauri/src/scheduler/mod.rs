@@ -25,6 +25,9 @@ use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, Nod
 use crate::settings::{Settings, SettingsState};
 use crate::tasks::{open_db, sql};
 
+/// Nombre de nœuds touchés par le même échec d'environnement qui met le graphe en pause.
+const ENV_PAUSE_NODES: usize = 2;
+
 const TICK: Duration = Duration::from_secs(2);
 
 /// Exécution d'un graphe : partagée entre la boucle d'ordonnancement et les fils des nœuds.
@@ -50,6 +53,8 @@ pub struct Runner {
     stopped: Mutex<HashSet<String>>,
     /// Nœuds dont le journal signale déjà le repli de la limite mémoire (une fois par nœud).
     limit_warned: Mutex<HashSet<String>>,
+    /// Échecs d'environnement vus ce coup-ci (signature de l'échec) et nœuds touchés.
+    env_failures: Mutex<HashMap<String, std::collections::BTreeSet<String>>>,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -104,6 +109,23 @@ fn release(root: &Path, id: i64) {
 #[serde(rename_all = "camelCase")]
 struct Changed {
     graph_id: i64,
+}
+
+/// Change l'état d'un nœud et le journalise : le même chemin pour le scheduler, le MCP et
+/// l'interface (la notification du changement reste à l'appelant).
+pub(crate) fn set_state(
+    db: &Connection,
+    graph: i64,
+    node: &str,
+    state: NodeState,
+    message: Option<&str>,
+) -> Result<()> {
+    db.execute(
+        "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+        params![state, message, graph, node],
+    )
+    .map_err(sql)?;
+    log_event(db, graph, Some(node), state.as_str(), message.unwrap_or(""))
 }
 
 /// Prévient l'interface qu'un graphe a changé (elle le recharge).
@@ -183,13 +205,7 @@ impl Ctx {
     }
 
     fn set(&self, node: &str, state: NodeState, message: Option<&str>) -> Result<()> {
-        let db = self.db()?;
-        db.execute(
-            "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
-            params![state, message, self.graph, node],
-        )
-        .map_err(sql)?;
-        log_event(&db, self.graph, Some(node), state.as_str(), message.unwrap_or(""))?;
+        set_state(&self.db()?, self.graph, node, state, message)?;
         self.changed();
         Ok(())
     }
@@ -223,6 +239,39 @@ impl Ctx {
             &format!("IDEuh : {head} ({})", graph.title),
             &format!("{title} : {first}"),
         );
+        Ok(())
+    }
+
+    /// Nœud arrêté par un échec d'environnement des gates. Si le même échec touche déjà deux
+    /// nœuds, le graphe est mis en pause plutôt que de laisser chaque nœud buter.
+    fn block_env(&self, node: &str, results: &[crate::gates::GateResult]) -> Result<()> {
+        self.block(node, AlertKind::Error, &crate::tasks::env_error_message(results))?;
+        let Some(sig) = crate::tasks::env_signature(results) else {
+            return Ok(());
+        };
+        let touched = crate::tasks::record_env_failure(&mut self.runner.env_failures.lock().unwrap(), &sig, node);
+        if touched < ENV_PAUSE_NODES {
+            return Ok(());
+        }
+        self.runner.env_failures.lock().unwrap().remove(&sig);
+        let why = sig
+            .split_once('\u{1f}')
+            .map_or(sig.as_str(), |(gate, msg)| if msg.is_empty() { gate } else { msg });
+        let message = format!(
+            "Graphe mis en pause : le même échec d'environnement touche {touched} nœuds ({why}). \
+             Corrigez la machine ou la commande de vérification, puis reprenez le graphe."
+        );
+        let graph = self.graph()?;
+        self.alert(
+            AlertKind::Error,
+            &format!("IDEuh : graphe en pause ({})", graph.title),
+            &message,
+        );
+        let db = self.db()?;
+        set_status(&db, self.graph, GraphStatus::Paused, Some(&message))?;
+        // Même arrêt qu'une pause manuelle : les nœuds déjà lancés ne continuent pas à dépenser.
+        stop_runner(&self.root, &db, self.graph, &self.runner);
+        self.changed();
         Ok(())
     }
 
@@ -513,6 +562,18 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     let problems = preflight::check(root, &graph);
     if !problems.is_empty() {
         return Err(Error::msg(problems.join("\n\n")));
+    }
+    // Avertissements (Node, watches inotify) : signalés, sans bloquer le lancement.
+    for warning in preflight::warnings(root, &graph) {
+        log_event(&db, id, None, "warning", &warning)?;
+        if let Some(app) = &app {
+            crate::alerts::alert(
+                app,
+                AlertKind::Action,
+                &format!("IDEuh : environnement ({})", graph.title),
+                &warning,
+            );
+        }
     }
     // Branche d'intégration de chaque dépôt du graphe : les tâches partent de son état (et donc
     // du travail de leurs dépendances).
@@ -1013,9 +1074,16 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
     let db = open_db(root)?;
     set_status(&db, id, GraphStatus::Paused, Some(PAUSED))?;
-    let Some(runner) = existing_runner(root, id) else {
-        return Ok(());
-    };
+    if let Some(runner) = existing_runner(root, id) {
+        stop_runner(root, &db, id, &runner);
+    }
+    Ok(())
+}
+
+/// Arrête tout de suite les agents et vérifications en cours d'un graphe mis en pause
+/// (par l'utilisateur ou sur un échec d'environnement commun) : leurs nœuds redeviennent
+/// prêts, à reprendre.
+fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) {
     runner.stop.store(true, Ordering::SeqCst);
     runner.quota_paused.store(false, Ordering::SeqCst);
     // Tours arrêtés notés « interrompus » : ils reprendront, sans compter comme des échecs.
@@ -1025,7 +1093,7 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
         crate::platform::terminate(*pid);
     }
     // Vérifications en cours (gates des tâches) arrêtées aussi.
-    if let Ok(graph) = load_graph(&db, id) {
+    if let Ok(graph) = load_graph(db, id) {
         for t in graph.nodes.iter().filter_map(|n| n.task_id.clone()) {
             crate::tasks::task_verify_cancel(t);
         }
@@ -1048,7 +1116,6 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
             }
         }
     });
-    Ok(())
 }
 
 const PAUSED: &str = "En pause : les agents et vérifications en cours sont arrêtés ; ils reprendront là \
@@ -1111,6 +1178,8 @@ crate::sql_enum::sql_enum! {
         Reject = "reject",
         /// Repartir de zéro : nouveau worktree depuis l'état intégré, tentatives remises à 0.
         Reset = "reset",
+        /// Annuler la montée : retire le relais en attente d'accord, le nœud précédent reste arrêté.
+        CancelClimb = "cancel_climb",
     }
 }
 
@@ -1124,7 +1193,12 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
-    if n.state == NodeState::Escalated {
+    if action == NodeAction::CancelClimb {
+        escalate::cancel_climb(&db, &graph, &n)?;
+        return Ok(false);
+    }
+    let relaunch = matches!(action, NodeAction::Retry | NodeAction::Reset);
+    if n.state == NodeState::Escalated && !relaunch {
         // Un nœud relayé n'a plus de décision à recevoir : c'est son relais qui porte la tâche.
         let relay = graph
             .nodes
@@ -1143,6 +1217,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
     let mut queued = false;
     let state = match action {
         NodeAction::Retry => {
+            escalate::drop_relays(&db, &graph, &n)?;
             if let Some(t) = &n.task_id {
                 crate::tasks::set_attempts(&db, t, 0, false)?;
             }
@@ -1162,10 +1237,12 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         }
         NodeAction::Skip => NodeState::Skipped,
         NodeAction::Reject => NodeState::Failed,
+        NodeAction::CancelClimb => unreachable!("traité plus haut"),
         NodeAction::Reset => {
             if n.state == NodeState::Merged {
                 return Err(Error::msg("ce nœud est déjà intégré"));
             }
+            escalate::drop_relays(&db, &graph, &n)?;
             if let Some(t) = &n.task_id {
                 crate::tasks::remove(root, t, true)?;
                 db.execute("DELETE FROM run_items WHERE task_id = ?1", [t])
@@ -1236,33 +1313,49 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
     ))
 }
 
+/// Fin du suivi d'une intégration lancée à la main. Un nœud bloqué attend une décision : il
+/// est consigné comme tel (`blocked`), pour que `graph_wait` le signale comme nouveau.
+pub(crate) fn end_integration(
+    root: &Path,
+    id: i64,
+    node: &str,
+    state: NodeState,
+    message: Option<String>,
+) -> Result<()> {
+    let db = open_db(root)?;
+    // Garde sur l'état : une décision prise entre-temps n'est pas écrasée.
+    let n = db
+        .execute(
+            "UPDATE graph_nodes SET state = ?1, message = ?2
+             WHERE graph_id = ?3 AND node_id = ?4 AND state = 'integrating'",
+            params![state, message, id, node],
+        )
+        .map_err(sql)?;
+    if n == 0 {
+        return Ok(());
+    }
+    if state == NodeState::Blocked {
+        let why = message.as_deref().unwrap_or_default();
+        let text = format!("intégration du travail validé à la main bloquée : {why}");
+        log_event(&db, id, Some(node), "blocked", &text)
+    } else {
+        log_event(
+            &db,
+            id,
+            Some(node),
+            "integration",
+            "intégration du travail validé à la main terminée",
+        )
+    }
+}
+
 /// Suit l'intégration d'un nœud validé à la main jusqu'à son terme, même graphe en pause : le
 /// nœud passe `merged`, ou `blocked` (message de la file) si la fusion ou les vérifications
 /// échouent. S'arrête si le nœud n'est plus `integrating` (décision de l'utilisateur, reprise).
 fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
     std::thread::spawn(move || {
         use crate::integration::ItemStatus;
-        let end = |state: NodeState, message: Option<String>| -> Result<()> {
-            let db = open_db(&root)?;
-            // Garde sur l'état : une décision prise entre-temps n'est pas écrasée.
-            let n = db
-                .execute(
-                    "UPDATE graph_nodes SET state = ?1, message = ?2
-                     WHERE graph_id = ?3 AND node_id = ?4 AND state = 'integrating'",
-                    params![state, message, id, node],
-                )
-                .map_err(sql)?;
-            if n > 0 {
-                log_event(
-                    &db,
-                    id,
-                    Some(&node),
-                    "integration",
-                    "intégration du travail validé à la main terminée",
-                )?;
-            }
-            Ok(())
-        };
+        let end = |state: NodeState, message: Option<String>| end_integration(&root, id, &node, state, message);
         let run = || -> Result<()> {
             loop {
                 let db = open_db(&root)?;
@@ -1671,7 +1764,7 @@ mod tests {
     }
 
     #[test]
-    fn escalated_node_refuses_every_decision() {
+    fn escalated_node_refuses_verdicts() {
         let (root, id, _) = done_fixture("relay");
         let db = open_db(&root).unwrap();
         db.execute(
@@ -1692,17 +1785,75 @@ mod tests {
             params![id, serde_json::to_string(&spec).unwrap()],
         )
         .unwrap();
-        for action in [
-            NodeAction::Done,
-            NodeAction::Retry,
-            NodeAction::Reset,
-            NodeAction::Skip,
-            NodeAction::Reject,
-        ] {
+        for action in [NodeAction::Done, NodeAction::Skip, NodeAction::Reject] {
             let err = node_action(&root, id, "a", action).unwrap_err().to_string();
             assert!(err.contains("a-relais"), "{err}");
             assert_eq!(node_row(&root, id, "a").0, "escalated");
         }
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn same_env_failure_on_two_nodes_pauses_the_graph() {
+        use crate::orchestrator::PlannedTask;
+        let (root, id, _) = done_fixture("envpause");
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'running' WHERE id = ?1", [id])
+            .unwrap();
+        for (i, nid) in ["b", "c", "d"].into_iter().enumerate() {
+            let spec = serde_json::to_string(&PlannedTask { ..node(nid, &[]).task }).unwrap();
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'running')",
+                params![id, nid, 10 + i as i64, spec],
+            )
+            .unwrap();
+        }
+        let ctx = Ctx {
+            app: None,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: Arc::new(Runner::default()),
+        };
+        let broken = |gate: &str| crate::gates::GateResult {
+            name: gate.into(),
+            command: "cmd".into(),
+            passed: false,
+            code: Some(127),
+            duration_ms: 0,
+            output: String::new(),
+            env_error: true,
+            failures: Vec::new(),
+            note: None,
+        };
+        let status = || -> String {
+            open_db(&root)
+                .unwrap()
+                .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        let sig = crate::tasks::env_signature(&[broken("tests")]).unwrap();
+        // Un premier nœud : bloqué, signature retenue, graphe inchangé.
+        ctx.block_env("a", &[broken("tests")]).unwrap();
+        assert_eq!(status(), "running");
+        assert_eq!(node_row(&root, id, "a").0, "blocked");
+        assert!(ctx.runner.env_failures.lock().unwrap().contains_key(&sig));
+        // Un nœud avec une autre signature : toujours pas de pause.
+        ctx.block_env("b", &[broken("lint")]).unwrap();
+        assert_eq!(status(), "running");
+        // Le même échec sur un second nœud : pause, signature retirée.
+        ctx.block_env("c", &[broken("tests")]).unwrap();
+        assert_eq!(status(), "paused");
+        assert!(!ctx.runner.env_failures.lock().unwrap().contains_key(&sig));
+        // Comme une pause manuelle : agents arrêtés, nœuds en cours remis à reprendre.
+        assert!(ctx.runner.stop.load(Ordering::SeqCst));
+        assert!(ctx.runner.cancelled.load(Ordering::SeqCst));
+        let t0 = Instant::now();
+        while node_row(&root, id, "d").0 != "ready" && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(node_row(&root, id, "d").0, "ready");
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

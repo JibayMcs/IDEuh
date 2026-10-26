@@ -5,8 +5,9 @@ import type { Finding, FixRequest } from "./api";
 /** Pour chaque point : le corriger, l'écarter (avec une raison) ou le laisser. */
 export type FindingChoice = "fix" | "dismiss" | "leave";
 
-/** Bloquants et majeurs à corriger d'office ; les mineurs laissés. */
-export const defaultChoice = (f: Finding): FindingChoice => (f.severity === "minor" ? "leave" : "fix");
+/** Bloquants et majeurs à corriger d'office ; mineurs et points à vérifier hors du dépôt laissés. */
+export const defaultChoice = (f: Finding): FindingChoice =>
+  f.severity === "minor" || f.severity === "external" ? "leave" : "fix";
 
 export function fixRequest(choices: FindingChoice[], reasons: string[], instruction: string): FixRequest {
   return {

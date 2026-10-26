@@ -29,6 +29,7 @@ fn severity_label(s: Severity) -> &'static str {
         Severity::Blocker => "BLOQUANT",
         Severity::Major => "MAJEUR",
         Severity::Minor => "mineur",
+        Severity::External => "à vérifier hors du dépôt",
     }
 }
 
@@ -233,6 +234,28 @@ pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]
     dismiss(&db, &graph, &n, &request.dismiss)?;
     match fix_prompt(&graph, &n, request) {
         Some(prompt) => add_fix_node(&db, &graph, &n, &prompt, rungs).map(Some),
+        // Tout est écarté d'une relecture : elle est validée, pas relancée (une relecture
+        // complète pour rien).
+        None if !request.dismiss.is_empty() && n.kind == NodeKind::Review && n.review.is_some() => {
+            let review = n.review.as_ref().map(|r| r.findings.as_slice()).unwrap_or_default();
+            let reasons: Vec<String> = request
+                .dismiss
+                .iter()
+                .filter_map(|(i, reason)| {
+                    review
+                        .get(*i)
+                        .map(|f| format!("- {} ({}) : {}", f.title, f.file, reason.trim()))
+                })
+                .collect();
+            set_state(
+                &db,
+                id,
+                node,
+                NodeState::Merged,
+                Some(&format!("relecture validée, points écartés :\n{}", reasons.join("\n"))),
+            )?;
+            Ok(None)
+        }
         None if !request.dismiss.is_empty() => {
             db.execute(
                 "UPDATE graph_nodes SET state = 'ready', message = NULL, attempts = 0
@@ -444,6 +467,73 @@ mod tests {
         assert!(
             goal.contains("Commande en échec") && goal.contains("cargo test") && goal.contains("FAIL : test parse")
         );
+
+        // Tout écarté, sans consigne : la relecture est validée, pas relancée.
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "UPDATE graph_nodes SET state = 'blocked' WHERE graph_id = ?1 AND node_id = 'rev'",
+            [id],
+        )
+        .unwrap();
+        let out = fix(
+            &root,
+            id,
+            "rev",
+            &FixRequest {
+                findings: vec![],
+                dismiss: vec![(0, "faux positif".into()), (1, "hors du dépôt".into())],
+                instruction: String::new(),
+            },
+            &[0, 1, 2],
+        )
+        .unwrap();
+        assert_eq!(out, None);
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(node_of(&graph, "rev").unwrap().state, NodeState::Merged);
+        assert!(node_of(&graph, "rev").unwrap().review.is_some());
+        let logged: String = db
+            .query_row(
+                "SELECT text FROM graph_events WHERE graph_id = ?1 AND node_id = 'rev' ORDER BY rowid DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(logged.contains("relecture validée") && logged.contains("faux positif"));
+        // Avec une consigne libre, comportement habituel : un nœud de correction.
+        db.execute(
+            "UPDATE graph_nodes SET state = 'blocked' WHERE graph_id = ?1 AND node_id = 'rev'",
+            [id],
+        )
+        .unwrap();
+        let with_instruction = FixRequest {
+            findings: vec![],
+            dismiss: vec![(0, "x".into())],
+            instruction: "Ajoute un test".into(),
+        };
+        assert!(fix(&root, id, "rev", &with_instruction, &[0]).unwrap().is_some());
+
+        // Liste des nœuds pour le relecteur : un agent intégré sans commit est bloquant d'office.
+        let graph = load_graph(&db, id).unwrap();
+        let mut commits = HashMap::new();
+        let (text, auto) = super::nodes::node_overview(&graph, "", &commits);
+        assert!(text.contains("Nœud impl [agent] : merged (aucun commit dans le run)"));
+        assert_eq!(auto.len(), 1);
+        assert_eq!(auto[0].severity, Severity::Blocker);
+        assert!(auto[0].title.contains("Nœud impl"));
+        db.execute(
+            "UPDATE graph_nodes SET task_id = 'T1' WHERE graph_id = ?1 AND node_id = 'impl'",
+            [id],
+        )
+        .unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        commits.insert("T1".to_string(), vec!["abc1234 Tâche : impl".to_string()]);
+        let (text, auto) = super::nodes::node_overview(&graph, "", &commits);
+        assert!(auto.is_empty());
+        assert!(text.contains("Nœud impl [agent] : merged\n    - abc1234 Tâche : impl"));
+        // Relecture d'un autre dépôt : ce nœud est relu avec son propre run, pas de point.
+        let (text, auto) = super::nodes::node_overview(&graph, "api", &HashMap::new());
+        assert!(auto.is_empty(), "{auto:?}");
+        assert!(text.contains("relu avec son propre run"));
 
         // Consigne : seulement pour un agent arrêté.
         assert!(instruct(&root, id, "suite", "fais ceci").is_err(), "nœud en attente");

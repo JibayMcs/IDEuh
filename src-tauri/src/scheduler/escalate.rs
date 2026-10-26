@@ -9,6 +9,9 @@ use rusqlite::params;
 use super::*;
 use crate::orchestrator::{Climb, GraphNode};
 
+/// Début du message d'un relais qui attend votre accord (il n'a pas encore démarré).
+const CLIMB_PENDING: &str = "Montée vers";
+
 /// Libellé court d'un palier : « gpt-6.1-sol · high ».
 pub(crate) fn rung_label(rung: &crate::settings::Rung) -> String {
     let model = if rung.model.trim().is_empty() {
@@ -120,7 +123,7 @@ fn graft(
         (
             NodeState::Blocked,
             Some(format!(
-                "Montée vers {label} à valider ({reason}) : « Relancer » pour monter, « Ignorer » pour s'en passer."
+                "{CLIMB_PENDING} {label} à valider ({reason}) : « Relancer » pour monter, « Ignorer » pour s'en passer, « Annuler la montée » pour garder le nœud précédent arrêté."
             )),
         )
     } else {
@@ -144,6 +147,10 @@ fn graft(
         ],
     )
     .map_err(sql)?;
+    // Montée à valider : une décision à consigner, que graph_wait relève.
+    if target.confirm {
+        log_event(db, graph.id, Some(&id), "blocked", message.as_deref().unwrap_or(""))?;
+    }
     // Les nœuds qui attendaient celui qui a buté attendent désormais son relais.
     for other in graph.nodes.iter().filter(|n| n.depends.contains(&node.id)) {
         let mut s = other.task.clone();
@@ -168,6 +175,122 @@ fn graft(
         &format!("montée vers {label} : {reason}"),
     )?;
     Ok(Some((id, target)))
+}
+
+/// Le relais n'a pas encore démarré : en attente, prêt, ou montée à valider sans rien d'exécuté.
+fn unstarted(node: &GraphNode) -> bool {
+    match node.state {
+        NodeState::Pending | NodeState::Ready => true,
+        NodeState::Blocked => {
+            node.attempts == 0
+                && node.output.is_none()
+                && node.message.as_deref().is_some_and(|m| m.starts_with(CLIMB_PENDING))
+        }
+        _ => false,
+    }
+}
+
+/// Relais greffés après `from_id` (chaîne des paliers suivants), dans l'ordre. Refuse si l'un
+/// d'eux a déjà démarré : on ne défait pas un travail commencé.
+pub(super) fn relays_after<'a>(graph: &'a Graph, from_id: &str) -> Result<Vec<&'a GraphNode>> {
+    let mut chain = Vec::new();
+    let mut current = from_id;
+    while let Some(relay) = graph
+        .nodes
+        .iter()
+        .find(|r| r.climb.as_ref().is_some_and(|c| c.from == current))
+    {
+        if !unstarted(relay) {
+            return Err(Error::msg(format!(
+                "le relais « {} » a déjà démarré : il n'est pas retiré (relancez-le ou ignorez-le plutôt)",
+                relay.id
+            )));
+        }
+        chain.push(relay);
+        current = &relay.id;
+    }
+    Ok(chain)
+}
+
+/// Supprime des relais du graphe et rebranche sur `keep` ceux qui en dépendaient.
+pub(super) fn detach(db: &rusqlite::Connection, graph: &Graph, relays: &[&GraphNode], keep: &str) -> Result<()> {
+    let gone = |id: &str| relays.iter().any(|r| r.id == id);
+    for other in graph.nodes.iter().filter(|n| !gone(&n.id)) {
+        if !other.depends.iter().any(|d| gone(d)) {
+            continue;
+        }
+        let mut s = other.task.clone();
+        let mut depends: Vec<String> = Vec::new();
+        for d in &s.depends {
+            let d = if gone(d) { keep } else { d };
+            if !depends.iter().any(|x| x == d) {
+                depends.push(d.to_string());
+            }
+        }
+        s.depends = depends;
+        db.execute(
+            "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+            params![serde_json::to_string(&s)?, graph.id, other.id],
+        )
+        .map_err(sql)?;
+    }
+    for r in relays {
+        db.execute(
+            "DELETE FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+            params![graph.id, r.id],
+        )
+        .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// Relance d'un nœud : ses relais pas encore démarrés sont retirés (dépendants rebranchés sur
+/// lui), un relais démarré fait refuser l'action. Renvoie le nombre de relais retirés.
+pub(super) fn drop_relays(db: &rusqlite::Connection, graph: &Graph, node: &GraphNode) -> Result<usize> {
+    let chain = relays_after(graph, &node.id)?;
+    if chain.is_empty() {
+        return Ok(0);
+    }
+    detach(db, graph, &chain, &node.id)?;
+    log_event(db, graph.id, Some(&node.id), "unclimb", "relais suivants retirés")?;
+    Ok(chain.len())
+}
+
+/// « Annuler la montée » : retire ce relais en attente d'accord (et les suivants), le nœud
+/// précédent reste arrêté, en attente de décision.
+pub(super) fn cancel_climb(db: &rusqlite::Connection, graph: &Graph, relay: &GraphNode) -> Result<()> {
+    let Some(climb) = &relay.climb else {
+        return Err(Error::msg(format!("« {} » n'est pas un relais", relay.id)));
+    };
+    if !unstarted(relay) {
+        return Err(Error::msg(format!(
+            "le relais « {} » a déjà démarré : la montée ne peut plus être annulée",
+            relay.id
+        )));
+    }
+    let mut chain = vec![relay];
+    chain.extend(relays_after(graph, &relay.id)?);
+    detach(db, graph, &chain, &climb.from)?;
+    db.execute(
+        "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+        params![
+            NodeState::Blocked,
+            "Montée annulée : en attente de votre décision.",
+            graph.id,
+            climb.from
+        ],
+    )
+    .map_err(sql)?;
+    log_event(db, graph.id, Some(&climb.from), "cancel_climb", "montée annulée")?;
+    // Le nœud précédent attend de nouveau une décision : événement « blocked », comme graft.
+    log_event(
+        db,
+        graph.id,
+        Some(&climb.from),
+        "blocked",
+        "montée annulée : en attente de votre décision",
+    )?;
+    Ok(())
 }
 
 /// Consigne du premier tour d'un relais : le rapport d'échec et ce qui est attendu.
@@ -251,6 +374,96 @@ mod tests {
         assert!(graft(&db, &graph, &p2, &assistants, "x", "y").unwrap().is_none());
         // Sous Windows, la base ouverte empêche de supprimer le dossier.
         drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Graphe a -> b, `a` escaladé vers `a-p1` (à valider si `confirm`), `a` marqué « escalated ».
+    fn climbed(confirm: bool) -> (std::path::PathBuf, i64) {
+        let root = std::env::temp_dir().join(format!("ideuh-unclimb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        let planned = crate::orchestrator::create_graph(&root, "g", "", &[task("a", &[]), task("b", &["a"])]).unwrap();
+        let id = planned.graph.id;
+        let mut config = planned.graph.config.clone();
+        config.escalate = true;
+        crate::orchestrator::store::set_config(&root, id, &config).unwrap();
+        let rung = |m: &str, confirm: bool| Rung {
+            model: m.into(),
+            effort: "low".into(),
+            confirm,
+        };
+        let assistants = Assistants {
+            claude_ladder: vec![rung("haiku", false), rung("sonnet", confirm)],
+            ..Default::default()
+        };
+        let db = open_db(&root).unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        let a = node_of(&graph, "a").unwrap();
+        graft(&db, &graph, &a, &assistants, "environnement", "rapport")
+            .unwrap()
+            .unwrap();
+        db.execute(
+            "UPDATE graph_nodes SET state = 'escalated' WHERE graph_id = ?1 AND node_id = 'a'",
+            [id],
+        )
+        .unwrap();
+        (root, id)
+    }
+
+    #[test]
+    fn retry_drops_unstarted_relay_and_rewires_dependents() {
+        let (root, id) = climbed(false);
+        node_action(&root, id, "a", NodeAction::Retry).unwrap();
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert!(node_of(&graph, "a-p1").is_err(), "relais retiré");
+        assert_eq!(node_of(&graph, "b").unwrap().depends, ["a"]);
+        assert_eq!(node_of(&graph, "a").unwrap().state, NodeState::Ready);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reset_drops_pending_climb_awaiting_approval() {
+        let (root, id) = climbed(true);
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(node_of(&graph, "a-p1").unwrap().state, NodeState::Blocked);
+        node_action(&root, id, "a", NodeAction::Reset).unwrap();
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert!(node_of(&graph, "a-p1").is_err());
+        assert_eq!(node_of(&graph, "b").unwrap().depends, ["a"]);
+        assert_eq!(node_of(&graph, "a").unwrap().state, NodeState::Ready);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retry_leaves_started_relay_alone() {
+        let (root, id) = climbed(false);
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "UPDATE graph_nodes SET state = 'failed', attempts = 2 WHERE graph_id = ?1 AND node_id = 'a-p1'",
+            [id],
+        )
+        .unwrap();
+        let err = node_action(&root, id, "a", NodeAction::Retry).unwrap_err().to_string();
+        assert!(err.contains("a-p1") && err.contains("déjà démarré"), "{err}");
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(node_of(&graph, "a-p1").unwrap().state, NodeState::Failed);
+        assert_eq!(node_of(&graph, "b").unwrap().depends, ["a-p1"]);
+        assert_eq!(node_of(&graph, "a").unwrap().state, NodeState::Escalated);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancel_climb_keeps_previous_node_stopped() {
+        let (root, id) = climbed(true);
+        node_action(&root, id, "a-p1", NodeAction::CancelClimb).unwrap();
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert!(node_of(&graph, "a-p1").is_err());
+        assert_eq!(node_of(&graph, "b").unwrap().depends, ["a"]);
+        let a = node_of(&graph, "a").unwrap();
+        assert_eq!(a.state, NodeState::Blocked);
+        assert!(a.message.as_deref().unwrap().contains("Montée annulée"));
+        // Plus de relais à annuler.
+        assert!(node_action(&root, id, "a", NodeAction::CancelClimb).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
