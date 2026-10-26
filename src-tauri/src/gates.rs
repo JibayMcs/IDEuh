@@ -310,10 +310,46 @@ pub struct GateResult {
     pub note: Option<String>,
 }
 
+/// Signatures d'une machine ou d'un outil cassé (l'agent n'y peut rien) dans la sortie d'une gate.
+const ENV_MARKERS: [&str; 6] = [
+    "sccache: error:",
+    "Cannot find native binding",
+    "OS file watch limit reached",
+    "inotify watch limit reached",
+    "No space left on device",
+    "Too many open files",
+];
+
+/// Signatures d'une commande de vérification mal écrite (erreur d'usage de l'outil lancé) :
+/// aucun test n'a tourné, la faute est dans `.ideuh/gates.toml` ou la vérification du nœud.
+const USAGE_MARKERS: [&str; 4] = [
+    "error: unexpected argument",
+    "error: unrecognized subcommand",
+    "npm error Missing script",
+    "npm ERR! Missing script",
+];
+
+/// Erreur d'usage d'une commande de vérification (cargo, npm…).
+pub fn command_usage_error(output: &str) -> bool {
+    USAGE_MARKERS.iter().any(|m| output.contains(m))
+}
+
 /// Sortie typique d'un outil cassé plutôt que d'un code en échec : cache de compilation qui
-/// refuse de démarrer, module Node introuvable (npx cassé…).
+/// refuse de démarrer, module Node introuvable (npx cassé…), binaire natif manquant, limites de
+/// la machine (watches inotify, disque plein, descripteurs), commande de vérification mal écrite.
 pub fn env_failure_output(output: &str) -> bool {
-    output.contains("sccache: error:") || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
+    ENV_MARKERS.iter().any(|m| output.contains(m))
+        || (output.contains("Cannot find module") && output.contains("MODULE_NOT_FOUND"))
+        || command_usage_error(output)
+}
+
+/// Ligne de la sortie qui trahit l'échec d'environnement : pour le message à l'utilisateur et
+/// pour reconnaître le même échec d'un nœud à l'autre.
+pub fn env_failure_line(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|l| ENV_MARKERS.iter().chain(&USAGE_MARKERS).any(|m| l.contains(m)) || l.contains("MODULE_NOT_FOUND"))
 }
 
 /// Codes de sortie du shell pour une commande introuvable (127) ou non exécutable (126).
@@ -577,6 +613,35 @@ mod tests {
             "Error: Cannot find module '../lib/cli.js'\n  code: 'MODULE_NOT_FOUND'"
         ));
         assert!(!env_failure_output("test result: FAILED. 1 passed; 1 failed"));
+        for out in [
+            "Error: Cannot find native binding. npm has a bug related to optional dependencies",
+            "Error: OS file watch limit reached. (ENOSPC)",
+            "inotify watch limit reached",
+            "write error: No space left on device",
+            "EMFILE: Too many open files, watch",
+        ] {
+            assert!(env_failure_output(out), "{out}");
+            assert!(!command_usage_error(out), "{out}");
+        }
+    }
+
+    #[test]
+    fn spots_faulty_check_commands() {
+        for out in [
+            "error: unexpected argument 'project' found\n\nUsage: cargo test [OPTIONS]",
+            "error: unrecognized subcommand 'tset'",
+            "npm error Missing script: \"verify\"",
+            "npm ERR! Missing script: \"verify\"",
+        ] {
+            assert!(command_usage_error(out), "{out}");
+            assert!(env_failure_output(out), "{out}");
+        }
+        assert!(!command_usage_error("assertion failed: unexpected argument"));
+        assert_eq!(
+            env_failure_line("Compiling x\nerror: unexpected argument 'project' found\nUsage"),
+            Some("error: unexpected argument 'project' found")
+        );
+        assert_eq!(env_failure_line("test result: FAILED"), None);
     }
 
     #[test]

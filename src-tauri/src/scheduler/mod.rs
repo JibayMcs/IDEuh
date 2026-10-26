@@ -25,6 +25,9 @@ use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, Nod
 use crate::settings::{Settings, SettingsState};
 use crate::tasks::{open_db, sql};
 
+/// Nombre de nœuds touchés par le même échec d'environnement qui met le graphe en pause.
+const ENV_PAUSE_NODES: usize = 2;
+
 const TICK: Duration = Duration::from_secs(2);
 
 /// Exécution d'un graphe : partagée entre la boucle d'ordonnancement et les fils des nœuds.
@@ -50,6 +53,8 @@ pub struct Runner {
     stopped: Mutex<HashSet<String>>,
     /// Nœuds dont le journal signale déjà le repli de la limite mémoire (une fois par nœud).
     limit_warned: Mutex<HashSet<String>>,
+    /// Échecs d'environnement vus ce coup-ci (signature de l'échec) et nœuds touchés.
+    env_failures: Mutex<HashMap<String, std::collections::BTreeSet<String>>>,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -223,6 +228,37 @@ impl Ctx {
             &format!("IDEuh : {head} ({})", graph.title),
             &format!("{title} : {first}"),
         );
+        Ok(())
+    }
+
+    /// Nœud arrêté par un échec d'environnement des gates. Si le même échec touche déjà deux
+    /// nœuds, le graphe est mis en pause plutôt que de laisser chaque nœud buter.
+    fn block_env(&self, node: &str, results: &[crate::gates::GateResult]) -> Result<()> {
+        self.block(node, AlertKind::Error, &crate::tasks::env_error_message(results))?;
+        let Some(sig) = crate::tasks::env_signature(results) else {
+            return Ok(());
+        };
+        let touched = crate::tasks::record_env_failure(&mut self.runner.env_failures.lock().unwrap(), &sig, node);
+        if touched < ENV_PAUSE_NODES {
+            return Ok(());
+        }
+        self.runner.env_failures.lock().unwrap().remove(&sig);
+        let why = sig
+            .split_once('\u{1f}')
+            .map_or(sig.as_str(), |(gate, msg)| if msg.is_empty() { gate } else { msg });
+        let message = format!(
+            "Graphe mis en pause : le même échec d'environnement touche {touched} nœuds ({why}). \
+             Corrigez la machine ou la commande de vérification, puis reprenez le graphe."
+        );
+        let graph = self.graph()?;
+        self.alert(
+            AlertKind::Error,
+            &format!("IDEuh : graphe en pause ({})", graph.title),
+            &message,
+        );
+        set_status(&self.db()?, self.graph, GraphStatus::Paused, Some(&message))?;
+        self.runner.quota_paused.store(false, Ordering::SeqCst);
+        self.changed();
         Ok(())
     }
 
@@ -513,6 +549,18 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     let problems = preflight::check(root, &graph);
     if !problems.is_empty() {
         return Err(Error::msg(problems.join("\n\n")));
+    }
+    // Avertissements (Node, watches inotify) : signalés, sans bloquer le lancement.
+    for warning in preflight::warnings(root, &graph) {
+        log_event(&db, id, None, "warning", &warning)?;
+        if let Some(app) = &app {
+            crate::alerts::alert(
+                app,
+                AlertKind::Action,
+                &format!("IDEuh : environnement ({})", graph.title),
+                &warning,
+            );
+        }
     }
     // Branche d'intégration de chaque dépôt du graphe : les tâches partent de son état (et donc
     // du travail de leurs dépendances).

@@ -103,7 +103,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     };
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
     if results.iter().any(|r| r.env_error) {
-        return ctx.block(&node.id, AlertKind::Error, &crate::tasks::env_error_message(&results));
+        return ctx.block_env(&node.id, &results);
     }
     let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
     if failed.is_empty() {
