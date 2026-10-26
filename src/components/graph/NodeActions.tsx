@@ -200,6 +200,14 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
             {t("orchestrator.node.markDone")}
           </button>
         </Show>
+        <Show when={has("cancelClimb")}>
+          <button
+            onClick={() => void nodeAction(props.graph, n().id, "cancel_climb")}
+            title={t("orchestrator.node.cancelClimbHint")}
+          >
+            {t("orchestrator.node.cancelClimb")}
+          </button>
+        </Show>
         <Show when={has("skip")}>
           <button onClick={() => void nodeAction(props.graph, n().id, "skip")} title={t("orchestrator.node.skipHint")}>
             {t("orchestrator.node.skip")}

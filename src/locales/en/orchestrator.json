@@ -120,6 +120,8 @@
     "retry": "Retry",
     "markDone": "Accept as is",
     "doneHint": "Consider this node finished (its dependents start)",
+    "cancelClimb": "Cancel the climb",
+    "cancelClimbHint": "Remove this relay without running it: the previous node stays stopped, awaiting your decision",
     "skip": "Skip",
     "skipHint": "Skip this node: its dependents start without it",
     "follow": "Follow the task",

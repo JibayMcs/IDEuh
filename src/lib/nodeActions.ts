@@ -17,6 +17,8 @@ export type NodeActionId =
   /** Valider tel quel. */
   | "markDone"
   | "skip"
+  /** Annuler la montée : retire le relais en attente d'accord. */
+  | "cancelClimb"
   | "follow"
   | "session"
   | "watch"
@@ -27,6 +29,9 @@ export interface ActionNode {
   kind: NodeKind;
   state: NodeState;
   taskId?: string | null;
+  /** Relais d'une montée (greffé après un nœud qui a buté). */
+  climb?: unknown;
+  message?: string | null;
 }
 
 export interface ActionContext {
@@ -66,6 +71,7 @@ export function decisionActions(n: ActionNode, ctx: ActionContext = {}): NodeAct
   if ((blocked && !gate) || n.state === "failed") out.push("retry");
   if (n.kind === "agent" && n.taskId) out.push("reset");
   if (blocked && !gate) out.push("markDone");
+  if (n.state === "blocked" && n.climb && n.message?.startsWith("Montée vers")) out.push("cancelClimb");
   out.push("skip");
   return out;
 }
