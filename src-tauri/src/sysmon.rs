@@ -549,7 +549,7 @@ fn node_dirs(root: &Path) -> Vec<NodeDir> {
         .filter_map(|(graph, node, slug, spec, graph_title)| {
             let spec = serde_json::from_str::<serde_json::Value>(&spec).ok()?;
             let dir = match slug {
-                Some(s) if spec["kind"] == "agent" => crate::tasks::worktrees_dir(root).join(s),
+                Some(s) if spec["kind"] == "agent" => crate::tasks::worktree_path(root, s),
                 _ => runs.get(spec["repo"].as_str().unwrap_or_default())?.clone(),
             };
             let title = spec["title"].as_str().unwrap_or_default().to_string();

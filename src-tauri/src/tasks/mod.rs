@@ -39,6 +39,18 @@ pub fn worktrees_dir(root: &Path) -> PathBuf {
     root.join(WORKTREES_DIR)
 }
 
+/// Dossier d'un worktree (tâche, copie de run) par son nom. Un élément que la migration vers
+/// `.ideuh/` n'a pas pu déplacer reste à l'ancien emplacement, qui prime tant qu'il existe
+/// (un nouveau nom ne peut pas le recouvrir : `unique_slug` regarde les deux).
+pub fn worktree_path(root: &Path, name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
+    let old = root.join(LEGACY_WORKTREES_DIR).join(name.as_ref());
+    if old.exists() {
+        old
+    } else {
+        worktrees_dir(root).join(name.as_ref())
+    }
+}
+
 /// Dossier des conversations d'un projet.
 pub fn conversations_dir(root: &Path) -> PathBuf {
     root.join(CONVERSATIONS_DIR)
@@ -503,7 +515,7 @@ fn task_info(
     listed: Option<&Repository>,
 ) -> TaskInfo {
     let cached = listed.is_some();
-    let worktree = worktrees_dir(root).join(&row.slug);
+    let worktree = worktree_path(root, &row.slug);
     // Pas de `/` final quand le projet est la racine du dépôt : Claude range ses transcripts
     // sous le chemin exact du dossier, une barre en trop et la session ne serait pas retrouvée.
     let cwd = if sub.as_os_str().is_empty() {
@@ -600,7 +612,7 @@ pub async fn task_files(root: String, id: String, app: AppHandle) -> Result<Vec<
 pub fn files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
     let db = open_db(root)?;
     let row = find(&db, id)?;
-    changed_files(&worktrees_dir(root).join(&row.slug), &row.base_sha)
+    changed_files(&worktree_path(root, &row.slug), &row.base_sha)
 }
 
 /// Fichiers d'un worktree modifiés depuis une révision (commits et travail en cours).

@@ -327,6 +327,31 @@ pub fn proc_cwd(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// Dossier de travail de chaque processus lisible (pid, dossier).
+pub fn all_cwds() -> Vec<(u32, PathBuf)> {
+    #[cfg(unix)]
+    {
+        let Ok(dir) = std::fs::read_dir("/proc") else {
+            return vec![];
+        };
+        dir.flatten()
+            .filter_map(|e| {
+                let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+                Some((pid, proc_cwd(pid)?))
+            })
+            .collect()
+    }
+    #[cfg(windows)]
+    {
+        procs::with(|s| {
+            s.processes()
+                .iter()
+                .filter_map(|(pid, p)| Some((pid.as_u32(), p.cwd()?.to_path_buf())))
+                .collect()
+        })
+    }
+}
+
 /// Liste des processus de Windows, rafraîchie à chaque lecture.
 #[cfg(windows)]
 pub mod procs {
