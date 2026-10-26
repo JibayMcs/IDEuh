@@ -137,7 +137,7 @@
     "reviewModel": "Modèle du relecteur",
     "reviewModelHint": "haiku, sonnet, opus ou identifiant complet.",
     "sharedBuildDir": "Dossier de build Rust partagé",
-    "sharedBuildDirHint": "Les tâches compilent dans .agent-worktrees/.target au lieu d'un target/ par worktree (plusieurs Go chacun) ; les builds simultanés s'attendent.",
+    "sharedBuildDirHint": "Les tâches compilent dans .ideuh/worktrees/.target au lieu d'un target/ par worktree (plusieurs Go chacun) ; les builds simultanés s'attendent.",
     "buildDirMaxGb": "Taille maximale (Gio)",
     "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
     "memoryMax": "Limite de mémoire par nœud",

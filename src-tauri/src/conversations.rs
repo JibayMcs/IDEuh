@@ -1,7 +1,7 @@
 //! Registre des conversations Claude Code propre à l'IDE.
 //!
 //! On ne touche pas au stockage interne de Claude (`~/.claude/projects/<chemin encodé>/<id>.jsonl`) :
-//! on le lit seulement pour retrouver les sessions et leur titre. Notre `.conversations/index.json`
+//! on le lit seulement pour retrouver les sessions et leur titre. Notre `.ideuh/conversations/index.json`
 //! ajoute ce que Claude ne sait pas (titre choisi, branche de création, masquage…).
 //!
 //! Astuce clé : on génère nous-mêmes l'UUID et on lance `claude --session-id <uuid>`,
@@ -23,7 +23,6 @@ use crate::guard;
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
 
-const DIR: &str = ".conversations";
 const INDEX: &str = "index.json";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -127,7 +126,7 @@ pub struct TitleCache(Mutex<HashMap<PathBuf, CachedTitle>>);
 // ---------------------------------------------------------------------------
 
 fn index_path(root: &Path) -> PathBuf {
-    root.join(DIR).join(INDEX)
+    crate::tasks::conversations_dir(root).join(INDEX)
 }
 
 /// Claude Code range les sessions dans `~/.claude/projects/` en remplaçant
@@ -247,9 +246,9 @@ fn load_index(root: &Path) -> Result<Index> {
 }
 
 fn save_index(root: &Path, index: &Index) -> Result<()> {
-    std::fs::create_dir_all(root.join(DIR))?;
+    std::fs::create_dir_all(crate::tasks::conversations_dir(root))?;
     // Écriture atomique : un crash pendant la sauvegarde ne doit pas corrompre l'index.
-    let tmp = root.join(DIR).join(".index.json.tmp");
+    let tmp = crate::tasks::conversations_dir(root).join(".index.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(index)?)?;
     std::fs::rename(tmp, index_path(root))?;
     Ok(())
@@ -265,10 +264,9 @@ fn update_index(root: &Path, f: impl FnOnce(&mut Index) -> Result<()>) -> Result
     save_index(root, &index)
 }
 
-/// Prépare `.conversations/` à l'ouverture d'un projet et l'exclut de Git
-/// via `.git/info/exclude` (local, ne modifie aucun fichier versionné).
+/// Prépare `.ideuh/conversations/` à l'ouverture d'un projet (Git l'ignore via `.ideuh/.gitignore`).
 pub fn init(root: &Path) -> Result<()> {
-    std::fs::create_dir_all(root.join(DIR))?;
+    std::fs::create_dir_all(crate::tasks::conversations_dir(root))?;
     if !index_path(root).exists() {
         save_index(
             root,
@@ -278,11 +276,8 @@ pub fn init(root: &Path) -> Result<()> {
             },
         )?;
     }
-    exclude_from_git(root)
-}
-
-fn exclude_from_git(root: &Path) -> Result<()> {
-    crate::git::exclude_locally(root, DIR)
+    crate::tasks::ensure_state_dir(root)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -800,14 +795,15 @@ mod tests {
     }
 
     #[test]
-    fn init_adds_local_exclude_once() {
+    fn init_keeps_conversations_out_of_git_without_exclude() {
         let tmp = std::env::temp_dir().join(format!("ideuh-excl-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         git2::Repository::init(&tmp).unwrap();
         init(&tmp).unwrap();
         init(&tmp).unwrap();
-        let exclude = std::fs::read_to_string(tmp.join(".git/info/exclude")).unwrap();
-        assert_eq!(exclude.matches("/.conversations/").count(), 1);
+        let exclude = std::fs::read_to_string(tmp.join(".git/info/exclude")).unwrap_or_default();
+        assert!(!exclude.contains("conversations"));
+        assert!(tmp.join(".ideuh/conversations/index.json").exists());
         // Le dossier ne doit plus apparaître dans les changements Git.
         let st = crate::git::status(&tmp).unwrap();
         assert!(st.changes.is_empty());

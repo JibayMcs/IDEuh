@@ -65,7 +65,7 @@ fn unique_slug(db: &Connection, repo: &Repository, root: &Path, base: &str) -> R
         let taken_branch = repo
             .find_branch(&format!("{BRANCH_PREFIX}{slug}"), BranchType::Local)
             .is_ok();
-        let taken_dir = root.join(WORKTREES_DIR).join(&slug).exists();
+        let taken_dir = worktrees_dir(root).join(&slug).exists();
         if !taken_db && !taken_branch && !taken_dir {
             return Ok(slug);
         }
@@ -135,8 +135,8 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     let db = open_db(root)?;
     let slug = unique_slug(&db, &repo, root, &slugify(&title))?;
     let branch = format!("{BRANCH_PREFIX}{slug}");
-    let worktree = root.join(WORKTREES_DIR).join(&slug);
-    std::fs::create_dir_all(root.join(WORKTREES_DIR))?;
+    let worktree = worktrees_dir(root).join(&slug);
+    std::fs::create_dir_all(worktrees_dir(root))?;
     let wt = worktree.slash();
     git(
         &workdir,

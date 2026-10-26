@@ -542,6 +542,11 @@ fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
+    // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
+    // avant que des agents n'y travaillent.
+    for note in crate::tasks::migrate::migrate(root)? {
+        eprintln!("[ideuh] migration : {note}");
+    }
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     if matches!(
@@ -1004,7 +1009,7 @@ fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(sql)?;
-    let worktrees = root.join(crate::tasks::WORKTREES_DIR);
+    let worktrees = crate::tasks::worktrees_dir(root);
     for pid in pids {
         let cwd = crate::platform::proc_cwd(pid);
         if cwd.is_some_and(|c| c.starts_with(&worktrees)) {
@@ -2004,7 +2009,7 @@ mod tests {
     #[test]
     fn recovers_after_crash() {
         let root = std::env::temp_dir().join(format!("ideuh-crash-{}", uuid::Uuid::new_v4()));
-        let wt = root.join(crate::tasks::WORKTREES_DIR).join("t1");
+        let wt = crate::tasks::worktrees_dir(&root).join("t1");
         std::fs::create_dir_all(&wt).unwrap();
         let db = open_db(&root).unwrap();
         db.execute(

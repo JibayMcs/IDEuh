@@ -135,7 +135,7 @@ fn walk(root: &Path, max: usize) -> (Vec<PathBuf>, bool) {
     let walker = ignore::WalkBuilder::new(root)
         .filter_entry(|e| {
             let name = e.file_name();
-            name != "node_modules" && name != crate::tasks::WORKTREES_DIR
+            name != "node_modules" && !e.path().ends_with(crate::tasks::WORKTREES_DIR)
         })
         .build();
     for entry in walker.flatten() {

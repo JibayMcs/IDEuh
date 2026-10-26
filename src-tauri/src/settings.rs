@@ -257,7 +257,7 @@ pub struct Tasks {
     pub review: ReviewMode,
     /// Modèle du relecteur.
     pub review_model: String,
-    /// Builds Rust des tâches dans un dossier commun (`.agent-worktrees/.target`) plutôt
+    /// Builds Rust des tâches dans un dossier commun (`.ideuh/worktrees/.target`) plutôt
     /// qu'un `target/` par worktree.
     pub shared_build_dir: bool,
     /// Taille au-delà de laquelle ce dossier est vidé (Gio, 0 = jamais).
@@ -777,7 +777,7 @@ autonomy = "{autonomy}"
 #   "blocking" = automatique, les points bloquants ou majeurs repartent à l'agent
 review = "{review}"
 review_model = {review_model}
-# Builds Rust des tâches dans un dossier commun (.agent-worktrees/.target) au lieu d'un
+# Builds Rust des tâches dans un dossier commun (.ideuh/worktrees/.target) au lieu d'un
 # target/ par worktree, vidé à l'ouverture du projet au-delà de build_dir_max_gb Gio (0 = jamais)
 shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
