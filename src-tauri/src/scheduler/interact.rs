@@ -237,11 +237,6 @@ pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]
         // Tout est écarté d'une relecture : elle est validée, pas relancée (une relecture
         // complète pour rien).
         None if !request.dismiss.is_empty() && n.kind == NodeKind::Review && n.review.is_some() => {
-            db.execute(
-                "UPDATE graph_nodes SET state = 'merged', message = NULL WHERE graph_id = ?1 AND node_id = ?2",
-                params![id, node],
-            )
-            .map_err(sql)?;
             let review = n.review.as_ref().map(|r| r.findings.as_slice()).unwrap_or_default();
             let reasons: Vec<String> = request
                 .dismiss
@@ -252,12 +247,12 @@ pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]
                         .map(|f| format!("- {} ({}) : {}", f.title, f.file, reason.trim()))
                 })
                 .collect();
-            log_event(
+            set_state(
                 &db,
                 id,
-                Some(node),
-                "merged",
-                &format!("relecture validée, points écartés :\n{}", reasons.join("\n")),
+                node,
+                NodeState::Merged,
+                Some(&format!("relecture validée, points écartés :\n{}", reasons.join("\n"))),
             )?;
             Ok(None)
         }

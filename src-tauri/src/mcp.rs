@@ -23,8 +23,8 @@ use tauri::{AppHandle, Manager};
 use crate::error::{Error, Result, blocking};
 use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
 use crate::orchestrator::{
-    GraphConfig, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning, save_graph,
-    validate,
+    GraphConfig, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning,
+    save_graph, validate,
 };
 use crate::platform::Slash;
 use crate::reviewer::{Finding, Review};
@@ -781,6 +781,14 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             changed(app, root, id);
             let head = match created {
                 Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
+                None if target.kind == NodeKind::Review && target.review.is_some() => {
+                    let titles: Vec<&str> = request
+                        .dismiss
+                        .iter()
+                        .filter_map(|(i, _)| findings.get(*i).map(|f| f.title.as_str()))
+                        .collect();
+                    format!("Relecture validée ; points écartés : {}.", titles.join(", "))
+                }
                 None => "Points écartés ; le nœud se relance.".to_string(),
             };
             Ok(json!(std::iter::once(head).chain(lines).collect::<Vec<_>>().join("\n")))

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { GateResult, RunInfo, TaskInfo, VerifyOutcome } from "./api";
+import type { Finding, GateResult, RunInfo, TaskInfo, VerifyOutcome } from "./api";
 import { mockBackend } from "../test/backend";
 
 vi.mock("./claude", async (original) => ({
@@ -242,5 +242,36 @@ describe("vérification", () => {
     expect(b.argsOf("task_verify")).toHaveLength(1);
     finish(outcome({}));
     await first;
+  });
+});
+
+describe("relecture", () => {
+  it("les points externes et mineurs ne comptent pas parmi ceux à corriger", async () => {
+    const finding = (severity: Finding["severity"]): Finding => ({
+      severity,
+      file: "a",
+      line: null,
+      title: "t",
+      detail: "d",
+    });
+    mockBackend({
+      task_review: () => ({
+        skipped: false,
+        review: {
+          verdict: "changes",
+          summary: "",
+          findings: [finding("blocker"), finding("external"), finding("minor")],
+        },
+        approved: false,
+        repair: "Corrige",
+        needsHuman: false,
+      }),
+      task_list: () => [task("a")],
+      run_list: () => [],
+      repo_list: () => [],
+    });
+    await tasks.reviewTask(task("a"), { repair: true });
+    expect(submitToClaude).toHaveBeenCalledWith("s-a", "Corrige");
+    expect(state.toast).toMatch(/\b1 (point|issue)\b/);
   });
 });
