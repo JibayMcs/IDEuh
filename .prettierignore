@@ -4,8 +4,5 @@ src-tauri
 src/assets
 package-lock.json
 graphify-out
-.conversations
 .idea
-.agent-worktrees
 .ideuh
-.ideuh-reports

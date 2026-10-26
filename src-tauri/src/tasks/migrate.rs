@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use super::{CONVERSATIONS_DIR, LEGACY_CONVERSATIONS_DIR, LEGACY_WORKTREES_DIR, WORKTREES_DIR, sql};
+use super::{
+    CONVERSATIONS_DIR, LEGACY_CONVERSATIONS_DIR, LEGACY_REPORTS_DIR, LEGACY_WORKTREES_DIR, WORKTREES_DIR, sql,
+};
 use crate::error::{Error, Result};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::platform::Slash;
@@ -81,9 +83,13 @@ pub(crate) fn migrate_held(root: &Path, _guard: &Guard) -> Result<Report> {
         report.pending.extend(errors);
     }
     // Lignes ajoutées jadis par IDEuh : sans objet une fois les anciens dossiers disparus.
-    for legacy in [LEGACY_WORKTREES_DIR, LEGACY_CONVERSATIONS_DIR] {
-        if !root.join(legacy).exists() {
-            crate::git::unexclude_locally(root, legacy)?;
+    // Une erreur d'écriture de `.git/info/exclude` est journalisée, jamais bloquante.
+    // Les rapports vivent maintenant sous `.ideuh/` : leur ancienne ligne n'a plus d'objet.
+    for legacy in [LEGACY_WORKTREES_DIR, LEGACY_CONVERSATIONS_DIR, LEGACY_REPORTS_DIR] {
+        if (legacy == LEGACY_REPORTS_DIR || !root.join(legacy).exists())
+            && let Err(e) = crate::git::unexclude_locally(root, legacy)
+        {
+            eprintln!("[ideuh] migration : .git/info/exclude non mis à jour pour {legacy} : {e}");
         }
     }
     Ok(report)
@@ -204,7 +210,9 @@ fn move_worktrees(root: &Path) -> (Vec<String>, Vec<String>) {
             failed.push(format!("base : {e}"));
         }
         for (from, to) in &moved {
-            keep_claude_session(from, to);
+            if let Some(note) = keep_claude_session(from, to) {
+                done.push(note);
+            }
         }
     }
     // Supprimé seulement s'il est vide : jamais de contenu perdu.
@@ -232,14 +240,39 @@ fn update_database(root: &Path, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
 }
 
 /// Claude range ses sessions par dossier de travail : celle d'un worktree déplacé le suit.
-fn keep_claude_session(from: &Path, to: &Path) {
+/// Si la destination existe déjà, les fichiers de session absents de celle-ci y sont ajoutés
+/// (la reprise `--resume` les retrouve) et le reste est signalé.
+fn keep_claude_session(from: &Path, to: &Path) -> Option<String> {
     use crate::conversations::claude_sessions_dir;
-    if let (Some(a), Some(b)) = (claude_sessions_dir(from), claude_sessions_dir(to))
-        && a.is_dir()
-        && !b.exists()
-    {
-        let _ = std::fs::rename(a, b);
+    let (a, b) = (claude_sessions_dir(from)?, claude_sessions_dir(to)?);
+    if !a.is_dir() {
+        return None;
     }
+    let name = to.file_name()?.to_string_lossy().into_owned();
+    if !b.exists() {
+        return std::fs::rename(a, b)
+            .is_err()
+            .then(|| format!("sessions Claude de {name} non déplacées : la reprise de la conversation peut échouer"));
+    }
+    let mut kept = Vec::new();
+    for entry in std::fs::read_dir(&a).ok()?.flatten() {
+        let target = b.join(entry.file_name());
+        if target.exists() || std::fs::rename(entry.path(), &target).is_err() {
+            kept.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    // Supprimé seulement s'il est vide : jamais de session perdue.
+    let _ = std::fs::remove_dir(&a);
+    Some(if kept.is_empty() {
+        format!("sessions Claude de {name} fusionnées dans le dossier existant")
+    } else {
+        format!(
+            "sessions Claude de {name} : le dossier de destination existe déjà, {} fichier(s) \
+             restent à l'ancien emplacement ({}), leur reprise peut échouer",
+            kept.len(),
+            kept.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]

@@ -88,8 +88,9 @@ describe("dossiers en lecture seule", () => {
     const root = "/home/u/projet";
     expect(readOnlyRefusal("/home/u/projet/", root)).toBe("project");
     expect(readOnlyRefusal("/home/u", root)).toBe("project");
-    expect(readOnlyRefusal("/home/u/projet/.agent-worktrees/.target", root)).toBe("project");
+    expect(readOnlyRefusal("/home/u/projet/.ideuh/worktrees/.target", root)).toBe("project");
     expect(readOnlyRefusal("/home/u/projet/.agent-worktrees/tache/src", root)).toBe("project");
+    expect(readOnlyRefusal("/home/u/projet/.ideuh/worktrees/tache/src", root)).toBe("project");
     // « .. » résolu : le détour mène bien au projet, et un voisin reste accepté.
     expect(readOnlyRefusal("/home/u/autre/../projet/docs", root)).toBe("project");
     expect(readOnlyRefusal("/home/u/projet/../autre", root)).toBeNull();

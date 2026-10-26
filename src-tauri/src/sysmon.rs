@@ -672,8 +672,8 @@ mod tests {
             cwd: Some(PathBuf::from(cwd)),
         };
         let procs = [
-            p(1, "/r/.agent-worktrees/a/src", 50.0),
-            p(2, "/r/.agent-worktrees/a", 150.0),
+            p(1, "/r/.ideuh/worktrees/a/src", 50.0),
+            p(2, "/r/.ideuh/worktrees/a", 150.0),
             p(3, "/r", 10.0),
         ];
         let dir = |root: &str, path: &str, node: &str| NodeDir {
@@ -689,11 +689,11 @@ mod tests {
             procs[0].clone(),
             procs[1].clone(),
             procs[2].clone(),
-            p(4, "/q/.agent-worktrees/b", 30.0),
+            p(4, "/q/.ideuh/worktrees/b", 30.0),
         ];
         let dirs = [
-            dir("/r", "/r/.agent-worktrees/a", "t1"),
-            dir("/q", "/q/.agent-worktrees/b", "t1"),
+            dir("/r", "/r/.ideuh/worktrees/a", "t1"),
+            dir("/q", "/q/.ideuh/worktrees/b", "t1"),
         ];
         let u = node_usage(&procs, &dirs);
         assert_eq!(u.len(), 2);
