@@ -8,6 +8,7 @@ mod conversations;
 mod dap;
 mod dotnet;
 mod error;
+mod focus;
 mod framed;
 mod fs;
 mod gates;
@@ -93,6 +94,8 @@ pub fn run() {
             if let Some(socket) = hooks::start(app.handle()) {
                 app.manage(socket);
             }
+            // Linux X11 : un clic active la fenêtre inactive (voir focus.rs).
+            focus::install();
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             tabs::create_window(app.handle())?;
             updater::spawn_checks(app.handle());
