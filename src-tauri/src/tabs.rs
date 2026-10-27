@@ -166,15 +166,19 @@ fn spawn_webview(app: &AppHandle, label: &str, root: Option<&str>) -> Result<Web
 /// Démarrage : fenêtre principale (plein écran, au premier plan), onglets enregistrés et
 /// projet passé en argument ; seule la vue de l'onglet actif est créée.
 pub fn create_window(app: &AppHandle) -> Result<()> {
-    let window = tauri::window::WindowBuilder::new(app, WINDOW)
+    let builder = tauri::window::WindowBuilder::new(app, WINDOW)
         .title("IDEuh")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 560.0)
         .decorations(false)
         .maximized(true)
-        .focused(true)
-        .build()
-        .map_err(|e| Error::msg(format!("fenêtre : {e}")))?;
+        .focused(true);
+    // Linux : créée masquée, pour que mutter la découvre déjà sans décorations (voir focus.rs).
+    #[cfg(target_os = "linux")]
+    let builder = builder.visible(false);
+    let window = builder.build().map_err(|e| Error::msg(format!("fenêtre : {e}")))?;
+    #[cfg(target_os = "linux")]
+    let _ = window.show();
     let saved: Saved = saved_file(app)
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -229,7 +233,7 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
     }
     inner.active = first.label;
     save(app, &inner);
-    let _ = window.set_focus();
+    crate::focus::raise(&window);
     Ok(())
 }
 
@@ -297,6 +301,29 @@ pub fn emit_project<S: Serialize + Clone>(app: &AppHandle, root: &Path, event: &
     }
 }
 
+/// Onglets chargés à masquer : tous sauf l'actif (un seul onglet de projet visible à la fois).
+fn to_hide<'a>(tabs: &'a [Tab], active: &str) -> Vec<&'a str> {
+    tabs.iter()
+        .filter(|t| t.loaded && t.label != active)
+        .map(|t| t.label.as_str())
+        .collect()
+}
+
+/// Remet l'affichage d'accord avec l'onglet actif, à appeler après tout ce qui peut réafficher
+/// les vues (`Window::show` sous Linux : `gtk_widget_show_all` sur la fenêtre, donc sur les
+/// vues d'onglets rangées dans la couche GTK, même masquées).
+fn settle(app: &AppHandle) {
+    let state = app.state::<TabState>();
+    let inner = state.0.lock().unwrap();
+    for label in to_hide(&inner.tabs, &inner.active) {
+        if let Some(w) = app.get_webview(label) {
+            let _ = w.hide();
+        }
+        crate::browser::hide_for_tab(app, label);
+    }
+    crate::browser::hide_global(app, inner.active_web.as_deref());
+}
+
 fn activate(app: &AppHandle, label: &str) -> Result<()> {
     let state = app.state::<TabState>();
     let mut inner = state.0.lock().unwrap();
@@ -309,11 +336,11 @@ fn activate(app: &AppHandle, label: &str) -> Result<()> {
             t.loaded = true;
         }
     }
-    for t in inner.tabs.iter().filter(|t| t.loaded && t.label != label) {
-        if let Some(w) = app.get_webview(&t.label) {
+    for other in to_hide(&inner.tabs, label) {
+        if let Some(w) = app.get_webview(other) {
             let _ = w.hide();
         }
-        crate::browser::hide_for_tab(app, &t.label);
+        crate::browser::hide_for_tab(app, other);
     }
     if let Some(w) = app.get_webview(label) {
         let _ = w.show();
@@ -452,7 +479,10 @@ pub fn handle_second_instance(app: &AppHandle, argv: &[String], cwd: &Path) {
     if let Some(w) = app.get_window(WINDOW) {
         let _ = w.unminimize();
         let _ = w.show();
-        let _ = w.set_focus();
+        // `show` fait un `show_all` GTK (tao) : il réaffiche aussi les vues masquées.
+        settle(app);
+        // Avec un horodatage que mutter accepte (voir focus.rs).
+        crate::focus::raise(&w);
     }
 }
 
@@ -600,6 +630,18 @@ pub fn tab_close(label: String, app: AppHandle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_active_tab_stays_visible() {
+        let tab = |l: &str, loaded| Tab {
+            label: l.into(),
+            root: None,
+            loaded,
+        };
+        let tabs = [tab("tab-1", true), tab("tab-2", true), tab("tab-3", false)];
+        assert_eq!(to_hide(&tabs, "tab-2"), vec!["tab-1"]);
+        assert_eq!(to_hide(&tabs, "tab-1"), vec!["tab-2"]);
+    }
 
     fn web(id: &str, url: &str) -> WebTab {
         WebTab {

@@ -76,6 +76,8 @@ sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 # même version que celle de Tauri (tauri-runtime-wry, wry).
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+# Activation de la fenêtre sous X11 avec l'heure du serveur (focus.rs).
+gdkx11 = "0.18"
 
 # Développement : informations de débogage réduites (sans elles pour les dépendances, lignes
 # seulement pour IDEuh, assez pour des traces lisibles). Le dossier target/ passe d'environ
