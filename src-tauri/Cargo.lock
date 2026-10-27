@@ -2097,6 +2097,7 @@ dependencies = [
  "dirs",
  "dunce",
  "flate2",
+ "gdkx11",
  "git2",
  "globset",
  "gtk",

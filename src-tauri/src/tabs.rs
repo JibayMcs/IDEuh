@@ -166,15 +166,19 @@ fn spawn_webview(app: &AppHandle, label: &str, root: Option<&str>) -> Result<Web
 /// Démarrage : fenêtre principale (plein écran, au premier plan), onglets enregistrés et
 /// projet passé en argument ; seule la vue de l'onglet actif est créée.
 pub fn create_window(app: &AppHandle) -> Result<()> {
-    let window = tauri::window::WindowBuilder::new(app, WINDOW)
+    let builder = tauri::window::WindowBuilder::new(app, WINDOW)
         .title("IDEuh")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 560.0)
         .decorations(false)
         .maximized(true)
-        .focused(true)
-        .build()
-        .map_err(|e| Error::msg(format!("fenêtre : {e}")))?;
+        .focused(true);
+    // Linux : créée masquée, pour que mutter la découvre déjà sans décorations (voir focus.rs).
+    #[cfg(target_os = "linux")]
+    let builder = builder.visible(false);
+    let window = builder.build().map_err(|e| Error::msg(format!("fenêtre : {e}")))?;
+    #[cfg(target_os = "linux")]
+    let _ = window.show();
     let saved: Saved = saved_file(app)
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -229,7 +233,7 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
     }
     inner.active = first.label;
     save(app, &inner);
-    let _ = window.set_focus();
+    crate::focus::raise(&window);
     Ok(())
 }
 
@@ -452,7 +456,8 @@ pub fn handle_second_instance(app: &AppHandle, argv: &[String], cwd: &Path) {
     if let Some(w) = app.get_window(WINDOW) {
         let _ = w.unminimize();
         let _ = w.show();
-        let _ = w.set_focus();
+        // Avec un horodatage que mutter accepte (voir focus.rs).
+        crate::focus::raise(&w);
     }
 }
 
