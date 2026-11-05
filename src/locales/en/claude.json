@@ -36,5 +36,19 @@
     "hint": "Paused session: its latest messages. Click or type to resume it.",
     "resume": "Resume session"
   },
-  "newWith": "New {name} conversation"
+  "newWith": "New {name} conversation",
+  "handoff": {
+    "label": "Handoff",
+    "title": "Handoff: writes the handoff document, then opens a new conversation that resumes the work",
+    "running": "Handoff in progress…",
+    "cancel": "Cancel",
+    "timeout": "Handoff abandoned: Claude did not finish within {min} min.",
+    "lost": "Handoff interrupted: the session ended.",
+    "blocked": {
+      "notClaude": "Handoff is only available for Claude sessions (not Codex)",
+      "notReady": "The session is not ready yet",
+      "busy": "Claude is working or waiting for an answer",
+      "inProgress": "A handoff is already in progress"
+    }
+  }
 }

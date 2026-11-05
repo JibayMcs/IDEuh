@@ -48,7 +48,8 @@
     "newTask": "Nouvelle tâche parallèle",
     "reviewRun": "Relire et fusionner le run d'intégration",
     "orchestrate": "Orchestrer : objectifs → graphe de tâches",
-    "toggleConversations": "Afficher ou masquer l'historique des conversations"
+    "toggleConversations": "Afficher ou masquer l'historique des conversations",
+    "handoff": "Passation vers une nouvelle conversation"
   },
   "theme": {
     "dark": "sombre",
