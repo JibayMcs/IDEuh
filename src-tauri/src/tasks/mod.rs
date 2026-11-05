@@ -240,7 +240,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
         Err(_) => std::fs::write(
             &ignore,
             "# État local d'IDEuh (base des tâches, journaux) : seuls gates.toml, run.toml et les\n\
-             # modèles de graphes (templates/) sont versionnés.\n*\n!gates.toml\n!run.toml\n!worktree.toml\n!templates/\n!templates/*.json\n",
+             # modèles de graphes (templates/) sont versionnés.\n*\n!gates.toml\n!run.toml\n!worktree.toml\n!handoff.toml\n!templates/\n!templates/*.json\n",
         )?,
         // Fichier d'une version précédente : modèles de graphes et configurations d'exécution
         // deviennent versionnables.
@@ -254,6 +254,9 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
             }
             if !next.contains("worktree.toml") {
                 next += "!worktree.toml\n";
+            }
+            if !next.contains("handoff.toml") {
+                next += "!handoff.toml\n";
             }
             // Réécrit seulement si besoin : appelé à chaque ouverture de la base.
             if next != text {

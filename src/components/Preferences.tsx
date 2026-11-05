@@ -34,6 +34,32 @@ import ExecutorSelect from "./ExecutorSelect";
 const ASSISTANT_ROLES = ["conversations", "tasks", "planner", "agents", "review", "commit"] as const;
 import ChoiceField from "./ChoiceField";
 
+/** Documents de /ideuh:handoff et /ideuh:reprise, propres au projet (`.ideuh/handoff.toml`). */
+function HandoffPathsFields(props: { root: string }) {
+  const [paths, { mutate }] = createResource(
+    () => props.root,
+    (root) => api.handoffPaths(root),
+  );
+  const save = (key: "handoff" | "decisions", value: string) => {
+    const cur = paths();
+    if (!cur || cur[key] === value.trim()) return;
+    void api.handoffPathsSave(props.root, { ...cur, [key]: value }).then(mutate, (e) => reportError(e));
+  };
+  return (
+    <Show when={paths()}>
+      {(p) => (
+        <For each={["handoff", "decisions"] as const}>
+          {(key) => (
+            <Row label={t(`prefs.claude.${key}Doc`)} hint={t("prefs.claude.handoffDocHint")}>
+              <input type="text" class="mono" value={p()[key]} onChange={(e) => save(key, e.currentTarget.value)} />
+            </Row>
+          )}
+        </For>
+      )}
+    </Show>
+  );
+}
+
 const [open, setOpen] = createSignal(false);
 const [initialSection, setInitialSection] = createSignal("appearance");
 export const openPreferences = (section = "appearance") => {
@@ -636,6 +662,9 @@ function PreferencesDialog() {
                   onChange={(v) => setDraft("claude", "bypassArgs", v)}
                 />
               </Row>
+              <Show when={state.project}>
+                <HandoffPathsFields root={state.project!.root} />
+              </Show>
               <div class="pref-note">
                 <code>{commandPreview(false)}</code>
                 <code class="bypass">{commandPreview(true)}</code>

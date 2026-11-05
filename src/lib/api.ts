@@ -184,6 +184,12 @@ export interface SpawnRequest {
   rows: number;
 }
 
+/** Documents de passation du projet (`.ideuh/handoff.toml`), relatifs à la racine. */
+export interface HandoffPaths {
+  handoff: string;
+  decisions: string;
+}
+
 /** Configuration d'exécution : détectée dans le projet, ou enregistrée dans `.ideuh/run.toml`. */
 export interface RunConfig {
   id: string;
@@ -956,6 +962,8 @@ export const api = {
     invoke<void>("graph_node_action", { root, id, node, action }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
+  handoffPaths: (root: string) => invoke<HandoffPaths>("handoff_paths", { root }),
+  handoffPathsSave: (root: string, paths: HandoffPaths) => invoke<HandoffPaths>("handoff_paths_save", { root, paths }),
 };
 
 export function basename(path: string): string {

@@ -548,8 +548,12 @@ fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-pub fn custom_commands(root: &Path, claude_dir: Option<&Path>) -> Vec<CustomCommand> {
+/// `builtin` : dossier du plugin intégré d'IDEuh (voir handoff.rs), source « IDEuh ».
+pub fn custom_commands(root: &Path, claude_dir: Option<&Path>, builtin: Option<&Path>) -> Vec<CustomCommand> {
     let mut found = Vec::new();
+    if let Some(dir) = builtin {
+        scan_commands(&dir.join("commands"), "ideuh:", "IDEuh", &mut found);
+    }
     if let Some(claude_dir) = claude_dir {
         for (plugin, path) in installed_plugins(claude_dir) {
             let source = format!("plugin {plugin}");
@@ -571,7 +575,8 @@ pub fn custom_commands(root: &Path, claude_dir: Option<&Path>) -> Vec<CustomComm
 pub async fn claude_custom_commands(root: String, app: AppHandle) -> Result<Vec<CustomCommand>> {
     let root = guard::check(&app, &root)?;
     let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
-    blocking(move || Ok(custom_commands(&root, claude_dir.as_deref()))).await
+    let builtin = crate::handoff::ensure_plugin(&app, &root).ok();
+    blocking(move || Ok(custom_commands(&root, claude_dir.as_deref(), builtin.as_deref()))).await
 }
 
 #[cfg(test)]
@@ -709,7 +714,7 @@ mod tests {
                 user.join("plugins/cache/p/1").slash()
             ),
         );
-        let list = custom_commands(&project, Some(&user));
+        let list = custom_commands(&project, Some(&user), None);
         let names: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.source.as_str())).collect();
         assert_eq!(
             names,
@@ -718,5 +723,19 @@ mod tests {
         assert_eq!(list[0].description, "Lance les tests du front");
         assert_eq!(list[1].argument_hint.as_deref(), Some("<sujet>"));
         std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn builtin_plugin_commands_are_listed_with_ideuh_source() {
+        let base = std::env::temp_dir().join(format!("ideuh-claude-cli-builtin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let plugin = crate::handoff::ensure_plugin_in(&base, &root).unwrap();
+        let list = custom_commands(&root, None, Some(&plugin));
+        let names: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.source.as_str())).collect();
+        assert_eq!(names, [("ideuh:handoff", "IDEuh"), ("ideuh:reprise", "IDEuh")]);
+        assert!(!list[0].description.is_empty());
+        std::fs::remove_dir_all(base).unwrap();
     }
 }
