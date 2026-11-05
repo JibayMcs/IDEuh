@@ -45,6 +45,7 @@
     "timeout": "Passation abandonnée : Claude n'a pas fini en {min} min.",
     "lost": "Passation interrompue : la session s'est arrêtée.",
     "unrecognized": "Passation arrêtée : commande non reconnue par cette session.",
+    "resumeNotReady": "La nouvelle conversation ne s'est pas lancée à temps : tapez /ideuh:reprise pour reprendre la passation.",
     "blocked": {
       "taskSession": "Passation réservée aux conversations (pas aux sessions de tâches)",
       "notClaude": "La passation n'existe que pour les sessions Claude (pas Codex)",

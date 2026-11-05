@@ -1,7 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HANDOFF_TIMEOUT_MIN,
   HANDOFF_START_MS,
+  HANDOFF_TIMEOUT_MAX,
+  HANDOFF_TIMEOUT_MIN,
+  clampHandoffTimeout,
   handoffBlocker,
   handoffInterrupts,
   handoffPending,
@@ -82,4 +87,21 @@ describe("handoffBlocker", () => {
   it("pas prête", () => expect(handoffBlocker({ ...ok, ready: false, activity: undefined })).toBe("notReady"));
   it("occupée", () => expect(handoffBlocker({ ...ok, activity: "working" })).toBe("busy"));
   it("déjà en cours", () => expect(handoffBlocker({ ...ok, inProgress: true })).toBe("inProgress"));
+});
+
+describe("bornes du délai de passation", () => {
+  it("mêmes valeurs que côté Rust (src-tauri/src/settings.rs)", () => {
+    const rust = readFileSync(resolve(process.cwd(), "src-tauri/src/settings.rs"), "utf8");
+    const rustValue = (name: string) => Number(rust.match(new RegExp(`pub const ${name}: u32 = (\\d+);`))?.[1]);
+    expect(HANDOFF_TIMEOUT_MIN).toBe(rustValue("HANDOFF_TIMEOUT_MIN"));
+    expect(HANDOFF_TIMEOUT_MAX).toBe(rustValue("HANDOFF_TIMEOUT_MAX"));
+    expect(DEFAULT_HANDOFF_TIMEOUT_MIN).toBe(rustValue("DEFAULT_HANDOFF_TIMEOUT_MIN"));
+  });
+
+  it("ramène une valeur dans les bornes, arrondie à la minute", () => {
+    expect(clampHandoffTimeout(500)).toBe(120);
+    expect(clampHandoffTimeout(0)).toBe(1);
+    expect(clampHandoffTimeout(20.4)).toBe(20);
+    expect(clampHandoffTimeout(NaN)).toBe(DEFAULT_HANDOFF_TIMEOUT_MIN);
+  });
 });

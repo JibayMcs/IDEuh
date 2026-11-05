@@ -22,6 +22,7 @@ vi.mock("./i18n", async (orig) => ({
 import { registerClaudeTerminal, setClaudeStatus } from "./claude";
 import { HANDOFF_START_MS } from "./handoff";
 import {
+  RESUME_READY_MS,
   cancelHandoff,
   handoffDisabledReason,
   handoffs,
@@ -122,5 +123,39 @@ describe("startHandoff", () => {
     startHandoff(ID);
     expect(sent()).toEqual([]);
     expect(handoffs[ID]).toBeUndefined();
+  });
+});
+
+describe("reprise dans la nouvelle conversation", () => {
+  const terminal = (id: string) => ({ write: (text: string) => writes.push([id, text]), focus: () => {} });
+
+  /** Passation terminée : la conversation de reprise est créée, son terminal n'est pas encore là. */
+  const finishHandoff = async () => {
+    registerClaudeTerminal(NEW_ID, null);
+    startHandoff(ID);
+    setClaudeStatus(ID, "activity", "working");
+    setClaudeStatus(ID, "activity", "idle");
+    await flush();
+    // Laisse démarrer l'attente de la session (après la création de la conversation).
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  };
+
+  it("la commande attend le terminal, puis la session démarrée", async () => {
+    await finishHandoff();
+    expect(sent().some(([id]) => id === NEW_ID)).toBe(false);
+    // Le terminal de la nouvelle conversation s'enregistre, la session démarre (SessionStart).
+    registerClaudeTerminal(NEW_ID, terminal(NEW_ID));
+    setClaudeStatus(NEW_ID, { activity: "idle" });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent().at(-1)).toEqual([NEW_ID, "/ideuh:reprise"]);
+    expect(mocks.report).not.toHaveBeenCalled();
+  });
+
+  it("session qui ne démarre pas dans le délai : message clair, aucune commande", async () => {
+    await finishHandoff();
+    await vi.advanceTimersByTimeAsync(RESUME_READY_MS + 1000);
+    expect(sent().some(([id]) => id === NEW_ID)).toBe(false);
+    expect(mocks.report).toHaveBeenCalledWith("claude.handoff.resumeNotReady");
   });
 });

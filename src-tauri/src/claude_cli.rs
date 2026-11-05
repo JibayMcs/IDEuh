@@ -587,12 +587,17 @@ pub async fn claude_custom_commands(
     let root = guard::check(&app, &root)?;
     let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
     // Plugin désactivé : rien n'est généré, et ses commandes disparaissent de l'autocomplétion.
-    let builtin = if settings.get().plugins.claude_enabled {
-        crate::handoff::ensure_plugin(&app, &root).ok()
-    } else {
-        None
-    };
-    blocking(move || Ok(custom_commands(&root, claude_dir.as_deref(), builtin.as_deref()))).await
+    let plugin_enabled = settings.get().plugins.claude_enabled;
+    // Lecture et écriture disque du plugin : dans le bloc bloquant, pas dans le runtime async.
+    blocking(move || {
+        let builtin = if plugin_enabled {
+            crate::handoff::ensure_plugin(&app, &root).ok()
+        } else {
+            None
+        };
+        Ok(custom_commands(&root, claude_dir.as_deref(), builtin.as_deref()))
+    })
+    .await
 }
 
 #[cfg(test)]

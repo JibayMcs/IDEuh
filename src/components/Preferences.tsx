@@ -11,7 +11,12 @@ import {
   validMemoryMax,
 } from "../lib/settings";
 import { api, CLAUDE_MODELS } from "../lib/api";
-import { DEFAULT_HANDOFF_TIMEOUT_MIN } from "../lib/handoff";
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MIN,
+  HANDOFF_TIMEOUT_MAX,
+  HANDOFF_TIMEOUT_MIN,
+  clampHandoffTimeout,
+} from "../lib/handoff";
 import { invoke } from "@tauri-apps/api/core";
 import { loadPlugins, pluginErrors, plugins } from "../lib/plugins/host";
 import {
@@ -85,7 +90,6 @@ function LinesField(props: { rows: number; placeholder?: string; value: string[]
   );
 }
 
-/** Extensions installées : activer / désactiver, permissions, erreurs ; exemple et dossier. */
 /** Plugin Claude Code intégré d'IDEuh : commandes, interrupteur, documents de passation. */
 function ClaudePluginSection(props: { enabled: boolean; onToggle: (on: boolean) => void }) {
   const root = () => state.project?.root;
@@ -178,6 +182,7 @@ function ClaudePluginSection(props: { enabled: boolean; onToggle: (on: boolean) 
   );
 }
 
+/** Extensions installées : activer / désactiver, permissions, erreurs ; exemple et dossier. */
 function PluginsSection(props: {
   disabled: string[];
   claudeEnabled: boolean;
@@ -743,11 +748,15 @@ function PreferencesDialog() {
               <Row label={t("prefs.claude.handoffTimeout")} hint={t("prefs.claude.handoffTimeoutHint")}>
                 <input
                   type="number"
-                  min="1"
-                  max="240"
+                  min={HANDOFF_TIMEOUT_MIN}
+                  max={HANDOFF_TIMEOUT_MAX}
                   value={draft.claude.handoffTimeoutMin}
                   onInput={(e) =>
-                    setDraft("claude", "handoffTimeoutMin", num(e.currentTarget.value, DEFAULT_HANDOFF_TIMEOUT_MIN))
+                    setDraft(
+                      "claude",
+                      "handoffTimeoutMin",
+                      clampHandoffTimeout(num(e.currentTarget.value, DEFAULT_HANDOFF_TIMEOUT_MIN)),
+                    )
                   }
                 />
               </Row>

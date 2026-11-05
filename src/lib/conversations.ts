@@ -4,11 +4,11 @@ import { createEffect, createRoot, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { api, type Conversation, type Executor } from "./api";
-import { claudeStatus, interruptClaude, sendToClaude, submitToClaude } from "./claude";
+import { claudeStatus, interruptClaude, isClaudeReady, sendToClaude, submitToClaude } from "./claude";
 import {
-  DEFAULT_HANDOFF_TIMEOUT_MIN,
   HANDOFF_COMMAND,
   RESUME_COMMAND,
+  clampHandoffTimeout,
   handoffBlocker,
   handoffInterrupts,
   handoffPending,
@@ -144,10 +144,39 @@ export const [handoffs, setHandoffs] = createRoot(() => createStore<Record<strin
 /** Plugin intégré d'IDEuh chargé au dernier lancement de chaque session (`undefined` : pas lancée). */
 export const [pluginLoaded, setPluginLoaded] = createRoot(() => createStore<Record<string, boolean | undefined>>({}));
 
-/** Délai maximal de la passation (minutes), réglé dans Préférences > Claude. */
+/** Délai maximal de la passation (minutes), réglé dans Préférences > Claude, dans ses bornes. */
 export function handoffTimeoutMin(): number {
-  const n = Math.round(settings.claude.handoffTimeoutMin);
-  return Number.isFinite(n) && n >= 1 ? n : DEFAULT_HANDOFF_TIMEOUT_MIN;
+  return clampHandoffTimeout(settings.claude.handoffTimeoutMin);
+}
+
+/** Attente bornée de la session de reprise avant d'abandonner l'envoi (ms). */
+export const RESUME_READY_MS = 30_000;
+const RESUME_POLL_MS = 200;
+
+/** Vrai dès que la session est prête ; faux si elle ne l'est pas au bout de `timeoutMs`. */
+export function whenClaudeReady(id: string, timeoutMs: number): Promise<boolean> {
+  if (isClaudeReady(id)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const timer = window.setInterval(() => {
+      const ready = isClaudeReady(id);
+      if (ready || Date.now() >= deadline) {
+        clearInterval(timer);
+        resolve(ready);
+      }
+    }, RESUME_POLL_MS);
+  });
+}
+
+/**
+ * Ouvre la conversation de reprise et lui envoie la commande, une fois son terminal enregistré
+ * et la session démarrée (sinon la commande serait tapée dans le vide).
+ */
+async function startResume() {
+  const nid = await newConversation("claude");
+  if (!nid) return;
+  if (await whenClaudeReady(nid, RESUME_READY_MS)) submitToClaude(nid, RESUME_COMMAND);
+  else reportError(t("claude.handoff.resumeNotReady"));
 }
 
 const handoffStops = new Map<string, () => void>();
@@ -197,7 +226,7 @@ export function startHandoff(id: string) {
   const finish = (s: HandoffState) => {
     stop();
     if (s.phase === "done") {
-      void newConversation("claude").then((nid) => nid && submitToClaude(nid, RESUME_COMMAND));
+      void startResume();
     } else if (s.phase === "timeout") {
       reportError(t("claude.handoff.timeout", { min: minutes }));
     } else if (s.phase === "unrecognized") {
