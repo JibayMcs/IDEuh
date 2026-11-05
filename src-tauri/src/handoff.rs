@@ -458,6 +458,29 @@ mod tests {
     }
 
     #[test]
+    fn paths_with_spaces_quotes_and_dollar_are_plain_text() {
+        // Choix documenté : le chemin n'est que du texte dans le prompt (aucun shell n'est
+        // lancé avec), donc espaces, guillemets et `$` sont acceptés tels quels.
+        for ok in [
+            "notes de passation/HANDOFF.md",
+            "docs/\"brouillon\".md",
+            "docs/$HOME/H.md",
+            "docs/it's a test.md",
+        ] {
+            assert!(versioned_ok(ok), "{ok} doit être accepté");
+            let paths = HandoffPaths {
+                handoff: ok.into(),
+                decisions: DEFAULT_DECISIONS.into(),
+            };
+            let rendered = render("Écrire dans {handoff}.", &paths);
+            assert_eq!(rendered, format!("Écrire dans {ok}."));
+        }
+        // Les chemins refusés restent refusés, quel que soit le reste du nom.
+        assert!(!versioned_ok("docs/a\nb.md"));
+        assert!(!versioned_ok("docs/a`b`.md"));
+    }
+
+    #[test]
     fn only_versioned_markdown_outside_config_dirs() {
         for ok in ["docs/ai/HANDOFF.md", "notes/c.MD", "HANDOFF.md", "docs/claude-notes.md"] {
             assert!(versioned_ok(ok), "{ok} doit être accepté");

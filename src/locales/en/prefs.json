@@ -61,7 +61,7 @@
     "trustProjects": "Trust projects opened in IDEuh",
     "trustProjectsHint": "Claude Code no longer asks \"Do you trust this folder?\" for the project or its tasks' worktrees (recorded in ~/.claude.json, as if you answered yes). Never for / or your home folder.",
     "handoffTimeout": "Handoff timeout (minutes)",
-    "handoffTimeoutHint": "beyond it, the handoff (Handoff button) is abandoned; 15 by default",
+    "handoffTimeoutHint": "beyond it, the handoff (Handoff button) is abandoned; 15 by default, from 1 to 120",
     "handoffDocs": "Handoff documents: set in Extensions, Claude Code plugins section",
     "handoffDocsOpen": "Open Extensions",
     "mcp": "IDEuh MCP outside IDEuh",

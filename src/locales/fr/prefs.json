@@ -61,7 +61,7 @@
     "trustProjects": "Faire confiance aux projets ouverts",
     "trustProjectsHint": "Claude Code ne demande plus « Do you trust this folder? » pour le projet ni pour les worktrees de ses tâches (noté dans ~/.claude.json, comme en répondant oui). Jamais pour / ni votre dossier personnel.",
     "handoffTimeout": "Délai de la passation (minutes)",
-    "handoffTimeoutHint": "au-delà, la passation (bouton Passation) est abandonnée ; 15 par défaut",
+    "handoffTimeoutHint": "au-delà, la passation (bouton Passation) est abandonnée ; 15 par défaut, de 1 à 120",
     "handoffDocs": "Documents de passation : réglés dans Extensions, rubrique Plugins Claude Code",
     "handoffDocsOpen": "Ouvrir Extensions",
     "mcp": "MCP IDEuh hors d'IDEuh",

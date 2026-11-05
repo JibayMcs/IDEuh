@@ -45,6 +45,7 @@
     "timeout": "Handoff abandoned: Claude did not finish within {min} min.",
     "lost": "Handoff interrupted: the session ended.",
     "unrecognized": "Handoff stopped: command not recognized by this session.",
+    "resumeNotReady": "The new conversation did not start in time: type /ideuh:reprise to resume the handoff.",
     "blocked": {
       "taskSession": "Handoff is reserved for conversations (not task sessions)",
       "notClaude": "Handoff is only available for Claude sessions (not Codex)",
