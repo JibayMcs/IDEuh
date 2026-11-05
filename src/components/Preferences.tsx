@@ -751,7 +751,8 @@ function PreferencesDialog() {
                   min={HANDOFF_TIMEOUT_MIN}
                   max={HANDOFF_TIMEOUT_MAX}
                   value={draft.claude.handoffTimeoutMin}
-                  onInput={(e) =>
+                  // Borné à la sortie du champ : effacer pour retaper ne ramène pas aussitôt 15.
+                  onChange={(e) =>
                     setDraft(
                       "claude",
                       "handoffTimeoutMin",
