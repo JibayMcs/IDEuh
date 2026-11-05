@@ -91,6 +91,9 @@ pub struct Claude {
 
 /// Délai de passation par défaut (minutes).
 pub const DEFAULT_HANDOFF_TIMEOUT_MIN: u32 = 15;
+/// Bornes du délai de passation (minutes), appliquées côté Rust.
+pub const HANDOFF_TIMEOUT_MIN: u32 = 1;
+pub const HANDOFF_TIMEOUT_MAX: u32 = 120;
 
 /// Options du mode Bypass par défaut.
 pub const DEFAULT_BYPASS_ARGS: [&str; 2] = [
@@ -125,6 +128,16 @@ const RESERVED_ARGS: [&str; 9] = [
 ];
 
 impl Claude {
+    /// Ramène le délai de passation dans ses bornes ; renvoie un message si la valeur a changé.
+    pub fn normalize_handoff_timeout(&mut self) -> Option<String> {
+        let v = self.handoff_timeout_min;
+        let c = v.clamp(HANDOFF_TIMEOUT_MIN, HANDOFF_TIMEOUT_MAX);
+        (c != v).then(|| {
+            self.handoff_timeout_min = c;
+            format!("délai de passation {v} min hors bornes ({HANDOFF_TIMEOUT_MIN} à {HANDOFF_TIMEOUT_MAX} min) : ramené à {c} min")
+        })
+    }
+
     /// Options à ajouter au lancement d'une session, découpées et vérifiées.
     pub fn launch_args(&self, bypass: bool) -> Result<Vec<String>> {
         let lines = self
@@ -579,10 +592,23 @@ pub fn settings_path() -> Result<PathBuf> {
 
 /// Le TOML utilise des clés snake_case (convention TOML), le frontend du camelCase :
 /// on passe par une représentation intermédiaire pour ne pas dupliquer les structures.
-fn parse(text: &str) -> Result<Settings> {
+/// Les valeurs hors bornes sont ramenées ; le message de chaque correction est renvoyé.
+fn parse_checked(text: &str) -> Result<(Settings, Vec<String>)> {
     let value: toml::Value = toml::from_str(text).map_err(|e| Error::msg(format!("settings.toml : {e}")))?;
     let json = serde_json::to_value(value)?;
-    Ok(serde_json::from_value(camel_keys(json))?)
+    let settings: Settings = serde_json::from_value(camel_keys(json))?;
+    Ok(checked(settings))
+}
+
+/// Valide les réglages (bornes) ; renvoie les réglages corrigés et les messages de correction.
+fn checked(mut settings: Settings) -> (Settings, Vec<String>) {
+    let warnings = settings.claude.normalize_handoff_timeout().into_iter().collect();
+    (settings, warnings)
+}
+
+#[cfg(test)]
+fn parse(text: &str) -> Result<Settings> {
+    parse_checked(text).map(|(s, _)| s)
 }
 
 fn camel_keys(v: serde_json::Value) -> serde_json::Value {
@@ -725,7 +751,8 @@ bypass_args = [{bypass_args}]
 # Code (~/.claude.json), comme en répondant « Yes, I trust this folder » : la question ne
 # revient plus, ni pour les worktrees des tâches. Jamais pour / ni le dossier personnel.
 trust_projects = {trust_projects}
-# Délai maximal (minutes) de la passation (bouton « Passation ») avant abandon
+# Délai maximal (minutes) de la passation (bouton « Passation ») avant abandon ; entre 1 et 120,
+# hors bornes ramené à la borne la plus proche
 handoff_timeout_min = {handoff_timeout_min}
 
 [assistants]
@@ -940,7 +967,13 @@ claude_enabled = {plugins_claude}
 pub(crate) fn load_or_create() -> Result<Settings> {
     let path = settings_path()?;
     match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text),
+        Ok(text) => {
+            let (s, warnings) = parse_checked(&text)?;
+            for w in warnings {
+                eprintln!("[ideuh] settings.toml : {w}");
+            }
+            Ok(s)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let s = Settings::default();
             write(&s)?;
@@ -1005,8 +1038,11 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
             let Ok(text) = std::fs::read_to_string(&file) else {
                 return;
             };
-            match parse(&text) {
-                Ok(new) => {
+            match parse_checked(&text) {
+                Ok((new, warnings)) => {
+                    for w in warnings {
+                        let _ = app.emit("settings:error", w);
+                    }
                     let state = app.state::<SettingsState>();
                     let old = state.get();
                     if old != new {
@@ -1066,6 +1102,7 @@ fn monospace_families(fc_list: &str) -> Vec<String> {
 
 #[tauri::command]
 pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
+    let (settings, warnings) = checked(settings);
     write(&settings)?;
     crate::platform::set_memory_max(&settings.tasks.memory_max);
     let old = state.get();
@@ -1073,6 +1110,10 @@ pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, Settin
     crate::index::settings_changed(&app, &old, &settings);
     // Le watcher verra le même contenu et n'émettra rien : on prévient nous-mêmes.
     let _ = app.emit("settings:changed", settings);
+    // Valeur ramenée dans ses bornes : on le signale à l'interface.
+    for w in warnings {
+        let _ = app.emit("settings:error", w);
+    }
     Ok(())
 }
 
@@ -1210,6 +1251,30 @@ mod tests {
         assert_eq!(s.editor.font_size, 16);
         assert_eq!(s.editor.line_height, Editor::default().line_height);
         assert_eq!(s.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn handoff_timeout_is_bounded_and_reported() {
+        let (s, w) = parse_checked("[claude]\nhandoff_timeout_min = 0\n").unwrap();
+        assert_eq!(s.claude.handoff_timeout_min, HANDOFF_TIMEOUT_MIN);
+        assert_eq!(w.len(), 1, "{w:?}");
+        let (s, w) = parse_checked("[claude]\nhandoff_timeout_min = 500\n").unwrap();
+        assert_eq!(s.claude.handoff_timeout_min, HANDOFF_TIMEOUT_MAX);
+        assert_eq!(w.len(), 1, "{w:?}");
+        let (s, w) = parse_checked("[claude]\nhandoff_timeout_min = 45\n").unwrap();
+        assert_eq!((s.claude.handoff_timeout_min, w.is_empty()), (45, true));
+        // À l'enregistrement, même règle que pour le chargement.
+        let mut s = Settings::default();
+        s.claude.handoff_timeout_min = 121;
+        let (s, w) = checked(s);
+        assert_eq!(s.claude.handoff_timeout_min, HANDOFF_TIMEOUT_MAX);
+        assert_eq!(w.len(), 1);
+        // Le gabarit par défaut est dans les bornes et ne produit aucun avertissement.
+        let (s, w) = parse_checked(&render(&Settings::default())).unwrap();
+        assert_eq!(
+            (s.claude.handoff_timeout_min, w.is_empty()),
+            (DEFAULT_HANDOFF_TIMEOUT_MIN, true)
+        );
     }
 
     #[test]

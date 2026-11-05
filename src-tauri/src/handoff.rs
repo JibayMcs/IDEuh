@@ -7,6 +7,8 @@
 //! réécrit à chaque lancement seulement s'il a changé.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -54,6 +56,25 @@ fn relative_ok(p: &str) -> bool {
         && !p.split('/').any(|s| s == "..")
 }
 
+/// Document versionnable : Markdown relatif au projet, hors dossiers de configuration
+/// (`.git`, `.ideuh`, `.claude`) et hors `CLAUDE.md`, géré à part. Les accolades sont refusées
+/// aussi, par précaution, pour que jamais un chemin ne ressemble à un jeton de gabarit.
+fn versioned_ok(p: &str) -> bool {
+    let p = p.trim();
+    if !relative_ok(p) || p.contains(['{', '}']) {
+        return false;
+    }
+    let parts: Vec<String> = p.split('/').map(str::to_ascii_lowercase).collect();
+    if parts
+        .iter()
+        .any(|s| matches!(s.as_str(), ".git" | ".ideuh" | ".claude"))
+    {
+        return false;
+    }
+    let name = parts.last().map_or("", String::as_str);
+    name.ends_with(".md") && name.len() > ".md".len() && name != "claude.md"
+}
+
 fn file(root: &Path) -> PathBuf {
     root.join(crate::tasks::STATE_DIR).join(HANDOFF_FILE)
 }
@@ -65,10 +86,10 @@ pub fn load(root: &Path) -> HandoffPaths {
     };
     let mut paths: HandoffPaths = toml::from_str(&text).unwrap_or_default();
     let d = HandoffPaths::default();
-    if !relative_ok(&paths.handoff) {
+    if !versioned_ok(&paths.handoff) {
         paths.handoff = d.handoff;
     }
-    if !relative_ok(&paths.decisions) {
+    if !versioned_ok(&paths.decisions) {
         paths.decisions = d.decisions;
     }
     paths.handoff = paths.handoff.trim().to_string();
@@ -83,10 +104,12 @@ pub fn save(root: &Path, paths: &HandoffPaths) -> Result<HandoffPaths> {
         let p = p.trim();
         if p.is_empty() {
             Ok(default)
-        } else if relative_ok(p) {
+        } else if versioned_ok(p) {
             Ok(p.to_string())
         } else {
-            Err(Error::msg(format!("« {p} » : chemin relatif au projet attendu")))
+            Err(Error::msg(format!(
+                "« {p} » : fichier Markdown (.md) relatif au projet attendu, hors .git, .ideuh, .claude et CLAUDE.md"
+            )))
         }
     };
     let paths = HandoffPaths {
@@ -102,22 +125,97 @@ pub fn save(root: &Path, paths: &HandoffPaths) -> Result<HandoffPaths> {
     Ok(paths)
 }
 
+/// Substitue `{handoff}` et `{decisions}` en une seule passe : une valeur substituée n'est
+/// jamais relue, donc un chemin contenant un jeton reste tel quel.
 fn render(prompt: &str, paths: &HandoffPaths) -> String {
-    prompt
-        .replace("{handoff}", &paths.handoff)
-        .replace("{decisions}", &paths.decisions)
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some(after) = tail.strip_prefix("{handoff}") {
+            out.push_str(&paths.handoff);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{decisions}") {
+            out.push_str(&paths.decisions);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
-/// Écrit `path` seulement si le contenu diffère.
-fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Écrit `path` seulement si le contenu diffère ; renvoie `true` si une écriture a eu lieu.
+/// L'écriture passe par un fichier temporaire du même dossier puis un renommage : un lecteur
+/// (Claude Code) ne voit jamais un fichier à moitié écrit.
+fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
     if std::fs::read_to_string(path).is_ok_and(|c| c == content) {
-        return Ok(());
+        return Ok(false);
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::msg(format!("{} : dossier parent introuvable", path.display())))?;
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let result = std::fs::write(&tmp, content).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::write(path, content)?;
-    Ok(())
+    result?;
+    Ok(true)
+}
+
+/// Délai d'attente maximal pour obtenir le verrou de génération.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Au-delà, un verrou est considéré comme abandonné (processus tué en pleine génération).
+const LOCK_STALE: Duration = Duration::from_secs(30);
+
+/// Verrou de processus : un fichier créé en exclusivité (`create_new`), supprimé à la sortie.
+struct FileLock(PathBuf);
+
+impl FileLock {
+    fn acquire(path: &Path, timeout: Duration) -> Result<Self> {
+        let start = Instant::now();
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(_) => return Ok(Self(path.to_path_buf())),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > LOCK_STALE);
+                    if stale && std::fs::remove_file(path).is_ok() {
+                        continue;
+                    }
+                    if start.elapsed() >= timeout {
+                        return Err(Error::msg(format!(
+                            "génération du plugin verrouillée : {}",
+                            path.display()
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Empreinte stable (FNV-1a) du chemin du projet, pour son dossier de plugin.
@@ -137,9 +235,13 @@ fn plugin_dir(base: &Path, root: &Path) -> PathBuf {
     base.join("plugins").join(format!("ideuh-{}", root_key(root)))
 }
 
-/// Génère (ou met à jour) le plugin du projet sous `base` et renvoie son dossier.
+/// Génère (ou met à jour) le plugin du projet sous `base` et renvoie son dossier. Plusieurs
+/// sessions peuvent le faire en même temps : la génération est sous verrou de processus.
 pub fn ensure_plugin_in(base: &Path, root: &Path) -> Result<PathBuf> {
     let dir = plugin_dir(base, root);
+    let plugins = base.join("plugins");
+    std::fs::create_dir_all(&plugins)?;
+    let _lock = FileLock::acquire(&plugins.join(format!("ideuh-{}.lock", root_key(root))), LOCK_TIMEOUT)?;
     let paths = load(root);
     let manifest = serde_json::json!({ "name": PLUGIN_NAME, "description": PLUGIN_DESCRIPTION, "version": "1.0.0" });
     write_if_changed(
@@ -307,13 +409,15 @@ mod tests {
 
     #[test]
     fn rewrites_only_when_changed() {
+        // Pas de dates de modification : on vérifie si l'écriture a eu lieu (valeur renvoyée).
         let (base, root) = (tmp("rw-base"), tmp("rw-root"));
         let dir = ensure_plugin_in(&base, &root).unwrap();
         let cmd = dir.join("commands/handoff.md");
-        let before = std::fs::metadata(&cmd).unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        ensure_plugin_in(&base, &root).unwrap();
-        assert_eq!(std::fs::metadata(&cmd).unwrap().modified().unwrap(), before);
+        let current = render(HANDOFF_PROMPT, &load(&root));
+        assert!(
+            !write_if_changed(&cmd, &current).unwrap(),
+            "contenu identique : rien écrit"
+        );
         save(
             &root,
             &HandoffPaths {
@@ -322,9 +426,11 @@ mod tests {
             },
         )
         .unwrap();
-        ensure_plugin_in(&base, &root).unwrap();
+        let updated = render(HANDOFF_PROMPT, &load(&root));
+        assert!(write_if_changed(&cmd, &updated).unwrap(), "contenu différent : écrit");
         let text = std::fs::read_to_string(&cmd).unwrap();
         assert!(text.contains("notes/H.md") && text.contains(DEFAULT_DECISIONS));
+        assert!(!write_if_changed(&cmd, &updated).unwrap(), "réécriture évitée ensuite");
     }
 
     #[test]
@@ -349,6 +455,104 @@ mod tests {
         .unwrap();
         let p = load(&root);
         assert_eq!((p.handoff.as_str(), p.decisions.as_str()), (DEFAULT_HANDOFF, "d/D.md"));
+    }
+
+    #[test]
+    fn only_versioned_markdown_outside_config_dirs() {
+        for ok in ["docs/ai/HANDOFF.md", "notes/c.MD", "HANDOFF.md", "docs/claude-notes.md"] {
+            assert!(versioned_ok(ok), "{ok} doit être accepté");
+        }
+        for bad in [
+            "notes/H.txt",
+            "H",
+            ".md",
+            "docs/",
+            ".git/config.md",
+            "docs/.GIT/H.md",
+            ".ideuh/x.md",
+            ".claude/x.md",
+            "CLAUDE.md",
+            "sub/claude.md",
+            "a{b}.md",
+            "{handoff}.md",
+            "../x.md",
+        ] {
+            assert!(!versioned_ok(bad), "{bad} doit être refusé");
+        }
+        // Le refus vaut aussi à la lecture : le fichier TOML ne peut pas contourner la règle.
+        let root = tmp("versioned");
+        std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+        std::fs::write(
+            root.join(".ideuh/handoff.toml"),
+            "handoff = \"CLAUDE.md\"\ndecisions = \".git/d.md\"\n",
+        )
+        .unwrap();
+        assert_eq!(load(&root), HandoffPaths::default());
+    }
+
+    #[test]
+    fn substitution_is_single_pass() {
+        let paths = HandoffPaths {
+            handoff: "{decisions}".into(),
+            decisions: "D.md".into(),
+        };
+        assert_eq!(
+            render("A {handoff} B {decisions} C {x} {", &paths),
+            "A {decisions} B D.md C {x} {"
+        );
+    }
+
+    #[test]
+    fn concurrent_generation_is_atomic_and_consistent() {
+        let (base, root) = (tmp("conc-base"), tmp("conc-root"));
+        let dir = ensure_plugin_in(&base, &root).unwrap();
+        let cmd = dir.join("commands/handoff.md");
+        let expected = render(HANDOFF_PROMPT, &load(&root));
+        // Absent au départ : les générations concurrentes écrivent toutes vraiment.
+        std::fs::remove_file(&cmd).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                let (base, root) = (&base, &root);
+                s.spawn(move || {
+                    for _ in 0..5 {
+                        ensure_plugin_in(base, root).unwrap();
+                    }
+                });
+            }
+            // Un lecteur ne voit jamais de contenu partiel.
+            let (cmd, expected) = (&cmd, &expected);
+            s.spawn(move || {
+                for _ in 0..300 {
+                    if let Ok(text) = std::fs::read_to_string(cmd) {
+                        assert_eq!(&text, expected, "lecture d'un fichier partiel");
+                    }
+                }
+            });
+        });
+        assert_eq!(std::fs::read_to_string(&cmd).unwrap(), expected);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("commands"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporaires oubliés : {leftovers:?}");
+        let lock = base.join("plugins").join(format!("ideuh-{}.lock", root_key(&root)));
+        assert!(!lock.exists(), "verrou de génération relâché");
+    }
+
+    #[test]
+    fn lock_excludes_then_releases() {
+        let base = tmp("lock");
+        let path = base.join("x.lock");
+        let held = FileLock::acquire(&path, Duration::from_secs(1)).unwrap();
+        assert!(
+            FileLock::acquire(&path, Duration::from_millis(50)).is_err(),
+            "verrou tenu"
+        );
+        drop(held);
+        assert!(!path.exists(), "verrou supprimé à la sortie");
+        FileLock::acquire(&path, Duration::from_millis(50)).unwrap();
     }
 
     #[test]
