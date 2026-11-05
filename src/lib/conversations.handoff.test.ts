@@ -20,6 +20,7 @@ vi.mock("./i18n", async (orig) => ({
 }));
 
 import { registerClaudeTerminal, setClaudeStatus } from "./claude";
+import { HANDOFF_START_MS } from "./handoff";
 import {
   cancelHandoff,
   handoffDisabledReason,
@@ -79,21 +80,27 @@ describe("startHandoff", () => {
     expect(mocks.report).not.toHaveBeenCalled();
   });
 
-  it("annulation : aucune reprise, aucun message d'échec", async () => {
+  it("annulation : Échap interrompt le tour, puis aucune reprise ni message d'échec", async () => {
     startHandoff(ID);
     setClaudeStatus(ID, "activity", "working");
     cancelHandoff(ID);
     expect(handoffs[ID]?.phase).toBe("cancelled");
     vi.advanceTimersByTime(60_000);
     await flush();
-    expect(sent()).toEqual([[ID, "/ideuh:handoff"]]);
+    // Commande de passation, puis Échap (\u001b) dans le terminal : le tour de Claude s'arrête.
+    expect(sent()).toEqual([
+      [ID, "/ideuh:handoff"],
+      [ID, "\u001b"],
+    ]);
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.report).not.toHaveBeenCalled();
   });
 
-  it("aucun tour dans les 20 s : la passation s'arrête avec le motif dédié", () => {
+  it("aucun tour dans le délai : la passation s'arrête avec le motif dédié", () => {
     startHandoff(ID);
-    vi.advanceTimersByTime(20_000);
+    vi.advanceTimersByTime(HANDOFF_START_MS - 1);
+    expect(handoffs[ID]?.phase).toBe("sent");
+    vi.advanceTimersByTime(1);
     expect(handoffs[ID]?.phase).toBe("unrecognized");
     expect(mocks.report).toHaveBeenCalledWith("claude.handoff.unrecognized");
   });

@@ -4,12 +4,13 @@ import { createEffect, createRoot, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { api, type Conversation, type Executor } from "./api";
-import { claudeStatus, sendToClaude, submitToClaude } from "./claude";
+import { claudeStatus, interruptClaude, sendToClaude, submitToClaude } from "./claude";
 import {
   DEFAULT_HANDOFF_TIMEOUT_MIN,
   HANDOFF_COMMAND,
   RESUME_COMMAND,
   handoffBlocker,
+  handoffInterrupts,
   handoffPending,
   handoffStart,
   handoffStep,
@@ -159,6 +160,7 @@ export function handoffDisabledReason(id: string | null | undefined): string | n
   const status = claudeStatus[id];
   const cur = handoffs[id];
   const key = handoffBlocker({
+    task,
     engine: task ? "claude" : conv?.engine,
     ready: !!status,
     pluginLoaded: pluginLoaded[id],
@@ -168,8 +170,10 @@ export function handoffDisabledReason(id: string | null | undefined): string | n
   return key ? t(`claude.handoff.blocked.${key}`) : null;
 }
 
+/** Annule la passation en attente, et interrompt le tour de Claude en cours (Échap). */
 export function cancelHandoff(id: string) {
   const s = handoffs[id];
+  if (handoffInterrupts(s)) interruptClaude(id);
   if (s) setHandoffs(id, handoffStep(s, { type: "cancel" }, Infinity));
   handoffStops.get(id)?.();
 }

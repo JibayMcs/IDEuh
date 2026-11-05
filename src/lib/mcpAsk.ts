@@ -10,7 +10,16 @@ export type McpAskKind = "run" | "merge";
  */
 export type McpAskDecision = "auto" | "ask";
 
-/** Décide d'une demande du MCP d'après le réglage bypass au moment de la demande. */
-export function mcpAskDecision(bypass: boolean, _kind: McpAskKind): McpAskDecision {
-  return bypass ? "auto" : "ask";
+/**
+ * Sortes validées sans confirmation en bypass. Une sorte absente (ou ajoutée plus tard) demande
+ * toujours confirmation : le type force à se prononcer à l'ajout d'une sorte.
+ */
+const AUTO_IN_BYPASS: Record<McpAskKind, boolean> = {
+  run: true,
+  merge: true,
+};
+
+/** Décide d'une demande du MCP d'après le réglage bypass au moment de la demande, et sa sorte. */
+export function mcpAskDecision(bypass: boolean, kind: McpAskKind): McpAskDecision {
+  return bypass && AUTO_IN_BYPASS[kind] === true ? "auto" : "ask";
 }
