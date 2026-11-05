@@ -651,6 +651,6 @@ mod tests {
             diff.contains("-un") && diff.contains("+deux") && diff.contains("+nouveau"),
             "{diff}"
         );
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

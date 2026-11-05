@@ -895,7 +895,7 @@ pub(super) mod tests {
                 .any(|e| e.starts_with("t1 : dossier en lecture seule introuvable")),
             "{errs:?}"
         );
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 
     #[test]
@@ -917,7 +917,7 @@ pub(super) mod tests {
             std::os::unix::fs::symlink(&b, &link).unwrap();
             assert_eq!(resolve_read_only(&link.to_string_lossy(), project()).unwrap(), b);
         }
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 
     #[test]
@@ -935,7 +935,7 @@ pub(super) mod tests {
             let err = resolve_read_only(&dir.to_string_lossy(), project()).unwrap_err();
             assert!(err.contains("caractère de motif") && err.contains("renommez"), "{err}");
         }
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 
     #[test]
@@ -977,6 +977,6 @@ pub(super) mod tests {
         let other = base.join("autre");
         std::fs::create_dir_all(&other).unwrap();
         assert!(resolve_read_only(&other.to_string_lossy(), &root).is_ok());
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 }

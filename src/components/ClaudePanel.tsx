@@ -8,13 +8,18 @@ import { startTabDrag } from "../lib/drag";
 import { claudeOptions, settings } from "../lib/settings";
 import {
   awake,
+  cancelHandoff,
   closeClaude,
+  handoffDisabledReason,
+  handoffs,
+  startHandoff,
   conversationTitle,
   isTaskSession,
   hideConversation,
   newConversation,
   openClaude,
   refreshConversations,
+  setPluginLoaded,
   visibleConversations,
   wakeClaude,
 } from "../lib/conversations";
@@ -29,7 +34,8 @@ import SlashCommandsButton from "./SlashCommands";
 import Terminal from "./Terminal";
 import { copyText } from "../lib/clipboard";
 import { Claude, List } from "./Icon";
-import { GitFork } from "./Icon";
+import { GitFork, Handshake } from "./Icon";
+import { handoffPending } from "../lib/handoff";
 
 /** Pastille d'activité : tourne quand Claude travaille, orange quand il attend une réponse. */
 export function ActivityDot(props: { id: string }) {
@@ -155,6 +161,15 @@ export function ClaudeTabs() {
       <SlashCommandsButton />
       <button
         class="icon-btn"
+        title={handoffDisabledReason(state.activeClaude) ?? t("claude.handoff.title")}
+        disabled={!!handoffDisabledReason(state.activeClaude)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => state.activeClaude && startHandoff(state.activeClaude)}
+      >
+        <Handshake />
+      </button>
+      <button
+        class="icon-btn"
         title={t("claude.newConversationTitle")}
         onClick={() => void newConversation()}
         onContextMenu={(e) =>
@@ -185,6 +200,7 @@ export function ClaudeBody() {
     const task = taskBySession(id);
     const spec = task ? await api.taskLaunch(root(), task.id) : await api.conversationLaunch(root(), id);
     setSessions(id, (s) => ({ generation: s?.generation ?? 0, bypass: spec.bypass, options: optionsKey() }));
+    setPluginLoaded(id, spec.plugin);
     void (task ? refreshTasks() : refreshConversations());
     return spec;
   };
@@ -231,6 +247,13 @@ export function ClaudeBody() {
           <button onClick={() => relaunch(outdated())}>
             {t("claude.banner.relaunch", { count: outdated().length })}
           </button>
+        </div>
+      </Show>
+
+      <Show when={state.activeClaude && handoffs[state.activeClaude] && handoffPending(handoffs[state.activeClaude]!)}>
+        <div class="banner">
+          {t("claude.handoff.running")}
+          <button onClick={() => cancelHandoff(state.activeClaude!)}>{t("claude.handoff.cancel")}</button>
         </div>
       </Show>
 

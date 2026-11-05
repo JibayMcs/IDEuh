@@ -36,5 +36,23 @@
     "hint": "Paused session: its latest messages. Click or type to resume it.",
     "resume": "Resume session"
   },
-  "newWith": "New {name} conversation"
+  "newWith": "New {name} conversation",
+  "handoff": {
+    "label": "Handoff",
+    "title": "Handoff: writes the handoff document, then opens a new conversation that resumes the work",
+    "running": "Handoff in progress…",
+    "cancel": "Cancel",
+    "timeout": "Handoff abandoned: Claude did not finish within {min} min.",
+    "lost": "Handoff interrupted: the session ended.",
+    "unrecognized": "Handoff stopped: command not recognized by this session.",
+    "resumeNotReady": "The new conversation did not start in time: type /ideuh:reprise to resume the handoff.",
+    "blocked": {
+      "taskSession": "Handoff is reserved for conversations (not task sessions)",
+      "notClaude": "Handoff is only available for Claude sessions (not Codex)",
+      "notReady": "The session is not ready yet",
+      "noPlugin": "Session launched without the IDEuh plugin, restart it",
+      "busy": "Claude is working or waiting for an answer",
+      "inProgress": "A handoff is already in progress"
+    }
+  }
 }

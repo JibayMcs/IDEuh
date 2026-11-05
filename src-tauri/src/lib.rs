@@ -16,6 +16,7 @@ mod git;
 mod git_cli;
 mod git_rebase;
 mod guard;
+mod handoff;
 mod hooks;
 mod index;
 mod integration;
@@ -40,6 +41,8 @@ mod sysmon;
 mod tabs;
 mod tasks;
 mod templates;
+#[cfg(test)]
+mod test_util;
 mod toolchain;
 mod turns;
 mod updater;
@@ -259,6 +262,9 @@ pub fn run() {
             tasks::task_verification,
             tasks::task_repair_message,
             tasks::task_retry,
+            handoff::claude_plugin_info,
+            handoff::claude_plugin_reveal,
+            handoff::handoff_paths_save,
             tasks::gates_config,
             tasks::gates_edit,
             orchestrator::planner::graph_plan,

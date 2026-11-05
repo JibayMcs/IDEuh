@@ -304,6 +304,6 @@ mod tests {
         let env = worktree_env(&root, &Default::default(), &vars);
         assert!(env.iter().any(|(k, v)| k == "DB" && v == "app_t1"));
         assert!(env.iter().any(|(k, v)| k == "IDEUH_SLUG" && v == "t1"));
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

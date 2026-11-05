@@ -4,7 +4,7 @@
     "recent": "Recent"
   },
   "bypass": {
-    "confirmMessage": "File commands will no longer be restricted to the project, and new Claude sessions will be started with {args} (no confirmation before running or changing anything).",
+    "confirmMessage": "File commands will no longer be restricted to the project, and new Claude sessions will be started with {args} (no confirmation before running or changing anything). Graph launches and merges requested by Claude will also be approved without confirmation: nothing in IDEuh will ask you to approve them anymore.",
     "noArgs": "(no options: Preferences > Claude)",
     "confirmTitle": "Enable permission bypass?",
     "enable": "Enable",

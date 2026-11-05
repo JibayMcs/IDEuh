@@ -374,7 +374,7 @@ mod tests {
         assert!(graft(&db, &graph, &p2, &assistants, "x", "y").unwrap().is_none());
         // Sous Windows, la base ouverte empêche de supprimer le dossier.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Graphe a -> b, `a` escaladé vers `a-p1` (à valider si `confirm`), `a` marqué « escalated ».
@@ -418,7 +418,7 @@ mod tests {
         assert!(node_of(&graph, "a-p1").is_err(), "relais retiré");
         assert_eq!(node_of(&graph, "b").unwrap().depends, ["a"]);
         assert_eq!(node_of(&graph, "a").unwrap().state, NodeState::Ready);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -431,7 +431,7 @@ mod tests {
         assert!(node_of(&graph, "a-p1").is_err());
         assert_eq!(node_of(&graph, "b").unwrap().depends, ["a"]);
         assert_eq!(node_of(&graph, "a").unwrap().state, NodeState::Ready);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -449,7 +449,7 @@ mod tests {
         assert_eq!(node_of(&graph, "a-p1").unwrap().state, NodeState::Failed);
         assert_eq!(node_of(&graph, "b").unwrap().depends, ["a-p1"]);
         assert_eq!(node_of(&graph, "a").unwrap().state, NodeState::Escalated);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -464,6 +464,6 @@ mod tests {
         assert!(a.message.as_deref().unwrap().contains("Montée annulée"));
         // Plus de relais à annuler.
         assert!(node_action(&root, id, "a", NodeAction::CancelClimb).is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

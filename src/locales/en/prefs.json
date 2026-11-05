@@ -60,6 +60,10 @@
     "resetBypass": "Restore default Bypass options",
     "trustProjects": "Trust projects opened in IDEuh",
     "trustProjectsHint": "Claude Code no longer asks \"Do you trust this folder?\" for the project or its tasks' worktrees (recorded in ~/.claude.json, as if you answered yes). Never for / or your home folder.",
+    "handoffTimeout": "Handoff timeout (minutes)",
+    "handoffTimeoutHint": "beyond it, the handoff (Handoff button) is abandoned; 15 by default, from 1 to 120",
+    "handoffDocs": "Handoff documents: set in Extensions, Claude Code plugins section",
+    "handoffDocsOpen": "Open Extensions",
     "mcp": "IDEuh MCP outside IDEuh",
     "mcpHint": "A Claude started in any terminal drives the orchestrator of the IDEuh open on its project (claude mcp add, for all folders)",
     "mcpInstall": "Install for Claude",
@@ -197,7 +201,7 @@
     }
   },
   "plugins": {
-    "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change.",
+    "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change. Built-in extensions (Web page) ship with IDEuh; a folder of the same name in this directory replaces them.",
     "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events, browser (native web pages, http and https addresses).",
     "permissions": "permissions: {list}"
   },

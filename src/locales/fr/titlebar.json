@@ -4,7 +4,7 @@
     "recent": "Récents"
   },
   "bypass": {
-    "confirmMessage": "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude seront lancées avec {args} (aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit).",
+    "confirmMessage": "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude seront lancées avec {args} (aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit). Les lancements de graphes et les fusions demandés par Claude seront aussi validés sans confirmation : rien dans IDEuh ne vous demandera plus de les approuver.",
     "noArgs": "(aucune option : Préférences > Claude)",
     "confirmTitle": "Activer le bypass des permissions ?",
     "enable": "Activer",

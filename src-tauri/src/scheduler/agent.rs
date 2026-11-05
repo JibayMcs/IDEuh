@@ -995,7 +995,7 @@ mod tests {
         // Journal recommencé (plus court) : relu depuis le début.
         std::fs::write(&path, format!("{}\n", lines[0])).unwrap();
         assert_eq!(node_chat(&root, 1, "n", 100, 0).unwrap().len(), 1);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1122,6 +1122,6 @@ mod tests {
         assert_eq!(log_graph("graph-12-a-b.jsonl"), Some(12));
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -276,7 +276,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "y").unwrap();
         let paths = rx.recv_timeout(Duration::from_secs(3)).expect("écriture non détectée");
         assert!(paths.iter().any(|p| p.ends_with("a.txt")));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -313,6 +313,6 @@ mod tests {
         let paths = rx.recv_timeout(Duration::from_secs(3)).expect("écriture non détectée");
         assert!(paths.iter().any(|p| p.ends_with("src/b.rs")));
         drop(w);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 }

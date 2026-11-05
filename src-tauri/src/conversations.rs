@@ -112,6 +112,8 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     /// Session lancée sans aucune demande de permission (switch « bypass » actif).
     pub bypass: bool,
+    /// Plugin intégré d'IDEuh chargé au lancement (`/ideuh:handoff` disponible).
+    pub plugin: bool,
 }
 
 /// Titre extrait d'un transcript, avec la (mtime, taille) du fichier au moment de la lecture.
@@ -664,6 +666,14 @@ pub async fn conversation_launch(
     if let Some(mcp) = crate::mcp::config_json(&app, &root) {
         args.extend(["--mcp-config".to_string(), mcp]);
     }
+    // Plugin intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise), sans rien installer.
+    let plugin_args = {
+        let (app, root, enabled) = (app.clone(), root.clone(), settings.plugins.claude_enabled);
+        // Génération du plugin (écriture, verrou) hors du fil asynchrone.
+        crate::error::blocking(move || Ok(crate::handoff::launch_args(&app, &root, enabled))).await?
+    };
+    let plugin = !plugin_args.is_empty();
+    args.extend(plugin_args);
     // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
     if let Some(hooks) = crate::hooks::settings_value() {
         args.extend(["--settings".to_string(), crate::hooks::settings_arg("hooks", &hooks)]);
@@ -672,6 +682,7 @@ pub async fn conversation_launch(
         program: claude_program(&settings.claude.binary)?,
         args,
         bypass,
+        plugin,
     })
 }
 
@@ -703,6 +714,7 @@ fn codex_launch(
         program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
         args,
         bypass,
+        plugin: false,
     })
 }
 
@@ -814,7 +826,7 @@ mod tests {
         // Le dossier ne doit plus apparaître dans les changements Git.
         let st = crate::git::status(&tmp).unwrap();
         assert!(st.changes.is_empty());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     /// Migration reportée : l'ancien index reste lu et mis à jour, aucun index vide ne le masque.
@@ -839,6 +851,6 @@ mod tests {
         assert!(!crate::tasks::conversations_dir(&tmp).join(INDEX).exists());
         let text = std::fs::read_to_string(old.join(INDEX)).unwrap();
         assert!(text.contains(r#""title": "b""#), "{text}");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

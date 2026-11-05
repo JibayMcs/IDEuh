@@ -24,6 +24,8 @@ import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
 import { focusTask, mergeRunResult, openTaskSession, scheduleTasksRefresh } from "./tasks";
 import { isMainWindow } from "./windowRole";
+import { mcpAskDecision } from "./mcpAsk";
+import { settings } from "./settings";
 import { setGraphViewState, setPanelTab, setSectionOpen } from "./nodeView";
 import { openClaude } from "./conversations";
 import { onWindowRequest } from "./nodeWindow";
@@ -195,38 +197,49 @@ type McpAsk = { id: number } & (
   | { kind: "merge"; cleanup: boolean; repo: string; branch: string; target: string }
 );
 
-/** Demandes de Claude par le MCP : lancer un graphe, fusionner le run (toujours confirmées). */
+/**
+ * Demandes de Claude par le MCP : lancer un graphe, fusionner le run. Confirmées dans une boîte,
+ * sauf avec le bypass des permissions : validées tout de suite, avec une notification.
+ */
 listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
   if (!isMainWindow) return;
   const reply = (ok: boolean, message = "") => void api.mcpReply(p.id, ok, message).catch(reportError);
+  const auto = mcpAskDecision(settings.security.bypassPermissions, p.kind) === "auto";
   try {
     if (p.kind === "run") {
       openGraph(p.graphId);
-      const ok = await ask(
-        t("orchestrator.mcp.runConfirm", {
-          title: p.title,
-          count: p.nodes,
-          parallelism: p.parallelism,
-          model: p.executor === "claude" ? p.agentModel : `${p.executor} ${p.agentModel}`,
-          autonomy: p.autonomy,
-        }),
-        {
-          title: t("orchestrator.mcp.title"),
-          okLabel: t("orchestrator.mcp.run"),
-          cancelLabel: t("orchestrator.mcp.refuse"),
-          dismissible: false,
-        },
-      );
+      const ok =
+        auto ||
+        (await ask(
+          t("orchestrator.mcp.runConfirm", {
+            title: p.title,
+            count: p.nodes,
+            parallelism: p.parallelism,
+            model: p.executor === "claude" ? p.agentModel : `${p.executor} ${p.agentModel}`,
+            autonomy: p.autonomy,
+          }),
+          {
+            title: t("orchestrator.mcp.title"),
+            okLabel: t("orchestrator.mcp.run"),
+            cancelLabel: t("orchestrator.mcp.refuse"),
+            dismissible: false,
+          },
+        ));
+      if (ok && auto) notify(t("orchestrator.mcp.autoRun", { id: p.graphId }), "info");
       reply(ok);
     } else {
-      const ok = await ask(t("orchestrator.mcp.mergeConfirm", { branch: p.branch, target: p.target }), {
-        title: t("orchestrator.mcp.title"),
-        okLabel: t("orchestrator.mcp.merge"),
-        cancelLabel: t("orchestrator.mcp.refuse"),
-        dismissible: false,
-      });
-      if (!ok) return reply(false);
+      if (!auto) {
+        const ok = await ask(t("orchestrator.mcp.mergeConfirm", { branch: p.branch, target: p.target }), {
+          title: t("orchestrator.mcp.title"),
+          okLabel: t("orchestrator.mcp.merge"),
+          cancelLabel: t("orchestrator.mcp.refuse"),
+          dismissible: false,
+        });
+        if (!ok) return reply(false);
+      }
+      // Même chemin qu'une fusion acceptée : ses propres refus (graphe encore actif…) restent des refus.
       const result = await mergeRunResult(p.repo ?? "", p.cleanup);
+      if (auto && result.ok) notify(t("orchestrator.mcp.autoMerge"), "info");
       reply(result.ok, result.message);
     }
   } catch (e) {

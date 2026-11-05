@@ -3,5 +3,20 @@
   "manage": "Gérer les extensions",
   "none": "Aucune extension installée. Une extension est un dossier de ~/.config/ideuh/plugins avec plugin.json et main.js.",
   "noPanel": "Les extensions actives n'ont pas de panneau (elles ajoutent des commandes à la palette).",
-  "createSample": "Créer l'extension d'exemple"
+  "createSample": "Créer l'extension d'exemple",
+  "builtin": "intégrée",
+  "claude": {
+    "title": "Plugins Claude Code",
+    "intro": "Plugin d'IDEuh passé aux sessions Claude Code du panneau (--plugin-dir) : il ajoute ses commandes à l'autocomplétion des barres obliques. Rien n'est installé dans ~/.claude.",
+    "description": "Commandes intégrées d'IDEuh (passation et reprise de session)",
+    "newSessions": "Le changement s'applique aux nouvelles sessions ; les sessions ouvertes gardent leur configuration.",
+    "noProject": "Ouvrez un projet pour voir les commandes du plugin et ses documents de passation.",
+    "commands": "Commandes",
+    "paths": "Documents de passation du projet",
+    "pathsHint": "Chemins relatifs à la racine du projet, enregistrés dans .ideuh/handoff.toml ; vide = valeur par défaut.",
+    "handoffDoc": "Passation",
+    "decisionsDoc": "Décisions",
+    "openDir": "Ouvrir le dossier du plugin",
+    "loadError": "Plugin indisponible : {error}"
+  }
 }

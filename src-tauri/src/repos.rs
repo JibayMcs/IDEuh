@@ -173,6 +173,6 @@ mod tests {
         assert_eq!(ctx(&root, "api").unwrap().workdir, root.join("api"));
         assert!(ctx(&root, "../x").is_err());
         assert!(ctx(&root, "apps").is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

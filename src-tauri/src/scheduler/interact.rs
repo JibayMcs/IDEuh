@@ -552,6 +552,6 @@ mod tests {
         assert_eq!(suite.instruction.as_deref(), Some("Utilise la crate existante"));
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -117,6 +117,8 @@ Par défaut, les commandes fichiers sont limitées au projet ouvert (et au dossi
 
 Le switch **Protégé / Bypass** de la barre de titre lève toutes les restrictions : accès aux fichiers hors du projet, et nouvelles sessions Claude lancées avec les options du mode Bypass (`[claude] bypass_args`, par défaut `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`). Les sessions déjà ouvertes affichent un bandeau pour être relancées dans le nouveau mode (même conversation, via `--resume`).
 
+En bypass, rien ne confirme plus les lancements de graphes et les fusions que Claude demande par le MCP : IDEuh les valide tout de suite (avec une notification). Claude ne doit les lancer qu'après l'accord explicite de l'utilisateur dans la conversation, mais cette consigne est au modèle, pas à IDEuh : une instruction lue dans un fichier du projet pourrait le pousser à les demander. Le bypass autorise déjà l'exécution de commandes ; ne l'activez que sur des projets de confiance.
+
 ## Serveurs de langage (LSP)
 
 IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris, dans sa boîte à outils : `~/.local/share/ideuh/toolchain/` (un dossier par composant et par version ; le supprimer remet tout à zéro). Rien n'est installé sur le système, et IDEuh n'utilise jamais le `PATH` pour lancer ses serveurs.

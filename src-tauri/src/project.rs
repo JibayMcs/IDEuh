@@ -477,7 +477,7 @@ mod tests {
         ] {
             assert!(skip(&skipped), "{} surveillé à tort", skipped.display());
         }
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Projet sans dépôt à sa racine, avec des dépôts dans ses sous-dossiers : chacun a ses
@@ -510,6 +510,6 @@ mod tests {
         ] {
             assert!(skip(&skipped), "{} surveillé à tort", skipped.display());
         }
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

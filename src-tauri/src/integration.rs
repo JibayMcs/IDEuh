@@ -1229,7 +1229,7 @@ mod tests {
         g(&["merge", "-q", "--squash", "ideuh/run-1"]);
         g(&["commit", "-qm", "phase 1"]);
         assert!(merged_outside(&dir, &run));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -1298,7 +1298,7 @@ mod tests {
             !g(&["stash", "list"]).trim().is_empty(),
             "version locale gardée dans la remise"
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
     use crate::tasks::{Autonomy, NewTask, create};
 
@@ -1422,7 +1422,7 @@ mod tests {
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Graphe `id` (un seul nœud, qui travaille dans le dépôt `repo` à l'état `state`).
@@ -1487,7 +1487,7 @@ mod tests {
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Fusion en conflit avec les modifications locales remises : les graphes en pause sont
@@ -1517,7 +1517,7 @@ mod tests {
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Projet sans dépôt à sa racine, avec deux dépôts imbriqués : un run par dépôt.
@@ -1559,6 +1559,6 @@ mod tests {
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

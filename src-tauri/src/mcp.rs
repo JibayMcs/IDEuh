@@ -5,7 +5,8 @@
 //! lancées par IDEuh, et seulement elles (pas les agents des tâches). Il relaie chaque appel
 //! d'outil à l'IDEuh ouvert par le socket local des hooks (hooks.rs) ; l'application l'exécute
 //! avec les fonctions de l'interface, qui se met donc à jour en direct. Lancer un graphe et
-//! fusionner le run demandent une confirmation à l'utilisateur.
+//! fusionner le run demandent une confirmation à l'utilisateur, sauf avec le bypass des
+//! permissions : l'interface les valide alors seule (et le signale).
 
 use crate::platform::net::UnixStream;
 use std::collections::HashMap;
@@ -121,8 +122,10 @@ Quand l'utilisateur te demande d'orchestrer un travail :
 1. Explore le dépôt si besoin, puis crée un brouillon (graph_create) avec tous les nœuds. Il \
 s'ouvre dans l'éditeur de graphe de l'utilisateur. Corrige les problèmes renvoyés (`errors`) avec \
 graph_update_nodes jusqu'à ce qu'il n'y en ait plus, et présente le plan en quelques lignes.
-2. Lance-le (graph_run) : l'utilisateur confirme dans IDEuh ; un refus n'est pas une erreur à \
-contourner, demande-lui ce qu'il veut changer.
+2. Lance-le (graph_run) : sauf bypass des permissions actif dans IDEuh, l'utilisateur confirme le \
+lancement dans IDEuh ; en bypass, le graphe part sans confirmation (IDEuh le signale à \
+l'utilisateur), donc assure-toi d'abord que l'utilisateur a validé le plan dans la conversation. \
+Un refus n'est pas une erreur à contourner, demande-lui ce qu'il veut changer.
 3. Suis l'avancement avec graph_wait (il rend la main quand un nœud attend une décision, quand le \
 graphe s'arrête, ou au bout du délai). Rappelle-le avec `since` = le `cursor` de la réponse \
 précédente : il ne revient alors que pour une décision nouvelle (`new: true` dans `decisions`) ou \
@@ -133,8 +136,9 @@ puis node_fix (corriger des points, en écarter d'autres avec une raison, consig
 `dismiss` prennent ces numéros, 0 est refusé), node_instruct (consigne à l'agent d'un nœud agent \
 arrêté) ou node_action (retry, done, skip ; cancel_climb sur une montée à valider dont tu ne veux pas). N'écarte un point de relecture que s'il est vraiment \
 faux ou hors sujet, et dis-le à l'utilisateur.
-4. Graphe terminé : résume ce qui a été fait, puis propose la fusion (run_merge, confirmée par \
-l'utilisateur).
+4. Graphe terminé : résume ce qui a été fait, puis propose la fusion (run_merge). Sauf bypass des \
+permissions actif, l'utilisateur la confirme dans IDEuh ; en bypass, IDEuh la mène sans aucune \
+confirmation : ne lance run_merge qu'après l'accord explicite de l'utilisateur dans la conversation.
 
 Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_get renvoient un résumé du graphe (réglages, état, message, problèmes du plan et, pour chaque nœud, id, titre, kind, état, message, dépendances, modèle, effort, palier) : ni consigne ni sortie. Pour la consigne ou la sortie d'un nœud, graph_get avec `nodeIds` (détail complet de ces nœuds) ; `detail: full` renvoie tout. graph_get garde les relectures en attente de décision, points numérotés. run_status ne montre la sortie que des vérifications en échec (60 dernières lignes) ; `full: true` montre toute la sortie.
 
@@ -309,7 +313,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_run",
-            "Lance (ou relance après une pause) un graphe sans problème de plan. L'utilisateur confirme dans IDEuh.",
+            "Lance (ou relance après une pause) un graphe sans problème de plan. L'utilisateur confirme dans IDEuh, sauf bypass des permissions actif : le graphe part alors sans confirmation.",
             json!({ "graphId": graph_id }),
             &["graphId"],
         ),
@@ -428,7 +432,7 @@ fn tools() -> Value {
         ),
         tool(
             "run_merge",
-            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
             json!({
                 "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
@@ -1586,7 +1590,6 @@ pub fn mcp_reply(id: u64, ok: bool, message: String) {
         let _ = tx.send((ok, message));
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1630,7 +1633,7 @@ mod tests {
         assert_eq!(after["gates"]["declared"], true);
         assert_eq!(after["gates"]["gates"][0]["baseline"], true);
         assert_eq!(after["gates"]["gates"][0]["junit"], "junit.xml");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1722,7 +1725,7 @@ mod tests {
         assert_eq!(paused["status"], "paused");
         // Sans `since`, tout nœud qui attend une décision réveille toujours.
         assert!(look(&root, id, None).unwrap().0);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1745,7 +1748,7 @@ mod tests {
         let (attention, next) = look(&root, id, Some(cursor)).unwrap();
         assert!(attention, "{next}");
         assert_eq!(next["decisions"][0]["new"], true);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1844,7 +1847,7 @@ mod tests {
         assert!(Detail::of_get(&json!({ "detail": "tout" })).is_err());
         let err = view(&root, id, &Detail::of_get(&json!({ "nodeIds": ["t9"] })).unwrap()).unwrap_err();
         assert!(err.to_string().contains("t9"), "{err}");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1961,7 +1964,7 @@ mod tests {
         // Nœud nouveau sans titre : erreur lisible.
         let err = update_nodes(&root, id, &[json!({ "id": "t9" })], &[]).unwrap_err();
         assert!(err.to_string().contains("« t9 »"), "{err}");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1990,7 +1993,7 @@ mod tests {
             err.to_string().contains("« model »") && err.to_string().contains("agentModel"),
             "{err}"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Graphe en pause dont le nœud t1 est dans l'état donné.
@@ -2042,7 +2045,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2055,7 +2058,7 @@ mod tests {
             warnings[0].contains("model") && warnings[0].contains("en cours"),
             "{warnings:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2079,7 +2082,7 @@ mod tests {
         );
         let v = with_warnings(view(&root, id, &Detail::default()).unwrap(), warnings).unwrap();
         assert_eq!(v.as_object().unwrap().keys().next().unwrap(), "warnings");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2091,7 +2094,7 @@ mod tests {
             assert_eq!(g.nodes[0].model, None, "{state}");
             assert_eq!(warnings.len(), 1, "{state} : {warnings:?}");
             assert!(warnings[0].contains("model"), "{state} : {warnings:?}");
-            std::fs::remove_dir_all(root).unwrap();
+            crate::test_util::remove_dir(root);
         }
     }
 
@@ -2126,7 +2129,7 @@ mod tests {
             warnings[0].contains("model") && warnings[0].contains("tier"),
             "{warnings:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2161,7 +2164,7 @@ mod tests {
         let props = &config_schema()["properties"];
         assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());
         assert!(node_schema()["properties"]["executor"].is_object());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2190,7 +2193,7 @@ mod tests {
         // Présent dans le schéma du graphe et du nœud, pour que les clés soient acceptées.
         assert!(config_schema()["properties"]["readOnlyPaths"].is_object());
         assert!(node_schema()["properties"]["readOnlyPaths"].is_object());
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 
     #[test]
@@ -2211,6 +2214,6 @@ mod tests {
         assert!(err.to_string().contains("« gaol »"), "{err}");
         // Seul le graphe valable existe : pas de brouillon orphelin.
         assert_eq!(store::list_graphs(&root).unwrap().len(), 1);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -16,7 +16,7 @@ import { checkMcp } from "../lib/mcp";
 import { t } from "../lib/i18n";
 import { monaco } from "../lib/monaco";
 import { settings, updateSettings, type AnalysisMode, type ThemeSetting } from "../lib/settings";
-import { mentionInClaude, newConversation } from "../lib/conversations";
+import { handoffDisabledReason, mentionInClaude, newConversation, startHandoff } from "../lib/conversations";
 import { openTaskForm } from "./tasks/TaskForm";
 import { openRunReview } from "./RunReview";
 import { openOrchestrate } from "../lib/orchestrator";
@@ -215,6 +215,12 @@ function commands(): Command[] {
       title: t("palette.cmd.compact"),
       when: () => !!state.activeClaude,
       run: () => sendToClaude(state.activeClaude!, "/compact"),
+    },
+    {
+      category: cat.claude,
+      title: t("palette.cmd.handoff"),
+      when: () => !!state.activeClaude && !handoffDisabledReason(state.activeClaude),
+      run: () => startHandoff(state.activeClaude!),
     },
     {
       category: cat.claude,

@@ -36,5 +36,23 @@
     "hint": "Session en pause : ses derniers messages. Clique ou écris pour la reprendre.",
     "resume": "Reprendre la session"
   },
-  "newWith": "Nouvelle conversation {name}"
+  "newWith": "Nouvelle conversation {name}",
+  "handoff": {
+    "label": "Passation",
+    "title": "Passation : écrit le document de passation, puis ouvre une nouvelle conversation qui reprend le travail",
+    "running": "Passation en cours…",
+    "cancel": "Annuler",
+    "timeout": "Passation abandonnée : Claude n'a pas fini en {min} min.",
+    "lost": "Passation interrompue : la session s'est arrêtée.",
+    "unrecognized": "Passation arrêtée : commande non reconnue par cette session.",
+    "resumeNotReady": "La nouvelle conversation ne s'est pas lancée à temps : tapez /ideuh:reprise pour reprendre la passation.",
+    "blocked": {
+      "taskSession": "Passation réservée aux conversations (pas aux sessions de tâches)",
+      "notClaude": "La passation n'existe que pour les sessions Claude (pas Codex)",
+      "notReady": "La session n'est pas encore prête",
+      "noPlugin": "Session lancée sans le plugin d'IDEuh, relancez-la",
+      "busy": "Claude est en train de travailler ou attend une réponse",
+      "inProgress": "Une passation est déjà en cours"
+    }
+  }
 }

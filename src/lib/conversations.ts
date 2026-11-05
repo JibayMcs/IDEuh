@@ -1,12 +1,25 @@
 /* @refresh reload */
 // Conversations Claude du projet et sessions ouvertes dans le panneau Claude.
-import { createRoot } from "solid-js";
+import { createEffect, createRoot, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { api, type Conversation, type Executor } from "./api";
-import { sendToClaude } from "./claude";
+import { claudeStatus, interruptClaude, isClaudeReady, sendToClaude, submitToClaude } from "./claude";
+import {
+  HANDOFF_COMMAND,
+  RESUME_COMMAND,
+  clampHandoffTimeout,
+  handoffBlocker,
+  handoffInterrupts,
+  handoffPending,
+  handoffStart,
+  handoffStep,
+  type HandoffEvent,
+  type HandoffState,
+} from "./handoff";
 import { t } from "./i18n";
 import { showView } from "./layout";
+import { settings } from "./settings";
 import { reportError, setState, state } from "./store";
 
 export async function refreshConversations() {
@@ -122,3 +135,124 @@ listen("conversations:changed", () => {
   clearTimeout(convTimer);
   convTimer = window.setTimeout(refreshConversations, 200);
 });
+
+// --- Passation : /ideuh:handoff, attente de la fin, puis nouvelle conversation + /ideuh:reprise ---
+
+/** Passations en cours ou récemment terminées, par conversation d'origine. */
+export const [handoffs, setHandoffs] = createRoot(() => createStore<Record<string, HandoffState | undefined>>({}));
+
+/** Plugin intégré d'IDEuh chargé au dernier lancement de chaque session (`undefined` : pas lancée). */
+export const [pluginLoaded, setPluginLoaded] = createRoot(() => createStore<Record<string, boolean | undefined>>({}));
+
+/** Délai maximal de la passation (minutes), réglé dans Préférences > Claude, dans ses bornes. */
+export function handoffTimeoutMin(): number {
+  return clampHandoffTimeout(settings.claude.handoffTimeoutMin);
+}
+
+/** Attente bornée de la session de reprise avant d'abandonner l'envoi (ms). */
+export const RESUME_READY_MS = 30_000;
+const RESUME_POLL_MS = 200;
+
+/** Vrai dès que la session est prête ; faux si elle ne l'est pas au bout de `timeoutMs`. */
+export function whenClaudeReady(id: string, timeoutMs: number): Promise<boolean> {
+  if (isClaudeReady(id)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const timer = window.setInterval(() => {
+      const ready = isClaudeReady(id);
+      if (ready || Date.now() >= deadline) {
+        clearInterval(timer);
+        resolve(ready);
+      }
+    }, RESUME_POLL_MS);
+  });
+}
+
+/**
+ * Ouvre la conversation de reprise et lui envoie la commande, une fois son terminal enregistré
+ * et la session démarrée (sinon la commande serait tapée dans le vide).
+ */
+async function startResume() {
+  const nid = await newConversation("claude");
+  if (!nid) return;
+  if (await whenClaudeReady(nid, RESUME_READY_MS)) submitToClaude(nid, RESUME_COMMAND);
+  else reportError(t("claude.handoff.resumeNotReady"));
+}
+
+const handoffStops = new Map<string, () => void>();
+
+/** Raison (texte) pour laquelle la passation est indisponible sur cette conversation, ou null. */
+export function handoffDisabledReason(id: string | null | undefined): string | null {
+  if (!id) return t("claude.handoff.blocked.notReady");
+  const task = state.tasks.some((x) => x.sessionId === id);
+  const conv = state.conversations.find((c) => c.id === id);
+  const status = claudeStatus[id];
+  const cur = handoffs[id];
+  const key = handoffBlocker({
+    task,
+    engine: task ? "claude" : conv?.engine,
+    ready: !!status,
+    pluginLoaded: pluginLoaded[id],
+    activity: status?.activity,
+    inProgress: !!cur && handoffPending(cur),
+  });
+  return key ? t(`claude.handoff.blocked.${key}`) : null;
+}
+
+/** Annule la passation en attente, et interrompt le tour de Claude en cours (Échap). */
+export function cancelHandoff(id: string) {
+  const s = handoffs[id];
+  if (handoffInterrupts(s)) interruptClaude(id);
+  if (s) setHandoffs(id, handoffStep(s, { type: "cancel" }, Infinity));
+  handoffStops.get(id)?.();
+}
+
+/** Lance la passation de la conversation `id` ; la reprise s'ouvre dans une nouvelle conversation. */
+export function startHandoff(id: string) {
+  if (handoffDisabledReason(id)) return;
+  // Délai figé au départ : un changement de réglage pendant l'attente ne le modifie pas.
+  const minutes = handoffTimeoutMin();
+  const timeoutMs = minutes * 60_000;
+  setHandoffs(id, handoffStart(Date.now()));
+  submitToClaude(id, HANDOFF_COMMAND);
+
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearInterval(timer);
+    dispose();
+    handoffStops.delete(id);
+  };
+  const finish = (s: HandoffState) => {
+    stop();
+    if (s.phase === "done") {
+      void startResume();
+    } else if (s.phase === "timeout") {
+      reportError(t("claude.handoff.timeout", { min: minutes }));
+    } else if (s.phase === "unrecognized") {
+      reportError(t("claude.handoff.unrecognized"));
+    } else if (s.phase === "lost") {
+      reportError(t("claude.handoff.lost"));
+    }
+  };
+  const feed = (ev: HandoffEvent) => {
+    const cur = handoffs[id];
+    if (!cur || stopped) return;
+    const next = handoffStep(cur, ev, timeoutMs);
+    if (next === cur) return;
+    setHandoffs(id, next);
+    if (!handoffPending(next)) finish(next);
+  };
+  const timer = window.setInterval(() => feed({ type: "tick", now: Date.now() }), 1000);
+  const dispose = createRoot((d) => {
+    createEffect(
+      on(
+        () => claudeStatus[id]?.activity,
+        (activity) => feed({ type: "activity", activity }),
+        { defer: true },
+      ),
+    );
+    return d;
+  });
+  handoffStops.set(id, stop);
+}

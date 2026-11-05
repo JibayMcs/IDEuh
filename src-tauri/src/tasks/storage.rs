@@ -289,7 +289,7 @@ mod tests {
             ..Default::default()
         };
         assert!(build_env(&root, &off).iter().all(|(k, _)| k != "CARGO_TARGET_DIR"));
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -329,6 +329,6 @@ mod tests {
         }
         assert!(freed >= 2 << 20);
         assert!(!dir.exists());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

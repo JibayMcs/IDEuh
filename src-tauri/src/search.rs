@@ -438,7 +438,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.files.len(), 1);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -499,7 +499,7 @@ mod tests {
             "alpha beta gamma\n"
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "alpha");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
         std::fs::remove_file(outside).unwrap();
     }
 }

@@ -694,7 +694,7 @@ mod tests {
         assert!(save_graph(&root, g.id, &[edit(task("b", &[]), None)]).is_err());
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -716,6 +716,6 @@ mod tests {
         assert_eq!(list_graphs(&root).unwrap()[0].nodes, 2);
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

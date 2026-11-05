@@ -11,6 +11,12 @@ import {
   validMemoryMax,
 } from "../lib/settings";
 import { api, CLAUDE_MODELS } from "../lib/api";
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MIN,
+  HANDOFF_TIMEOUT_MAX,
+  HANDOFF_TIMEOUT_MIN,
+  clampHandoffTimeout,
+} from "../lib/handoff";
 import { invoke } from "@tauri-apps/api/core";
 import { loadPlugins, pluginErrors, plugins } from "../lib/plugins/host";
 import {
@@ -28,6 +34,8 @@ import { openFile } from "../lib/tabs";
 import { editGates } from "../lib/tasks";
 import LanguagesSection from "./LanguagesSection";
 import { Close } from "./Icon";
+import FolderOpenSvg from "lucide-solid/icons/folder-open";
+import PuzzleSvg from "lucide-solid/icons/puzzle";
 import ExecutorSelect from "./ExecutorSelect";
 
 /** Rôles dont l'assistant se choisit (Préférences > Assistants). */
@@ -82,8 +90,105 @@ function LinesField(props: { rows: number; placeholder?: string; value: string[]
   );
 }
 
+/** Plugin Claude Code intégré d'IDEuh : commandes, interrupteur, documents de passation. */
+function ClaudePluginSection(props: { enabled: boolean; onToggle: (on: boolean) => void }) {
+  const root = () => state.project?.root;
+  const [info, { refetch }] = createResource(root, (r) => api.claudePluginInfo(r));
+  // Lire la ressource en erreur lèverait l'erreur dans le rendu : on lit `undefined` à la place.
+  const data = () => (info.error ? undefined : info());
+  const [paths, setPaths] = createStore({ handoff: "", decisions: "" });
+  createEffect(() => {
+    const p = data()?.paths;
+    if (p) setPaths({ ...p });
+  });
+  const savePaths = () => {
+    const r = root();
+    if (!r) return;
+    void api
+      .handoffPathsSave(r, { ...paths })
+      .then((saved) => setPaths({ ...saved }))
+      .catch((e) => {
+        reportError(e);
+        void refetch();
+      });
+  };
+  return (
+    <div class="plugins-section">
+      <h4 class="pref-subtitle">
+        <PuzzleSvg size={14} strokeWidth={2} class="icon" aria-hidden="true" /> {t("plugins.claude.title")}
+      </h4>
+      <p class="pref-hint">{t("plugins.claude.intro")}</p>
+      <div class="pref-row">
+        <span class="pref-label">
+          {data()?.name ?? "ideuh"}
+          <span class="pref-hint">{data()?.description ?? t("plugins.claude.description")}</span>
+          <span class="pref-hint">{t("plugins.claude.newSessions")}</span>
+        </span>
+        <input type="checkbox" checked={props.enabled} onChange={(e) => props.onToggle(e.currentTarget.checked)} />
+      </div>
+      <Show when={info.error}>
+        <p class="keys-clash">{t("plugins.claude.loadError", { error: String(info.error) })}</p>
+      </Show>
+      <Show when={data()} fallback={!info.error && <p class="tree-dim">{t("plugins.claude.noProject")}</p>}>
+        {(i) => (
+          <>
+            <div class="pref-block">
+              <span class="pref-label">{t("plugins.claude.commands")}</span>
+              <For each={i().commands}>
+                {(c) => (
+                  <div class="pref-hint">
+                    <code>/{c.name}</code> {c.description}
+                  </div>
+                )}
+              </For>
+            </div>
+            <div class="pref-block">
+              <span class="pref-label">
+                {t("plugins.claude.paths")}
+                <span class="pref-hint">{t("plugins.claude.pathsHint")}</span>
+              </span>
+              <label class="pref-row">
+                <span class="pref-label">{t("plugins.claude.handoffDoc")}</span>
+                <input
+                  type="text"
+                  value={paths.handoff}
+                  onInput={(e) => setPaths("handoff", e.currentTarget.value)}
+                  onChange={savePaths}
+                />
+              </label>
+              <label class="pref-row">
+                <span class="pref-label">{t("plugins.claude.decisionsDoc")}</span>
+                <input
+                  type="text"
+                  value={paths.decisions}
+                  onInput={(e) => setPaths("decisions", e.currentTarget.value)}
+                  onChange={savePaths}
+                />
+              </label>
+            </div>
+            <Show when={i().dir}>
+              <div class="pref-block">
+                <button onClick={() => void api.claudePluginReveal(root()!).catch(reportError)}>
+                  <FolderOpenSvg size={14} strokeWidth={2} class="icon" aria-hidden="true" />{" "}
+                  {t("plugins.claude.openDir")}
+                </button>{" "}
+                <span class="pref-hint">{i().dir}</span>
+              </div>
+            </Show>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
 /** Extensions installées : activer / désactiver, permissions, erreurs ; exemple et dossier. */
-function PluginsSection(props: { disabled: string[]; onChange: (disabled: string[]) => void }) {
+function PluginsSection(props: {
+  disabled: string[];
+  claudeEnabled: boolean;
+  onChange: (disabled: string[]) => void;
+  onClaudeToggle: (on: boolean) => void;
+}) {
   const [location] = createResource(() => invoke<string>("plugins_location"));
   void loadPlugins();
   const toggle = (id: string, on: boolean) =>
@@ -99,6 +204,9 @@ function PluginsSection(props: { disabled: string[]; onChange: (disabled: string
               {p.manifest?.name ?? p.id}
               <Show when={p.manifest?.version}>
                 <span class="tree-dim"> {p.manifest!.version}</span>
+              </Show>
+              <Show when={p.builtin}>
+                <span class="tree-dim"> · {t("plugins.builtin")}</span>
               </Show>
               <span class="pref-hint">
                 {p.error ?? p.manifest?.description}
@@ -132,6 +240,7 @@ function PluginsSection(props: { disabled: string[]; onChange: (disabled: string
         </button>{" "}
         <button onClick={() => void loadPlugins()}>{t("plugins.reload")}</button>
       </div>
+      <ClaudePluginSection enabled={props.claudeEnabled} onToggle={props.onClaudeToggle} />
     </div>
   );
 }
@@ -636,6 +745,27 @@ function PreferencesDialog() {
                   onChange={(v) => setDraft("claude", "bypassArgs", v)}
                 />
               </Row>
+              <Row label={t("prefs.claude.handoffTimeout")} hint={t("prefs.claude.handoffTimeoutHint")}>
+                <input
+                  type="number"
+                  min={HANDOFF_TIMEOUT_MIN}
+                  max={HANDOFF_TIMEOUT_MAX}
+                  value={draft.claude.handoffTimeoutMin}
+                  // Borné à la sortie du champ : effacer pour retaper ne ramène pas aussitôt 15.
+                  onChange={(e) =>
+                    setDraft(
+                      "claude",
+                      "handoffTimeoutMin",
+                      clampHandoffTimeout(num(e.currentTarget.value, DEFAULT_HANDOFF_TIMEOUT_MIN)),
+                    )
+                  }
+                />
+              </Row>
+              <Row label={t("prefs.claude.handoffDocs")}>
+                <button class="link-btn" onClick={() => setSection("plugins")}>
+                  {t("prefs.claude.handoffDocsOpen")}
+                </button>
+              </Row>
               <div class="pref-note">
                 <code>{commandPreview(false)}</code>
                 <code class="bypass">{commandPreview(true)}</code>
@@ -704,7 +834,9 @@ function PreferencesDialog() {
             <Show when={section() === "plugins"}>
               <PluginsSection
                 disabled={draft.plugins.disabled}
+                claudeEnabled={draft.plugins.claudeEnabled}
                 onChange={(disabled) => setDraft("plugins", "disabled", disabled)}
+                onClaudeToggle={(on) => setDraft("plugins", "claudeEnabled", on)}
               />
             </Show>
 

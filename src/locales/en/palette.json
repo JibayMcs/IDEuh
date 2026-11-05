@@ -48,7 +48,8 @@
     "newTask": "New parallel task",
     "reviewRun": "Review and merge the integration run",
     "orchestrate": "Orchestrate: goals → task graph",
-    "toggleConversations": "Show or hide the conversation history"
+    "toggleConversations": "Show or hide the conversation history",
+    "handoff": "Handoff to a new conversation"
   },
   "theme": {
     "dark": "dark",

@@ -27,6 +27,9 @@ const pending = new Map<string, string>();
 /** Messages à soumettre (Entrée) dès que la session sera prête. */
 const pendingSubmit = new Map<string, string[]>();
 
+/** Session prête : son terminal est enregistré et ses hooks sont arrivés (SessionStart). */
+export const isClaudeReady = (id: string) => terminals.has(id) && claudeStatus[id] !== undefined;
+
 export function registerClaudeTerminal(id: string, terminal: ClaudeTerminal | null) {
   if (terminal) {
     terminals.set(id, terminal);
@@ -55,6 +58,11 @@ export function sendToClaude(id: string, text: string) {
   } else {
     pending.set(id, (pending.get(id) ?? "") + text);
   }
+}
+
+/** Interrompt le tour en cours de la session, comme Échap dans son terminal. */
+export function interruptClaude(id: string) {
+  terminals.get(id)?.write("\u001b");
 }
 
 /**

@@ -136,6 +136,8 @@ export interface LaunchSpec {
   program: string;
   args: string[];
   bypass: boolean;
+  /** Plugin intégré d'IDEuh chargé au lancement (commandes /ideuh:handoff et /ideuh:reprise). */
+  plugin: boolean;
 }
 
 export type McpState = "connected" | "failed" | "needs-auth" | "unknown";
@@ -182,6 +184,22 @@ export interface SpawnRequest {
   shellCommand?: string;
   cols: number;
   rows: number;
+}
+
+/** Documents de passation du projet (`.ideuh/handoff.toml`), relatifs à la racine. */
+export interface HandoffPaths {
+  handoff: string;
+  decisions: string;
+}
+
+/** Plugin Claude Code intégré d'IDEuh : commandes avec leur nom réel (`ideuh:handoff`). */
+export interface ClaudePluginInfo {
+  name: string;
+  description: string;
+  enabled: boolean;
+  dir: string;
+  commands: { name: string; description: string }[];
+  paths: HandoffPaths;
 }
 
 /** Configuration d'exécution : détectée dans le projet, ou enregistrée dans `.ideuh/run.toml`. */
@@ -956,6 +974,9 @@ export const api = {
     invoke<void>("graph_node_action", { root, id, node, action }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
+  claudePluginInfo: (root: string) => invoke<ClaudePluginInfo>("claude_plugin_info", { root }),
+  claudePluginReveal: (root: string) => invoke<void>("claude_plugin_reveal", { root }),
+  handoffPathsSave: (root: string, paths: HandoffPaths) => invoke<HandoffPaths>("handoff_paths_save", { root, paths }),
 };
 
 export function basename(path: string): string {

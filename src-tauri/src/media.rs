@@ -534,6 +534,6 @@ mod tests {
         assert!(list(&root, 7).unwrap().is_empty());
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

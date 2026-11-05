@@ -1308,6 +1308,6 @@ mod tests {
             assert_eq!(meta.permissions().mode() & 0o777, 0o755);
         }
         assert!(dest.join("bin/tool").is_file());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

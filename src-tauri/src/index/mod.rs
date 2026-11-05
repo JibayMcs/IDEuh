@@ -620,6 +620,6 @@ mod tests {
             .collect();
         found.sort();
         assert_eq!(found, ["src/a.rs", "src/b.ts"]);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -458,7 +458,7 @@ mod tests {
                 .is_path_ignored(format!("{WORKTREES_DIR}/t1/").as_str())
                 .unwrap()
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
         assert!(migrate(&root).unwrap().done.is_empty());
         assert!(root.join(WORKTREES_DIR).join("t1/a.txt").exists());
         assert!(root.join(CONVERSATIONS_DIR).join("index.json").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(new.join("seul.txt")).unwrap(), "seul");
         // Le fichier en double reste à l'ancien emplacement, rien n'est perdu.
         assert_eq!(std::fs::read_to_string(old.join("note.txt")).unwrap(), "ancien");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -543,7 +543,7 @@ mod tests {
         assert!(wt.join("a.txt").exists());
         assert_eq!(std::fs::read_to_string(other.join("autre.txt")).unwrap(), "autre");
         assert_eq!(super::super::worktree_path(&root, "t1"), wt);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -555,7 +555,7 @@ mod tests {
         assert!(report.done.is_empty());
         assert!(report.warning().unwrap().contains("un graphe tourne"));
         assert!(wt.join("a.txt").exists() && !root.join(WORKTREES_DIR).join("t1").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Graphe en cours d'après la base, sans exécution dans cette instance (autre instance
@@ -582,7 +582,7 @@ mod tests {
         drop(db);
         assert!(migrate(&root).unwrap().pending.is_empty());
         assert!(root.join(WORKTREES_DIR).join("t1/a.txt").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[cfg(unix)]
@@ -624,7 +624,7 @@ mod tests {
         };
         assert_eq!(source("a"), busy.join("shot.png").slash());
         assert_eq!(source("b"), root.join(WORKTREES_DIR).join("libre/shot.png").slash());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]

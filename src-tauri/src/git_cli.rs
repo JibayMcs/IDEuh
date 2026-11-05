@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(log[0].summary, "Deuxième, revu");
         assert_eq!(log[0].message, "Deuxième, revu");
         assert!(commit(&tmp, "x", &[], false).is_err());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -1072,7 +1072,7 @@ mod tests {
         assert!(check_tag_name(&tmp, "-f").is_err() && check_tag_name(&tmp, "a..b").is_err());
         git(&tmp, &["tag", "v1.0", &head.id], LOCAL_TIMEOUT).unwrap();
         assert_eq!(crate::git::log(&tmp, 0, 1, None).unwrap()[0].tags, ["v1.0"]);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -1102,7 +1102,7 @@ mod tests {
         let st = crate::git::status(&tmp).unwrap();
         let names: Vec<_> = st.changes.iter().map(|c| (c.rel_path.as_str(), c.staged)).collect();
         assert_eq!(names, [("a.txt", false), ("c.txt", true)]);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -1151,7 +1151,7 @@ mod tests {
         assert_eq!(sides.ours.as_deref(), Some("nôtre\n"));
         assert_eq!(sides.theirs.as_deref(), Some("leur\n"));
         assert!(std::fs::read_to_string(tmp.join("a.txt")).unwrap().contains("<<<<<<<"));
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -1165,7 +1165,7 @@ mod tests {
         rollback(&tmp, &[p("a.txt")]).unwrap();
         assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "a");
         assert!(crate::git::status(&tmp).unwrap().changes.is_empty());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -1181,7 +1181,7 @@ mod tests {
         assert!(diff.contains("a.txt | 2"), "{diff}");
         assert!(diff.contains("-un\n+deux"), "{diff}");
         assert!(diff.contains("+++ b/neuf.txt\n+contenu"), "{diff}");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -1199,7 +1199,7 @@ mod tests {
         git(&w, &["stash", "push", "-m", "essai"], LOCAL_TIMEOUT).unwrap();
         assert_eq!(crate::git::status(&w).unwrap().stashes, 1);
         assert!(crate::git::status(&w).unwrap().changes.is_empty());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]

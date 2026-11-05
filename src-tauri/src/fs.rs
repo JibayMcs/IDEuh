@@ -365,7 +365,7 @@ mod tests {
         assert!(!target.exists(), "rien ne doit être écrit");
         write_base64(&target, "aGVsbG8=").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"hello");
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -380,7 +380,7 @@ mod tests {
         assert!(!refused.exists());
         let allowed = roots[0].join("image.png");
         assert_eq!(guard::authorize(&allowed, &roots).unwrap(), allowed);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(list[0].name, "zdir");
         assert!(list[0].is_dir);
         assert_eq!(list[1].name, "a.txt");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -414,7 +414,7 @@ mod tests {
         let mut files = walk_files(&tmp);
         files.sort();
         assert_eq!(files, vec![".env", ".gitignore", "src/main.rs"]);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -437,7 +437,7 @@ mod tests {
         std::fs::write(tmp.join(".gitignore"), "build/\n").unwrap();
         let list = list_dir(&tmp).unwrap();
         assert!(list.iter().find(|e| e.name == "build").unwrap().ignored);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -446,6 +446,6 @@ mod tests {
         std::fs::create_dir_all(tmp.join(crate::tasks::WORKTREES_DIR)).unwrap();
         let list = list_dir(&tmp.join(crate::tasks::STATE_DIR)).unwrap();
         assert!(list.iter().find(|e| e.name == "worktrees").unwrap().ignored);
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

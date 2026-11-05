@@ -1515,7 +1515,7 @@ mod tests {
             .unwrap();
         assert!(warning.contains("t1") && warning.contains("existe déjà"), "{warning}");
         assert!(root.join(crate::tasks::LEGACY_WORKTREES_DIR).join("t1").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1729,7 +1729,7 @@ mod tests {
         assert_eq!(status(), "done");
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Dépôt temporaire, graphe de deux nœuds (agent `a` avec sa tâche, human `h`).
@@ -1822,7 +1822,7 @@ mod tests {
         );
         let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert_eq!(std::fs::read_to_string(cwd.join("new.txt")).unwrap(), "travail");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1853,7 +1853,7 @@ mod tests {
             assert_eq!(node_row(&root, id, "a").0, "escalated");
         }
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1917,7 +1917,7 @@ mod tests {
         }
         assert_eq!(node_row(&root, id, "d").0, "ready");
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1930,7 +1930,7 @@ mod tests {
             ("merged".into(), Some("rien à intégrer".into()))
         );
         assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1938,7 +1938,7 @@ mod tests {
         let (root, id, _) = done_fixture("human");
         assert!(!node_action(&root, id, "h", NodeAction::Done).unwrap());
         assert_eq!(node_row(&root, id, "h"), ("merged".into(), None));
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1958,7 +1958,7 @@ mod tests {
         assert_eq!(node_row(&root, id, "a").0, "blocked");
         assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1983,7 +1983,7 @@ mod tests {
         assert_eq!(crate::integration::item_status(&root, &task_id).unwrap(), None);
         assert_eq!(crate::git_cli::git(wt, &["rev-parse", "HEAD"], lc).unwrap(), head);
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2004,7 +2004,7 @@ mod tests {
             ("merged".into(), Some("rien à intégrer".into()))
         );
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2023,7 +2023,7 @@ mod tests {
         // Nœud arrêté passé à « opus » : au prochain démarrage, l'agent part sur opus.
         assert!(start(Some("opus")));
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2059,8 +2059,8 @@ mod tests {
             serde_json::json!([read_only[0]])
         );
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(root);
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -2120,7 +2120,7 @@ mod tests {
         assert_eq!(pid, None);
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Un agent resté dans l'ancien dossier des worktrees (migration reportée) est arrêté aussi.
@@ -2161,7 +2161,7 @@ mod tests {
         }
         assert!(agent.try_wait().unwrap().is_some());
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Bout en bout avec de vrais agents (Codex CLI connecté) : `cargo test end_to_end -- --ignored`.
@@ -2292,7 +2292,7 @@ mod tests {
         eprintln!("fin : {:?} / tours interrompus {interrupted}", states());
         assert!(states().iter().all(|(_, s)| *s == NodeState::Merged), "{:?}", states());
         assert_eq!(interrupted, 3);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Pause, fermeture d'IDEuh, réouverture puis reprise : les nœuds terminés ne repartent pas.
@@ -2433,7 +2433,7 @@ mod tests {
             }
         }
         assert!(states().iter().all(|(_, s)| *s == NodeState::Merged), "{:?}", states());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2552,6 +2552,6 @@ mod tests {
         assert!(std::fs::read_to_string(cwd.join("m.py")).unwrap().contains("a + b"));
         let log = agent::node_log(&root, id, "fix", 100).unwrap();
         assert!(log.iter().any(|e| e.kind == "result"), "{log:?}");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }
