@@ -11,6 +11,7 @@ import {
   validMemoryMax,
 } from "../lib/settings";
 import { api, CLAUDE_MODELS } from "../lib/api";
+import { DEFAULT_HANDOFF_TIMEOUT_MIN } from "../lib/handoff";
 import { invoke } from "@tauri-apps/api/core";
 import { loadPlugins, pluginErrors, plugins } from "../lib/plugins/host";
 import {
@@ -35,32 +36,6 @@ import ExecutorSelect from "./ExecutorSelect";
 /** Rôles dont l'assistant se choisit (Préférences > Assistants). */
 const ASSISTANT_ROLES = ["conversations", "tasks", "planner", "agents", "review", "commit"] as const;
 import ChoiceField from "./ChoiceField";
-
-/** Documents de /ideuh:handoff et /ideuh:reprise, propres au projet (`.ideuh/handoff.toml`). */
-function HandoffPathsFields(props: { root: string }) {
-  const [paths, { mutate }] = createResource(
-    () => props.root,
-    (root) => api.handoffPaths(root),
-  );
-  const save = (key: "handoff" | "decisions", value: string) => {
-    const cur = paths();
-    if (!cur || cur[key] === value.trim()) return;
-    void api.handoffPathsSave(props.root, { ...cur, [key]: value }).then(mutate, (e) => reportError(e));
-  };
-  return (
-    <Show when={paths()}>
-      {(p) => (
-        <For each={["handoff", "decisions"] as const}>
-          {(key) => (
-            <Row label={t(`prefs.claude.${key}Doc`)} hint={t("prefs.claude.handoffDocHint")}>
-              <input type="text" class="mono" value={p()[key]} onChange={(e) => save(key, e.currentTarget.value)} />
-            </Row>
-          )}
-        </For>
-      )}
-    </Show>
-  );
-}
 
 const [open, setOpen] = createSignal(false);
 const [initialSection, setInitialSection] = createSignal("appearance");
@@ -115,9 +90,11 @@ function LinesField(props: { rows: number; placeholder?: string; value: string[]
 function ClaudePluginSection(props: { enabled: boolean; onToggle: (on: boolean) => void }) {
   const root = () => state.project?.root;
   const [info, { refetch }] = createResource(root, (r) => api.claudePluginInfo(r));
+  // Lire la ressource en erreur lèverait l'erreur dans le rendu : on lit `undefined` à la place.
+  const data = () => (info.error ? undefined : info());
   const [paths, setPaths] = createStore({ handoff: "", decisions: "" });
   createEffect(() => {
-    const p = info()?.paths;
+    const p = data()?.paths;
     if (p) setPaths({ ...p });
   });
   const savePaths = () => {
@@ -139,13 +116,16 @@ function ClaudePluginSection(props: { enabled: boolean; onToggle: (on: boolean) 
       <p class="pref-hint">{t("plugins.claude.intro")}</p>
       <div class="pref-row">
         <span class="pref-label">
-          {info()?.name ?? "ideuh"}
-          <span class="pref-hint">{info()?.description ?? t("plugins.claude.description")}</span>
+          {data()?.name ?? "ideuh"}
+          <span class="pref-hint">{data()?.description ?? t("plugins.claude.description")}</span>
           <span class="pref-hint">{t("plugins.claude.newSessions")}</span>
         </span>
         <input type="checkbox" checked={props.enabled} onChange={(e) => props.onToggle(e.currentTarget.checked)} />
       </div>
-      <Show when={info()} fallback={<p class="tree-dim">{t("plugins.claude.noProject")}</p>}>
+      <Show when={info.error}>
+        <p class="keys-clash">{t("plugins.claude.loadError", { error: String(info.error) })}</p>
+      </Show>
+      <Show when={data()} fallback={!info.error && <p class="tree-dim">{t("plugins.claude.noProject")}</p>}>
         {(i) => (
           <>
             <div class="pref-block">
@@ -182,13 +162,15 @@ function ClaudePluginSection(props: { enabled: boolean; onToggle: (on: boolean) 
                 />
               </label>
             </div>
-            <div class="pref-block">
-              <button onClick={() => void api.claudePluginReveal(root()!).catch(reportError)}>
-                <FolderOpenSvg size={14} strokeWidth={2} class="icon" aria-hidden="true" />{" "}
-                {t("plugins.claude.openDir")}
-              </button>{" "}
-              <span class="pref-hint">{i().dir}</span>
-            </div>
+            <Show when={i().dir}>
+              <div class="pref-block">
+                <button onClick={() => void api.claudePluginReveal(root()!).catch(reportError)}>
+                  <FolderOpenSvg size={14} strokeWidth={2} class="icon" aria-hidden="true" />{" "}
+                  {t("plugins.claude.openDir")}
+                </button>{" "}
+                <span class="pref-hint">{i().dir}</span>
+              </div>
+            </Show>
           </>
         )}
       </Show>
@@ -758,9 +740,22 @@ function PreferencesDialog() {
                   onChange={(v) => setDraft("claude", "bypassArgs", v)}
                 />
               </Row>
-              <Show when={state.project}>
-                <HandoffPathsFields root={state.project!.root} />
-              </Show>
+              <Row label={t("prefs.claude.handoffTimeout")} hint={t("prefs.claude.handoffTimeoutHint")}>
+                <input
+                  type="number"
+                  min="1"
+                  max="240"
+                  value={draft.claude.handoffTimeoutMin}
+                  onInput={(e) =>
+                    setDraft("claude", "handoffTimeoutMin", num(e.currentTarget.value, DEFAULT_HANDOFF_TIMEOUT_MIN))
+                  }
+                />
+              </Row>
+              <Row label={t("prefs.claude.handoffDocs")}>
+                <button class="link-btn" onClick={() => setSection("plugins")}>
+                  {t("prefs.claude.handoffDocsOpen")}
+                </button>
+              </Row>
               <div class="pref-note">
                 <code>{commandPreview(false)}</code>
                 <code class="bypass">{commandPreview(true)}</code>

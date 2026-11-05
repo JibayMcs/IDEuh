@@ -586,11 +586,12 @@ pub async fn claude_custom_commands(
 ) -> Result<Vec<CustomCommand>> {
     let root = guard::check(&app, &root)?;
     let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
-    // Plugin désactivé : ses commandes disparaissent de l'autocomplétion.
-    let enabled = settings.get().plugins.claude_enabled;
-    let builtin = crate::handoff::ensure_plugin(&app, &root)
-        .ok()
-        .and_then(|dir| crate::handoff::builtin_dir(&dir, enabled));
+    // Plugin désactivé : rien n'est généré, et ses commandes disparaissent de l'autocomplétion.
+    let builtin = if settings.get().plugins.claude_enabled {
+        crate::handoff::ensure_plugin(&app, &root).ok()
+    } else {
+        None
+    };
     blocking(move || Ok(custom_commands(&root, claude_dir.as_deref(), builtin.as_deref()))).await
 }
 

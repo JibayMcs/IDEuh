@@ -85,7 +85,12 @@ pub struct Claude {
     /// Marquer les projets ouverts dans IDEuh comme dossiers de confiance pour Claude Code
     /// (sans quoi chaque nouveau projet demande « Do you trust this folder? »).
     pub trust_projects: bool,
+    /// Délai maximal (minutes) de la passation (bouton « Passation ») avant abandon.
+    pub handoff_timeout_min: u32,
 }
+
+/// Délai de passation par défaut (minutes).
+pub const DEFAULT_HANDOFF_TIMEOUT_MIN: u32 = 15;
 
 /// Options du mode Bypass par défaut.
 pub const DEFAULT_BYPASS_ARGS: [&str; 2] = [
@@ -100,6 +105,7 @@ impl Default for Claude {
             args: Vec::new(),
             bypass_args: DEFAULT_BYPASS_ARGS.map(String::from).to_vec(),
             trust_projects: true,
+            handoff_timeout_min: DEFAULT_HANDOFF_TIMEOUT_MIN,
         }
     }
 }
@@ -719,6 +725,8 @@ bypass_args = [{bypass_args}]
 # Code (~/.claude.json), comme en répondant « Yes, I trust this folder » : la question ne
 # revient plus, ni pour les worktrees des tâches. Jamais pour / ni le dossier personnel.
 trust_projects = {trust_projects}
+# Délai maximal (minutes) de la passation (bouton « Passation ») avant abandon
+handoff_timeout_min = {handoff_timeout_min}
 
 [assistants]
 # Assistant de chaque rôle : "claude" (Claude Code), "codex" (Codex CLI) ou "local" (modèle
@@ -872,6 +880,7 @@ claude_enabled = {plugins_claude}
         args = list(&s.claude.args),
         bypass_args = list(&s.claude.bypass_args),
         trust_projects = s.claude.trust_projects,
+        handoff_timeout_min = s.claude.handoff_timeout_min,
         as_conversations = s.assistants.conversations,
         as_tasks = s.assistants.tasks,
         as_planner = s.assistants.planner,
@@ -1129,6 +1138,7 @@ mod tests {
         s.keys.insert("palette".into(), String::new());
         s.plugins.disabled = vec!["exemple".into()];
         s.plugins.claude_enabled = false;
+        s.claude.handoff_timeout_min = 30;
         s.appearance.show_system = false;
         s.assistants.correction_rungs = vec![0, 2];
         s.tasks.serial_tests = false;

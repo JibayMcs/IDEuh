@@ -18,6 +18,7 @@ import {
 } from "./handoff";
 import { t } from "./i18n";
 import { showView } from "./layout";
+import { settings } from "./settings";
 import { reportError, setState, state } from "./store";
 
 export async function refreshConversations() {
@@ -139,13 +140,14 @@ listen("conversations:changed", () => {
 /** Passations en cours ou récemment terminées, par conversation d'origine. */
 export const [handoffs, setHandoffs] = createRoot(() => createStore<Record<string, HandoffState | undefined>>({}));
 
-const TIMEOUT_KEY = "ideuh.handoffTimeoutMin";
-/** Délai maximal de l'attente (minutes), réglable ; 15 par défaut. */
+/** Plugin intégré d'IDEuh chargé au dernier lancement de chaque session (`undefined` : pas lancée). */
+export const [pluginLoaded, setPluginLoaded] = createRoot(() => createStore<Record<string, boolean | undefined>>({}));
+
+/** Délai maximal de la passation (minutes), réglé dans Préférences > Claude. */
 export function handoffTimeoutMin(): number {
-  const n = Number(localStorage.getItem(TIMEOUT_KEY));
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_HANDOFF_TIMEOUT_MIN;
+  const n = Math.round(settings.claude.handoffTimeoutMin);
+  return Number.isFinite(n) && n >= 1 ? n : DEFAULT_HANDOFF_TIMEOUT_MIN;
 }
-export const setHandoffTimeoutMin = (min: number) => localStorage.setItem(TIMEOUT_KEY, String(min));
 
 const handoffStops = new Map<string, () => void>();
 
@@ -159,6 +161,7 @@ export function handoffDisabledReason(id: string | null | undefined): string | n
   const key = handoffBlocker({
     engine: task ? "claude" : conv?.engine,
     ready: !!status,
+    pluginLoaded: pluginLoaded[id],
     activity: status?.activity,
     inProgress: !!cur && handoffPending(cur),
   });
@@ -174,7 +177,9 @@ export function cancelHandoff(id: string) {
 /** Lance la passation de la conversation `id` ; la reprise s'ouvre dans une nouvelle conversation. */
 export function startHandoff(id: string) {
   if (handoffDisabledReason(id)) return;
-  const timeoutMs = handoffTimeoutMin() * 60_000;
+  // Délai figé au départ : un changement de réglage pendant l'attente ne le modifie pas.
+  const minutes = handoffTimeoutMin();
+  const timeoutMs = minutes * 60_000;
   setHandoffs(id, handoffStart(Date.now()));
   submitToClaude(id, HANDOFF_COMMAND);
 
@@ -190,7 +195,9 @@ export function startHandoff(id: string) {
     if (s.phase === "done") {
       void newConversation("claude").then((nid) => nid && submitToClaude(nid, RESUME_COMMAND));
     } else if (s.phase === "timeout") {
-      reportError(t("claude.handoff.timeout", { min: handoffTimeoutMin() }));
+      reportError(t("claude.handoff.timeout", { min: minutes }));
+    } else if (s.phase === "unrecognized") {
+      reportError(t("claude.handoff.unrecognized"));
     } else if (s.phase === "lost") {
       reportError(t("claude.handoff.lost"));
     }

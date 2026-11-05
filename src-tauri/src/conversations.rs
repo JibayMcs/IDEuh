@@ -112,6 +112,8 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     /// Session lancée sans aucune demande de permission (switch « bypass » actif).
     pub bypass: bool,
+    /// Plugin intégré d'IDEuh chargé au lancement (`/ideuh:handoff` disponible).
+    pub plugin: bool,
 }
 
 /// Titre extrait d'un transcript, avec la (mtime, taille) du fichier au moment de la lecture.
@@ -665,11 +667,9 @@ pub async fn conversation_launch(
         args.extend(["--mcp-config".to_string(), mcp]);
     }
     // Plugin intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise), sans rien installer.
-    args.extend(crate::handoff::launch_args(
-        &app,
-        &root,
-        settings.plugins.claude_enabled,
-    ));
+    let plugin_args = crate::handoff::launch_args(&app, &root, settings.plugins.claude_enabled);
+    let plugin = !plugin_args.is_empty();
+    args.extend(plugin_args);
     // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
     if let Some(hooks) = crate::hooks::settings_value() {
         args.extend(["--settings".to_string(), crate::hooks::settings_arg("hooks", &hooks)]);
@@ -678,6 +678,7 @@ pub async fn conversation_launch(
         program: claude_program(&settings.claude.binary)?,
         args,
         bypass,
+        plugin,
     })
 }
 
@@ -709,6 +710,7 @@ fn codex_launch(
         program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
         args,
         bypass,
+        plugin: false,
     })
 }
 

@@ -16,6 +16,7 @@
     "pathsHint": "Chemins relatifs à la racine du projet, enregistrés dans .ideuh/handoff.toml ; vide = valeur par défaut.",
     "handoffDoc": "Passation",
     "decisionsDoc": "Décisions",
-    "openDir": "Ouvrir le dossier du plugin"
+    "openDir": "Ouvrir le dossier du plugin",
+    "loadError": "Plugin indisponible : {error}"
   }
 }

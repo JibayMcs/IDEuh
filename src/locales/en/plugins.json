@@ -16,6 +16,7 @@
     "pathsHint": "Paths relative to the project root, saved in .ideuh/handoff.toml; empty = default value.",
     "handoffDoc": "Handoff",
     "decisionsDoc": "Decisions",
-    "openDir": "Open the plugin folder"
+    "openDir": "Open the plugin folder",
+    "loadError": "Plugin unavailable: {error}"
   }
 }
