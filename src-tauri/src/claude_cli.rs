@@ -548,6 +548,13 @@ fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// Commandes d'un plugin sous `dir`, sous le préfixe `prefix` (`ideuh:`).
+pub fn plugin_commands(dir: &Path, prefix: &str) -> Vec<CustomCommand> {
+    let mut found = Vec::new();
+    scan_commands(&dir.join("commands"), prefix, "plugin", &mut found);
+    found
+}
+
 /// `builtin` : dossier du plugin intégré d'IDEuh (voir handoff.rs), source « IDEuh ».
 pub fn custom_commands(root: &Path, claude_dir: Option<&Path>, builtin: Option<&Path>) -> Vec<CustomCommand> {
     let mut found = Vec::new();
@@ -572,10 +579,18 @@ pub fn custom_commands(root: &Path, claude_dir: Option<&Path>, builtin: Option<&
 }
 
 #[tauri::command]
-pub async fn claude_custom_commands(root: String, app: AppHandle) -> Result<Vec<CustomCommand>> {
+pub async fn claude_custom_commands(
+    root: String,
+    app: AppHandle,
+    settings: State<'_, crate::settings::SettingsState>,
+) -> Result<Vec<CustomCommand>> {
     let root = guard::check(&app, &root)?;
     let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
-    let builtin = crate::handoff::ensure_plugin(&app, &root).ok();
+    // Plugin désactivé : ses commandes disparaissent de l'autocomplétion.
+    let enabled = settings.get().plugins.claude_enabled;
+    let builtin = crate::handoff::ensure_plugin(&app, &root)
+        .ok()
+        .and_then(|dir| crate::handoff::builtin_dir(&dir, enabled));
     blocking(move || Ok(custom_commands(&root, claude_dir.as_deref(), builtin.as_deref()))).await
 }
 

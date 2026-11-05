@@ -5,6 +5,7 @@ import { dispatch, setPlugins, type PluginInfo } from "./host";
 const plugin = (id: string, permissions: string[]): PluginInfo => ({
   id,
   path: `/plugins/${id}`,
+  builtin: false,
   error: null,
   enabled: true,
   manifest: { name: id, version: "1.0.0", description: "", main: "main.js", permissions, panel: null },

@@ -143,8 +143,12 @@ pub fn ensure_plugin(app: &AppHandle, root: &Path) -> Result<PathBuf> {
     ensure_plugin_in(&base, root)
 }
 
-/// Arguments `--plugin-dir` d'une session de conversation ; vide si la génération échoue.
-pub fn launch_args_in(base: &Path, root: &Path) -> Vec<String> {
+/// Arguments `--plugin-dir` d'une session de conversation ; vide si le plugin est désactivé
+/// (Préférences > Extensions) ou si la génération échoue.
+pub fn launch_args_in(base: &Path, root: &Path, enabled: bool) -> Vec<String> {
+    if !enabled {
+        return vec![];
+    }
     match ensure_plugin_in(base, root) {
         Ok(dir) => vec!["--plugin-dir".into(), dir.to_string_lossy().into_owned()],
         Err(e) => {
@@ -154,11 +158,101 @@ pub fn launch_args_in(base: &Path, root: &Path) -> Vec<String> {
     }
 }
 
-pub fn launch_args(app: &AppHandle, root: &Path) -> Vec<String> {
+pub fn launch_args(app: &AppHandle, root: &Path, enabled: bool) -> Vec<String> {
     match app.path().app_data_dir() {
-        Ok(base) => launch_args_in(&base, root),
+        Ok(base) => launch_args_in(&base, root, enabled),
         Err(_) => vec![],
     }
+}
+
+/// Dossier du plugin à exposer aux commandes slash : `None` s'il est désactivé.
+pub fn builtin_dir(dir: &Path, enabled: bool) -> Option<PathBuf> {
+    enabled.then(|| dir.to_path_buf())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCommand {
+    /// Nom réel dans Claude Code, sans la barre oblique (`ideuh:handoff`).
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudePluginInfo {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub dir: String,
+    pub commands: Vec<PluginCommand>,
+    pub paths: HandoffPaths,
+}
+
+pub fn info_in(base: &Path, root: &Path, enabled: bool) -> Result<ClaudePluginInfo> {
+    let dir = ensure_plugin_in(base, root)?;
+    let manifest: serde_json::Value = std::fs::read_to_string(dir.join(".claude-plugin/plugin.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let text = |k: &str| manifest.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let mut commands: Vec<PluginCommand> = crate::claude_cli::plugin_commands(&dir, "ideuh:")
+        .into_iter()
+        .map(|c| PluginCommand {
+            name: c.name,
+            description: c.description,
+        })
+        .collect();
+    commands.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(ClaudePluginInfo {
+        name: text("name"),
+        description: text("description"),
+        enabled,
+        dir: dir.to_string_lossy().into_owned(),
+        commands,
+        paths: load(root),
+    })
+}
+
+#[tauri::command]
+pub async fn claude_plugin_info(
+    root: String,
+    app: AppHandle,
+    settings: tauri::State<'_, crate::settings::SettingsState>,
+) -> Result<ClaudePluginInfo> {
+    let root = guard::check(&app, &root)?;
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| Error::msg(format!("dossier de données introuvable : {e}")))?;
+    let enabled = settings.get().plugins.claude_enabled;
+    blocking(move || info_in(&base, &root, enabled)).await
+}
+
+/// Ouvre le dossier du plugin dans le gestionnaire de fichiers du système.
+#[tauri::command]
+pub fn claude_plugin_reveal(root: String, app: AppHandle) -> Result<()> {
+    let root = guard::check(&app, &root)?;
+    let dir = ensure_plugin(&app, &root)?;
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg(&dir);
+    crate::process::child_env(&mut cmd);
+    crate::platform::no_window(&mut cmd);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::msg(format!("gestionnaire de fichiers : {e}")))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[tauri::command]
@@ -246,8 +340,30 @@ mod tests {
     #[test]
     fn launch_args_contain_plugin_dir() {
         let (base, root) = (tmp("args-base"), tmp("args-root"));
-        let args = launch_args_in(&base, &root);
+        let args = launch_args_in(&base, &root, true);
         assert_eq!(args[0], "--plugin-dir");
         assert!(Path::new(&args[1]).join("commands/handoff.md").is_file());
+    }
+
+    #[test]
+    fn disabled_plugin_gives_no_launch_args_nor_commands() {
+        let (base, root) = (tmp("off-base"), tmp("off-root"));
+        assert!(launch_args_in(&base, &root, false).is_empty());
+        assert!(!base.join("plugins").exists(), "rien n'est généré");
+        let plugin = ensure_plugin_in(&base, &root).unwrap();
+        let on = crate::claude_cli::custom_commands(&root, None, builtin_dir(&plugin, true).as_deref());
+        assert!(on.iter().any(|c| c.name == "ideuh:handoff"));
+        let off = crate::claude_cli::custom_commands(&root, None, builtin_dir(&plugin, false).as_deref());
+        assert!(off.iter().all(|c| !c.name.starts_with("ideuh:")));
+    }
+
+    #[test]
+    fn info_lists_real_command_names() {
+        let (base, root) = (tmp("info-base"), tmp("info-root"));
+        let info = info_in(&base, &root, true).unwrap();
+        let names: Vec<&str> = info.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["ideuh:handoff", "ideuh:reprise"]);
+        assert!(info.commands.iter().all(|c| !c.description.is_empty()));
+        assert_eq!(info.paths, HandoffPaths::default());
     }
 }

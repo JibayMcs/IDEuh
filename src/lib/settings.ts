@@ -60,8 +60,8 @@ export interface Settings {
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
   /** Raccourcis personnalisés : identifiant de commande → combinaison(s), "" = désactivé. */
   keys: Record<string, string>;
-  /** Extensions désactivées (noms de dossier). */
-  plugins: { disabled: string[] };
+  /** Extensions désactivées (identifiants) ; plugin Claude Code intégré (nouvelles sessions). */
+  plugins: { disabled: string[]; claudeEnabled: boolean };
   security: { bypassPermissions: boolean };
   /** Messages de commit générés par Claude : modèle et consignes. */
   git: { commitModel: string; commitPrompt: string; autoFetchMinutes: number };
@@ -169,7 +169,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
   },
   lsp: {},
   keys: {},
-  plugins: { disabled: [] },
+  plugins: { disabled: [], claudeEnabled: true },
   security: { bypassPermissions: false },
   git: { commitModel: "sonnet", commitPrompt: "", autoFetchMinutes: 10 },
   tasks: {

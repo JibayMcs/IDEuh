@@ -55,6 +55,32 @@ pub struct PluginInfo {
     pub manifest: Option<Manifest>,
     pub error: Option<String>,
     pub enabled: bool,
+    /// Extension livrée avec IDEuh (aucun fichier dans le dossier de l'utilisateur).
+    pub builtin: bool,
+}
+
+/// Extension intégrée : manifeste et script embarqués dans le binaire.
+struct Builtin {
+    id: &'static str,
+    manifest: &'static str,
+    main: &'static str,
+}
+
+/// Extensions livrées avec IDEuh, actives par défaut. Une extension de l'utilisateur de même
+/// identifiant (dossier du même nom dans `plugins/`) l'emporte : l'intégrée n'est alors ni
+/// listée ni servie.
+const BUILTINS: &[Builtin] = &[Builtin {
+    id: "page-web",
+    manifest: include_str!("../../examples/plugins/page-web/plugin.json"),
+    main: include_str!("../../examples/plugins/page-web/main.js"),
+}];
+
+fn parse_manifest(text: &str) -> Result<Manifest> {
+    let manifest: Manifest = serde_json::from_str(text).map_err(|e| Error::msg(format!("{MANIFEST} : {e}")))?;
+    if manifest.name.trim().is_empty() {
+        return Err(Error::msg(format!("{MANIFEST} : nom vide")));
+    }
+    Ok(manifest)
 }
 
 pub fn plugins_dir() -> Result<PathBuf> {
@@ -76,11 +102,7 @@ fn checked_id(id: &str) -> Result<&str> {
 
 fn read_manifest(dir: &Path) -> Result<Manifest> {
     let text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|_| Error::msg(format!("{MANIFEST} absent")))?;
-    let manifest: Manifest = serde_json::from_str(&text).map_err(|e| Error::msg(format!("{MANIFEST} : {e}")))?;
-    if manifest.name.trim().is_empty() {
-        return Err(Error::msg(format!("{MANIFEST} : nom vide")));
-    }
-    Ok(manifest)
+    parse_manifest(&text)
 }
 
 pub fn list(dir: &Path, disabled: &[String]) -> Vec<PluginInfo> {
@@ -102,9 +124,25 @@ pub fn list(dir: &Path, disabled: &[String]) -> Vec<PluginInfo> {
                 path: e.path().slash(),
                 manifest,
                 error,
+                builtin: false,
             })
         })
         .collect();
+    let user_ids: Vec<String> = out.iter().map(|p| p.id.clone()).collect();
+    for b in BUILTINS.iter().filter(|b| !user_ids.iter().any(|id| id == b.id)) {
+        let (manifest, error) = match parse_manifest(b.manifest) {
+            Ok(m) => (Some(m), None),
+            Err(err) => (None, Some(err.to_string())),
+        };
+        out.push(PluginInfo {
+            id: b.id.into(),
+            path: format!("builtin:{}", b.id),
+            manifest,
+            error,
+            enabled: !disabled.iter().any(|d| d == b.id),
+            builtin: true,
+        });
+    }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
@@ -112,6 +150,11 @@ pub fn list(dir: &Path, disabled: &[String]) -> Vec<PluginInfo> {
 /// Script principal d'une extension.
 pub fn code(dir: &Path, id: &str) -> Result<String> {
     let base = dir.join(checked_id(id)?);
+    if !base.is_dir()
+        && let Some(b) = BUILTINS.iter().find(|b| b.id == id)
+    {
+        return Ok(b.main.to_string());
+    }
     let manifest = read_manifest(&base)?;
     let main = base.join(&manifest.main);
     // Le script doit rester dans le dossier de l'extension.
@@ -195,6 +238,48 @@ pub fn plugin_create_sample() -> Result<String> {
 mod tests {
     use super::*;
 
+    fn tmp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ideuh-plugins-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn builtin_plugin_is_listed_enabled_and_served() {
+        let dir = tmp_dir();
+        let plugins = list(&dir, &[]);
+        assert_eq!(plugins.len(), 1);
+        let p = &plugins[0];
+        assert_eq!((p.id.as_str(), p.builtin, p.enabled), ("page-web", true, true));
+        assert_eq!(p.manifest.as_ref().unwrap().name, "Page web");
+        assert!(p.error.is_none());
+        assert!(code(&dir, "page-web").unwrap().contains("ideuh.browser.open"));
+        assert!(!dir.join("page-web").exists(), "aucun fichier copié");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn builtin_plugin_can_be_disabled() {
+        let dir = tmp_dir();
+        let plugins = list(&dir, &["page-web".into()]);
+        assert_eq!((plugins[0].builtin, plugins[0].enabled), (true, false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_plugin_with_same_id_replaces_builtin() {
+        let dir = tmp_dir();
+        std::fs::create_dir_all(dir.join("page-web")).unwrap();
+        std::fs::write(dir.join("page-web").join(MANIFEST), SAMPLE_MANIFEST).unwrap();
+        std::fs::write(dir.join("page-web/main.js"), "// perso").unwrap();
+        let plugins = list(&dir, &[]);
+        assert_eq!(plugins.len(), 1);
+        assert!(!plugins[0].builtin);
+        assert_eq!(plugins[0].manifest.as_ref().unwrap().name, "Exemple");
+        assert_eq!(code(&dir, "page-web").unwrap(), "// perso");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn lists_and_reads_plugins() {
         let dir = std::env::temp_dir().join(format!("ideuh-plugins-{}", uuid::Uuid::new_v4()));
@@ -209,7 +294,10 @@ mod tests {
             r#"{"name":"x","main":"../ok/main.js"}"#,
         )
         .unwrap();
-        let plugins = list(&dir, &["casse".into()]);
+        let plugins: Vec<PluginInfo> = list(&dir, &["casse".into()])
+            .into_iter()
+            .filter(|p| !p.builtin)
+            .collect();
         let ids: Vec<(&str, bool, bool)> = plugins
             .iter()
             .map(|p| (p.id.as_str(), p.enabled, p.error.is_none()))

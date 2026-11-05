@@ -458,11 +458,23 @@ pub struct Settings {
 }
 
 /// Extensions (`~/.config/ideuh/plugins/`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Plugins {
-    /// Extensions désactivées (noms de dossier).
+    /// Extensions désactivées (identifiants : dossier, ou extension intégrée).
     pub disabled: Vec<String>,
+    /// Plugin Claude Code intégré d'IDEuh (`--plugin-dir`, commandes `/ideuh:*`) ; lu au
+    /// lancement des sessions.
+    pub claude_enabled: bool,
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            disabled: Vec::new(),
+            claude_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -821,6 +833,9 @@ watch_exclude = [{excludes}]
 [plugins]
 # Extensions de ~/.config/ideuh/plugins/ (Préférences > Extensions) : celles à ne pas charger
 disabled = [{plugins_disabled}]
+# Plugin Claude Code intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise) : false = non passé aux
+# nouvelles sessions (Préférences > Extensions)
+claude_enabled = {plugins_claude}
 
 [keys]
 # Raccourcis personnalisés, modifiables dans Préférences > Raccourcis (liste des commandes) :
@@ -901,6 +916,7 @@ disabled = [{plugins_disabled}]
         memory_max = q(&s.tasks.memory_max),
         loop_threshold = s.tasks.loop_threshold,
         plugins_disabled = list(&s.plugins.disabled),
+        plugins_claude = s.plugins.claude_enabled,
         analysis_mode = match s.analysis.mode {
             AnalysisMode::Auto => "auto",
             AnalysisMode::OnDemand => "on-demand",
@@ -1112,6 +1128,7 @@ mod tests {
         s.keys.insert("file.save".into(), "Ctrl+Alt+S".into());
         s.keys.insert("palette".into(), String::new());
         s.plugins.disabled = vec!["exemple".into()];
+        s.plugins.claude_enabled = false;
         s.appearance.show_system = false;
         s.assistants.correction_rungs = vec![0, 2];
         s.tasks.serial_tests = false;

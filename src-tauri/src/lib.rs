@@ -260,6 +260,8 @@ pub fn run() {
             tasks::task_verification,
             tasks::task_repair_message,
             tasks::task_retry,
+            handoff::claude_plugin_info,
+            handoff::claude_plugin_reveal,
             handoff::handoff_paths,
             handoff::handoff_paths_save,
             tasks::gates_config,
