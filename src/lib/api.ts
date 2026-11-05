@@ -136,6 +136,8 @@ export interface LaunchSpec {
   program: string;
   args: string[];
   bypass: boolean;
+  /** Plugin intégré d'IDEuh chargé au lancement (commandes /ideuh:handoff et /ideuh:reprise). */
+  plugin: boolean;
 }
 
 export type McpState = "connected" | "failed" | "needs-auth" | "unknown";
@@ -974,7 +976,6 @@ export const api = {
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
   claudePluginInfo: (root: string) => invoke<ClaudePluginInfo>("claude_plugin_info", { root }),
   claudePluginReveal: (root: string) => invoke<void>("claude_plugin_reveal", { root }),
-  handoffPaths: (root: string) => invoke<HandoffPaths>("handoff_paths", { root }),
   handoffPathsSave: (root: string, paths: HandoffPaths) => invoke<HandoffPaths>("handoff_paths_save", { root, paths }),
 };
 

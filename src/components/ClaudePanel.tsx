@@ -19,6 +19,7 @@ import {
   newConversation,
   openClaude,
   refreshConversations,
+  setPluginLoaded,
   visibleConversations,
   wakeClaude,
 } from "../lib/conversations";
@@ -199,6 +200,7 @@ export function ClaudeBody() {
     const task = taskBySession(id);
     const spec = task ? await api.taskLaunch(root(), task.id) : await api.conversationLaunch(root(), id);
     setSessions(id, (s) => ({ generation: s?.generation ?? 0, bypass: spec.bypass, options: optionsKey() }));
+    setPluginLoaded(id, spec.plugin);
     void (task ? refreshTasks() : refreshConversations());
     return spec;
   };

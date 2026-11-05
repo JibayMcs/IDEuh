@@ -6,6 +6,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "./events";
 import type { Executor } from "./api";
+import { DEFAULT_HANDOFF_TIMEOUT_MIN } from "./handoff";
 
 /** Palier d'escalade : modèle, effort de raisonnement ("" = défaut), montée à valider. */
 export interface Rung {
@@ -37,7 +38,14 @@ export interface Settings {
   };
   terminal: { fontSize: number; shell: string; webglRenderer: boolean; scrollback: number };
   /** Options de lancement de Claude : une option (et sa valeur) par entrée. */
-  claude: { binary: string; args: string[]; bypassArgs: string[]; trustProjects: boolean };
+  claude: {
+    binary: string;
+    args: string[];
+    bypassArgs: string[];
+    trustProjects: boolean;
+    /** Délai maximal (minutes) de la passation avant abandon. */
+    handoffTimeoutMin: number;
+  };
   /** Assistant de chaque rôle : Claude Code, Codex CLI ou un modèle local (Ollama, via Codex). */
   assistants: {
     conversations: Executor;
@@ -141,7 +149,13 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     minimap: false,
   },
   terminal: { fontSize: 13, shell: "", webglRenderer: false, scrollback: 10000 },
-  claude: { binary: "", args: [], bypassArgs: [...DEFAULT_BYPASS_ARGS], trustProjects: true },
+  claude: {
+    binary: "",
+    args: [],
+    bypassArgs: [...DEFAULT_BYPASS_ARGS],
+    trustProjects: true,
+    handoffTimeoutMin: DEFAULT_HANDOFF_TIMEOUT_MIN,
+  },
   assistants: {
     conversations: "claude",
     tasks: "claude",

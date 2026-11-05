@@ -262,7 +262,6 @@ pub fn run() {
             tasks::task_retry,
             handoff::claude_plugin_info,
             handoff::claude_plugin_reveal,
-            handoff::handoff_paths,
             handoff::handoff_paths_save,
             tasks::gates_config,
             tasks::gates_edit,

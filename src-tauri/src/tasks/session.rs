@@ -20,6 +20,8 @@ pub struct TaskLaunch {
     pub cwd: String,
     pub env: Vec<(String, String)>,
     pub bypass: bool,
+    /// Plugin intégré d'IDEuh : jamais chargé dans les sessions de tâches.
+    pub plugin: bool,
 }
 
 /// Commande de la session Claude de la tâche, dans son worktree : reprise si Claude a déjà
@@ -105,6 +107,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         cwd: task.cwd,
         env,
         bypass,
+        plugin: false,
     })
 }
 
@@ -184,6 +187,7 @@ fn codex_launch(
         cwd: task.cwd.clone(),
         env: super::worktree_env(root, &settings.tasks, &vars),
         bypass,
+        plugin: false,
     })
 }
 

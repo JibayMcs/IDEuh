@@ -44,9 +44,11 @@
     "cancel": "Cancel",
     "timeout": "Handoff abandoned: Claude did not finish within {min} min.",
     "lost": "Handoff interrupted: the session ended.",
+    "unrecognized": "Handoff stopped: command not recognized by this session.",
     "blocked": {
       "notClaude": "Handoff is only available for Claude sessions (not Codex)",
       "notReady": "The session is not ready yet",
+      "noPlugin": "Session launched without the IDEuh plugin, restart it",
       "busy": "Claude is working or waiting for an answer",
       "inProgress": "A handoff is already in progress"
     }

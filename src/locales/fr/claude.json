@@ -44,9 +44,11 @@
     "cancel": "Annuler",
     "timeout": "Passation abandonnée : Claude n'a pas fini en {min} min.",
     "lost": "Passation interrompue : la session s'est arrêtée.",
+    "unrecognized": "Passation arrêtée : commande non reconnue par cette session.",
     "blocked": {
       "notClaude": "La passation n'existe que pour les sessions Claude (pas Codex)",
       "notReady": "La session n'est pas encore prête",
+      "noPlugin": "Session lancée sans le plugin d'IDEuh, relancez-la",
       "busy": "Claude est en train de travailler ou attend une réponse",
       "inProgress": "Une passation est déjà en cours"
     }

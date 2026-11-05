@@ -9,6 +9,9 @@ export const RESUME_COMMAND = "/ideuh:reprise";
 /** Délai maximal par défaut de l'attente de fin de passation (minutes). */
 export const DEFAULT_HANDOFF_TIMEOUT_MIN = 15;
 
+/** Délai (ms) pour qu'un tour démarre après l'envoi ; au-delà, la commande n'est pas reconnue. */
+export const HANDOFF_START_MS = 20_000;
+
 export type HandoffPhase =
   /** Commande envoyée, Claude n'a pas encore commencé son tour. */
   | "sent"
@@ -18,6 +21,8 @@ export type HandoffPhase =
   | "done"
   | "cancelled"
   | "timeout"
+  /** Aucun tour n'a démarré après l'envoi : la session ne reconnaît pas la commande. */
+  | "unrecognized"
   /** La session s'est arrêtée avant la fin. */
   | "lost";
 
@@ -39,7 +44,8 @@ export const handoffPending = (s: HandoffState) => s.phase === "sent" || s.phase
 /**
  * Transition. La fin est le retour à `idle` après avoir vu `working` : l'activité est
  * encore `idle` juste après l'envoi, ce n'est pas la fin. `waiting` (demande de permission)
- * garde l'attente ouverte.
+ * garde l'attente ouverte. Sans tour démarré dans les `HANDOFF_START_MS` suivant l'envoi,
+ * la commande n'a pas été reconnue.
  */
 export function handoffStep(s: HandoffState, ev: HandoffEvent, timeoutMs: number): HandoffState {
   if (!handoffPending(s)) return s;
@@ -47,7 +53,9 @@ export function handoffStep(s: HandoffState, ev: HandoffEvent, timeoutMs: number
     case "cancel":
       return { ...s, phase: "cancelled" };
     case "tick":
-      return ev.now - s.startedAt >= timeoutMs ? { ...s, phase: "timeout" } : s;
+      if (ev.now - s.startedAt >= timeoutMs) return { ...s, phase: "timeout" };
+      if (s.phase === "sent" && ev.now - s.startedAt >= HANDOFF_START_MS) return { ...s, phase: "unrecognized" };
+      return s;
     case "activity":
       if (ev.activity === undefined) return { ...s, phase: "lost" };
       if (ev.activity === "working") return { ...s, phase: "working" };
@@ -60,12 +68,15 @@ export function handoffStep(s: HandoffState, ev: HandoffEvent, timeoutMs: number
 export function handoffBlocker(c: {
   engine?: string;
   ready: boolean;
+  /** Plugin d'IDEuh chargé au lancement de la session (faux : relancer la session). */
+  pluginLoaded?: boolean;
   activity?: HandoffActivity;
   inProgress: boolean;
-}): "notClaude" | "notReady" | "busy" | "inProgress" | null {
+}): "notClaude" | "notReady" | "noPlugin" | "busy" | "inProgress" | null {
   if (c.engine && c.engine !== "claude") return "notClaude";
   if (c.inProgress) return "inProgress";
   if (!c.ready) return "notReady";
+  if (c.pluginLoaded === false) return "noPlugin";
   if (c.activity !== "idle") return "busy";
   return null;
 }
