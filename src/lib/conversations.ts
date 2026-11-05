@@ -1,10 +1,21 @@
 /* @refresh reload */
 // Conversations Claude du projet et sessions ouvertes dans le panneau Claude.
-import { createRoot } from "solid-js";
+import { createEffect, createRoot, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { api, type Conversation, type Executor } from "./api";
-import { sendToClaude } from "./claude";
+import { claudeStatus, sendToClaude, submitToClaude } from "./claude";
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MIN,
+  HANDOFF_COMMAND,
+  RESUME_COMMAND,
+  handoffBlocker,
+  handoffPending,
+  handoffStart,
+  handoffStep,
+  type HandoffEvent,
+  type HandoffState,
+} from "./handoff";
 import { t } from "./i18n";
 import { showView } from "./layout";
 import { reportError, setState, state } from "./store";
@@ -122,3 +133,86 @@ listen("conversations:changed", () => {
   clearTimeout(convTimer);
   convTimer = window.setTimeout(refreshConversations, 200);
 });
+
+// --- Passation : /ideuh:handoff, attente de la fin, puis nouvelle conversation + /ideuh:reprise ---
+
+/** Passations en cours ou récemment terminées, par conversation d'origine. */
+export const [handoffs, setHandoffs] = createRoot(() => createStore<Record<string, HandoffState | undefined>>({}));
+
+const TIMEOUT_KEY = "ideuh.handoffTimeoutMin";
+/** Délai maximal de l'attente (minutes), réglable ; 15 par défaut. */
+export function handoffTimeoutMin(): number {
+  const n = Number(localStorage.getItem(TIMEOUT_KEY));
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_HANDOFF_TIMEOUT_MIN;
+}
+export const setHandoffTimeoutMin = (min: number) => localStorage.setItem(TIMEOUT_KEY, String(min));
+
+const handoffStops = new Map<string, () => void>();
+
+/** Raison (texte) pour laquelle la passation est indisponible sur cette conversation, ou null. */
+export function handoffDisabledReason(id: string | null | undefined): string | null {
+  if (!id) return t("claude.handoff.blocked.notReady");
+  const task = state.tasks.some((x) => x.sessionId === id);
+  const conv = state.conversations.find((c) => c.id === id);
+  const status = claudeStatus[id];
+  const cur = handoffs[id];
+  const key = handoffBlocker({
+    engine: task ? "claude" : conv?.engine,
+    ready: !!status,
+    activity: status?.activity,
+    inProgress: !!cur && handoffPending(cur),
+  });
+  return key ? t(`claude.handoff.blocked.${key}`) : null;
+}
+
+export function cancelHandoff(id: string) {
+  const s = handoffs[id];
+  if (s) setHandoffs(id, handoffStep(s, { type: "cancel" }, Infinity));
+  handoffStops.get(id)?.();
+}
+
+/** Lance la passation de la conversation `id` ; la reprise s'ouvre dans une nouvelle conversation. */
+export function startHandoff(id: string) {
+  if (handoffDisabledReason(id)) return;
+  const timeoutMs = handoffTimeoutMin() * 60_000;
+  setHandoffs(id, handoffStart(Date.now()));
+  submitToClaude(id, HANDOFF_COMMAND);
+
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearInterval(timer);
+    dispose();
+    handoffStops.delete(id);
+  };
+  const finish = (s: HandoffState) => {
+    stop();
+    if (s.phase === "done") {
+      void newConversation("claude").then((nid) => nid && submitToClaude(nid, RESUME_COMMAND));
+    } else if (s.phase === "timeout") {
+      reportError(t("claude.handoff.timeout", { min: handoffTimeoutMin() }));
+    } else if (s.phase === "lost") {
+      reportError(t("claude.handoff.lost"));
+    }
+  };
+  const feed = (ev: HandoffEvent) => {
+    const cur = handoffs[id];
+    if (!cur || stopped) return;
+    const next = handoffStep(cur, ev, timeoutMs);
+    if (next === cur) return;
+    setHandoffs(id, next);
+    if (!handoffPending(next)) finish(next);
+  };
+  const timer = window.setInterval(() => feed({ type: "tick", now: Date.now() }), 1000);
+  const dispose = createRoot((d) => {
+    createEffect(
+      on(
+        () => claudeStatus[id]?.activity,
+        (activity) => feed({ type: "activity", activity }),
+        { defer: true },
+      ),
+    );
+    return d;
+  });
+  handoffStops.set(id, stop);
+}

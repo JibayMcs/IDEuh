@@ -1,0 +1,71 @@
+// Machine d'état de la passation (bouton « Passation » du panneau Claude) : la commande de
+// passation est envoyée, on attend que Claude ait fini son tour, puis une nouvelle
+// conversation reçoit la commande de reprise. Logique pure, sans interface, pour les tests.
+export type HandoffActivity = "idle" | "working" | "waiting";
+
+export const HANDOFF_COMMAND = "/ideuh:handoff";
+export const RESUME_COMMAND = "/ideuh:reprise";
+
+/** Délai maximal par défaut de l'attente de fin de passation (minutes). */
+export const DEFAULT_HANDOFF_TIMEOUT_MIN = 15;
+
+export type HandoffPhase =
+  /** Commande envoyée, Claude n'a pas encore commencé son tour. */
+  | "sent"
+  /** Claude travaille sur la passation. */
+  | "working"
+  /** Passation terminée : la nouvelle conversation peut s'ouvrir. */
+  | "done"
+  | "cancelled"
+  | "timeout"
+  /** La session s'est arrêtée avant la fin. */
+  | "lost";
+
+export interface HandoffState {
+  phase: HandoffPhase;
+  /** Horodatage (ms) de l'envoi de la commande. */
+  startedAt: number;
+}
+
+export type HandoffEvent =
+  /** Nouvel état d'activité de la session (undefined = session terminée). */
+  { type: "activity"; activity: HandoffActivity | undefined } | { type: "tick"; now: number } | { type: "cancel" };
+
+export const handoffStart = (now: number): HandoffState => ({ phase: "sent", startedAt: now });
+
+/** En cours : on attend encore (ni terminée, ni annulée, ni en échec). */
+export const handoffPending = (s: HandoffState) => s.phase === "sent" || s.phase === "working";
+
+/**
+ * Transition. La fin est le retour à `idle` après avoir vu `working` : l'activité est
+ * encore `idle` juste après l'envoi, ce n'est pas la fin. `waiting` (demande de permission)
+ * garde l'attente ouverte.
+ */
+export function handoffStep(s: HandoffState, ev: HandoffEvent, timeoutMs: number): HandoffState {
+  if (!handoffPending(s)) return s;
+  switch (ev.type) {
+    case "cancel":
+      return { ...s, phase: "cancelled" };
+    case "tick":
+      return ev.now - s.startedAt >= timeoutMs ? { ...s, phase: "timeout" } : s;
+    case "activity":
+      if (ev.activity === undefined) return { ...s, phase: "lost" };
+      if (ev.activity === "working") return { ...s, phase: "working" };
+      if (ev.activity === "idle" && s.phase === "working") return { ...s, phase: "done" };
+      return s;
+  }
+}
+
+/** Raison pour laquelle la passation est impossible maintenant (clé de traduction), ou null. */
+export function handoffBlocker(c: {
+  engine?: string;
+  ready: boolean;
+  activity?: HandoffActivity;
+  inProgress: boolean;
+}): "notClaude" | "notReady" | "busy" | "inProgress" | null {
+  if (c.engine && c.engine !== "claude") return "notClaude";
+  if (c.inProgress) return "inProgress";
+  if (!c.ready) return "notReady";
+  if (c.activity !== "idle") return "busy";
+  return null;
+}
