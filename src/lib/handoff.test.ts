@@ -3,6 +3,7 @@ import {
   DEFAULT_HANDOFF_TIMEOUT_MIN,
   HANDOFF_START_MS,
   handoffBlocker,
+  handoffInterrupts,
   handoffPending,
   handoffStart,
   handoffStep,
@@ -23,13 +24,14 @@ describe("handoffStep", () => {
   it("idle juste après l'envoi n'est pas la fin", () => {
     expect(run([act("idle")]).phase).toBe("sent");
   });
-  it("aucun tour dans les 20 s : commande non reconnue", () => {
-    expect(HANDOFF_START_MS).toBe(20_000);
+  it("aucun tour dans le délai : commande non reconnue", () => {
+    expect(HANDOFF_START_MS).toBe(45_000);
     expect(run([{ type: "tick", now: HANDOFF_START_MS - 1 }]).phase).toBe("sent");
     expect(run([{ type: "tick", now: HANDOFF_START_MS }]).phase).toBe("unrecognized");
     expect(handoffPending(run([{ type: "tick", now: HANDOFF_START_MS }]))).toBe(false);
   });
-  it("un tour démarré dans les 20 s évite le motif « non reconnue »", () => {
+  it("un tour qui démarre tard (après 20 s) n'est pas « non reconnue »", () => {
+    expect(run([{ type: "tick", now: 30_000 }, act("working"), { type: "tick", now: 50_000 }]).phase).toBe("working");
     expect(run([act("working"), { type: "tick", now: 5 * MIN }]).phase).toBe("working");
   });
   it("working puis idle termine", () => {
@@ -49,6 +51,13 @@ describe("handoffStep", () => {
   it("annulation", () => {
     expect(run([{ type: "cancel" }]).phase).toBe("cancelled");
   });
+  it("annuler pendant l'attente ou le tour interrompt Claude, pas une passation finie", () => {
+    expect(handoffInterrupts(handoffStart(0))).toBe(true);
+    expect(handoffInterrupts(run([act("working")]))).toBe(true);
+    expect(handoffInterrupts(run([act("working"), act("idle")]))).toBe(false);
+    expect(handoffInterrupts(run([{ type: "cancel" }]))).toBe(false);
+    expect(handoffInterrupts(undefined)).toBe(false);
+  });
   it("session perdue", () => {
     expect(run([act(undefined)]).phase).toBe("lost");
   });
@@ -65,6 +74,11 @@ describe("handoffBlocker", () => {
   it("libre", () => expect(handoffBlocker(ok)).toBeNull());
   it("session lancée sans le plugin", () => expect(handoffBlocker({ ...ok, pluginLoaded: false })).toBe("noPlugin"));
   it("Codex", () => expect(handoffBlocker({ ...ok, engine: "codex" })).toBe("notClaude"));
+  it("session de tâche : motif dédié, même sans plugin ni passation", () => {
+    expect(handoffBlocker({ ...ok, task: true })).toBe("taskSession");
+    expect(handoffBlocker({ ...ok, task: true, pluginLoaded: false })).toBe("taskSession");
+    expect(handoffBlocker({ ...ok, task: true, inProgress: true })).toBe("taskSession");
+  });
   it("pas prête", () => expect(handoffBlocker({ ...ok, ready: false, activity: undefined })).toBe("notReady"));
   it("occupée", () => expect(handoffBlocker({ ...ok, activity: "working" })).toBe("busy"));
   it("déjà en cours", () => expect(handoffBlocker({ ...ok, inProgress: true })).toBe("inProgress"));

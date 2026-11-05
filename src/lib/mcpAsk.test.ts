@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { mcpAskDecision } from "./mcpAsk";
+import { mcpAskDecision, type McpAskKind } from "./mcpAsk";
 
 describe("mcpAskDecision", () => {
-  it("valide sans demander le lancement et la fusion quand le bypass est actif", () => {
+  it("lancer un graphe : validé sans demander en bypass, confirmé sinon", () => {
     expect(mcpAskDecision(true, "run")).toBe("auto");
-    expect(mcpAskDecision(true, "merge")).toBe("auto");
+    expect(mcpAskDecision(false, "run")).toBe("ask");
   });
 
-  it("demande confirmation pour le lancement et la fusion quand le bypass est inactif", () => {
-    expect(mcpAskDecision(false, "run")).toBe("ask");
+  it("fusionner un run : validé sans demander en bypass, confirmé sinon", () => {
+    expect(mcpAskDecision(true, "merge")).toBe("auto");
     expect(mcpAskDecision(false, "merge")).toBe("ask");
+  });
+
+  it("une sorte future demande confirmation, bypass actif ou non", () => {
+    const future = "delete" as McpAskKind;
+    expect(mcpAskDecision(true, future)).toBe("ask");
+    expect(mcpAskDecision(false, future)).toBe("ask");
   });
 });

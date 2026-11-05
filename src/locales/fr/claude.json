@@ -46,6 +46,7 @@
     "lost": "Passation interrompue : la session s'est arrêtée.",
     "unrecognized": "Passation arrêtée : commande non reconnue par cette session.",
     "blocked": {
+      "taskSession": "Passation réservée aux conversations (pas aux sessions de tâches)",
       "notClaude": "La passation n'existe que pour les sessions Claude (pas Codex)",
       "notReady": "La session n'est pas encore prête",
       "noPlugin": "Session lancée sans le plugin d'IDEuh, relancez-la",

@@ -57,6 +57,11 @@ export function sendToClaude(id: string, text: string) {
   }
 }
 
+/** Interrompt le tour en cours de la session, comme Échap dans son terminal. */
+export function interruptClaude(id: string) {
+  terminals.get(id)?.write("\u001b");
+}
+
 /**
  * Envoie un message à la session et le valide, sans lui donner le focus (réparation
  * automatique d'une tâche). Le texte doit tenir sur une ligne : un saut de ligne validerait
