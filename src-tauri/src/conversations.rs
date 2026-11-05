@@ -822,7 +822,7 @@ mod tests {
         // Le dossier ne doit plus apparaître dans les changements Git.
         let st = crate::git::status(&tmp).unwrap();
         assert!(st.changes.is_empty());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     /// Migration reportée : l'ancien index reste lu et mis à jour, aucun index vide ne le masque.
@@ -847,6 +847,6 @@ mod tests {
         assert!(!crate::tasks::conversations_dir(&tmp).join(INDEX).exists());
         let text = std::fs::read_to_string(old.join(INDEX)).unwrap();
         assert!(text.contains(r#""title": "b""#), "{text}");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

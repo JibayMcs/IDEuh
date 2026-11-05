@@ -644,7 +644,7 @@ mod tests {
         // Dossier personnel ou racine : jamais automatiquement.
         assert!(!trust_in(&config, &home, Some(&home)).unwrap());
         assert!(!trust_in(&config, Path::new("/"), Some(&home)).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -743,7 +743,7 @@ mod tests {
         );
         assert_eq!(list[0].description, "Lance les tests du front");
         assert_eq!(list[1].argument_hint.as_deref(), Some("<sujet>"));
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -757,6 +757,6 @@ mod tests {
         let names: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.source.as_str())).collect();
         assert_eq!(names, [("ideuh:handoff", "IDEuh"), ("ideuh:reprise", "IDEuh")]);
         assert!(!list[0].description.is_empty());
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 }

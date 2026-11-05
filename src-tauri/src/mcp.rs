@@ -1633,7 +1633,7 @@ mod tests {
         assert_eq!(after["gates"]["declared"], true);
         assert_eq!(after["gates"]["gates"][0]["baseline"], true);
         assert_eq!(after["gates"]["gates"][0]["junit"], "junit.xml");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1725,7 +1725,7 @@ mod tests {
         assert_eq!(paused["status"], "paused");
         // Sans `since`, tout nœud qui attend une décision réveille toujours.
         assert!(look(&root, id, None).unwrap().0);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1748,7 +1748,7 @@ mod tests {
         let (attention, next) = look(&root, id, Some(cursor)).unwrap();
         assert!(attention, "{next}");
         assert_eq!(next["decisions"][0]["new"], true);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1847,7 +1847,7 @@ mod tests {
         assert!(Detail::of_get(&json!({ "detail": "tout" })).is_err());
         let err = view(&root, id, &Detail::of_get(&json!({ "nodeIds": ["t9"] })).unwrap()).unwrap_err();
         assert!(err.to_string().contains("t9"), "{err}");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1964,7 +1964,7 @@ mod tests {
         // Nœud nouveau sans titre : erreur lisible.
         let err = update_nodes(&root, id, &[json!({ "id": "t9" })], &[]).unwrap_err();
         assert!(err.to_string().contains("« t9 »"), "{err}");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -1993,7 +1993,7 @@ mod tests {
             err.to_string().contains("« model »") && err.to_string().contains("agentModel"),
             "{err}"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     /// Graphe en pause dont le nœud t1 est dans l'état donné.
@@ -2045,7 +2045,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2058,7 +2058,7 @@ mod tests {
             warnings[0].contains("model") && warnings[0].contains("en cours"),
             "{warnings:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2082,7 +2082,7 @@ mod tests {
         );
         let v = with_warnings(view(&root, id, &Detail::default()).unwrap(), warnings).unwrap();
         assert_eq!(v.as_object().unwrap().keys().next().unwrap(), "warnings");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2094,7 +2094,7 @@ mod tests {
             assert_eq!(g.nodes[0].model, None, "{state}");
             assert_eq!(warnings.len(), 1, "{state} : {warnings:?}");
             assert!(warnings[0].contains("model"), "{state} : {warnings:?}");
-            std::fs::remove_dir_all(root).unwrap();
+            crate::test_util::remove_dir(root);
         }
     }
 
@@ -2129,7 +2129,7 @@ mod tests {
             warnings[0].contains("model") && warnings[0].contains("tier"),
             "{warnings:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2164,7 +2164,7 @@ mod tests {
         let props = &config_schema()["properties"];
         assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());
         assert!(node_schema()["properties"]["executor"].is_object());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -2193,7 +2193,7 @@ mod tests {
         // Présent dans le schéma du graphe et du nœud, pour que les clés soient acceptées.
         assert!(config_schema()["properties"]["readOnlyPaths"].is_object());
         assert!(node_schema()["properties"]["readOnlyPaths"].is_object());
-        std::fs::remove_dir_all(base).unwrap();
+        crate::test_util::remove_dir(base);
     }
 
     #[test]
@@ -2214,6 +2214,6 @@ mod tests {
         assert!(err.to_string().contains("« gaol »"), "{err}");
         // Seul le graphe valable existe : pas de brouillon orphelin.
         assert_eq!(store::list_graphs(&root).unwrap().len(), 1);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -556,7 +556,7 @@ mod tests {
         // Les projets de la solution ne sont pas redétectés depuis leur dossier.
         assert_eq!(found.iter().filter(|f| f.0.starts_with("dotnet")).count(), 2);
         assert!(!found.iter().any(|f| f.0.contains("no") || f.0.contains("post-")));
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -576,6 +576,6 @@ mod tests {
         assert_eq!(saved(&root).unwrap(), [c]);
         std::fs::write(run_file(&root), "[[config]]\nname = 1").unwrap();
         assert!(saved(&root).is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("vitest") && w[0].contains("20.10.0"));
         assert!(node_engine_warnings(&dir, "22.12.0").is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -533,6 +533,6 @@ mod tests {
         assert!(missing_program(&root, &gate("./node_modules/.bin/tsc")).is_some());
         std::fs::write(root.join("package-lock.json"), "{}").unwrap();
         assert!(missing_program(&root, &gate("./node_modules/.bin/tsc")).is_none());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

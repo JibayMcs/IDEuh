@@ -42,7 +42,7 @@ fn resolved_and_staged_merge_is_finished() {
         2,
         "commit de fusion attendu : {parents}"
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::test_util::remove_dir(dir);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn merge_with_remaining_conflicts_is_left_alone() {
         WorkCommit::Unresolved(_)
     ));
     assert_eq!(g(&["rev-parse", "HEAD"]), head);
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::test_util::remove_dir(dir);
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn markers_in_unrelated_files_do_not_block_the_merge() {
     std::fs::write(dir.join("a.txt"), "resolu\n").unwrap();
     g(&["add", "-A"]);
     assert_eq!(commit_work(&dir, "travail").unwrap(), WorkCommit::MergeFinished);
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::test_util::remove_dir(dir);
 }
 
 #[test]
@@ -84,5 +84,5 @@ fn plain_work_is_committed_once() {
     std::fs::write(dir.join("b.txt"), "b").unwrap();
     assert_eq!(commit_work(&dir, "travail").unwrap(), WorkCommit::Committed);
     assert_eq!(g(&["log", "-1", "--format=%s"]).trim(), "travail");
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::test_util::remove_dir(dir);
 }

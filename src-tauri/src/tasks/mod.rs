@@ -737,7 +737,7 @@ mod tests {
         assert!(branches.contains(&t.branch), "{branches}");
         remove(&root, &t.id, true).unwrap();
         assert!(list(&root).unwrap().is_empty());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -801,7 +801,7 @@ mod tests {
         assert!(repo.find_branch("agent/recherche-globale", BranchType::Local).is_err());
         assert_eq!(list(&root).unwrap().len(), 1);
         remove(&root, &second.id, true).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -857,7 +857,7 @@ mod tests {
         assert!(second.repair.is_none() && second.needs_human);
 
         remove(&root, &t.id, true).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -903,6 +903,6 @@ mod tests {
         assert_eq!(l.args.last().unwrap(), "Fais quelque chose");
         assert!(!l.bypass);
         remove(&root, &t.id, true).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

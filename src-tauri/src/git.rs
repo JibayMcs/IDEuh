@@ -755,7 +755,7 @@ mod tests {
         let head = head_content(&tmp, &tmp.join("a.txt")).unwrap();
         assert!(matches!(head, Some(FileContent::Text { ref content }) if content == "1"));
 
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -783,7 +783,7 @@ mod tests {
         let repo = Repository::open(&tmp).unwrap();
         assert!(repo.is_path_ignored("notes [old].txt").unwrap());
         assert!(repo.is_path_ignored("storage/logs/a.log").unwrap());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]
@@ -826,7 +826,7 @@ mod tests {
         assert_eq!(all.len(), 3);
         assert!(all.contains(&"sur feature".to_string()));
         assert_eq!(all.last().unwrap(), "base");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 
     #[test]

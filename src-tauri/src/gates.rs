@@ -748,7 +748,7 @@ mod tests {
         std::fs::write(root.join("package.json"), r#"{"scripts":{"check":"a","test":"b"}}"#).unwrap();
         let names: Vec<_> = detect(&root).into_iter().map(|g| g.command).collect();
         assert_eq!(names, ["pnpm run check"]);
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
@@ -794,6 +794,6 @@ mod tests {
         assert!(!results[1].passed && results[1].code == Some(2));
         let md = report("Essai", &results);
         assert!(md.contains("ÉCHEC : ko") && md.contains("cassé"), "{md}");
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

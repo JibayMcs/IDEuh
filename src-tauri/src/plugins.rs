@@ -255,7 +255,7 @@ mod tests {
         assert!(p.error.is_none());
         assert!(code(&dir, "page-web").unwrap().contains("ideuh.browser.open"));
         assert!(!dir.join("page-web").exists(), "aucun fichier copié");
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
         let dir = tmp_dir();
         let plugins = list(&dir, &["page-web".into()]);
         assert_eq!((plugins[0].builtin, plugins[0].enabled), (true, false));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
         assert!(!plugins[0].builtin);
         assert_eq!(plugins[0].manifest.as_ref().unwrap().name, "Exemple");
         assert_eq!(code(&dir, "page-web").unwrap(), "// perso");
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]
@@ -313,6 +313,6 @@ mod tests {
         assert!(code(&dir, "ok").unwrap().contains("ideuh.commands.register"));
         assert!(code(&dir, "evade").is_err());
         assert!(code(&dir, "../ok").is_err());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 }

@@ -41,6 +41,8 @@ mod sysmon;
 mod tabs;
 mod tasks;
 mod templates;
+#[cfg(test)]
+mod test_util;
 mod toolchain;
 mod turns;
 mod updater;

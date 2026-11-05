@@ -99,6 +99,6 @@ mod tests {
         }
 
         assert!(resolve(Path::new("relatif/chemin")).is_err());
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

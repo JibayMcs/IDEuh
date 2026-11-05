@@ -434,6 +434,6 @@ mod tests {
         assert!(text.starts_with("# mes réglages"));
         let parsed: toml::Table = toml::from_str(&text).unwrap();
         assert_eq!(parsed["model"].as_str(), Some("gpt-5.5"));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::test_util::remove_dir(dir);
     }
 }

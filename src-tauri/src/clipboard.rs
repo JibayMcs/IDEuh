@@ -343,7 +343,7 @@ mod tests {
         std::fs::write(tmp.join("a (2).png"), "x").unwrap();
         assert_eq!(free_name(&tmp, Path::new("a.png")), tmp.join("a (3).png"));
         assert_eq!(free_name(&tmp, Path::new("dossier")), tmp.join("dossier"));
-        std::fs::remove_dir_all(&tmp).unwrap();
+        crate::test_util::remove_dir(&tmp);
     }
 
     #[test]
@@ -363,6 +363,6 @@ mod tests {
         std::fs::write(tmp.join("src/sub/f.txt"), "contenu").unwrap();
         copy_all(&tmp.join("src"), &tmp.join("dst")).unwrap();
         assert_eq!(std::fs::read_to_string(tmp.join("dst/sub/f.txt")).unwrap(), "contenu");
-        std::fs::remove_dir_all(&tmp).unwrap();
+        crate::test_util::remove_dir(&tmp);
     }
 }

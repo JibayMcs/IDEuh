@@ -161,6 +161,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(project_frameworks(&root), BTreeSet::from([(8, 0), (9, 0)]));
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }

@@ -321,6 +321,6 @@ mod tests {
         }
         assert_eq!(outcome, RebaseOutcome::Done);
         assert_eq!(run(&["log", "-2", "--format=%s"]), "a vaut un\na vaut deux");
-        std::fs::remove_dir_all(tmp).unwrap();
+        crate::test_util::remove_dir(tmp);
     }
 }

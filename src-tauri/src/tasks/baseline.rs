@@ -325,6 +325,6 @@ mod tests {
         )
         .unwrap();
         assert!(results[0].passed, "{:?}", results[0]);
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::test_util::remove_dir(&root);
     }
 }

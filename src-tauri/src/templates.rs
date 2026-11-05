@@ -529,6 +529,6 @@ mod tests {
         assert!(blank.graph.nodes.iter().any(|n| n.goal.contains(PLACEHOLDER)));
         delete(&root, "mon-flux", Scope::Project).unwrap();
         assert!(delete(&root, "bug", Scope::Builtin).is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        crate::test_util::remove_dir(root);
     }
 }
