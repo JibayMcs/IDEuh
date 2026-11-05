@@ -39,6 +39,8 @@ export interface PluginInfo {
   manifest: PluginManifest | null;
   error: string | null;
   enabled: boolean;
+  /** Livrée avec IDEuh (aucun fichier dans le dossier de l'utilisateur). */
+  builtin: boolean;
 }
 
 export interface PluginCommand {

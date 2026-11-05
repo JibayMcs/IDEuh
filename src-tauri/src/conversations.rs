@@ -665,7 +665,11 @@ pub async fn conversation_launch(
         args.extend(["--mcp-config".to_string(), mcp]);
     }
     // Plugin intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise), sans rien installer.
-    args.extend(crate::handoff::launch_args(&app, &root));
+    args.extend(crate::handoff::launch_args(
+        &app,
+        &root,
+        settings.plugins.claude_enabled,
+    ));
     // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
     if let Some(hooks) = crate::hooks::settings_value() {
         args.extend(["--settings".to_string(), crate::hooks::settings_arg("hooks", &hooks)]);

@@ -190,6 +190,16 @@ export interface HandoffPaths {
   decisions: string;
 }
 
+/** Plugin Claude Code intégré d'IDEuh : commandes avec leur nom réel (`ideuh:handoff`). */
+export interface ClaudePluginInfo {
+  name: string;
+  description: string;
+  enabled: boolean;
+  dir: string;
+  commands: { name: string; description: string }[];
+  paths: HandoffPaths;
+}
+
 /** Configuration d'exécution : détectée dans le projet, ou enregistrée dans `.ideuh/run.toml`. */
 export interface RunConfig {
   id: string;
@@ -962,6 +972,8 @@ export const api = {
     invoke<void>("graph_node_action", { root, id, node, action }),
   gatesConfig: (root: string) => invoke<GatesConfig>("gates_config", { root }),
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
+  claudePluginInfo: (root: string) => invoke<ClaudePluginInfo>("claude_plugin_info", { root }),
+  claudePluginReveal: (root: string) => invoke<void>("claude_plugin_reveal", { root }),
   handoffPaths: (root: string) => invoke<HandoffPaths>("handoff_paths", { root }),
   handoffPathsSave: (root: string, paths: HandoffPaths) => invoke<HandoffPaths>("handoff_paths_save", { root, paths }),
 };

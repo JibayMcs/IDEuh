@@ -200,7 +200,7 @@
     }
   },
   "plugins": {
-    "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change.",
+    "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change. Built-in extensions (Web page) ship with IDEuh; a folder of the same name in this directory replaces them.",
     "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events, browser (native web pages, http and https addresses).",
     "permissions": "permissions: {list}"
   },
