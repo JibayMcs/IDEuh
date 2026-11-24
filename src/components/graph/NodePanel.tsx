@@ -1,4 +1,4 @@
-import { createEffect, For, type JSX, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, on, Show } from "solid-js";
 import { ACTIVE_STATES, type GraphNode } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { t } from "../../lib/i18n";
@@ -13,6 +13,7 @@ import {
   setPanelTab,
   setSectionOpen,
 } from "../../lib/nodeView";
+import LoadMore, { MEDIA_PAGE } from "./LoadMore";
 import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
 import MediaThumb from "./MediaThumb";
 import { graphs, nodeAction, nodeActivity, stopAgent, takeOverAgent } from "../../lib/orchestrator";
@@ -155,6 +156,16 @@ export default function NodePanel(props: {
   };
   const hasChat = () => n().kind === "agent";
   const media = () => nodeMedia(props.graph, n().id);
+  // Seule une tranche de vignettes est dans le DOM ; elle grandit en approchant du bas.
+  const [mediaLimit, setMediaLimit] = createSignal(MEDIA_PAGE);
+  createEffect(
+    on(
+      () => n().id,
+      () => setMediaLimit(MEDIA_PAGE),
+      { defer: true },
+    ),
+  );
+  const mediaShown = createMemo(() => media().slice(0, mediaLimit()));
   // Fenêtre détachée, ou graphe pas encore ouvert : les médias se chargent ici.
   if (!mediaByGraph[props.graph]) void loadMedia(props.graph);
   /** Onglet affiché : un onglet sans objet pour ce nœud revient au détail. */
@@ -320,11 +331,14 @@ export default function NodePanel(props: {
         </Show>
         <Show when={shown() === "media"}>
           <div class="np-media">
-            <For each={media()}>
+            <For each={mediaShown()}>
               {(m, i) => (
                 <MediaThumb media={m} onClick={() => setViewer({ graph: props.graph, items: media(), index: i() })} />
               )}
             </For>
+            <Show when={mediaLimit() < media().length}>
+              <LoadMore count={mediaLimit()} onMore={() => setMediaLimit((n) => n + MEDIA_PAGE)} />
+            </Show>
           </div>
         </Show>
         <Show when={shown() === "detail"}>

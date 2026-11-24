@@ -45,7 +45,7 @@ import {
   setSectionOpen,
   toggleNodeOpen,
 } from "../../lib/nodeView";
-import { nodeMedia, unseenCount } from "../../lib/graphMedia";
+import { mediaCount, unseenCount } from "../../lib/graphMedia";
 import { moveNodes, nodeEditable, nodeActivity } from "../../lib/orchestrator";
 import { movedGroup, nodesInRect, rectBetween, snappedOffset, toggleId, type Rect } from "../../lib/graphSelection";
 import { sampleFrames } from "../../lib/perf";
@@ -125,7 +125,7 @@ function NodeCard(props: {
   onMedia: () => void;
 }) {
   const n = () => props.node;
-  const media = () => nodeMedia(props.graph, n().id).length;
+  const media = () => mediaCount(props.graph, n().id);
   const fresh = () => unseenCount(props.graph, n().id);
   const live = () => (ACTIVE_STATES.includes(n().state) ? nodeActivity(props.graph, n().id) : undefined);
   const open = () => nodeOpen(props.graph, n().id);
@@ -474,12 +474,16 @@ export default function Canvas(props: {
   };
   const ends = (e: { from: string; to: string }) =>
     edgeEnds(pos(e.from), size(e.from), pos(e.to), size(e.to), ports()(e), look().dir);
+  // Identité des nœuds déplacés : mémos qui ne notifient qu'au début et à la fin du geste, pour
+  // que les arêtes et cartes étrangères au glisser ne lisent jamais la position en cours.
+  const dragId = createMemo(() => drag()?.id ?? null);
+  const groupIds = createMemo(() => groupDrag()?.ids ?? null);
   const pos = (id: string) => {
-    const d = drag();
-    if (d && d.id === id) return d;
+    if (dragId() === id) return drag() ?? layout().nodes.get(id)!;
     const base = layout().nodes.get(id)!;
+    if (!groupIds()?.has(id)) return base;
     const g = groupDrag();
-    return g && g.ids.has(id) ? { ...base, x: base.x + g.dx, y: base.y + g.dy } : base;
+    return g ? { ...base, x: base.x + g.dx, y: base.y + g.dy } : base;
   };
   const size = (id: string) => {
     const s = sizing();
@@ -704,16 +708,27 @@ export default function Canvas(props: {
     const start = { x: e.clientX, y: e.clientY };
     const z = view().z;
     let moving = false;
-    const move = (ev: PointerEvent) => {
-      const dx = (ev.clientX - start.x) / z;
-      const dy = (ev.clientY - start.y) / z;
-      if (!moving && Math.hypot(dx, dy) < 4) return;
-      moving = true;
+    // Une mise à jour par image : la souris peut envoyer plusieurs positions entre deux.
+    let pending: PointerEvent | null = null;
+    let raf = 0;
+    const apply = () => {
+      raf = 0;
+      if (!pending) return;
+      const dx = (pending.clientX - start.x) / z;
+      const dy = (pending.clientY - start.y) / z;
       setGroupDrag({ ids, ...snappedOffset(anchor, dx, dy, SNAP) });
+    };
+    const move = (ev: PointerEvent) => {
+      if (!moving && Math.hypot((ev.clientX - start.x) / z, (ev.clientY - start.y) / z) < 4) return;
+      moving = true;
+      pending = ev;
+      raf ||= requestAnimationFrame(apply);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      cancelAnimationFrame(raf);
+      if (moving) apply();
       const d = groupDrag();
       if (moving && d) moveNodes(props.graphId, movedGroup(starts, { dx: d.dx, dy: d.dy }));
       setGroupDrag(null);
@@ -975,14 +990,17 @@ export default function Canvas(props: {
             </marker>
           </defs>
           <For each={shared()}>
-            {(l) => (
-              <path
-                class="file-link"
-                d={arc(l).d}
-                marker-end={l.dir !== "ba" ? "url(#file-arrow)" : undefined}
-                marker-start={l.dir !== "ab" ? "url(#file-arrow)" : undefined}
-              />
-            )}
+            {(l) => {
+              const a = createMemo(() => arc(l));
+              return (
+                <path
+                  class="file-link"
+                  d={a().d}
+                  marker-end={l.dir !== "ba" ? "url(#file-arrow)" : undefined}
+                  marker-start={l.dir !== "ab" ? "url(#file-arrow)" : undefined}
+                />
+              );
+            }}
           </For>
           <Show when={pulling()}>
             {(p) => {
@@ -1000,30 +1018,33 @@ export default function Canvas(props: {
           </Show>
         </svg>
         <For each={shared()}>
-          {(l) => (
-            <span
-              class="file-link-label"
-              style={{ left: `${arc(l).mid.x}px`, top: `${arc(l).mid.y}px` }}
-              title={
-                l.dir === "both"
-                  ? t("orchestrator.look.fileLinkBoth", { a: l.a, b: l.b, files: l.patterns.join(", ") })
-                  : t("orchestrator.look.fileLinkHint", {
-                      writer: l.dir === "ab" ? l.a : l.b,
-                      reader: l.dir === "ab" ? l.b : l.a,
-                      files: l.patterns.join(", "),
-                    })
-              }
-            >
-              <Lock size={10} />
-              <span class="file-link-name">
-                {l.patterns[0]
-                  .replace(/\/(\*\*?)?$/, "")
-                  .split("/")
-                  .pop()}
+          {(l) => {
+            const a = createMemo(() => arc(l));
+            return (
+              <span
+                class="file-link-label"
+                style={{ left: `${a().mid.x}px`, top: `${a().mid.y}px` }}
+                title={
+                  l.dir === "both"
+                    ? t("orchestrator.look.fileLinkBoth", { a: l.a, b: l.b, files: l.patterns.join(", ") })
+                    : t("orchestrator.look.fileLinkHint", {
+                        writer: l.dir === "ab" ? l.a : l.b,
+                        reader: l.dir === "ab" ? l.b : l.a,
+                        files: l.patterns.join(", "),
+                      })
+                }
+              >
+                <Lock size={10} />
+                <span class="file-link-name">
+                  {l.patterns[0]
+                    .replace(/\/(\*\*?)?$/, "")
+                    .split("/")
+                    .pop()}
+                </span>
+                <Show when={l.patterns.length > 1}>+{l.patterns.length - 1}</Show>
               </span>
-              <Show when={l.patterns.length > 1}>+{l.patterns.length - 1}</Show>
-            </span>
-          )}
+            );
+          }}
         </For>
         <Show when={band()}>
           {(r) => (
@@ -1064,10 +1085,9 @@ export default function Canvas(props: {
           {(id) => (
             <div
               class="graph-slot"
-              classList={{ dragging: drag()?.id === id || !!groupDrag()?.ids.has(id) || sizing()?.id === id }}
+              classList={{ dragging: dragId() === id || !!groupIds()?.has(id) || sizing()?.id === id }}
               style={{
-                left: `${pos(id).x}px`,
-                top: `${pos(id).y}px`,
+                transform: `translate(${pos(id).x}px, ${pos(id).y}px)`,
                 width: `${size(id).w}px`,
                 height: `${size(id).h}px`,
               }}

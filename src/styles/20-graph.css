@@ -237,6 +237,8 @@
 }
 .graph-slot {
   position: absolute;
+  left: 0;
+  top: 0;
 }
 /* Rectangle de sélection (Maj + glisser sur le fond). */
 .graph-band {
@@ -2132,4 +2134,10 @@
 .graph-id:hover {
   opacity: 1;
   background: var(--bg-hover);
+}
+/* Sentinelle des listes de médias paginées au défilement. */
+.media-more {
+  grid-column: 1 / -1;
+  height: 1px;
+  flex: none;
 }
