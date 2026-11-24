@@ -4,9 +4,9 @@
 //! l'appel). Repérés en direct dans son flux `stream-json`, copiés dans `.ideuh/media/`
 //! (ce qui est dans /tmp disparaît vite), listés par graphe et par nœud.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
@@ -359,6 +359,164 @@ pub struct MediaItem {
     pub written: bool,
     pub received: bool,
     pub seen: bool,
+    /// Miniature JPEG (chemin absolu) si elle est déjà en cache ; absente tant qu'elle n'est pas
+    /// générée (tâche de fond, voir `spawn_thumbs`), pour une vidéo, un son ou une image illisible.
+    /// L'interface affiche alors une tuile, jamais l'original.
+    pub thumb: Option<String>,
+}
+
+/// Bord le plus long d'une miniature, en pixels.
+const THUMB_EDGE: u32 = 256;
+/// Au-delà, l'image n'est pas décodée pour une miniature (mémoire).
+const THUMB_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Bornes de décodage : une petite image compressée peut annoncer des dimensions énormes (bombe
+/// de décompression). Au-delà, elle est traitée comme illisible.
+const THUMB_MAX_SIDE: u32 = 16384;
+const THUMB_MAX_ALLOC: u64 = 512 * 1024 * 1024;
+/// Miniatures générées par lot : l'interface est prévenue après chaque lot.
+const THUMB_BATCH: usize = 8;
+const THUMB_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// Une image dont on peut faire une miniature (son extension le dit ; le contenu reste à lire).
+fn thumbable(file: &Path) -> bool {
+    file.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| THUMB_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Emplacement de la miniature d'un média : `thumbs/<fichier>.jpg` à côté de lui.
+fn thumb_path(file: &Path) -> Option<PathBuf> {
+    Some(
+        file.parent()?
+            .join("thumbs")
+            .join(format!("{}.jpg", file.file_name()?.to_str()?)),
+    )
+}
+
+fn modified(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Décode une image en respectant les bornes : dimensions et allocation plafonnées avant le
+/// décodage, dépassement = image illisible.
+fn decode_limited(src: &Path) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::no_limits();
+    limits.max_image_width = Some(THUMB_MAX_SIDE);
+    limits.max_image_height = Some(THUMB_MAX_SIDE);
+    limits.max_alloc = Some(THUMB_MAX_ALLOC);
+    let mut reader = image::ImageReader::open(src).ok()?.with_guessed_format().ok()?;
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+/// Génère la miniature (JPEG, fond blanc sous la transparence) ; écriture atomique.
+fn make_thumb(src: &Path, dest: &Path) -> Option<()> {
+    let img = decode_limited(src)?;
+    // `thumbnail` agrandit aussi : une petite image reste telle quelle.
+    let small = if img.width() > THUMB_EDGE || img.height() > THUMB_EDGE {
+        img.thumbnail(THUMB_EDGE, THUMB_EDGE)
+    } else {
+        img
+    }
+    .to_rgba8();
+    let mut rgb = image::RgbImage::new(small.width(), small.height());
+    for (x, y, p) in small.enumerate_pixels() {
+        let a = u32::from(p[3]);
+        let mix = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+        rgb.put_pixel(x, y, image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]));
+    }
+    std::fs::create_dir_all(dest.parent()?).ok()?;
+    let tmp = dest.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut out = std::fs::File::create(&tmp).ok()?;
+    let done = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&rgb)
+        .is_ok();
+    drop(out);
+    if done && std::fs::rename(&tmp, dest).is_ok() {
+        Some(())
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        None
+    }
+}
+
+/// Miniature en cache et à jour (plus récente que l'original). Ne génère rien.
+fn cached_thumb(file: &Path) -> Option<PathBuf> {
+    if !thumbable(file) {
+        return None;
+    }
+    let thumb = thumb_path(file)?;
+    let src_time = modified(file)?;
+    modified(&thumb).is_some_and(|t| t >= src_time).then_some(thumb)
+}
+
+/// Miniature à jour d'une image, générée au besoin (appelé par la tâche de fond). Une image
+/// illisible laisse un repère `.none` pour ne pas être réessayée à chaque fois.
+pub fn thumb_for(file: &Path) -> Option<PathBuf> {
+    if let Some(t) = cached_thumb(file) {
+        return Some(t);
+    }
+    if !thumbable(file) {
+        return None;
+    }
+    let thumb = thumb_path(file)?;
+    let src_time = modified(file)?;
+    let none = thumb.with_extension("none");
+    if modified(&none).is_some_and(|t| t >= src_time) {
+        return None;
+    }
+    if std::fs::metadata(file).ok()?.len() <= THUMB_MAX_BYTES && make_thumb(file, &thumb).is_some() {
+        let _ = std::fs::remove_file(&none);
+        return Some(thumb);
+    }
+    if let Some(dir) = none.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&none, b"");
+    None
+}
+
+/// Miniatures en cours de génération : une même image n'est pas traitée deux fois à la fois.
+static THUMBS_RUNNING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+/// Génère en tâche de fond les miniatures manquantes, par petits lots hors du fil principal, et
+/// prévient l'interface (« graph:media ») après chaque lot : elle relit la liste.
+fn spawn_thumbs(app: AppHandle, root: PathBuf, graph: i64, missing: Vec<PathBuf>) {
+    let todo: Vec<PathBuf> = {
+        let mut running = THUMBS_RUNNING.lock().unwrap();
+        missing.into_iter().filter(|p| running.insert(p.clone())).collect()
+    };
+    if todo.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        for batch in todo.chunks(THUMB_BATCH) {
+            let paths = batch.to_vec();
+            let made = tauri::async_runtime::spawn_blocking({
+                let paths = paths.clone();
+                move || paths.iter().filter(|p| thumb_for(p).is_some()).count()
+            })
+            .await
+            .unwrap_or(0);
+            {
+                let mut running = THUMBS_RUNNING.lock().unwrap();
+                for p in &paths {
+                    running.remove(p);
+                }
+            }
+            if made > 0 {
+                crate::tabs::emit_project(&app, &root, "graph:media", serde_json::json!({ "graphId": graph }));
+            }
+        }
+    });
+}
+
+/// Retire la miniature d'un média (et son repère d'échec).
+fn remove_thumb(file: &Path) {
+    if let Some(t) = thumb_path(file) {
+        let _ = std::fs::remove_file(t.with_extension("none"));
+        let _ = std::fs::remove_file(t);
+    }
 }
 
 pub fn list(root: &Path, graph: i64) -> Result<Vec<MediaItem>> {
@@ -382,10 +540,17 @@ pub fn list(root: &Path, graph: i64) -> Result<Vec<MediaItem>> {
             written: r.get(8)?,
             received: r.get(9)?,
             seen: r.get(10)?,
+            thumb: None,
         })
     })
     .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
     .map_err(sql)
+    .map(|mut items| {
+        for m in &mut items {
+            m.thumb = cached_thumb(Path::new(&m.path)).map(|t| t.slash());
+        }
+        items
+    })
 }
 
 /// Supprime des médias (fichiers et liste) ; `ids` vide : tous ceux du graphe, ou du nœud.
@@ -398,6 +563,7 @@ pub fn delete(root: &Path, graph: i64, node: Option<&str>, ids: &[i64]) -> Resul
     let db = open_db(root)?;
     for m in &items {
         let _ = std::fs::remove_file(&m.path);
+        remove_thumb(Path::new(&m.path));
         db.execute("DELETE FROM graph_media WHERE id = ?1", [m.id])
             .map_err(sql)?;
     }
@@ -407,7 +573,18 @@ pub fn delete(root: &Path, graph: i64, node: Option<&str>, ids: &[i64]) -> Resul
 #[tauri::command]
 pub async fn graph_media(root: String, id: i64, app: AppHandle) -> Result<Vec<MediaItem>> {
     let root = guard::check(&app, &root)?;
-    blocking(move || list(&root, id)).await
+    let items = blocking({
+        let root = root.clone();
+        move || list(&root, id)
+    })
+    .await?;
+    let missing = items
+        .iter()
+        .filter(|m| m.thumb.is_none() && thumbable(Path::new(&m.path)))
+        .map(|m| PathBuf::from(&m.path))
+        .collect();
+    spawn_thumbs(app, root, id, missing);
+    Ok(items)
 }
 
 /// Médias vus (un nœud, ou tout le graphe) : la pastille « nouveau » s'éteint.
@@ -530,9 +707,102 @@ mod tests {
         // Suppression d'un média, puis de tout le nœud.
         assert_eq!(delete(&root, 7, None, &[shot.id]).unwrap(), 1);
         assert!(!Path::new(&shot.path).exists());
+        // Contenu non décodable : pas de miniature (repli sur l'original).
+        assert!(shot.thumb.is_none() && mcp.thumb.is_none());
         assert_eq!(delete(&root, 7, Some("t1"), &[]).unwrap(), 2);
         assert!(list(&root, 7).unwrap().is_empty());
         // Base fermée avant le ménage : Windows ne supprime pas un fichier ouvert.
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn oversized_images_are_unreadable_for_thumbnails() {
+        let root = std::env::temp_dir().join(format!("ideuh-bomb-{}", uuid::Uuid::new_v4()));
+        let db = open_db(&root).unwrap();
+        let c = Collector::new(&root, 11, "t1", &root);
+        // Largeur au-delà de la borne : le fichier reste minuscule, la décompression non.
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(THUMB_MAX_SIDE + 1, 1))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(png.len() < 1024 * 1024);
+        c.store_from(&db, &png, "wide.png", "wide.png", "Read", Action::Read)
+            .unwrap();
+        let items = list(&root, 11).unwrap();
+        let wide = &items[0];
+        // Le décodage sans bornes la lirait : c'est bien la borne qui la refuse.
+        assert!(image::open(&wide.path).is_ok());
+        assert!(thumb_for(Path::new(&wide.path)).is_none());
+        assert!(
+            thumb_path(Path::new(&wide.path))
+                .unwrap()
+                .with_extension("none")
+                .exists()
+        );
+        assert!(list(&root, 11).unwrap()[0].thumb.is_none());
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn thumbnails_are_generated_cached_invalidated_and_removed() {
+        let root = std::env::temp_dir().join(format!("ideuh-thumb-{}", uuid::Uuid::new_v4()));
+        let db = open_db(&root).unwrap();
+        let c = Collector::new(&root, 9, "t1", &root);
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1000, 500, image::Rgba([200, 30, 30, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        c.store_from(&db, &png, "big.png", "big.png", "Read", Action::Read)
+            .unwrap();
+        c.store_from(&db, b"not an image", "bad.png", "bad.png", "Read", Action::Read)
+            .unwrap();
+        // La liste ne génère rien : tant que la tâche de fond ne l'a pas fait, pas de miniature.
+        let items = list(&root, 9).unwrap();
+        assert!(items.iter().all(|m| m.thumb.is_none()));
+        let big = items.iter().find(|m| m.source == "big.png").unwrap();
+        let bad = items.iter().find(|m| m.source == "bad.png").unwrap();
+        assert!(thumb_for(Path::new(&big.path)).is_some());
+        assert!(thumb_for(Path::new(&bad.path)).is_none());
+        let items = list(&root, 9).unwrap();
+        let big = items.iter().find(|m| m.source == "big.png").unwrap();
+        let thumb = PathBuf::from(big.thumb.as_ref().unwrap());
+        assert!(thumb.starts_with(root.join(STATE_DIR).join("media")) && thumb.exists());
+        let t = image::open(&thumb).unwrap();
+        assert_eq!((t.width(), t.height()), (256, 128));
+        assert!(std::fs::metadata(&thumb).unwrap().len() < png.len() as u64);
+        let bad = items.iter().find(|m| m.source == "bad.png").unwrap();
+        assert!(bad.thumb.is_none());
+
+        // En cache : le fichier n'est pas refait.
+        let first = std::fs::metadata(&thumb).unwrap().modified().unwrap();
+        assert!(list(&root, 9).unwrap().iter().any(|m| m.thumb.is_some()));
+        assert_eq!(std::fs::metadata(&thumb).unwrap().modified().unwrap(), first);
+
+        // Original modifié (plus récent) : miniature refaite.
+        let mut small = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(40, 20))
+            .write_to(&mut std::io::Cursor::new(&mut small), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&big.path, &small).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&big.path)
+            .unwrap()
+            .set_modified(first + Duration::from_secs(5))
+            .unwrap();
+        assert!(thumb_for(Path::new(&big.path)).is_some());
+        assert_eq!(image::open(&thumb).unwrap().width(), 40);
+
+        // Suppression du média : miniature retirée avec lui.
+        assert_eq!(delete(&root, 9, None, &[big.id]).unwrap(), 1);
+        assert!(!thumb.exists());
+        // Nettoyage du graphe : tout le dossier, miniatures comprises.
+        let kept = list(&root, 9).unwrap();
+        assert_eq!(kept.len(), 1);
+        cleanup(&root, &[]);
+        assert!(!media_dir(&root, 9).exists());
         drop(db);
         crate::test_util::remove_dir(root);
     }

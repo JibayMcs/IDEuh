@@ -31,6 +31,41 @@
 .tab-graph {
   color: var(--claude);
 }
+/* Icône d'état d'un onglet de graphe. La rotation est en CSS seul (aucun rendu Solid). */
+.tab-state {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+.tab-state-running {
+  color: var(--accent);
+  animation: tab-state-spin 1s linear infinite;
+}
+/* La plus visible : une pastille colorée, pour qu'une décision ne passe pas pour « en cours ». */
+.tab-state-decision {
+  color: var(--warning);
+  background: var(--warn-bg);
+  padding: 1px 2px;
+}
+.tab-state-paused {
+  color: var(--text-dim);
+}
+.tab-state-cancelled {
+  color: var(--danger);
+}
+.tab-state-done {
+  color: var(--git-added);
+}
+@keyframes tab-state-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-state-running {
+    animation: none;
+  }
+}
 
 /* Liste des graphes (panneau Tâches) */
 .graph-list {
@@ -237,6 +272,8 @@
 }
 .graph-slot {
   position: absolute;
+  left: 0;
+  top: 0;
 }
 /* Rectangle de sélection (Maj + glisser sur le fond). */
 .graph-band {
@@ -2132,4 +2169,10 @@
 .graph-id:hover {
   opacity: 1;
   background: var(--bg-hover);
+}
+/* Sentinelle des listes de médias paginées au défilement. */
+.media-more {
+  grid-column: 1 / -1;
+  height: 1px;
+  flex: none;
 }
