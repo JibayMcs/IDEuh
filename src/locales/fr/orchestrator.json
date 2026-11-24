@@ -45,6 +45,13 @@
     "done": "terminé",
     "cancelled": "annulé"
   },
+  "tabState": {
+    "decision": "attend une décision",
+    "running": "en cours",
+    "paused": "en pause",
+    "cancelled": "annulé",
+    "done": "terminé, prêt à fusionner"
+  },
   "state": {
     "pending": "en attente",
     "ready": "prête",

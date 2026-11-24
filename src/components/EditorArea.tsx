@@ -18,7 +18,8 @@ import { editorOptions, monaco } from "../lib/monaco";
 import { isDotenvFile } from "../lib/languages/dotenv";
 import { conversationTitle, mentionInClaude } from "../lib/conversations";
 import { taskById } from "../lib/tasks";
-import { graphIdOf } from "../lib/orchestrator";
+import { graphIdOf, graphs } from "../lib/orchestrator";
+import { graphTabState } from "../lib/graphTabStatus";
 import GraphView from "./GraphView";
 import WebPage from "./WebPage";
 import { webIdOf, webPage, webTitle } from "../lib/browser";
@@ -54,13 +55,68 @@ import FileIcon from "./FileIcon";
 import { type MenuItem, showContextMenu } from "./ContextMenu";
 import { renameSymbol } from "../lib/refactor/commands";
 import { copyText } from "../lib/clipboard";
-import { Claude, CodeXml, Columns2, Diff, Eye, GitFork, Globe, Workflow } from "./Icon";
+import {
+  Claude,
+  CircleCheck,
+  CircleX,
+  CodeXml,
+  Columns2,
+  Diff,
+  Eye,
+  GitFork,
+  Globe,
+  LoaderCircle,
+  Pause,
+  TriangleAlert,
+  Workflow,
+} from "./Icon";
 import { fromUriPath } from "../lib/platform";
 
-/** Infobulle de l'onglet d'un graphe : son identifiant (celui du MCP) et son titre. */
+/**
+ * État d'un graphe pour son onglet : le graphe chargé (nœuds à jour) s'il l'est, sinon le résumé
+ * de la liste (statut seul).
+ */
+function graphStateOf(id: number) {
+  return graphTabState(
+    graphs[id]?.graph.status ?? state.graphs.find((g) => g.id === id)?.status,
+    graphs[id]?.graph.nodes,
+  );
+}
+
+/** Infobulle de l'onglet d'un graphe : son identifiant (celui du MCP), son titre et son état. */
 function graphTabTitle(path: string) {
   const id = graphIdOf(path);
-  return `#${id} ${state.graphs.find((g) => g.id === id)?.title ?? ""}`.trim();
+  const base = `#${id} ${state.graphs.find((g) => g.id === id)?.title ?? ""}`.trim();
+  const s = graphStateOf(id);
+  return s === "none" ? base : `${base} : ${t(`orchestrator.tabState.${s}`)}`;
+}
+
+/** Icône d'état devant le titre d'un onglet de graphe (rien pour un brouillon sans activité). */
+function GraphStateIcon(props: { id: number }) {
+  const s = () => graphStateOf(props.id);
+  return (
+    <Show when={s() !== "none"}>
+      <span class={`tab-state tab-state-${s()}`} aria-hidden="true">
+        <Switch>
+          <Match when={s() === "running"}>
+            <LoaderCircle size={12} />
+          </Match>
+          <Match when={s() === "decision"}>
+            <TriangleAlert size={12} />
+          </Match>
+          <Match when={s() === "paused"}>
+            <Pause size={12} />
+          </Match>
+          <Match when={s() === "cancelled"}>
+            <CircleX size={12} />
+          </Match>
+          <Match when={s() === "done"}>
+            <CircleCheck size={12} />
+          </Match>
+        </Switch>
+      </span>
+    </Show>
+  );
 }
 
 function languageFor(path: string): string {
@@ -648,6 +704,7 @@ export default function EditorArea() {
                   <span class="tab-graph">
                     <Workflow size={12} />
                   </span>
+                  <GraphStateIcon id={graphIdOf(tab.path)} />
                   <span class="tab-name">
                     {state.graphs.find((g) => g.id === graphIdOf(tab.path))?.title ?? t("orchestrator.title")}
                   </span>
