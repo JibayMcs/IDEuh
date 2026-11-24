@@ -362,7 +362,7 @@ export interface GraphMedia {
   written: boolean;
   received: boolean;
   seen: boolean;
-  /** Miniature JPEG générée côté Rust ; absente (vidéo, son, image illisible) : l'original sert. */
+  /** Miniature JPEG en cache (générée en tâche de fond) ; absente tant qu'elle ne l'est pas, et pour une vidéo, un son ou une image illisible : une tuile s'affiche, jamais l'original. */
   thumb?: string | null;
 }
 

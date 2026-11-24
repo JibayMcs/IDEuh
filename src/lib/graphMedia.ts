@@ -1,7 +1,7 @@
 // Médias des agents d'un graphe (captures d'écran…) : liste par graphe, pastilles « nouveau »
 // par nœud, visionneuse, suppression. Rechargés quand un agent en ajoute (« graph:media »).
 import { batch, createSignal, untrack } from "solid-js";
-import { createStore, produce, reconcile, unwrap } from "solid-js/store";
+import { createStore, produce, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { api, type GraphMedia } from "./api";
 import { reportError, state } from "./store";
@@ -44,8 +44,10 @@ const [revisions, setRevisions] = createStore<Record<number, number>>({});
 
 /** Réindexe un graphe (une fois par changement de la liste, jamais à la lecture). */
 function reindex(graph: number) {
-  const list = untrack(() => unwrap(mediaByGraph[graph])) ?? EMPTY;
-  const idx = buildMediaIndex(list);
+  // Les proxys du store, pas les objets bruts : lire `seen` ou `thumb` dans une vue s'y abonne,
+  // donc la pastille « nouveau » et la miniature suivent markSeen et les rechargements.
+  const list = untrack(() => mediaByGraph[graph]) ?? EMPTY;
+  const idx = untrack(() => buildMediaIndex(list));
   byNodeOf.set(graph, idx.byNode);
   batch(() => {
     setCounts(graph, reconcile(idx.counts));
