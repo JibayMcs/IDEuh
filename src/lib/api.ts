@@ -362,6 +362,8 @@ export interface GraphMedia {
   written: boolean;
   received: boolean;
   seen: boolean;
+  /** Miniature JPEG générée côté Rust ; absente (vidéo, son, image illisible) : l'original sert. */
+  thumb?: string | null;
 }
 
 /** Message de la conversation d'un agent. */

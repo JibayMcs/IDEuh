@@ -27,6 +27,9 @@ export function MediaFlags(props: { media: GraphMedia }) {
   );
 }
 
+/** Dimensions réservées à la vignette (le CSS la recadre) : pas de relayout au chargement. */
+const THUMB_SIZE = 96;
+
 export const mediaName = (m: GraphMedia) => m.source.slice(m.source.lastIndexOf("/") + 1);
 
 /** Miniature : l'image elle-même, ou une tuile pour une vidéo ou un son. */
@@ -47,7 +50,14 @@ export default function MediaThumb(props: { media: GraphMedia; onClick?: () => v
         }
       >
         <Match when={kind() === "image"}>
-          <img src={mediaSrc(props.media.path)} alt="" loading="lazy" />
+          <img
+            src={mediaSrc(props.media.thumb || props.media.path)}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            width={THUMB_SIZE}
+            height={THUMB_SIZE}
+          />
         </Match>
         <Match when={kind() === "video"}>
           <span class="media-tile">
