@@ -5,6 +5,7 @@ vi.mock("./events", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./api", () => ({ api: { graphMedia: mocks.graphMedia, graphMediaSeen: mocks.graphMediaSeen } }));
 vi.mock("./store", () => ({ reportError: vi.fn(), state: { project: { root: "/p" } } }));
 
+import { createComputed, createRoot } from "solid-js";
 import type { GraphMedia } from "./api";
 import {
   buildMediaIndex,
@@ -74,6 +75,19 @@ describe("médias d'un graphe", () => {
     markSeen(8, null);
     expect(unseenCount(8)).toBe(0);
     expect(mocks.graphMediaSeen).toHaveBeenCalledTimes(2);
+  });
+
+  it("la lecture de « seen » dans une vue suit markSeen (pastille, vignette)", async () => {
+    mocks.graphMedia.mockResolvedValue([item(1, "a")]);
+    await loadMedia(11);
+    const seen: boolean[] = [];
+    const dispose = createRoot((d) => {
+      createComputed(() => seen.push(nodeMedia(11, "a")[0].seen));
+      return d;
+    });
+    markSeen(11, "a");
+    expect(seen).toEqual([false, true]);
+    dispose();
   });
 
   it("regroupe les rechargements déclenchés par graph:media", async () => {

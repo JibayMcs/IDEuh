@@ -68,6 +68,7 @@ import {
   Retry,
   Target,
 } from "../Icon";
+import { frameScheduler } from "../../lib/frame";
 import { settings, type Rung } from "../../lib/settings";
 
 /** Palier de l'escalade d'un nœud, comme le backend (`GraphNode::rung_in`) : celui de sa
@@ -710,24 +711,24 @@ export default function Canvas(props: {
     let moving = false;
     // Une mise à jour par image : la souris peut envoyer plusieurs positions entre deux.
     let pending: PointerEvent | null = null;
-    let raf = 0;
     const apply = () => {
-      raf = 0;
       if (!pending) return;
       const dx = (pending.clientX - start.x) / z;
       const dy = (pending.clientY - start.y) / z;
       setGroupDrag({ ids, ...snappedOffset(anchor, dx, dy, SNAP) });
     };
+    const dragFrame = frameScheduler(apply);
     const move = (ev: PointerEvent) => {
       if (!moving && Math.hypot((ev.clientX - start.x) / z, (ev.clientY - start.y) / z) < 4) return;
       moving = true;
       pending = ev;
-      raf ||= requestAnimationFrame(apply);
+      dragFrame.schedule();
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      cancelAnimationFrame(raf);
+      // Plus d'image en attente après le relâchement : elle n'écraserait pas le déplacement final.
+      dragFrame.cancel();
       if (moving) apply();
       const d = groupDrag();
       if (moving && d) moveNodes(props.graphId, movedGroup(starts, { dx: d.dx, dy: d.dy }));
