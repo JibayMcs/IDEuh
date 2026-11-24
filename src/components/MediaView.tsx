@@ -19,11 +19,15 @@ export default function MediaView(props: { path: string }) {
   const kind = () => mediaKind(props.path);
   const [version, setVersion] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
+  // Rafale de fs:changed (écritures successives) : un seul rechargement, après un court répit.
+  let reload: ReturnType<typeof setTimeout> | undefined;
   const unlisten = listen<FsChanged>("fs:changed", ({ payload }) => {
-    if (payload.paths.includes(props.path)) {
+    if (!payload.paths.includes(props.path)) return;
+    clearTimeout(reload);
+    reload = setTimeout(() => {
       setError(null);
       setVersion(Date.now());
-    }
+    }, 250);
   });
   const src = () => mediaSrc(props.path, version());
 
@@ -55,6 +59,7 @@ export default function MediaView(props: { path: string }) {
     },
   );
   onCleanup(() => {
+    clearTimeout(reload);
     void unlisten.then((f) => f());
     release();
   });
