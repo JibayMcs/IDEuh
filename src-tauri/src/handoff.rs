@@ -178,12 +178,33 @@ fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
     let tmp_dir = dir.parent().unwrap_or(dir).join(".tmp");
     std::fs::create_dir_all(&tmp_dir)?;
     let tmp = tmp_dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let result = std::fs::write(&tmp, content).and_then(|()| std::fs::rename(&tmp, path));
+    let result = std::fs::write(&tmp, content).and_then(|()| rename_retrying(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result?;
     Ok(true)
+}
+
+/// Sous Windows, un fichier qu'un autre processus a ouvert, ou dont la suppression n'est pas
+/// encore effective, refuse un instant le renommage ou la création (« Access is denied »).
+/// Ces refus passagers sont réessayés ; ailleurs, un refus d'accès est une vraie erreur.
+fn transient_denial(e: &std::io::Error) -> bool {
+    cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// Renommage qui réessaie les refus passagers de Windows (au plus ~1 s).
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if transient_denial(&e) && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Délai d'attente maximal pour obtenir le verrou de génération.
@@ -200,7 +221,7 @@ impl FileLock {
         loop {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
                 Ok(_) => return Ok(Self(path.to_path_buf())),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || transient_denial(&e) => {
                     let stale = std::fs::metadata(path)
                         .and_then(|m| m.modified())
                         .ok()
