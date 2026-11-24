@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import { ask } from "../../lib/dialogs";
 import { formatBytes } from "../../lib/format";
 import { deleteMedia, loadMedia, markSeen, mediaByGraph, scanMedia, setViewer } from "../../lib/graphMedia";
@@ -8,6 +8,7 @@ import { notify } from "../../lib/store";
 import { relativeTime } from "../../lib/time";
 import MediaThumb, { MediaFlags, mediaName } from "./MediaThumb";
 import { Close } from "../Icon";
+import LoadMore, { MEDIA_PAGE } from "./LoadMore";
 
 /**
  * Sortie du graphe : tous les médias des agents (captures d'écran…), du plus récent au plus
@@ -21,15 +22,20 @@ export default function MediaOutput(props: { graph: number; onClose: () => void 
     void loadMedia(props.graph).then(() => markSeen(props.graph, null));
   });
   const nodes = () => graphs[props.graph]?.graph.nodes ?? [];
-  const title = (id: string) => nodes().find((n) => n.id === id)?.title || id;
+  const titles = createMemo(() => new Map(nodes().map((n) => [n.id, n.title] as const)));
+  const title = (id: string) => titles().get(id) || id;
   const items = createMemo(() => (mediaByGraph[props.graph] ?? []).filter((m) => !node() || m.nodeId === node()));
+  // Seule une tranche de vignettes est dans le DOM ; elle grandit en approchant du bas.
+  const [limit, setLimit] = createSignal(MEDIA_PAGE);
+  createEffect(on([node, () => props.graph], () => setLimit(MEDIA_PAGE), { defer: true }));
+  const visible = createMemo(() => items().slice(0, limit()));
   const toggle = (id: number) =>
     setPicked((s) => {
       const next = new Set(s);
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  const allPicked = () => items().length > 0 && items().every((m) => picked().has(m.id));
+  const allPicked = createMemo(() => items().length > 0 && items().every((m) => picked().has(m.id)));
   const removePicked = async () => {
     await deleteMedia(props.graph, null, [...picked()]);
     setPicked(new Set<number>());
@@ -91,7 +97,7 @@ export default function MediaOutput(props: { graph: number; onClose: () => void 
           </button>
         </div>
         <div class="media-rows">
-          <For each={items()}>
+          <For each={visible()}>
             {(m, i) => (
               <div class="media-row" classList={{ picked: picked().has(m.id) }}>
                 <input type="checkbox" checked={picked().has(m.id)} onChange={() => toggle(m.id)} />
@@ -110,6 +116,9 @@ export default function MediaOutput(props: { graph: number; onClose: () => void 
               </div>
             )}
           </For>
+          <Show when={limit() < items().length}>
+            <LoadMore count={limit()} onMore={() => setLimit((n) => n + MEDIA_PAGE)} />
+          </Show>
         </div>
       </Show>
     </aside>

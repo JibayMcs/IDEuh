@@ -60,7 +60,7 @@ import Canvas, { type CanvasApi } from "./graph/Canvas";
 import { showContextMenu } from "./ContextMenu";
 import NodePanel from "./graph/NodePanel";
 import MediaOutput from "./graph/MediaOutput";
-import { loadMedia, mediaByGraph, unseenCount } from "../lib/graphMedia";
+import { loadMedia, mediaCount, unseenCount } from "../lib/graphMedia";
 import {
   graphLook,
   graphViewState,
@@ -376,12 +376,12 @@ export default function GraphView(props: { id: number }) {
               <button
                 class="icon-btn graph-act"
                 classList={{ on: output(), "np-has-new": unseenCount(props.id) > 0 }}
-                title={`${t("orchestrator.media.title")} (${mediaByGraph[props.id]?.length ?? 0}) : ${t("orchestrator.media.outputHint")}`}
+                title={`${t("orchestrator.media.title")} (${mediaCount(props.id)}) : ${t("orchestrator.media.outputHint")}`}
                 onClick={() => setOutput(!output())}
               >
                 <Camera />
-                <Show when={mediaByGraph[props.id]?.length}>
-                  <span class="graph-act-count">{mediaByGraph[props.id]?.length}</span>
+                <Show when={mediaCount(props.id)}>
+                  <span class="graph-act-count">{mediaCount(props.id)}</span>
                 </Show>
               </button>
               <button
