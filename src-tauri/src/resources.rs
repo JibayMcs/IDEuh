@@ -1,8 +1,9 @@
 //! Ressources des gates partagées par toute la machine : tous les graphes, worktrees, projets et
 //! instances d'IDEuh de l'utilisateur passent par les mêmes fichiers de verrou, dans
 //! `$XDG_RUNTIME_DIR/ideuh/resources/`, sinon `/run/user/<uid>/ideuh/resources/`, sinon
-//! `/tmp/ideuh-<uid>/resources/` (dossier privé, 0700, propriétaire vérifié). Ce dossier ne dépend
-//! pas du cache : une instance à cache isolé le partage quand même.
+//! `/tmp/ideuh-<uid>/resources/` (dossier privé, 0700, propriétaire vérifié). Sous Unix, ce dossier
+//! ne dépend pas du cache : une instance à cache isolé le partage quand même. Sous Windows, il est
+//! dans le dossier de cache de l'utilisateur (voir [`shared_dir`]).
 //!
 //! Les verrous sont ceux du noyau (`flock`, `LockFileEx` sous Windows), sur des descripteurs que
 //! les gates n'héritent pas : si IDEuh meurt, ils tombent avec lui, sans verrou fantôme.
@@ -14,7 +15,8 @@
 //!   ni de celle d'un titulaire en cours ;
 //! - `queue/` : un ticket verrouillé par gate en attente, numéroté. Une gate ne passe pas devant
 //!   un ticket plus ancien qui veut la même ressource, et un ticket exclusif bloque tout ce qui
-//!   arrive après lui : ordre d'arrivée respecté entre processus, sans famine ;
+//!   arrive après lui, même sans ressource commune : ordre d'arrivée respecté entre processus,
+//!   sans famine ;
 //! - `queue.lock` : sérialise les tentatives.
 //!
 //! Une tentative prend tout ou rien (la machine, puis les ressources par nom trié) : un
@@ -176,7 +178,9 @@ pub struct Pool {
     private: bool,
 }
 
-/// Dossier commun à toute la machine pour cet utilisateur, et s'il est privé (repli `/tmp`).
+/// Dossier commun à toute la machine pour cet utilisateur, et s'il est privé (repli `/tmp`). Sous
+/// Windows, dans le dossier de cache (`%LOCALAPPDATA%`) : une instance qui le redirige ne partage
+/// pas ses ressources avec les autres.
 fn shared_dir() -> (PathBuf, bool) {
     #[cfg(unix)]
     {
