@@ -767,7 +767,15 @@ fn run_all_in(
     mut progress: impl FnMut(&str),
 ) -> Result<Vec<GateResult>> {
     let mut results = Vec::new();
+    // Une annulation reçue entre deux gates est gardée : la suivante ne démarre pas.
+    let _batch = cancel.batch();
     for gate in gates.iter().filter(|g| g.enabled) {
+        // Avant de prendre les ressources : un serveur sccache lent à démarrer ne les bloque pas.
+        start_sccache(env);
+        if cancel.requested() {
+            cancel.finished();
+            return Err(Error::msg("annulé"));
+        }
         let acquired = cancel.wait(|cancelled| {
             pool.acquire(&gate.request(), cancelled, |wait| {
                 live_mark(
@@ -783,16 +791,19 @@ fn run_all_in(
                 cancel.finished();
                 return Err(Error::msg("annulé"));
             }
+            // Problème d'infrastructure : la gate échoue, les autres résultats sont gardés.
             Err(e) => {
                 cancel.finished();
-                return Err(Error::msg(format!(
-                    "« {} » : ressources de la machine inaccessibles ({e})",
-                    gate.name
-                )));
+                let result = not_started(gate, format!("ressources de la machine inaccessibles ({e})"), 0);
+                live_mark(
+                    live,
+                    serde_json::json!({ "end": gate.name, "passed": false, "cause": result.cause, "error": result.output }),
+                );
+                results.push(result);
+                continue;
             }
         };
         progress(&gate.name);
-        start_sccache(env);
         live_mark(live, serde_json::json!({ "start": gate.name, "command": gate.command }));
         let dir = if gate.dir.is_empty() {
             cwd.to_path_buf()
@@ -812,8 +823,20 @@ fn run_all_in(
         }
         cmd.env(resources::HELD_VAR, lease.held());
         child_env(&mut cmd);
+        let lease_names = lease.held().replace(',', ", ");
+        let names = lease_names.clone();
+        let notes = live.map(Path::to_path_buf);
         let supervision = Supervision {
             hold: Some(Box::new(lease)),
+            // Ressources gardées faute d'arrêt prouvé : à redire dans le journal du nœud.
+            on_held: Some(Box::new(move |p, c| {
+                let note = match c {
+                    Some(c) => held_message(&names, p, c),
+                    None => released_message(&names, p),
+                };
+                eprintln!("[ideuh] {note}");
+                live_note(notes.as_deref(), &note);
+            })),
             idle_timeout: gate.idle_timeout.filter(|&s| s > 0).map(Duration::from_secs),
             kill_grace: gate
                 .kill_grace
@@ -833,33 +856,32 @@ fn run_all_in(
             });
         let duration_ms = started.elapsed().as_millis() as u64;
         let result = match run {
-            Ok(s) => finished(gate, &dir, s, started_at, duration_ms),
+            Ok(s) => {
+                let still = s.held.then(|| {
+                    held_message(
+                        &lease_names,
+                        &s.process,
+                        &crate::platform::Cleanup {
+                            survivors: s.survivors.clone(),
+                            confirmed: s.confirmed,
+                        },
+                    )
+                });
+                let mut result = finished(gate, &dir, s, started_at, duration_ms);
+                if let Some(note) = still {
+                    add_note(&mut result.output, &note);
+                }
+                result
+            }
             Err(e) => {
                 // `supervise` ne rend une erreur que si rien n'a été lancé : l'armement de l'annulation est relâché.
                 cancel.finished();
-                GateResult {
-                    name: gate.name.clone(),
-                    command: gate.command.clone(),
-                    passed: false,
-                    code: None,
-                    duration_ms,
-                    output: e.to_string(),
-                    env_error: true,
-                    failures: vec![],
-                    note: None,
-                    cause: GateCause::Crash,
-                    // Rien n'a été lancé : rien à nettoyer.
-                    cleanup_confirmed: true,
-                    process: None,
-                }
+                not_started(gate, e.to_string(), duration_ms)
             }
         };
         let interruption = result.interruption();
-        if let (Some(path), Some(why)) = (live, &interruption) {
-            let _ = std::fs::OpenOptions::new()
-                .append(true)
-                .open(path)
-                .and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n{IDEUH_NOTE}{why}\n").as_bytes()));
+        if let Some(why) = &interruption {
+            live_note(live, why);
         }
         let process = result.process.as_ref();
         live_mark(
@@ -890,7 +912,86 @@ fn run_all_in(
             _ => results.push(result),
         }
     }
+    // Annulée après la dernière gate : l'annulation n'est pas perdue non plus.
+    if cancel.requested() {
+        cancel.finished();
+        return Err(Error::msg("annulé"));
+    }
     Ok(results)
+}
+
+/// Gate qui n'a pas pu démarrer (ressources inaccessibles, lancement impossible) : un problème
+/// d'environnement, que l'agent ne peut pas corriger.
+fn not_started(gate: &Gate, why: String, duration_ms: u64) -> GateResult {
+    GateResult {
+        name: gate.name.clone(),
+        command: gate.command.clone(),
+        passed: false,
+        code: None,
+        duration_ms,
+        output: why,
+        env_error: true,
+        failures: vec![],
+        note: None,
+        cause: GateCause::Crash,
+        // Rien n'a été lancé : rien à nettoyer.
+        cleanup_confirmed: true,
+        process: None,
+    }
+}
+
+/// Marque des avis de ressource gardée après la fin de sa gate (journal et rapport).
+const STILL_HELD: &str = "toujours tenu";
+
+/// Avis d'une ressource gardée faute d'arrêt prouvé de l'arbre de sa gate.
+fn held_message(names: &str, p: &crate::process::Spawned, c: &crate::platform::Cleanup) -> String {
+    let what = if names.contains(',') {
+        format!("ressources {names} {STILL_HELD}es")
+    } else {
+        format!("ressource {names} {STILL_HELD}e")
+    };
+    let pids: Vec<String> = if c.survivors.is_empty() {
+        vec![p.pid.to_string()]
+    } else {
+        c.survivors.iter().map(|s| s.pid.to_string()).collect()
+    };
+    let container = match &p.scope {
+        Some(scope) => format!("scope {scope} non terminé"),
+        None => "processus encore vivants".to_string(),
+    };
+    format!("{what} : {container}, PID {}", pids.join(", "))
+}
+
+/// Avis de fin d'une ressource gardée : l'arrêt est enfin prouvé.
+fn released_message(names: &str, p: &crate::process::Spawned) -> String {
+    let what = if names.contains(',') {
+        format!("ressources {names} rendues")
+    } else {
+        format!("ressource {names} rendue")
+    };
+    match &p.scope {
+        Some(scope) => format!("{what} : scope {scope} terminé"),
+        None => format!("{what} : processus arrêtés"),
+    }
+}
+
+/// Ajoute une ligne d'IDEuh à la sortie d'une gate.
+fn add_note(output: &mut String, note: &str) {
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    output.push_str(IDEUH_NOTE);
+    output.push_str(note);
+}
+
+/// Ajoute une ligne d'IDEuh au journal en direct du nœud, s'il y en a un.
+fn live_note(live: Option<&Path>, note: &str) {
+    if let Some(path) = live {
+        let _ = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n{IDEUH_NOTE}{note}\n").as_bytes()));
+    }
 }
 
 /// Résultat d'une gate lancée.
@@ -931,11 +1032,7 @@ fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms
     let all = format!("{}{}", s.stdout, s.stderr);
     let mut output = tail(&all);
     for note in &notes {
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        output.push_str(IDEUH_NOTE);
-        output.push_str(note);
+        add_note(&mut output, note);
     }
     let interrupted = matches!(cause, GateCause::Timeout | GateCause::Idle | GateCause::CleanupFailed);
     GateResult {
@@ -976,25 +1073,51 @@ fn survivors_message(survivors: &[crate::platform::Survivor]) -> String {
     )
 }
 
-/// Le serveur de sccache, s'il s'est éteint, est relancé hors de la gate : démarré par elle, il
-/// serait arrêté avec elle, sous les pieds des autres compilations. Sous Windows, il ne doit pas non
-/// plus rester dans un Job Object de vérification (voir [`start_sccache`] et `Run::finish`).
+/// Attente maximale du démarrage du serveur sccache.
+const SCCACHE_START: Duration = Duration::from_secs(30);
+
+/// Le serveur de sccache, s'il s'est éteint, est relancé hors de la gate, avant qu'elle prenne ses
+/// ressources : démarré par elle, il serait arrêté avec elle, sous les pieds des autres
+/// compilations. Sous Windows, il ne doit pas non plus rester dans un Job Object de vérification
+/// (voir `Run::finish`). L'attente est bornée par [`SCCACHE_START`].
 fn start_sccache(env: &[(String, String)]) {
+    start_sccache_within(env, SCCACHE_START);
+}
+
+fn start_sccache_within(env: &[(String, String)], limit: Duration) {
     let Some((_, wrapper)) = env.iter().find(|(k, _)| k == "RUSTC_WRAPPER") else {
         return;
     };
-    if Path::new(wrapper).file_stem().is_some_and(|n| n == "sccache") {
-        let mut cmd = std::process::Command::new(wrapper);
-        cmd.arg("--start-server")
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        // Lancé hors de `Run` : celui-ci tue l'arbre de son processus (groupe, Job Object) à sa fin,
-        // et le serveur, qui en est le petit-fils, mourrait avec. Les tubes ne sont pas lus : le
-        // serveur, qui les hérite, ne doit pas bloquer la lecture. Déjà démarré : code non nul,
-        // sans conséquence.
-        let _ = crate::process::child_env(&mut cmd).status();
+    if !Path::new(wrapper).file_stem().is_some_and(|n| n == "sccache") {
+        return;
+    }
+    let mut cmd = std::process::Command::new(wrapper);
+    cmd.arg("--start-server")
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Lancé hors de `Run` : celui-ci tue l'arbre de son processus (groupe, Job Object) à sa fin,
+    // et le serveur, qui en est le petit-fils, mourrait avec. Les tubes ne sont pas lus : le
+    // serveur, qui les hérite, ne doit pas bloquer la lecture. Déjà démarré : code non nul,
+    // sans conséquence.
+    let Ok(mut child) = crate::process::child_env(&mut cmd).spawn() else {
+        return;
+    };
+    let deadline = Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() > deadline {
+            // Seul le client est visé (fils direct, non encore récolté : son PID est réservé) ;
+            // le serveur, s'il a démarré, continue.
+            eprintln!(
+                "[ideuh] sccache --start-server sans réponse au bout de {} s, abandonné",
+                limit.as_secs()
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1056,8 +1179,16 @@ fn journal_line(r: &GateResult) -> Option<String> {
         Some(scope) => format!("scope {scope}"),
         None => format!("groupe {}", p.pid),
     };
+    // Ressource gardée après la gate (arrêt non prouvé) : dite même pour une gate réussie.
+    let held: String = r
+        .output
+        .lines()
+        .filter_map(|l| l.strip_prefix(IDEUH_NOTE))
+        .filter(|l| l.contains(STILL_HELD))
+        .map(|l| format!(" ; {l}"))
+        .collect();
     Some(format!(
-        "- {} : PID {}, {container}, commande `{}`, début {}, fin {}, code {}, cause : {}, nettoyage {}",
+        "- {} : PID {}, {container}, commande `{}`, début {}, fin {}, code {}, cause : {}, nettoyage {}{held}",
         r.name,
         p.pid,
         r.command,
@@ -1452,6 +1583,120 @@ mod tests {
         crate::test_util::remove_dir(root);
     }
 
+    /// Lancement impossible : la ressource est rendue, et une erreur de la file des ressources
+    /// n'efface pas les résultats déjà obtenus.
+    #[test]
+    fn a_failed_launch_frees_the_resource_and_resource_errors_keep_results() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        let gate = Gate {
+            resources: vec!["gpu".into()],
+            ..Gate::new("rendu", "true", "dossier-absent")
+        };
+        let results = run_all_in(
+            &pool,
+            &root,
+            std::slice::from_ref(&gate),
+            &[],
+            &Cancel::new(),
+            None,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(results[0].cause, GateCause::Crash);
+        assert!(results[0].process.is_none() && results[0].env_error, "{:?}", results[0]);
+        assert!(pool.acquire(&gate.request(), &|| true, |_| {}).unwrap().is_some());
+
+        // Dossier des verrous inutilisable (un fichier) : chaque gate échoue, aucune n'est perdue.
+        std::fs::write(root.join("bloque"), "").unwrap();
+        let broken = Pool::new(root.join("bloque").join("resources"));
+        let gates = [Gate::new("un", "true", ""), Gate::new("deux", "true", "")];
+        let results = run_all_in(&broken, &root, &gates, &[], &Cancel::new(), None, |_| {}).unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|r| r.cause == GateCause::Crash && r.output.contains("inaccessibles"))
+        );
+        crate::test_util::remove_dir(root);
+    }
+
+    /// sccache est démarré avant l'attente des ressources (donc hors de la gate), et son attente
+    /// est bornée.
+    #[cfg(unix)]
+    #[test]
+    fn sccache_starts_before_the_resources_and_is_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp();
+        let fake = root.join("sccache");
+        let mark = root.join("demarre");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ntouch \"$IDEUH_TEST_MARK\"\nexec sleep \"${IDEUH_TEST_SLEEP:-30}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = vec![
+            ("RUSTC_WRAPPER".to_string(), fake.display().to_string()),
+            ("IDEUH_TEST_MARK".to_string(), mark.display().to_string()),
+        ];
+        let started = Instant::now();
+        start_sccache_within(&env, Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(mark.exists());
+        std::fs::remove_file(&mark).unwrap();
+
+        // GPU pris par un autre : la gate attend, mais sccache est déjà lancé.
+        let pool = Pool::new(root.join("resources"));
+        let gate = Gate {
+            resources: vec!["gpu".into()],
+            ..Gate::new("rendu", "true", "")
+        };
+        let _held = pool.acquire(&gate.request(), &|| false, |_| {}).unwrap().unwrap();
+        let mark_seen = mark.clone();
+        let since = Instant::now();
+        // Renonce dès que sccache a démarré ; sinon, au bout de 10 s (échec du test).
+        let cancel = Cancel::abandoning_when(move || mark_seen.exists() || since.elapsed() > Duration::from_secs(10));
+        let mut env = env;
+        env.push(("IDEUH_TEST_SLEEP".into(), "0".into()));
+        let out = run_all_in(&pool, &root, std::slice::from_ref(&gate), &env, &cancel, None, |_| {});
+        assert!(
+            mark.exists() && since.elapsed() < Duration::from_secs(10),
+            "sccache pas lancé avant l'attente"
+        );
+        assert!(out.is_err_and(|e| e.to_string().contains("annulé")));
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Une ressource gardée faute d'arrêt prouvé est dite dans le rapport, même pour une réussite.
+    #[test]
+    fn a_resource_still_held_is_reported() {
+        let p = crate::process::Spawned {
+            pid: 42,
+            scope: Some("ideuh-gate-1-a.scope".into()),
+        };
+        let none = crate::platform::Cleanup {
+            survivors: vec![],
+            confirmed: false,
+        };
+        let note = held_message("gpu", &p, &none);
+        assert_eq!(
+            note,
+            "ressource gpu toujours tenue : scope ideuh-gate-1-a.scope non terminé, PID 42"
+        );
+        assert!(held_message("gpu, machine", &p, &none).starts_with("ressources gpu, machine toujours tenues"));
+        let mut r = not_started(&Gate::new("rendu", "true", ""), "fini".into(), 1);
+        (r.passed, r.cause, r.cleanup_confirmed) = (true, GateCause::Passed, false);
+        r.process = Some(GateProcess {
+            pid: 42,
+            scope: p.scope.clone(),
+            started_at: 0,
+            ended_at: 0,
+        });
+        add_note(&mut r.output, &note);
+        assert!(report("Essai", &[r]).contains(&format!("nettoyage non confirmé ; {note}")));
+    }
+
     #[test]
     fn a_survivor_is_never_a_success() {
         let supervised = Supervised {
@@ -1467,6 +1712,7 @@ mod tests {
             }],
             confirmed: false,
             error: None,
+            held: true,
         };
         let r = finished(&Gate::new("t", "godot", ""), Path::new("."), supervised, 0, 1);
         assert!(!r.passed && r.env_error && !r.cleanup_confirmed);
@@ -1495,6 +1741,7 @@ mod tests {
             survivors: vec![],
             confirmed,
             error: error.map(String::from),
+            held: false,
         };
         let gate = Gate::new("rendu", "true", "");
         let run = |s| finished(&gate, Path::new("."), s, 0, 1);

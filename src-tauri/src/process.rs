@@ -135,6 +135,9 @@ struct CancelState {
     /// Un lancement est en préparation (attente des ressources faite ou en cours) : une
     /// annulation reçue avant `started` est gardée, et non perdue dans l'intervalle.
     armed: bool,
+    /// Une suite de lancements est en cours ([`Cancel::batch`]) : une annulation reçue entre deux
+    /// est gardée et empêche le suivant de démarrer.
+    batch: bool,
 }
 
 const IDLE: CancelState = CancelState {
@@ -142,6 +145,7 @@ const IDLE: CancelState = CancelState {
     requested: false,
     ever: false,
     armed: false,
+    batch: false,
 };
 
 /// Permet d'interrompre un processus en cours depuis un autre thread (bouton « Annuler »).
@@ -177,12 +181,12 @@ impl Cancel {
         f(&|| self.requested() || self.abandon.as_ref().is_some_and(|a| a()))
     }
 
-    /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas ni de lancement
-    /// armé. Un processus supervisé (PID 0 ici) n'est pas signalé : sa supervision relève d'abord
+    /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas, ni de lancement
+    /// armé, ni de suite en cours ([`Cancel::batch`]). Un processus supervisé (PID 0 ici) n'est pas signalé : sa supervision relève d'abord
     /// son arbre, puis l'arrête en entier.
     pub fn cancel(&self) {
         let mut state = self.state.lock().unwrap();
-        if state.pid.is_some() || state.armed {
+        if state.pid.is_some() || state.armed || state.batch {
             state.requested = true;
             state.ever = true;
             // Sous Windows, `finish` tue l'arbre de son Job Object dans sa boucle : le PID, qui
@@ -193,8 +197,8 @@ impl Cancel {
         }
     }
 
-    /// Annulation demandée pour le lancement en cours.
-    fn requested(&self) -> bool {
+    /// Annulation demandée pour le lancement en cours (ou le prochain d'une suite).
+    pub fn requested(&self) -> bool {
         self.state.lock().unwrap().requested
     }
 
@@ -209,6 +213,14 @@ impl Cancel {
         (state.pid, state.armed) = (Some(pid), false);
     }
 
+    /// Suite de lancements (les gates d'une vérification) : jusqu'à la destruction du garde rendu,
+    /// une annulation reçue entre deux lancements est gardée ([`Cancel::requested`]) au lieu
+    /// d'être ignorée. Le garde l'efface en fin de suite.
+    pub fn batch(&self) -> Batch<'_> {
+        self.state.lock().unwrap().batch = true;
+        Batch(self)
+    }
+
     /// Fin du lancement (processus terminé, ou rien lancé) : renvoie vrai s'il a été annulé.
     pub fn finished(&self) -> bool {
         let mut state = self.state.lock().unwrap();
@@ -220,6 +232,19 @@ impl Cancel {
             ..*state
         };
         cancelled
+    }
+}
+
+/// Suite de lancements en cours (voir [`Cancel::batch`]).
+pub struct Batch<'a>(&'a Cancel);
+
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.batch = false;
+        if state.pid.is_none() && !state.armed {
+            state.requested = false;
+        }
     }
 }
 
@@ -259,14 +284,18 @@ pub struct Supervision<'a> {
     /// scope sous Windows.
     #[cfg_attr(windows, allow(dead_code))]
     pub runner: &'a str,
-    /// Relâché une fois l'arbre arrêté ; s'il reste des survivants, seulement quand ils ont
-    /// disparu ; si la fin d'un scope n'est pas prouvée, quand elle l'est ou après
-    /// `unproven_hold` (ressources de la gate : voir resources.rs).
+    /// Relâché une fois l'arbre arrêté : avec un scope systemd, seulement quand sa fin est prouvée
+    /// (cgroup lu vide ou unité inactive), aussi longtemps qu'il le faut ; sans scope (repli,
+    /// Windows), quand les processus connus ont disparu (ressources de la gate : voir resources.rs).
     pub hold: Option<Box<dyn Send>>,
-    /// Durée maximale pendant laquelle `hold` est gardé pour un scope sans survivant connu dont la
-    /// fin ne peut pas être prouvée ([`UNPROVEN_HOLD`]).
-    pub unproven_hold: Duration,
+    /// Prévenu tant que `hold` reste tenu après la fin du processus : au retour de
+    /// [`Run::supervise`], puis toutes les [`HELD_NOTICE`], avec l'état du dernier arrêt ; enfin
+    /// avec `None` quand `hold` est rendu.
+    pub on_held: Option<HeldNotice>,
 }
+
+/// Avis sur une ressource gardée après la fin de son processus (voir [`Supervision::on_held`]).
+pub type HeldNotice = Box<dyn FnMut(&Spawned, Option<&crate::platform::Cleanup>) + Send>;
 
 impl Default for Supervision<'_> {
     fn default() -> Self {
@@ -276,14 +305,13 @@ impl Default for Supervision<'_> {
             memory_max: crate::platform::memory_max(),
             runner: crate::platform::SYSTEMD_RUN,
             hold: None,
-            unproven_hold: UNPROVEN_HOLD,
+            on_held: None,
         }
     }
 }
 
-/// Délai par défaut avant de rendre les ressources d'un scope dont la fin ne se prouve pas
-/// (systemd injoignable, cgroup introuvable) alors qu'aucun de ses processus connus ne vit.
-pub const UNPROVEN_HOLD: Duration = Duration::from_secs(60);
+/// Intervalle entre deux avis d'une ressource toujours tenue (voir [`Supervision::on_held`]).
+pub const HELD_NOTICE: Duration = Duration::from_secs(60);
 
 /// Ce qui a mis fin à un processus supervisé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,6 +348,8 @@ pub struct Supervised {
     pub confirmed: bool,
     /// Le processus a été lancé mais n'a pas pu être suivi jusqu'au bout.
     pub error: Option<String>,
+    /// `hold` reste tenu au retour : la fin de l'arbre n'est pas encore prouvée.
+    pub held: bool,
 }
 
 /// Attente des fils de lecture après la mort du groupe : un orphelin échappé (setsid) peut
@@ -543,9 +573,9 @@ impl<'a> Run<'a> {
         };
         tree.leader_reaped();
         let cancelled = self.cancel.is_some_and(Cancel::finished);
-        if let Some(hold) = options.hold {
-            release(hold, tree, &cleanup, process.scope.is_some(), options.unproven_hold);
-        }
+        let held = options
+            .hold
+            .is_some_and(|hold| release(hold, tree, &cleanup, process.clone(), options.on_held));
         let mut error = None;
         let mut ending = ending.unwrap_or_else(|e| {
             error = Some(e.to_string());
@@ -570,35 +600,51 @@ impl<'a> Run<'a> {
             confirmed: cleanup.confirmed && error.is_none(),
             survivors: cleanup.survivors,
             error,
+            held,
         })
     }
 }
 
-/// Rend `hold` quand l'arbre est arrêté. Sans scope (`scoped` faux : repli, Windows), dès que
-/// les processus connus ont disparu. Avec un scope, quand sa fin est prouvée ; à défaut, après
-/// `unproven_hold` passé sans aucun processus connu. Tant qu'un processus connu vit, jamais.
+/// Rend `hold` quand l'arbre de `process` est arrêté ; renvoie vrai s'il reste tenu, surveillé en
+/// arrière-plan. Avec un scope, seulement quand sa fin est prouvée, sans limite de temps : un redémarrage
+/// d'IDEuh rend les verrous et arrête les scopes orphelins. Sans scope (`scoped` faux : repli,
+/// Windows), dès que les processus connus ont disparu ; un processus détaché hors de leur vue peut
+/// alors garder la ressource, exception assumée (nettoyage dit « partiel » sous Linux).
 fn release(
     hold: Box<dyn Send>,
     mut tree: crate::platform::ProcessTree,
     cleanup: &crate::platform::Cleanup,
-    scoped: bool,
-    unproven_hold: Duration,
-) {
+    process: Spawned,
+    mut notice: Option<HeldNotice>,
+) -> bool {
+    let scoped = process.scope.is_some();
     let settled = move |c: &crate::platform::Cleanup| c.survivors.is_empty() && (c.confirmed || !scoped);
     if settled(cleanup) {
         drop(hold);
-        return;
+        return false;
     }
-    let mut empty_since = cleanup.survivors.is_empty().then(Instant::now);
+    if let Some(n) = notice.as_mut() {
+        n(&process, Some(cleanup));
+    }
+    let mut last = Instant::now();
     // Surveillance en arrière-plan, SIGKILL renvoyé à chaque tour.
     crate::resources::hold_until(hold, move || {
         let c = tree.stop(Duration::ZERO);
-        if !c.survivors.is_empty() {
-            empty_since = None;
-            return false;
+        if settled(&c) {
+            if let Some(n) = notice.as_mut() {
+                n(&process, None);
+            }
+            return true;
         }
-        settled(&c) || empty_since.get_or_insert_with(Instant::now).elapsed() >= unproven_hold
+        if last.elapsed() >= HELD_NOTICE {
+            last = Instant::now();
+            if let Some(n) = notice.as_mut() {
+                n(&process, Some(&c));
+            }
+        }
+        false
     });
+    true
 }
 
 fn pipes(cmd: &mut Command, input: bool) {
@@ -844,8 +890,28 @@ mod tests {
         assert!(!cancel.finished());
     }
 
+    /// Annulation reçue entre deux lancements d'une suite : gardée pour le suivant.
+    #[test]
+    fn cancel_between_launches_of_a_batch_is_kept() {
+        let cancel = Cancel::new();
+        {
+            let _batch = cancel.batch();
+            cancel.wait(|_| ());
+            cancel.started(0);
+            assert!(!cancel.finished());
+            cancel.cancel();
+            assert!(cancel.requested() && cancel.was_cancelled());
+            assert!(cancel.wait(|cancelled| cancelled()), "la suivante doit renoncer");
+            assert!(cancel.finished());
+        }
+        // Hors de la suite : plus rien de gardé.
+        cancel.cancel();
+        assert!(!cancel.requested());
+    }
+
     /// Scope dont ni `/proc` ni systemctl ne donnent le cgroup : rien n'est confirmé, et la
-    /// ressource n'est rendue qu'après le délai prévu.
+    /// ressource reste tenue, avis à l'appui, tant que la fin n'est pas prouvée. Sans scope
+    /// (repli), elle est rendue dès que les processus connus ont disparu.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unresolved_scope_is_not_confirmed_and_keeps_the_resource() {
@@ -855,33 +921,51 @@ mod tests {
                 *self.0.lock().unwrap() = true;
             }
         }
-        let mut child = Command::new("true").spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        let mut tree = crate::platform::ProcessTree::new(
-            pid,
-            Some("ideuh-gate-0-inconnu.scope".into()),
-            "IDEUH_GATE_RUN=inconnu".into(),
-        )
-        .with_systemctl("false");
-        tree.leader_reaped();
-        let cleanup = tree.stop(Duration::ZERO);
+        let tree = |scope: Option<&str>| {
+            let mut child = Command::new("true").spawn().unwrap();
+            let process = Spawned {
+                pid: child.id(),
+                scope: scope.map(String::from),
+            };
+            child.wait().unwrap();
+            let mut tree =
+                crate::platform::ProcessTree::new(process.pid, process.scope.clone(), "IDEUH_GATE_RUN=inconnu".into())
+                    .with_systemctl("false");
+            tree.leader_reaped();
+            (tree, process)
+        };
+        let (mut scoped, process) = tree(Some("ideuh-gate-0-inconnu.scope"));
+        let cleanup = scoped.stop(Duration::ZERO);
         assert!(cleanup.survivors.is_empty() && !cleanup.confirmed, "{cleanup:?}");
         let released = Arc::new(Mutex::new(false));
-        let started = Instant::now();
-        release(
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let seen = notices.clone();
+        let held = release(
             Box::new(Held(released.clone())),
-            tree,
+            scoped,
             &cleanup,
-            true,
-            Duration::from_secs(2),
+            process,
+            Some(Box::new(move |_, c| seen.lock().unwrap().push(c.is_some()))),
         );
+        assert!(held);
+        std::thread::sleep(Duration::from_secs(3));
         assert!(!*released.lock().unwrap(), "rendue sans preuve");
-        while !*released.lock().unwrap() {
-            assert!(started.elapsed() < Duration::from_secs(10), "jamais rendue");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(*notices.lock().unwrap(), [true], "avis « toujours tenue » attendu");
+
+        let (mut bare, process) = tree(None);
+        let cleanup = bare.stop(Duration::ZERO);
+        let released = Arc::new(Mutex::new(false));
+        assert!(!release(
+            Box::new(Held(released.clone())),
+            bare,
+            &cleanup,
+            process,
+            None
+        ));
+        assert!(
+            *released.lock().unwrap(),
+            "repli : rendue une fois les processus connus disparus"
+        );
     }
 
     /// Les deux façons de superviser : scope systemd (s'il est disponible) et repli.
