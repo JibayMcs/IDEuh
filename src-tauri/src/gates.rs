@@ -52,8 +52,9 @@ pub struct Gate {
     /// Aucune autre gate sur la machine pendant celle-ci.
     #[serde(default)]
     pub machine_exclusive: bool,
-    /// Capacités déclarées par `[resources.<nom>]` dans le gates.toml lu ; 1 sinon.
-    #[serde(skip)]
+    /// Capacités déclarées par `[resources.<nom>]` dans le gates.toml lu ; 1 sinon. Remplies par
+    /// [`load`] ; une gate reçue en JSON (MCP, interface) garde celles qu'elle porte.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capacities: BTreeMap<String, usize>,
 }
 
@@ -281,9 +282,25 @@ fn render(gates: &[Gate], declared: &BTreeMap<String, Resource>) -> String {
 /// Écrit `.ideuh/gates.toml` (gates déclarées par l'utilisateur ou par Claude). Les
 /// ressources déjà déclarées dans le fichier sont conservées.
 pub fn save(root: &Path, gates: &[Gate]) -> Result<PathBuf> {
-    // Fichier illisible : remplacé, il n'y a rien à en garder.
-    let declared = load(root).map(|c| c.resources).unwrap_or_default();
+    // Fichier invalide (une capacité hors bornes, par exemple) : ses ressources sont gardées telles
+    // quelles, l'erreur de validation reste visible au lieu d'effacer la déclaration. Fichier
+    // illisible (syntaxe) : remplacé, il n'y a rien à en garder.
+    let declared = load(root).map_or_else(|_| declared_in_file(root), |c| c.resources);
     save_with(root, gates, &declared)
+}
+
+/// Ressources déclarées dans le fichier, même si ses gates sont invalides.
+fn declared_in_file(root: &Path) -> BTreeMap<String, Resource> {
+    #[derive(Deserialize)]
+    struct OnlyResources {
+        #[serde(default)]
+        resources: BTreeMap<String, Resource>,
+    }
+    std::fs::read_to_string(gates_path(root))
+        .ok()
+        .and_then(|text| toml::from_str::<OnlyResources>(&text).ok())
+        .map(|f| f.resources)
+        .unwrap_or_default()
 }
 
 /// Comme [`save`], en remplaçant aussi les ressources déclarées.
@@ -480,7 +497,8 @@ pub struct GateResult {
     pub note: Option<String>,
     #[serde(default)]
     pub cause: GateCause,
-    /// Plus aucun processus de la gate n'est vivant (vérifié ; jamais sous Windows).
+    /// Plus aucun processus de la gate n'est vivant, vérifié : jamais sans scope systemd sous Linux
+    /// (un processus détaché y échappe), jamais hors Linux et Windows.
     #[serde(default)]
     pub cleanup_confirmed: bool,
     /// Absent si la commande n'a pas pu être lancée.
@@ -749,23 +767,29 @@ fn run_all_in(
 ) -> Result<Vec<GateResult>> {
     let mut results = Vec::new();
     for gate in gates.iter().filter(|g| g.enabled) {
-        let lease = cancel
-            .wait(|cancelled| {
-                pool.acquire(&gate.request(), cancelled, |wait| {
-                    live_mark(
-                        live,
-                        serde_json::json!({ "note": wait.kind(), "resource": wait.names(), "gate": gate.name }),
-                    );
-                    progress(&wait.message());
-                })
+        let acquired = cancel.wait(|cancelled| {
+            pool.acquire(&gate.request(), cancelled, |wait| {
+                live_mark(
+                    live,
+                    serde_json::json!({ "note": wait.kind(), "resource": wait.names(), "gate": gate.name }),
+                );
+                progress(&wait.message());
             })
-            .map_err(|e| {
-                Error::msg(format!(
+        });
+        let lease = match acquired {
+            Ok(Some(lease)) => lease,
+            Ok(None) => {
+                cancel.finished();
+                return Err(Error::msg("annulé"));
+            }
+            Err(e) => {
+                cancel.finished();
+                return Err(Error::msg(format!(
                     "« {} » : ressources de la machine inaccessibles ({e})",
                     gate.name
-                ))
-            })?
-            .ok_or_else(|| Error::msg("annulé"))?;
+                )));
+            }
+        };
         progress(&gate.name);
         start_sccache(env);
         live_mark(live, serde_json::json!({ "start": gate.name, "command": gate.command }));
@@ -809,21 +833,25 @@ fn run_all_in(
         let duration_ms = started.elapsed().as_millis() as u64;
         let result = match run {
             Ok(s) => finished(gate, &dir, s, started_at, duration_ms),
-            Err(e) => GateResult {
-                name: gate.name.clone(),
-                command: gate.command.clone(),
-                passed: false,
-                code: None,
-                duration_ms,
-                output: e.to_string(),
-                env_error: true,
-                failures: vec![],
-                note: None,
-                cause: GateCause::Crash,
-                // Rien n'a été lancé : rien à nettoyer.
-                cleanup_confirmed: true,
-                process: None,
-            },
+            Err(e) => {
+                // Rien n'a été lancé : l'armement de l'annulation est relâché.
+                cancel.finished();
+                GateResult {
+                    name: gate.name.clone(),
+                    command: gate.command.clone(),
+                    passed: false,
+                    code: None,
+                    duration_ms,
+                    output: e.to_string(),
+                    env_error: true,
+                    failures: vec![],
+                    note: None,
+                    cause: GateCause::Crash,
+                    // Rien n'a été lancé : rien à nettoyer.
+                    cleanup_confirmed: true,
+                    process: None,
+                }
+            }
         };
         let interruption = result.interruption();
         if let (Some(path), Some(why)) = (live, &interruption) {
@@ -922,7 +950,7 @@ fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms
         note: None,
         output,
         cause,
-        cleanup_confirmed: crate::platform::TREE_VERIFIED && s.survivors.is_empty(),
+        cleanup_confirmed: crate::platform::confirmable(s.process.scope.is_some()) && s.survivors.is_empty(),
         process: Some(GateProcess {
             pid: s.process.pid,
             scope: s.process.scope,
@@ -944,16 +972,24 @@ fn survivors_message(survivors: &[crate::platform::Survivor]) -> String {
 }
 
 /// Le serveur de sccache, s'il s'est éteint, est relancé hors de la gate : démarré par elle, il
-/// serait arrêté avec elle, sous les pieds des autres compilations.
+/// serait arrêté avec elle, sous les pieds des autres compilations. Sous Windows, il ne doit pas non
+/// plus rester dans un Job Object de vérification (voir [`start_sccache`] et `Run::finish`).
 fn start_sccache(env: &[(String, String)]) {
     let Some((_, wrapper)) = env.iter().find(|(k, _)| k == "RUSTC_WRAPPER") else {
         return;
     };
     if Path::new(wrapper).file_stem().is_some_and(|n| n == "sccache") {
         let mut cmd = std::process::Command::new(wrapper);
-        cmd.arg("--start-server").envs(env.iter().map(|(k, v)| (k, v)));
-        // Déjà démarré : code non nul, sans conséquence.
-        let _ = Run::new("sccache", Duration::from_secs(10)).finish(cmd);
+        cmd.arg("--start-server")
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // Lancé hors de `Run` : celui-ci tue l'arbre de son processus (groupe, Job Object) à sa fin,
+        // et le serveur, qui en est le petit-fils, mourrait avec. Les tubes ne sont pas lus : le
+        // serveur, qui les hérite, ne doit pas bloquer la lecture. Déjà démarré : code non nul,
+        // sans conséquence.
+        let _ = crate::process::child_env(&mut cmd).status();
     }
 }
 
@@ -1024,12 +1060,24 @@ fn journal_line(r: &GateResult) -> Option<String> {
         time(p.ended_at),
         r.code.map_or("aucun".to_string(), |c| c.to_string()),
         r.cause.label(),
-        if r.cleanup_confirmed {
-            "confirmé"
-        } else {
-            "non confirmé"
-        },
+        cleanup_label(r, p),
     ))
+}
+
+/// Ce que le journal dit du nettoyage : confirmé, partiel (sans scope systemd, le processus
+/// détaché échappe à la gate), non vérifiable sur ce système, ou non confirmé (survivants).
+fn cleanup_label(r: &GateResult, p: &GateProcess) -> &'static str {
+    if r.cleanup_confirmed {
+        "confirmé"
+    } else if r.cause == GateCause::CleanupFailed {
+        "non confirmé"
+    } else if !crate::platform::TREE_VERIFIED {
+        "non vérifiable sur ce système"
+    } else if p.scope.is_none() {
+        "partiel (sans scope systemd)"
+    } else {
+        "non confirmé"
+    }
 }
 
 #[cfg(test)]
@@ -1421,5 +1469,59 @@ mod tests {
             why.contains("nettoyage non confirmé") && why.contains("PID 4242 (`godot --headless`)"),
             "{why}"
         );
+    }
+
+    /// Sans scope systemd, la fin d'une gate n'est jamais « confirmée » : le journal le dit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_without_scope_is_never_confirmed() {
+        let supervised = |scope: Option<&str>| Supervised {
+            ending: Ending::Exited,
+            success: true,
+            code: Some(0),
+            stdout: "fini\n".into(),
+            stderr: String::new(),
+            process: crate::process::Spawned {
+                pid: 10,
+                scope: scope.map(String::from),
+            },
+            survivors: vec![],
+        };
+        let gate = Gate::new("rendu", "true", "");
+        let bare = finished(&gate, Path::new("."), supervised(None), 0, 1);
+        assert!(bare.passed && !bare.cleanup_confirmed, "{bare:?}");
+        let md = report("Essai", std::slice::from_ref(&bare));
+        assert!(md.contains("nettoyage partiel (sans scope systemd)"), "{md}");
+        let scoped = finished(&gate, Path::new("."), supervised(Some("ideuh-gate-1-a.scope")), 0, 1);
+        assert!(scoped.cleanup_confirmed);
+        let md = report("Essai", std::slice::from_ref(&scoped));
+        assert!(md.contains("nettoyage confirmé"), "{md}");
+    }
+
+    #[test]
+    fn save_keeps_the_resources_of_an_invalid_file() {
+        let root = tmp();
+        crate::tasks::ensure_state_dir(&root).unwrap();
+        // Capacité 0 : fichier invalide, mais ses ressources ne sont pas effacées par un enregistrement.
+        std::fs::write(
+            gates_path(&root),
+            "[resources.gpu]\ncapacity = 0\n\n[[gate]]\nname = \"t\"\ncommand = \"true\"\nresources = [\"gpu\"]\n",
+        )
+        .unwrap();
+        assert!(save(&root, &[Gate::new("t", "true", "")]).is_err());
+        assert!(
+            std::fs::read_to_string(gates_path(&root))
+                .unwrap()
+                .contains("capacity = 0")
+        );
+        // Corrigé, l'enregistrement reprend la déclaration.
+        std::fs::write(
+            gates_path(&root),
+            "[resources.gpu]\ncapacity = 2\n\n[[gate]]\nname = \"t\"\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        save(&root, &[Gate::new("t", "true", "")]).unwrap();
+        assert_eq!(load(&root).unwrap().resources["gpu"], Resource { capacity: 2 });
+        crate::test_util::remove_dir(root);
     }
 }

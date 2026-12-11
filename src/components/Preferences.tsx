@@ -761,6 +761,18 @@ function PreferencesDialog() {
                   }
                 />
               </Row>
+              <Row label={t("prefs.claude.contextWindow")} hint={t("prefs.claude.contextWindowHint")}>
+                <select
+                  value={draft.claude.contextWindow}
+                  onChange={(e) =>
+                    setDraft("claude", "contextWindow", e.currentTarget.value as Settings["claude"]["contextWindow"])
+                  }
+                >
+                  <option value="auto">{t("prefs.claude.contextWindowAuto")}</option>
+                  <option value="200k">200k</option>
+                  <option value="1m">1M</option>
+                </select>
+              </Row>
               <Row label={t("prefs.claude.handoffDocs")}>
                 <button class="link-btn" onClick={() => setSection("plugins")}>
                   {t("prefs.claude.handoffDocsOpen")}

@@ -1,6 +1,8 @@
 //! Ressources des gates partagées par toute la machine : tous les graphes, worktrees, projets et
 //! instances d'IDEuh de l'utilisateur passent par les mêmes fichiers de verrou, dans
-//! `$XDG_RUNTIME_DIR/ideuh/resources/` (sinon le dossier de cache).
+//! `$XDG_RUNTIME_DIR/ideuh/resources/`, sinon `/run/user/<uid>/ideuh/resources/`, sinon
+//! `/tmp/ideuh-<uid>/resources/` (dossier privé, 0700, propriétaire vérifié). Ce dossier ne dépend
+//! pas du cache : une instance à cache isolé le partage quand même.
 //!
 //! Les verrous sont ceux du noyau (`flock`, `LockFileEx` sous Windows), sur des descripteurs que
 //! les gates n'héritent pas : si IDEuh meurt, ils tombent avec lui, sans verrou fantôme.
@@ -170,6 +172,48 @@ pub struct Pool {
     dir: PathBuf,
     /// Déjà tenu par la gate qui a lancé ce processus.
     held: BTreeSet<String>,
+    /// Dossier de repli dans `/tmp` : son dossier parent doit être privé à l'utilisateur.
+    private: bool,
+}
+
+/// Dossier commun à toute la machine pour cet utilisateur, et s'il est privé (repli `/tmp`).
+fn shared_dir() -> (PathBuf, bool) {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid ne peut pas échouer.
+        let uid = unsafe { libc::getuid() };
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| Some(PathBuf::from(format!("/run/user/{uid}"))).filter(|p| p.is_dir()));
+        match runtime {
+            Some(base) => (base.join("ideuh").join("resources"), false),
+            None => (PathBuf::from(format!("/tmp/ideuh-{uid}")).join("resources"), true),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let base = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
+        (base.join("ideuh").join("resources"), false)
+    }
+}
+
+/// Crée `dir` en 0700 s'il manque, et refuse un dossier qui n'appartient pas à l'utilisateur, qui
+/// est un lien, ou qui est ouvert à d'autres : un tiers pourrait y poser des verrous ou des tickets.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    // SAFETY: getuid ne peut pas échouer.
+    let uid = unsafe { libc::getuid() };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::other(format!(
+            "{} : dossier partagé non privé (propriétaire ou droits)",
+            dir.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Ressources de la machine. En test, un dossier propre au processus : la suite tourne
@@ -179,12 +223,9 @@ pub fn machine() -> &'static Pool {
         if cfg!(test) {
             return Pool::new(std::env::temp_dir().join(format!("ideuh-test-resources-{}", std::process::id())));
         }
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .or_else(dirs::cache_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let mut pool = Pool::new(base.join("ideuh").join("resources"));
+        let (dir, private) = shared_dir();
+        let mut pool = Pool::new(dir);
+        pool.private = private;
         pool.held = std::env::var(HELD_VAR)
             .unwrap_or_default()
             .split(',')
@@ -201,6 +242,7 @@ impl Pool {
         Self {
             dir,
             held: BTreeSet::new(),
+            private: false,
         }
     }
 
@@ -213,6 +255,10 @@ impl Pool {
         cancelled: &dyn Fn() -> bool,
         mut on_wait: impl FnMut(&Wait),
     ) -> io::Result<Option<Lease>> {
+        if self.private {
+            #[cfg(unix)]
+            private_dir(self.dir.parent().unwrap_or(&self.dir))?;
+        }
         std::fs::create_dir_all(self.dir.join("queue"))?;
         // Déjà titulaire de la barrière machine : rien à reprendre sur elle.
         let nested = self.held.contains(MACHINE);
@@ -610,6 +656,25 @@ mod tests {
         };
         assert!(now(&inner, &nested).is_ok());
         crate::test_util::remove_dir(&pool.dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_directories_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ideuh-private-{}", uuid::Uuid::new_v4()));
+        let open = root.join("ouvert");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&open).is_err());
+        let private = root.join("prive");
+        private_dir(&private).unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o700);
+        // Un lien vers un dossier privé n'est pas accepté à la place.
+        let link = root.join("lien");
+        std::os::unix::fs::symlink(&private, &link).unwrap();
+        assert!(private_dir(&link).is_err());
+        crate::test_util::remove_dir(root);
     }
 
     #[test]

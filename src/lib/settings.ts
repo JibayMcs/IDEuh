@@ -45,6 +45,8 @@ export interface Settings {
     trustProjects: boolean;
     /** Délai maximal (minutes) de la passation avant abandon. */
     handoffTimeoutMin: number;
+    /** Fenêtre de contexte des conversations pour la jauge : déduite, 200k ou 1M. */
+    contextWindow: "auto" | "200k" | "1m";
   };
   /** Assistant de chaque rôle : Claude Code, Codex CLI ou un modèle local (Ollama, via Codex). */
   assistants: {
@@ -155,6 +157,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     bypassArgs: [...DEFAULT_BYPASS_ARGS],
     trustProjects: true,
     handoffTimeoutMin: DEFAULT_HANDOFF_TIMEOUT_MIN,
+    contextWindow: "auto",
   },
   assistants: {
     conversations: "claude",

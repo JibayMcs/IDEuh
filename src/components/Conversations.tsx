@@ -67,6 +67,7 @@ function ContextGauge(props: { usage: ContextUsage }) {
       used: formatTokens(props.usage.tokens),
       window: formatTokens(props.usage.window),
     });
+    if (props.usage.overflow) return `${base} : ${t("claude.conversations.contextOverflow")}`;
     const hint = level() === "alert" ? "claude.conversations.contextHintAlert" : "claude.conversations.contextHintWarn";
     return level() === "ok" ? base : `${base} : ${t(hint)}`;
   };

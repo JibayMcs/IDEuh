@@ -210,6 +210,13 @@ pub struct Survivor {
 /// L'arrêt d'une gate est-il vérifiable (liste des processus restants) sur ce système ?
 pub const TREE_VERIFIED: bool = cfg!(any(target_os = "linux", windows));
 
+/// L'arrêt d'un lancement peut-il être confirmé ? Sous Windows, le Job Object tient tout l'arbre.
+/// Sous Linux, seulement avec un scope systemd : sans lui, un processus détaché (`setsid`,
+/// environnement vidé, double fork) n'est relié à la gate par rien, et sa fin ne se vérifie pas.
+pub fn confirmable(scope: bool) -> bool {
+    TREE_VERIFIED && (scope || cfg!(windows))
+}
+
 /// Nom (sans `.scope`) du scope d'une exécution de gate lancée par cette instance.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn gate_unit(id: &str) -> String {
@@ -322,6 +329,8 @@ pub use tree::ProcessTree;
 /// d'autre n'est jamais signalé.
 #[cfg(unix)]
 mod tree {
+    // Hors Linux, la liste des processus (`/proc`) n'est pas lue : une partie du module reste sans emploi.
+    #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
     use std::collections::{BTreeSet, HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -512,6 +521,10 @@ mod tree {
         /// Arrête tout l'arbre : SIGTERM, au plus `grace` d'attente, SIGKILL, puis vérification.
         /// Rend les processus encore vivants (liste vide : nettoyage confirmé).
         pub fn stop(&mut self, grace: Duration) -> Vec<Survivor> {
+            #[cfg(not(target_os = "linux"))]
+            if self.pid != 0 {
+                return self.stop_group(grace);
+            }
             self.ask_cgroup();
             let mut alive = self.members();
             if !alive.is_empty() {
@@ -534,11 +547,6 @@ mod tree {
                 std::thread::sleep(POLL);
                 alive = self.members();
             }
-            // Sans `/proc` (autre Unix), le groupe reste la seule prise.
-            #[cfg(not(target_os = "linux"))]
-            if self.pid != 0 {
-                super::kill(self.pid);
-            }
             alive
                 .into_iter()
                 .map(|pid| Survivor {
@@ -546,6 +554,23 @@ mod tree {
                     command: command_line(pid),
                 })
                 .collect()
+        }
+
+        /// Arrêt sans `/proc` (macOS, autres Unix) : le groupe est la seule prise. SIGTERM au
+        /// groupe, puis attente d'au plus `grace` tant qu'il existe, puis SIGKILL. Aucune
+        /// liste de survivants : la fin n'est donc pas vérifiée (voir [`super::TREE_VERIFIED`]).
+        /// Le chef n'est pas encore récolté (son PID est réservé) ; un groupe déjà vide est
+        /// sans effet.
+        #[cfg(not(target_os = "linux"))]
+        fn stop_group(&self, grace: Duration) -> Vec<Survivor> {
+            super::terminate(self.pid);
+            let deadline = Instant::now() + grace;
+            // SAFETY: signal 0 : simple test d'existence du groupe.
+            while unsafe { libc::kill(-(self.pid as i32), 0) } == 0 && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            super::kill(self.pid);
+            Vec::new()
         }
     }
 }

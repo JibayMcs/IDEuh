@@ -18,11 +18,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
-use crate::context::{self, ContextCache, ContextUsage};
+use crate::context::{self, ContextCache, Turn};
 use crate::error::{Error, Result};
 use crate::guard;
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
+use crate::settings::ContextWindow;
 
 const INDEX: &str = "index.json";
 
@@ -105,7 +106,7 @@ pub struct Conversation {
     /// Claude ou Codex.
     pub engine: Executor,
     /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
-    pub context: Option<ContextUsage>,
+    pub context: Option<context::ContextUsage>,
     /// Poids sur le disque : transcript (ou journal) plus son dossier compagnon, en octets.
     pub disk_bytes: u64,
 }
@@ -453,22 +454,20 @@ impl TitleCache {
 
 /// Contexte et poids d'une conversation, d'après son transcript (Claude) ou son journal (Codex).
 /// Le dossier compagnon d'un transcript Claude (`<id>/`) porte les sous-agents et résultats d'outils.
-fn usage_of(
-    engine: Executor,
-    path: &Path,
-    meta: &std::fs::Metadata,
-    ctx: &ContextCache,
-) -> (Option<ContextUsage>, u64) {
+fn usage_of(engine: Executor, path: &Path, meta: &std::fs::Metadata, ctx: &ContextCache) -> (Option<Turn>, u64) {
     match engine {
         Executor::Claude => (
             ctx.get(path, meta, context::claude_context),
-            meta.len() + context::dir_size(&path.with_extension("")),
+            ctx.disk_bytes(path, meta, Some(&path.with_extension(""))),
         ),
-        _ => (ctx.get(path, meta, crate::codex_sessions::context_of), meta.len()),
+        _ => (
+            ctx.get(path, meta, crate::codex_sessions::context_of),
+            ctx.disk_bytes(path, meta, None),
+        ),
     }
 }
 
-fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conversation>> {
+fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache, pref: ContextWindow) -> Result<Vec<Conversation>> {
     let index = load_index(root)?;
     let sessions_dir = claude_sessions_dir(root);
 
@@ -488,6 +487,8 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
     }
 
     let mut out = Vec::new();
+    // Dernier tour de chaque conversation, dans l'ordre de `out` : résolu après l'apprentissage des fenêtres.
+    let mut turns: Vec<Option<Turn>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
     // Sessions de Codex du projet (journaux de ~/.codex), et celles déjà rattachées.
@@ -519,6 +520,7 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
         let modified = transcript
             .and_then(|(_, m)| m.modified().ok())
             .map(DateTime::<Utc>::from);
+        turns.push(context);
         out.push(Conversation {
             id: entry.id.clone(),
             title: entry
@@ -537,7 +539,7 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
             tracked: true,
             empty: transcript.is_none() && entry.title.is_none(),
             engine: entry.engine,
-            context,
+            context: None,
             disk_bytes,
         });
     }
@@ -555,6 +557,7 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
             .modified()
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(|_| Utc::now());
+        turns.push(context);
         out.push(Conversation {
             id: id.clone(),
             title,
@@ -569,7 +572,7 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
             tracked: false,
             empty: false,
             engine: Executor::Codex,
-            context,
+            context: None,
             disk_bytes,
         });
     }
@@ -589,6 +592,7 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(|_| Utc::now());
         let created = meta.created().map(DateTime::<Utc>::from).unwrap_or(modified);
+        turns.push(context);
         out.push(Conversation {
             id: id.clone(),
             title,
@@ -599,10 +603,23 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conve
             tracked: false,
             empty: false,
             engine: Executor::Claude,
-            context,
+            context: None,
             disk_bytes,
         });
     }
+
+    // Fenêtres : les modèles dont un contexte a dépassé 200k sont appris avant de résoudre les autres.
+    ctx.learn(turns.iter().flatten());
+    for (c, turn) in out.iter_mut().zip(&turns) {
+        c.context = turn.as_ref().map(|t| ctx.usage(t, pref));
+    }
+    // Transcripts et journaux disparus : leurs contextes et poids ne sont plus gardés.
+    let live: std::collections::HashSet<PathBuf> = transcripts
+        .values()
+        .map(|(p, _)| p.clone())
+        .chain(codex_journals.values().map(|(p, _)| p.clone()))
+        .collect();
+    ctx.retain(&live);
 
     out.sort_by_key(|c| std::cmp::Reverse(c.last_activity));
     Ok(out)
@@ -618,8 +635,10 @@ pub async fn conversations_list(
     app: AppHandle,
     cache: State<'_, TitleCache>,
     ctx: State<'_, ContextCache>,
+    settings: State<'_, crate::settings::SettingsState>,
 ) -> Result<Vec<Conversation>> {
-    list(&guard::check(&app, &root)?, &cache, &ctx)
+    let pref = settings.get().claude.context_window;
+    list(&guard::check(&app, &root)?, &cache, &ctx, pref)
 }
 
 #[tauri::command]
