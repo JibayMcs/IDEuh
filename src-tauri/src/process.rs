@@ -145,7 +145,9 @@ impl Cancel {
         if let Some(pid) = state.0 {
             state.1 = true;
             state.2 = true;
-            if pid != 0 {
+            // Sous Windows, `finish` tue l'arbre de son Job Object dans sa boucle : le PID, qui
+            // peut avoir été réutilisé, n'est jamais visé ici.
+            if cfg!(unix) && pid != 0 {
                 crate::platform::terminate(pid);
             }
         }
@@ -204,9 +206,12 @@ pub struct Supervision<'a> {
     pub idle_timeout: Option<Duration>,
     /// Délai entre SIGTERM et SIGKILL.
     pub kill_grace: Duration,
-    /// Limite de mémoire du scope (`tasks.memory_max`, vide = aucune).
+    /// Limite de mémoire du scope (`tasks.memory_max`, vide = aucune). Sans scope sous Windows.
+    #[cfg_attr(windows, allow(dead_code))]
     pub memory_max: String,
-    /// Programme qui crée le scope (systemd-run ; un programme absent en test : repli).
+    /// Programme qui crée le scope (systemd-run ; un programme absent en test : repli). Sans
+    /// scope sous Windows.
+    #[cfg_attr(windows, allow(dead_code))]
     pub runner: &'a str,
 }
 
@@ -318,18 +323,15 @@ impl<'a> Run<'a> {
     /// processus. Une sortie produite plus tard, par un orphelin qui survit au kill du groupe,
     /// est perdue. Le kill vise le groupe (`pgid` = pid, posé par `setsid`) après `wait()` ; ce
     /// numéro peut en théorie être réutilisé entre-temps, d'où un kill tardif (sans effet sur
-    /// un groupe absent). Sous Windows, le kill vise l'arbre du PID (`taskkill /T`) : une fois
-    /// `wait()` revenu, ce PID est libéré et peut désigner un autre processus. Le risque est
-    /// faible (le kill suit `wait()` de près), mais un processus étranger peut alors être tué
-    /// avec ses descendants.
+    /// un groupe absent). Sous Windows, le processus est dans un Job Object (kill-on-close) et
+    /// c'est le job qui est tué : aucun PID n'est visé, même après `wait()`.
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         child_env(&mut cmd);
         let piped_in = self.stdin.is_some();
         pipes(&mut cmd, piped_in);
         crate::platform::new_group(&mut cmd);
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = crate::platform::spawn_tree(&mut cmd)
             .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
         let pid = child.id();
         if let Some(cancel) = self.cancel {
@@ -351,20 +353,27 @@ impl<'a> Run<'a> {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) if Instant::now() > deadline => {
-                    crate::platform::kill(pid);
+                    crate::platform::stop_tree(&tree);
                     let _ = child.wait();
                     break Err(Error::msg(format!(
                         "{what} : pas de réponse au bout de {} s",
                         self.timeout.as_secs()
                     )));
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Ok(None) => {
+                    // Sous Windows, l'annulation ne signale rien : c'est ici que le job est tué.
+                    #[cfg(windows)]
+                    if self.cancel.is_some_and(Cancel::requested) {
+                        crate::platform::stop_tree(&tree);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 Err(e) => break Err(e.into()),
             }
         };
-        // Fin du processus : ce qui reste de son groupe (nœuds MSBuild, serveurs de build…) est
+        // Fin du processus : ce qui reste de son arbre (nœuds MSBuild, serveurs de build…) est
         // tué, sinon il survit au tour et s'accumule.
-        crate::platform::kill(pid);
+        crate::platform::stop_tree(&tree);
         let cancelled = self.cancel.is_some_and(Cancel::finished);
         let status = status?;
         if cancelled && !status.success() {
@@ -395,6 +404,7 @@ impl<'a> Run<'a> {
         cmd.env(crate::platform::GATE_MARKER_VAR, &id);
         pipes(&mut cmd, false);
         crate::platform::new_group(&mut cmd);
+        #[cfg(unix)]
         let (mut child, scope) = crate::platform::spawn_supervised(
             options.runner,
             &mut cmd,
@@ -403,15 +413,24 @@ impl<'a> Run<'a> {
             |c| pipes(c, false),
         )
         .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
+        // Sous Windows : pas de scope, l'arbre est le Job Object créé avec le processus.
+        #[cfg(windows)]
+        let (mut child, job) = crate::platform::spawn_tree(&mut cmd)
+            .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
+        #[cfg(windows)]
+        let scope = None;
         let process = Spawned { pid: child.id(), scope };
         if let Some(cancel) = self.cancel {
             cancel.started(0);
         }
+        #[cfg(unix)]
         let mut tree = crate::platform::ProcessTree::new(
             process.pid,
             process.scope.clone(),
             format!("{}={id}", crate::platform::GATE_MARKER_VAR),
         );
+        #[cfg(windows)]
+        let mut tree = crate::platform::ProcessTree::new(job);
         on_spawn(&process);
         let last = Arc::new(Mutex::new(Instant::now()));
         let out = read(child.stdout.take().unwrap(), open_tee(self.tee), last.clone());
@@ -629,6 +648,55 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         std::thread::sleep(Duration::from_millis(200));
         assert!(!alive_matching(&format!("sleep {marker}")), "orphelin encore en vie");
+    }
+
+    /// Commande cmd : un petit-fils détaché (`start /B`) écrit `file` 4 s plus tard, pendant que le
+    /// processus principal se termine (`tail`) ou dure. Tué avec le job, il n'écrit jamais.
+    #[cfg(windows)]
+    fn detached_writer(file: &std::path::Path, tail: &str) -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg(format!(
+            r#"/C start "" /B cmd /C "ping -n 5 127.0.0.1 >NUL & echo tard>{}" & {tail}"#,
+            file.display()
+        ));
+        cmd
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finish_kills_detached_children() {
+        let file = std::env::temp_dir().join(format!("ideuh-job-{}.txt", uuid::Uuid::new_v4().simple()));
+        let started = Instant::now();
+        let f = Run::new("orphelin", Duration::from_secs(20))
+            .finish(detached_writer(&file, "echo fini"))
+            .unwrap();
+        assert!(f.success);
+        assert!(f.stdout.contains("fini"), "{:?}", f.stdout);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        // Le petit-fils écrirait vers la 4e seconde : après 6 s, le job l'a tué.
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(!file.exists(), "orphelin toujours en vie : le job n'a pas tué l'arbre");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn supervised_timeout_kills_the_whole_tree() {
+        let file = std::env::temp_dir().join(format!("ideuh-job-{}.txt", uuid::Uuid::new_v4().simple()));
+        let s = Run::new("long", Duration::from_secs(1))
+            .supervise(
+                detached_writer(&file, "ping -n 30 127.0.0.1 >NUL"),
+                Supervision {
+                    runner: "",
+                    ..Supervision::default()
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(s.ending, Ending::Timeout);
+        assert!(s.survivors.is_empty(), "{:?}", s.survivors);
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(!file.exists(), "orphelin toujours en vie : le job n'a pas tué l'arbre");
     }
 
     #[test]
