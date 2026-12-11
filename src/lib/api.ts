@@ -586,10 +586,16 @@ export interface Gate {
   /** Secondes entre SIGTERM et SIGKILL (10 par défaut). */
   kill_grace?: number;
   enabled: boolean;
+  /** Ressources de la machine prises pendant la gate. */
+  resources?: string[];
+  /** Aucune autre gate sur la machine pendant celle-ci. */
+  machine_exclusive?: boolean;
 }
 
 export interface GatesConfig {
   gates: Gate[];
+  /** Tables `[resources.<nom>]`. */
+  resources: Record<string, { capacity: number }>;
   path: string;
   /** `.ideuh/gates.toml` existe ; sinon gates détectées. */
   fromFile: boolean;

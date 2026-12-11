@@ -83,6 +83,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             .map(|(i, c)| Gate::new(&format!("{label} {}", i + 1), c, ""))
             .collect()
     };
+    let mut waited = false;
     let results = {
         let lock = crate::integration::run_lock(&ctx.root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,10 +97,10 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             &gates,
             &vars,
             &ctx.settings.tasks,
-            &crate::process::Cancel::new(),
+            &cancel_with_graph(ctx),
             &base,
             Some(&live),
-            |g| ctx.activity(&node.id, format!("gate : {g}")),
+            |g| gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited),
         )?
     };
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
@@ -123,6 +124,35 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             ),
         )
     }
+}
+
+/// Progression d'une vérification sur la carte du nœud. Une attente de ressource devient aussi
+/// son message, retiré quand la gate démarre.
+pub(super) fn gate_progress(ctx: &Ctx, node: &str, state: NodeState, progress: &str, waited: &mut bool) {
+    let waiting = crate::resources::is_waiting(progress);
+    if waiting {
+        ctx.activity(node, progress.to_string());
+    } else {
+        ctx.activity(node, format!("gate : {progress}"));
+    }
+    if (waiting || *waited)
+        && let Ok(db) = ctx.db()
+    {
+        // Seulement si le nœud est toujours dans cet état (pas annulé entre-temps).
+        let _ = db.execute(
+            "UPDATE graph_nodes SET message = ?1 WHERE graph_id = ?2 AND node_id = ?3 AND state = ?4",
+            params![waiting.then_some(progress), ctx.graph, node, state],
+        );
+        ctx.changed();
+    }
+    *waited = waiting;
+}
+
+/// Annulation d'une commande du run : elle ne reste pas à attendre une ressource quand le
+/// graphe est annulé.
+fn cancel_with_graph(ctx: &Ctx) -> crate::process::Cancel {
+    let runner = ctx.runner.clone();
+    crate::process::Cancel::abandoning_when(move || runner.cancelled.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// Relecture de tout le travail intégré (diff du run depuis sa base), en lecture seule.
@@ -445,13 +475,14 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         timeout: SHELL_TIMEOUT.as_secs(),
         ..gate
     };
+    let mut waited = false;
     let results = crate::gates::run_all(
         &cwd,
         &[gate],
         &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
-        &crate::process::Cancel::new(),
+        &cancel_with_graph(ctx),
         Some(&live),
-        |_| {},
+        |g| gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited),
     )?;
     let r = &results[0];
     if !r.passed {

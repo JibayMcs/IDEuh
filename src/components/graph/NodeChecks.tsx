@@ -87,7 +87,10 @@ export default function NodeChecks(props: { graph: number; node: GraphNode }) {
             <For each={p.notes}>
               {(note) => (
                 <div class="checks-note" classList={{ warn: note.kind === "conflict" }}>
-                  {t(`orchestrator.checks.note.${note.kind}`)}
+                  {t(`orchestrator.checks.note.${note.kind}`, {
+                    gate: note.gate ?? "",
+                    resource: note.resource ?? "",
+                  })}
                   <Show when={note.detail}>
                     <pre>{note.detail}</pre>
                   </Show>

@@ -30,6 +30,7 @@ import { setGraphViewState, setPanelTab, setSectionOpen } from "./nodeView";
 import { openClaude } from "./conversations";
 import { onWindowRequest } from "./nodeWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { translateWait } from "./waiting";
 
 /** Graphes chargés, par identifiant (graphe et problèmes de son plan). */
 export const [graphs, setGraphs] = createStore<Record<number, Planned>>({});
@@ -174,7 +175,10 @@ export const closeOrchestrate = () => setDialogOpen(false);
 /** Dernière activité de chaque agent en cours (« Edit math.ts », « gate : tests »…). */
 export const [activity, setActivity] = createStore<Record<string, string | undefined>>({});
 const activityKey = (graph: number, node: string) => `${graph}:${node}`;
-export const nodeActivity = (graph: number, node: string) => activity[activityKey(graph, node)];
+export const nodeActivity = (graph: number, node: string) => {
+  const text = activity[activityKey(graph, node)];
+  return text === undefined ? undefined : translateWait(text);
+};
 
 listen<{ graphId: number; nodeId: string; text: string }>("graph:activity", ({ payload }) =>
   setActivity(activityKey(payload.graphId, payload.nodeId), payload.text),

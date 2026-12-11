@@ -1,4 +1,10 @@
 {
+  "wait": {
+    "resource": "en attente de la ressource {resource}",
+    "resources": "en attente des ressources {resource}",
+    "machine": "en attente de la machine entière (les autres vérifications doivent finir)",
+    "barrier": "en attente de la fin d’une vérification qui occupe toute la machine"
+  },
   "new": "Nouvelle tâche",
   "empty": "Aucune tâche. Chaque tâche lance un Claude dans sa propre branche et son propre worktree : plusieurs peuvent travailler en même temps sans se gêner.",
   "noRepo": "Les tâches parallèles demandent un dépôt Git.",

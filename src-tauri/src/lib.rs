@@ -31,6 +31,7 @@ mod process;
 mod project;
 mod pty;
 mod repos;
+mod resources;
 mod review;
 mod reviewer;
 mod run;

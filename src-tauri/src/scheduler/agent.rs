@@ -216,9 +216,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 auto: std::mem::take(&mut reuse),
                 repair: true,
             };
-            let id = node.id.clone();
+            let mut waited = false;
             let out = crate::tasks::verify_with(&ctx.root, &task_id, &opts, &budget.tasks, &checks, |g| {
-                ctx.activity(&id, format!("gate : {g}"))
+                super::nodes::gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited)
             })?;
             // Vérification reprise mais en échec : on la refait pour de bon (réparation comprise).
             if out.skipped && !out.passed {

@@ -181,6 +181,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `conversations.rs` : registre `.ideuh/conversations/` et lecture des transcripts Claude.
   - `tasks.rs` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
   - `gates.rs` : vérifications des tâches (détection, `.ideuh/gates.toml`, exécution bornée et annulable, rapport).
+  - `resources.rs` : ressources des gates partagées par toute la machine (verrous de fichiers, file d'attente, barrière exclusive).
   - `reviewer.rs` : relecture des tâches par un second Claude en lecture seule, sortie structurée.
   - `orchestrator.rs` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
   - `alerts.rs` : alertes de bureau (`tauri-plugin-notification`) selon les réglages et le focus.
@@ -264,6 +265,31 @@ Premier palier de l'orchestrateur : plusieurs Claude travaillent en même temps 
 - **Vérifications (gates)** : commandes déterministes lancées par IDEuh dans le worktree (`sh -c`, `CI=1`, délai par gate, sorties capturées). Détectées d'après le projet (script `check` de package.json, sinon `typecheck`, `lint`, `test` ; `cargo check` et `cargo test` ; `composer test` ou PHPUnit ; Gradle, Maven, Go, pytest), ajustables dans `.ideuh/gates.toml` (bouton ✓ de la barre Tâches, versionnable : le reste de `.ideuh/` est ignoré par son propre `.gitignore`).
 - **Réparation** : quand l'agent termine son tour, les gates tournent (sauf si le worktree n'a pas changé depuis la dernière vérification) ; en cas d'échec, le rapport est écrit dans le worktree (`.ideuh/reports/`, hors Git par le `.gitignore` de `.ideuh/`) et un message le signale à l'agent, qui corrige. Après 3 tentatives (`[tasks] max_attempts`), la main revient à l'utilisateur (⚑) : relancer, corriger soi-même ou abandonner. Réglages dans Préférences > Tâches (`[tasks]` : `auto_verify`, `auto_repair`, `max_attempts`, `parallel_gates`).
 - **Relecture** : un second Claude relit la tâche en lecture seule (`claude -p --tools Read,Grep,Glob --json-schema`, sans MCP ni réglages utilisateur, sans transcript) avec la consigne, le diff depuis la base, le résultat des gates et les règles du projet (`CLAUDE.md`, `AGENTS.md`). Revue structurée : résumé et points (bloquant, majeur, mineur) avec fichier et ligne, chacun ouvrant le fichier dans le worktree. Mode (`[tasks] review`) : `off`, `manual` (à la demande), `advisory` (après chaque vérification réussie, pour information, par défaut) ou `blocking` (les points bloquants ou majeurs repartent à l'agent, dans la limite des tentatives) ; modèle `review_model` (`sonnet` par défaut).
+
+### Ressources des gates
+
+Certaines vérifications ne supportent pas de tourner à deux (rendu GPU, mesure de performances, port fixe). `.ideuh/gates.toml` le déclare :
+
+```toml
+[resources.gpu]
+capacity = 1               # gates qui peuvent la tenir en même temps (1 par défaut)
+
+[[gate]]
+name = "clignotement"
+command = "./rendu.sh"
+resources = ["gpu"]        # attend que le GPU soit libre
+
+[[gate]]
+name = "performances"
+command = "./bench.sh"
+machine_exclusive = true   # seule sur la machine
+```
+
+- Les ressources sont partagées par **toute la machine** : tous les graphes, worktrees, projets et instances d'IDEuh de l'utilisateur (verrous de fichiers dans `$XDG_RUNTIME_DIR/ideuh/resources/`, sinon le dossier de cache). Ils tombent avec le processus : rien ne reste bloqué après un plantage.
+- Les gates sans ressource restent parallèles. Une gate `machine_exclusive` attend la fin de toutes les gates en cours et aucune nouvelle ne démarre avant la sienne. Les attentes sont servies dans l'ordre d'arrivée.
+- L'attente s'affiche dans le journal et sur le nœud (« en attente de la ressource gpu ») et ne compte pas dans le `timeout` de la gate.
+- Une ressource n'est rendue qu'une fois tous les processus de la gate arrêtés ; si l'un survit à SIGKILL (état D), elle reste prise jusqu'à sa disparition.
+- Deux projets qui déclarent des capacités différentes pour le même nom : la plus petite s'applique tant que l'un de leurs titulaires tourne. Une ressource utilisée sans être déclarée a une capacité de 1.
 
 ## Orchestrateur
 
