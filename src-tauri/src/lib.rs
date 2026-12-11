@@ -4,6 +4,7 @@ mod claude_cli;
 mod clipboard;
 mod codex_cli;
 mod codex_sessions;
+mod context;
 mod conversations;
 mod dap;
 mod dotnet;
@@ -91,6 +92,7 @@ pub fn run() {
         .manage(index::IndexState::default())
         .manage(toolchain::Installing::default())
         .manage(conversations::TitleCache::default())
+        .manage(context::ContextCache::default())
         .setup(|app| {
             let settings = settings::init(app.handle());
             app.manage(settings);

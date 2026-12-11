@@ -148,6 +148,36 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.conv-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.conv-gauge-bar {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+.conv-gauge-fill {
+  display: block;
+  height: 100%;
+  background: var(--text-dim);
+}
+.conv-gauge.warn {
+  color: var(--warning);
+}
+.conv-gauge.warn .conv-gauge-fill {
+  background: var(--warning);
+}
+.conv-gauge.alert {
+  color: var(--danger);
+}
+.conv-gauge.alert .conv-gauge-fill {
+  background: var(--danger);
+}
 .row-actions {
   display: none;
   flex-shrink: 0;

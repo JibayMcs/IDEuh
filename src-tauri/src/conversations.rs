@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
+use crate::context::{self, ContextCache, ContextUsage};
 use crate::error::{Error, Result};
 use crate::guard;
 use crate::orchestrator::Executor;
@@ -103,6 +104,10 @@ pub struct Conversation {
     pub empty: bool,
     /// Claude ou Codex.
     pub engine: Executor,
+    /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
+    pub context: Option<ContextUsage>,
+    /// Poids sur le disque : transcript (ou journal) plus son dossier compagnon, en octets.
+    pub disk_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -446,7 +451,24 @@ impl TitleCache {
     }
 }
 
-fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
+/// Contexte et poids d'une conversation, d'après son transcript (Claude) ou son journal (Codex).
+/// Le dossier compagnon d'un transcript Claude (`<id>/`) porte les sous-agents et résultats d'outils.
+fn usage_of(
+    engine: Executor,
+    path: &Path,
+    meta: &std::fs::Metadata,
+    ctx: &ContextCache,
+) -> (Option<ContextUsage>, u64) {
+    match engine {
+        Executor::Claude => (
+            ctx.get(path, meta, context::claude_context),
+            meta.len() + context::dir_size(&path.with_extension("")),
+        ),
+        _ => (ctx.get(path, meta, crate::codex_sessions::context_of), meta.len()),
+    }
+}
+
+fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache) -> Result<Vec<Conversation>> {
     let index = load_index(root)?;
     let sessions_dir = claude_sessions_dir(root);
 
@@ -491,6 +513,9 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             _ => entry.codex_id.as_ref().and_then(|c| codex_journals.get(c)),
         };
         let derived = transcript.and_then(|(p, m)| cache.title(entry.engine, p, m));
+        let (context, disk_bytes) = transcript
+            .map(|(p, m)| usage_of(entry.engine, p, m, ctx))
+            .unwrap_or((None, 0));
         let modified = transcript
             .and_then(|(_, m)| m.modified().ok())
             .map(DateTime::<Utc>::from);
@@ -512,6 +537,8 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             tracked: true,
             empty: transcript.is_none() && entry.title.is_none(),
             engine: entry.engine,
+            context,
+            disk_bytes,
         });
     }
 
@@ -523,6 +550,7 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
         let Some(title) = cache.title(Executor::Codex, path, meta) else {
             continue;
         };
+        let (context, disk_bytes) = usage_of(Executor::Codex, path, meta, ctx);
         let modified = meta
             .modified()
             .map(DateTime::<Utc>::from)
@@ -541,6 +569,8 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             tracked: false,
             empty: false,
             engine: Executor::Codex,
+            context,
+            disk_bytes,
         });
     }
 
@@ -553,6 +583,7 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
             continue;
         };
+        let (context, disk_bytes) = usage_of(Executor::Claude, path, meta, ctx);
         let modified = meta
             .modified()
             .map(DateTime::<Utc>::from)
@@ -568,6 +599,8 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             tracked: false,
             empty: false,
             engine: Executor::Claude,
+            context,
+            disk_bytes,
         });
     }
 
@@ -584,8 +617,9 @@ pub async fn conversations_list(
     root: String,
     app: AppHandle,
     cache: State<'_, TitleCache>,
+    ctx: State<'_, ContextCache>,
 ) -> Result<Vec<Conversation>> {
-    list(&guard::check(&app, &root)?, &cache)
+    list(&guard::check(&app, &root)?, &cache, &ctx)
 }
 
 #[tauri::command]
