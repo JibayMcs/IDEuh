@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::platform::Slash;
-use crate::process::{Cancel, Run, child_env};
+use crate::process::{Cancel, Ending, Run, Supervised, Supervision, child_env};
 
 pub const GATES_FILE: &str = "gates.toml";
 const DEFAULT_TIMEOUT: u64 = 900;
@@ -29,6 +29,12 @@ pub struct Gate {
     /// Délai maximal, en secondes.
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    /// Secondes sans aucune sortie avant arrêt (absent ou 0 : pas de limite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout: Option<u64>,
+    /// Secondes laissées aux processus entre SIGTERM et SIGKILL (10 par défaut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_grace: Option<u64>,
     #[serde(default = "enabled")]
     pub enabled: bool,
     /// Tests qui échouent déjà sur la base du run : seuls les nouveaux échecs comptent.
@@ -54,6 +60,8 @@ impl Gate {
             command: command.into(),
             dir: dir.into(),
             timeout: DEFAULT_TIMEOUT,
+            idle_timeout: None,
+            kill_grace: None,
             enabled: true,
             baseline: false,
             junit: String::new(),
@@ -129,6 +137,8 @@ fn render(gates: &[Gate]) -> String {
 # command = \"npm test\"      # lancée par sh -c, avec CI=1
 # dir = \"\"                  # sous-dossier du projet (vide = racine)
 # timeout = 900             # délai maximal, en secondes
+# idle_timeout = 300        # facultatif : arrêt après ce nombre de secondes sans aucune sortie
+# kill_grace = 10           # secondes entre SIGTERM et SIGKILL à l'arrêt de tous ses processus
 # enabled = true
 # baseline = false          # true : les échecs déjà présents sur la base du run sont tolérés
 # junit = \"\"                # rapport JUnit écrit par la commande, pour comparer test par test
@@ -153,6 +163,12 @@ fn render(gates: &[Gate]) -> String {
             g.timeout,
             g.enabled
         ));
+        if let Some(idle) = g.idle_timeout {
+            out.push_str(&format!("idle_timeout = {idle}\n"));
+        }
+        if let Some(grace) = g.kill_grace {
+            out.push_str(&format!("kill_grace = {grace}\n"));
+        }
         if g.baseline {
             out.push_str("baseline = true\n");
         }
@@ -288,6 +304,52 @@ fn cargo_dirs(root: &Path) -> Vec<String> {
 // Exécution
 // ---------------------------------------------------------------------------
 
+/// Pourquoi une gate s'est arrêtée.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateCause {
+    Passed,
+    /// La commande a rendu un code d'erreur.
+    #[default]
+    Failed,
+    /// Délai total dépassé.
+    Timeout,
+    /// Aucune sortie pendant `idle_timeout`.
+    Idle,
+    Cancelled,
+    /// Lancement impossible (commande introuvable…) ou processus tué par un signal.
+    Crash,
+    /// Des processus de la gate survivent à SIGKILL.
+    CleanupFailed,
+}
+
+impl GateCause {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "réussie",
+            Self::Failed => "échec",
+            Self::Timeout => "délai dépassé",
+            Self::Idle => "inactivité",
+            Self::Cancelled => "annulée",
+            Self::Crash => "plantage",
+            Self::CleanupFailed => "nettoyage non confirmé",
+        }
+    }
+}
+
+/// Journal d'exécution d'une gate.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateProcess {
+    pub pid: u32,
+    /// Scope systemd ; absent : groupe de processus `pid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Début et fin, en millisecondes Unix.
+    pub started_at: i64,
+    pub ended_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GateResult {
@@ -308,6 +370,48 @@ pub struct GateResult {
     /// Échecs tolérés car déjà présents sur la base du run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default)]
+    pub cause: GateCause,
+    /// Plus aucun processus de la gate n'est vivant (vérifié ; jamais sous Windows).
+    #[serde(default)]
+    pub cleanup_confirmed: bool,
+    /// Absent si la commande n'a pas pu être lancée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<GateProcess>,
+}
+
+/// Début des lignes ajoutées par IDEuh à la sortie d'une gate qu'il a dû arrêter.
+const IDEUH_NOTE: &str = "[IDEuh] ";
+
+impl GateResult {
+    /// Ce qu'IDEuh dit d'une gate arrêtée (délai, inactivité, processus survivants).
+    pub fn interruption(&self) -> Option<String> {
+        if !matches!(
+            self.cause,
+            GateCause::Timeout | GateCause::Idle | GateCause::CleanupFailed
+        ) {
+            return None;
+        }
+        let notes: Vec<&str> = self.output.lines().filter_map(|l| l.strip_prefix(IDEUH_NOTE)).collect();
+        Some(if notes.is_empty() {
+            self.cause.label().to_string()
+        } else {
+            notes.join(" ; ")
+        })
+    }
+}
+
+/// Noms des gates en échec, avec la cause quand ce n'est pas un simple échec de la commande.
+pub fn failed_summary(results: &[GateResult]) -> String {
+    results
+        .iter()
+        .filter(|r| !r.passed)
+        .map(|r| match r.cause {
+            GateCause::Failed | GateCause::Passed => r.name.clone(),
+            cause => format!("{} ({})", r.name, cause.label()),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Signatures d'une machine ou d'un outil cassé (l'agent n'y peut rien) dans la sortie d'une gate.
@@ -511,6 +615,7 @@ pub fn live_phase(live: Option<&Path>, phase: &str) {
 /// Lance les gates actives dans `cwd`, dans l'ordre (toutes, même après un échec : le
 /// rapport est complet). `progress` reçoit le nom de la gate qui démarre ; `live`, s'il est
 /// donné, reçoit la sortie de chaque gate au fil de l'eau, entre ses marqueurs de début et de fin.
+/// Chaque gate est supervisée : aucun de ses processus ne lui survit (voir [`Run::supervise`]).
 pub fn run_all(
     cwd: &Path,
     gates: &[Gate],
@@ -522,6 +627,7 @@ pub fn run_all(
     let mut results = Vec::new();
     for gate in gates.iter().filter(|g| g.enabled) {
         progress(&gate.name);
+        start_sccache(env);
         live_mark(live, serde_json::json!({ "start": gate.name, "command": gate.command }));
         let dir = if gate.dir.is_empty() {
             cwd.to_path_buf()
@@ -540,38 +646,27 @@ pub fn run_all(
             cmd.env(k, v);
         }
         child_env(&mut cmd);
+        let supervision = Supervision {
+            idle_timeout: gate.idle_timeout.filter(|&s| s > 0).map(Duration::from_secs),
+            kill_grace: gate
+                .kill_grace
+                .map_or(crate::platform::DEFAULT_KILL_GRACE, Duration::from_secs),
+            ..Default::default()
+        };
         let started = Instant::now();
-        let finished = Run::new(&gate.name, Duration::from_secs(gate.timeout.max(1)))
+        let started_at = chrono::Utc::now().timestamp_millis();
+        let run = Run::new(&gate.name, Duration::from_secs(gate.timeout.max(1)))
             .cancel(cancel)
             .tee(live)
-            .memory_limited()
-            .finish(cmd);
-        let duration_ms = started.elapsed().as_millis() as u64;
-        let result = match finished {
-            Ok(f) => GateResult {
-                name: gate.name.clone(),
-                command: gate.command.clone(),
-                passed: f.success,
-                code: f.code,
-                duration_ms,
-                output: tail(&f.stdout),
-                env_error: !f.success && (env_exit_code(f.code) || env_failure_output(&f.stdout)),
-                failures: if gate.junit.is_empty() || f.success {
-                    vec![]
-                } else {
-                    std::fs::read_to_string(dir.join(&gate.junit))
-                        .map(|x| junit_failures(&x))
-                        .unwrap_or_default()
-                },
-                note: None,
-            },
-            Err(e) if e.to_string() == "annulé" => {
+            .supervise(cmd, supervision, |p| {
                 live_mark(
                     live,
-                    serde_json::json!({ "end": gate.name, "passed": false, "cancelled": true }),
+                    serde_json::json!({ "process": gate.name, "pid": p.pid, "scope": p.scope }),
                 );
-                return Err(e);
-            }
+            });
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let result = match run {
+            Ok(s) => finished(gate, &dir, s, started_at, duration_ms),
             Err(e) => GateResult {
                 name: gate.name.clone(),
                 command: gate.command.clone(),
@@ -582,8 +677,20 @@ pub fn run_all(
                 env_error: true,
                 failures: vec![],
                 note: None,
+                cause: GateCause::Crash,
+                // Rien n'a été lancé : rien à nettoyer.
+                cleanup_confirmed: true,
+                process: None,
             },
         };
+        let interruption = result.interruption();
+        if let (Some(path), Some(why)) = (live, &interruption) {
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n{IDEUH_NOTE}{why}\n").as_bytes()));
+        }
+        let process = result.process.as_ref();
         live_mark(
             live,
             serde_json::json!({
@@ -591,12 +698,121 @@ pub fn run_all(
                 "passed": result.passed,
                 "code": result.code,
                 "ms": result.duration_ms,
-                "error": (result.env_error && result.code.is_none()).then(|| result.output.clone()),
+                "cause": result.cause,
+                "cancelled": result.cause == GateCause::Cancelled,
+                "cleanupConfirmed": result.cleanup_confirmed,
+                "pid": process.map(|p| p.pid),
+                "scope": process.and_then(|p| p.scope.clone()),
+                "error": process.is_none().then(|| result.output.clone()),
             }),
         );
-        results.push(result);
+        match result.cause {
+            GateCause::Cancelled => return Err(Error::msg("annulé")),
+            // Annulation dont le nettoyage a échoué : à dire, pas à taire.
+            GateCause::CleanupFailed if cancel.was_cancelled() => {
+                return Err(Error::msg(format!(
+                    "annulé, mais « {} » : {}",
+                    result.name,
+                    interruption.unwrap_or_default()
+                )));
+            }
+            _ => results.push(result),
+        }
     }
     Ok(results)
+}
+
+/// Résultat d'une gate lancée.
+fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms: u64) -> GateResult {
+    let cause = if !s.survivors.is_empty() {
+        GateCause::CleanupFailed
+    } else {
+        match s.ending {
+            Ending::Timeout => GateCause::Timeout,
+            Ending::Idle => GateCause::Idle,
+            Ending::Cancelled => GateCause::Cancelled,
+            Ending::Exited if s.success => GateCause::Passed,
+            Ending::Exited if s.code.is_none() || env_exit_code(s.code) => GateCause::Crash,
+            Ending::Exited => GateCause::Failed,
+        }
+    };
+    let passed = cause == GateCause::Passed;
+    let mut notes = Vec::new();
+    match s.ending {
+        Ending::Timeout => notes.push(format!(
+            "délai dépassé au bout de {} s, vérification arrêtée",
+            gate.timeout.max(1)
+        )),
+        Ending::Idle => notes.push(format!(
+            "aucune sortie pendant {} s (idle_timeout), vérification arrêtée",
+            gate.idle_timeout.unwrap_or_default()
+        )),
+        Ending::Exited | Ending::Cancelled => {}
+    }
+    if !s.survivors.is_empty() {
+        notes.push(survivors_message(&s.survivors));
+    }
+    // `stderr` ne porte que ce qui précède `exec 2>&1` : un refus de systemd-run.
+    let all = format!("{}{}", s.stdout, s.stderr);
+    let mut output = tail(&all);
+    for note in &notes {
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(IDEUH_NOTE);
+        output.push_str(note);
+    }
+    let interrupted = matches!(cause, GateCause::Timeout | GateCause::Idle | GateCause::CleanupFailed);
+    GateResult {
+        name: gate.name.clone(),
+        command: gate.command.clone(),
+        passed,
+        code: s.code,
+        duration_ms,
+        env_error: !passed && (interrupted || env_exit_code(s.code) || env_failure_output(&all)),
+        failures: if gate.junit.is_empty() || passed || s.ending != Ending::Exited {
+            vec![]
+        } else {
+            std::fs::read_to_string(dir.join(&gate.junit))
+                .map(|x| junit_failures(&x))
+                .unwrap_or_default()
+        },
+        note: None,
+        output,
+        cause,
+        cleanup_confirmed: crate::platform::TREE_VERIFIED && s.survivors.is_empty(),
+        process: Some(GateProcess {
+            pid: s.process.pid,
+            scope: s.process.scope,
+            started_at,
+            ended_at: chrono::Utc::now().timestamp_millis(),
+        }),
+    }
+}
+
+fn survivors_message(survivors: &[crate::platform::Survivor]) -> String {
+    let list: Vec<String> = survivors
+        .iter()
+        .map(|s| format!("PID {} (`{}`)", s.pid, s.command))
+        .collect();
+    format!(
+        "nettoyage non confirmé, processus encore vivants après SIGKILL : {}",
+        list.join(", ")
+    )
+}
+
+/// Le serveur de sccache, s'il s'est éteint, est relancé hors de la gate : démarré par elle, il
+/// serait arrêté avec elle, sous les pieds des autres compilations.
+fn start_sccache(env: &[(String, String)]) {
+    let Some((_, wrapper)) = env.iter().find(|(k, _)| k == "RUSTC_WRAPPER") else {
+        return;
+    };
+    if Path::new(wrapper).file_stem().is_some_and(|n| n == "sccache") {
+        let mut cmd = std::process::Command::new(wrapper);
+        cmd.arg("--start-server").envs(env.iter().map(|(k, v)| (k, v)));
+        // Déjà démarré : code non nul, sans conséquence.
+        let _ = Run::new("sccache", Duration::from_secs(10)).finish(cmd);
+    }
 }
 
 /// Dernières lignes d'une sortie, bornées en taille.
@@ -617,7 +833,11 @@ fn tail(text: &str) -> String {
 pub fn report(title: &str, results: &[GateResult]) -> String {
     let mut out = format!("# Vérifications de la tâche « {title} »\n\n");
     for r in results {
-        let mark = if r.passed { "OK" } else { "ÉCHEC" };
+        let mark = match r.cause {
+            _ if r.passed => "OK".to_string(),
+            GateCause::Failed | GateCause::Passed => "ÉCHEC".to_string(),
+            cause => cause.label().to_uppercase(),
+        };
         out.push_str(&format!("- {mark} : {} (`{}`)\n", r.name, r.command));
         if let Some(note) = &r.note {
             out.push_str(&format!("  ({note})\n"));
@@ -625,12 +845,49 @@ pub fn report(title: &str, results: &[GateResult]) -> String {
     }
     for r in results.iter().filter(|r| !r.passed) {
         let code = r.code.map_or("aucun".to_string(), |c| c.to_string());
+        let cause = match r.cause {
+            GateCause::Failed | GateCause::Passed => String::new(),
+            cause => format!(" : {}", cause.label()),
+        };
         out.push_str(&format!(
-            "\n## {} (code de sortie : {code})\n\nCommande : `{}`\n\n```\n{}\n```\n",
+            "\n## {}{cause} (code de sortie : {code})\n\nCommande : `{}`\n\n```\n{}\n```\n",
             r.name, r.command, r.output
         ));
     }
+    let journal: Vec<String> = results.iter().filter_map(journal_line).collect();
+    if !journal.is_empty() {
+        out.push_str(&format!("\n## Journal d'exécution\n\n{}\n", journal.join("\n")));
+    }
     out
+}
+
+fn journal_line(r: &GateResult) -> Option<String> {
+    let p = r.process.as_ref()?;
+    let time = |ms: i64| {
+        chrono::DateTime::from_timestamp_millis(ms).map_or_else(
+            || "?".to_string(),
+            |t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string(),
+        )
+    };
+    let container = match &p.scope {
+        Some(scope) => format!("scope {scope}"),
+        None => format!("groupe {}", p.pid),
+    };
+    Some(format!(
+        "- {} : PID {}, {container}, commande `{}`, début {}, fin {}, code {}, cause : {}, nettoyage {}",
+        r.name,
+        p.pid,
+        r.command,
+        time(p.started_at),
+        time(p.ended_at),
+        r.code.map_or("aucun".to_string(), |c| c.to_string()),
+        r.cause.label(),
+        if r.cleanup_confirmed {
+            "confirmé"
+        } else {
+            "non confirmé"
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -778,7 +1035,9 @@ mod tests {
         let marks: Vec<serde_json::Value> = log
             .lines()
             .filter_map(|l| l.strip_prefix(LIVE_MARK))
-            .map(|l| serde_json::from_str(l).unwrap())
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            // Les marqueurs de processus (PID, scope) s'intercalent après chaque début.
+            .filter(|m| m.get("process").is_none())
             .collect();
         assert_eq!(marks[0]["phase"], "verify");
         assert_eq!(
@@ -794,6 +1053,102 @@ mod tests {
         assert!(!results[1].passed && results[1].code == Some(2));
         let md = report("Essai", &results);
         assert!(md.contains("ÉCHEC : ko") && md.contains("cassé"), "{md}");
+        assert_eq!(
+            (results[0].cause, results[1].cause),
+            (GateCause::Passed, GateCause::Failed)
+        );
+        let p = results[1].process.as_ref().unwrap();
+        assert!(md.contains(&format!("PID {}", p.pid)), "{md}");
+        assert_eq!(marks.last().unwrap()["cause"], "failed");
         crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn new_fields_are_optional_and_survive_a_save() {
+        let root = tmp();
+        crate::tasks::ensure_state_dir(&root).unwrap();
+        std::fs::write(gates_path(&root), "[[gate]]\nname = \"t\"\ncommand = \"true\"\n").unwrap();
+        let old = load(&root).unwrap().gates;
+        assert_eq!(old, [Gate::new("t", "true", "")]);
+        save(&root, &old).unwrap();
+        let text = std::fs::read_to_string(gates_path(&root)).unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("idle_timeout") || l.starts_with("kill_grace")),
+            "{text}"
+        );
+        let gate = Gate {
+            idle_timeout: Some(120),
+            kill_grace: Some(3),
+            ..Gate::new("t", "true", "")
+        };
+        save(&root, std::slice::from_ref(&gate)).unwrap();
+        assert_eq!(load(&root).unwrap().gates, std::slice::from_ref(&gate));
+        // Aller-retour par l'interface ou le MCP (JSON).
+        let json = serde_json::to_value(&gate).unwrap();
+        assert_eq!(serde_json::from_value::<Gate>(json).unwrap(), gate);
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn timeout_and_idle_are_not_test_failures() {
+        let root = tmp();
+        let gates = [
+            Gate {
+                timeout: 1,
+                kill_grace: Some(1),
+                ..Gate::new("lente", "echo avant; sleep 30", "")
+            },
+            Gate {
+                idle_timeout: Some(1),
+                kill_grace: Some(1),
+                ..Gate::new("muette", "sleep 30", "")
+            },
+            Gate::new("absente", "ideuh-commande-absente", ""),
+        ];
+        let results = run_all(&root, &gates, &[], &Cancel::new(), None, |_| {}).unwrap();
+        assert_eq!(
+            results.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            [GateCause::Timeout, GateCause::Idle, GateCause::Crash]
+        );
+        assert!(results.iter().all(|r| !r.passed && r.env_error));
+        assert!(results[0].output.starts_with("avant\n"), "{}", results[0].output);
+        assert!(results[0].interruption().unwrap().contains("délai dépassé"));
+        let md = report("Essai", &results);
+        assert!(
+            md.contains("DÉLAI DÉPASSÉ : lente") && md.contains("INACTIVITÉ : muette"),
+            "{md}"
+        );
+        assert!(!md.contains("pas de réponse"), "{md}");
+        assert_eq!(
+            failed_summary(&results),
+            "lente (délai dépassé), muette (inactivité), absente (plantage)"
+        );
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn a_survivor_is_never_a_success() {
+        let supervised = Supervised {
+            ending: Ending::Exited,
+            success: true,
+            code: Some(0),
+            stdout: "fini\n".into(),
+            stderr: String::new(),
+            process: crate::process::Spawned { pid: 10, scope: None },
+            survivors: vec![crate::platform::Survivor {
+                pid: 4242,
+                command: "godot --headless".into(),
+            }],
+        };
+        let r = finished(&Gate::new("t", "godot", ""), Path::new("."), supervised, 0, 1);
+        assert!(!r.passed && r.env_error && !r.cleanup_confirmed);
+        assert_eq!(r.cause, GateCause::CleanupFailed);
+        let why = r.interruption().unwrap();
+        assert!(
+            why.contains("nettoyage non confirmé") && why.contains("PID 4242 (`godot --headless`)"),
+            "{why}"
+        );
     }
 }

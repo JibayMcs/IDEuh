@@ -421,6 +421,10 @@
   "checks": {
     "empty": "Aucune vérification pour l’instant : elles démarrent quand l’agent a fini son travail.",
     "interrupted": "interrompue",
+    "scope": "PID {pid}, scope {scope}",
+    "group": "PID {pid}, groupe de processus",
+    "cleaned": "Nettoyage confirmé",
+    "notCleaned": "Nettoyage non confirmé",
     "code": "code {code}",
     "phase": {
       "verify": "Vérifications",

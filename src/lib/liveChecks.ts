@@ -1,5 +1,6 @@
 // Journal des vérifications d'un nœud (src-tauri/src/gates.rs : live_mark) : la sortie des
 // gates au fil de l'eau, entre des lignes de marqueurs (séparateur U+001E puis un objet JSON).
+import type { GateCause } from "./api";
 
 const MARK = "\u001e";
 
@@ -14,6 +15,11 @@ export interface LiveGate {
   code?: number | null;
   ms?: number;
   cancelled?: boolean;
+  cause?: GateCause;
+  cleanupConfirmed?: boolean;
+  pid?: number;
+  /** Scope systemd ; absent : groupe de processus `pid`. */
+  scope?: string;
   /** Lancement impossible (commande introuvable…). */
   error?: string | null;
   output: string;
@@ -66,6 +72,11 @@ export function parseLive(text: string): LivePhase[] {
       lines = [];
       gate = { name: m.start, command: String(m.command ?? ""), start: at, output: "" };
       phase().gates.push(gate);
+    } else if (typeof m.process === "string") {
+      if (gate && gate.name === m.process) {
+        if (typeof m.pid === "number") gate.pid = m.pid;
+        if (typeof m.scope === "string") gate.scope = m.scope;
+      }
     } else if (typeof m.end === "string") {
       if (gate && gate.name === m.end) {
         flush();
@@ -75,6 +86,8 @@ export function parseLive(text: string): LivePhase[] {
           code: (m.code as number | null | undefined) ?? null,
           ms: typeof m.ms === "number" ? m.ms : at - gate.start,
           cancelled: m.cancelled === true,
+          cause: m.cause as GateCause | undefined,
+          cleanupConfirmed: typeof m.cleanupConfirmed === "boolean" ? m.cleanupConfirmed : undefined,
           error: (m.error as string | null | undefined) ?? null,
         });
       }

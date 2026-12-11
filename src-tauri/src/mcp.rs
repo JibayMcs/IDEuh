@@ -172,7 +172,8 @@ Configuration du projet (project_config_get pour la lire, project_config_set pou
 avant de lancer un graphe) :
 - `.ideuh/gates.toml` : vérifications lancées dans le worktree de chaque tâche après le tour de \
 son agent, et sur le run. Tables `[[gate]]` : name, command (sh -c, avec CI=1), dir (sous-dossier, \
-vide = racine), timeout (secondes, 900), enabled, baseline (true : les échecs déjà présents sur \
+vide = racine), timeout (secondes, 900), idle_timeout (facultatif : secondes sans aucune \
+sortie avant arrêt), kill_grace (secondes entre SIGTERM et SIGKILL, 10), enabled, baseline (true : les échecs déjà présents sur \
 la base du run sont tolérés, seuls les nouveaux comptent), junit (rapport JUnit écrit par la \
 commande, relatif à dir, pour comparer test par test). Sans fichier, IDEuh les détecte \
 (package.json, Cargo.toml, composer.json, phpunit.xml…).
@@ -407,6 +408,8 @@ fn tools() -> Value {
                     "command": { "type": "string", "description": "Lancée par sh -c ; variables {worktree}, {slug}, {task_id}, {root}." },
                     "dir": { "type": "string", "description": "Sous-dossier du projet (vide = racine)." },
                     "timeout": { "type": "integer", "description": "Secondes (900 par défaut)." },
+                    "idle_timeout": { "type": "integer", "description": "Secondes sans aucune sortie avant arrêt (facultatif)." },
+                    "kill_grace": { "type": "integer", "description": "Secondes entre SIGTERM et SIGKILL à l'arrêt (10 par défaut)." },
                     "enabled": { "type": "boolean" },
                     "baseline": { "type": "boolean", "description": "Échecs déjà présents sur la base du run tolérés." },
                     "junit": { "type": "string", "description": "Rapport JUnit écrit par la commande (relatif à dir)." }
@@ -1864,6 +1867,9 @@ mod tests {
                 env_error: false,
                 failures: vec![],
                 note: None,
+                cause: Default::default(),
+                cleanup_confirmed: true,
+                process: None,
             };
             RunInfo {
                 repo: String::new(),

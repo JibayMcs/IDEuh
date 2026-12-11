@@ -29,6 +29,22 @@ describe("parseLive", () => {
     expect([running.end, running.output]).toEqual([undefined, "en cours"]);
   });
 
+  it("lit le processus, la cause et le nettoyage d'une gate", () => {
+    const text =
+      mark({ start: "tests", command: "godot", at: 1 }) +
+      mark({ process: "tests", pid: 42, scope: "ideuh-gate-1-a.scope", at: 2 }) +
+      "sortie" +
+      mark({ end: "tests", passed: false, code: null, ms: 5, cause: "timeout", cleanupConfirmed: true, at: 6 });
+    const [g] = parseLive(text)[0].gates;
+    expect([g.pid, g.scope, g.cause, g.cleanupConfirmed, g.output]).toEqual([
+      42,
+      "ideuh-gate-1-a.scope",
+      "timeout",
+      true,
+      "sortie",
+    ]);
+  });
+
   it("ignore un journal vide ou des marqueurs illisibles", () => {
     expect(parseLive("")).toEqual([]);
     expect(parseLive("\u001e{pas du json\nsortie hors gate")).toEqual([]);

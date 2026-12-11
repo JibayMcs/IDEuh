@@ -14,7 +14,7 @@ use tauri::{AppHandle, State};
 
 use super::*;
 use crate::error::{Error, Result, blocking};
-use crate::gates::{self, GateResult, Slots};
+use crate::gates::{self, GateCause, GateResult, Slots};
 use crate::guard;
 use crate::platform::Slash;
 use crate::process::Cancel;
@@ -299,6 +299,9 @@ pub(crate) fn env_error_message(results: &[GateResult]) -> String {
         .iter()
         .filter(|r| r.env_error)
         .map(|r| {
+            if let Some(why) = r.interruption() {
+                return format!("« {} » (`{}`) : {why}", r.name, r.command);
+            }
             let line = gates::env_failure_line(&r.output);
             let why = match r.code {
                 _ if gates::command_usage_error(&r.output) => format!(
@@ -315,6 +318,23 @@ pub(crate) fn env_error_message(results: &[GateResult]) -> String {
             format!("« {} » (`{}`) : {why}", r.name, r.command)
         })
         .collect();
+    // Toutes arrêtées par IDEuh (délai, inactivité, processus survivants) : ce n'est ni un
+    // échec de test ni une panne d'environnement, et le message le dit.
+    if results
+        .iter()
+        .filter(|r| r.env_error)
+        .all(|r| r.interruption().is_some())
+    {
+        let advice = if results.iter().any(|r| r.cause == GateCause::CleanupFailed) {
+            "Arrêtez les processus restants"
+        } else {
+            "Corrigez le blocage ou allongez `timeout` / `idle_timeout` dans .ideuh/gates.toml"
+        };
+        return format!(
+            "Vérification interrompue : {}. {advice}, puis relancez.",
+            broken.join(" ; ")
+        );
+    }
     let advice = if results
         .iter()
         .any(|r| r.env_error && gates::command_usage_error(&r.output))
@@ -464,12 +484,11 @@ pub(crate) fn save_report(task: &TaskInfo, kind: &str, content: &str) -> Result<
 /// Écrit le rapport des gates dans le worktree et renvoie le message pour l'agent.
 fn write_report(task: &TaskInfo, results: &[GateResult], label: &str) -> Result<String> {
     let shown = save_report(task, "gates", &gates::report(&task.title, results))?;
-    let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
     Ok(format!(
         "Les vérifications d'IDEuh ont échoué ({label}) : {}. Le rapport complet est dans {}. \
          Corrige la cause sans désactiver ni contourner les vérifications, relance les commandes \
          en échec pour confirmer, puis committe.",
-        failed.join(", "),
+        gates::failed_summary(results),
         shown.slash()
     ))
 }
@@ -557,6 +576,9 @@ mod tests {
             env_error,
             failures: failures.iter().map(|s| s.to_string()).collect(),
             note: None,
+            cause: Default::default(),
+            cleanup_confirmed: true,
+            process: None,
         }
     }
 

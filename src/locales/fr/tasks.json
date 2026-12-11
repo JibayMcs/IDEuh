@@ -86,7 +86,14 @@
     "never": "Pas encore vérifiée.",
     "code": "code {code}",
     "noOutput": "(aucune sortie)",
-    "envError": "environnement"
+    "envError": "environnement",
+    "cause": {
+      "timeout": "délai dépassé",
+      "idle": "inactivité",
+      "cancelled": "annulée",
+      "crash": "plantage",
+      "cleanup_failed": "nettoyage non confirmé"
+    }
   },
   "gates": {
     "title": "Vérifications (gates)",

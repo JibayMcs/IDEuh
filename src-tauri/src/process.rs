@@ -126,35 +126,51 @@ pub fn child_env(cmd: &mut Command) -> &mut Command {
 /// Permet d'interrompre un processus en cours depuis un autre thread (bouton « Annuler »).
 #[derive(Default)]
 pub struct Cancel {
-    /// Processus en cours et demande d'annulation.
-    state: Mutex<(Option<u32>, bool)>,
+    /// Processus en cours, demande d'annulation le visant, et annulation demandée un jour.
+    state: Mutex<(Option<u32>, bool, bool)>,
 }
 
 impl Cancel {
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new((None, false)),
+            state: Mutex::new((None, false, false)),
         }
     }
 
-    /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas.
+    /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas. Un processus
+    /// supervisé (PID 0 ici) n'est pas signalé : sa supervision relève d'abord son arbre, puis
+    /// l'arrête en entier.
     pub fn cancel(&self) {
         let mut state = self.state.lock().unwrap();
         if let Some(pid) = state.0 {
             state.1 = true;
-            crate::platform::terminate(pid);
+            state.2 = true;
+            if pid != 0 {
+                crate::platform::terminate(pid);
+            }
         }
     }
 
+    /// Annulation demandée pour le processus en cours.
+    fn requested(&self) -> bool {
+        self.state.lock().unwrap().1
+    }
+
+    /// Une annulation a été demandée, même si le processus qu'elle visait est terminé.
+    pub fn was_cancelled(&self) -> bool {
+        self.state.lock().unwrap().2
+    }
+
     fn started(&self, pid: u32) {
-        *self.state.lock().unwrap() = (Some(pid), false);
+        let mut state = self.state.lock().unwrap();
+        (state.0, state.1) = (Some(pid), false);
     }
 
     /// Fin du processus : renvoie vrai s'il a été annulé.
     fn finished(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         let cancelled = state.1;
-        *state = (None, false);
+        (state.0, state.1) = (None, false);
         cancelled
     }
 }
@@ -180,8 +196,61 @@ pub struct Run<'a> {
     pub cancel: Option<&'a Cancel>,
     /// Fichier où recopier la sortie standard au fil de l'eau (suivi en direct).
     pub tee: Option<&'a std::path::Path>,
-    /// Applique la limite de mémoire `tasks.memory_max` (vérifications des tâches).
-    pub limited: bool,
+}
+
+/// Réglages d'un lancement supervisé (voir [`Run::supervise`]).
+pub struct Supervision<'a> {
+    /// Arrêt après ce temps sans aucune sortie.
+    pub idle_timeout: Option<Duration>,
+    /// Délai entre SIGTERM et SIGKILL.
+    pub kill_grace: Duration,
+    /// Limite de mémoire du scope (`tasks.memory_max`, vide = aucune).
+    pub memory_max: String,
+    /// Programme qui crée le scope (systemd-run ; un programme absent en test : repli).
+    pub runner: &'a str,
+}
+
+impl Default for Supervision<'_> {
+    fn default() -> Self {
+        Self {
+            idle_timeout: None,
+            kill_grace: crate::platform::DEFAULT_KILL_GRACE,
+            memory_max: crate::platform::memory_max(),
+            runner: crate::platform::SYSTEMD_RUN,
+        }
+    }
+}
+
+/// Ce qui a mis fin à un processus supervisé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Il s'est terminé de lui-même.
+    Exited,
+    /// Délai total dépassé.
+    Timeout,
+    /// Aucune sortie pendant le délai d'inactivité.
+    Idle,
+    /// Annulation demandée.
+    Cancelled,
+}
+
+/// Processus lancé sous supervision.
+#[derive(Debug, Clone)]
+pub struct Spawned {
+    pub pid: u32,
+    /// Scope systemd, absent en repli (groupe de processus `pid`).
+    pub scope: Option<String>,
+}
+
+pub struct Supervised {
+    pub ending: Ending,
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub process: Spawned,
+    /// Processus de son arbre encore vivants après SIGKILL.
+    pub survivors: Vec<crate::platform::Survivor>,
 }
 
 /// Attente des fils de lecture après la mort du groupe : un orphelin échappé (setsid) peut
@@ -196,13 +265,7 @@ impl<'a> Run<'a> {
             stdin: None,
             cancel: None,
             tee: None,
-            limited: false,
         }
-    }
-
-    pub fn memory_limited(mut self) -> Self {
-        self.limited = true;
-        self
     }
 
     pub fn tee(mut self, path: Option<&'a std::path::Path>) -> Self {
@@ -263,21 +326,11 @@ impl<'a> Run<'a> {
         let what = self.what;
         child_env(&mut cmd);
         let piped_in = self.stdin.is_some();
-        let pipes = move |c: &mut Command| {
-            c.stdin(if piped_in { Stdio::piped() } else { Stdio::null() })
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-        };
-        pipes(&mut cmd);
+        pipes(&mut cmd, piped_in);
         crate::platform::new_group(&mut cmd);
-        // Repli silencieux si le scope mémoire ne démarre pas : les vérifications n'ont pas de
-        // journal de nœud où consigner l'avertissement.
-        let (mut child, _) = if self.limited {
-            crate::platform::spawn_limited(&mut cmd, &crate::platform::memory_max(), pipes)
-        } else {
-            cmd.spawn().map(|child| (child, None))
-        }
-        .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
         let pid = child.id();
         if let Some(cancel) = self.cancel {
             cancel.started(pid);
@@ -289,32 +342,9 @@ impl<'a> Run<'a> {
                 let _ = pipe.write_all(&input);
             });
         }
-        // Lecture en parallèle : un tube plein bloquerait le processus. La sortie standard est
-        // recopiée à mesure dans `tee` s'il y en a un.
-        let read = |mut r: Box<dyn Read + Send>, mut tee: Option<std::fs::File>| {
-            let buf = Arc::new(Mutex::new(Vec::new()));
-            let (done, wait) = std::sync::mpsc::channel();
-            let shared = buf.clone();
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = r.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    shared.lock().unwrap().extend_from_slice(&chunk[..n]);
-                    if let Some(tee) = tee.as_mut() {
-                        let _ = tee.write_all(&chunk[..n]);
-                    }
-                }
-                let _ = done.send(());
-            });
-            (buf, wait)
-        };
-        let tee = self
-            .tee
-            .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
-        let out = read(Box::new(child.stdout.take().unwrap()), tee);
-        let err = read(Box::new(child.stderr.take().unwrap()), None);
+        let last = Arc::new(Mutex::new(Instant::now()));
+        let out = read(child.stdout.take().unwrap(), open_tee(self.tee), last.clone());
+        let err = read(child.stderr.take().unwrap(), None, last);
 
         let deadline = Instant::now() + self.timeout;
         let status = loop {
@@ -347,6 +377,131 @@ impl<'a> Run<'a> {
             stderr: collect(err),
         })
     }
+
+    /// Lance la commande dans son propre scope systemd (en plus de `setsid`) et surveille tout
+    /// son arbre. Délai total, inactivité, annulation ou fin normale : tout ce qui reste de
+    /// l'arbre reçoit SIGTERM, puis SIGKILL après `kill_grace`, et sa disparition est
+    /// vérifiée (`survivors`). `on_spawn` reçoit le PID et le scope. Une erreur signifie que
+    /// la commande n'a pas pu être lancée ou suivie.
+    pub fn supervise(
+        self,
+        mut cmd: Command,
+        options: Supervision<'_>,
+        on_spawn: impl FnOnce(&Spawned),
+    ) -> Result<Supervised> {
+        let what = self.what;
+        child_env(&mut cmd);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        cmd.env(crate::platform::GATE_MARKER_VAR, &id);
+        pipes(&mut cmd, false);
+        crate::platform::new_group(&mut cmd);
+        let (mut child, scope) = crate::platform::spawn_supervised(
+            options.runner,
+            &mut cmd,
+            &options.memory_max,
+            &crate::platform::gate_unit(&id),
+            |c| pipes(c, false),
+        )
+        .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
+        let process = Spawned { pid: child.id(), scope };
+        if let Some(cancel) = self.cancel {
+            cancel.started(0);
+        }
+        let mut tree = crate::platform::ProcessTree::new(
+            process.pid,
+            process.scope.clone(),
+            format!("{}={id}", crate::platform::GATE_MARKER_VAR),
+        );
+        on_spawn(&process);
+        let last = Arc::new(Mutex::new(Instant::now()));
+        let out = read(child.stdout.take().unwrap(), open_tee(self.tee), last.clone());
+        let err = read(child.stderr.take().unwrap(), None, last.clone());
+
+        let deadline = Instant::now() + self.timeout;
+        let ending = loop {
+            match crate::platform::has_exited(&mut child) {
+                Ok(true) => break Ok(Ending::Exited),
+                Ok(false) => {}
+                Err(e) => break Err(e),
+            }
+            tree.note_cgroup();
+            if self.cancel.is_some_and(Cancel::requested) {
+                break Ok(Ending::Cancelled);
+            }
+            if Instant::now() > deadline {
+                break Ok(Ending::Timeout);
+            }
+            if options
+                .idle_timeout
+                .is_some_and(|idle| last.lock().unwrap().elapsed() > idle)
+            {
+                break Ok(Ending::Idle);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // Avant de récolter le processus : son PID reste réservé pendant le nettoyage.
+        let survivors = tree.stop(options.kill_grace);
+        // Un survivant bloqué (état D) peut être le processus lui-même : ne pas l'attendre.
+        let status = if survivors.is_empty() {
+            Some(child.wait())
+        } else {
+            let status = child.try_wait().transpose();
+            if status.is_none() {
+                std::thread::spawn(move || child.wait());
+            }
+            status
+        };
+        let cancelled = self.cancel.is_some_and(Cancel::finished);
+        let mut ending = ending?;
+        let status = status.transpose()?;
+        let success = status.is_some_and(|s| s.success());
+        // Annulé pendant qu'il s'arrêtait en erreur : c'est une annulation.
+        if cancelled && ending == Ending::Exited && !success {
+            ending = Ending::Cancelled;
+        }
+        Ok(Supervised {
+            ending,
+            success: success && ending == Ending::Exited,
+            code: status.and_then(|s| s.code()),
+            stdout: collect(out),
+            stderr: collect(err),
+            process,
+            survivors,
+        })
+    }
+}
+
+fn pipes(cmd: &mut Command, input: bool) {
+    cmd.stdin(if input { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+}
+
+fn open_tee(path: Option<&std::path::Path>) -> Option<std::fs::File> {
+    path.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
+}
+
+/// Lecture d'un tube en parallèle (un tube plein bloquerait le processus), recopiée à mesure
+/// dans `tee` s'il y en a un ; `last` retient l'heure de la dernière sortie.
+fn read(mut r: impl Read + Send + 'static, mut tee: Option<std::fs::File>, last: Arc<Mutex<Instant>>) -> Reader {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let (done, wait) = std::sync::mpsc::channel();
+    let shared = buf.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = r.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            *last.lock().unwrap() = Instant::now();
+            shared.lock().unwrap().extend_from_slice(&chunk[..n]);
+            if let Some(tee) = tee.as_mut() {
+                let _ = tee.write_all(&chunk[..n]);
+            }
+        }
+        let _ = done.send(());
+    });
+    (buf, wait)
 }
 
 type Reader = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
@@ -489,6 +644,220 @@ mod tests {
         assert_eq!(handle.join().unwrap().err().unwrap().to_string(), "annulé");
         // Sans processus en cours, annuler ne fait rien.
         CANCEL.cancel();
+    }
+
+    /// Les deux façons de superviser : scope systemd (s'il est disponible) et repli.
+    #[cfg(target_os = "linux")]
+    fn runners() -> Vec<&'static str> {
+        let mut runners = vec!["ideuh-systemd-run-absent"];
+        if crate::platform::scope_available(crate::platform::SYSTEMD_RUN, "") {
+            runners.push(crate::platform::SYSTEMD_RUN);
+        } else {
+            eprintln!("scope ignoré : systemd-run --user --scope indisponible sur ce système");
+        }
+        runners
+    }
+
+    #[cfg(target_os = "linux")]
+    fn supervision(runner: &'static str) -> Supervision<'static> {
+        Supervision {
+            kill_grace: Duration::from_secs(1),
+            memory_max: String::new(),
+            runner,
+            ..Default::default()
+        }
+    }
+
+    /// Durée de `sleep` unique, pour retrouver les processus d'un essai.
+    #[cfg(target_os = "linux")]
+    fn marker() -> String {
+        format!("1000.{}", uuid::Uuid::new_v4().as_u128() % 1_000_000_000)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_gone(marker: &str) {
+        assert!(
+            !alive_matching(&format!("sleep {marker}")),
+            "processus encore en vie : sleep {marker}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_normal_exit() {
+        for runner in runners() {
+            let s = Run::new("t", Duration::from_secs(20))
+                .supervise(sh("echo un; echo deux >&2; exit 3"), supervision(runner), |_| {})
+                .unwrap();
+            assert_eq!((s.ending, s.success, s.code), (Ending::Exited, false, Some(3)));
+            assert_eq!((s.stdout.as_str(), s.stderr.as_str()), ("un\n", "deux\n"));
+            assert!(s.survivors.is_empty());
+            assert_eq!(s.process.scope.is_some(), runner == crate::platform::SYSTEMD_RUN);
+            if let Some(scope) = &s.process.scope {
+                assert!(
+                    scope.starts_with(&format!("ideuh-gate-{}-", std::process::id())),
+                    "{scope}"
+                );
+            }
+        }
+    }
+
+    /// Le bug d'origine : `timeout` se met dans son propre groupe, hors du groupe de la gate.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_timeout_kills_the_whole_tree() {
+        for runner in runners() {
+            let (a, b, c) = (marker(), marker(), marker());
+            // `timeout` (autre groupe), `setsid` (autre session), puis sans l'environnement.
+            let script = format!("setsid sleep {b} & env -i setsid sleep {c} & timeout 600 sh -c 'sleep {a}'");
+            let started = Instant::now();
+            let s = Run::new("lent", Duration::from_secs(1))
+                .supervise(sh(&script), supervision(runner), |_| {})
+                .unwrap();
+            assert_eq!(s.ending, Ending::Timeout);
+            assert!(!s.success);
+            assert!(s.survivors.is_empty(), "{:?}", s.survivors);
+            assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+            for m in [a, b, c] {
+                assert_gone(&m);
+            }
+        }
+    }
+
+    /// Descendants restés après une fin normale, hors du groupe et de la session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_exit_kills_remaining_descendants() {
+        for runner in runners() {
+            let (a, b) = (marker(), marker());
+            let script = format!("setsid sleep {a} & timeout 600 sleep {b} & sleep 0.3; echo fini");
+            let started = Instant::now();
+            let s = Run::new("orphelins", Duration::from_secs(20))
+                .supervise(sh(&script), supervision(runner), |_| {})
+                .unwrap();
+            assert!(s.success);
+            assert_eq!(s.stdout, "fini\n");
+            assert!(s.survivors.is_empty(), "{:?}", s.survivors);
+            assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+            assert_gone(&a);
+            assert_gone(&b);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_sigterm_then_sigkill() {
+        for runner in runners() {
+            // SIGTERM traité : le processus fait son ménage.
+            let m = marker();
+            let s = Run::new("poli", Duration::from_secs(1))
+                .supervise(
+                    sh(&format!("trap 'echo adieu; exit 0' TERM; sleep {m} & wait")),
+                    supervision(runner),
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!((s.ending, s.success), (Ending::Timeout, false));
+            assert!(s.stdout.contains("adieu"), "{}", s.stdout);
+            assert_gone(&m);
+            // SIGTERM ignoré par tout l'arbre : SIGKILL après kill_grace.
+            let m = marker();
+            let started = Instant::now();
+            let s = Run::new("sourd", Duration::from_secs(1))
+                .supervise(
+                    sh(&format!("trap '' TERM; setsid sleep {m} & sleep {m}")),
+                    supervision(runner),
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(s.ending, Ending::Timeout);
+            assert!(s.survivors.is_empty(), "{:?}", s.survivors);
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(9),
+                "{elapsed:?}"
+            );
+            assert_gone(&m);
+        }
+    }
+
+    /// Plusieurs Mo sur les deux sorties : rien ne bloque.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_large_output() {
+        for runner in runners() {
+            let script = "head -c 3000000 /dev/zero | tr '\\0' a; head -c 3000000 /dev/zero | tr '\\0' b >&2";
+            let s = Run::new("gros", Duration::from_secs(30))
+                .supervise(sh(script), supervision(runner), |_| {})
+                .unwrap();
+            assert!(s.success);
+            assert_eq!((s.stdout.len(), s.stderr.len()), (3_000_000, 3_000_000));
+        }
+    }
+
+    /// Un processus impossible à rattacher à la gate (autre session, environnement vidé, parent
+    /// mort) garde le tube : la gate se termine quand même.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_orphan_holding_the_pipe_does_not_hang() {
+        let started = Instant::now();
+        let s = Run::new("tube", Duration::from_secs(20))
+            .supervise(
+                sh("(env -i setsid sleep 4 &); sleep 0.3; echo fini"),
+                supervision("ideuh-systemd-run-absent"),
+                |_| {},
+            )
+            .unwrap();
+        assert!(s.success);
+        assert_eq!(s.stdout, "fini\n");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_cancel() {
+        for runner in runners() {
+            let cancel = Cancel::new();
+            let m = marker();
+            let s = std::thread::scope(|scope| {
+                let handle = scope.spawn(|| {
+                    Run::new("long", Duration::from_secs(20)).cancel(&cancel).supervise(
+                        sh(&format!("setsid sleep {m} & sleep {m}")),
+                        supervision(runner),
+                        |_| {},
+                    )
+                });
+                std::thread::sleep(Duration::from_millis(500));
+                cancel.cancel();
+                handle.join().unwrap().unwrap()
+            });
+            assert_eq!(s.ending, Ending::Cancelled);
+            assert!(s.survivors.is_empty(), "{:?}", s.survivors);
+            assert_gone(&m);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_idle_timeout() {
+        for runner in runners() {
+            let idle = || Supervision {
+                idle_timeout: Some(Duration::from_secs(1)),
+                ..supervision(runner)
+            };
+            // Une sortie régulière repousse l'échéance.
+            let s = Run::new("bavard", Duration::from_secs(20))
+                .supervise(sh("for i in 1 2 3 4 5; do echo $i; sleep 0.4; done"), idle(), |_| {})
+                .unwrap();
+            assert_eq!((s.ending, s.success), (Ending::Exited, true));
+            let m = marker();
+            let s = Run::new("muet", Duration::from_secs(20))
+                .supervise(sh(&format!("echo début; sleep {m}")), idle(), |_| {})
+                .unwrap();
+            assert_eq!(s.ending, Ending::Idle);
+            assert_eq!(s.stdout, "début\n");
+            assert_gone(&m);
+        }
     }
 
     #[test]

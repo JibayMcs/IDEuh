@@ -1888,6 +1888,9 @@ mod tests {
             env_error: true,
             failures: Vec::new(),
             note: None,
+            cause: Default::default(),
+            cleanup_confirmed: true,
+            process: None,
         };
         let status = || -> String {
             open_db(&root)

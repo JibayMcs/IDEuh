@@ -106,8 +106,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     if results.iter().any(|r| r.env_error) {
         return ctx.block_env(&node.id, &results);
     }
-    let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
-    if failed.is_empty() {
+    if results.iter().all(|r| r.passed) {
         ctx.set(&node.id, NodeState::Merged, None)
     } else {
         ctx.block(
@@ -120,7 +119,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
                 } else {
                     "Vérifications"
                 },
-                failed.join(", ")
+                crate::gates::failed_summary(&results)
             ),
         )
     }
@@ -457,11 +456,14 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let r = &results[0];
     if !r.passed {
         let tail: Vec<&str> = r.output.lines().rev().take(15).collect();
-        let msg = format!(
-            "La commande a échoué (code {}) :\n{}",
-            r.code.map_or("?".into(), |c| c.to_string()),
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
+        let what = match r.interruption() {
+            Some(why) => format!("La commande a été interrompue : {why}"),
+            None => format!(
+                "La commande a échoué (code {})",
+                r.code.map_or("?".into(), |c| c.to_string())
+            ),
+        };
+        let msg = format!("{what} :\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
         return ctx.block(&node.id, AlertKind::Error, &msg);
     }
     let lc = crate::git_cli::LOCAL_TIMEOUT;

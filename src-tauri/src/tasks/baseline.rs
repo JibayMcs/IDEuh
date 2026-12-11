@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{WorktreeVars, open_db, sql, worktree_path};
 use crate::error::Result;
-use crate::gates::{self, Gate, GateResult};
+use crate::gates::{self, Gate, GateCause, GateResult};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::process::Cancel;
 
@@ -83,6 +83,7 @@ pub(crate) fn apply(r: &mut GateResult, base: &Baseline) {
     }
     if r.failures.is_empty() || base.failures.is_empty() {
         r.passed = true;
+        r.cause = GateCause::Passed;
         r.note = Some("déjà en échec sur la base du run (sans rapport JUnit : comparaison globale)".into());
         return;
     }
@@ -90,6 +91,7 @@ pub(crate) fn apply(r: &mut GateResult, base: &Baseline) {
     let new: Vec<&String> = r.failures.iter().filter(|f| !known.contains(f)).collect();
     if new.is_empty() {
         r.passed = true;
+        r.cause = GateCause::Passed;
         r.note = Some(format!(
             "{} échec(s) déjà présent(s) sur la base du run, aucun nouveau",
             r.failures.len()
@@ -229,6 +231,9 @@ mod tests {
             env_error: false,
             failures: failures.iter().map(|s| s.to_string()).collect(),
             note: None,
+            cause: Default::default(),
+            cleanup_confirmed: true,
+            process: None,
         }
     }
 
