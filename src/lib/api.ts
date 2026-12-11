@@ -123,6 +123,16 @@ export interface Conversation {
   empty: boolean;
   /** Assistant de la conversation. */
   engine: Executor;
+  /** Contexte au dernier tour (null si le transcript ne le donne pas). */
+  context: ContextUsage | null;
+  /** Poids sur le disque : transcript plus dossier compagnon, en octets. */
+  diskBytes: number;
+}
+
+/** Taille du contexte au dernier tour, par rapport à la fenêtre du modèle. */
+export interface ContextUsage {
+  tokens: number;
+  window: number;
 }
 
 export interface TouchedFile {

@@ -204,6 +204,26 @@ pub fn tail_messages(path: &Path, limit: usize) -> Vec<TailMessage> {
     out.split_off(skip)
 }
 
+/// Contexte d'une session Codex : dernier `token_count` du journal qui rapporte un usage.
+/// Codex ne l'expose pas toujours : `None` alors, et rien n'est affiché.
+pub fn context_of(path: &Path) -> Option<crate::context::ContextUsage> {
+    crate::context::scan_tail(path, codex_step)
+}
+
+/// Une ligne du journal, lue de la fin vers le début (voir `context::scan_tail`).
+fn codex_step(line: &str) -> Option<Option<crate::context::ContextUsage>> {
+    if !line.contains("\"token_count\"") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    let info = &v["payload"]["info"];
+    // `input_tokens` compte déjà le cache lu ; la sortie s'ajoute au contexte du tour.
+    let last = &info["last_token_usage"];
+    let tokens = last["input_tokens"].as_i64()? + last["output_tokens"].as_i64().unwrap_or(0);
+    let window = info["model_context_window"].as_i64()?;
+    Some(Some(crate::context::ContextUsage { tokens, window }))
+}
+
 /// Codex travaille-t-il ? Dernier début ou fin de tour du journal ; `None` sans tour.
 fn working(path: &Path) -> Option<bool> {
     tail_lines(path, 400_000).iter().rev().find_map(|l| {
@@ -392,6 +412,21 @@ mod tests {
         .unwrap();
         assert_eq!(working(&path), Some(false));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reads_codex_context_from_last_token_count() {
+        let path = std::env::temp_dir().join(format!("ideuh-codex-ctx-{}.jsonl", uuid::Uuid::new_v4()));
+        let lines = [
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"output_tokens":10},"model_context_window":272000}}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3671,"cached_input_tokens":2944,"output_tokens":42},"model_context_window":272000}}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":null}}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let usage = context_of(&path).unwrap();
+        assert_eq!(usage.tokens, 3671 + 42);
+        assert_eq!(usage.window, 272_000);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
