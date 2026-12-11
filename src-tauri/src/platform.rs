@@ -208,9 +208,10 @@ pub struct Survivor {
 }
 
 /// L'arrêt d'une gate est-il vérifiable (liste des processus restants) sur ce système ?
-pub const TREE_VERIFIED: bool = cfg!(target_os = "linux");
+pub const TREE_VERIFIED: bool = cfg!(any(target_os = "linux", windows));
 
 /// Nom (sans `.scope`) du scope d'une exécution de gate lancée par cette instance.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn gate_unit(id: &str) -> String {
     format!("{GATE_UNIT_PREFIX}{}-{id}", std::process::id())
 }
@@ -226,6 +227,7 @@ fn scope_owner(unit: &str) -> Option<u32> {
 /// (sinon scope sans limite). Sans scope possible, lancement direct : le groupe de processus et
 /// le relevé de `/proc` prennent le relais. Rend l'enfant et le nom complet du scope.
 /// `cmd` a déjà son groupe ([`new_group`]) ; `stdio` : voir [`spawn_limited`].
+#[cfg_attr(windows, allow(dead_code))]
 pub fn spawn_supervised(
     runner: &str,
     cmd: &mut Command,
@@ -276,6 +278,40 @@ pub fn has_exited(child: &mut std::process::Child) -> std::io::Result<bool> {
     {
         child.try_wait().map(|s| s.is_some())
     }
+}
+
+/// Arbre d'un processus lancé par [`spawn_tree`] : son PID sous Unix (groupe `setsid`), son Job
+/// Object sous Windows. Aucun des deux n'est un numéro qui pourrait désigner un autre processus
+/// après la fin du premier : un PID réutilisé ne peut donc pas être tué à sa place.
+#[cfg(unix)]
+pub type Tree = u32;
+#[cfg(windows)]
+pub type Tree = job::Job;
+
+/// Lance `cmd` avec son arbre ([`Tree`]). `cmd` a déjà son groupe ([`new_group`]).
+#[cfg(unix)]
+pub fn spawn_tree(cmd: &mut Command) -> std::io::Result<(std::process::Child, Tree)> {
+    let child = cmd.spawn()?;
+    let pid = child.id();
+    Ok((child, pid))
+}
+
+/// Lance `cmd` dans un Job Object (voir [`job::Job::spawn`]).
+#[cfg(windows)]
+pub fn spawn_tree(cmd: &mut Command) -> std::io::Result<(std::process::Child, Tree)> {
+    job::Job::spawn(cmd)
+}
+
+/// Tue tout l'arbre : groupe (SIGKILL) sous Unix, job (TerminateJobObject) sous Windows.
+#[cfg(unix)]
+pub fn stop_tree(tree: &Tree) {
+    kill(*tree);
+}
+
+/// Tue tout l'arbre : groupe (SIGKILL) sous Unix, job (TerminateJobObject) sous Windows.
+#[cfg(windows)]
+pub fn stop_tree(tree: &Tree) {
+    tree.terminate();
 }
 
 #[cfg(unix)]
@@ -514,23 +550,243 @@ mod tree {
     }
 }
 
-/// Sous Windows, l'arbre est tué d'un coup (`taskkill /T`), sans vérification.
+/// Sous Windows, l'arbre d'une gate est son Job Object : tout ce qui y est assigné (descendants
+/// détachés compris) est arrêté d'un coup, et le job vide confirme la fin.
 #[cfg(windows)]
 pub struct ProcessTree {
-    pid: u32,
+    job: job::Job,
 }
 
 #[cfg(windows)]
 impl ProcessTree {
-    pub fn new(pid: u32, _unit: Option<String>, _marker: String) -> Self {
-        Self { pid }
+    pub fn new(job: job::Job) -> Self {
+        Self { job }
     }
 
     pub fn note_cgroup(&mut self) {}
 
+    /// Tue le job, puis attend qu'il soit vide (TerminateJobObject est asynchrone). Pas de
+    /// demande douce : un programme console sans fenêtre n'a pas d'arrêt poli, la grâce ne
+    /// s'applique donc pas. Rend ce qui reste dans le job au-delà de 5 secondes.
     pub fn stop(&mut self, _grace: std::time::Duration) -> Vec<Survivor> {
-        kill_tree(self.pid);
-        Vec::new()
+        self.job.terminate();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let state = self.job.members();
+            let done = match &state {
+                Ok((assigned, _)) => *assigned == 0,
+                Err(_) => false,
+            };
+            if done {
+                return Vec::new();
+            }
+            if std::time::Instant::now() >= deadline {
+                return match state {
+                    Ok((_, pids)) if !pids.is_empty() => pids
+                        .into_iter()
+                        .map(|pid| Survivor {
+                            pid,
+                            command: proc_name(pid).unwrap_or_default(),
+                        })
+                        .collect(),
+                    // Des processus sans numéro lisible restent : on ne déclare pas l'arbre vide.
+                    Ok((assigned, _)) => vec![Survivor {
+                        pid: 0,
+                        command: format!("{assigned} processus sans numéro lisible"),
+                    }],
+                    Err(e) => vec![Survivor {
+                        pid: 0,
+                        command: format!("état du job illisible ({e})"),
+                    }],
+                };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// Job Objects Windows (Win32). Un processus lancé par [`Job::spawn`] et tous ses descendants,
+/// y compris ceux qui se détachent, restent dans le job : `TerminateJobObject` les tue tous, et
+/// la fermeture du dernier handle (kill-on-close) les tue aussi si IDEuh disparaît.
+#[cfg(windows)]
+mod job {
+    use std::io;
+    use std::mem;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    };
+
+    /// Code d'erreur de `GetLastError` quand le tampon de `QueryInformationJobObject` est trop petit.
+    const ERROR_MORE_DATA: i32 = 234;
+    /// Nombre maximal de PID lus dans le job (le total reste compté à part).
+    const MAX_LISTED: usize = 256;
+
+    /// Job Object en kill-on-close : fermé (IDEuh compris, même planté), il tue ce qu'il contient.
+    pub struct Job(HANDLE);
+
+    // SAFETY: un handle de job n'est qu'un numéro ; les appels Win32 sur le job sont sûrs depuis
+    // n'importe quel fil, et le handle n'est fermé qu'une fois (Drop).
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: handle créé par CreateJobObjectW, fermé une seule fois ici.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    impl Job {
+        /// Crée un job en kill-on-close.
+        fn new() -> io::Result<Job> {
+            // SAFETY: appels Win32 documentés ; le handle est confié à `Job`, qui le ferme même si
+            // la configuration échoue.
+            unsafe {
+                let handle = CreateJobObjectW(ptr::null(), ptr::null());
+                if handle.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = Job(handle);
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    ptr::from_ref(&info).cast(),
+                    mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == FALSE {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+
+        /// Lance `cmd` dans un nouveau job. Le processus est créé suspendu, assigné au job, puis
+        /// seulement repris : il ne peut rien lancer avant d'être dans le job. Un échec (assignation
+        /// ou reprise) tue le processus et rend l'erreur. `cmd` a déjà son groupe ou ses drapeaux
+        /// de création : ceux-ci sont remplacés, seuls CREATE_NO_WINDOW et CREATE_SUSPENDED sont posés.
+        pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Job)> {
+            let job = Job::new()?;
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+            let mut child = cmd.spawn()?;
+            let started = job.assign(&child).and_then(|()| resume(child.id()));
+            if let Err(e) = started {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+            Ok((child, job))
+        }
+
+        fn assign(&self, child: &Child) -> io::Result<()> {
+            // SAFETY: handle du job possédé par self, processus tenu vivant par `child`.
+            let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) };
+            if ok == FALSE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// Tue tous les processus du job (asynchrone : interroger [`Job::members`] ensuite).
+        pub fn terminate(&self) {
+            // SAFETY: handle du job possédé par self.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+
+        /// Nombre de processus assignés au job (vivants), et leurs PID (au plus [`MAX_LISTED`]).
+        pub fn members(&self) -> io::Result<(u32, Vec<u32>)> {
+            // Tampon aligné sur usize : en-tête (deux DWORD) puis la liste des ULONG_PTR.
+            let mut buf = vec![0usize; 2 + MAX_LISTED];
+            let bytes = (buf.len() * mem::size_of::<usize>()) as u32;
+            // SAFETY: le tampon fait `bytes` octets, aligné sur usize, et reste vivant pendant l'appel.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr().cast(),
+                    bytes,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == FALSE {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() != Some(ERROR_MORE_DATA) {
+                    return Err(err);
+                }
+            }
+            let base = buf.as_ptr().cast::<u8>();
+            // SAFETY: l'en-tête est dans le tampon et la liste commence à son décalage ; `count`
+            // est borné par MAX_LISTED, donc toutes les lectures restent dans le tampon.
+            unsafe {
+                let list = base.cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+                let assigned = (*list).NumberOfAssignedProcesses;
+                let count = ((*list).NumberOfProcessIdsInList as usize).min(MAX_LISTED);
+                let first = base
+                    .add(mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList))
+                    .cast::<usize>();
+                let pids = (0..count).map(|i| first.add(i).read() as u32).collect();
+                Ok((assigned, pids))
+            }
+        }
+    }
+
+    /// Reprend le ou les threads d'un processus créé suspendu. Une erreur n'est pas ignorée :
+    /// un processus resté suspendu ne ferait jamais rien.
+    fn resume(pid: u32) -> io::Result<()> {
+        // SAFETY: appels Win32 sur des handles fermés dans cette fonction.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let mut entry: THREADENTRY32 = mem::zeroed();
+            entry.dwSize = mem::size_of::<THREADENTRY32>() as u32;
+            let mut result = Ok(());
+            let mut resumed = 0;
+            let mut found = Thread32First(snapshot, &mut entry) != FALSE;
+            while found {
+                if entry.th32OwnerProcessID == pid {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, entry.th32ThreadID);
+                    if thread.is_null() {
+                        result = Err(io::Error::last_os_error());
+                        break;
+                    }
+                    let ok = ResumeThread(thread) != u32::MAX;
+                    CloseHandle(thread);
+                    if !ok {
+                        result = Err(io::Error::last_os_error());
+                        break;
+                    }
+                    resumed += 1;
+                }
+                found = Thread32Next(snapshot, &mut entry) != FALSE;
+            }
+            CloseHandle(snapshot);
+            result?;
+            if resumed == 0 {
+                return Err(io::Error::other("thread du processus introuvable"));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1153,6 +1409,31 @@ mod tests {
     fn strip_exe_removes_suffix() {
         assert_eq!(strip_exe("pwsh.exe"), "pwsh");
         assert_eq!(strip_exe("bash"), "bash");
+    }
+
+    /// Job Object : le processus est dans le job dès son lancement, et le job se vide quand il
+    /// est tué (le processus n'a pas besoin d'être récolté pour cela).
+    #[cfg(windows)]
+    #[test]
+    fn job_members_and_terminate() {
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let (mut child, job) = spawn_tree(&mut cmd).unwrap();
+        let (assigned, pids) = job.members().unwrap();
+        assert_eq!(assigned, 1);
+        assert_eq!(pids, vec![child.id()]);
+        stop_tree(&job);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while job.members().unwrap().0 > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job non vidé après TerminateJobObject"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!child.wait().unwrap().success());
     }
 
     #[test]

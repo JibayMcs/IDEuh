@@ -71,6 +71,14 @@ tauri-plugin-single-instance = "2"
 uds_windows = "1"
 dunce = "1"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+# Job Objects : l'arbre des gates est arrêté d'un bloc, sans viser un PID (platform.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 # Linux : couche GTK où les pages web natives sont posées à position absolue (browser.rs) ;
 # même version que celle de Tauri (tauri-runtime-wry, wry).
