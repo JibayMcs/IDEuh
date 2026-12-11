@@ -128,13 +128,33 @@ pub fn child_env(cmd: &mut Command) -> &mut Command {
 pub struct Cancel {
     /// Processus en cours, demande d'annulation le visant, et annulation demandée un jour.
     state: Mutex<(Option<u32>, bool, bool)>,
+    /// Autre motif de renoncer à une attente ([`Cancel::wait`]) : graphe annulé, par exemple.
+    abandon: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Cancel {
     pub const fn new() -> Self {
         Self {
             state: Mutex::new((None, false, false)),
+            abandon: None,
         }
+    }
+
+    /// Les attentes avant lancement sont aussi abandonnées quand `abandon` devient vrai.
+    pub fn abandoning_when(abandon: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            abandon: Some(Box::new(abandon)),
+            ..Self::new()
+        }
+    }
+
+    /// Attente avant le lancement d'un processus (ressources d'une gate), annulable comme lui :
+    /// `f` reçoit de quoi savoir s'il faut renoncer.
+    pub fn wait<T>(&self, f: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
+        self.started(0);
+        let out = f(&|| self.requested() || self.abandon.as_ref().is_some_and(|a| a()));
+        self.finished();
+        out
     }
 
     /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas. Un processus
@@ -213,6 +233,9 @@ pub struct Supervision<'a> {
     /// scope sous Windows.
     #[cfg_attr(windows, allow(dead_code))]
     pub runner: &'a str,
+    /// Relâché une fois l'arbre arrêté ; s'il reste des survivants, seulement quand ils ont
+    /// disparu (ressources de la gate : voir resources.rs).
+    pub hold: Option<Box<dyn Send>>,
 }
 
 impl Default for Supervision<'_> {
@@ -222,6 +245,7 @@ impl Default for Supervision<'_> {
             kill_grace: crate::platform::DEFAULT_KILL_GRACE,
             memory_max: crate::platform::memory_max(),
             runner: crate::platform::SYSTEMD_RUN,
+            hold: None,
         }
     }
 }
@@ -471,6 +495,14 @@ impl<'a> Run<'a> {
             status
         };
         let cancelled = self.cancel.is_some_and(Cancel::finished);
+        if let Some(hold) = options.hold {
+            if survivors.is_empty() {
+                drop(hold);
+            } else {
+                // Surveillance en arrière-plan, SIGKILL renvoyé à chaque tour.
+                crate::resources::hold_until(hold, move || tree.stop(Duration::ZERO).is_empty());
+            }
+        }
         let mut ending = ending?;
         let status = status.transpose()?;
         let success = status.is_some_and(|s| s.success());

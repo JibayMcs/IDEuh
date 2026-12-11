@@ -435,6 +435,9 @@
       "shell": "Command"
     },
     "note": {
+      "resource": "“{gate}”: waiting for resource {resource}…",
+      "machine": "“{gate}”: waiting for the whole machine (other checks must finish)…",
+      "barrier": "“{gate}”: waiting for a check that uses the whole machine to finish…",
       "waiting": "Waiting for a slot in the checks queue…",
       "conflict": "Merge conflict in the run branch:"
     }

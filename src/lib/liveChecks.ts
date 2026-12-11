@@ -28,6 +28,9 @@ export interface LiveGate {
 export interface LiveNote {
   kind: string;
   detail?: string;
+  /** Attente d'une ressource : la gate qui attend, et les ressources attendues. */
+  gate?: string;
+  resource?: string;
   at: number;
 }
 
@@ -93,7 +96,8 @@ export function parseLive(text: string): LivePhase[] {
       }
       gate = null;
     } else if (typeof m.note === "string") {
-      phase().notes.push({ kind: m.note, detail: typeof m.detail === "string" ? m.detail : undefined, at });
+      const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+      phase().notes.push({ kind: m.note, detail: text(m.detail), gate: text(m.gate), resource: text(m.resource), at });
     }
   }
   flush();

@@ -2,6 +2,7 @@
 //! dans le worktree de la tâche. Détectées d'après le projet, ajustables dans
 //! `.ideuh/gates.toml` (versionnable : le reste de `.ideuh/` est ignoré).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::platform::Slash;
 use crate::process::{Cancel, Ending, Run, Supervised, Supervision, child_env};
+use crate::resources::{self, Pool, Request};
 
 pub const GATES_FILE: &str = "gates.toml";
 const DEFAULT_TIMEOUT: u64 = 900;
@@ -44,6 +46,27 @@ pub struct Gate {
     /// la comparaison se fait test par test.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub junit: String,
+    /// Ressources de la machine prises pendant la gate (voir resources.rs).
+    #[serde(default)]
+    pub resources: Vec<String>,
+    /// Aucune autre gate sur la machine pendant celle-ci.
+    #[serde(default)]
+    pub machine_exclusive: bool,
+    /// Capacités déclarées par `[resources.<nom>]` dans le gates.toml lu ; 1 sinon.
+    #[serde(skip)]
+    pub capacities: BTreeMap<String, usize>,
+}
+
+/// Déclaration `[resources.<nom>]`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Resource {
+    /// Nombre de gates qui peuvent la tenir en même temps, sur toute la machine.
+    #[serde(default = "one")]
+    pub capacity: usize,
+}
+
+fn one() -> usize {
+    1
 }
 
 fn default_timeout() -> u64 {
@@ -65,6 +88,21 @@ impl Gate {
             enabled: true,
             baseline: false,
             junit: String::new(),
+            resources: Vec::new(),
+            machine_exclusive: false,
+            capacities: BTreeMap::new(),
+        }
+    }
+
+    /// Ce que la gate prend sur la machine avant de démarrer.
+    fn request(&self) -> Request {
+        Request {
+            exclusive: self.machine_exclusive,
+            resources: self
+                .resources
+                .iter()
+                .map(|r| (r.clone(), self.capacities.get(r).copied().unwrap_or(1)))
+                .collect(),
         }
     }
 
@@ -80,14 +118,39 @@ impl Gate {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct GatesFile {
+    #[serde(default)]
+    resources: BTreeMap<String, Resource>,
     #[serde(default, rename = "gate")]
     gates: Vec<Gate>,
+}
+
+/// Noms et capacités utilisables.
+fn check_resources(declared: &BTreeMap<String, Resource>, gates: &[Gate]) -> Result<()> {
+    let names = declared.keys().chain(gates.iter().flat_map(|g| &g.resources));
+    for name in names {
+        if !resources::valid_name(name) {
+            return Err(Error::msg(format!(
+                "ressource « {name} » : nom invalide (minuscules, chiffres, - et _, 40 au plus ; « machine » est réservé)"
+            )));
+        }
+    }
+    for (name, r) in declared {
+        if !(1..=resources::MAX_CAPACITY).contains(&r.capacity) {
+            return Err(Error::msg(format!(
+                "ressource « {name} » : capacity entre 1 et {}",
+                resources::MAX_CAPACITY
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatesConfig {
     pub gates: Vec<Gate>,
+    /// Ressources déclarées (`[resources.<nom>]`).
+    pub resources: BTreeMap<String, Resource>,
     /// Chemin de `.ideuh/gates.toml`.
     pub path: String,
     /// Le fichier existe ; sinon les gates sont celles détectées.
@@ -101,19 +164,39 @@ pub fn gates_path(root: &Path) -> PathBuf {
 /// Gates du projet : celles du fichier s'il existe, sinon celles détectées.
 pub fn load(root: &Path) -> Result<GatesConfig> {
     let path = gates_path(root);
-    let (gates, from_file) = match std::fs::read_to_string(&path) {
+    let (file, from_file) = match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let file: GatesFile = toml::from_str(&text).map_err(|e| Error::msg(format!("{} : {e}", path.display())))?;
-            (file.gates, true)
+            let invalid = |e: String| Error::msg(format!("{} : {e}", path.display()));
+            let file: GatesFile = toml::from_str(&text).map_err(|e| invalid(e.to_string()))?;
+            check_resources(&file.resources, &file.gates).map_err(|e| invalid(e.to_string()))?;
+            (file, true)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (detect(root), false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            GatesFile {
+                gates: detect(root),
+                ..Default::default()
+            },
+            false,
+        ),
         Err(e) => return Err(e.into()),
     };
+    let GatesFile { resources, mut gates } = file;
+    for g in &mut gates {
+        g.capacities = capacities(&resources, g);
+    }
     Ok(GatesConfig {
         gates,
+        resources,
         path: path.slash(),
         from_file,
     })
+}
+
+fn capacities(declared: &BTreeMap<String, Resource>, gate: &Gate) -> BTreeMap<String, usize> {
+    gate.resources
+        .iter()
+        .filter_map(|name| Some((name.clone(), declared.get(name)?.capacity)))
+        .collect()
 }
 
 /// Crée `.ideuh/gates.toml` à partir des gates détectées (s'il n'existe pas) et renvoie son chemin.
@@ -121,12 +204,12 @@ pub fn ensure_file(root: &Path) -> Result<PathBuf> {
     let path = gates_path(root);
     if !path.exists() {
         crate::tasks::ensure_state_dir(root)?;
-        std::fs::write(&path, render(&detect(root)))?;
+        std::fs::write(&path, render(&detect(root), &BTreeMap::new()))?;
     }
     Ok(path)
 }
 
-fn render(gates: &[Gate]) -> String {
+fn render(gates: &[Gate], declared: &BTreeMap<String, Resource>) -> String {
     let q = |s: &str| toml::Value::String(s.to_string()).to_string();
     let mut out = String::from(
         "# Vérifications des tâches parallèles d'IDEuh, lancées dans le worktree de chaque tâche,
@@ -142,6 +225,12 @@ fn render(gates: &[Gate]) -> String {
 # enabled = true
 # baseline = false          # true : les échecs déjà présents sur la base du run sont tolérés
 # junit = \"\"                # rapport JUnit écrit par la commande, pour comparer test par test
+# resources = [\"gpu\"]       # ressources prises pendant la gate, partagées par toute la machine
+# machine_exclusive = false # true : aucune autre gate sur la machine pendant celle-ci
+#
+# [resources.gpu]           # facultatif : une ressource non déclarée a une capacité de 1
+# capacity = 1              # gates qui peuvent la tenir en même temps, tous projets confondus
+#                           # (capacités différentes d'un projet à l'autre : la plus petite)
 #
 # Variables utilisables dans les commandes (et dans .ideuh/worktree.toml) : {worktree},
 # {slug}, {task_id}, {root} ; aussi en variables d'environnement IDEUH_WORKTREE, IDEUH_SLUG,
@@ -151,6 +240,9 @@ fn render(gates: &[Gate]) -> String {
 # temps sur la même base de données se marchent dessus.
 ",
     );
+    for (name, r) in declared {
+        out.push_str(&format!("\n[resources.{name}]\ncapacity = {}\n", r.capacity));
+    }
     if gates.is_empty() {
         out.push_str("\n# Aucune vérification détectée : ajoutez les vôtres ci-dessous.\n");
     }
@@ -175,12 +267,28 @@ fn render(gates: &[Gate]) -> String {
         if !g.junit.is_empty() {
             out.push_str(&format!("junit = {}\n", q(&g.junit)));
         }
+        if !g.resources.is_empty() {
+            let list: Vec<String> = g.resources.iter().map(|r| q(r)).collect();
+            out.push_str(&format!("resources = [{}]\n", list.join(", ")));
+        }
+        if g.machine_exclusive {
+            out.push_str("machine_exclusive = true\n");
+        }
     }
     out
 }
 
-/// Écrit `.ideuh/gates.toml` (gates déclarées par l'utilisateur ou par Claude).
+/// Écrit `.ideuh/gates.toml` (gates déclarées par l'utilisateur ou par Claude). Les
+/// ressources déjà déclarées dans le fichier sont conservées.
 pub fn save(root: &Path, gates: &[Gate]) -> Result<PathBuf> {
+    // Fichier illisible : remplacé, il n'y a rien à en garder.
+    let declared = load(root).map(|c| c.resources).unwrap_or_default();
+    save_with(root, gates, &declared)
+}
+
+/// Comme [`save`], en remplaçant aussi les ressources déclarées.
+pub fn save_with(root: &Path, gates: &[Gate], declared: &BTreeMap<String, Resource>) -> Result<PathBuf> {
+    check_resources(declared, gates)?;
     for g in gates {
         if g.name.trim().is_empty() || g.command.trim().is_empty() {
             return Err(Error::msg("chaque gate a un nom et une commande"));
@@ -191,7 +299,7 @@ pub fn save(root: &Path, gates: &[Gate]) -> Result<PathBuf> {
     }
     crate::tasks::ensure_state_dir(root)?;
     let path = gates_path(root);
-    std::fs::write(&path, render(gates))?;
+    std::fs::write(&path, render(gates, declared))?;
     Ok(path)
 }
 
@@ -616,7 +724,22 @@ pub fn live_phase(live: Option<&Path>, phase: &str) {
 /// rapport est complet). `progress` reçoit le nom de la gate qui démarre ; `live`, s'il est
 /// donné, reçoit la sortie de chaque gate au fil de l'eau, entre ses marqueurs de début et de fin.
 /// Chaque gate est supervisée : aucun de ses processus ne lui survit (voir [`Run::supervise`]).
+/// Avant de démarrer, elle attend ses ressources sur la machine (voir resources.rs) : `progress`
+/// reçoit alors le motif de l'attente ([`resources::is_waiting`]), qui ne compte pas dans son
+/// délai.
 pub fn run_all(
+    cwd: &Path,
+    gates: &[Gate],
+    env: &[(String, String)],
+    cancel: &Cancel,
+    live: Option<&Path>,
+    progress: impl FnMut(&str),
+) -> Result<Vec<GateResult>> {
+    run_all_in(resources::machine(), cwd, gates, env, cancel, live, progress)
+}
+
+fn run_all_in(
+    pool: &Pool,
     cwd: &Path,
     gates: &[Gate],
     env: &[(String, String)],
@@ -626,6 +749,23 @@ pub fn run_all(
 ) -> Result<Vec<GateResult>> {
     let mut results = Vec::new();
     for gate in gates.iter().filter(|g| g.enabled) {
+        let lease = cancel
+            .wait(|cancelled| {
+                pool.acquire(&gate.request(), cancelled, |wait| {
+                    live_mark(
+                        live,
+                        serde_json::json!({ "note": wait.kind(), "resource": wait.names(), "gate": gate.name }),
+                    );
+                    progress(&wait.message());
+                })
+            })
+            .map_err(|e| {
+                Error::msg(format!(
+                    "« {} » : ressources de la machine inaccessibles ({e})",
+                    gate.name
+                ))
+            })?
+            .ok_or_else(|| Error::msg("annulé"))?;
         progress(&gate.name);
         start_sccache(env);
         live_mark(live, serde_json::json!({ "start": gate.name, "command": gate.command }));
@@ -645,8 +785,10 @@ pub fn run_all(
         for (k, v) in env {
             cmd.env(k, v);
         }
+        cmd.env(resources::HELD_VAR, lease.held());
         child_env(&mut cmd);
         let supervision = Supervision {
+            hold: Some(Box::new(lease)),
             idle_timeout: gate.idle_timeout.filter(|&s| s > 0).map(Duration::from_secs),
             kill_grace: gate
                 .kill_grace
@@ -1125,6 +1267,135 @@ mod tests {
             failed_summary(&results),
             "lente (délai dépassé), muette (inactivité), absente (plantage)"
         );
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn resources_are_read_saved_and_optional() {
+        let root = tmp();
+        crate::tasks::ensure_state_dir(&root).unwrap();
+        // Sans ressources : rien de neuf dans le fichier réécrit.
+        save(&root, &[Gate::new("t", "true", "")]).unwrap();
+        let text = std::fs::read_to_string(gates_path(&root)).unwrap();
+        assert!(
+            !text.lines().any(|l| l.starts_with("resources")
+                || l.starts_with("machine_exclusive")
+                || l.starts_with('[') && l != "[[gate]]"),
+            "{text}"
+        );
+        assert!(load(&root).unwrap().resources.is_empty());
+
+        std::fs::write(
+            gates_path(&root),
+            "[resources.gpu]\ncapacity = 2\n\n[[gate]]\nname = \"rendu\"\ncommand = \"true\"\nresources = [\"gpu\", \"db\"]\n\
+             \n[[gate]]\nname = \"bench\"\ncommand = \"true\"\nmachine_exclusive = true\n",
+        )
+        .unwrap();
+        let config = load(&root).unwrap();
+        assert_eq!(config.resources["gpu"], Resource { capacity: 2 });
+        assert_eq!(
+            config.gates[0].request().resources,
+            [("gpu".to_string(), 2), ("db".to_string(), 1)]
+        );
+        assert!(config.gates[1].request().exclusive);
+        // La déclaration survit à un enregistrement des seules gates.
+        save(&root, &config.gates).unwrap();
+        let again = load(&root).unwrap();
+        assert_eq!((again.gates, again.resources), (config.gates, config.resources));
+        // Aller-retour JSON (MCP).
+        let json = serde_json::to_value(Gate::new("t", "true", "")).unwrap();
+        assert_eq!(json["resources"], serde_json::json!([]));
+        assert_eq!(json["machine_exclusive"], false);
+
+        for bad in [
+            "[resources.gpu]\ncapacity = 0\n",
+            "[resources.machine]\n",
+            "[resources.\"a/b\"]\n",
+        ] {
+            std::fs::write(gates_path(&root), bad).unwrap();
+            assert!(load(&root).is_err(), "{bad}");
+        }
+        crate::test_util::remove_dir(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gates_of_two_worktrees_never_overlap_on_a_resource() {
+        let root = tmp();
+        let pool = std::sync::Arc::new(Pool::new(root.join("resources")));
+        let gate = Gate {
+            resources: vec!["gpu".into()],
+            ..Gate::new(
+                "rendu",
+                "echo début >> ../journal; sleep 0.3; echo fin >> ../journal",
+                "",
+            )
+        };
+        let threads: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|name| {
+                let (pool, gate, dir) = (pool.clone(), gate.clone(), root.join(name));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::thread::spawn(move || run_all_in(&pool, &dir, &[gate], &[], &Cancel::new(), None, |_| {}).unwrap())
+            })
+            .collect();
+        for t in threads {
+            assert!(t.join().unwrap()[0].passed);
+        }
+        let journal = std::fs::read_to_string(root.join("journal")).unwrap();
+        assert_eq!(journal, "début\nfin\ndébut\nfin\n");
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn waiting_is_visible_outside_the_timeout_and_a_kill_frees_the_resource() {
+        let root = tmp();
+        let pool = std::sync::Arc::new(Pool::new(root.join("resources")));
+        let gpu = Request {
+            exclusive: false,
+            resources: vec![("gpu".into(), 1)],
+        };
+        let held = pool.acquire(&gpu, &|| false, |_| {}).unwrap().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(held);
+        });
+        let gate = Gate {
+            resources: vec!["gpu".into()],
+            timeout: 1,
+            kill_grace: Some(1),
+            ..Gate::new("rendu", "sleep 30", "")
+        };
+        let live = root.join("live.log");
+        let mut seen = Vec::new();
+        let results = run_all_in(
+            &pool,
+            &root,
+            std::slice::from_ref(&gate),
+            &[],
+            &Cancel::new(),
+            Some(&live),
+            |p| seen.push(p.to_string()),
+        )
+        .unwrap();
+        release.join().unwrap();
+        assert_eq!(seen, ["en attente de la ressource gpu", "rendu"]);
+        let log = std::fs::read_to_string(&live).unwrap();
+        assert!(
+            log.contains("\"note\":\"resource\"") && log.contains("\"resource\":\"gpu\""),
+            "{log}"
+        );
+        // Lancée après 1,5 s d'attente, arrêtée par son propre délai d'une seconde.
+        assert_eq!(results[0].cause, GateCause::Timeout);
+        assert!(results[0].duration_ms >= 900);
+        // Arrêt confirmé : la ressource est libre.
+        assert!(pool.acquire(&gpu, &|| true, |_| {}).unwrap().is_some());
+
+        // Une attente s'abandonne avec le graphe.
+        let _held = pool.acquire(&gpu, &|| false, |_| {}).unwrap().unwrap();
+        let cancel = Cancel::abandoning_when(|| true);
+        let out = run_all_in(&pool, &root, &[gate], &[], &cancel, None, |_| {});
+        assert!(out.is_err_and(|e| e.to_string().contains("annulé")));
         crate::test_util::remove_dir(root);
     }
 
