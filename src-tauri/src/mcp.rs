@@ -1355,7 +1355,8 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<Vec<String>> {
 }
 
 /// Écrit les gates et les ressources données à project_config_set ; ce qui est absent est
-/// conservé.
+/// conservé. Sans gates.toml, des ressources seules sont refusées : les écrire figerait les gates
+/// détectées dans le fichier.
 fn set_gates(root: &Path, a: &Value) -> Result<()> {
     let given = |key: &str| a.get(key).filter(|v| !v.is_null()).cloned();
     let invalid = |key: &str, e: serde_json::Error| Error::msg(format!("{key} : {e}"));
@@ -1373,7 +1374,15 @@ fn set_gates(root: &Path, a: &Value) -> Result<()> {
     let resources = serde_json::from_value(resources).map_err(|e| invalid("resources", e))?;
     let gates = match gates {
         Some(g) => g,
-        None => crate::gates::load(root)?.gates,
+        None => {
+            let current = crate::gates::load(root)?;
+            if !current.from_file {
+                return Err(Error::msg(
+                    "resources : pas de gates.toml, les gates du projet sont détectées ; donnez aussi `gates` pour les déclarer",
+                ));
+            }
+            current.gates
+        }
     };
     crate::gates::save_with(root, &gates, &resources)?;
     Ok(())
@@ -1655,6 +1664,9 @@ mod tests {
         let before = project_config(&root).unwrap();
         assert_eq!(before["gates"]["declared"], false);
         assert_eq!(before["gates"]["gates"][0]["command"], "vendor/bin/phpunit");
+        // Ressources seules sans gates.toml : refusées, les gates restent détectées.
+        assert!(set_gates(&root, &json!({ "resources": { "gpu": { "capacity": 2 } } })).is_err());
+        assert!(!crate::gates::gates_path(&root).exists());
         let gate = crate::gates::Gate {
             baseline: true,
             junit: "junit.xml".into(),
