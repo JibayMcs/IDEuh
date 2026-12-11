@@ -8,6 +8,8 @@
   "openFolder": "Ouvrir un dossier",
   "newConversation": "Nouvelle conversation",
   "settingsError": "Réglages non appliqués : {error}",
+  "orphanGate": "Gate {unit} d'une session précédente encore en cours d'arrêt : ressources {resources} gardées jusqu'à sa fin",
+  "orphanGateUnknown": "Gate {unit} d'une session précédente encore en cours d'arrêt (ressources inconnues)",
   "welcome": {
     "tagline": "Éditeur + Git + terminal + Claude Code",
     "openFolder": "Ouvrir un dossier",

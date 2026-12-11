@@ -139,17 +139,21 @@ pub(crate) fn scan_tail<T>(path: &Path, mut step: impl FnMut(&str) -> Option<Opt
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let mut size = FIRST_CHUNK;
+    // Début des lignes déjà parcourues : chaque tour ne lit que ce qui les précède.
+    let mut end = len;
     loop {
         let start = len.saturating_sub(size);
         f.seek(SeekFrom::Start(start)).ok()?;
-        let mut buf = Vec::with_capacity((len - start) as usize);
-        f.by_ref().take(len - start).read_to_end(&mut buf).ok()?;
-        let text = String::from_utf8_lossy(&buf);
-        let mut lines = text.lines();
-        if start > 0 {
-            lines.next();
-        }
-        for line in lines.rev() {
+        let mut buf = Vec::with_capacity((end - start) as usize);
+        f.by_ref().take(end - start).read_to_end(&mut buf).ok()?;
+        // Hors du début du fichier, la première ligne peut être coupée : laissée au tour suivant.
+        let skip = if start == 0 {
+            0
+        } else {
+            buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1)
+        };
+        let text = String::from_utf8_lossy(&buf[skip..]);
+        for line in text.lines().rev() {
             if let Some(found) = step(line) {
                 return found;
             }
@@ -157,6 +161,7 @@ pub(crate) fn scan_tail<T>(path: &Path, mut step: impl FnMut(&str) -> Option<Opt
         if start == 0 || size >= MAX_CHUNK {
             return None;
         }
+        end = start + skip as u64;
         size *= 2;
     }
 }
@@ -317,6 +322,25 @@ mod tests {
         assert_eq!(t.tokens, 2 + 500 + 40_000 + 300);
         let usage = ContextCache::default().usage(&t, ContextWindow::Auto);
         assert_eq!((usage.tokens, usage.window, usage.overflow), (t.tokens, WINDOW, false));
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Plusieurs blocs : chaque ligne entière est vue une seule fois, de la fin vers le début.
+    #[test]
+    fn scan_tail_reads_each_line_once() {
+        let lines: Vec<String> = (0..40_000)
+            .map(|i| format!("ligne {i:06} {}", "x".repeat(i % 37)))
+            .collect();
+        let path = write_lines(&lines);
+        let mut seen = Vec::new();
+        let found: Option<()> = scan_tail(&path, |l| {
+            seen.push(l.to_string());
+            None
+        });
+        assert!(found.is_none());
+        let expected: Vec<String> = lines.iter().rev().cloned().collect();
+        assert_eq!(seen.len(), expected.len());
+        assert!(seen == expected, "ordre ou contenu différent");
         std::fs::remove_file(path).ok();
     }
 
