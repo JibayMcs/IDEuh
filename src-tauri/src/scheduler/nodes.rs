@@ -467,20 +467,30 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
     crate::gates::live_phase(Some(&live), "shell");
     let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, &node.repo, &ctx.settings.tasks)?;
-    let lock = crate::integration::run_lock(&ctx.root);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let command = vars.expand(node.command.as_deref().unwrap_or_default());
     let gate = Gate::new(&node.title, &command, "");
     let gate = Gate {
         timeout: SHELL_TIMEOUT.as_secs(),
         ..gate
     };
+    let cancel = cancel_with_graph(ctx);
     let mut waited = false;
+    // Ressources attendues avant le verrou du run : une gate qui les tient ailleurs (exclusive,
+    // d'un autre graphe) ne bloque pas les fusions et les autres nœuds de ce run pendant qu'elle
+    // tourne. Seule une gate qui les prend juste entre cette attente et `run_all` est encore
+    // attendue sous le verrou.
+    if !crate::gates::wait_resources(&gate, &cancel, |g| {
+        gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited)
+    })? {
+        return Err(Error::msg("annulé"));
+    }
+    let lock = crate::integration::run_lock(&ctx.root);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let results = crate::gates::run_all(
         &cwd,
         &[gate],
         &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
-        &cancel_with_graph(ctx),
+        &cancel,
         Some(&live),
         |g| gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited),
     )?;

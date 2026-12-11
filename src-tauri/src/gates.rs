@@ -475,8 +475,9 @@ pub struct GateProcess {
     pub ended_at: i64,
 }
 
+// Désérialisé par l'implémentation de `Deserialize` plus bas (`remote = "Self"`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", remote = "Self")]
 pub struct GateResult {
     pub name: String,
     pub command: String,
@@ -505,6 +506,24 @@ pub struct GateResult {
     /// Absent si la commande n'a pas pu être lancée.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<GateProcess>,
+}
+
+impl Serialize for GateResult {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        GateResult::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for GateResult {
+    /// Un résultat enregistré avant l'ajout de `cause` la reçoit par défaut (`Failed`) : une gate
+    /// réussie en déduit `Passed`, seule cause possible d'une réussite.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let mut r = GateResult::deserialize(d)?;
+        if r.passed {
+            r.cause = GateCause::Passed;
+        }
+        Ok(r)
+    }
 }
 
 /// Début des lignes ajoutées par IDEuh à la sortie d'une gate qu'il a dû arrêter.
@@ -759,6 +778,27 @@ pub fn run_all(
     progress: impl FnMut(&str),
 ) -> Result<Vec<GateResult>> {
     run_all_in(resources::machine(), cwd, gates, env, cancel, live, progress)
+}
+
+/// Attend que les ressources de `gate` soient libres sur la machine, sans les garder : elles sont
+/// rendues aussitôt prises, et [`run_all`] les reprend ensuite, le plus souvent sans attendre.
+/// Permet d'attendre hors d'un verrou que [`run_all`] tiendra ensuite (nœud shell) ; les tenir
+/// pendant l'attente du verrou pourrait interbloquer avec une gate exclusive lancée sous ce même
+/// verrou. `progress` reçoit le motif de l'attente comme dans [`run_all`]. Faux si `cancel` l'a
+/// interrompue (le lancement est alors désarmé) ; sinon le lancement reste armé pour
+/// [`run_all`], qui verra une annulation reçue entre-temps.
+pub fn wait_resources(gate: &Gate, cancel: &Cancel, mut progress: impl FnMut(&str)) -> Result<bool> {
+    let acquired = cancel
+        .wait(|cancelled| resources::machine().acquire(&gate.request(), cancelled, |wait| progress(&wait.message())));
+    match acquired {
+        Ok(Some(_lease)) => Ok(true),
+        Ok(None) => {
+            cancel.finished();
+            Ok(false)
+        }
+        // Problème d'infrastructure : laissé à `run_all`, qui en fait un échec de la gate.
+        Err(_) => Ok(true),
+    }
 }
 
 fn run_all_in(
@@ -1249,6 +1289,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ideuh-gates-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Résultats enregistrés avant l'ajout de `cause` : la cause se déduit de `passed`.
+    #[test]
+    fn old_results_derive_their_cause() {
+        let old = |passed: bool| {
+            serde_json::json!({
+                "name": "g", "command": "true", "passed": passed, "code": 0, "durationMs": 1, "output": ""
+            })
+        };
+        let read = |v| serde_json::from_value::<GateResult>(v).unwrap();
+        assert_eq!(read(old(true)).cause, GateCause::Passed);
+        assert_eq!(read(old(false)).cause, GateCause::Failed);
+        let mut timeout = old(false);
+        timeout["cause"] = "timeout".into();
+        let r = read(timeout);
+        assert_eq!(r.cause, GateCause::Timeout);
+        // Aller-retour inchangé.
+        let again = read(serde_json::to_value(&r).unwrap());
+        assert_eq!((again.cause, again.passed), (GateCause::Timeout, false));
     }
 
     #[test]
