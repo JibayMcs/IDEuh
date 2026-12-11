@@ -18,6 +18,7 @@ import {
   verifyTask,
 } from "../../lib/tasks";
 import { openAt } from "../../lib/tabs";
+import { translateWait } from "../../lib/waiting";
 import { StatusIcon } from "../RunReview";
 import FileIcon from "../FileIcon";
 import { Check, CircleX, Flag, ScanEye } from "../Icon";
@@ -66,7 +67,7 @@ export function VerifyBadge(props: { task: TaskInfo; onClick: () => void }) {
       when={!running()}
       fallback={
         <span class="task-stat verify-running" onClick={click} title={t("tasks.verify.runningTitle")}>
-          <span class="spin" /> {running() === "…" ? t("tasks.verify.waiting") : running()}
+          <span class="spin" /> {running() === "…" ? t("tasks.verify.waiting") : translateWait(running()!)}
         </span>
       }
     >
@@ -113,8 +114,15 @@ export function VerifyDetails(props: { task: TaskInfo }) {
               <Show when={!r.passed && r.code !== null}>
                 <span class="tree-dim">{t("tasks.verify.code", { code: r.code ?? "" })}</span>
               </Show>
-              <Show when={r.envError}>
-                <span class="gate-env">{t("tasks.verify.envError")}</span>
+              <Show
+                when={r.cause && !["passed", "failed"].includes(r.cause)}
+                fallback={
+                  <Show when={r.envError}>
+                    <span class="gate-env">{t("tasks.verify.envError")}</span>
+                  </Show>
+                }
+              >
+                <span class="gate-env">{t(`tasks.verify.cause.${r.cause}`)}</span>
               </Show>
             </summary>
             <Show when={r.note}>

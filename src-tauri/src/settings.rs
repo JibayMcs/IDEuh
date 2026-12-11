@@ -87,6 +87,42 @@ pub struct Claude {
     pub trust_projects: bool,
     /// Délai maximal (minutes) de la passation (bouton « Passation ») avant abandon.
     pub handoff_timeout_min: u32,
+    /// Fenêtre de contexte des conversations Claude, pour la jauge (voir context.rs).
+    pub context_window: ContextWindow,
+}
+
+/// Fenêtre de contexte des conversations Claude : déduite (`auto`), ou fixée à 200k ou 1M.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ContextWindow {
+    /// Déduite du transcript : suffixe `[1m]`, contexte déjà au-delà de 200k.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "200k")]
+    K200,
+    #[serde(rename = "1m")]
+    M1,
+}
+
+impl ContextWindow {
+    /// Fenêtre fixée par le réglage, en tokens ; `None` en automatique.
+    pub fn fixed(self) -> Option<i64> {
+        match self {
+            Self::Auto => None,
+            Self::K200 => Some(crate::context::WINDOW),
+            Self::M1 => Some(crate::context::WINDOW_1M),
+        }
+    }
+}
+
+impl std::fmt::Display for ContextWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::K200 => "200k",
+            Self::M1 => "1m",
+        })
+    }
 }
 
 /// Délai de passation par défaut (minutes).
@@ -109,6 +145,7 @@ impl Default for Claude {
             bypass_args: DEFAULT_BYPASS_ARGS.map(String::from).to_vec(),
             trust_projects: true,
             handoff_timeout_min: DEFAULT_HANDOFF_TIMEOUT_MIN,
+            context_window: ContextWindow::Auto,
         }
     }
 }
@@ -754,6 +791,9 @@ trust_projects = {trust_projects}
 # Délai maximal (minutes) de la passation (bouton « Passation ») avant abandon ; entre 1 et 120,
 # hors bornes ramené à la borne la plus proche
 handoff_timeout_min = {handoff_timeout_min}
+# Fenêtre de contexte des conversations pour la jauge : "auto" (déduite du transcript), "200k"
+# ou "1m". Un contexte plus grand que la fenêtre réglée est signalé.
+context_window = "{context_window}"
 
 [assistants]
 # Assistant de chaque rôle : "claude" (Claude Code), "codex" (Codex CLI) ou "local" (modèle
@@ -908,6 +948,7 @@ claude_enabled = {plugins_claude}
         bypass_args = list(&s.claude.bypass_args),
         trust_projects = s.claude.trust_projects,
         handoff_timeout_min = s.claude.handoff_timeout_min,
+        context_window = s.claude.context_window,
         as_conversations = s.assistants.conversations,
         as_tasks = s.assistants.tasks,
         as_planner = s.assistants.planner,
@@ -1251,6 +1292,18 @@ mod tests {
         assert_eq!(s.editor.font_size, 16);
         assert_eq!(s.editor.line_height, Editor::default().line_height);
         assert_eq!(s.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn context_window_preference_reads_auto_200k_1m() {
+        let (s, w) = parse_checked("[claude]\ncontext_window = \"1m\"\n").unwrap();
+        assert_eq!((s.claude.context_window, w.is_empty()), (ContextWindow::M1, true));
+        let (s, _) = parse_checked("[claude]\ncontext_window = \"200k\"\n").unwrap();
+        assert_eq!(s.claude.context_window, ContextWindow::K200);
+        let (s, _) = parse_checked("[claude]\n").unwrap();
+        assert_eq!(s.claude.context_window, ContextWindow::Auto);
+        assert_eq!(ContextWindow::M1.to_string(), "1m");
+        assert!(parse_checked("[claude]\ncontext_window = \"2m\"\n").is_err());
     }
 
     #[test]

@@ -181,6 +181,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `conversations.rs` : registre `.ideuh/conversations/` et lecture des transcripts Claude.
   - `tasks.rs` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
   - `gates.rs` : vérifications des tâches (détection, `.ideuh/gates.toml`, exécution bornée et annulable, rapport).
+  - `resources.rs` : ressources des gates partagées par toute la machine (verrous de fichiers, file d'attente, barrière exclusive).
   - `reviewer.rs` : relecture des tâches par un second Claude en lecture seule, sortie structurée.
   - `orchestrator.rs` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
   - `alerts.rs` : alertes de bureau (`tauri-plugin-notification`) selon les réglages et le focus.
@@ -264,6 +265,44 @@ Premier palier de l'orchestrateur : plusieurs Claude travaillent en même temps 
 - **Vérifications (gates)** : commandes déterministes lancées par IDEuh dans le worktree (`sh -c`, `CI=1`, délai par gate, sorties capturées). Détectées d'après le projet (script `check` de package.json, sinon `typecheck`, `lint`, `test` ; `cargo check` et `cargo test` ; `composer test` ou PHPUnit ; Gradle, Maven, Go, pytest), ajustables dans `.ideuh/gates.toml` (bouton ✓ de la barre Tâches, versionnable : le reste de `.ideuh/` est ignoré par son propre `.gitignore`).
 - **Réparation** : quand l'agent termine son tour, les gates tournent (sauf si le worktree n'a pas changé depuis la dernière vérification) ; en cas d'échec, le rapport est écrit dans le worktree (`.ideuh/reports/`, hors Git par le `.gitignore` de `.ideuh/`) et un message le signale à l'agent, qui corrige. Après 3 tentatives (`[tasks] max_attempts`), la main revient à l'utilisateur (⚑) : relancer, corriger soi-même ou abandonner. Réglages dans Préférences > Tâches (`[tasks]` : `auto_verify`, `auto_repair`, `max_attempts`, `parallel_gates`).
 - **Relecture** : un second Claude relit la tâche en lecture seule (`claude -p --tools Read,Grep,Glob --json-schema`, sans MCP ni réglages utilisateur, sans transcript) avec la consigne, le diff depuis la base, le résultat des gates et les règles du projet (`CLAUDE.md`, `AGENTS.md`). Revue structurée : résumé et points (bloquant, majeur, mineur) avec fichier et ligne, chacun ouvrant le fichier dans le worktree. Mode (`[tasks] review`) : `off`, `manual` (à la demande), `advisory` (après chaque vérification réussie, pour information, par défaut) ou `blocking` (les points bloquants ou majeurs repartent à l'agent, dans la limite des tentatives) ; modèle `review_model` (`sonnet` par défaut).
+
+### Ressources des gates
+
+Certaines vérifications ne supportent pas de tourner à deux (rendu GPU, mesure de performances, port fixe). `.ideuh/gates.toml` le déclare :
+
+```toml
+[resources.gpu]
+capacity = 1               # gates qui peuvent la tenir en même temps (1 par défaut)
+
+[[gate]]
+name = "clignotement"
+command = "./rendu.sh"
+resources = ["gpu"]        # attend que le GPU soit libre
+
+[[gate]]
+name = "performances"
+command = "./bench.sh"
+machine_exclusive = true   # seule sur la machine
+```
+
+- Les ressources sont partagées par **toute la machine** : tous les graphes, worktrees, projets et instances d'IDEuh de l'utilisateur. Sous Linux, verrous de fichiers dans `$XDG_RUNTIME_DIR/ideuh/resources/`, sinon `/run/user/<uid>/ideuh/resources/`, sinon `/tmp/ideuh-<uid>/resources/` (dossier 0700, refusé s'il n'appartient pas à l'utilisateur), quel que soit le cache de l'instance. Sous Windows, dans `ideuh\resources` du dossier de cache de l'utilisateur (`%LOCALAPPDATA%`) : une instance à cache isolé ne les partage alors pas. Ils tombent avec le processus d'IDEuh ; une gate qui lui survit garde pourtant ses ressources (voir plus bas, redémarrage).
+- Les gates sans ressource restent parallèles. Une gate `machine_exclusive` attend la fin de toutes les gates en cours et aucune nouvelle ne démarre avant la sienne. Les attentes sont servies dans l'ordre d'arrivée parmi les demandes qui se disputent la même ressource : une demande sans ressource commune n'attend pas une attente plus ancienne qui ne la concerne pas, sauf une gate `machine_exclusive` en attente, qui fait patienter toutes les demandes arrivées après elle (sinon elle n'obtiendrait jamais la machine).
+- L'attente s'affiche dans le journal et sur le nœud (« en attente de la ressource gpu ») et ne compte pas dans le `timeout` de la gate.
+- Une ressource n'est rendue qu'une fois l'arrêt de la gate confirmé : avec un scope systemd, quand son cgroup est lu vide ou que systemd dit l'unité terminée, sans limite de temps. Tant que ce n'est pas prouvé (survivant en état D, systemd injoignable, cgroup introuvable), elle reste prise et le journal du nœud le redit chaque minute (« ressource gpu toujours tenue : scope X non terminé, PID ... »), comme le rapport de la gate.
+- **Compromis 1, arrêt brutal d'IDEuh pendant une gate** (plantage, `kill -9`) : la gate continue de tourner dans son scope, mais ses verrous de ressources tombent avec IDEuh. Jusqu'au redémarrage, une autre instance d'IDEuh peut donc prendre la même ressource pendant que la gate orpheline l'utilise encore. Au redémarrage : le scope de chaque gate porte dans sa description les ressources qu'elle tient. Au démarrage, IDEuh arrête les scopes laissés par une instance disparue ; pour celui dont l'arrêt n'est pas confirmé, il reprend ces ressources (la machine comprise, en exclusif pour une gate `machine_exclusive`) et les garde jusqu'à la preuve de sa fin, avec un avis dans l'interface. Une gate lancée entre l'arrêt d'IDEuh et son redémarrage a pu les prendre : la reprise attend alors son tour, puis les garde. Sans scope, rien ne relie plus la gate à IDEuh : ses verrous tombent avec lui (compromis 2 ci-dessous).
+- **Compromis 2, repli sans scope systemd** (repli Linux, ou gate qui pose son propre `XDG_RUNTIME_DIR` ou `DBUS_SESSION_BUS_ADDRESS`, ce que son journal note) : la ressource est rendue dès que les processus connus de la gate ont disparu, sans preuve que tout l'arbre est fini. Un processus détaché hors de leur vue (`setsid` et environnement vidé) pourrait alors la garder ; le résultat le dit : « nettoyage partiel (sans scope systemd) ». Sous Windows, le Job Object contient tout l'arbre : la ressource est rendue quand il est vide.
+- Deux projets qui déclarent des capacités différentes pour le même nom : la plus petite s'applique tant que l'un de leurs titulaires tourne. Une ressource utilisée sans être déclarée a une capacité de 1.
+
+### Arrêt des gates
+
+Une gate qui dépasse son `timeout` (ou `idle_timeout`), ou qui est annulée, est arrêtée entièrement : tout son arbre de processus reçoit SIGTERM, puis SIGKILL après `kill_grace` secondes (10 par défaut). Un processus qui n'est pas dans l'arbre n'est jamais signalé.
+
+- Une annulation reçue entre deux gates est gardée : la gate suivante ne démarre pas.
+- **Linux avec systemd** (scope `ideuh-gate-…`, par défaut) : tout le scope de la gate est arrêté, y compris les processus qui se détachent (`timeout`, `setsid`, environnement vidé). Le nettoyage est **confirmé** seulement quand le cgroup du scope a été trouvé et lu vide (ou que systemd dit que le scope n'existe plus) ; sinon, y compris après une erreur de suivi du processus, il est « non confirmé ».
+- **Linux sans scope systemd** (systemd indisponible, ou gate qui pose son propre bus de session : repli noté dans son journal) : l'arbre est reconnu par le groupe, la session, le marqueur `IDEUH_GATE_RUN` et les descendants. Un processus qui se détache et perd ce marqueur (double fork avec `env -i`, par exemple) échappe à la gate : le journal dit alors « nettoyage partiel (sans scope systemd) », jamais « confirmé ». La ressource est rendue une fois les processus connus disparus.
+- **Windows** : un Job Object contient tout l'arbre, y compris les processus détachés ; le nettoyage est confirmé quand le job est vide. Pas de SIGTERM : un programme console n'a pas d'arrêt poli, la grâce ne s'applique pas.
+- **macOS et autres Unix sans `/proc`** : SIGTERM au groupe de processus, attente de `kill_grace` tant que le groupe existe, puis SIGKILL au groupe. Les processus ne sont pas listés : le nettoyage est dit « non vérifiable sur ce système ». Plateforme non ciblée.
+- Le serveur sccache, relancé avant une gate si besoin, est lancé hors de la gate et hors de tout Job Object de vérification, pour qu'un arrêt de gate ne le tue pas, avant qu'elle prenne ses ressources, et son démarrage est attendu 30 s au plus. Son survie sous Windows reste à confirmer sur une machine réelle.
 
 ## Orchestrateur
 

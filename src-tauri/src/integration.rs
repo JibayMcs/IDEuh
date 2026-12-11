@@ -434,8 +434,7 @@ fn process_item(
     .map_err(sql)?;
     if !results.iter().all(|r| r.passed) {
         let _ = git(&run_wt, &["reset", "--hard", &before], LOCAL_TIMEOUT);
-        let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
-        let msg = format!("gates en échec après fusion : {}", failed.join(", "));
+        let msg = format!("gates en échec après fusion : {}", gates::failed_summary(&results));
         set_item(db, run.id, task_id, ItemStatus::Failed, Some(&msg))?;
         return Ok(());
     }

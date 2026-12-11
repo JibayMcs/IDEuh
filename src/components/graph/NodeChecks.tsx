@@ -65,6 +65,16 @@ export default function NodeChecks(props: { graph: number; node: GraphNode }) {
         ? formatClock(nowSecs() - g.start / 1000)
         : t("orchestrator.checks.interrupted");
 
+  /** Processus de la gate (PID, scope ou groupe) et état de son nettoyage. */
+  const processTitle = (g: LiveGate) => {
+    if (g.pid === undefined) return undefined;
+    const where = g.scope
+      ? t("orchestrator.checks.scope", { pid: g.pid, scope: g.scope })
+      : t("orchestrator.checks.group", { pid: g.pid });
+    if (g.cleanupConfirmed === undefined) return where;
+    return `${where}\n${t(g.cleanupConfirmed ? "orchestrator.checks.cleaned" : "orchestrator.checks.notCleaned")}`;
+  };
+
   return (
     <div class="node-checks">
       <For each={phases()} fallback={<div class="tree-dim chat-empty">{t("orchestrator.checks.empty")}</div>}>
@@ -77,7 +87,10 @@ export default function NodeChecks(props: { graph: number; node: GraphNode }) {
             <For each={p.notes}>
               {(note) => (
                 <div class="checks-note" classList={{ warn: note.kind === "conflict" }}>
-                  {t(`orchestrator.checks.note.${note.kind}`)}
+                  {t(`orchestrator.checks.note.${note.kind}`, {
+                    gate: note.gate ?? "",
+                    resource: note.resource ?? "",
+                  })}
                   <Show when={note.detail}>
                     <pre>{note.detail}</pre>
                   </Show>
@@ -100,7 +113,12 @@ export default function NodeChecks(props: { graph: number; node: GraphNode }) {
                       </Show>
                     </span>
                     <span class="checks-name">{g.name}</span>
-                    <span class="checks-command tree-dim">{g.command}</span>
+                    <span class="checks-command tree-dim" title={processTitle(g)}>
+                      {g.command}
+                    </span>
+                    <Show when={g.cause && !["passed", "failed"].includes(g.cause)}>
+                      <span class="gate-env">{t(`tasks.verify.cause.${g.cause}`)}</span>
+                    </Show>
                     <Show when={g.code !== undefined && g.code !== null && !g.passed}>
                       <span class="tree-dim">{t("orchestrator.checks.code", { code: g.code! })}</span>
                     </Show>

@@ -83,6 +83,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             .map(|(i, c)| Gate::new(&format!("{label} {}", i + 1), c, ""))
             .collect()
     };
+    let mut waited = false;
     let results = {
         let lock = crate::integration::run_lock(&ctx.root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,18 +97,17 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             &gates,
             &vars,
             &ctx.settings.tasks,
-            &crate::process::Cancel::new(),
+            &cancel_with_graph(ctx),
             &base,
             Some(&live),
-            |g| ctx.activity(&node.id, format!("gate : {g}")),
+            |g| gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited),
         )?
     };
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
     if results.iter().any(|r| r.env_error) {
         return ctx.block_env(&node.id, &results);
     }
-    let failed: Vec<&str> = results.iter().filter(|r| !r.passed).map(|r| r.name.as_str()).collect();
-    if failed.is_empty() {
+    if results.iter().all(|r| r.passed) {
         ctx.set(&node.id, NodeState::Merged, None)
     } else {
         ctx.block(
@@ -120,10 +120,39 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
                 } else {
                     "Vérifications"
                 },
-                failed.join(", ")
+                crate::gates::failed_summary(&results)
             ),
         )
     }
+}
+
+/// Progression d'une vérification sur la carte du nœud. Une attente de ressource devient aussi
+/// son message, retiré quand la gate démarre.
+pub(super) fn gate_progress(ctx: &Ctx, node: &str, state: NodeState, progress: &str, waited: &mut bool) {
+    let waiting = crate::resources::is_waiting(progress);
+    if waiting {
+        ctx.activity(node, progress.to_string());
+    } else {
+        ctx.activity(node, format!("gate : {progress}"));
+    }
+    if (waiting || *waited)
+        && let Ok(db) = ctx.db()
+    {
+        // Seulement si le nœud est toujours dans cet état (pas annulé entre-temps).
+        let _ = db.execute(
+            "UPDATE graph_nodes SET message = ?1 WHERE graph_id = ?2 AND node_id = ?3 AND state = ?4",
+            params![waiting.then_some(progress), ctx.graph, node, state],
+        );
+        ctx.changed();
+    }
+    *waited = waiting;
+}
+
+/// Annulation d'une commande du run : elle ne reste pas à attendre une ressource quand le
+/// graphe est annulé.
+fn cancel_with_graph(ctx: &Ctx) -> crate::process::Cancel {
+    let runner = ctx.runner.clone();
+    crate::process::Cancel::abandoning_when(move || runner.cancelled.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// Relecture de tout le travail intégré (diff du run depuis sa base), en lecture seule.
@@ -438,30 +467,44 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
     crate::gates::live_phase(Some(&live), "shell");
     let (cwd, vars, _) = crate::integration::open_prepared(&ctx.root, &node.repo, &ctx.settings.tasks)?;
-    let lock = crate::integration::run_lock(&ctx.root);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let command = vars.expand(node.command.as_deref().unwrap_or_default());
     let gate = Gate::new(&node.title, &command, "");
     let gate = Gate {
         timeout: SHELL_TIMEOUT.as_secs(),
         ..gate
     };
+    let cancel = cancel_with_graph(ctx);
+    let mut waited = false;
+    // Ressources attendues avant le verrou du run : une gate qui les tient ailleurs (exclusive,
+    // d'un autre graphe) ne bloque pas les fusions et les autres nœuds de ce run pendant qu'elle
+    // tourne. Seule une gate qui les prend juste entre cette attente et `run_all` est encore
+    // attendue sous le verrou.
+    if !crate::gates::wait_resources(&gate, &cancel, |g| {
+        gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited)
+    })? {
+        return Err(Error::msg("annulé"));
+    }
+    let lock = crate::integration::run_lock(&ctx.root);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let results = crate::gates::run_all(
         &cwd,
         &[gate],
         &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
-        &crate::process::Cancel::new(),
+        &cancel,
         Some(&live),
-        |_| {},
+        |g| gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited),
     )?;
     let r = &results[0];
     if !r.passed {
         let tail: Vec<&str> = r.output.lines().rev().take(15).collect();
-        let msg = format!(
-            "La commande a échoué (code {}) :\n{}",
-            r.code.map_or("?".into(), |c| c.to_string()),
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
+        let what = match r.interruption() {
+            Some(why) => format!("La commande a été interrompue : {why}"),
+            None => format!(
+                "La commande a échoué (code {})",
+                r.code.map_or("?".into(), |c| c.to_string())
+            ),
+        };
+        let msg = format!("{what} :\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
         return ctx.block(&node.id, AlertKind::Error, &msg);
     }
     let lc = crate::git_cli::LOCAL_TIMEOUT;

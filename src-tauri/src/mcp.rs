@@ -172,9 +172,16 @@ Configuration du projet (project_config_get pour la lire, project_config_set pou
 avant de lancer un graphe) :
 - `.ideuh/gates.toml` : vérifications lancées dans le worktree de chaque tâche après le tour de \
 son agent, et sur le run. Tables `[[gate]]` : name, command (sh -c, avec CI=1), dir (sous-dossier, \
-vide = racine), timeout (secondes, 900), enabled, baseline (true : les échecs déjà présents sur \
+vide = racine), timeout (secondes, 900), idle_timeout (facultatif : secondes sans aucune \
+sortie avant arrêt), kill_grace (secondes entre SIGTERM et SIGKILL, 10), enabled, baseline (true : les échecs déjà présents sur \
 la base du run sont tolérés, seuls les nouveaux comptent), junit (rapport JUnit écrit par la \
-commande, relatif à dir, pour comparer test par test). Sans fichier, IDEuh les détecte \
+commande, relatif à dir, pour comparer test par test), resources (ressources de la machine que \
+la gate prend, ex. [\"gpu\"]) et machine_exclusive (true : aucune autre gate sur la machine pendant \
+celle-ci, pour une mesure de performances). Les ressources sont partagées par tous les graphes, \
+worktrees, projets et instances d'IDEuh : une gate attend les siennes (sans entamer son timeout). \
+Tables `[resources.<nom>]` : capacity (gates simultanées, 1 par défaut ; entre projets, la plus \
+petite s'applique). Déclare-les pour tout ce qui ne supporte pas deux exécutions à la fois (rendu \
+GPU, port fixe, appareil). Sans fichier, IDEuh les détecte \
 (package.json, Cargo.toml, composer.json, phpunit.xml…).
 - `.ideuh/worktree.toml`, table `[worktree]` : préparation d'un worktree neuf (qui n'a que les \
 fichiers suivis par Git) : setup (commande à la création : composer install, npm ci…), copy \
@@ -394,23 +401,30 @@ fn tools() -> Value {
         ),
         tool(
             "project_config_get",
-            "Configuration du projet pour les graphes : dépôts (champ repo des nœuds), gates retenues (déclarées dans .ideuh/gates.toml, sinon détectées), préparation des worktrees (.ideuh/worktree.toml), configurations d'exécution (.ideuh/run.toml), et assistants des préférences avec les échelles d'escalade (lecture seule).",
+            "Configuration du projet pour les graphes : dépôts (champ repo des nœuds), gates retenues (déclarées dans .ideuh/gates.toml, sinon détectées, avec resources et machine_exclusive) et ressources déclarées, préparation des worktrees (.ideuh/worktree.toml), configurations d'exécution (.ideuh/run.toml), et assistants des préférences avec les échelles d'escalade (lecture seule).",
             json!({}),
             &[],
         ),
         tool(
             "project_config_set",
-            "Écrit la configuration du projet : gates (remplace .ideuh/gates.toml) et/ou worktree (remplace .ideuh/worktree.toml). Renvoie la configuration obtenue.",
+            "Écrit la configuration du projet : gates et resources (remplacent ceux de .ideuh/gates.toml) et/ou worktree (remplace .ideuh/worktree.toml). Renvoie la configuration obtenue.",
             json!({
                 "gates": { "type": "array", "items": { "type": "object", "properties": {
                     "name": { "type": "string" },
                     "command": { "type": "string", "description": "Lancée par sh -c ; variables {worktree}, {slug}, {task_id}, {root}." },
                     "dir": { "type": "string", "description": "Sous-dossier du projet (vide = racine)." },
                     "timeout": { "type": "integer", "description": "Secondes (900 par défaut)." },
+                    "idle_timeout": { "type": "integer", "description": "Secondes sans aucune sortie avant arrêt (facultatif)." },
+                    "kill_grace": { "type": "integer", "description": "Secondes entre SIGTERM et SIGKILL à l'arrêt (10 par défaut)." },
                     "enabled": { "type": "boolean" },
                     "baseline": { "type": "boolean", "description": "Échecs déjà présents sur la base du run tolérés." },
-                    "junit": { "type": "string", "description": "Rapport JUnit écrit par la commande (relatif à dir)." }
+                    "junit": { "type": "string", "description": "Rapport JUnit écrit par la commande (relatif à dir)." },
+                    "resources": { "type": "array", "items": { "type": "string" }, "description": "Ressources de la machine prises pendant la gate (ex. gpu)." },
+                    "machine_exclusive": { "type": "boolean", "description": "Aucune autre gate sur la machine pendant celle-ci." }
                 }, "required": ["name", "command"] } },
+                "resources": { "type": "object", "description": "Ressources déclarées, par nom (remplace les tables [resources.*] ; absent : conservées).", "additionalProperties": { "type": "object", "properties": {
+                    "capacity": { "type": "integer", "description": "Gates simultanées sur la machine (1 par défaut)." }
+                } } },
                 "worktree": { "type": "object", "properties": {
                     "setup": { "type": "string" },
                     "copy": { "type": "array", "items": { "type": "string" } },
@@ -861,11 +875,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         }
         "project_config_get" => project_view(app, root),
         "project_config_set" => {
-            if let Some(g) = a.get("gates").filter(|g| !g.is_null()) {
-                let gates: Vec<crate::gates::Gate> =
-                    serde_json::from_value(g.clone()).map_err(|e| Error::msg(format!("gates : {e}")))?;
-                crate::gates::save(root, &gates)?;
-            }
+            set_gates(root, a)?;
             if let Some(w) = a.get("worktree").filter(|w| !w.is_null()) {
                 let config: crate::tasks::setup::WorktreeConfig =
                     serde_json::from_value(w.clone()).map_err(|e| Error::msg(format!("worktree : {e}")))?;
@@ -1344,6 +1354,40 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<Vec<String>> {
     Ok(warnings)
 }
 
+/// Écrit les gates et les ressources données à project_config_set ; ce qui est absent est
+/// conservé. Sans gates.toml, des ressources seules sont refusées : les écrire figerait les gates
+/// détectées dans le fichier.
+fn set_gates(root: &Path, a: &Value) -> Result<()> {
+    let given = |key: &str| a.get(key).filter(|v| !v.is_null()).cloned();
+    let invalid = |key: &str, e: serde_json::Error| Error::msg(format!("{key} : {e}"));
+    let (gates, resources) = (given("gates"), given("resources"));
+    if gates.is_none() && resources.is_none() {
+        return Ok(());
+    }
+    let gates: Option<Vec<crate::gates::Gate>> = gates
+        .map(|g| serde_json::from_value(g).map_err(|e| invalid("gates", e)))
+        .transpose()?;
+    let Some(resources) = resources else {
+        crate::gates::save(root, &gates.unwrap_or_default())?;
+        return Ok(());
+    };
+    let resources = serde_json::from_value(resources).map_err(|e| invalid("resources", e))?;
+    let gates = match gates {
+        Some(g) => g,
+        None => {
+            let current = crate::gates::load(root)?;
+            if !current.from_file {
+                return Err(Error::msg(
+                    "resources : pas de gates.toml, les gates du projet sont détectées ; donnez aussi `gates` pour les déclarer",
+                ));
+            }
+            current.gates
+        }
+    };
+    crate::gates::save_with(root, &gates, &resources)?;
+    Ok(())
+}
+
 /// Configuration du projet pour les graphes (project_config_get).
 /// Configuration du projet, avec les assistants et les échelles d'escalade des préférences
 /// (lecture seule : ce sont les réglages de l'utilisateur).
@@ -1370,10 +1414,10 @@ fn project_config(root: &Path) -> Result<Value> {
     let repos: Vec<Value> = crate::repos::discover(root)
         .into_iter()
         .map(|r| {
-            let gates = crate::gates::load(&crate::tasks::repo_dir(root, &r.id))
-                .map(|g| g.gates)
+            let (gates, resources) = crate::gates::load(&crate::tasks::repo_dir(root, &r.id))
+                .map(|g| (g.gates, g.resources))
                 .unwrap_or_default();
-            json!({ "repo": r.id, "branch": r.branch, "gates": gates })
+            json!({ "repo": r.id, "branch": r.branch, "gates": gates, "resources": resources })
         })
         .collect();
     Ok(json!({
@@ -1382,6 +1426,7 @@ fn project_config(root: &Path) -> Result<Value> {
             "path": gates.path,
             "declared": gates.from_file,
             "gates": gates.gates,
+            "resources": gates.resources,
         },
         "worktree": {
             "path": crate::tasks::setup::worktree_path(root),
@@ -1619,6 +1664,9 @@ mod tests {
         let before = project_config(&root).unwrap();
         assert_eq!(before["gates"]["declared"], false);
         assert_eq!(before["gates"]["gates"][0]["command"], "vendor/bin/phpunit");
+        // Ressources seules sans gates.toml : refusées, les gates restent détectées.
+        assert!(set_gates(&root, &json!({ "resources": { "gpu": { "capacity": 2 } } })).is_err());
+        assert!(!crate::gates::gates_path(&root).exists());
         let gate = crate::gates::Gate {
             baseline: true,
             junit: "junit.xml".into(),
@@ -1633,6 +1681,19 @@ mod tests {
         assert_eq!(after["gates"]["declared"], true);
         assert_eq!(after["gates"]["gates"][0]["baseline"], true);
         assert_eq!(after["gates"]["gates"][0]["junit"], "junit.xml");
+        assert_eq!(after["gates"]["gates"][0]["resources"], json!([]));
+        assert_eq!(after["gates"]["gates"][0]["machine_exclusive"], false);
+        // Ressources seules, puis gates seules : l'autre partie est conservée.
+        set_gates(&root, &json!({ "resources": { "gpu": { "capacity": 2 } } })).unwrap();
+        set_gates(
+            &root,
+            &json!({ "gates": [{ "name": "rendu", "command": "x", "resources": ["gpu"], "machine_exclusive": true }] }),
+        )
+        .unwrap();
+        let v = project_config(&root).unwrap();
+        assert_eq!(v["gates"]["resources"]["gpu"]["capacity"], 2);
+        assert_eq!(v["gates"]["gates"][0]["resources"], json!(["gpu"]));
+        assert_eq!(v["gates"]["gates"][0]["machine_exclusive"], true);
         crate::test_util::remove_dir(root);
     }
 
@@ -1864,6 +1925,9 @@ mod tests {
                 env_error: false,
                 failures: vec![],
                 note: None,
+                cause: Default::default(),
+                cleanup_confirmed: true,
+                process: None,
             };
             RunInfo {
                 repo: String::new(),

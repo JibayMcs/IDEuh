@@ -1,6 +1,8 @@
 import { createResource, createSignal, For, Show } from "solid-js";
-import { api, basename, dirname, type Conversation, type TouchedFile } from "../lib/api";
+import { api, basename, dirname, type Conversation, type ContextUsage, type TouchedFile } from "../lib/api";
 import { claudeStatus } from "../lib/claude";
+import { contextLevel, contextPercent } from "../lib/contextGauge";
+import { formatBytes, formatTokens } from "../lib/format";
 import { t } from "../lib/i18n";
 import { relativeTime } from "../lib/time";
 import { hideConversation, openClaude, renameConversation, visibleConversations } from "../lib/conversations";
@@ -8,7 +10,7 @@ import { state, tabId } from "../lib/store";
 import { openReview } from "../lib/tabs";
 import { ActivityDot } from "./ClaudePanel";
 import FileIcon from "./FileIcon";
-import { ChevronDown, ChevronRight, Circle, Close, GitBranch, Pencil } from "./Icon";
+import { ChevronDown, ChevronRight, Circle, Close, GitBranch, Pencil, TriangleAlert } from "./Icon";
 
 /** Fichiers modifiés par une conversation, rechargés quand son transcript avance. */
 export function useTouchedFiles(conv: () => Conversation | undefined) {
@@ -53,6 +55,32 @@ function ConversationFiles(props: { conv: Conversation }) {
         </For>
       </Show>
     </div>
+  );
+}
+
+/** Jauge du contexte au dernier tour : barre, nombre de tokens, avertissement puis alerte. */
+function ContextGauge(props: { usage: ContextUsage }) {
+  const level = () => contextLevel(props.usage);
+  const percent = () => contextPercent(props.usage);
+  const title = () => {
+    const base = t("claude.conversations.context", {
+      used: formatTokens(props.usage.tokens),
+      window: formatTokens(props.usage.window),
+    });
+    if (props.usage.overflow) return `${base} : ${t("claude.conversations.contextOverflow")}`;
+    const hint = level() === "alert" ? "claude.conversations.contextHintAlert" : "claude.conversations.contextHintWarn";
+    return level() === "ok" ? base : `${base} : ${t(hint)}`;
+  };
+  return (
+    <span class={`conv-gauge ${level()}`} title={title()}>
+      <span class="conv-gauge-bar">
+        <span class="conv-gauge-fill" style={{ width: `${percent()}%` }} />
+      </span>
+      <Show when={level() !== "ok"}>
+        <TriangleAlert size={11} />
+      </Show>
+      <span>{formatTokens(props.usage.tokens)}</span>
+    </span>
   );
 }
 
@@ -129,6 +157,12 @@ function ConversationRow(props: { conv: Conversation }) {
             <Show when={props.conv.branch}>
               <span class="conv-branch">
                 <GitBranch size={11} /> {props.conv.branch}
+              </span>
+            </Show>
+            <Show when={props.conv.context}>{(usage) => <ContextGauge usage={usage()} />}</Show>
+            <Show when={props.conv.diskBytes > 0}>
+              <span class="conv-weight" title={t("claude.conversations.weight")}>
+                {formatBytes(props.conv.diskBytes)}
               </span>
             </Show>
           </div>

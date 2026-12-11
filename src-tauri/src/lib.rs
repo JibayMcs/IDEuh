@@ -4,6 +4,7 @@ mod claude_cli;
 mod clipboard;
 mod codex_cli;
 mod codex_sessions;
+mod context;
 mod conversations;
 mod dap;
 mod dotnet;
@@ -30,6 +31,7 @@ mod process;
 mod project;
 mod pty;
 mod repos;
+mod resources;
 mod review;
 mod reviewer;
 mod run;
@@ -49,7 +51,7 @@ mod updater;
 mod watch;
 
 use tauri::webview::PageLoadEvent;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 
 /// Point d'entrée de `ideuh --hook` (voir hooks.rs).
 pub fn hook_relay() {
@@ -91,6 +93,7 @@ pub fn run() {
         .manage(index::IndexState::default())
         .manage(toolchain::Installing::default())
         .manage(conversations::TitleCache::default())
+        .manage(context::ContextCache::default())
         .setup(|app| {
             let settings = settings::init(app.handle());
             app.manage(settings);
@@ -99,6 +102,17 @@ pub fn run() {
             }
             // Linux X11 : un clic active la fenêtre inactive (voir focus.rs).
             focus::install();
+            // Gates laissées en cours par une instance d'IDEuh disparue (plantage).
+            // Celles dont l'arrêt n'est pas confirmé gardent leurs ressources, avis à l'appui.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                resources::recover_orphans(move |hold, held| {
+                    let _ = handle.emit(
+                        "gates:orphan",
+                        serde_json::json!({ "unit": hold.unit, "resources": hold.resources, "held": held }),
+                    );
+                })
+            });
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             tabs::create_window(app.handle())?;
             updater::spawn_checks(app.handle());
@@ -120,6 +134,7 @@ pub fn run() {
             project::project_open,
             repos::repo_list,
             updater::update_status,
+            resources::orphan_holds,
             updater::update_check,
             updater::update_install,
             tabs::tabs_list,

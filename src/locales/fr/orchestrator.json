@@ -421,6 +421,10 @@
   "checks": {
     "empty": "Aucune vérification pour l’instant : elles démarrent quand l’agent a fini son travail.",
     "interrupted": "interrompue",
+    "scope": "PID {pid}, scope {scope}",
+    "group": "PID {pid}, groupe de processus",
+    "cleaned": "Nettoyage confirmé",
+    "notCleaned": "Nettoyage non confirmé",
     "code": "code {code}",
     "phase": {
       "verify": "Vérifications",
@@ -431,6 +435,9 @@
       "shell": "Commande"
     },
     "note": {
+      "resource": "« {gate} » : en attente de la ressource {resource}…",
+      "machine": "« {gate} » : en attente de la machine entière (les autres vérifications doivent finir)…",
+      "barrier": "« {gate} » : en attente de la fin d’une vérification qui occupe toute la machine…",
       "waiting": "En attente d’une place dans la file des vérifications…",
       "conflict": "Conflit à la fusion dans la branche du run :"
     }

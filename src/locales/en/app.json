@@ -8,6 +8,8 @@
   "openFolder": "Open Folder",
   "newConversation": "New conversation",
   "settingsError": "Settings not applied: {error}",
+  "orphanGate": "Gate {unit} from a previous session is still stopping: resources {resources} kept until it ends",
+  "orphanGateUnknown": "Gate {unit} from a previous session is still stopping (unknown resources)",
   "welcome": {
     "tagline": "Editor + Git + terminal + Claude Code",
     "openFolder": "Open Folder",

@@ -421,6 +421,10 @@
   "checks": {
     "empty": "No checks yet: they start once the agent has finished its work.",
     "interrupted": "interrupted",
+    "scope": "PID {pid}, scope {scope}",
+    "group": "PID {pid}, process group",
+    "cleaned": "Cleanup confirmed",
+    "notCleaned": "Cleanup not confirmed",
     "code": "code {code}",
     "phase": {
       "verify": "Checks",
@@ -431,6 +435,9 @@
       "shell": "Command"
     },
     "note": {
+      "resource": "“{gate}”: waiting for resource {resource}…",
+      "machine": "“{gate}”: waiting for the whole machine (other checks must finish)…",
+      "barrier": "“{gate}”: waiting for a check that uses the whole machine to finish…",
       "waiting": "Waiting for a slot in the checks queue…",
       "conflict": "Merge conflict in the run branch:"
     }

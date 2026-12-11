@@ -18,10 +18,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
+use crate::context::{self, ContextCache, Turn};
 use crate::error::{Error, Result};
 use crate::guard;
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
+use crate::settings::ContextWindow;
 
 const INDEX: &str = "index.json";
 
@@ -103,6 +105,10 @@ pub struct Conversation {
     pub empty: bool,
     /// Claude ou Codex.
     pub engine: Executor,
+    /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
+    pub context: Option<context::ContextUsage>,
+    /// Poids sur le disque : transcript (ou journal) plus son dossier compagnon, en octets.
+    pub disk_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -446,9 +452,34 @@ impl TitleCache {
     }
 }
 
-fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
+/// Contexte et poids d'une conversation, d'après son transcript (Claude) ou son journal (Codex).
+/// Le dossier compagnon d'un transcript Claude (`<id>/`) porte les sous-agents et résultats d'outils.
+fn usage_of(engine: Executor, path: &Path, meta: &std::fs::Metadata, ctx: &ContextCache) -> (Option<Turn>, u64) {
+    match engine {
+        Executor::Claude => (
+            ctx.get(path, meta, context::claude_context),
+            ctx.disk_bytes(path, meta, Some(&path.with_extension(""))),
+        ),
+        _ => (
+            ctx.get(path, meta, crate::codex_sessions::context_of),
+            ctx.disk_bytes(path, meta, None),
+        ),
+    }
+}
+
+fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache, pref: ContextWindow) -> Result<Vec<Conversation>> {
+    list_in(root, claude_sessions_dir(root), cache, ctx, pref)
+}
+
+/// [`list`] avec les transcripts Claude lus dans `sessions_dir` (un dossier temporaire en test).
+fn list_in(
+    root: &Path,
+    sessions_dir: Option<PathBuf>,
+    cache: &TitleCache,
+    ctx: &ContextCache,
+    pref: ContextWindow,
+) -> Result<Vec<Conversation>> {
     let index = load_index(root)?;
-    let sessions_dir = claude_sessions_dir(root);
 
     // Transcripts présents sur disque : id -> métadonnées.
     let mut transcripts: HashMap<String, (PathBuf, std::fs::Metadata)> = HashMap::new();
@@ -466,6 +497,8 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
     }
 
     let mut out = Vec::new();
+    // Dernier tour de chaque conversation, dans l'ordre de `out` : résolu après l'apprentissage des fenêtres.
+    let mut turns: Vec<Option<Turn>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
     // Sessions de Codex du projet (journaux de ~/.codex), et celles déjà rattachées.
@@ -491,9 +524,13 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             _ => entry.codex_id.as_ref().and_then(|c| codex_journals.get(c)),
         };
         let derived = transcript.and_then(|(p, m)| cache.title(entry.engine, p, m));
+        let (context, disk_bytes) = transcript
+            .map(|(p, m)| usage_of(entry.engine, p, m, ctx))
+            .unwrap_or((None, 0));
         let modified = transcript
             .and_then(|(_, m)| m.modified().ok())
             .map(DateTime::<Utc>::from);
+        turns.push(context);
         out.push(Conversation {
             id: entry.id.clone(),
             title: entry
@@ -512,6 +549,8 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             tracked: true,
             empty: transcript.is_none() && entry.title.is_none(),
             engine: entry.engine,
+            context: None,
+            disk_bytes,
         });
     }
 
@@ -523,10 +562,12 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
         let Some(title) = cache.title(Executor::Codex, path, meta) else {
             continue;
         };
+        let (context, disk_bytes) = usage_of(Executor::Codex, path, meta, ctx);
         let modified = meta
             .modified()
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(|_| Utc::now());
+        turns.push(context);
         out.push(Conversation {
             id: id.clone(),
             title,
@@ -541,6 +582,8 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             tracked: false,
             empty: false,
             engine: Executor::Codex,
+            context: None,
+            disk_bytes,
         });
     }
 
@@ -553,11 +596,13 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
             continue;
         };
+        let (context, disk_bytes) = usage_of(Executor::Claude, path, meta, ctx);
         let modified = meta
             .modified()
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(|_| Utc::now());
         let created = meta.created().map(DateTime::<Utc>::from).unwrap_or(modified);
+        turns.push(context);
         out.push(Conversation {
             id: id.clone(),
             title,
@@ -568,8 +613,23 @@ fn list(root: &Path, cache: &TitleCache) -> Result<Vec<Conversation>> {
             tracked: false,
             empty: false,
             engine: Executor::Claude,
+            context: None,
+            disk_bytes,
         });
     }
+
+    // Fenêtres : les modèles dont un contexte a dépassé 200k sont appris avant de résoudre les autres.
+    ctx.learn(turns.iter().flatten());
+    for (c, turn) in out.iter_mut().zip(&turns) {
+        c.context = turn.as_ref().map(|t| ctx.usage(t, pref));
+    }
+    // Transcripts et journaux disparus : leurs contextes et poids ne sont plus gardés.
+    let live: std::collections::HashSet<PathBuf> = transcripts
+        .values()
+        .map(|(p, _)| p.clone())
+        .chain(codex_journals.values().map(|(p, _)| p.clone()))
+        .collect();
+    ctx.retain(root, live);
 
     out.sort_by_key(|c| std::cmp::Reverse(c.last_activity));
     Ok(out)
@@ -584,8 +644,11 @@ pub async fn conversations_list(
     root: String,
     app: AppHandle,
     cache: State<'_, TitleCache>,
+    ctx: State<'_, ContextCache>,
+    settings: State<'_, crate::settings::SettingsState>,
 ) -> Result<Vec<Conversation>> {
-    list(&guard::check(&app, &root)?, &cache)
+    let pref = settings.get().claude.context_window;
+    list(&guard::check(&app, &root)?, &cache, &ctx, pref)
 }
 
 #[tauri::command]
@@ -851,6 +914,85 @@ mod tests {
         assert!(!crate::tasks::conversations_dir(&tmp).join(INDEX).exists());
         let text = std::fs::read_to_string(old.join(INDEX)).unwrap();
         assert!(text.contains(r#""title": "b""#), "{text}");
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Jauge de bout en bout : chaque contexte reste sur sa conversation, les fenêtres apprises
+    /// d'une conversation servent aux autres du même modèle, une conversation sans transcript n'a
+    /// ni contexte ni poids, et deux projets partagent le cache sans se gêner.
+    #[test]
+    fn list_puts_each_context_on_its_conversation() {
+        let answer = |model: &str, tokens: i64| {
+            format!(
+                r#"{{"type":"assistant","message":{{"model":"{model}","usage":{{"input_tokens":{tokens},"output_tokens":0}}}}}}"#
+            )
+        };
+        let prompt = |text: &str| format!(r#"{{"type":"last-prompt","lastPrompt":"{text}"}}"#);
+        let write = |dir: &Path, id: &str, lines: &[String]| {
+            std::fs::write(dir.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+        };
+        let tmp = std::env::temp_dir().join(format!("ideuh-list-{}", uuid::Uuid::new_v4()));
+        let (root_a, root_b) = (tmp.join("a"), tmp.join("b"));
+        let (dir_a, dir_b) = (tmp.join("sessions-a"), tmp.join("sessions-b"));
+        for d in [&root_a, &root_b, &dir_a, &dir_b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Projet A : « suivie » (transcript et dossier compagnon), « vide » (sans transcript),
+        // « cachée », et une session lancée hors de l'IDE qui a dépassé 200k avec le même modèle.
+        update_index(&root_a, |index| {
+            for (id, title, hidden) in [
+                ("suivie", "Suivie", false),
+                ("vide", "Vide", false),
+                ("cachee", "Cachée", true),
+            ] {
+                let mut e = IndexEntry::new(id.into());
+                e.title = Some(title.into());
+                e.hidden = hidden;
+                index.sessions.push(e);
+            }
+            Ok(())
+        })
+        .unwrap();
+        write(&dir_a, "suivie", &[prompt("Suivie"), answer("claude-x", 50_000)]);
+        std::fs::create_dir_all(dir_a.join("suivie")).unwrap();
+        std::fs::write(dir_a.join("suivie/outil.txt"), [0u8; 100]).unwrap();
+        write(&dir_a, "cachee", &[prompt("Cachée"), answer("claude-x", 1_000)]);
+        write(&dir_a, "externe", &[prompt("Externe"), answer("claude-x", 250_000)]);
+        // Projet B : une session externe d'un autre modèle, en 200k.
+        write(&dir_b, "autre", &[prompt("Autre"), answer("claude-y", 1_000)]);
+
+        let (titles, ctx) = (TitleCache::default(), ContextCache::default());
+        let list_a = || list_in(&root_a, Some(dir_a.clone()), &titles, &ctx, ContextWindow::Auto).unwrap();
+        let list_b = || list_in(&root_b, Some(dir_b.clone()), &titles, &ctx, ContextWindow::Auto).unwrap();
+        fn find<'a>(list: &'a [Conversation], id: &str) -> Option<&'a Conversation> {
+            list.iter().find(|c| c.id == id)
+        }
+        let gauge = |c: &Conversation| c.context.as_ref().map(|u| (u.tokens, u.window));
+
+        let check_a = |list: &[Conversation]| {
+            assert_eq!(list.len(), 3, "{list:?}");
+            assert!(find(list, "cachee").is_none());
+            let suivie = find(list, "suivie").unwrap();
+            assert!(suivie.has_transcript && suivie.tracked);
+            // Appris de « externe », listée après elle : 1M.
+            assert_eq!(gauge(suivie), Some((50_000, context::WINDOW_1M)));
+            let len = std::fs::metadata(dir_a.join("suivie.jsonl")).unwrap().len();
+            assert_eq!(suivie.disk_bytes, len + 100);
+            let vide = find(list, "vide").unwrap();
+            assert!(!vide.has_transcript);
+            assert_eq!((gauge(vide), vide.disk_bytes), (None, 0));
+            let externe = find(list, "externe").unwrap();
+            assert!(!externe.tracked);
+            assert_eq!(externe.title, "Externe");
+            assert_eq!(gauge(externe), Some((250_000, context::WINDOW_1M)));
+        };
+        check_a(&list_a());
+        let b = list_b();
+        assert_eq!(b.len(), 1);
+        assert_eq!(gauge(&b[0]), Some((1_000, context::WINDOW)));
+        // Le listage de B n'a rien oublié de A, ni l'inverse.
+        check_a(&list_a());
+        assert_eq!(gauge(&list_b()[0]), Some((1_000, context::WINDOW)));
         crate::test_util::remove_dir(tmp);
     }
 }

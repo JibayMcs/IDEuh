@@ -29,7 +29,12 @@
     "external": "(session lancée hors d'IDEuh)",
     "filesTitle": "Fichiers modifiés par cette conversation",
     "hide": "Masquer (le transcript Claude est conservé)",
-    "toggle": "Historique des conversations ({count})"
+    "toggle": "Historique des conversations ({count})",
+    "context": "{used} / {window} tokens de contexte",
+    "contextHintWarn": "pensez à la passation avant le compactage automatique",
+    "contextHintAlert": "compactage automatique imminent : faites la passation",
+    "contextOverflow": "contexte plus grand que la fenêtre réglée : voir Préférences > Claude > Fenêtre de contexte",
+    "weight": "Poids sur le disque : transcript, sous-agents et résultats d'outils"
   },
   "preview": {
     "empty": "Pas encore de message dans cette conversation.",

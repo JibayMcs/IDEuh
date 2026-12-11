@@ -5,7 +5,7 @@ import { createEffect, createRoot } from "solid-js";
 import { produce, reconcile } from "solid-js/store";
 import { listen } from "./events";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, dirname, type FsChanged } from "./api";
+import { api, dirname, type FsChanged, type OrphanHold } from "./api";
 import { closeProjectWebPages, projectWebPages, restoreProjectWebPages, webIdOf, webPage } from "./browser";
 import type { SavedWebPage } from "./webPages";
 import { refreshConversations } from "./conversations";
@@ -231,3 +231,22 @@ listen<FsChanged>("fs:changed", ({ payload }) => {
 });
 
 listen<string>("settings:error", ({ payload }) => notify(t("app.settingsError", { error: payload })));
+
+// Gate d'une instance disparue dont l'arrêt n'est pas confirmé : ses ressources restent tenues.
+const orphansSeen = new Set<string>();
+function orphanNotice(hold: OrphanHold) {
+  if (!isMainWindow || orphansSeen.has(hold.unit)) return;
+  orphansSeen.add(hold.unit);
+  notify(
+    hold.resources
+      ? t("app.orphanGate", { unit: hold.unit, resources: hold.resources })
+      : t("app.orphanGateUnknown", { unit: hold.unit }),
+  );
+}
+listen<OrphanHold & { held: boolean }>("gates:orphan", ({ payload }) => {
+  if (payload.held) orphanNotice(payload);
+});
+void api
+  .orphanHolds()
+  .then((holds) => holds.forEach(orphanNotice))
+  .catch(() => {});

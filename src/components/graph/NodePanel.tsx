@@ -16,6 +16,7 @@ import {
 import LoadMore, { MEDIA_PAGE } from "./LoadMore";
 import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
 import MediaThumb from "./MediaThumb";
+import { translateWait } from "../../lib/waiting";
 import { graphs, nodeAction, nodeActivity, stopAgent, takeOverAgent } from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
 import { askMainWindow } from "../../lib/nodeWindow";
@@ -258,7 +259,7 @@ export default function NodePanel(props: {
       </Show>
       <Show when={n().message}>
         <div class="np-message" classList={{ clamp: !full() }}>
-          {n().message}
+          {translateWait(n().message!)}
         </div>
       </Show>
 

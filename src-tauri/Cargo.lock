@@ -2143,6 +2143,7 @@ dependencies = [
  "tree-sitter-typescript",
  "uds_windows",
  "uuid",
+ "windows-sys 0.61.2",
  "zip 8.6.0",
 ]
 

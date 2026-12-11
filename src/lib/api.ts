@@ -123,6 +123,18 @@ export interface Conversation {
   empty: boolean;
   /** Assistant de la conversation. */
   engine: Executor;
+  /** Contexte au dernier tour (null si le transcript ne le donne pas). */
+  context: ContextUsage | null;
+  /** Poids sur le disque : transcript plus dossier compagnon, en octets. */
+  diskBytes: number;
+}
+
+/** Taille du contexte au dernier tour, par rapport à la fenêtre du modèle. */
+export interface ContextUsage {
+  tokens: number;
+  window: number;
+  /** Le contexte dépasse la fenêtre : celle-ci est mal déduite (réglage dans Préférences). */
+  overflow: boolean;
 }
 
 export interface TouchedFile {
@@ -571,11 +583,21 @@ export interface Gate {
   command: string;
   dir: string;
   timeout: number;
+  /** Secondes sans aucune sortie avant arrêt. */
+  idle_timeout?: number;
+  /** Secondes entre SIGTERM et SIGKILL (10 par défaut). */
+  kill_grace?: number;
   enabled: boolean;
+  /** Ressources de la machine prises pendant la gate. */
+  resources?: string[];
+  /** Aucune autre gate sur la machine pendant celle-ci. */
+  machine_exclusive?: boolean;
 }
 
 export interface GatesConfig {
   gates: Gate[];
+  /** Tables `[resources.<nom>]`. */
+  resources: Record<string, { capacity: number }>;
   path: string;
   /** `.ideuh/gates.toml` existe ; sinon gates détectées. */
   fromFile: boolean;
@@ -629,6 +651,18 @@ export interface SystemStats {
   ideuh: IdeuhSpace | null;
 }
 
+/** Pourquoi une gate s'est arrêtée (src-tauri/src/gates.rs : GateCause). */
+export type GateCause = "passed" | "failed" | "timeout" | "idle" | "cancelled" | "crash" | "cleanup_failed";
+
+export interface GateProcess {
+  pid: number;
+  /** Scope systemd ; absent : groupe de processus `pid`. */
+  scope?: string;
+  /** Millisecondes Unix. */
+  startedAt: number;
+  endedAt: number;
+}
+
 export interface GateResult {
   name: string;
   command: string;
@@ -642,6 +676,11 @@ export interface GateResult {
   failures?: string[];
   /** Échecs tolérés (déjà présents sur la base du run), ou nouveaux échecs. */
   note?: string | null;
+  /** Absente des vérifications enregistrées par une version antérieure. */
+  cause?: GateCause;
+  /** Plus aucun processus de la gate n'est vivant. */
+  cleanupConfirmed?: boolean;
+  process?: GateProcess;
 }
 
 export interface VerifyOutcome {
@@ -739,9 +778,16 @@ export interface UpdateInfo {
   date: string | null;
 }
 
+/** Scope d'une gate laissé par une instance disparue, arrêt non confirmé : ressources gardées. */
+export interface OrphanHold {
+  unit: string;
+  resources: string;
+}
+
 export const api = {
   monospaceFonts: () => invoke<string[]>("monospace_fonts"),
   updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  orphanHolds: () => invoke<OrphanHold[]>("orphan_holds"),
   updateCheck: () => invoke<UpdateInfo | null>("update_check"),
   updateInstall: (onProgress: (p: { received: number; total: number | null }) => void) => {
     const channel = new Channel<{ received: number; total: number | null }>();

@@ -29,7 +29,12 @@
     "external": "(session started outside IDEuh)",
     "filesTitle": "Files modified by this conversation",
     "hide": "Hide (the Claude transcript is kept)",
-    "toggle": "Conversation history ({count})"
+    "toggle": "Conversation history ({count})",
+    "context": "{used} / {window} context tokens",
+    "contextHintWarn": "consider a handoff before the automatic compaction",
+    "contextHintAlert": "automatic compaction is imminent: hand off now",
+    "contextOverflow": "context larger than the window set: see Preferences > Claude > Context window",
+    "weight": "Disk usage: transcript, subagents and tool results"
   },
   "preview": {
     "empty": "No message in this conversation yet.",
