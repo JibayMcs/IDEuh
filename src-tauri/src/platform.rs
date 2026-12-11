@@ -541,7 +541,16 @@ mod tree {
         reaped: bool,
         /// Programme interrogé sur les scopes (systemctl ; un programme en échec en test).
         systemctl: &'static str,
+        /// Prochaine interrogation de systemd permise et écart courant : un scope dont l'état
+        /// reste inconnu (garde d'une ressource) n'est pas redemandé à chaque tour.
+        next_query: Option<Instant>,
+        query_gap: Duration,
     }
+
+    /// Écart entre deux interrogations de systemd sur un scope à l'état inconnu, doublé à chaque
+    /// arrêt non prouvé jusqu'au maximum.
+    const QUERY_GAP_FIRST: Duration = Duration::from_millis(500);
+    const QUERY_GAP_MAX: Duration = Duration::from_secs(10);
 
     impl ProcessTree {
         pub fn new(pid: u32, unit: Option<String>, marker: String) -> Self {
@@ -554,6 +563,8 @@ mod tree {
                 known: HashMap::new(),
                 reaped: false,
                 systemctl: "systemctl",
+                next_query: None,
+                query_gap: Duration::ZERO,
             }
         }
 
@@ -581,6 +592,8 @@ mod tree {
                 known: HashMap::new(),
                 reaped: false,
                 systemctl,
+                next_query: None,
+                query_gap: Duration::ZERO,
             }
         }
 
@@ -603,11 +616,15 @@ mod tree {
                 .map(|p| PathBuf::from(format!("{CGROUP_ROOT}{p}")));
         }
 
-        /// État du scope selon systemd.
+        /// État du scope selon systemd ; inconnu sans le demander avant l'heure permise (voir
+        /// [`Self::stop`]).
         fn query_scope(&self) -> ScopeState {
             let Some(unit) = &self.unit else {
                 return ScopeState::Unknown;
             };
+            if self.next_query.is_some_and(|at| Instant::now() < at) {
+                return ScopeState::Unknown;
+            }
             let show = super::systemctl_with(
                 self.systemctl,
                 &[
@@ -713,6 +730,15 @@ mod tree {
             }
             let confirmed =
                 alive.is_empty() && self.unit.is_some() && (gone || self.cgroup.as_deref().is_some_and(cgroup_empty));
+            // Scope toujours inconnu : les arrêts suivants (surveillance d'une ressource gardée,
+            // toutes les 500 ms) ne relancent systemctl qu'à intervalle croissant, jusqu'à 10 s.
+            if !confirmed && !gone && self.cgroup.is_none() && self.unit.is_some() {
+                let now = Instant::now();
+                if self.next_query.is_none_or(|at| now >= at) {
+                    self.query_gap = (self.query_gap * 2).clamp(QUERY_GAP_FIRST, QUERY_GAP_MAX);
+                    self.next_query = Some(now + self.query_gap);
+                }
+            }
             Cleanup {
                 survivors: alive
                     .into_iter()
@@ -1613,6 +1639,44 @@ mod tests {
             )),
             ScopeState::Cgroup("/sys/fs/cgroup/u/ideuh-gate-1-a.scope".into())
         );
+    }
+
+    /// Scope à l'état inconnu (garde d'une ressource) : systemctl n'est pas relancé à chaque
+    /// arrêt, mais à intervalle croissant ; le premier arrêt l'interroge comme avant.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unknown_scope_is_queried_less_and_less() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("ideuh-systemctl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = dir.join("appels");
+        let program = dir.join("systemctl");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", calls.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Un fork d'un autre test peut garder le fichier ouvert un instant (ETXTBSY).
+        while Command::new(&program).status().is_err() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_file(&calls).ok();
+        let count = || std::fs::read_to_string(&calls).map_or(0, |t| t.lines().count());
+        let program: &'static str = Box::leak(program.to_string_lossy().into_owned().into_boxed_str());
+        let mut tree = ProcessTree::of_scope("ideuh-gate-0-inconnu.scope".into(), program);
+        assert!(!tree.stop(Duration::ZERO).confirmed);
+        assert_eq!(count(), 2, "premier arrêt : cgroup puis état du scope");
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(2500) {
+            assert!(!tree.stop(Duration::ZERO).confirmed);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Sans espacement, une cinquantaine d'appels ; avec, quelques-uns (0,5 s, 1,5 s…).
+        let n = count();
+        assert!((4..=8).contains(&n), "{n} appels à systemctl");
+        crate::test_util::remove_dir(dir);
     }
 
     /// Un scope dont le propriétaire est mort est arrêté, celui d'une instance vivante reste.
