@@ -4,13 +4,23 @@
 //! Le contexte d'un tour est ce que le modèle a lu à ce tour : on prend donc le DERNIER message
 //! de l'assistant qui porte un usage, et non le cumul de la conversation. Un `/compact` n'est
 //! pris en compte qu'une fois la réponse suivante écrite : tant qu'il n'y en a pas, rien n'est
-//! affiché plutôt qu'une taille périmée d'avant la compaction.
+//! affiché plutôt qu'une taille périmée d'avant la compaction. Codex n'écrit pas de marqueur de
+//! compaction dans son journal : après une compaction, sa taille peut rester périmée jusqu'à
+//! son tour suivant (son dernier `token_count` la donne, sans la corriger).
+//!
+//! La fenêtre d'un transcript Claude n'est pas toujours écrite dans son identifiant de modèle
+//! (`[1m]` ou `-1m` seulement pour le contexte étendu). Sans suffixe, elle est déduite : 1M si le
+//! contexte a déjà dépassé 200k dans ce transcript ou dans un autre transcript du même modèle
+//! (mémorisé par le cache), 200k sinon. Le réglage « Fenêtre de contexte » de Préférences la
+//! remplace (auto, 200k, 1M). Un contexte plus grand que sa fenêtre est signalé (`overflow`).
 //!
 //! Les transcripts peuvent peser des dizaines de Mo : on ne lit que leur fin, et le résultat est
 //! mis en cache par (chemin, date de modification, taille) pour ne pas relire le fichier à
-//! chaque rafraîchissement de la liste.
+//! chaque rafraîchissement de la liste. Le poids du dossier compagnon d'un transcript suit la
+//! même clé : une écriture dans un sous-dossier, sans écriture dans le transcript, n'est vue qu'à
+//! la prochaine écriture du transcript.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -19,6 +29,8 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::settings::ContextWindow;
 
 /// Fenêtre de contexte standard d'un modèle, en tokens.
 pub const WINDOW: i64 = 200_000;
@@ -33,7 +45,7 @@ const FIRST_CHUNK: u64 = 256 * 1024;
 /// Au-delà, on renonce : un fichier sans aucun usage dans ses 32 derniers Mo n'en aura pas.
 const MAX_CHUNK: u64 = 32 * 1024 * 1024;
 
-/// Contexte d'une conversation au dernier tour.
+/// Contexte d'une conversation au dernier tour, avec sa fenêtre.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
@@ -41,17 +53,36 @@ pub struct ContextUsage {
     pub tokens: i64,
     /// Fenêtre de contexte du modèle, en tokens.
     pub window: i64,
+    /// Le contexte dépasse la fenêtre : la fenêtre est mal déduite (voir Préférences).
+    pub overflow: bool,
 }
 
-/// Fenêtre de contexte d'un modèle Claude : 1M pour un identifiant suffixé `[1m]` (ou `-1m`),
-/// 200k sinon.
-pub fn claude_window(model: &str) -> i64 {
+/// Dernier tour d'un transcript ou d'un journal, avant le choix de la fenêtre.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    pub tokens: i64,
+    /// Identifiant du modèle qui a produit le tour (vide pour Codex).
+    pub model: String,
+    /// Fenêtre que la source donne elle-même (Codex) : elle ne dépend pas du réglage.
+    pub window: Option<i64>,
+    /// Identifiant suffixé `[1m]` (ou `-1m`) : contexte étendu annoncé par le modèle.
+    pub long: bool,
+}
+
+/// Identifiant de modèle sans son suffixe de contexte étendu, en minuscules.
+pub fn base_model(model: &str) -> String {
     let m = model.to_ascii_lowercase();
-    if LONG_CONTEXT_SUFFIXES.iter().any(|s| m.ends_with(s)) {
-        WINDOW_1M
-    } else {
-        WINDOW
-    }
+    LONG_CONTEXT_SUFFIXES
+        .iter()
+        .find_map(|s| m.strip_suffix(s))
+        .unwrap_or(&m)
+        .to_string()
+}
+
+/// L'identifiant annonce-t-il le contexte étendu ?
+pub fn long_context(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    LONG_CONTEXT_SUFFIXES.iter().any(|s| m.ends_with(s))
 }
 
 /// Tokens d'un message de l'assistant : entrée, écriture et lecture du cache, sortie.
@@ -68,14 +99,14 @@ pub fn claude_tokens(usage: &Value) -> i64 {
 }
 
 /// Contexte d'un transcript Claude : dernier message de l'assistant avec usage.
-pub fn claude_context(path: &Path) -> Option<ContextUsage> {
+pub fn claude_context(path: &Path) -> Option<Turn> {
     scan_tail(path, claude_step)
 }
 
 /// Une ligne du transcript Claude, lue de la fin vers le début. `Some(None)` arrête la recherche
 /// (compaction rencontrée avant toute réponse : le contexte est à nouveau à mesurer), `None`
 /// passe à la ligne précédente.
-fn claude_step(line: &str) -> Option<Option<ContextUsage>> {
+fn claude_step(line: &str) -> Option<Option<Turn>> {
     if line.contains("\"subtype\":\"compact_boundary\"") {
         return Some(None);
     }
@@ -93,9 +124,11 @@ fn claude_step(line: &str) -> Option<Option<ContextUsage>> {
         return None;
     }
     let model = msg["model"].as_str().unwrap_or_default();
-    Some(Some(ContextUsage {
+    Some(Some(Turn {
         tokens,
-        window: claude_window(model),
+        model: model.to_string(),
+        window: None,
+        long: long_context(model),
     }))
 }
 
@@ -142,34 +175,98 @@ pub fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
-/// Contexte mis en cache, avec la (mtime, taille) du fichier au moment de la lecture.
-type Cached = (SystemTime, u64, Option<ContextUsage>);
+/// Valeur mise en cache, avec la (mtime, taille) du fichier au moment de la lecture.
+type Cached<T> = (SystemTime, u64, T);
 
-/// Cache des contextes, invalidé quand le fichier change.
+/// Caches de la jauge : contexte des transcripts, poids sur le disque, et modèles dont un
+/// contexte a dépassé 200k (leurs transcripts sans suffixe sont en 1M).
 #[derive(Default)]
-pub struct ContextCache(Mutex<HashMap<PathBuf, Cached>>);
+pub struct ContextCache {
+    turns: Mutex<HashMap<PathBuf, Cached<Option<Turn>>>>,
+    weights: Mutex<HashMap<PathBuf, Cached<u64>>>,
+    large: Mutex<HashSet<String>>,
+}
 
 impl ContextCache {
     /// Contexte du fichier : la valeur en cache si le fichier n'a pas bougé, sinon `read`
-    /// (dont le résultat est alors mis en cache).
-    pub fn get(
-        &self,
-        path: &Path,
-        meta: &Metadata,
-        read: impl FnOnce(&Path) -> Option<ContextUsage>,
-    ) -> Option<ContextUsage> {
+    /// (dont le résultat est alors mis en cache). Un contexte observé au-delà de 200k apprend
+    /// le modèle.
+    pub fn get(&self, path: &Path, meta: &Metadata, read: impl FnOnce(&Path) -> Option<Turn>) -> Option<Turn> {
         let (Ok(mtime), len) = (meta.modified(), meta.len()) else {
             return read(path);
         };
-        if let Some((m, l, v)) = self.0.lock().unwrap().get(path)
+        if let Some((m, l, v)) = self.turns.lock().unwrap().get(path)
             && *m == mtime
             && *l == len
         {
-            return *v;
+            return v.clone();
         }
         let value = read(path);
-        self.0.lock().unwrap().insert(path.to_path_buf(), (mtime, len, value));
+        if let Some(turn) = value.as_ref().filter(|t| t.window.is_none() && t.tokens > WINDOW) {
+            self.large.lock().unwrap().insert(base_model(&turn.model));
+        }
+        self.turns
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf(), (mtime, len, value.clone()));
         value
+    }
+
+    /// Poids sur le disque d'une conversation : le transcript et son dossier compagnon, mis en
+    /// cache sur la clé du transcript (mtime, taille).
+    pub fn disk_bytes(&self, path: &Path, meta: &Metadata, companion: Option<&Path>) -> u64 {
+        let key = meta.modified().ok().map(|m| (m, meta.len()));
+        if let Some((mtime, len)) = key
+            && let Some((m, l, bytes)) = self.weights.lock().unwrap().get(path)
+            && *m == mtime
+            && *l == len
+        {
+            return *bytes;
+        }
+        let bytes = meta.len() + companion.map_or(0, dir_size);
+        if let Some((mtime, len)) = key {
+            self.weights
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), (mtime, len, bytes));
+        }
+        bytes
+    }
+
+    /// Mémorise les modèles dont un contexte a dépassé 200k, parmi `turns`.
+    pub fn learn<'a>(&self, turns: impl IntoIterator<Item = &'a Turn>) {
+        let mut large = self.large.lock().unwrap();
+        for t in turns.into_iter().filter(|t| t.window.is_none() && t.tokens > WINDOW) {
+            large.insert(base_model(&t.model));
+        }
+    }
+
+    /// Fenêtre et dépassement d'un contexte, selon le réglage : la fenêtre que donne la source
+    /// (Codex) prime ; sinon le réglage, et en automatique 1M si le modèle l'annonce, si ce
+    /// contexte a dépassé 200k, ou si un autre contexte du même modèle l'a dépassé.
+    pub fn usage(&self, turn: &Turn, pref: ContextWindow) -> ContextUsage {
+        let window = turn.window.unwrap_or_else(|| match pref.fixed() {
+            Some(fixed) => fixed,
+            None => {
+                let known = turn.long || self.large.lock().unwrap().contains(&base_model(&turn.model));
+                if known || turn.tokens > WINDOW {
+                    WINDOW_1M
+                } else {
+                    WINDOW
+                }
+            }
+        });
+        ContextUsage {
+            tokens: turn.tokens,
+            window,
+            overflow: turn.tokens > window,
+        }
+    }
+
+    /// Oublie les fichiers qui ne sont plus dans `live` (transcripts supprimés, journaux effacés).
+    pub fn retain(&self, live: &HashSet<PathBuf>) {
+        self.turns.lock().unwrap().retain(|p, _| live.contains(p));
+        self.weights.lock().unwrap().retain(|p, _| live.contains(p));
     }
 }
 
@@ -189,6 +286,15 @@ mod tests {
         )
     }
 
+    fn turn(tokens: i64, model: &str) -> Turn {
+        Turn {
+            tokens,
+            model: model.into(),
+            window: None,
+            long: long_context(model),
+        }
+    }
+
     #[test]
     fn counts_the_last_turn_only() {
         let first = answer("claude-opus-5-5", 1, 1000, 0, 10);
@@ -199,19 +305,62 @@ mod tests {
             r#"{"type":"user","message":{"content":"Suite"}}"#.into(),
             last,
         ]);
-        let usage = claude_context(&path).unwrap();
-        assert_eq!(usage.tokens, 2 + 500 + 40_000 + 300);
-        assert_eq!(usage.window, WINDOW);
+        let t = claude_context(&path).unwrap();
+        assert_eq!(t.tokens, 2 + 500 + 40_000 + 300);
+        let usage = ContextCache::default().usage(&t, ContextWindow::Auto);
+        assert_eq!((usage.tokens, usage.window, usage.overflow), (t.tokens, WINDOW, false));
         std::fs::remove_file(path).ok();
     }
 
     #[test]
-    fn long_context_model_has_a_million_tokens() {
-        assert_eq!(claude_window("claude-opus-5-5[1m]"), WINDOW_1M);
-        assert_eq!(claude_window("claude-sonnet-5-5"), WINDOW);
+    fn suffix_announces_the_long_window() {
+        assert!(long_context("claude-opus-5-5[1m]"));
+        assert!(!long_context("claude-sonnet-5-5"));
+        assert_eq!(base_model("Claude-Opus-5-5[1M]"), "claude-opus-5-5");
         let path = write_lines(&[answer("claude-sonnet-5-5[1M]", 5, 0, 0, 5)]);
-        assert_eq!(claude_context(&path).unwrap().window, WINDOW_1M);
+        let t = claude_context(&path).unwrap();
+        assert_eq!(ContextCache::default().usage(&t, ContextWindow::Auto).window, WINDOW_1M);
         std::fs::remove_file(path).ok();
+    }
+
+    /// Sans suffixe, un contexte au-delà de 200k fixe la fenêtre à 1M, et le modèle reste appris
+    /// pour les autres transcripts (même modèle, contexte plus petit).
+    #[test]
+    fn window_is_learned_from_a_context_above_200k() {
+        let cache = ContextCache::default();
+        let big = turn(964_000, "claude-opus-5-5");
+        assert_eq!(cache.usage(&big, ContextWindow::Auto).window, WINDOW_1M);
+        let small = turn(50_000, "claude-opus-5-5");
+        assert_eq!(
+            cache.usage(&small, ContextWindow::Auto).window,
+            WINDOW,
+            "rien n'est encore appris"
+        );
+        cache.learn([&big]);
+        assert_eq!(cache.usage(&small, ContextWindow::Auto).window, WINDOW_1M);
+        assert_eq!(
+            cache
+                .usage(&turn(50_000, "claude-sonnet-5-5"), ContextWindow::Auto)
+                .window,
+            WINDOW
+        );
+    }
+
+    #[test]
+    fn the_preference_overrides_and_overflow_is_flagged() {
+        let cache = ContextCache::default();
+        let t = turn(300_000, "claude-opus-5-5");
+        let forced = cache.usage(&t, ContextWindow::K200);
+        assert_eq!((forced.window, forced.overflow), (WINDOW, true));
+        assert_eq!(cache.usage(&t, ContextWindow::M1).window, WINDOW_1M);
+        // Codex : sa fenêtre prime sur le réglage.
+        let codex = Turn {
+            tokens: 10,
+            model: String::new(),
+            window: Some(258_000),
+            long: false,
+        };
+        assert_eq!(cache.usage(&codex, ContextWindow::K200).window, 258_000);
     }
 
     #[test]
@@ -276,6 +425,28 @@ mod tests {
         });
         assert_eq!(reads, 2);
         assert_eq!(third.unwrap().tokens, 18);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn disk_weight_is_cached_and_purged_when_gone() {
+        let path = write_lines(&[answer("claude-opus-5-5", 1, 0, 0, 1)]);
+        let companion = path.with_extension("");
+        let companion = companion.as_path();
+        std::fs::create_dir_all(companion.join("subagents")).unwrap();
+        std::fs::write(companion.join("subagents/a.jsonl"), vec![0u8; 100]).unwrap();
+        let cache = ContextCache::default();
+        let meta = std::fs::metadata(&path).unwrap();
+        let bytes = cache.disk_bytes(&path, &meta, Some(companion));
+        assert_eq!(bytes, meta.len() + 100);
+        // Même clé : valeur en cache, même si le dossier a changé depuis.
+        std::fs::write(companion.join("subagents/b.jsonl"), vec![0u8; 50]).unwrap();
+        assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), bytes);
+        cache.retain(&HashSet::new());
+        assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), meta.len() + 150);
+        cache.retain(&HashSet::new());
+        assert!(cache.weights.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(companion).ok();
         std::fs::remove_file(path).ok();
     }
 

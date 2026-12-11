@@ -123,11 +123,31 @@ pub fn child_env(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// État d'un [`Cancel`].
+#[derive(Clone, Copy, Default)]
+struct CancelState {
+    /// Processus en cours (0 : supervisé, non signalé ici).
+    pid: Option<u32>,
+    /// Annulation demandée pour le lancement en cours.
+    requested: bool,
+    /// Une annulation a été demandée un jour.
+    ever: bool,
+    /// Un lancement est en préparation (attente des ressources faite ou en cours) : une
+    /// annulation reçue avant `started` est gardée, et non perdue dans l'intervalle.
+    armed: bool,
+}
+
+const IDLE: CancelState = CancelState {
+    pid: None,
+    requested: false,
+    ever: false,
+    armed: false,
+};
+
 /// Permet d'interrompre un processus en cours depuis un autre thread (bouton « Annuler »).
 #[derive(Default)]
 pub struct Cancel {
-    /// Processus en cours, demande d'annulation le visant, et annulation demandée un jour.
-    state: Mutex<(Option<u32>, bool, bool)>,
+    state: Mutex<CancelState>,
     /// Autre motif de renoncer à une attente ([`Cancel::wait`]) : graphe annulé, par exemple.
     abandon: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
@@ -135,7 +155,7 @@ pub struct Cancel {
 impl Cancel {
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new((None, false, false)),
+            state: Mutex::new(IDLE),
             abandon: None,
         }
     }
@@ -149,50 +169,56 @@ impl Cancel {
     }
 
     /// Attente avant le lancement d'un processus (ressources d'une gate), annulable comme lui :
-    /// `f` reçoit de quoi savoir s'il faut renoncer.
+    /// `f` reçoit de quoi savoir s'il faut renoncer. Le lancement reste armé au retour : une
+    /// annulation reçue entre l'attente et [`Cancel::started`] est gardée. L'appelant qui ne
+    /// lance finalement rien appelle [`Cancel::finished`].
     pub fn wait<T>(&self, f: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
-        self.started(0);
-        let out = f(&|| self.requested() || self.abandon.as_ref().is_some_and(|a| a()));
-        self.finished();
-        out
+        self.state.lock().unwrap().armed = true;
+        f(&|| self.requested() || self.abandon.as_ref().is_some_and(|a| a()))
     }
 
-    /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas. Un processus
-    /// supervisé (PID 0 ici) n'est pas signalé : sa supervision relève d'abord son arbre, puis
-    /// l'arrête en entier.
+    /// Tue le processus en cours (tout son groupe). Sans effet s'il n'y en a pas ni de lancement
+    /// armé. Un processus supervisé (PID 0 ici) n'est pas signalé : sa supervision relève d'abord
+    /// son arbre, puis l'arrête en entier.
     pub fn cancel(&self) {
         let mut state = self.state.lock().unwrap();
-        if let Some(pid) = state.0 {
-            state.1 = true;
-            state.2 = true;
+        if state.pid.is_some() || state.armed {
+            state.requested = true;
+            state.ever = true;
             // Sous Windows, `finish` tue l'arbre de son Job Object dans sa boucle : le PID, qui
             // peut avoir été réutilisé, n'est jamais visé ici.
-            if cfg!(unix) && pid != 0 {
+            if let Some(pid) = state.pid.filter(|&pid| cfg!(unix) && pid != 0) {
                 crate::platform::terminate(pid);
             }
         }
     }
 
-    /// Annulation demandée pour le processus en cours.
+    /// Annulation demandée pour le lancement en cours.
     fn requested(&self) -> bool {
-        self.state.lock().unwrap().1
+        self.state.lock().unwrap().requested
     }
 
     /// Une annulation a été demandée, même si le processus qu'elle visait est terminé.
     pub fn was_cancelled(&self) -> bool {
-        self.state.lock().unwrap().2
+        self.state.lock().unwrap().ever
     }
 
+    /// Le processus (0 : supervisé) est lancé. Une annulation déjà reçue le vise.
     fn started(&self, pid: u32) {
         let mut state = self.state.lock().unwrap();
-        (state.0, state.1) = (Some(pid), false);
+        (state.pid, state.armed) = (Some(pid), false);
     }
 
-    /// Fin du processus : renvoie vrai s'il a été annulé.
-    fn finished(&self) -> bool {
+    /// Fin du lancement (processus terminé, ou rien lancé) : renvoie vrai s'il a été annulé.
+    pub fn finished(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        let cancelled = state.1;
-        (state.0, state.1) = (None, false);
+        let cancelled = state.requested;
+        *state = CancelState {
+            pid: None,
+            requested: false,
+            armed: false,
+            ..*state
+        };
         cancelled
     }
 }
@@ -345,10 +371,10 @@ impl<'a> Run<'a> {
     ///
     /// Limites connues : la sortie n'est lue que pendant [`READER_GRACE`] après la fin du
     /// processus. Une sortie produite plus tard, par un orphelin qui survit au kill du groupe,
-    /// est perdue. Le kill vise le groupe (`pgid` = pid, posé par `setsid`) après `wait()` ; ce
-    /// numéro peut en théorie être réutilisé entre-temps, d'où un kill tardif (sans effet sur
-    /// un groupe absent). Sous Windows, le processus est dans un Job Object (kill-on-close) et
-    /// c'est le job qui est tué : aucun PID n'est visé, même après `wait()`.
+    /// est perdue. Le kill vise le groupe (`pgid` = pid, posé par `setsid`) avant la récolte du
+    /// chef (`has_exited` sans `wait`) : son PID reste réservé pendant l'arrêt, donc le numéro
+    /// ne peut pas désigner un autre groupe. Sous Windows, le processus est dans un Job Object
+    /// (kill-on-close) et c'est le job qui est tué : aucun PID n'est visé.
     pub fn finish(self, mut cmd: Command) -> Result<Finished> {
         let what = self.what;
         child_env(&mut cmd);
@@ -373,32 +399,38 @@ impl<'a> Run<'a> {
         let err = read(child.stderr.take().unwrap(), None, last);
 
         let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) if Instant::now() > deadline => {
-                    crate::platform::stop_tree(&tree);
-                    let _ = child.wait();
-                    break Err(Error::msg(format!(
-                        "{what} : pas de réponse au bout de {} s",
-                        self.timeout.as_secs()
-                    )));
-                }
-                Ok(None) => {
-                    // Sous Windows, l'annulation ne signale rien : c'est ici que le job est tué.
-                    #[cfg(windows)]
-                    if self.cancel.is_some_and(Cancel::requested) {
-                        crate::platform::stop_tree(&tree);
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => break Err(e.into()),
+        let mut timed_out = false;
+        // Le chef est seulement repéré (`has_exited`, sans le récolter) : son PID, donc son
+        // groupe, reste réservé jusqu'à l'arrêt de l'arbre.
+        let polled = loop {
+            match crate::platform::has_exited(&mut child) {
+                Ok(true) => break Ok(()),
+                Ok(false) => {}
+                Err(e) => break Err(e),
             }
+            if Instant::now() > deadline {
+                timed_out = true;
+                break Ok(());
+            }
+            // Sous Windows, l'annulation ne signale rien : c'est ici que le job est tué.
+            #[cfg(windows)]
+            if self.cancel.is_some_and(Cancel::requested) {
+                crate::platform::stop_tree(&tree);
+            }
+            std::thread::sleep(Duration::from_millis(50));
         };
-        // Fin du processus : ce qui reste de son arbre (nœuds MSBuild, serveurs de build…) est
-        // tué, sinon il survit au tour et s'accumule.
+        // Fin du processus, ou délai dépassé : ce qui reste de son arbre (nœuds MSBuild, serveurs
+        // de build…) est tué, sinon il survit au tour et s'accumule. Puis le chef est récolté.
         crate::platform::stop_tree(&tree);
+        let status = child.wait();
         let cancelled = self.cancel.is_some_and(Cancel::finished);
+        polled?;
+        if timed_out {
+            return Err(Error::msg(format!(
+                "{what} : pas de réponse au bout de {} s",
+                self.timeout.as_secs()
+            )));
+        }
         let status = status?;
         if cancelled && !status.success() {
             return Err(Error::msg("annulé"));
@@ -746,6 +778,25 @@ mod tests {
         CANCEL.cancel();
     }
 
+    /// Annulation reçue entre l'attente des ressources et le lancement : gardée, pas perdue.
+    #[test]
+    fn cancel_in_the_gap_before_launch_is_kept() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert!(!cancel.requested(), "sans lancement armé : rien à annuler");
+        cancel.wait(|_| ());
+        cancel.cancel();
+        cancel.started(0);
+        assert!(cancel.requested());
+        assert!(cancel.finished());
+        assert!(!cancel.requested() && cancel.was_cancelled());
+        // Un lancement suivant n'hérite pas de l'annulation.
+        cancel.wait(|_| ());
+        cancel.started(0);
+        assert!(!cancel.requested());
+        assert!(!cancel.finished());
+    }
+
     /// Les deux façons de superviser : scope systemd (s'il est disponible) et repli.
     #[cfg(target_os = "linux")]
     fn runners() -> Vec<&'static str> {
@@ -896,14 +947,16 @@ mod tests {
     }
 
     /// Un processus impossible à rattacher à la gate (autre session, environnement vidé, parent
-    /// mort) garde le tube : la gate se termine quand même.
+    /// mort) garde le tube : la gate se termine quand même. Sans scope systemd, rien ne le
+    /// reconnaît : il survit, et le nettoyage n'est pas confirmé (jamais « confirmé » sans scope).
     #[cfg(target_os = "linux")]
     #[test]
     fn supervised_orphan_holding_the_pipe_does_not_hang() {
+        let m = marker();
         let started = Instant::now();
         let s = Run::new("tube", Duration::from_secs(20))
             .supervise(
-                sh("(env -i setsid sleep 4 &); sleep 0.3; echo fini"),
+                sh(&format!("(env -i setsid sleep {m} &); sleep 0.3; echo fini")),
                 supervision("ideuh-systemd-run-absent"),
                 |_| {},
             )
@@ -911,6 +964,39 @@ mod tests {
         assert!(s.success);
         assert_eq!(s.stdout, "fini\n");
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(s.process.scope.is_none());
+        assert!(
+            s.survivors.is_empty(),
+            "non reconnu, donc non listé : {:?}",
+            s.survivors
+        );
+        // Son sort : il n'a pas été atteint, il vit encore. Le test le nettoie lui-même.
+        assert!(
+            alive_matching(&format!("sleep {m}")),
+            "orphelin échappé arrêté sans être reconnu"
+        );
+        let _ = Command::new("pkill").args(["-f", &format!("sleep {m}")]).status();
+    }
+
+    /// Un processus étranger à la gate (même utilisateur, hors gate) reste intact après un arrêt.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervised_stop_spares_foreign_processes() {
+        for runner in runners() {
+            let (a, m) = (marker(), marker());
+            let mut foreign = Command::new("sleep").arg(&m).spawn().unwrap();
+            let s = Run::new("lent", Duration::from_secs(1))
+                .supervise(sh(&format!("sleep {a}")), supervision(runner), |_| {})
+                .unwrap();
+            assert_eq!(s.ending, Ending::Timeout);
+            assert_gone(&a);
+            assert!(
+                foreign.try_wait().unwrap().is_none(),
+                "processus étranger à la gate arrêté"
+            );
+            foreign.kill().unwrap();
+            foreign.wait().unwrap();
+        }
     }
 
     #[cfg(target_os = "linux")]

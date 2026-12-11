@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CONTEXT_ALERT, CONTEXT_WARN, contextLevel, contextPercent } from "./contextGauge";
 
-const at = (tokens: number, window = 200_000) => ({ tokens, window });
+const at = (tokens: number, window = 200_000) => ({ tokens, window, overflow: tokens > window });
 
 describe("seuils de la jauge de contexte", () => {
   it("reste neutre sous 70 %", () => {
@@ -24,6 +24,11 @@ describe("seuils de la jauge de contexte", () => {
   it("suit la fenêtre du modèle : 1M tokens ne sont pas en alerte à 170k", () => {
     expect(contextLevel(at(170_000, 1_000_000))).toBe("ok");
     expect(contextLevel(at(850_000, 1_000_000))).toBe("alert");
+  });
+
+  it("alerte et plafonne à 100 % un contexte plus grand que sa fenêtre", () => {
+    expect(contextLevel({ ...at(250_000), overflow: true })).toBe("alert");
+    expect(contextPercent({ ...at(250_000), overflow: true })).toBe(100);
   });
 
   it("ne divise pas par zéro sur une fenêtre inconnue", () => {

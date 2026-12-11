@@ -133,6 +133,8 @@ export interface Conversation {
 export interface ContextUsage {
   tokens: number;
   window: number;
+  /** Le contexte dépasse la fenêtre : celle-ci est mal déduite (réglage dans Préférences). */
+  overflow: boolean;
 }
 
 export interface TouchedFile {

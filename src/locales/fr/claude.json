@@ -33,6 +33,7 @@
     "context": "{used} / {window} tokens de contexte",
     "contextHintWarn": "pensez à la passation avant le compactage automatique",
     "contextHintAlert": "compactage automatique imminent : faites la passation",
+    "contextOverflow": "contexte plus grand que la fenêtre réglée : voir Préférences > Claude > Fenêtre de contexte",
     "weight": "Poids sur le disque : transcript, sous-agents et résultats d'outils"
   },
   "preview": {

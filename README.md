@@ -285,11 +285,21 @@ command = "./bench.sh"
 machine_exclusive = true   # seule sur la machine
 ```
 
-- Les ressources sont partagées par **toute la machine** : tous les graphes, worktrees, projets et instances d'IDEuh de l'utilisateur (verrous de fichiers dans `$XDG_RUNTIME_DIR/ideuh/resources/`, sinon le dossier de cache). Ils tombent avec le processus : rien ne reste bloqué après un plantage.
-- Les gates sans ressource restent parallèles. Une gate `machine_exclusive` attend la fin de toutes les gates en cours et aucune nouvelle ne démarre avant la sienne. Les attentes sont servies dans l'ordre d'arrivée.
+- Les ressources sont partagées par **toute la machine** : tous les graphes, worktrees, projets et instances d'IDEuh de l'utilisateur, quel que soit le cache de l'instance. Verrous de fichiers dans `$XDG_RUNTIME_DIR/ideuh/resources/`, sinon `/run/user/<uid>/ideuh/resources/`, sinon `/tmp/ideuh-<uid>/resources/` (dossier 0700, refusé s'il n'appartient pas à l'utilisateur). Ils tombent avec le processus : rien ne reste bloqué après un plantage.
+- Les gates sans ressource restent parallèles. Une gate `machine_exclusive` attend la fin de toutes les gates en cours et aucune nouvelle ne démarre avant la sienne. Les attentes sont servies dans l'ordre d'arrivée parmi les demandes qui se disputent la même ressource (ou la machine) : une demande sans conflit n'attend pas une attente plus ancienne qui ne la concerne pas.
 - L'attente s'affiche dans le journal et sur le nœud (« en attente de la ressource gpu ») et ne compte pas dans le `timeout` de la gate.
-- Une ressource n'est rendue qu'une fois tous les processus de la gate arrêtés ; si l'un survit à SIGKILL (état D), elle reste prise jusqu'à sa disparition.
+- Une ressource n'est rendue qu'une fois tous les processus connus de la gate arrêtés ; si l'un survit à SIGKILL (état D), elle reste prise jusqu'à sa disparition.
 - Deux projets qui déclarent des capacités différentes pour le même nom : la plus petite s'applique tant que l'un de leurs titulaires tourne. Une ressource utilisée sans être déclarée a une capacité de 1.
+
+### Arrêt des gates
+
+Une gate qui dépasse son `timeout` (ou `idle_timeout`), ou qui est annulée, est arrêtée entièrement : tout son arbre de processus reçoit SIGTERM, puis SIGKILL après `kill_grace` secondes (10 par défaut). Un processus qui n'est pas dans l'arbre n'est jamais signalé.
+
+- **Linux avec systemd** (scope `ideuh-gate-…`, par défaut) : tout le scope de la gate est arrêté, y compris les processus qui se détachent (`timeout`, `setsid`, environnement vidé). Le nettoyage est **confirmé** quand le scope est vide.
+- **Linux sans scope systemd** : l'arbre est reconnu par le groupe, la session, le marqueur `IDEUH_GATE_RUN` et les descendants. Un processus qui se détache et perd ce marqueur (double fork avec `env -i`, par exemple) échappe à la gate : le journal dit alors « nettoyage partiel (sans scope systemd) », jamais « confirmé ». La ressource est rendue une fois les processus connus disparus.
+- **Windows** : un Job Object contient tout l'arbre, y compris les processus détachés ; le nettoyage est confirmé quand le job est vide. Pas de SIGTERM : un programme console n'a pas d'arrêt poli, la grâce ne s'applique pas.
+- **macOS et autres Unix sans `/proc`** : SIGTERM au groupe de processus, attente de `kill_grace` tant que le groupe existe, puis SIGKILL au groupe. Les processus ne sont pas listés : le nettoyage est dit « non vérifiable sur ce système ». Plateforme non ciblée.
+- Le serveur sccache, relancé avant une gate si besoin, est lancé hors de la gate et hors de tout Job Object de vérification, pour qu'un arrêt de gate ne le tue pas. Son survie sous Windows reste à confirmer sur une machine réelle.
 
 ## Orchestrateur
 

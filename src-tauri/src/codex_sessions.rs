@@ -206,12 +206,12 @@ pub fn tail_messages(path: &Path, limit: usize) -> Vec<TailMessage> {
 
 /// Contexte d'une session Codex : dernier `token_count` du journal qui rapporte un usage.
 /// Codex ne l'expose pas toujours : `None` alors, et rien n'est affiché.
-pub fn context_of(path: &Path) -> Option<crate::context::ContextUsage> {
+pub fn context_of(path: &Path) -> Option<crate::context::Turn> {
     crate::context::scan_tail(path, codex_step)
 }
 
 /// Une ligne du journal, lue de la fin vers le début (voir `context::scan_tail`).
-fn codex_step(line: &str) -> Option<Option<crate::context::ContextUsage>> {
+fn codex_step(line: &str) -> Option<Option<crate::context::Turn>> {
     if !line.contains("\"token_count\"") {
         return None;
     }
@@ -221,7 +221,12 @@ fn codex_step(line: &str) -> Option<Option<crate::context::ContextUsage>> {
     let last = &info["last_token_usage"];
     let tokens = last["input_tokens"].as_i64()? + last["output_tokens"].as_i64().unwrap_or(0);
     let window = info["model_context_window"].as_i64()?;
-    Some(Some(crate::context::ContextUsage { tokens, window }))
+    Some(Some(crate::context::Turn {
+        tokens,
+        model: String::new(),
+        window: Some(window),
+        long: false,
+    }))
 }
 
 /// Codex travaille-t-il ? Dernier début ou fin de tour du journal ; `None` sans tour.
@@ -425,7 +430,7 @@ mod tests {
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         let usage = context_of(&path).unwrap();
         assert_eq!(usage.tokens, 3671 + 42);
-        assert_eq!(usage.window, 272_000);
+        assert_eq!(usage.window, Some(272_000));
         std::fs::remove_file(path).ok();
     }
 
