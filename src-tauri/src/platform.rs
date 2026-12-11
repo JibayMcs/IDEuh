@@ -192,7 +192,8 @@ fn spawn_with(
 // Supervision des gates : un scope systemd nommé par exécution, et tout son arbre arrêté
 // ---------------------------------------------------------------------------
 
-/// Début du nom des scopes des gates : `ideuh-gate-<pid d'IDEuh>-<identifiant>.scope`.
+/// Début du nom des scopes des gates :
+/// `ideuh-gate-<pid d'IDEuh>-<démarrage d'IDEuh>-<identifiant>.scope` (voir [`gate_unit`]).
 pub const GATE_UNIT_PREFIX: &str = "ideuh-gate-";
 
 /// Variable posée sur chaque gate, avec un identifiant propre à l'exécution : ses descendants
@@ -225,17 +226,52 @@ pub struct Cleanup {
 /// L'arrêt d'une gate est-il vérifiable (liste des processus restants) sur ce système ?
 pub const TREE_VERIFIED: bool = cfg!(any(target_os = "linux", windows));
 
-/// Nom (sans `.scope`) du scope d'une exécution de gate lancée par cette instance.
+/// Nom (sans `.scope`) du scope d'une exécution de gate lancée par cette instance. Le démarrage
+/// d'IDEuh (0 s'il est illisible) y figure à côté de son PID : un PID réutilisé par un processus
+/// sans rapport ne fait pas passer le scope pour celui d'une instance vivante.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn gate_unit(id: &str) -> String {
-    format!("{GATE_UNIT_PREFIX}{}-{id}", std::process::id())
+    let pid = std::process::id();
+    format!("{GATE_UNIT_PREFIX}{pid}-{}-{id}", process_start(pid).unwrap_or(0))
 }
 
-/// PID de l'instance d'IDEuh propriétaire d'un scope de gate.
+/// Démarrage d'un processus (champ 22 de `/proc/<pid>/stat`, en tops d'horloge depuis le
+/// démarrage du système) ; `None` sans `/proc` ou processus absent.
+#[cfg_attr(windows, allow(dead_code))]
+fn process_start(pid: u32) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        tree::start_time(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Instance d'IDEuh propriétaire d'un scope de gate : son PID et son démarrage (absent dans le
+/// nom d'un scope d'une version antérieure, `ideuh-gate-<pid>-<identifiant>.scope`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn scope_owner(unit: &str) -> Option<u32> {
+fn scope_owner(unit: &str) -> Option<(u32, Option<u64>)> {
     let rest = unit.strip_prefix(GATE_UNIT_PREFIX)?.strip_suffix(".scope")?;
-    rest.split_once('-')?.0.parse().ok()
+    let parts: Vec<&str> = rest.split('-').collect();
+    match parts[..] {
+        [pid, _] => Some((pid.parse().ok()?, None)),
+        [pid, start, _] => Some((pid.parse().ok()?, Some(start.parse().ok()?))),
+        _ => None,
+    }
+}
+
+/// Le propriétaire d'un scope est-il encore en vie ? Son PID existe et, quand le nom donne son
+/// démarrage, c'est bien le même processus (sinon le PID a été réutilisé). Démarrage inconnu
+/// (ancien nom, ou 0 : illisible au lancement) : l'existence du PID suffit, par prudence.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn owner_alive(pid: u32, start: Option<u64>) -> bool {
+    match start {
+        Some(start) if start != 0 => process_start(pid) == Some(start),
+        _ => Path::new(&format!("/proc/{pid}")).exists(),
+    }
 }
 
 /// Lancement d'une gate par [`spawn_supervised`].
@@ -395,6 +431,11 @@ mod tree {
             session: fields.get(3)?.parse().ok()?,
             start: fields.get(19)?.parse().ok()?,
         })
+    }
+
+    /// Démarrage d'un processus (voir [`super::process_start`]).
+    pub(super) fn start_time(pid: u32) -> Option<u64> {
+        stat(pid).map(|s| s.start)
     }
 
     fn table() -> Vec<Stat> {
@@ -1022,7 +1063,7 @@ pub fn clean_orphan_scopes() -> Orphans {
     clean_orphan_scopes_with("systemctl")
 }
 
-fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
+pub(crate) fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
     #[cfg(target_os = "linux")]
     {
         let pattern = format!("{GATE_UNIT_PREFIX}*");
@@ -1041,8 +1082,10 @@ fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
         };
         let mut orphans = Orphans::default();
         for unit in list.lines().filter_map(|l| l.split_whitespace().next()) {
-            let Some(owner) = scope_owner(unit) else { continue };
-            if Path::new(&format!("/proc/{owner}")).exists() {
+            let Some((owner, start)) = scope_owner(unit) else {
+                continue;
+            };
+            if owner_alive(owner, start) {
                 continue;
             }
             // Lue avant l'arrêt : systemd oublie l'unité une fois vide.
@@ -1080,6 +1123,38 @@ fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
         let _ = systemctl;
         Orphans::default()
     }
+}
+
+/// Faux `systemctl` de test, dans `dir` : `list-units` rend le contenu de `dir/units`,
+/// `show -p Description` celui de `dir/description` (en échec s'il manque), et l'état du scope
+/// est actif sans cgroup connu (arrêt non prouvé) tant que `dir/gone` n'existe pas, introuvable
+/// ensuite.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn fake_systemctl(dir: &Path) -> &'static str {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("systemctl");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+shift
+case "$1" in
+  list-units) cat "$dir/units" ;;
+  show)
+    if [ "$3" = Description ]; then
+      cat "$dir/description" 2>/dev/null || exit 1
+    elif [ -e "$dir/gone" ]; then
+      printf 'LoadState=not-found\nActiveState=inactive\nControlGroup=\n'
+    else
+      printf 'LoadState=loaded\nActiveState=active\nControlGroup=\n'
+    fi ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Box::leak(program.display().to_string().into_boxed_str())
 }
 
 /// Le processus lancé devient chef d'un nouveau groupe de processus (`setpgid`), en gardant
@@ -1499,9 +1574,18 @@ mod tests {
     #[test]
     fn gate_scope_names_carry_their_owner() {
         let unit = format!("{}.scope", gate_unit("abc"));
-        assert_eq!(scope_owner(&unit), Some(std::process::id()));
-        assert_eq!(scope_owner("ideuh-gate-42-0af3.scope"), Some(42));
-        for other in ["ideuh-gate-x-1.scope", "run-r12.scope", "ideuh-gate-42-1.service"] {
+        let own = std::process::id();
+        assert_eq!(scope_owner(&unit), Some((own, Some(process_start(own).unwrap_or(0)))));
+        assert_eq!(scope_owner("ideuh-gate-42-7-0af3.scope"), Some((42, Some(7))));
+        // Nom d'une version antérieure, sans démarrage.
+        assert_eq!(scope_owner("ideuh-gate-42-0af3.scope"), Some((42, None)));
+        for other in [
+            "ideuh-gate-x-1.scope",
+            "ideuh-gate-42-x-1.scope",
+            "ideuh-gate-1-2-3-4.scope",
+            "run-r12.scope",
+            "ideuh-gate-42-1.service",
+        ] {
             assert_eq!(scope_owner(other), None, "{other}");
         }
     }
@@ -1580,6 +1664,39 @@ mod tests {
         );
         mine.kill().unwrap();
         mine.wait().unwrap();
+    }
+
+    /// Un PID de propriétaire réutilisé par un autre processus (démarrage différent) ne protège
+    /// pas le scope : il est repris comme orphelin. Le vrai propriétaire, lui, le protège.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reused_owner_pid_does_not_protect_a_scope() {
+        let own = std::process::id();
+        let start = process_start(own).expect("démarrage lisible");
+        assert!(owner_alive(own, Some(start)));
+        assert!(!owner_alive(own, Some(start + 1)));
+        // Démarrage inconnu (ancien nom, 0) : l'existence du PID suffit.
+        assert!(owner_alive(own, None) && owner_alive(own, Some(0)));
+        let mut gone = Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        assert!(!owner_alive(dead, None));
+
+        let dir = std::env::temp_dir().join(format!("ideuh-orphelins-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let systemctl = fake_systemctl(&dir);
+        let reused = format!("{GATE_UNIT_PREFIX}{own}-{}-a.scope", start + 1);
+        let mine = format!("{}.scope", gate_unit("b"));
+        std::fs::write(
+            dir.join("units"),
+            format!("{reused} loaded active running x\n{mine} loaded active running y\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gone"), "").unwrap();
+        let orphans = clean_orphan_scopes_with(systemctl);
+        assert_eq!(orphans.cleaned, vec![reused]);
+        assert!(orphans.unconfirmed.is_empty());
+        crate::test_util::remove_dir(dir);
     }
 
     /// Sans `systemctl --user` joignable : rien n'est arrêté, rien n'est gardé, sans erreur.

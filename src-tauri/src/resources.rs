@@ -493,8 +493,8 @@ pub fn described(description: &str) -> Option<Request> {
 #[serde(rename_all = "camelCase")]
 pub struct OrphanHold {
     pub unit: String,
-    /// Ressources reprises (la machine comprise), séparées par des virgules ; vide si la
-    /// description du scope ne les dit pas.
+    /// Ressources reprises (la machine comprise), séparées par des virgules ; la machine en
+    /// exclusif si la description du scope ne les dit pas.
     pub resources: String,
 }
 
@@ -529,16 +529,21 @@ pub fn hold_orphans(
 ) {
     let notify = std::sync::Arc::new(notify);
     for orphan in orphans {
-        let request = described(&orphan.description);
-        let mut names: Vec<String> = request
-            .iter()
-            .flat_map(|r| r.resources.iter().map(|(n, _)| n.clone()))
-            .collect();
+        // Demande inconnue (description illisible) : la machine est tenue en exclusif, faute de
+        // savoir quelles ressources la gate occupe encore.
+        let request = described(&orphan.description).unwrap_or_else(|| {
+            eprintln!(
+                "[ideuh] scope orphelin {} : description illisible, machine tenue en exclusif jusqu'à sa fin",
+                orphan.unit
+            );
+            whole_machine()
+        });
+        let mut names: Vec<String> = request.resources.iter().map(|(n, _)| n.clone()).collect();
         // Toute gate tient la machine, en partagé ou en exclusif (voir `take`).
-        match &request {
-            Some(r) if r.exclusive => names.insert(0, format!("{MACHINE} (exclusive)")),
-            Some(_) => names.push(MACHINE.to_string()),
-            None => {}
+        if request.exclusive {
+            names.insert(0, format!("{MACHINE} (exclusive)"));
+        } else {
+            names.push(MACHINE.to_string());
         }
         let hold = OrphanHold {
             unit: orphan.unit.clone(),
@@ -546,12 +551,7 @@ pub fn hold_orphans(
         };
         eprintln!(
             "[ideuh] scope orphelin {} : arrêt non confirmé, ressources gardées jusqu'à sa fin ({})",
-            hold.unit,
-            if hold.resources.is_empty() {
-                "description illisible"
-            } else {
-                &hold.resources
-            }
+            hold.unit, hold.resources
         );
         ORPHAN_HOLDS.lock().unwrap().push(hold.clone());
         notify(&hold, true);
@@ -568,15 +568,21 @@ pub fn hold_orphans(
                 (gone.lock().unwrap())()
             };
             let ended = std::sync::Mutex::new(ended);
-            let lease = match &request {
-                Some(request) => pool
-                    .acquire(request, &|| (ended.lock().unwrap())(), |_| {})
-                    .unwrap_or_else(|e| {
-                        eprintln!("[ideuh] scope orphelin {} : ressources non reprises ({e})", hold.unit);
-                        None
-                    }),
-                None => None,
-            };
+            let take = |request: &Request| pool.acquire(request, &|| (ended.lock().unwrap())(), |_| {});
+            // Reprise impossible (erreur du dossier des ressources) : la machine en exclusif, comme
+            // pour une demande inconnue.
+            let lease = take(&request)
+                .or_else(|e| {
+                    eprintln!(
+                        "[ideuh] scope orphelin {} : ressources non reprises ({e}), machine tenue en exclusif",
+                        hold.unit
+                    );
+                    take(&whole_machine())
+                })
+                .unwrap_or_else(|e| {
+                    eprintln!("[ideuh] scope orphelin {} : machine non reprise ({e})", hold.unit);
+                    None
+                });
             let done = move || {
                 ORPHAN_HOLDS.lock().unwrap().retain(|h| *h != hold);
                 eprintln!("[ideuh] scope orphelin {} terminé, ressources rendues", hold.unit);
@@ -590,7 +596,7 @@ pub fn hold_orphans(
                     });
                 }
                 None => {
-                    // Rien à garder (fin prouvée pendant l'attente, description illisible) :
+                    // Rien à garder (fin prouvée pendant l'attente, reprise impossible) :
                     // la fin est quand même attendue pour lever l'avis.
                     let mut gone = gone;
                     while !(gone.get_mut().unwrap())() {
@@ -600,6 +606,15 @@ pub fn hold_orphans(
                 }
             }
         });
+    }
+}
+
+/// Toute la machine en exclusif, sans autre ressource : ce que garde un scope orphelin dont la
+/// demande est inconnue.
+fn whole_machine() -> Request {
+    Request {
+        exclusive: true,
+        resources: Vec::new(),
     }
 }
 
@@ -771,6 +786,72 @@ mod tests {
         wait_for(|| notices.lock().unwrap().len() == 2);
         assert_eq!(notices.lock().unwrap()[1], (hold.clone(), false));
         assert!(!orphan_holds().contains(&hold));
+    }
+
+    /// Scope orphelin à la description illisible (faux systemctl) : la machine est tenue en
+    /// exclusif jusqu'à la preuve de sa fin, puis rendue.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_orphan_with_an_unreadable_description_holds_the_whole_machine() {
+        let pool: &'static Pool = Box::leak(Box::new(Pool::new(
+            std::env::temp_dir().join(format!("ideuh-resources-{}", uuid::Uuid::new_v4())),
+        )));
+        let dir = std::env::temp_dir().join(format!("ideuh-orphelins-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let systemctl = crate::platform::fake_systemctl(&dir);
+        // Propriétaire mort (PID 0 jamais attribué à un processus utilisateur), pas de description.
+        let unit = format!("ideuh-gate-0-1-{}.scope", uuid::Uuid::new_v4().simple());
+        std::fs::write(dir.join("units"), format!("{unit} loaded active running\n")).unwrap();
+        let orphans = crate::platform::clean_orphan_scopes_with(systemctl);
+        assert!(orphans.cleaned.is_empty());
+        assert_eq!(orphans.unconfirmed.len(), 1);
+        assert_eq!(orphans.unconfirmed[0].description, "");
+        let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = notices.clone();
+        hold_orphans(pool, orphans.unconfirmed, move |hold, held| {
+            seen.lock().unwrap().push((hold.clone(), held));
+        });
+        let hold = OrphanHold {
+            unit: unit.clone(),
+            resources: "machine (exclusive)".into(),
+        };
+        assert_eq!(*notices.lock().unwrap(), vec![(hold.clone(), true)]);
+        // Reprise en arrière-plan : plus aucune gate, même sans ressource, ne passe.
+        wait_for(|| now(pool, &need(&[])).is_err());
+        assert!(now(pool, &need(&[("gpu", 1)])).is_err());
+        assert!(now(pool, &exclusive()).is_err());
+        std::fs::write(dir.join("gone"), "").unwrap();
+        wait_for(|| now(pool, &need(&[("gpu", 1)])).is_ok());
+        wait_for(|| notices.lock().unwrap().len() == 2);
+        assert_eq!(notices.lock().unwrap()[1], (hold, false));
+        crate::test_util::remove_dir(dir);
+    }
+
+    /// Reprise en erreur (dossier des ressources inutilisable) : la machine en exclusif est tentée
+    /// à son tour, et l'avis est levé à la fin du scope.
+    #[cfg(unix)]
+    #[test]
+    fn an_orphan_whose_resources_cannot_be_taken_still_ends() {
+        // Un fichier à la place du dossier : toute reprise échoue.
+        let file = std::env::temp_dir().join(format!("ideuh-resources-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "").unwrap();
+        let pool: &'static Pool = Box::leak(Box::new(Pool::new(file.join("pool"))));
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = ended.clone();
+        let orphan = crate::platform::UnconfirmedScope {
+            unit: format!("ideuh-gate-1-2-{}.scope", uuid::Uuid::new_v4().simple()),
+            description: describe("rendu", &need(&[("gpu", 1)])),
+            gone: Box::new(move || flag.load(Ordering::SeqCst)),
+        };
+        let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = notices.clone();
+        hold_orphans(pool, vec![orphan], move |hold, held| {
+            seen.lock().unwrap().push((hold.clone(), held));
+        });
+        assert!(pool.acquire(&whole_machine(), &|| true, |_| {}).is_err());
+        ended.store(true, Ordering::SeqCst);
+        wait_for(|| notices.lock().unwrap().len() == 2);
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

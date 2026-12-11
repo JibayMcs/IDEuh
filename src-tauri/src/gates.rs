@@ -775,7 +775,7 @@ fn run_all_in(
     let _batch = cancel.batch();
     for gate in gates.iter().filter(|g| g.enabled) {
         // Avant de prendre les ressources : un serveur sccache lent à démarrer ne les bloque pas.
-        start_sccache(env);
+        start_sccache(env, &|| cancel.requested());
         if cancel.requested() {
             cancel.finished();
             return Err(Error::msg("annulé"));
@@ -1092,12 +1092,13 @@ const SCCACHE_START: Duration = Duration::from_secs(30);
 /// Le serveur de sccache, s'il s'est éteint, est relancé hors de la gate, avant qu'elle prenne ses
 /// ressources : démarré par elle, il serait arrêté avec elle, sous les pieds des autres
 /// compilations. Sous Windows, il ne doit pas non plus rester dans un Job Object de vérification
-/// (voir `Run::finish`). L'attente est bornée par [`SCCACHE_START`].
-fn start_sccache(env: &[(String, String)]) {
-    start_sccache_within(env, SCCACHE_START);
+/// (voir `Run::finish`). L'attente est bornée par [`SCCACHE_START`] et cesse dès que `cancelled`
+/// le dit.
+fn start_sccache(env: &[(String, String)], cancelled: &dyn Fn() -> bool) {
+    start_sccache_within(env, SCCACHE_START, cancelled);
 }
 
-fn start_sccache_within(env: &[(String, String)], limit: Duration) {
+fn start_sccache_within(env: &[(String, String)], limit: Duration, cancelled: &dyn Fn() -> bool) {
     let Some((_, wrapper)) = env.iter().find(|(k, _)| k == "RUSTC_WRAPPER") else {
         return;
     };
@@ -1119,6 +1120,12 @@ fn start_sccache_within(env: &[(String, String)], limit: Duration) {
     };
     let deadline = Instant::now() + limit;
     while matches!(child.try_wait(), Ok(None)) {
+        if cancelled() {
+            // Annulation : le client est abandonné de la même façon, sans attendre le délai.
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
         if Instant::now() > deadline {
             // Seul le client est visé (fils direct, non encore récolté : son PID est réservé) ;
             // le serveur, s'il a démarré, continue.
@@ -1659,9 +1666,15 @@ mod tests {
             ("IDEUH_TEST_MARK".to_string(), mark.display().to_string()),
         ];
         let started = Instant::now();
-        start_sccache_within(&env, Duration::from_millis(500));
+        start_sccache_within(&env, Duration::from_millis(500), &|| false);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         assert!(mark.exists());
+        std::fs::remove_file(&mark).unwrap();
+        // Une annulation interrompt l'attente bien avant son délai.
+        let started = Instant::now();
+        let mark_seen = mark.clone();
+        start_sccache_within(&env, Duration::from_secs(30), &|| mark_seen.exists());
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         std::fs::remove_file(&mark).unwrap();
 
         // GPU pris par un autre : la gate attend, mais sccache est déjà lancé.
