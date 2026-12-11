@@ -185,6 +185,9 @@ pub struct ContextCache {
     turns: Mutex<HashMap<PathBuf, Cached<Option<Turn>>>>,
     weights: Mutex<HashMap<PathBuf, Cached<u64>>>,
     large: Mutex<HashSet<String>>,
+    /// Fichiers vus au dernier listage de chaque projet : le cache est commun à tous les projets
+    /// ouverts.
+    listed: Mutex<HashMap<PathBuf, HashSet<PathBuf>>>,
 }
 
 impl ContextCache {
@@ -263,10 +266,15 @@ impl ContextCache {
         }
     }
 
-    /// Oublie les fichiers qui ne sont plus dans `live` (transcripts supprimés, journaux effacés).
-    pub fn retain(&self, live: &HashSet<PathBuf>) {
-        self.turns.lock().unwrap().retain(|p, _| live.contains(p));
-        self.weights.lock().unwrap().retain(|p, _| live.contains(p));
+    /// `live` : les fichiers actuels du projet `root`. Oublie ceux qu'il avait et n'a plus
+    /// (transcripts supprimés, journaux effacés), sans toucher à ceux des autres projets.
+    pub fn retain(&self, root: &Path, live: HashSet<PathBuf>) {
+        let mut listed = self.listed.lock().unwrap();
+        let mut gone = listed.remove(root).unwrap_or_default();
+        gone.retain(|p| !live.contains(p) && !listed.values().any(|other| other.contains(p)));
+        listed.insert(root.to_path_buf(), live);
+        self.turns.lock().unwrap().retain(|p, _| !gone.contains(p));
+        self.weights.lock().unwrap().retain(|p, _| !gone.contains(p));
     }
 }
 
@@ -417,14 +425,15 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(reads, 1);
 
-        std::fs::write(&path, format!("{}\n", answer("claude-opus-5-5", 9, 0, 0, 9))).unwrap();
+        // Longueur différente : l'invalidation ne dépend pas de la résolution de la date.
+        std::fs::write(&path, format!("{}\n", answer("claude-opus-5-5", 90, 0, 0, 9))).unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         let third = cache.get(&path, &meta, |p| {
             reads += 1;
             claude_context(p)
         });
         assert_eq!(reads, 2);
-        assert_eq!(third.unwrap().tokens, 18);
+        assert_eq!(third.unwrap().tokens, 99);
         std::fs::remove_file(path).ok();
     }
 
@@ -442,10 +451,15 @@ mod tests {
         // Même clé : valeur en cache, même si le dossier a changé depuis.
         std::fs::write(companion.join("subagents/b.jsonl"), vec![0u8; 50]).unwrap();
         assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), bytes);
-        cache.retain(&HashSet::new());
-        assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), meta.len() + 150);
-        cache.retain(&HashSet::new());
+        let (here, there) = (Path::new("/projet-a"), Path::new("/projet-b"));
+        cache.retain(here, HashSet::from([path.clone()]));
+        // Lister un autre projet n'efface rien de celui-ci.
+        cache.retain(there, HashSet::new());
+        assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), bytes);
+        // Disparu de son projet : oublié.
+        cache.retain(here, HashSet::new());
         assert!(cache.weights.lock().unwrap().is_empty());
+        assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), meta.len() + 150);
         std::fs::remove_dir_all(companion).ok();
         std::fs::remove_file(path).ok();
     }

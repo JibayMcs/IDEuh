@@ -497,7 +497,8 @@ pub struct GateResult {
     pub note: Option<String>,
     #[serde(default)]
     pub cause: GateCause,
-    /// Plus aucun processus de la gate n'est vivant, vérifié : jamais sans scope systemd sous Linux
+    /// Plus aucun processus de la gate n'est vivant, prouvé : rien n'a été lancé, ou le cgroup de
+    /// son scope a été lu vide (Job Object vide sous Windows). Jamais sans scope systemd sous Linux
     /// (un processus détaché y échappe), jamais hors Linux et Windows.
     #[serde(default)]
     pub cleanup_confirmed: bool,
@@ -834,7 +835,7 @@ fn run_all_in(
         let result = match run {
             Ok(s) => finished(gate, &dir, s, started_at, duration_ms),
             Err(e) => {
-                // Rien n'a été lancé : l'armement de l'annulation est relâché.
+                // `supervise` ne rend une erreur que si rien n'a été lancé : l'armement de l'annulation est relâché.
                 cancel.finished();
                 GateResult {
                     name: gate.name.clone(),
@@ -901,6 +902,7 @@ fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms
             Ending::Timeout => GateCause::Timeout,
             Ending::Idle => GateCause::Idle,
             Ending::Cancelled => GateCause::Cancelled,
+            Ending::Exited if s.error.is_some() => GateCause::Crash,
             Ending::Exited if s.success => GateCause::Passed,
             Ending::Exited if s.code.is_none() || env_exit_code(s.code) => GateCause::Crash,
             Ending::Exited => GateCause::Failed,
@@ -918,6 +920,9 @@ fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms
             gate.idle_timeout.unwrap_or_default()
         )),
         Ending::Exited | Ending::Cancelled => {}
+    }
+    if let Some(e) = &s.error {
+        notes.push(format!("processus lancé mais impossible à suivre ({e})"));
     }
     if !s.survivors.is_empty() {
         notes.push(survivors_message(&s.survivors));
@@ -939,7 +944,7 @@ fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms
         passed,
         code: s.code,
         duration_ms,
-        env_error: !passed && (interrupted || env_exit_code(s.code) || env_failure_output(&all)),
+        env_error: !passed && (interrupted || s.error.is_some() || env_exit_code(s.code) || env_failure_output(&all)),
         failures: if gate.junit.is_empty() || passed || s.ending != Ending::Exited {
             vec![]
         } else {
@@ -950,7 +955,7 @@ fn finished(gate: &Gate, dir: &Path, s: Supervised, started_at: i64, duration_ms
         note: None,
         output,
         cause,
-        cleanup_confirmed: crate::platform::confirmable(s.process.scope.is_some()) && s.survivors.is_empty(),
+        cleanup_confirmed: s.confirmed && s.survivors.is_empty() && s.error.is_none(),
         process: Some(GateProcess {
             pid: s.process.pid,
             scope: s.process.scope,
@@ -1460,6 +1465,8 @@ mod tests {
                 pid: 4242,
                 command: "godot --headless".into(),
             }],
+            confirmed: false,
+            error: None,
         };
         let r = finished(&Gate::new("t", "godot", ""), Path::new("."), supervised, 0, 1);
         assert!(!r.passed && r.env_error && !r.cleanup_confirmed);
@@ -1471,13 +1478,13 @@ mod tests {
         );
     }
 
-    /// Sans scope systemd, la fin d'une gate n'est jamais « confirmée » : le journal le dit.
+    /// Sans preuve de la fin de l'arbre, le journal ne dit jamais « confirmé ».
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_launch_without_scope_is_never_confirmed() {
-        let supervised = |scope: Option<&str>| Supervised {
+    fn an_unproven_cleanup_is_never_confirmed() {
+        let supervised = |scope: Option<&str>, confirmed: bool, error: Option<&str>| Supervised {
             ending: Ending::Exited,
-            success: true,
+            success: error.is_none(),
             code: Some(0),
             stdout: "fini\n".into(),
             stderr: String::new(),
@@ -1486,16 +1493,283 @@ mod tests {
                 scope: scope.map(String::from),
             },
             survivors: vec![],
+            confirmed,
+            error: error.map(String::from),
         };
         let gate = Gate::new("rendu", "true", "");
-        let bare = finished(&gate, Path::new("."), supervised(None), 0, 1);
+        let run = |s| finished(&gate, Path::new("."), s, 0, 1);
+        let md = |r: &GateResult| report("Essai", std::slice::from_ref(r));
+
+        let bare = run(supervised(None, false, None));
         assert!(bare.passed && !bare.cleanup_confirmed, "{bare:?}");
-        let md = report("Essai", std::slice::from_ref(&bare));
-        assert!(md.contains("nettoyage partiel (sans scope systemd)"), "{md}");
-        let scoped = finished(&gate, Path::new("."), supervised(Some("ideuh-gate-1-a.scope")), 0, 1);
-        assert!(scoped.cleanup_confirmed);
-        let md = report("Essai", std::slice::from_ref(&scoped));
-        assert!(md.contains("nettoyage confirmé"), "{md}");
+        assert!(md(&bare).contains("nettoyage partiel (sans scope systemd)"));
+        let scope = Some("ideuh-gate-1-a.scope");
+        let unresolved = run(supervised(scope, false, None));
+        assert!(unresolved.passed && !unresolved.cleanup_confirmed);
+        assert!(md(&unresolved).contains("nettoyage non confirmé"));
+        let proven = run(supervised(scope, true, None));
+        assert!(proven.cleanup_confirmed);
+        assert!(md(&proven).contains("nettoyage confirmé"));
+        // Erreur de suivi après le lancement : ni réussite ni confirmation, survivants rapportés.
+        let lost = run(supervised(scope, false, Some("ECHILD")));
+        assert!(!lost.passed && lost.env_error && !lost.cleanup_confirmed);
+        assert_eq!(lost.cause, GateCause::Crash);
+        assert!(lost.output.contains("impossible à suivre (ECHILD)"), "{}", lost.output);
+        let mut left = supervised(scope, false, Some("ECHILD"));
+        left.survivors = vec![crate::platform::Survivor {
+            pid: 4242,
+            command: "godot".into(),
+        }];
+        let left = run(left);
+        assert_eq!(left.cause, GateCause::CleanupFailed);
+        assert!(left.output.contains("PID 4242 (`godot`)"), "{}", left.output);
+    }
+
+    /// Attend qu'une condition devienne vraie (20 s au plus).
+    #[cfg(target_os = "linux")]
+    fn wait_for(what: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !what() {
+            assert!(start.elapsed() < Duration::from_secs(20), "délai dépassé");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Faux exécutable qui piège SIGTERM : il le note dans `recu`, exécute `then`, et sinon
+    /// continue. Son PID est écrit dans `pid`.
+    #[cfg(target_os = "linux")]
+    fn trapping_program(dir: &Path, then: &str) {
+        // Lancé par `sh` : exécuter un fichier qu'on vient d'écrire peut échouer (ETXTBSY) quand
+        // d'autres tests forkent en même temps.
+        std::fs::write(
+            dir.join("piege"),
+            format!("trap 'echo TERM >> recu; {then}' TERM\necho $$ > pid.tmp\nmv pid.tmp pid\nwhile :; do sleep 0.1; done\n"),
+        )
+        .unwrap();
+    }
+
+    /// Le processus dont le PID est écrit dans `dir/pid` n'existe plus.
+    #[cfg(target_os = "linux")]
+    fn assert_program_gone(dir: &Path) {
+        let pid: u32 = std::fs::read_to_string(dir.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "PID {pid} encore là");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelling_a_running_gate_stops_it() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        trapping_program(&root, "exit 0");
+        let gate = Gate {
+            resources: vec!["gpu".into()],
+            kill_grace: Some(5),
+            // `exec 2>&1` puis le programme : la gate reste en cours jusqu'à l'annulation.
+            ..Gate::new("longue", "sh ./piege", "")
+        };
+        let cancel = Cancel::new();
+        let out = std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run_all_in(&pool, &root, std::slice::from_ref(&gate), &[], &cancel, None, |_| {}));
+            wait_for(|| root.join("pid").exists());
+            cancel.cancel();
+            handle.join().unwrap()
+        });
+        assert_eq!(out.unwrap_err().to_string(), "annulé");
+        assert_eq!(std::fs::read_to_string(root.join("recu")).unwrap(), "TERM\n");
+        assert_program_gone(&root);
+        // La ressource est rendue (aussitôt, ou dès la fin prouvée).
+        wait_for(|| pool.acquire(&gate.request(), &|| true, |_| {}).unwrap().is_some());
+        crate::test_util::remove_dir(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_ignoring_sigterm_is_killed_after_the_grace() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        trapping_program(&root, ":");
+        let gate = Gate {
+            timeout: 1,
+            kill_grace: Some(2),
+            ..Gate::new("sourde", "sh ./piege", "")
+        };
+        let results = run_all_in(&pool, &root, &[gate], &[], &Cancel::new(), None, |_| {}).unwrap();
+        assert_eq!(results[0].cause, GateCause::Timeout);
+        // Délai (1 s) puis grâce entière (2 s) avant SIGKILL.
+        let ms = results[0].duration_ms;
+        assert!((3000..12_000).contains(&ms), "{ms} ms");
+        assert!(std::fs::read_to_string(root.join("recu")).unwrap().contains("TERM"));
+        assert_program_gone(&root);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Un processus du même utilisateur, lancé hors gate, ne reçoit aucun signal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_foreign_process_is_never_signalled() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        let outside = root.join("dehors");
+        std::fs::create_dir_all(&outside).unwrap();
+        trapping_program(&outside, ":");
+        let mut foreign = std::process::Command::new("sh")
+            .arg("piege")
+            .current_dir(&outside)
+            .spawn()
+            .unwrap();
+        wait_for(|| outside.join("pid").exists());
+        let gate = Gate {
+            timeout: 1,
+            kill_grace: Some(1),
+            ..Gate::new("lente", "setsid sleep 30 & sleep 30", "")
+        };
+        let results = run_all_in(&pool, &root, &[gate], &[], &Cancel::new(), None, |_| {}).unwrap();
+        let alive = foreign.try_wait().unwrap().is_none();
+        let signalled = outside.join("recu").exists();
+        foreign.kill().unwrap();
+        foreign.wait().unwrap();
+        assert_eq!(results[0].cause, GateCause::Timeout);
+        assert!(alive, "processus étranger tué");
+        assert!(!signalled, "processus étranger signalé");
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Gate qui note son début et sa fin dans `../journal`, et attend le fichier `../go` si demandé.
+    #[cfg(unix)]
+    fn logged(name: &str, hold: bool) -> Gate {
+        let wait = if hold {
+            "while [ ! -e ../go ]; do sleep 0.05; done"
+        } else {
+            "sleep 0.3"
+        };
+        Gate {
+            timeout: 30,
+            ..Gate::new(
+                name,
+                &format!("echo début {name} >> ../journal; {wait}; echo fin {name} >> ../journal"),
+                "",
+            )
+        }
+    }
+
+    /// Une gate `machine_exclusive` attend celles en cours, et aucune autre ne tourne pendant elle.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_machine_exclusive_gate_runs_alone() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        let bench = Gate {
+            machine_exclusive: true,
+            ..logged("bench", false)
+        };
+        let gates = [logged("avant", true), bench, logged("après", false)];
+        let waiting = [false, true, true];
+        std::thread::scope(|scope| {
+            for (gate, must_wait) in gates.iter().zip(waiting) {
+                let dir = root.join(&gate.name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let pool = &pool;
+                scope.spawn(move || {
+                    let results = run_all_in(pool, &dir, std::slice::from_ref(gate), &[], &Cancel::new(), None, |p| {
+                        let _ = tx.send(p.to_string());
+                    })
+                    .unwrap();
+                    assert!(results[0].passed, "{results:?}");
+                });
+                // La suivante n'est lancée qu'une fois celle-ci en cours, ou en attente.
+                let first = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert_eq!(resources::is_waiting(&first), must_wait, "{first}");
+                if !must_wait {
+                    wait_for(|| root.join("journal").exists());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let journal = std::fs::read_to_string(root.join("journal")).unwrap();
+            std::fs::write(root.join("go"), "").unwrap();
+            assert_eq!(journal, "début avant\n", "une gate n'a pas attendu");
+        });
+        assert_eq!(
+            std::fs::read_to_string(root.join("journal")).unwrap(),
+            "début avant\nfin avant\ndébut bench\nfin bench\ndébut après\nfin après\n"
+        );
+        crate::test_util::remove_dir(root);
+    }
+
+    #[cfg(unix)]
+    const CHILD_ROOT: &str = "IDEUH_TEST_GATE_ROOT";
+
+    #[cfg(unix)]
+    fn on_gpu(name: &str, hold: bool) -> Gate {
+        Gate {
+            resources: vec!["gpu".into()],
+            ..logged(name, hold)
+        }
+    }
+
+    /// Autre processus de `two_processes_never_share_the_gpu` ; sans effet seul.
+    #[cfg(unix)]
+    #[test]
+    fn child_gate() {
+        let Some(root) = std::env::var_os(CHILD_ROOT).map(PathBuf::from) else {
+            return;
+        };
+        let pool = Pool::new(root.join("resources"));
+        let dir = root.join("enfant");
+        std::fs::create_dir_all(&dir).unwrap();
+        let gates = [on_gpu("enfant", true)];
+        assert!(run_all_in(&pool, &dir, &gates, &[], &Cancel::new(), None, |_| {}).unwrap()[0].passed);
+    }
+
+    /// La ressource tenue par la gate d'un autre processus est attendue.
+    #[cfg(unix)]
+    #[test]
+    fn two_processes_never_share_the_gpu() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        let dir = root.join("parent");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["gates::tests::child_gate", "--exact", "--nocapture"])
+            .env(CHILD_ROOT, &root)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while !root.join("journal").exists() {
+            assert!(started.elapsed() < Duration::from_secs(20), "l'enfant n'a pas démarré");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut seen = Vec::new();
+        let results = run_all_in(
+            &pool,
+            &dir,
+            &[on_gpu("parent", false)],
+            &[],
+            &Cancel::new(),
+            None,
+            |p| {
+                // En attente : l'enfant peut finir.
+                if resources::is_waiting(p) {
+                    std::fs::write(root.join("go"), "").unwrap();
+                }
+                seen.push(p.to_string());
+            },
+        )
+        .unwrap();
+        assert!(results[0].passed);
+        assert!(child.wait().unwrap().success());
+        assert_eq!(seen, ["en attente de la ressource gpu", "parent"]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("journal")).unwrap(),
+            "début enfant\nfin enfant\ndébut parent\nfin parent\n"
+        );
+        crate::test_util::remove_dir(root);
     }
 
     #[test]

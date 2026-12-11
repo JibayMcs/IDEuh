@@ -260,8 +260,12 @@ pub struct Supervision<'a> {
     #[cfg_attr(windows, allow(dead_code))]
     pub runner: &'a str,
     /// Relâché une fois l'arbre arrêté ; s'il reste des survivants, seulement quand ils ont
-    /// disparu (ressources de la gate : voir resources.rs).
+    /// disparu ; si la fin d'un scope n'est pas prouvée, quand elle l'est ou après
+    /// `unproven_hold` (ressources de la gate : voir resources.rs).
     pub hold: Option<Box<dyn Send>>,
+    /// Durée maximale pendant laquelle `hold` est gardé pour un scope sans survivant connu dont la
+    /// fin ne peut pas être prouvée ([`UNPROVEN_HOLD`]).
+    pub unproven_hold: Duration,
 }
 
 impl Default for Supervision<'_> {
@@ -272,9 +276,14 @@ impl Default for Supervision<'_> {
             memory_max: crate::platform::memory_max(),
             runner: crate::platform::SYSTEMD_RUN,
             hold: None,
+            unproven_hold: UNPROVEN_HOLD,
         }
     }
 }
+
+/// Délai par défaut avant de rendre les ressources d'un scope dont la fin ne se prouve pas
+/// (systemd injoignable, cgroup introuvable) alors qu'aucun de ses processus connus ne vit.
+pub const UNPROVEN_HOLD: Duration = Duration::from_secs(60);
 
 /// Ce qui a mis fin à un processus supervisé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,6 +315,11 @@ pub struct Supervised {
     pub process: Spawned,
     /// Processus de son arbre encore vivants après SIGKILL.
     pub survivors: Vec<crate::platform::Survivor>,
+    /// La fin de tout l'arbre est prouvée ([`crate::platform::Cleanup::confirmed`]) et son suivi
+    /// n'a pas échoué.
+    pub confirmed: bool,
+    /// Le processus a été lancé mais n'a pas pu être suivi jusqu'au bout.
+    pub error: Option<String>,
 }
 
 /// Attente des fils de lecture après la mort du groupe : un orphelin échappé (setsid) peut
@@ -446,8 +460,9 @@ impl<'a> Run<'a> {
     /// Lance la commande dans son propre scope systemd (en plus de `setsid`) et surveille tout
     /// son arbre. Délai total, inactivité, annulation ou fin normale : tout ce qui reste de
     /// l'arbre reçoit SIGTERM, puis SIGKILL après `kill_grace`, et sa disparition est
-    /// vérifiée (`survivors`). `on_spawn` reçoit le PID et le scope. Une erreur signifie que
-    /// la commande n'a pas pu être lancée ou suivie.
+    /// vérifiée (`survivors`, `confirmed`). `on_spawn` reçoit le PID et le scope. Une erreur
+    /// signifie que rien n'a été lancé ; un échec du suivi après le lancement est rendu dans
+    /// [`Supervised::error`], avec l'état du nettoyage.
     pub fn supervise(
         self,
         mut cmd: Command,
@@ -515,9 +530,9 @@ impl<'a> Run<'a> {
             std::thread::sleep(Duration::from_millis(50));
         };
         // Avant de récolter le processus : son PID reste réservé pendant le nettoyage.
-        let survivors = tree.stop(options.kill_grace);
+        let cleanup = tree.stop(options.kill_grace);
         // Un survivant bloqué (état D) peut être le processus lui-même : ne pas l'attendre.
-        let status = if survivors.is_empty() {
+        let status = if cleanup.survivors.is_empty() {
             Some(child.wait())
         } else {
             let status = child.try_wait().transpose();
@@ -526,18 +541,21 @@ impl<'a> Run<'a> {
             }
             status
         };
+        tree.leader_reaped();
         let cancelled = self.cancel.is_some_and(Cancel::finished);
         if let Some(hold) = options.hold {
-            if survivors.is_empty() {
-                drop(hold);
-            } else {
-                // Surveillance en arrière-plan, SIGKILL renvoyé à chaque tour.
-                crate::resources::hold_until(hold, move || tree.stop(Duration::ZERO).is_empty());
-            }
+            release(hold, tree, &cleanup, process.scope.is_some(), options.unproven_hold);
         }
-        let mut ending = ending?;
-        let status = status.transpose()?;
-        let success = status.is_some_and(|s| s.success());
+        let mut error = None;
+        let mut ending = ending.unwrap_or_else(|e| {
+            error = Some(e.to_string());
+            Ending::Exited
+        });
+        let status = status.transpose().unwrap_or_else(|e| {
+            error.get_or_insert(e.to_string());
+            None
+        });
+        let success = error.is_none() && status.is_some_and(|s| s.success());
         // Annulé pendant qu'il s'arrêtait en erreur : c'est une annulation.
         if cancelled && ending == Ending::Exited && !success {
             ending = Ending::Cancelled;
@@ -549,9 +567,38 @@ impl<'a> Run<'a> {
             stdout: collect(out),
             stderr: collect(err),
             process,
-            survivors,
+            confirmed: cleanup.confirmed && error.is_none(),
+            survivors: cleanup.survivors,
+            error,
         })
     }
+}
+
+/// Rend `hold` quand l'arbre est arrêté. Sans scope (`scoped` faux : repli, Windows), dès que
+/// les processus connus ont disparu. Avec un scope, quand sa fin est prouvée ; à défaut, après
+/// `unproven_hold` passé sans aucun processus connu. Tant qu'un processus connu vit, jamais.
+fn release(
+    hold: Box<dyn Send>,
+    mut tree: crate::platform::ProcessTree,
+    cleanup: &crate::platform::Cleanup,
+    scoped: bool,
+    unproven_hold: Duration,
+) {
+    let settled = move |c: &crate::platform::Cleanup| c.survivors.is_empty() && (c.confirmed || !scoped);
+    if settled(cleanup) {
+        drop(hold);
+        return;
+    }
+    let mut empty_since = cleanup.survivors.is_empty().then(Instant::now);
+    // Surveillance en arrière-plan, SIGKILL renvoyé à chaque tour.
+    crate::resources::hold_until(hold, move || {
+        let c = tree.stop(Duration::ZERO);
+        if !c.survivors.is_empty() {
+            empty_since = None;
+            return false;
+        }
+        settled(&c) || empty_since.get_or_insert_with(Instant::now).elapsed() >= unproven_hold
+    });
 }
 
 fn pipes(cmd: &mut Command, input: bool) {
@@ -797,6 +844,46 @@ mod tests {
         assert!(!cancel.finished());
     }
 
+    /// Scope dont ni `/proc` ni systemctl ne donnent le cgroup : rien n'est confirmé, et la
+    /// ressource n'est rendue qu'après le délai prévu.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unresolved_scope_is_not_confirmed_and_keeps_the_resource() {
+        struct Held(Arc<Mutex<bool>>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let mut tree = crate::platform::ProcessTree::new(
+            pid,
+            Some("ideuh-gate-0-inconnu.scope".into()),
+            "IDEUH_GATE_RUN=inconnu".into(),
+        )
+        .with_systemctl("false");
+        tree.leader_reaped();
+        let cleanup = tree.stop(Duration::ZERO);
+        assert!(cleanup.survivors.is_empty() && !cleanup.confirmed, "{cleanup:?}");
+        let released = Arc::new(Mutex::new(false));
+        let started = Instant::now();
+        release(
+            Box::new(Held(released.clone())),
+            tree,
+            &cleanup,
+            true,
+            Duration::from_secs(2),
+        );
+        assert!(!*released.lock().unwrap(), "rendue sans preuve");
+        while !*released.lock().unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(10), "jamais rendue");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
     /// Les deux façons de superviser : scope systemd (s'il est disponible) et repli.
     #[cfg(target_os = "linux")]
     fn runners() -> Vec<&'static str> {
@@ -842,8 +929,10 @@ mod tests {
                 .unwrap();
             assert_eq!((s.ending, s.success, s.code), (Ending::Exited, false, Some(3)));
             assert_eq!((s.stdout.as_str(), s.stderr.as_str()), ("un\n", "deux\n"));
-            assert!(s.survivors.is_empty());
+            assert!(s.survivors.is_empty() && s.error.is_none());
             assert_eq!(s.process.scope.is_some(), runner == crate::platform::SYSTEMD_RUN);
+            // Confirmé avec un scope (cgroup lu vide), jamais sans.
+            assert_eq!(s.confirmed, s.process.scope.is_some());
             if let Some(scope) = &s.process.scope {
                 assert!(
                     scope.starts_with(&format!("ideuh-gate-{}-", std::process::id())),

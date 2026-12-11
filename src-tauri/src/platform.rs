@@ -207,15 +207,20 @@ pub struct Survivor {
     pub command: String,
 }
 
+/// Résultat de l'arrêt d'un arbre.
+#[derive(Debug)]
+pub struct Cleanup {
+    /// Processus connus encore vivants.
+    pub survivors: Vec<Survivor>,
+    /// La fin de tout l'arbre est prouvée : sous Linux, le cgroup du scope a été résolu et lu vide
+    /// (ou systemd dit que le scope n'existe plus) ; sous Windows, le Job Object est vide. Jamais
+    /// sans scope systemd sous Linux (un processus détaché, `setsid`, environnement vidé, double
+    /// fork, n'est relié à la gate par rien), ni sur les autres systèmes.
+    pub confirmed: bool,
+}
+
 /// L'arrêt d'une gate est-il vérifiable (liste des processus restants) sur ce système ?
 pub const TREE_VERIFIED: bool = cfg!(any(target_os = "linux", windows));
-
-/// L'arrêt d'un lancement peut-il être confirmé ? Sous Windows, le Job Object tient tout l'arbre.
-/// Sous Linux, seulement avec un scope systemd : sans lui, un processus détaché (`setsid`,
-/// environnement vidé, double fork) n'est relié à la gate par rien, et sa fin ne se vérifie pas.
-pub fn confirmable(scope: bool) -> bool {
-    TREE_VERIFIED && (scope || cfg!(windows))
-}
 
 /// Nom (sans `.scope`) du scope d'une exécution de gate lancée par cette instance.
 #[cfg_attr(windows, allow(dead_code))]
@@ -335,7 +340,7 @@ mod tree {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use super::Survivor;
+    use super::{Cleanup, Survivor};
 
     const CGROUP_ROOT: &str = "/sys/fs/cgroup";
     /// Attente de la disparition des processus après SIGKILL.
@@ -399,6 +404,58 @@ mod tree {
         }
     }
 
+    /// Ce que systemd dit d'un scope.
+    #[derive(Debug, PartialEq)]
+    pub(super) enum ScopeState {
+        Cgroup(PathBuf),
+        /// Plus de scope (systemd ne retire qu'un scope vide).
+        Gone,
+        /// `systemctl` en échec ou réponse inexploitable : rien n'est prouvé.
+        Unknown,
+    }
+
+    /// Lit la sortie de `systemctl show -p LoadState -p ActiveState -p ControlGroup <unit>`.
+    pub(super) fn scope_state(unit: &str, show: Option<&str>) -> ScopeState {
+        let Some(show) = show else {
+            return ScopeState::Unknown;
+        };
+        let get = |key: &str| {
+            show.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .map(str::trim)
+        };
+        match get("ControlGroup") {
+            Some(p) if p.ends_with(&format!("/{unit}")) => {
+                ScopeState::Cgroup(PathBuf::from(format!("{CGROUP_ROOT}{p}")))
+            }
+            Some("") | None
+                if get("LoadState") == Some("not-found")
+                    || matches!(get("ActiveState"), Some("inactive" | "failed")) =>
+            {
+                ScopeState::Gone
+            }
+            _ => ScopeState::Unknown,
+        }
+    }
+
+    /// Le cgroup est-il vide à coup sûr, sous-groupes compris ? Lu sans erreur et sans PID, ou
+    /// disparu (le noyau ne retire qu'un cgroup vide). Toute autre erreur de lecture : non.
+    fn cgroup_empty(dir: &Path) -> bool {
+        // Disparu, dans une hiérarchie unifiée bien montée là où on la cherche.
+        let removed = || !dir.exists() && Path::new(CGROUP_ROOT).join("cgroup.controllers").exists();
+        let Ok(procs) = std::fs::read_to_string(dir.join("cgroup.procs")) else {
+            return removed();
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return removed();
+        };
+        procs.trim().is_empty()
+            && entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .all(|e| cgroup_empty(&e.path()))
+    }
+
     pub struct ProcessTree {
         /// Chef de session de la gate ; 0 pour un scope orphelin (cgroup seul).
         pid: u32,
@@ -410,6 +467,10 @@ mod tree {
         cgroup: Option<PathBuf>,
         /// Processus déjà reconnus (PID et démarrage) : gardés même une fois orphelins.
         known: HashMap<u32, u64>,
+        /// Le chef est récolté : son numéro peut désigner un autre processus.
+        reaped: bool,
+        /// Programme interrogé sur les scopes (systemctl ; un programme en échec en test).
+        systemctl: &'static str,
     }
 
     impl ProcessTree {
@@ -421,7 +482,21 @@ mod tree {
                 unit,
                 cgroup: None,
                 known: HashMap::new(),
+                reaped: false,
+                systemctl: "systemctl",
             }
+        }
+
+        #[cfg(all(test, target_os = "linux"))]
+        pub fn with_systemctl(mut self, program: &'static str) -> Self {
+            self.systemctl = program;
+            self
+        }
+
+        /// Le chef a été récolté (ou va l'être par un autre fil) : plus rien n'est reconnu par son
+        /// seul numéro (PID, session, parent), qui peut être réutilisé par un processus étranger.
+        pub fn leader_reaped(&mut self) {
+            self.reaped = true;
         }
 
         /// Scope laissé par une instance disparue.
@@ -434,13 +509,15 @@ mod tree {
                 unit: Some(unit),
                 cgroup: None,
                 known: HashMap::new(),
+                reaped: false,
+                systemctl: "systemctl",
             }
         }
 
         /// Retient le cgroup du scope dès que le chef y est (systemd-run l'y place avant
         /// d'exécuter la commande).
         pub fn note_cgroup(&mut self) {
-            if self.cgroup.is_some() || self.pid == 0 {
+            if self.cgroup.is_some() || self.pid == 0 || self.reaped {
                 return;
             }
             let Some(unit) = &self.unit else { return };
@@ -450,23 +527,42 @@ mod tree {
             self.cgroup = text
                 .lines()
                 .find_map(|l| l.strip_prefix("0::"))
+                // Chef terminé dont le scope est déjà retiré.
+                .map(|p| p.strip_suffix(" (deleted)").unwrap_or(p))
                 .filter(|p| p.ends_with(&format!("/{unit}")))
                 .map(|p| PathBuf::from(format!("{CGROUP_ROOT}{p}")));
         }
 
+        /// État du scope selon systemd.
+        fn query_scope(&self) -> ScopeState {
+            let Some(unit) = &self.unit else {
+                return ScopeState::Unknown;
+            };
+            let show = super::systemctl_with(
+                self.systemctl,
+                &[
+                    "show",
+                    "-p",
+                    "LoadState",
+                    "-p",
+                    "ActiveState",
+                    "-p",
+                    "ControlGroup",
+                    unit,
+                ],
+            );
+            scope_state(unit, show.as_deref())
+        }
+
         /// Cgroup demandé à systemd quand `/proc` ne l'a pas donné (gate très courte, scope
-        /// orphelin). Scope déjà disparu : rien.
+        /// orphelin).
         fn ask_cgroup(&mut self) {
             self.note_cgroup();
-            if self.cgroup.is_some() {
-                return;
+            if self.cgroup.is_none()
+                && let ScopeState::Cgroup(path) = self.query_scope()
+            {
+                self.cgroup = Some(path);
             }
-            let Some(unit) = &self.unit else { return };
-            let out = super::systemctl(&["show", "-p", "ControlGroup", "--value", unit]);
-            self.cgroup = out
-                .map(|o| o.trim().to_string())
-                .filter(|p| p.ends_with(&format!("/{unit}")))
-                .map(|p| PathBuf::from(format!("{CGROUP_ROOT}{p}")));
         }
 
         /// Processus vivants de l'arbre (les zombies sont déjà morts).
@@ -480,8 +576,7 @@ mod tree {
                 let recent = || table.iter().filter(|p| p.start >= self.since);
                 let mut tree: HashSet<u32> = recent()
                     .filter(|p| {
-                        p.pid == self.pid
-                            || p.session == self.pid
+                        (!self.reaped && (p.pid == self.pid || p.session == self.pid))
                             || self.known.get(&p.pid) == Some(&p.start)
                             || self.marker.as_deref().is_some_and(|m| has_env(p.pid, m))
                     })
@@ -490,7 +585,9 @@ mod tree {
                 // Enfants des processus reconnus, de proche en proche.
                 loop {
                     let more: Vec<u32> = recent()
-                        .filter(|p| !tree.contains(&p.pid) && (p.ppid == self.pid || tree.contains(&p.ppid)))
+                        .filter(|p| {
+                            !tree.contains(&p.pid) && ((!self.reaped && p.ppid == self.pid) || tree.contains(&p.ppid))
+                        })
                         .map(|p| p.pid)
                         .collect();
                     if more.is_empty() {
@@ -519,13 +616,47 @@ mod tree {
         }
 
         /// Arrête tout l'arbre : SIGTERM, au plus `grace` d'attente, SIGKILL, puis vérification.
-        /// Rend les processus encore vivants (liste vide : nettoyage confirmé).
-        pub fn stop(&mut self, grace: Duration) -> Vec<Survivor> {
+        /// Rend les processus encore vivants et dit si la fin de l'arbre est prouvée.
+        pub fn stop(&mut self, grace: Duration) -> Cleanup {
             #[cfg(not(target_os = "linux"))]
             if self.pid != 0 {
-                return self.stop_group(grace);
+                self.stop_group(grace);
+                return Cleanup {
+                    survivors: Vec::new(),
+                    confirmed: false,
+                };
             }
             self.ask_cgroup();
+            let mut alive = self.kill_members(grace);
+            let mut gone = false;
+            // Cgroup toujours inconnu : redemandé maintenant que les processus connus sont morts
+            // (plus personne ne peut créer le scope).
+            if alive.is_empty() && self.cgroup.is_none() {
+                match self.query_scope() {
+                    ScopeState::Gone => gone = true,
+                    ScopeState::Cgroup(path) => {
+                        self.cgroup = Some(path);
+                        alive = self.kill_members(Duration::ZERO);
+                    }
+                    ScopeState::Unknown => {}
+                }
+            }
+            let confirmed =
+                alive.is_empty() && self.unit.is_some() && (gone || self.cgroup.as_deref().is_some_and(cgroup_empty));
+            Cleanup {
+                survivors: alive
+                    .into_iter()
+                    .map(|pid| Survivor {
+                        pid,
+                        command: command_line(pid),
+                    })
+                    .collect(),
+                confirmed,
+            }
+        }
+
+        /// SIGTERM, grâce, SIGKILL ; rend les processus connus encore vivants.
+        fn kill_members(&mut self, grace: Duration) -> Vec<u32> {
             let mut alive = self.members();
             if !alive.is_empty() {
                 Self::signal(&alive, libc::SIGTERM);
@@ -548,12 +679,6 @@ mod tree {
                 alive = self.members();
             }
             alive
-                .into_iter()
-                .map(|pid| Survivor {
-                    pid,
-                    command: command_line(pid),
-                })
-                .collect()
         }
 
         /// Arrêt sans `/proc` (macOS, autres Unix) : le groupe est la seule prise. SIGTERM au
@@ -562,7 +687,7 @@ mod tree {
         /// Le chef n'est pas encore récolté (son PID est réservé) ; un groupe déjà vide est
         /// sans effet.
         #[cfg(not(target_os = "linux"))]
-        fn stop_group(&self, grace: Duration) -> Vec<Survivor> {
+        fn stop_group(&self, grace: Duration) {
             super::terminate(self.pid);
             let deadline = Instant::now() + grace;
             // SAFETY: signal 0 : simple test d'existence du groupe.
@@ -570,7 +695,6 @@ mod tree {
                 std::thread::sleep(POLL);
             }
             super::kill(self.pid);
-            Vec::new()
         }
     }
 }
@@ -590,10 +714,21 @@ impl ProcessTree {
 
     pub fn note_cgroup(&mut self) {}
 
+    pub fn leader_reaped(&mut self) {}
+
     /// Tue le job, puis attend qu'il soit vide (TerminateJobObject est asynchrone). Pas de
     /// demande douce : un programme console sans fenêtre n'a pas d'arrêt poli, la grâce ne
-    /// s'applique donc pas. Rend ce qui reste dans le job au-delà de 5 secondes.
-    pub fn stop(&mut self, _grace: std::time::Duration) -> Vec<Survivor> {
+    /// s'applique donc pas. Rend ce qui reste dans le job au-delà de 5 secondes ; job vide : fin
+    /// confirmée.
+    pub fn stop(&mut self, _grace: std::time::Duration) -> Cleanup {
+        let survivors = self.kill_job();
+        Cleanup {
+            confirmed: survivors.is_empty(),
+            survivors,
+        }
+    }
+
+    fn kill_job(&mut self) -> Vec<Survivor> {
         self.job.terminate();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -818,7 +953,12 @@ mod job {
 /// Sortie de `systemctl --user …`, `None` s'il échoue.
 #[cfg(unix)]
 fn systemctl(args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("systemctl");
+    systemctl_with("systemctl", args)
+}
+
+#[cfg(unix)]
+fn systemctl_with(program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(program);
     cmd.arg("--user").args(args);
     crate::process::Run::new("systemctl", std::time::Duration::from_secs(10))
         .finish(cmd)
@@ -850,15 +990,17 @@ pub fn clean_orphan_scopes() -> Vec<String> {
             if Path::new(&format!("/proc/{owner}")).exists() {
                 continue;
             }
-            let survivors = ProcessTree::of_scope(unit.to_string()).stop(DEFAULT_KILL_GRACE);
-            for s in &survivors {
+            let cleanup = ProcessTree::of_scope(unit.to_string()).stop(DEFAULT_KILL_GRACE);
+            for s in &cleanup.survivors {
                 eprintln!(
                     "[ideuh] scope orphelin {unit} : nettoyage non confirmé, PID {} ({})",
                     s.pid, s.command
                 );
             }
-            if survivors.is_empty() {
+            if cleanup.confirmed {
                 cleaned.push(unit.to_string());
+            } else if cleanup.survivors.is_empty() {
+                eprintln!("[ideuh] scope orphelin {unit} : nettoyage non confirmé");
             }
         }
         cleaned
@@ -1288,6 +1430,31 @@ mod tests {
         for other in ["ideuh-gate-x-1.scope", "run-r12.scope", "ideuh-gate-42-1.service"] {
             assert_eq!(scope_owner(other), None, "{other}");
         }
+    }
+
+    /// Seule une réponse de systemd prouve qu'un scope a disparu.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_systemd_proves_a_scope_gone() {
+        use super::tree::{ScopeState, scope_state};
+        let unit = "ideuh-gate-1-a.scope";
+        let state = |show| scope_state(unit, show);
+        assert_eq!(state(None), ScopeState::Unknown);
+        assert_eq!(state(Some("")), ScopeState::Unknown);
+        assert_eq!(
+            state(Some("ControlGroup=\nLoadState=not-found\nActiveState=inactive\n")),
+            ScopeState::Gone
+        );
+        assert_eq!(
+            state(Some("LoadState=loaded\nActiveState=active\nControlGroup=\n")),
+            ScopeState::Unknown
+        );
+        assert_eq!(
+            state(Some(
+                "LoadState=loaded\nActiveState=active\nControlGroup=/u/ideuh-gate-1-a.scope\n"
+            )),
+            ScopeState::Cgroup("/sys/fs/cgroup/u/ideuh-gate-1-a.scope".into())
+        );
     }
 
     /// Un scope dont le propriétaire est mort est arrêté, celui d'une instance vivante reste.

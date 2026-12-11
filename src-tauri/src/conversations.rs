@@ -619,7 +619,7 @@ fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache, pref: ContextWindow
         .map(|(p, _)| p.clone())
         .chain(codex_journals.values().map(|(p, _)| p.clone()))
         .collect();
-    ctx.retain(&live);
+    ctx.retain(root, live);
 
     out.sort_by_key(|c| std::cmp::Reverse(c.last_activity));
     Ok(out)
