@@ -746,6 +746,10 @@ pub fn live_phase(live: Option<&Path>, phase: &str) {
 /// Avant de démarrer, elle attend ses ressources sur la machine (voir resources.rs) : `progress`
 /// reçoit alors le motif de l'attente ([`resources::is_waiting`]), qui ne compte pas dans son
 /// délai.
+///
+/// Une annulation rend une erreur, sans rapport : les résultats des gates déjà terminées ne sont
+/// pas rendus (un run annulé n'a pas de rapport). Seul le message d'erreur dit si le nettoyage de
+/// la gate interrompue n'a pas été confirmé.
 pub fn run_all(
     cwd: &Path,
     gates: &[Gate],
@@ -827,6 +831,8 @@ fn run_all_in(
         let names = lease_names.clone();
         let notes = live.map(Path::to_path_buf);
         let supervision = Supervision {
+            // Retrouvées dans le scope si IDEuh s'arrête avant la fin prouvée de la gate.
+            description: resources::describe(&gate.name, &gate.request()),
             hold: Some(Box::new(lease)),
             // Ressources gardées faute d'arrêt prouvé : à redire dans le journal du nœud.
             on_held: Some(Box::new(move |p, c| {
@@ -853,6 +859,9 @@ fn run_all_in(
                     live,
                     serde_json::json!({ "process": gate.name, "pid": p.pid, "scope": p.scope }),
                 );
+                if let Some(note) = &p.note {
+                    live_note(live, note);
+                }
             });
         let duration_ms = started.elapsed().as_millis() as u64;
         let result = match run {
@@ -867,7 +876,11 @@ fn run_all_in(
                         },
                     )
                 });
+                let launch = s.process.note.clone();
                 let mut result = finished(gate, &dir, s, started_at, duration_ms);
+                if let Some(note) = launch {
+                    add_note(&mut result.output, &note);
+                }
                 if let Some(note) = still {
                     add_note(&mut result.output, &note);
                 }
@@ -1200,16 +1213,21 @@ fn journal_line(r: &GateResult) -> Option<String> {
     ))
 }
 
-/// Ce que le journal dit du nettoyage : confirmé, partiel (sans scope systemd, le processus
-/// détaché échappe à la gate), non vérifiable sur ce système, ou non confirmé (survivants).
+/// Ce que le journal dit du nettoyage : confirmé, partiel (Linux sans scope systemd, le processus
+/// détaché échappe à la gate), non vérifiable sur ce système, ou non confirmé (survivants, suivi
+/// en échec ; sous Windows, il n'y a jamais de scope).
 fn cleanup_label(r: &GateResult, p: &GateProcess) -> &'static str {
+    cleanup_label_on(r, p, cfg!(target_os = "linux"))
+}
+
+fn cleanup_label_on(r: &GateResult, p: &GateProcess, linux: bool) -> &'static str {
     if r.cleanup_confirmed {
         "confirmé"
     } else if r.cause == GateCause::CleanupFailed {
         "non confirmé"
     } else if !crate::platform::TREE_VERIFIED {
         "non vérifiable sur ce système"
-    } else if p.scope.is_none() {
+    } else if linux && p.scope.is_none() {
         "partiel (sans scope systemd)"
     } else {
         "non confirmé"
@@ -1674,6 +1692,7 @@ mod tests {
         let p = crate::process::Spawned {
             pid: 42,
             scope: Some("ideuh-gate-1-a.scope".into()),
+            note: None,
         };
         let none = crate::platform::Cleanup {
             survivors: vec![],
@@ -1705,7 +1724,11 @@ mod tests {
             code: Some(0),
             stdout: "fini\n".into(),
             stderr: String::new(),
-            process: crate::process::Spawned { pid: 10, scope: None },
+            process: crate::process::Spawned {
+                pid: 10,
+                scope: None,
+                note: None,
+            },
             survivors: vec![crate::platform::Survivor {
                 pid: 4242,
                 command: "godot --headless".into(),
@@ -1737,6 +1760,7 @@ mod tests {
             process: crate::process::Spawned {
                 pid: 10,
                 scope: scope.map(String::from),
+                note: None,
             },
             survivors: vec![],
             confirmed,
@@ -1770,6 +1794,26 @@ mod tests {
         let left = run(left);
         assert_eq!(left.cause, GateCause::CleanupFailed);
         assert!(left.output.contains("PID 4242 (`godot`)"), "{}", left.output);
+    }
+
+    /// Sous Windows, jamais de scope : un nettoyage non prouvé n'y est pas « partiel ».
+    #[test]
+    fn without_scope_only_linux_says_partial() {
+        let mut r = not_started(&Gate::new("rendu", "true", ""), "ECHILD".into(), 1);
+        r.cleanup_confirmed = false;
+        r.cause = GateCause::Crash;
+        let p = GateProcess {
+            pid: 10,
+            scope: None,
+            started_at: 0,
+            ended_at: 1,
+        };
+        if crate::platform::TREE_VERIFIED {
+            assert_eq!(cleanup_label_on(&r, &p, true), "partiel (sans scope systemd)");
+        }
+        assert_ne!(cleanup_label_on(&r, &p, false), "partiel (sans scope systemd)");
+        r.cleanup_confirmed = true;
+        assert_eq!(cleanup_label_on(&r, &p, false), "confirmé");
     }
 
     /// Attend qu'une condition devienne vraie (20 s au plus).
@@ -1873,7 +1917,11 @@ mod tests {
         let gate = Gate {
             timeout: 1,
             kill_grace: Some(1),
-            ..Gate::new("lente", "setsid sleep 30 & sleep 30", "")
+            ..Gate::new(
+                "lente",
+                "setsid sleep 30 & echo $! > detache.pid; sleep 30 & echo $! > gate.pid; wait",
+                "",
+            )
         };
         let results = run_all_in(&pool, &root, &[gate], &[], &Cancel::new(), None, |_| {}).unwrap();
         let alive = foreign.try_wait().unwrap().is_none();
@@ -1883,6 +1931,113 @@ mod tests {
         assert_eq!(results[0].cause, GateCause::Timeout);
         assert!(alive, "processus étranger tué");
         assert!(!signalled, "processus étranger signalé");
+        // Les processus de la gate, eux, sont arrêtés, détaché compris.
+        for file in ["gate.pid", "detache.pid"] {
+            let pid = read_pid(&root.join(file));
+            wait_for(|| !running(pid));
+        }
+        crate::test_util::remove_dir(root);
+    }
+
+    /// PID écrit dans un fichier par une gate.
+    #[cfg(target_os = "linux")]
+    fn read_pid(path: &Path) -> u32 {
+        std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
+    }
+
+    /// Le processus existe et n'est pas un zombie.
+    #[cfg(target_os = "linux")]
+    fn running(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.trim_start().to_string()))
+            .is_some_and(|rest| !rest.starts_with('Z') && !rest.starts_with('X'))
+    }
+
+    /// Sans scope (la gate pose son propre bus) : un processus détaché, environnement vidé et
+    /// double fork, échappe à la gate. Le journal le dit (repli noté, nettoyage « partiel »), et
+    /// le processus de la gate est bien arrêté.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_detached_process_without_scope_is_a_partial_cleanup() {
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        let live = root.join("live.log");
+        std::fs::write(&live, "").unwrap();
+        let gate = Gate {
+            timeout: 1,
+            kill_grace: Some(1),
+            ..Gate::new(
+                "rendu",
+                "S=$(command -v sleep); ( env -i \"$(command -v setsid)\" \"$(command -v sh)\" -c \
+                 \"echo \\$\\$ > detache.pid; exec $S 30\" & ); \
+                 sleep 30 & echo $! > gate.pid; wait",
+                "",
+            )
+        };
+        let env = [(
+            "DBUS_SESSION_BUS_ADDRESS".to_string(),
+            "unix:path=/nulle-part".to_string(),
+        )];
+        let results = run_all_in(&pool, &root, &[gate], &env, &Cancel::new(), Some(&live), |_| {}).unwrap();
+        let detached = read_pid(&root.join("detache.pid"));
+        let escaped = running(detached);
+        // SAFETY: le processus détaché lancé par ce test.
+        unsafe {
+            libc::kill(detached as i32, libc::SIGKILL);
+        }
+        let r = &results[0];
+        assert_eq!(r.cause, GateCause::Timeout);
+        assert!(escaped, "le processus détaché devait échapper à la gate");
+        assert!(!r.cleanup_confirmed);
+        assert!(r.process.as_ref().is_some_and(|p| p.scope.is_none()));
+        assert!(r.output.contains("sans scope systemd"), "{}", r.output);
+        assert!(std::fs::read_to_string(&live).unwrap().contains("sans scope systemd"));
+        let md = report("Essai", std::slice::from_ref(r));
+        assert!(md.contains("nettoyage partiel (sans scope systemd)"), "{md}");
+        let pid = read_pid(&root.join("gate.pid"));
+        wait_for(|| !running(pid));
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Une annulation reçue entre deux gates est gardée : la suivante ne démarre pas.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cancel_between_two_gates_stops_the_next_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp();
+        let pool = Pool::new(root.join("resources"));
+        // Faux sccache, lancé avant chaque gate : au second appel (entre les deux gates), il
+        // signale sa présence et attend que l'annulation soit faite.
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("sccache");
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$1\" = --sonde ] && exit 0\n\
+             if [ -e \"$d/premier\" ]; then touch \"$d/entre\"; \
+             while [ ! -e \"$d/annule\" ]; do sleep 0.02; done; else touch \"$d/premier\"; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Un fichier qui vient d'être écrit peut refuser de s'exécuter un instant (ETXTBSY).
+        wait_for(|| std::process::Command::new(&wrapper).arg("--sonde").status().is_ok());
+        let env = [("RUSTC_WRAPPER".to_string(), wrapper.display().to_string())];
+        let gates = [Gate::new("un", "touch un", ""), Gate::new("deux", "touch deux", "")];
+        let cancel = Cancel::new();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                wait_for(|| bin.join("entre").exists());
+                cancel.cancel();
+                std::fs::write(bin.join("annule"), "").unwrap();
+            });
+            run_all_in(&pool, &root, &gates, &env, &cancel, None, |_| {})
+        });
+        assert!(result.is_err_and(|e| e.to_string().contains("annulé")));
+        assert!(root.join("un").exists());
+        assert!(!root.join("deux").exists(), "gate lancée malgré l'annulation");
+        // Fin de la suite : l'annulation n'est pas reportée sur une vérification suivante.
+        assert!(!cancel.requested());
         crate::test_util::remove_dir(root);
     }
 

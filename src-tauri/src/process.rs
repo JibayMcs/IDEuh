@@ -284,6 +284,10 @@ pub struct Supervision<'a> {
     /// scope sous Windows.
     #[cfg_attr(windows, allow(dead_code))]
     pub runner: &'a str,
+    /// Description du scope : les ressources que tient la gate, retrouvées au redémarrage d'IDEuh
+    /// si elle lui survit (voir resources.rs). Sans scope sous Windows.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub description: String,
     /// Relâché une fois l'arbre arrêté : avec un scope systemd, seulement quand sa fin est prouvée
     /// (cgroup lu vide ou unité inactive), aussi longtemps qu'il le faut ; sans scope (repli,
     /// Windows), quand les processus connus ont disparu (ressources de la gate : voir resources.rs).
@@ -304,6 +308,7 @@ impl Default for Supervision<'_> {
             kill_grace: crate::platform::DEFAULT_KILL_GRACE,
             memory_max: crate::platform::memory_max(),
             runner: crate::platform::SYSTEMD_RUN,
+            description: String::new(),
             hold: None,
             on_held: None,
         }
@@ -332,6 +337,8 @@ pub struct Spawned {
     pub pid: u32,
     /// Scope systemd, absent en repli (groupe de processus `pid`).
     pub scope: Option<String>,
+    /// Remarque sur le lancement (repli sans scope imposé par la gate), pour son journal.
+    pub note: Option<String>,
 }
 
 pub struct Supervised {
@@ -506,11 +513,12 @@ impl<'a> Run<'a> {
         pipes(&mut cmd, false);
         crate::platform::new_group(&mut cmd);
         #[cfg(unix)]
-        let (mut child, scope) = crate::platform::spawn_supervised(
+        let crate::platform::SupervisedChild { mut child, scope, note } = crate::platform::spawn_supervised(
             options.runner,
             &mut cmd,
             &options.memory_max,
             &crate::platform::gate_unit(&id),
+            &options.description,
             |c| pipes(c, false),
         )
         .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
@@ -519,8 +527,12 @@ impl<'a> Run<'a> {
         let (mut child, job) = crate::platform::spawn_tree(&mut cmd)
             .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
         #[cfg(windows)]
-        let scope = None;
-        let process = Spawned { pid: child.id(), scope };
+        let (scope, note) = (None, None);
+        let process = Spawned {
+            pid: child.id(),
+            scope,
+            note,
+        };
         if let Some(cancel) = self.cancel {
             cancel.started(0);
         }
@@ -606,10 +618,12 @@ impl<'a> Run<'a> {
 }
 
 /// Rend `hold` quand l'arbre de `process` est arrêté ; renvoie vrai s'il reste tenu, surveillé en
-/// arrière-plan. Avec un scope, seulement quand sa fin est prouvée, sans limite de temps : un redémarrage
-/// d'IDEuh rend les verrous et arrête les scopes orphelins. Sans scope (`scoped` faux : repli,
-/// Windows), dès que les processus connus ont disparu ; un processus détaché hors de leur vue peut
-/// alors garder la ressource, exception assumée (nettoyage dit « partiel » sous Linux).
+/// arrière-plan. Avec un scope, seulement quand sa fin est prouvée, sans limite de temps ; si
+/// IDEuh s'arrête avant, l'instance suivante arrête le scope orphelin et, faute de preuve,
+/// reprend ses ressources d'après sa description (voir resources.rs, `recover_orphans`).
+/// Sans scope (`scoped` faux : repli, Windows), dès que les processus connus ont disparu : un
+/// processus détaché hors de leur vue peut alors garder la ressource. C'est une exception
+/// validée et documentée (README), signalée par un nettoyage dit « partiel » sous Linux.
 fn release(
     hold: Box<dyn Send>,
     mut tree: crate::platform::ProcessTree,
@@ -926,6 +940,7 @@ mod tests {
             let process = Spawned {
                 pid: child.id(),
                 scope: scope.map(String::from),
+                note: None,
             };
             child.wait().unwrap();
             let mut tree =

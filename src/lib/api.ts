@@ -778,9 +778,16 @@ export interface UpdateInfo {
   date: string | null;
 }
 
+/** Scope d'une gate laissé par une instance disparue, arrêt non confirmé : ressources gardées. */
+export interface OrphanHold {
+  unit: string;
+  resources: string;
+}
+
 export const api = {
   monospaceFonts: () => invoke<string[]>("monospace_fonts"),
   updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  orphanHolds: () => invoke<OrphanHold[]>("orphan_holds"),
   updateCheck: () => invoke<UpdateInfo | null>("update_check"),
   updateInstall: (onProgress: (p: { received: number; total: number | null }) => void) => {
     const channel = new Channel<{ received: number; total: number | null }>();

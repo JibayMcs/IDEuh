@@ -6,7 +6,13 @@
 //! dans le dossier de cache de l'utilisateur (voir [`shared_dir`]).
 //!
 //! Les verrous sont ceux du noyau (`flock`, `LockFileEx` sous Windows), sur des descripteurs que
-//! les gates n'héritent pas : si IDEuh meurt, ils tombent avec lui, sans verrou fantôme.
+//! les gates n'héritent pas : si IDEuh meurt, ils tombent avec lui, sans verrou fantôme. Une gate
+//! qui lui survit n'en perd pas pour autant ses ressources : son scope systemd porte dans sa
+//! description ce qu'elle tient ([`describe`]). Au démarrage suivant, [`recover_orphans`] arrête
+//! les scopes orphelins ; celui dont l'arrêt n'est pas confirmé voit ses ressources reprises et
+//! gardées jusqu'à la preuve de sa fin, avec un avis visible. Sans scope (repli, Windows), rien ne
+//! survit à IDEuh qui soit relié à la gate : les verrous tombent avec lui (exception validée, voir
+//! le README).
 //!
 //! - `machine.lock` : toute gate le prend en partagé, une gate `machine_exclusive` en exclusif ;
 //! - `res-<nom>.<n>.lock` : une place d'une ressource (capacité N = N places), et à côté
@@ -462,6 +468,153 @@ impl Pool {
     }
 }
 
+/// Repère, dans la description d'un scope de gate, de la demande de ressources qui suit.
+const DESCRIPTION_TAG: &str = "ressources=";
+
+/// Description du scope d'une gate : son nom et sa demande, relue par [`described`].
+pub fn describe(gate: &str, request: &Request) -> String {
+    let json = serde_json::to_string(request).unwrap_or_default();
+    // Le nom est assaini : la demande reste le dernier champ, et rien n'y est interprété par systemd.
+    let name: String = gate
+        .chars()
+        .map(|c| if c.is_control() || c == '%' { ' ' } else { c })
+        .collect();
+    format!("Gate IDEuh « {name} », {DESCRIPTION_TAG}{json}")
+}
+
+/// Demande de ressources lue dans la description d'un scope ([`describe`]).
+pub fn described(description: &str) -> Option<Request> {
+    let (_, json) = description.rsplit_once(DESCRIPTION_TAG)?;
+    serde_json::from_str(json.trim()).ok()
+}
+
+/// Scope d'une gate laissé par une instance disparue, que l'arrêt n'a pas terminé à coup sûr.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanHold {
+    pub unit: String,
+    /// Ressources reprises (la machine comprise), séparées par des virgules ; vide si la
+    /// description du scope ne les dit pas.
+    pub resources: String,
+}
+
+/// Avis déjà émis, pour une fenêtre ouverte après coup.
+static ORPHAN_HOLDS: std::sync::Mutex<Vec<OrphanHold>> = std::sync::Mutex::new(Vec::new());
+
+/// Scopes orphelins dont les ressources sont encore gardées (avis de l'interface).
+#[tauri::command]
+pub fn orphan_holds() -> Vec<OrphanHold> {
+    ORPHAN_HOLDS.lock().unwrap().clone()
+}
+
+/// Au démarrage : arrête les scopes de gates d'une instance disparue (voir
+/// [`crate::platform::clean_orphan_scopes`]) et garde les ressources de ceux dont l'arrêt n'est
+/// pas confirmé jusqu'à la preuve de leur fin. `notify` reçoit un avis par scope gardé, puis
+/// chaque fin de garde (`None`).
+pub fn recover_orphans(notify: impl Fn(&OrphanHold, bool) + Send + Sync + 'static) {
+    let orphans = crate::platform::clean_orphan_scopes();
+    for unit in &orphans.cleaned {
+        eprintln!("[ideuh] scope orphelin {unit} arrêté");
+    }
+    hold_orphans(machine(), orphans.unconfirmed, notify);
+}
+
+/// Reprend dans `pool` les ressources de chaque scope non confirmé, en arrière-plan (elles ont
+/// pu être prises entre-temps : la reprise attend son tour), et les garde jusqu'à ce que
+/// `gone` du scope le dise fini. `notify(avis, gardé)` : vrai à la reprise, faux à la fin.
+pub fn hold_orphans(
+    pool: &'static Pool,
+    orphans: Vec<crate::platform::UnconfirmedScope>,
+    notify: impl Fn(&OrphanHold, bool) + Send + Sync + 'static,
+) {
+    let notify = std::sync::Arc::new(notify);
+    for orphan in orphans {
+        let request = described(&orphan.description);
+        let mut names: Vec<String> = request
+            .iter()
+            .flat_map(|r| r.resources.iter().map(|(n, _)| n.clone()))
+            .collect();
+        // Toute gate tient la machine, en partagé ou en exclusif (voir `take`).
+        match &request {
+            Some(r) if r.exclusive => names.insert(0, format!("{MACHINE} (exclusive)")),
+            Some(_) => names.push(MACHINE.to_string()),
+            None => {}
+        }
+        let hold = OrphanHold {
+            unit: orphan.unit.clone(),
+            resources: names.join(", "),
+        };
+        eprintln!(
+            "[ideuh] scope orphelin {} : arrêt non confirmé, ressources gardées jusqu'à sa fin ({})",
+            hold.unit,
+            if hold.resources.is_empty() {
+                "description illisible"
+            } else {
+                &hold.resources
+            }
+        );
+        ORPHAN_HOLDS.lock().unwrap().push(hold.clone());
+        notify(&hold, true);
+        let notify = notify.clone();
+        let gone = std::sync::Mutex::new(orphan.gone);
+        std::thread::spawn(move || {
+            let mut last = std::time::Instant::now();
+            // Pendant l'attente des ressources, le scope est surveillé au rythme de `hold_until`.
+            let ended = || {
+                if last.elapsed() < WATCH {
+                    return false;
+                }
+                last = std::time::Instant::now();
+                (gone.lock().unwrap())()
+            };
+            let ended = std::sync::Mutex::new(ended);
+            let lease = match &request {
+                Some(request) => pool
+                    .acquire(request, &|| (ended.lock().unwrap())(), |_| {})
+                    .unwrap_or_else(|e| {
+                        eprintln!("[ideuh] scope orphelin {} : ressources non reprises ({e})", hold.unit);
+                        None
+                    }),
+                None => None,
+            };
+            let done = move || {
+                ORPHAN_HOLDS.lock().unwrap().retain(|h| *h != hold);
+                eprintln!("[ideuh] scope orphelin {} terminé, ressources rendues", hold.unit);
+                notify(&hold, false);
+            };
+            match lease {
+                Some(lease) => {
+                    let mut gone = gone;
+                    hold_until(Box::new(Finally(Some(lease), Some(done))), move || {
+                        (gone.get_mut().unwrap())()
+                    });
+                }
+                None => {
+                    // Rien à garder (fin prouvée pendant l'attente, description illisible) :
+                    // la fin est quand même attendue pour lever l'avis.
+                    let mut gone = gone;
+                    while !(gone.get_mut().unwrap())() {
+                        std::thread::sleep(WATCH);
+                    }
+                    done();
+                }
+            }
+        });
+    }
+}
+
+/// Rend `T` puis appelle `F` à la destruction.
+struct Finally<T, F: FnOnce()>(Option<T>, Option<F>);
+
+impl<T, F: FnOnce()> Drop for Finally<T, F> {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        if let Some(f) = self.1.take() {
+            f();
+        }
+    }
+}
+
 /// Garde `hold` jusqu'à ce que `gone` dise que les processus ont disparu : une gate dont le
 /// nettoyage n'est pas confirmé (état D) occupe toujours ses ressources.
 pub fn hold_until(hold: Box<dyn Send>, mut gone: impl FnMut() -> bool + Send + 'static) {
@@ -559,6 +712,65 @@ mod tests {
         wait_for(|| threads.iter().all(|t| t.is_finished()));
         threads.into_iter().for_each(|t| t.join().unwrap());
         max.load(Ordering::SeqCst)
+    }
+
+    /// La description d'un scope rend la demande de sa gate, quel que soit son nom.
+    #[test]
+    fn a_scope_description_carries_the_request() {
+        let request = Request {
+            exclusive: true,
+            resources: vec![("gpu".into(), 1), ("port-db".into(), 3)],
+        };
+        for name in ["rendu", "rendu, ressources=faux %n", "ligne\nsuivante"] {
+            let description = describe(name, &request);
+            assert!(
+                !description.contains('%') && !description.contains('\n'),
+                "{description}"
+            );
+            assert_eq!(described(&description), Some(request.clone()), "{description}");
+        }
+        assert_eq!(described("Gate sans ressources connues"), None);
+    }
+
+    /// Scope orphelin à l'arrêt non confirmé : ses ressources sont reprises et gardées jusqu'à la
+    /// preuve de sa fin, avec un avis à la reprise et à la fin.
+    #[test]
+    fn an_unconfirmed_orphan_keeps_its_resources_until_it_ends() {
+        let pool: &'static Pool = Box::leak(Box::new(Pool::new(
+            std::env::temp_dir().join(format!("ideuh-resources-{}", uuid::Uuid::new_v4())),
+        )));
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = ended.clone();
+        let unit = format!("ideuh-gate-1-{}.scope", uuid::Uuid::new_v4().simple());
+        let orphan = crate::platform::UnconfirmedScope {
+            unit: unit.clone(),
+            description: describe("rendu", &need(&[("gpu", 1)])),
+            gone: Box::new(move || flag.load(Ordering::SeqCst)),
+        };
+        let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = notices.clone();
+        hold_orphans(pool, vec![orphan], move |hold, held| {
+            seen.lock().unwrap().push((hold.clone(), held));
+        });
+        let hold = OrphanHold {
+            unit: unit.clone(),
+            resources: "gpu, machine".into(),
+        };
+        assert_eq!(*notices.lock().unwrap(), vec![(hold.clone(), true)]);
+        assert!(orphan_holds().contains(&hold));
+        // Reprise en arrière-plan : la ressource devient prise.
+        wait_for(|| now(pool, &need(&[("gpu", 1)])).is_err());
+        assert_eq!(
+            now(pool, &need(&[("gpu", 1)])).err(),
+            Some(Wait::Resources(vec!["gpu".into()]))
+        );
+        // Une gate exclusive attend aussi : l'orphelin tient la machine.
+        assert!(now(pool, &exclusive()).is_err());
+        ended.store(true, Ordering::SeqCst);
+        wait_for(|| now(pool, &need(&[("gpu", 1)])).is_ok());
+        wait_for(|| notices.lock().unwrap().len() == 2);
+        assert_eq!(notices.lock().unwrap()[1], (hold.clone(), false));
+        assert!(!orphan_holds().contains(&hold));
     }
 
     #[test]

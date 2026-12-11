@@ -63,13 +63,16 @@ pub fn memory_max_valid(value: &str) -> bool {
 }
 
 /// Arguments de `systemd-run` pour un scope limité à `max` de mémoire (vide = sans limite),
-/// sans swap, nommé `unit` s'il est donné. La sonde et le lancement réel utilisent les mêmes
-/// propriétés : un système qui accepte l'une doit accepter l'autre.
-fn scope_args(max: &str, unit: Option<&str>) -> Vec<String> {
+/// sans swap, nommé `unit` avec sa description s'il est donné. La sonde et le lancement réel
+/// utilisent les mêmes propriétés : un système qui accepte l'une doit accepter l'autre.
+fn scope_args(max: &str, unit: Option<(&str, &str)>) -> Vec<String> {
     let mut args: Vec<String> = vec!["--user".into(), "--scope".into(), "--quiet".into()];
-    if let Some(unit) = unit {
+    if let Some((unit, description)) = unit {
         // `--collect` : un scope en échec (OOM…) ne reste pas dans la liste des unités.
         args.extend(["--collect".into(), format!("--unit={unit}")]);
+        if !description.is_empty() {
+            args.push(format!("--description={description}"));
+        }
     }
     if !max.is_empty() {
         args.extend([
@@ -235,18 +238,30 @@ fn scope_owner(unit: &str) -> Option<u32> {
     rest.split_once('-')?.0.parse().ok()
 }
 
-/// Lance une gate dans le scope `unit`, avec la limite mémoire `max` si le système l'accepte
+/// Lancement d'une gate par [`spawn_supervised`].
+#[cfg_attr(windows, allow(dead_code))]
+pub struct SupervisedChild {
+    pub child: std::process::Child,
+    /// Nom complet du scope ; absent en repli.
+    pub scope: Option<String>,
+    /// Pourquoi la gate tourne sans scope alors que le système en propose (à noter dans son journal).
+    pub note: Option<String>,
+}
+
+/// Lance une gate dans le scope `unit` décrit par `description` (ressources tenues, retrouvées
+/// au redémarrage : voir resources.rs), avec la limite mémoire `max` si le système l'accepte
 /// (sinon scope sans limite). Sans scope possible, lancement direct : le groupe de processus et
-/// le relevé de `/proc` prennent le relais. Rend l'enfant et le nom complet du scope.
-/// `cmd` a déjà son groupe ([`new_group`]) ; `stdio` : voir [`spawn_limited`].
+/// le relevé de `/proc` prennent le relais. `cmd` a déjà son groupe ([`new_group`]) ; `stdio` :
+/// voir [`spawn_limited`].
 #[cfg_attr(windows, allow(dead_code))]
 pub fn spawn_supervised(
     runner: &str,
     cmd: &mut Command,
     max: &str,
     unit: &str,
+    description: &str,
     stdio: impl Fn(&mut Command),
-) -> std::io::Result<(std::process::Child, Option<String>)> {
+) -> std::io::Result<SupervisedChild> {
     let max = max.trim();
     // Une gate qui redirige le bus de session ne pourrait pas joindre systemd.
     let own_bus = cmd
@@ -260,14 +275,28 @@ pub fn spawn_supervised(
         scope_available(runner, "").then_some("")
     };
     if let Some(limit) = limit {
-        let mut wrapped = wrap_with(runner, cmd, scope_args(limit, Some(unit)));
+        let mut wrapped = wrap_with(runner, cmd, scope_args(limit, Some((unit, description))));
         stdio(&mut wrapped);
         new_group(&mut wrapped);
         if let Ok(child) = wrapped.spawn() {
-            return Ok((child, Some(format!("{unit}.scope"))));
+            return Ok(SupervisedChild {
+                child,
+                scope: Some(format!("{unit}.scope")),
+                note: None,
+            });
         }
     }
-    cmd.spawn().map(|child| (child, None))
+    // Bus propre : pas de scope pour cette gate, son nettoyage sera partiel.
+    let note = own_bus.then(|| {
+        "gate lancée sans scope systemd : elle pose XDG_RUNTIME_DIR ou DBUS_SESSION_BUS_ADDRESS, \
+         systemd ne serait pas joignable ; nettoyage partiel (un processus détaché peut lui survivre)"
+            .to_string()
+    });
+    cmd.spawn().map(|child| SupervisedChild {
+        child,
+        scope: None,
+        note,
+    })
 }
 
 /// Le processus est-il terminé ? Sous Unix, sans le récolter : tant qu'il ne l'est pas, son
@@ -501,7 +530,7 @@ mod tree {
 
         /// Scope laissé par une instance disparue.
         #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-        pub(super) fn of_scope(unit: String) -> Self {
+        pub(super) fn of_scope(unit: String, systemctl: &'static str) -> Self {
             Self {
                 pid: 0,
                 since: 0,
@@ -510,7 +539,7 @@ mod tree {
                 cgroup: None,
                 known: HashMap::new(),
                 reaped: false,
-                systemctl: "systemctl",
+                systemctl,
             }
         }
 
@@ -951,7 +980,7 @@ mod job {
 }
 
 /// Sortie de `systemctl --user …`, `None` s'il échoue.
-#[cfg(unix)]
+#[cfg(all(test, target_os = "linux"))]
 fn systemctl(args: &[&str]) -> Option<String> {
     systemctl_with("systemctl", args)
 }
@@ -967,46 +996,90 @@ fn systemctl_with(program: &str, args: &[&str]) -> Option<String> {
         .map(|f| f.stdout)
 }
 
+/// Scope orphelin dont l'arrêt n'est pas confirmé : ses ressources restent tenues (voir
+/// resources.rs, [`crate::resources::recover_orphans`]).
+pub struct UnconfirmedScope {
+    pub unit: String,
+    /// Description de l'unité : les ressources de sa gate.
+    pub description: String,
+    /// Vrai quand la fin de l'arbre est enfin prouvée (SIGKILL renvoyé à chaque appel).
+    pub gone: Box<dyn FnMut() -> bool + Send>,
+}
+
+/// Bilan de [`clean_orphan_scopes`].
+#[derive(Default)]
+pub struct Orphans {
+    /// Scopes arrêtés, fin prouvée.
+    pub cleaned: Vec<String>,
+    /// Scopes dont la fin n'est pas prouvée.
+    pub unconfirmed: Vec<UnconfirmedScope>,
+}
+
 /// Arrête les scopes de gates laissés par une instance d'IDEuh disparue (plantage, arrêt en
 /// pleine vérification). Ceux d'une instance vivante, quelle qu'elle soit, ne sont pas touchés.
-/// Rend les scopes arrêtés.
-pub fn clean_orphan_scopes() -> Vec<String> {
+/// Sans `systemctl --user` joignable, rien n'est fait.
+pub fn clean_orphan_scopes() -> Orphans {
+    clean_orphan_scopes_with("systemctl")
+}
+
+fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
     #[cfg(target_os = "linux")]
     {
         let pattern = format!("{GATE_UNIT_PREFIX}*");
-        let Some(list) = systemctl(&[
-            "list-units",
-            "--type=scope",
-            "--all",
-            "--plain",
-            "--no-legend",
-            &pattern,
-        ]) else {
-            return Vec::new();
+        let Some(list) = systemctl_with(
+            systemctl,
+            &[
+                "list-units",
+                "--type=scope",
+                "--all",
+                "--plain",
+                "--no-legend",
+                &pattern,
+            ],
+        ) else {
+            return Orphans::default();
         };
-        let mut cleaned = Vec::new();
+        let mut orphans = Orphans::default();
         for unit in list.lines().filter_map(|l| l.split_whitespace().next()) {
             let Some(owner) = scope_owner(unit) else { continue };
             if Path::new(&format!("/proc/{owner}")).exists() {
                 continue;
             }
-            let cleanup = ProcessTree::of_scope(unit.to_string()).stop(DEFAULT_KILL_GRACE);
+            // Lue avant l'arrêt : systemd oublie l'unité une fois vide.
+            let description = systemctl_with(systemctl, &["show", "-p", "Description", "--value", unit])
+                .map(|d| d.trim().to_string())
+                .unwrap_or_default();
+            let mut tree = ProcessTree::of_scope(unit.to_string(), systemctl);
+            let cleanup = tree.stop(DEFAULT_KILL_GRACE);
             for s in &cleanup.survivors {
                 eprintln!(
                     "[ideuh] scope orphelin {unit} : nettoyage non confirmé, PID {} ({})",
                     s.pid, s.command
                 );
             }
-            if cleanup.confirmed {
-                cleaned.push(unit.to_string());
-            } else if cleanup.survivors.is_empty() {
+            if cleanup.confirmed && cleanup.survivors.is_empty() {
+                orphans.cleaned.push(unit.to_string());
+                continue;
+            }
+            if cleanup.survivors.is_empty() {
                 eprintln!("[ideuh] scope orphelin {unit} : nettoyage non confirmé");
             }
+            orphans.unconfirmed.push(UnconfirmedScope {
+                unit: unit.to_string(),
+                description,
+                gone: Box::new(move || {
+                    let c = tree.stop(std::time::Duration::ZERO);
+                    c.confirmed && c.survivors.is_empty()
+                }),
+            });
         }
-        cleaned
+        orphans
     }
     #[cfg(not(target_os = "linux"))]
-    Vec::new()
+    {
+        let _ = systemctl;
+        Orphans::default()
+    }
 }
 
 /// Le processus lancé devient chef d'un nouveau groupe de processus (`setpgid`), en gardant
@@ -1416,8 +1489,9 @@ mod tests {
         assert!(args.contains(&"MemorySwapMax=0".to_string()), "{args:?}");
         assert_eq!(args.last().map(String::as_str), Some("--"));
         // Scope d'une gate sans limite : nommé, sans propriété de mémoire.
-        let args = scope_args("", Some("ideuh-gate-12-abc"));
+        let args = scope_args("", Some(("ideuh-gate-12-abc", "gate x")));
         assert!(args.contains(&"--unit=ideuh-gate-12-abc".to_string()), "{args:?}");
+        assert!(args.contains(&"--description=gate x".to_string()), "{args:?}");
         assert!(!args.iter().any(|a| a.starts_with("Memory")), "{args:?}");
         assert_eq!(args.last().map(String::as_str), Some("--"));
     }
@@ -1474,8 +1548,8 @@ mod tests {
             let mut cmd = Command::new("sleep");
             cmd.arg("60");
             new_group(&mut cmd);
-            let (child, scope) = spawn_supervised(SYSTEMD_RUN, &mut cmd, "", &unit, |_| {}).unwrap();
-            let scope = scope.expect("scope");
+            let spawned = spawn_supervised(SYSTEMD_RUN, &mut cmd, "", &unit, "gate de test", |_| {}).unwrap();
+            let (child, scope) = (spawned.child, spawned.scope.expect("scope"));
             // Attend que systemd ait enregistré le scope.
             for _ in 0..100 {
                 if systemctl(&["is-active", &scope]).is_some() {
@@ -1487,9 +1561,18 @@ mod tests {
         };
         let (mut orphan, orphan_scope) = start(dead);
         let (mut mine, mine_scope) = start(std::process::id());
-        let cleaned = clean_orphan_scopes();
+        // La description posée au lancement est celle que relit le démarrage suivant.
+        assert_eq!(
+            systemctl(&["show", "-p", "Description", "--value", &mine_scope]).map(|d| d.trim().to_string()),
+            Some("gate de test".to_string())
+        );
+        let orphans = clean_orphan_scopes();
+        let cleaned = &orphans.cleaned;
         assert!(cleaned.contains(&orphan_scope), "{cleaned:?}");
         assert!(!cleaned.contains(&mine_scope), "{cleaned:?}");
+        let unconfirmed: Vec<&String> = orphans.unconfirmed.iter().map(|u| &u.unit).collect();
+        assert!(!unconfirmed.contains(&&orphan_scope), "{unconfirmed:?}");
+        assert!(!unconfirmed.contains(&&mine_scope), "{unconfirmed:?}");
         assert!(!orphan.wait().unwrap().success());
         assert!(
             mine.try_wait().unwrap().is_none(),
@@ -1497,6 +1580,38 @@ mod tests {
         );
         mine.kill().unwrap();
         mine.wait().unwrap();
+    }
+
+    /// Sans `systemctl --user` joignable : rien n'est arrêté, rien n'est gardé, sans erreur.
+    #[test]
+    fn orphan_scopes_are_skipped_without_systemd() {
+        for program in ["false", "ideuh-systemctl-absent"] {
+            let orphans = clean_orphan_scopes_with(program);
+            assert!(
+                orphans.cleaned.is_empty() && orphans.unconfirmed.is_empty(),
+                "{program}"
+            );
+        }
+    }
+
+    /// Une gate qui pose son propre bus est lancée sans scope, et le dit.
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_with_its_own_bus_runs_without_scope_and_says_so() {
+        let mut cmd = Command::new("true");
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nulle-part");
+        new_group(&mut cmd);
+        let mut spawned = spawn_supervised(SYSTEMD_RUN, &mut cmd, "", "ideuh-gate-0-bus", "", |_| {}).unwrap();
+        spawned.child.wait().unwrap();
+        assert!(spawned.scope.is_none());
+        assert!(spawned.note.is_some_and(|n| n.contains("sans scope systemd")));
+        // Sans bus propre et sans scope possible (programme absent) : repli silencieux.
+        let mut cmd = Command::new("true");
+        new_group(&mut cmd);
+        let mut spawned =
+            spawn_supervised("ideuh-systemd-run-absent", &mut cmd, "", "ideuh-gate-0-x", "", |_| {}).unwrap();
+        spawned.child.wait().unwrap();
+        assert!(spawned.scope.is_none() && spawned.note.is_none());
     }
 
     #[test]
