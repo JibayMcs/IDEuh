@@ -101,6 +101,8 @@ pub fn run() {
             }
             // Linux X11 : un clic active la fenêtre inactive (voir focus.rs).
             focus::install();
+            // Gates laissées en cours par une instance d'IDEuh disparue (plantage).
+            std::thread::spawn(platform::clean_orphan_scopes);
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             tabs::create_window(app.handle())?;
             updater::spawn_checks(app.handle());

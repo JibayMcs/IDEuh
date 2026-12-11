@@ -86,7 +86,14 @@
     "never": "Not verified yet.",
     "code": "code {code}",
     "noOutput": "(no output)",
-    "envError": "environment"
+    "envError": "environment",
+    "cause": {
+      "timeout": "timed out",
+      "idle": "no output",
+      "cancelled": "cancelled",
+      "crash": "crashed",
+      "cleanup_failed": "cleanup not confirmed"
+    }
   },
   "gates": {
     "title": "Checks (gates)",

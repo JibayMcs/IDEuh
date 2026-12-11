@@ -581,6 +581,10 @@ export interface Gate {
   command: string;
   dir: string;
   timeout: number;
+  /** Secondes sans aucune sortie avant arrêt. */
+  idle_timeout?: number;
+  /** Secondes entre SIGTERM et SIGKILL (10 par défaut). */
+  kill_grace?: number;
   enabled: boolean;
 }
 
@@ -639,6 +643,18 @@ export interface SystemStats {
   ideuh: IdeuhSpace | null;
 }
 
+/** Pourquoi une gate s'est arrêtée (src-tauri/src/gates.rs : GateCause). */
+export type GateCause = "passed" | "failed" | "timeout" | "idle" | "cancelled" | "crash" | "cleanup_failed";
+
+export interface GateProcess {
+  pid: number;
+  /** Scope systemd ; absent : groupe de processus `pid`. */
+  scope?: string;
+  /** Millisecondes Unix. */
+  startedAt: number;
+  endedAt: number;
+}
+
 export interface GateResult {
   name: string;
   command: string;
@@ -652,6 +668,11 @@ export interface GateResult {
   failures?: string[];
   /** Échecs tolérés (déjà présents sur la base du run), ou nouveaux échecs. */
   note?: string | null;
+  /** Absente des vérifications enregistrées par une version antérieure. */
+  cause?: GateCause;
+  /** Plus aucun processus de la gate n'est vivant. */
+  cleanupConfirmed?: boolean;
+  process?: GateProcess;
 }
 
 export interface VerifyOutcome {

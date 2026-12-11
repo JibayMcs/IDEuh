@@ -421,6 +421,10 @@
   "checks": {
     "empty": "No checks yet: they start once the agent has finished its work.",
     "interrupted": "interrupted",
+    "scope": "PID {pid}, scope {scope}",
+    "group": "PID {pid}, process group",
+    "cleaned": "Cleanup confirmed",
+    "notCleaned": "Cleanup not confirmed",
     "code": "code {code}",
     "phase": {
       "verify": "Checks",
