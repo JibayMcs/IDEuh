@@ -3,7 +3,9 @@
     "resource": "en attente de la ressource {resource}",
     "resources": "en attente des ressources {resource}",
     "machine": "en attente de la machine entière (les autres vérifications doivent finir)",
-    "barrier": "en attente de la fin d’une vérification qui occupe toute la machine"
+    "barrier": "en attente de la fin d’une vérification qui occupe toute la machine",
+    "queue": "en file d’attente, place occupée par {holders}",
+    "queueUnknown": "en file d’attente (une autre vérification tourne)"
   },
   "new": "Nouvelle tâche",
   "empty": "Aucune tâche. Chaque tâche lance un Claude dans sa propre branche et son propre worktree : plusieurs peuvent travailler en même temps sans se gêner.",

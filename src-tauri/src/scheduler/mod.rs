@@ -583,6 +583,19 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     ) {
         return Err(Error::msg("ce graphe est terminé"));
     }
+    // Reprise après une pause : un scope de gate que plus aucune vérification n'enregistre est
+    // arrêté avant de relancer les nœuds, pour qu'il ne bloque pas la file.
+    if graph.status == GraphStatus::Paused {
+        for unit in crate::gates::stop_unowned_scopes() {
+            log_event(
+                &db,
+                id,
+                None,
+                "warning",
+                &format!("scope {unit} sans vérification : arrêté à la reprise"),
+            )?;
+        }
+    }
     let errors = validate(
         &crate::orchestrator::store::plan_of(&graph),
         root,

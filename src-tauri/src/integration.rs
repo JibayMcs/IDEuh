@@ -406,7 +406,10 @@ fn process_item(
     let cwd = run_cwd(&run_wt, &sub);
     let vars = WorktreeVars::run(&cwd, run.number, &dir);
     let results = crate::tasks::ensure_prepared(&dir, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
-        let _slot = crate::tasks::SLOTS.acquire(settings.tasks.test_slots());
+        let _slot = crate::tasks::SLOTS.acquire(
+            settings.tasks.test_slots(),
+            crate::gates::Owner::what("intégration du run"),
+        );
         crate::tasks::baseline::run_gates(
             root,
             &cwd,
