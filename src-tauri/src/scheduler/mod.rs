@@ -288,6 +288,8 @@ impl Ctx {
         // retient pas le fil du nœud ; non confirmée, elle est dite dans le message du graphe.
         // Plus aucun nœud ne démarre dès maintenant, sans attendre l'arrêt.
         self.runner.stop.store(true, Ordering::SeqCst);
+        self.runner.closing.store(true, Ordering::SeqCst);
+        self.runner.cancelled.store(true, Ordering::SeqCst);
         let (root, id, runner) = (self.root.clone(), self.graph, self.runner.clone());
         std::thread::spawn(move || {
             let Ok(db) = open_db(&root) else { return };
