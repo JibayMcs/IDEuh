@@ -747,7 +747,9 @@ thread_local! {
     static CURRENT_SLOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Place de la file tenue par le fil courant (0 : aucune).
+/// Place de la file tenue par le fil courant (0 : aucune). Une gate rattache son scope à la place
+/// de son fil de lancement : celui qui prend la place doit donc lancer ses gates lui-même (c'est le
+/// cas de toutes les vérifications : voir `baseline::run_gates`, appelé sous la place).
 pub fn current_slot() -> u64 {
     CURRENT_SLOT.with(|c| c.get())
 }
