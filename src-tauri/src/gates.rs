@@ -1752,6 +1752,11 @@ mod tests {
         let started = Instant::now();
         start_sccache_within(&env, Duration::from_millis(500), &|| false);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        // Machine chargée (tests en parallèle) : le script peut tarder à créer son marqueur.
+        let waited = Instant::now();
+        while !mark.exists() && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(mark.exists());
         std::fs::remove_file(&mark).unwrap();
         // Une annulation interrompt l'attente bien avant son délai.
