@@ -1140,15 +1140,36 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
     Ok(stopped)
 }
 
-/// Annule les vérifications des tâches du graphe et attend leur sortie réelle.
+/// Annule les vérifications du graphe (gates des tâches, gates des nœuds de vérification et de
+/// tests) et attend leur sortie réelle. Renvoie `false` si le graphe ne peut pas être lu : rien
+/// ne peut alors être confirmé.
 fn stop_verifications(db: &Connection, id: i64) -> bool {
-    let tasks: Vec<String> = load_graph(db, id)
-        .map(|g| g.nodes.iter().filter_map(|n| n.task_id.clone()).collect())
-        .unwrap_or_default();
-    crate::tasks::cancel_and_wait(&tasks, VERIFY_STOP_WAIT)
+    let Ok(graph) = load_graph(db, id) else {
+        return false;
+    };
+    crate::tasks::cancel_and_wait(&verification_keys(id, &graph), VERIFY_STOP_WAIT)
+}
+
+/// Clés, dans le registre des vérifications, de tout ce que le graphe peut faire tourner : la
+/// vérification d'une tâche de ses nœuds agent, et les gates des nœuds de vérification et de tests.
+fn verification_keys(id: i64, graph: &Graph) -> Vec<String> {
+    graph
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            let task = n.task_id.clone();
+            let gate = matches!(n.kind, NodeKind::Check | NodeKind::Test)
+                .then(|| crate::tasks::verify::node_gate_key(id, &n.id));
+            task.into_iter().chain(gate)
+        })
+        .collect()
 }
 
 /// Délai accordé aux vérifications annulées pour sortir (arrêt de leur arbre de processus).
+///
+/// Attente bornée : pause et annulation (et leurs outils MCP) bloquent le fil appelant jusqu'à
+/// ce délai, sans rien tenir pendant l'attente (ni verrou du graphe, ni connexion à transaction
+/// ouverte). Au-delà, elles répondent « non confirmé ».
 const VERIFY_STOP_WAIT: Duration = Duration::from_secs(30);
 
 /// Arrête tout de suite les agents et vérifications en cours d'un graphe mis en pause
@@ -1164,7 +1185,8 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) -> b
     for pid in runner.pids.lock().unwrap().values() {
         crate::platform::terminate(*pid);
     }
-    // Vérifications en cours (gates des tâches) arrêtées aussi, et attendues : sortie réelle.
+    // Vérifications en cours (gates des tâches et des nœuds de vérification) arrêtées aussi, et
+    // attendues : sortie réelle.
     let stopped = stop_verifications(db, id);
     // Une fois les fils des nœuds sortis : leurs nœuds redeviennent prêts (à reprendre).
     let (root, runner) = (root.to_path_buf(), runner.clone());

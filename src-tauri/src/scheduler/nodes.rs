@@ -57,6 +57,18 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
 /// l'état intégré, dans la file des vérifications.
 fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
+    // Inscrite avant tout lancement : une pause ou une annulation la voit, l'annule et attend
+    // sa sortie (comme une vérification de tâche). Annulée pendant l'attente de la précédente
+    // (même nœud), elle ne démarre pas.
+    let registration = crate::tasks::verify::Registration::with(
+        &crate::tasks::verify::node_gate_key(ctx.graph, &node.id),
+        cancel_with_graph(ctx),
+    );
+    // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
+    if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::msg("annulé"));
+    }
+    let cancel = registration.cancel.clone();
     ctx.set(&node.id, NodeState::Verifying, None)?;
     ctx.clear_output(&node.id)?;
     let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
@@ -93,36 +105,38 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             node: Some(node.id.clone()),
             what: None,
         };
-        // Les vérifications du nœud ne sont pas annulables ici : seule l'attente l'est (jamais).
-        let _slot = crate::tasks::SLOTS
-            .acquire_unless(
-                ctx.settings.tasks.test_slots(),
-                owner,
-                || {
-                    crate::gates::stop_unowned_scopes();
-                },
-                |holders| {
-                    crate::gates::live_mark(
-                        Some(&live),
-                        serde_json::json!({ "note": "waiting", "resource": holders }),
-                    );
-                    ctx.activity(&node.id, crate::gates::waiting_message(holders))
-                },
-                || false,
-            )
-            .expect("sans abandon, la place est toujours obtenue");
+        // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
+        let Some(_slot) = crate::tasks::SLOTS.acquire_unless(
+            ctx.settings.tasks.test_slots(),
+            owner,
+            || {
+                crate::gates::stop_unowned_scopes();
+            },
+            |holders| {
+                crate::gates::live_mark(
+                    Some(&live),
+                    serde_json::json!({ "note": "waiting", "resource": holders }),
+                );
+                ctx.activity(&node.id, crate::gates::waiting_message(holders))
+            },
+            || cancel.requested(),
+        ) else {
+            return Err(Error::msg("annulé"));
+        };
         crate::tasks::baseline::run_gates(
             &ctx.root,
             &cwd,
             &gates,
             &vars,
             &ctx.settings.tasks,
-            &cancel_with_graph(ctx),
+            &cancel,
             &base,
             Some(&live),
             |g| gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited),
         )?
     };
+    // Gates sorties : l'annulation ne les attend plus.
+    drop(registration);
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
     if results.iter().any(|r| r.env_error) {
         return ctx.block_env(&node.id, &results);

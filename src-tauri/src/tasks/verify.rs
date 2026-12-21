@@ -98,11 +98,18 @@ static RUNNING: LazyLock<Mutex<HashMap<String, Vec<Entry>>>> = LazyLock::new(Def
 static EXITED: Condvar = Condvar::new();
 static TOKENS: AtomicU64 = AtomicU64::new(1);
 
+/// Clé, dans le registre, des gates d'un nœud de vérification ou de tests d'un graphe : elles
+/// sont annulées et attendues comme celles d'une tâche (voir [`cancel_and_wait`]).
+pub(crate) fn node_gate_key(graph: i64, node: &str) -> String {
+    format!("graphe-{graph}-noeud-{node}")
+}
+
 /// Place d'une vérification dans le registre ; rendue à la sortie (même sur erreur ou panique).
-struct Registration {
+pub(crate) struct Registration {
     id: String,
     token: u64,
-    cancel: Arc<Cancel>,
+    /// Annulation de la vérification : visée par [`cancel_and_wait`] comme par l'annulation de la tâche.
+    pub(crate) cancel: Arc<Cancel>,
 }
 
 impl Registration {
@@ -110,7 +117,13 @@ impl Registration {
     /// deux vérifications d'une tâche ne tournent jamais en même temps. Inscrite dès l'attente,
     /// l'annulation de la tâche la vise aussi (et est gardée jusqu'au premier lancement).
     fn new(id: &str) -> Self {
-        let cancel = Arc::new(Cancel::new());
+        Self::with(id, Cancel::new())
+    }
+
+    /// Comme [`Registration::new`], avec une annulation propre (qui peut aussi abandonner ses
+    /// attentes, voir [`Cancel::abandoning_when`]).
+    pub(crate) fn with(id: &str, cancel: Cancel) -> Self {
+        let cancel = Arc::new(cancel);
         // Armé : une annulation reçue pendant l'attente n'est pas perdue.
         cancel.wait(|_| ());
         let token = TOKENS.fetch_add(1, Ordering::SeqCst);
@@ -147,11 +160,13 @@ impl Drop for Registration {
     }
 }
 
-/// Annule toutes les vérifications en cours des tâches `ids`, puis attend (au plus `timeout`)
-/// qu'elles soient réellement sorties. `true` : plus aucune ne tourne.
+/// Annule toutes les vérifications en cours des tâches `ids` (ou des nœuds, voir
+/// [`node_gate_key`]), puis attend (au plus `timeout`) qu'elles soient réellement sorties.
+/// `true` : plus aucune ne tourne. L'attente bloque le fil appelant ; elle ne tient aucun
+/// verrou pendant son attente (le registre est relâché entre deux réveils).
 pub(crate) fn cancel_and_wait(ids: &[String], timeout: Duration) -> bool {
     for id in ids {
-        task_verify_cancel(id.clone());
+        cancel_key(id);
     }
     let deadline = Instant::now() + timeout;
     let mut running = RUNNING.lock().unwrap();
@@ -232,14 +247,19 @@ pub async fn task_verify(
     .await
 }
 
-#[tauri::command]
-pub fn task_verify_cancel(id: String) {
-    // Toutes les vérifications de la tâche, y compris celles qui attendent la précédente.
-    if let Some(list) = RUNNING.lock().unwrap().get(&id) {
+/// Annule toutes les vérifications inscrites sous `id` (tâche ou nœud), y compris celles qui
+/// attendent la précédente.
+fn cancel_key(id: &str) {
+    if let Some(list) = RUNNING.lock().unwrap().get(id) {
         for e in list {
             e.cancel.cancel();
         }
     }
+}
+
+#[tauri::command]
+pub fn task_verify_cancel(id: String) {
+    cancel_key(&id);
 }
 
 pub fn verify(
@@ -681,39 +701,70 @@ mod tests {
         RUNNING.lock().unwrap().get(id).map_or(0, Vec::len)
     }
 
+    /// Attend (échéance large) qu'une condition soit vraie ; faux si elle ne l'est jamais.
+    fn wait_until(what: impl Fn() -> bool) -> bool {
+        let t0 = Instant::now();
+        while !what() && t0.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        what()
+    }
+
     #[test]
     fn overlapping_verifications_of_a_task_are_cancelled_together_and_never_run_together() {
         let id = "t-chevauchement";
         let first = Registration::new(id);
         let (tx, rx) = std::sync::mpsc::channel();
+        // La seconde garde son inscription jusqu'à ce que le test la libère (pas de délai).
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let second = std::thread::spawn(move || {
             let reg = Registration::new(id);
             tx.send(()).unwrap();
-            // Garde l'inscription jusqu'à ce que le test la libère.
-            std::thread::sleep(Duration::from_millis(400));
+            let _ = release_rx.recv();
             reg.cancel.requested()
         });
-        // La seconde est inscrite (annulable) mais attend la fin de la première.
-        let t0 = Instant::now();
-        while pending(id) < 2 && t0.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(pending(id), 2);
-        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "double lancement");
+        // La seconde est inscrite (annulable) mais attend la fin de la première : elle n'a
+        // pas encore démarré, ce qui ne dépend d'aucun délai (elle n'envoie qu'après la sienne).
+        assert!(wait_until(|| pending(id) == 2), "seconde inscrite");
+        assert!(rx.try_recv().is_err(), "double lancement");
 
         task_verify_cancel(id.to_string());
         assert!(first.cancel.requested());
 
         // La fin de la première ne retire que sa propre entrée.
         drop(first);
-        rx.recv_timeout(Duration::from_secs(5))
+        rx.recv_timeout(Duration::from_secs(30))
             .expect("la seconde démarre après la première");
         assert_eq!(pending(id), 1);
         // L'annulation de la tâche vise encore la seconde, et l'arrêt n'est confirmé qu'à sa sortie.
-        assert!(!cancel_and_wait(&[id.to_string()], Duration::from_millis(100)));
+        assert!(!cancel_and_wait(&[id.to_string()], Duration::from_millis(50)));
+        release_tx.send(()).unwrap();
         assert!(second.join().unwrap(), "annulation gardée pendant l'attente");
-        assert!(cancel_and_wait(&[id.to_string()], Duration::from_secs(5)));
+        assert!(cancel_and_wait(&[id.to_string()], Duration::from_secs(30)));
         assert_eq!(pending(id), 0);
+    }
+
+    #[test]
+    fn a_node_gate_is_cancelled_and_awaited_like_a_task_verification() {
+        let key = node_gate_key(7, "verif");
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let k = key.clone();
+        let gate = std::thread::spawn(move || {
+            let reg = Registration::with(&k, Cancel::new());
+            started_tx.send(()).unwrap();
+            // Une gate en cours : elle ne sort qu'une fois l'annulation reçue et la main rendue.
+            let _ = release_rx.recv();
+            reg.cancel.requested()
+        });
+        started_rx.recv_timeout(Duration::from_secs(30)).expect("gate inscrite");
+        assert_eq!(pending(&key), 1);
+        // Tant que la gate tourne, l'arrêt n'est pas confirmé : pas de faux « sorties ».
+        assert!(!cancel_and_wait(std::slice::from_ref(&key), Duration::from_millis(50)));
+        release_tx.send(()).unwrap();
+        assert!(gate.join().unwrap(), "la gate de nœud reçoit l'annulation");
+        assert!(cancel_and_wait(std::slice::from_ref(&key), Duration::from_secs(30)));
+        assert_eq!(pending(&key), 0);
     }
 
     fn gate(name: &str, output: &str, env_error: bool, failures: &[&str]) -> GateResult {
