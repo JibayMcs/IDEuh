@@ -1252,7 +1252,11 @@ pub(crate) fn stop_unowned_scopes_with(systemctl: &'static str) -> Orphans {
     #[cfg(target_os = "linux")]
     {
         let own = std::process::id();
-        let own_start = process_start(own).unwrap_or(0);
+        // Démarrage illisible : aucun scope ne peut être attribué à cette instance, rien n'est arrêté.
+        let Some(own_start) = process_start(own) else {
+            eprintln!("[ideuh] démarrage du processus {own} illisible : scopes sans propriétaire non arrêtés");
+            return Orphans::default();
+        };
         let mut orphans = Orphans::default();
         for unit in gate_scopes(systemctl).unwrap_or_default() {
             if scope_owner(&unit) != Some((own, Some(own_start))) {

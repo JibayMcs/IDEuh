@@ -137,32 +137,61 @@ impl Registration {
     /// Comme [`Registration::new`], avec une annulation propre (qui peut aussi abandonner ses
     /// attentes, voir [`Cancel::abandoning_when`]).
     pub(crate) fn with(id: &str, cancel: Cancel) -> Self {
-        Self::sharing(id, Arc::new(cancel))
+        let cancel = Arc::new(cancel);
+        // Armé : une annulation reçue pendant l'attente n'est pas perdue.
+        cancel.wait(|_| ());
+        let (me, mut running) = Self::enter(id, cancel);
+        while !me.first(&running) {
+            running = EXITED.wait(running).unwrap();
+        }
+        drop(running);
+        me
     }
 
     /// Comme [`Registration::with`], avec une annulation déjà partagée (celle de la file
-    /// d'intégration, par exemple) : l'annulation de la clé la vise aussi.
-    pub(crate) fn sharing(id: &str, cancel: Arc<Cancel>) -> Self {
-        // Armé : une annulation reçue pendant l'attente n'est pas perdue.
-        cancel.wait(|_| ());
+    /// d'intégration, par exemple) : l'annulation de la clé la vise aussi. L'attente des
+    /// vérifications précédentes de la clé est bornée par `timeout` et abandonnée sur
+    /// annulation : `None` alors, l'inscription est déjà rendue. Le lancement reste armé au
+    /// retour ; l'appelant qui ne lance rien appelle [`Cancel::finished`].
+    pub(crate) fn sharing(id: &str, cancel: Arc<Cancel>, timeout: Duration) -> Option<Self> {
+        let deadline = Instant::now() + timeout;
+        cancel.clone().wait(|give_up| {
+            let (me, mut running) = Self::enter(id, cancel);
+            while !me.first(&running) {
+                if give_up() || Instant::now() >= deadline {
+                    // Le registre est relâché avant que `me` ne retire son entrée.
+                    drop(running);
+                    return None;
+                }
+                running = EXITED.wait_timeout(running, Duration::from_millis(200)).unwrap().0;
+            }
+            drop(running);
+            Some(me)
+        })
+    }
+
+    /// Inscrit une entrée sous `id` ; rend le registre encore verrouillé.
+    fn enter(id: &str, cancel: Arc<Cancel>) -> (Self, std::sync::MutexGuard<'static, HashMap<String, Vec<Entry>>>) {
         let token = TOKENS.fetch_add(1, Ordering::SeqCst);
         let mut running = RUNNING.lock().unwrap();
         running.entry(id.to_string()).or_default().push(Entry {
             token,
             cancel: cancel.clone(),
         });
-        while running
-            .get(id)
-            .and_then(|l| l.first())
-            .is_some_and(|e| e.token != token)
-        {
-            running = EXITED.wait(running).unwrap();
-        }
-        Self {
+        let me = Self {
             id: id.to_string(),
             token,
             cancel,
-        }
+        };
+        (me, running)
+    }
+
+    /// Première inscrite de sa clé : plus aucune vérification précédente ne tourne.
+    fn first(&self, running: &HashMap<String, Vec<Entry>>) -> bool {
+        running
+            .get(&self.id)
+            .and_then(|l| l.first())
+            .is_none_or(|e| e.token == self.token)
     }
 }
 
@@ -788,6 +817,29 @@ mod tests {
         release_tx.send(()).unwrap();
         assert!(gate.join().unwrap(), "la gate de nœud reçoit l'annulation");
         assert!(cancel_and_wait(std::slice::from_ref(&key), Duration::from_secs(30)));
+        assert_eq!(pending(&key), 0);
+    }
+
+    /// Une inscription partagée (intégration) qui attend une précédente restée inscrite renonce
+    /// sur annulation comme au bout de son délai, et rend aussitôt son entrée.
+    #[test]
+    fn a_shared_registration_gives_up_on_cancel_or_timeout() {
+        let key = format!("integration-partagee-{}", uuid::Uuid::new_v4());
+        let stuck = Registration::with(&key, Cancel::new());
+        assert!(
+            Registration::sharing(&key, Arc::new(Cancel::new()), Duration::from_millis(100)).is_none(),
+            "attente bornée"
+        );
+        assert_eq!(pending(&key), 1, "l'entrée de l'attente abandonnée est rendue");
+
+        let cancel = Arc::new(Cancel::new());
+        let (k, c) = (key.clone(), cancel.clone());
+        let waiting = std::thread::spawn(move || Registration::sharing(&k, c, Duration::from_secs(60)).is_none());
+        assert!(wait_until(|| pending(&key) == 2), "seconde inscrite");
+        cancel.cancel();
+        assert!(waiting.join().unwrap(), "l'annulation abandonne l'attente");
+        assert_eq!(pending(&key), 1);
+        drop(stuck);
         assert_eq!(pending(&key), 0);
     }
 
