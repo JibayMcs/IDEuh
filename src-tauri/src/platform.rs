@@ -1089,58 +1089,186 @@ pub fn clean_orphan_scopes() -> Orphans {
     clean_orphan_scopes_with("systemctl")
 }
 
+/// Scopes `ideuh-gate-*` que systemd connaît (tous propriétaires), `None` sans `systemctl --user`.
+#[cfg(target_os = "linux")]
+fn gate_scopes(systemctl: &'static str) -> Option<Vec<String>> {
+    let pattern = format!("{GATE_UNIT_PREFIX}*");
+    let list = systemctl_with(
+        systemctl,
+        &[
+            "list-units",
+            "--type=scope",
+            "--all",
+            "--plain",
+            "--no-legend",
+            &pattern,
+        ],
+    )?;
+    Some(
+        list.lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .map(String::from)
+            .collect(),
+    )
+}
+
 pub(crate) fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
     #[cfg(target_os = "linux")]
     {
-        let pattern = format!("{GATE_UNIT_PREFIX}*");
-        let Some(list) = systemctl_with(
-            systemctl,
-            &[
-                "list-units",
-                "--type=scope",
-                "--all",
-                "--plain",
-                "--no-legend",
-                &pattern,
-            ],
-        ) else {
-            return Orphans::default();
-        };
         let mut orphans = Orphans::default();
-        for unit in list.lines().filter_map(|l| l.split_whitespace().next()) {
-            let Some((owner, start)) = scope_owner(unit) else {
+        for unit in gate_scopes(systemctl).unwrap_or_default() {
+            let Some((owner, start)) = scope_owner(&unit) else {
                 continue;
             };
             if owner_alive(owner, start) {
                 continue;
             }
-            // Lue avant l'arrêt : systemd oublie l'unité une fois vide.
-            let description = systemctl_with(systemctl, &["show", "-p", "Description", "--value", unit])
-                .map(|d| d.trim().to_string())
-                .unwrap_or_default();
-            let mut tree = ProcessTree::of_scope(unit.to_string(), systemctl);
-            let cleanup = tree.stop(DEFAULT_KILL_GRACE);
-            for s in &cleanup.survivors {
-                eprintln!(
-                    "[ideuh] scope orphelin {unit} : nettoyage non confirmé, PID {} ({})",
-                    s.pid, s.command
-                );
-            }
-            if cleanup.confirmed && cleanup.survivors.is_empty() {
-                orphans.cleaned.push(unit.to_string());
+            stop_scope(systemctl, &unit, &mut orphans);
+        }
+        orphans
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = systemctl;
+        Orphans::default()
+    }
+}
+
+/// Arrête le scope `unit` (même arrêt que [`ProcessTree::stop`], avec preuve que le cgroup est vide
+/// ou le scope disparu) et range le résultat dans `orphans` : arrêté et prouvé, ou gardé avec de
+/// quoi réessayer.
+#[cfg(target_os = "linux")]
+fn stop_scope(systemctl: &'static str, unit: &str, orphans: &mut Orphans) {
+    // Lue avant l'arrêt : systemd oublie l'unité une fois vide.
+    let description = systemctl_with(systemctl, &["show", "-p", "Description", "--value", unit])
+        .map(|d| d.trim().to_string())
+        .unwrap_or_default();
+    let mut tree = ProcessTree::of_scope(unit.to_string(), systemctl);
+    let cleanup = tree.stop(DEFAULT_KILL_GRACE);
+    for s in &cleanup.survivors {
+        eprintln!(
+            "[ideuh] scope orphelin {unit} : nettoyage non confirmé, PID {} ({})",
+            s.pid, s.command
+        );
+    }
+    if cleanup.confirmed && cleanup.survivors.is_empty() {
+        orphans.cleaned.push(unit.to_string());
+        return;
+    }
+    if cleanup.survivors.is_empty() {
+        eprintln!("[ideuh] scope orphelin {unit} : nettoyage non confirmé");
+    }
+    orphans.unconfirmed.push(UnconfirmedScope {
+        unit: unit.to_string(),
+        description,
+        gone: Box::new(move || {
+            let c = tree.stop(std::time::Duration::ZERO);
+            c.confirmed && c.survivors.is_empty()
+        }),
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Scopes de gates vivants de cette instance, et scopes sans propriétaire
+// ---------------------------------------------------------------------------
+
+/// Gate en cours dans un scope de cette instance : de quoi nommer qui occupe la file des
+/// vérifications, et reconnaître les scopes qui ne sont à personne.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveScope {
+    /// Nom du scope sans `.scope`.
+    pub unit: String,
+    /// Place de la file (voir `gates::Slots`) sous laquelle la gate tourne ; 0 : aucune.
+    pub slot: u64,
+    /// Clé de la vérification (tâche ou nœud) qui l'a lancée ; vide : aucune. Gardée tant que le
+    /// scope vit, même si sa gate est confiée à `hold_until` (arbre non prouvé arrêté).
+    pub key: String,
+    pub name: String,
+    pub command: String,
+    /// PID du chef de la gate, une fois lancée.
+    pub pid: Option<u32>,
+}
+
+static LIVE_SCOPES: std::sync::Mutex<Vec<LiveScope>> = std::sync::Mutex::new(Vec::new());
+
+/// Inscription d'un scope de gate ; retirée quand la fin de son arbre est réglée (drop).
+pub struct ScopeLease(String);
+
+/// Inscrit le scope `unit` AVANT son lancement : un scope listé par systemd est donc toujours
+/// connu tant que sa gate vit.
+pub fn register_scope(unit: &str, slot: u64, key: &str, name: &str, command: &str) -> ScopeLease {
+    LIVE_SCOPES.lock().unwrap_or_else(|e| e.into_inner()).push(LiveScope {
+        unit: unit.to_string(),
+        slot,
+        key: key.to_string(),
+        name: name.to_string(),
+        command: command.to_string(),
+        pid: None,
+    });
+    ScopeLease(unit.to_string())
+}
+
+impl ScopeLease {
+    pub fn set_pid(&self, pid: u32) {
+        let mut live = LIVE_SCOPES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = live.iter_mut().find(|s| s.unit == self.0) {
+            s.pid = Some(pid);
+        }
+    }
+}
+
+impl Drop for ScopeLease {
+    fn drop(&mut self) {
+        LIVE_SCOPES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|s| s.unit != self.0);
+    }
+}
+
+/// Un scope de gate lancé pour l'une de ces clés de vérification vit-il encore ?
+pub fn any_live_scope_for(keys: &[String]) -> bool {
+    LIVE_SCOPES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|s| !s.key.is_empty() && keys.contains(&s.key))
+}
+
+/// Gates en cours dans un scope de cette instance.
+pub fn live_scopes() -> Vec<LiveScope> {
+    LIVE_SCOPES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Arrête les scopes `ideuh-gate-*` de CETTE instance (même PID et même démarrage) qui ne
+/// correspondent à aucune gate en cours : une vérification disparue les a laissés. Ne touche
+/// jamais le scope d'une gate vivante, d'une autre instance (vivante ou non : le démarrage
+/// d'IDEuh s'en charge, voir [`clean_orphan_scopes`]), ni un processus étranger.
+pub fn stop_unowned_scopes() -> Orphans {
+    stop_unowned_scopes_with("systemctl")
+}
+
+pub(crate) fn stop_unowned_scopes_with(systemctl: &'static str) -> Orphans {
+    #[cfg(target_os = "linux")]
+    {
+        let own = std::process::id();
+        // Démarrage illisible : aucun scope ne peut être attribué à cette instance, rien n'est arrêté.
+        let Some(own_start) = process_start(own) else {
+            eprintln!("[ideuh] démarrage du processus {own} illisible : scopes sans propriétaire non arrêtés");
+            return Orphans::default();
+        };
+        let mut orphans = Orphans::default();
+        for unit in gate_scopes(systemctl).unwrap_or_default() {
+            if scope_owner(&unit) != Some((own, Some(own_start))) {
                 continue;
             }
-            if cleanup.survivors.is_empty() {
-                eprintln!("[ideuh] scope orphelin {unit} : nettoyage non confirmé");
+            // Lu après la liste de systemd : un scope inscrit avant son lancement y figure.
+            let name = unit.strip_suffix(".scope").unwrap_or(&unit);
+            if live_scopes().iter().any(|s| s.unit == name) {
+                continue;
             }
-            orphans.unconfirmed.push(UnconfirmedScope {
-                unit: unit.to_string(),
-                description,
-                gone: Box::new(move || {
-                    let c = tree.stop(std::time::Duration::ZERO);
-                    c.confirmed && c.survivors.is_empty()
-                }),
-            });
+            eprintln!("[ideuh] scope {unit} sans vérification enregistrée : arrêt");
+            stop_scope(systemctl, &unit, &mut orphans);
         }
         orphans
     }
@@ -1760,6 +1888,37 @@ mod tests {
         let orphans = clean_orphan_scopes_with(systemctl);
         assert_eq!(orphans.cleaned, vec![reused]);
         assert!(orphans.unconfirmed.is_empty());
+        crate::test_util::remove_dir(dir);
+    }
+
+    /// Un scope de cette instance sans gate enregistrée est arrêté ; celui d'une gate vivante et
+    /// celui d'une autre instance ne le sont jamais.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_unowned_scopes_of_this_instance_are_stopped() {
+        let dir = std::env::temp_dir().join(format!("ideuh-sansmaitre-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let systemctl = fake_systemctl(&dir);
+        let unowned = format!("{}.scope", gate_unit("sansmaitre"));
+        let alive_unit = gate_unit("vivante");
+        let alive = format!("{alive_unit}.scope");
+        // Autre instance (PID 1 : vivante) : jamais touchée, ni un nom qui n'est pas celui d'une gate.
+        let foreign = format!("{GATE_UNIT_PREFIX}1-5-autre.scope");
+        std::fs::write(
+            dir.join("units"),
+            format!("{unowned} loaded active running a\n{alive} loaded active running b\n{foreign} loaded active running c\nrun-r1.scope loaded active running d\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gone"), "").unwrap();
+        let lease = register_scope(&alive_unit, 0, "", "vivante", "cargo test");
+        let orphans = stop_unowned_scopes_with(systemctl);
+        assert_eq!(orphans.cleaned, vec![unowned]);
+        assert!(orphans.unconfirmed.is_empty());
+        // Une fois sa gate terminée (inscription retirée), le scope n'est plus à personne.
+        drop(lease);
+        let orphans = stop_unowned_scopes_with(systemctl);
+        assert!(orphans.cleaned.contains(&alive), "{:?}", orphans.cleaned);
+        assert!(!orphans.cleaned.contains(&foreign));
         crate::test_util::remove_dir(dir);
     }
 

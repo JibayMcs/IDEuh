@@ -287,10 +287,16 @@ fn next_queued(db: &Connection, run: i64) -> Result<Option<String>> {
     .map_err(sql)
 }
 
+/// Attente, par une intégration d'une tâche de graphe, de la sortie de l'intégration précédente
+/// du même graphe (arrêt non confirmé) : au-delà, elle est abandonnée (en échec).
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Traitement de la file : annulation de la vérification en cours, et arrêt avant la suivante.
 #[derive(Default)]
 pub struct Worker {
-    cancel: Cancel,
+    /// Partagée avec le registre des vérifications pendant les gates d'une tâche de graphe
+    /// (voir [`crate::tasks::verify::integration_key`]).
+    cancel: Arc<Cancel>,
     stop: AtomicBool,
 }
 
@@ -307,7 +313,6 @@ impl Worker {
 /// Traite la file du run ouvert jusqu'à ce qu'elle soit vide (ou arrêtée). `changed` est
 /// appelé à chaque changement d'état (l'interface se met à jour).
 pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn Fn()) -> Result<()> {
-    let cancel = &worker.cancel;
     loop {
         if worker.halted() {
             return Ok(());
@@ -324,7 +329,7 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
         let Some((run, task_id)) = next else { return Ok(()) };
         let lock = run_lock(root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = process_item(root, &db, &run, &task_id, settings, cancel, changed) {
+        if let Err(e) = process_item(root, &db, &run, &task_id, settings, &worker.cancel, changed) {
             set_item(&db, run.id, &task_id, ItemStatus::Failed, Some(&e.to_string()))?;
         }
         changed();
@@ -337,7 +342,7 @@ fn process_item(
     run: &RunRow,
     task_id: &str,
     settings: &Settings,
-    cancel: &Cancel,
+    cancel: &Arc<Cancel>,
     changed: &dyn Fn(),
 ) -> Result<()> {
     let row = find(db, task_id)?;
@@ -405,8 +410,62 @@ fn process_item(
     let config = gates::load(&dir)?;
     let cwd = run_cwd(&run_wt, &sub);
     let vars = WorktreeVars::run(&cwd, run.number, &dir);
+    // Tâche d'un graphe : ses gates d'intégration portent la clé du graphe et s'inscrivent au
+    // registre ; l'annulation du graphe les annule et les attend, la pause le signale.
+    let graph: Option<i64> = db
+        .query_row(
+            "SELECT graph_id FROM graph_nodes WHERE task_id = ?1 ORDER BY graph_id DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let key = graph.map(|g| crate::tasks::verify::integration_key(root, g));
     let results = crate::tasks::ensure_prepared(&dir, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
-        let _slot = crate::tasks::SLOTS.acquire(settings.tasks.test_slots());
+        // Inscrite sous la clé du graphe dès l'attente d'une place : c'est par elle que
+        // l'annulation du graphe atteint l'intégration, qui renonce alors à attendre et rend son
+        // inscription aussitôt. Attente bornée : une intégration précédente du graphe qui ne
+        // sort pas ne retient pas indéfiniment la file (ni `run_lock`).
+        let registration = match key.as_deref() {
+            Some(k) => match crate::tasks::verify::Registration::sharing(k, cancel.clone(), TURN_WAIT) {
+                Some(r) => Some(r),
+                None => {
+                    cancel.finished();
+                    return Err(Error::msg(
+                        "intégration abandonnée : une intégration précédente du graphe n'est pas sortie",
+                    ));
+                }
+            },
+            None => None,
+        };
+        // Annulée (file arrêtée, graphe annulé) pendant l'attente d'une place : elle renonce.
+        let slot = cancel.wait(|give_up| {
+            crate::tasks::SLOTS.acquire_unless(
+                settings.tasks.test_slots(),
+                crate::gates::Owner {
+                    task: Some(task_id.to_string()),
+                    graph,
+                    key: key.clone(),
+                    ..crate::gates::Owner::what("intégration du run")
+                },
+                || {
+                    gates::stop_unowned_scopes();
+                },
+                |holders| {
+                    gates::live_mark(
+                        Some(&live),
+                        serde_json::json!({ "note": "waiting", "resource": holders }),
+                    );
+                },
+                give_up,
+            )
+        });
+        let Some(_slot) = slot else {
+            cancel.finished();
+            drop(registration);
+            return Err(Error::msg("intégration annulée pendant l'attente d'une place"));
+        };
+        let _registration = registration;
         crate::tasks::baseline::run_gates(
             root,
             &cwd,
@@ -1439,6 +1498,70 @@ mod tests {
             params![id, format!(r#"{{"repo":"{repo}"}}"#), state],
         )
         .unwrap();
+    }
+
+    /// Intégration d'une tâche de graphe en file d'attente (toutes les places prises) :
+    /// l'annulation du graphe l'atteint par le registre, elle renonce à attendre et sort
+    /// aussitôt, sans attendre qu'une place se libère.
+    #[test]
+    fn queued_graph_integration_is_cancelled_while_waiting() {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        settings.tasks.serial_tests = true;
+        let t = task(&root, "Nouveau fichier", "b.txt", "b\n");
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (id, title, objective, summary, status, config, created_at)
+             VALUES (93, 'G', '', '', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id)
+             VALUES (93, 'n1', 0, '{}', 'verifying', ?1)",
+            [&t.id],
+        )
+        .unwrap();
+        enqueue(&root, &t.id).unwrap();
+        let key = crate::tasks::verify::integration_key(&root, 93);
+
+        // Toutes les places prises (une seule ici) jusqu'à la fin du test.
+        let held = crate::tasks::SLOTS.acquire(1, crate::gates::Owner::what("test"));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (r, s) = (root.clone(), settings.clone());
+        let worker = std::thread::spawn(move || {
+            let out = process(&r, &s, &Worker::default(), &|| {});
+            let _ = done_tx.send(());
+            out
+        });
+        let t0 = std::time::Instant::now();
+        while !crate::tasks::verify::is_running(std::slice::from_ref(&key))
+            && t0.elapsed() < std::time::Duration::from_secs(30)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            crate::tasks::verify::is_running(std::slice::from_ref(&key)),
+            "intégration inscrite en attente d'une place"
+        );
+        assert!(
+            crate::tasks::cancel_and_wait(std::slice::from_ref(&key), std::time::Duration::from_secs(10)),
+            "l'intégration en file renonce sur annulation"
+        );
+        let finished = done_rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        assert!(
+            finished.is_ok(),
+            "la file ne reste pas bloquée sur l'attente d'une place"
+        );
+        worker.join().unwrap().unwrap();
+        assert_eq!(status(&root, &t.id), ItemStatus::Failed);
+        drop(db);
+        for t in crate::tasks::list(&root).unwrap() {
+            crate::tasks::remove(&root, &t.id, true).unwrap();
+        }
+        crate::test_util::remove_dir(root);
     }
 
     /// La fusion attend la fin des graphes qui travaillent sur le dépôt, puis passe une fois

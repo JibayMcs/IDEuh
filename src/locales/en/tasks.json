@@ -3,7 +3,9 @@
     "resource": "waiting for the {resource} resource",
     "resources": "waiting for resources: {resource}",
     "machine": "waiting for the whole machine (other checks must finish)",
-    "barrier": "waiting for a check that uses the whole machine to finish"
+    "barrier": "waiting for a check that uses the whole machine to finish",
+    "queue": "queued, slot held by {holders}",
+    "queueUnknown": "queued (another check is running)"
   },
   "new": "New task",
   "empty": "No tasks. Each task runs a Claude in its own branch and worktree: several can work at the same time without getting in each other's way.",

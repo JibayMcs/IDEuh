@@ -90,6 +90,7 @@ export default function NodeChecks(props: { graph: number; node: GraphNode }) {
                   {t(`orchestrator.checks.note.${note.kind}`, {
                     gate: note.gate ?? "",
                     resource: note.resource ?? "",
+                    holders: note.resource ?? "",
                   })}
                   <Show when={note.detail}>
                     <pre>{note.detail}</pre>

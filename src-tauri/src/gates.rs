@@ -682,45 +682,267 @@ pub fn junit_failures(xml: &str) -> Vec<String> {
     out
 }
 
-/// Limite le nombre de vérifications simultanées (builds et tests sont lourds).
+/// Propriétaire d'une place de la file des vérifications : ce qui la tient, de quoi le nommer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Owner {
+    pub task: Option<String>,
+    pub graph: Option<i64>,
+    pub node: Option<String>,
+    /// Autre précision (intégration du run, référence de la base…).
+    pub what: Option<String>,
+    /// Clé explicite dans le registre des vérifications (intégration d'une tâche d'un graphe,
+    /// voir [`crate::tasks::verify::integration_key`]) ; sinon déduite de la tâche ou du nœud.
+    pub key: Option<String>,
+}
+
+impl Owner {
+    pub fn task(id: &str) -> Self {
+        Self {
+            task: Some(id.to_string()),
+            ..Default::default()
+        }
+    }
+
+    pub fn what(what: &str) -> Self {
+        Self {
+            what: Some(what.to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// Clé de ce propriétaire dans le registre des vérifications (clé explicite, tâche, ou gate
+    /// de nœud) ; vide s'il n'en a pas (intégration hors graphe, référence de la base).
+    pub fn key(&self) -> String {
+        if let Some(k) = &self.key {
+            return k.clone();
+        }
+        match (&self.task, self.graph, &self.node) {
+            (Some(t), _, _) => t.clone(),
+            (None, Some(g), Some(n)) => crate::tasks::verify::node_gate_key(g, n),
+            _ => String::new(),
+        }
+    }
+
+    /// Nœud (et graphe) ou tâche, tels que l'utilisateur les reconnaît.
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        match (&self.node, self.graph) {
+            (Some(n), Some(g)) => parts.push(format!("nœud {n} du graphe {g}")),
+            (Some(n), None) => parts.push(format!("nœud {n}")),
+            (None, Some(g)) => parts.push(format!("graphe {g}")),
+            (None, None) => {}
+        }
+        if let Some(t) = &self.task {
+            parts.push(format!("tâche {t}"));
+        }
+        if let Some(w) = &self.what {
+            parts.push(w.clone());
+        }
+        if parts.is_empty() {
+            "vérification inconnue".to_string()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+struct SlotState {
+    next: u64,
+    holders: Vec<(u64, Owner)>,
+}
+
+/// Limite le nombre de vérifications simultanées (builds et tests sont lourds). Chaque place a un
+/// propriétaire, nommé dans le message d'attente de celles qui la suivent.
 pub struct Slots {
-    used: Mutex<usize>,
+    state: Mutex<SlotState>,
     freed: Condvar,
+}
+
+thread_local! {
+    /// Place tenue par ce fil : les gates qu'il lance s'y rattachent (voir [`current_slot`]).
+    static CURRENT_SLOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Clé de vérification (tâche ou nœud, voir [`Owner::key`]) de la place tenue par ce fil.
+    static CURRENT_KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Clé, dans le registre des vérifications, du propriétaire de la place tenue par le fil
+/// courant (vide : aucune). Les scopes de ses gates la portent, tant qu'ils vivent.
+pub fn current_key() -> String {
+    CURRENT_KEY.with(|c| c.borrow().clone())
+}
+
+/// Place de la file tenue par le fil courant (0 : aucune). Une gate rattache son scope à la place
+/// de son fil de lancement : celui qui prend la place doit donc lancer ses gates lui-même (c'est le
+/// cas de toutes les vérifications : voir `baseline::run_gates`, appelé sous la place).
+pub fn current_slot() -> u64 {
+    CURRENT_SLOT.with(|c| c.get())
+}
+
+/// Clé de vérification posée sur le fil courant sans prendre de place de la file (commande
+/// d'un nœud shell) : les scopes des gates qu'il lance la portent, et pause comme annulation du
+/// graphe les voient (voir [`crate::platform::any_live_scope_for`]). La clé précédente revient
+/// à la destruction du garde.
+pub fn keyed(key: &str) -> KeyGuard {
+    KeyGuard(CURRENT_KEY.with(|c| c.replace(key.to_string())))
+}
+
+pub struct KeyGuard(String);
+
+impl Drop for KeyGuard {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.0);
+        CURRENT_KEY.with(|c| *c.borrow_mut() = previous);
+    }
 }
 
 impl Slots {
     pub const fn new() -> Self {
         Self {
-            used: Mutex::new(0),
+            state: Mutex::new(SlotState {
+                next: 1,
+                holders: Vec::new(),
+            }),
             freed: Condvar::new(),
         }
     }
 
-    pub fn acquire(&self, max: usize) -> SlotGuard<'_> {
-        let mut used = self.used.lock().unwrap();
-        while *used >= max.max(1) {
-            used = self.freed.wait(used).unwrap();
-        }
-        *used += 1;
-        SlotGuard(self)
+    fn lock(&self) -> std::sync::MutexGuard<'_, SlotState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Comme `acquire`, en prévenant `on_wait` si une autre vérification occupe la place.
-    pub fn acquire_with(&self, max: usize, on_wait: impl FnOnce()) -> SlotGuard<'_> {
-        if *self.used.lock().unwrap() >= max.max(1) {
-            on_wait();
+    fn take(&self, mut state: std::sync::MutexGuard<'_, SlotState>, owner: Owner) -> SlotGuard<'_> {
+        let id = state.next;
+        state.next += 1;
+        CURRENT_KEY.with(|c| *c.borrow_mut() = owner.key());
+        state.holders.push((id, owner));
+        CURRENT_SLOT.with(|c| c.set(id));
+        SlotGuard(self, id)
+    }
+
+    /// Prise bloquante, sans annulation : réservée aux tests (le code passe par
+    /// [`Slots::acquire_unless`], qui renonce sur annulation).
+    #[cfg(test)]
+    pub fn acquire(&self, max: usize, owner: Owner) -> SlotGuard<'_> {
+        let mut state = self.lock();
+        while state.holders.len() >= max.max(1) {
+            state = self.freed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
-        self.acquire(max)
+        self.take(state, owner)
+    }
+
+    /// Les places sont-elles toutes prises ?
+    pub fn full(&self, max: usize) -> bool {
+        self.lock().holders.len() >= max.max(1)
+    }
+
+    /// Propriétaires des places prises, avec la gate qui tourne sous chacune (nœud ou tâche,
+    /// commande, PID), séparés par « ; ».
+    pub fn holders(&self) -> String {
+        let held = self.lock().holders.clone();
+        let live = crate::platform::live_scopes();
+        let one = |(id, owner): &(u64, Owner)| {
+            let gates: Vec<String> = live
+                .iter()
+                .filter(|s| s.slot == *id)
+                .map(|s| {
+                    let command: String = s
+                        .command
+                        .chars()
+                        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                        .take(80)
+                        .collect();
+                    let pid = s.pid.map_or(String::new(), |p| format!(", PID {p}"));
+                    format!("gate « {} » (`{command}`){pid}", s.name)
+                })
+                .collect();
+            if gates.is_empty() {
+                owner.label()
+            } else {
+                format!("{}, {}", owner.label(), gates.join(", "))
+            }
+        };
+        held.iter().map(one).collect::<Vec<_>>().join(" ; ")
+    }
+
+    /// Prend une place, ou renonce (`None`) dès que `give_up` devient vrai pendant l'attente.
+    /// File pleine : `before_wait` passe d'abord (arrêt des scopes sans propriétaire, qui peut
+    /// libérer une place), puis `on_wait` reçoit les propriétaires des places si elle l'est encore.
+    pub fn acquire_unless(
+        &self,
+        max: usize,
+        owner: Owner,
+        before_wait: impl FnOnce(),
+        on_wait: impl FnOnce(&str),
+        give_up: impl Fn() -> bool,
+    ) -> Option<SlotGuard<'_>> {
+        if self.full(max) {
+            before_wait();
+            if self.full(max) {
+                on_wait(&self.holders());
+            }
+        }
+        let mut state = self.lock();
+        while state.holders.len() >= max.max(1) {
+            if give_up() {
+                return None;
+            }
+            state = self
+                .freed
+                .wait_timeout(state, Duration::from_millis(200))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        if give_up() {
+            return None;
+        }
+        Some(self.take(state, owner))
     }
 }
 
-pub struct SlotGuard<'a>(&'a Slots);
+pub struct SlotGuard<'a>(&'a Slots, u64);
 
 impl Drop for SlotGuard<'_> {
     fn drop(&mut self) {
-        *self.0.used.lock().unwrap() -= 1;
-        self.0.freed.notify_one();
+        self.0.lock().holders.retain(|(id, _)| *id != self.1);
+        CURRENT_SLOT.with(|c| {
+            if c.get() == self.1 {
+                c.set(0);
+                CURRENT_KEY.with(|k| k.borrow_mut().clear());
+            }
+        });
+        self.0.freed.notify_all();
     }
+}
+
+/// Message d'attente d'une place : nomme les gates qui occupent la file.
+pub fn waiting_message(holders: &str) -> String {
+    if holders.is_empty() {
+        WAITING.to_string()
+    } else {
+        format!("en file d'attente (occupée par {holders})")
+    }
+}
+
+/// Étape affichée quand les propriétaires de la file ne sont pas connus.
+pub const WAITING: &str = "en file d'attente (une autre vérification tourne)";
+
+/// Message d'attente d'une place de la file des vérifications ?
+pub fn is_queue_waiting(text: &str) -> bool {
+    text.starts_with("en file d'attente (")
+}
+
+/// Arrête les scopes de gates de cette instance qui ne sont à aucune vérification enregistrée
+/// (voir [`crate::platform::stop_unowned_scopes`]) : à lancer avant de mettre une vérification en
+/// attente et à la reprise d'un graphe. Renvoie les scopes arrêtés avec preuve.
+pub fn stop_unowned_scopes() -> Vec<String> {
+    let orphans = crate::platform::stop_unowned_scopes();
+    for u in &orphans.unconfirmed {
+        eprintln!(
+            "[ideuh] scope {} sans vérification : arrêt non confirmé, nouvel essai plus tard",
+            u.unit
+        );
+    }
+    orphans.cleaned
 }
 
 // ---------------------------------------------------------------------------
@@ -884,6 +1106,7 @@ fn run_all_in(
                 live_note(notes.as_deref(), &note);
             })),
             idle_timeout: gate.idle_timeout.filter(|&s| s > 0).map(Duration::from_secs),
+            command: gate.command.clone(),
             kill_grace: gate
                 .kill_grace
                 .map_or(crate::platform::DEFAULT_KILL_GRACE, Duration::from_secs),
@@ -1312,6 +1535,50 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_slot_names_its_owner_and_its_gate() {
+        let slots = Slots::new();
+        let owner = Owner {
+            task: Some("t1".into()),
+            graph: Some(7),
+            node: Some("n2".into()),
+            what: None,
+            key: None,
+        };
+        let _slot = slots.acquire(1, owner);
+        // Pas encore de gate : le nœud et la tâche suffisent.
+        let holders = slots.holders();
+        assert!(
+            holders.contains("nœud n2 du graphe 7") && holders.contains("tâche t1"),
+            "{holders}"
+        );
+        let lease = crate::platform::register_scope(
+            "ideuh-gate-0-0-x",
+            current_slot(),
+            &current_key(),
+            "test",
+            "cargo test --all",
+        );
+        lease.set_pid(4242);
+        let holders = slots.holders();
+        assert!(
+            holders.contains("gate « test »") && holders.contains("cargo test --all") && holders.contains("PID 4242"),
+            "{holders}"
+        );
+        let message = waiting_message(&holders);
+        assert!(is_queue_waiting(&message) && message.contains("nœud n2"), "{message}");
+        // Une seconde vérification attend, voit le propriétaire, puis passe quand il sort.
+        let mut seen = String::new();
+        assert!(
+            slots
+                .acquire_unless(1, Owner::task("t2"), || {}, |h| seen = h.to_string(), || true)
+                .is_none()
+        );
+        assert!(seen.contains("PID 4242"), "{seen}");
+        assert!(is_queue_waiting(&waiting_message("")));
+        drop(lease);
+    }
+
+    #[test]
     fn spots_broken_tools() {
         assert!(env_failure_output(
             "--- stderr\nsccache: error: Operation not permitted (os error 1)"
@@ -1728,6 +1995,11 @@ mod tests {
         let started = Instant::now();
         start_sccache_within(&env, Duration::from_millis(500), &|| false);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        // Machine chargée (tests en parallèle) : le script peut tarder à créer son marqueur.
+        let waited = Instant::now();
+        while !mark.exists() && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(mark.exists());
         std::fs::remove_file(&mark).unwrap();
         // Une annulation interrompt l'attente bien avant son délai.

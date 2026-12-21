@@ -57,6 +57,18 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
 /// l'état intégré, dans la file des vérifications.
 fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
+    // Inscrite avant tout lancement : une pause ou une annulation la voit, l'annule et attend
+    // sa sortie (comme une vérification de tâche). Annulée pendant l'attente de la précédente
+    // (même nœud), elle ne démarre pas.
+    let registration = crate::tasks::verify::Registration::with(
+        &crate::tasks::verify::node_gate_key(ctx.graph, &node.id),
+        cancel_with_graph(ctx),
+    );
+    // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
+    if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::msg("annulé"));
+    }
+    let cancel = registration.cancel.clone();
     ctx.set(&node.id, NodeState::Verifying, None)?;
     ctx.clear_output(&node.id)?;
     let live = crate::tasks::live_log(&ctx.root, &format!("{}-{}", ctx.graph, node.id));
@@ -87,22 +99,45 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let results = {
         let lock = crate::integration::run_lock(&ctx.root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _slot = crate::tasks::SLOTS.acquire_with(ctx.settings.tasks.test_slots(), || {
-            crate::gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
-            ctx.activity(&node.id, crate::tasks::WAITING.to_string())
-        });
+        let owner = crate::gates::Owner {
+            task: None,
+            graph: Some(ctx.graph),
+            node: Some(node.id.clone()),
+            what: None,
+            key: None,
+        };
+        // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
+        let Some(_slot) = crate::tasks::SLOTS.acquire_unless(
+            ctx.settings.tasks.test_slots(),
+            owner,
+            || {
+                crate::gates::stop_unowned_scopes();
+            },
+            |holders| {
+                crate::gates::live_mark(
+                    Some(&live),
+                    serde_json::json!({ "note": "waiting", "resource": holders }),
+                );
+                ctx.activity(&node.id, crate::gates::waiting_message(holders))
+            },
+            || cancel.requested(),
+        ) else {
+            return Err(Error::msg("annulé"));
+        };
         crate::tasks::baseline::run_gates(
             &ctx.root,
             &cwd,
             &gates,
             &vars,
             &ctx.settings.tasks,
-            &cancel_with_graph(ctx),
+            &cancel,
             &base,
             Some(&live),
             |g| gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited),
         )?
     };
+    // Gates sorties : l'annulation ne les attend plus.
+    drop(registration);
     ctx.set_output(&node.id, &crate::gates::report(&node.title, &results))?;
     if results.iter().any(|r| r.env_error) {
         return ctx.block_env(&node.id, &results);
@@ -130,7 +165,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
 /// son message, retiré quand la gate démarre.
 pub(super) fn gate_progress(ctx: &Ctx, node: &str, state: NodeState, progress: &str, waited: &mut bool) {
     let waiting = crate::resources::is_waiting(progress);
-    if waiting {
+    if waiting || crate::gates::is_queue_waiting(progress) {
         ctx.activity(node, progress.to_string());
     } else {
         ctx.activity(node, format!("gate : {progress}"));
@@ -473,7 +508,15 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         timeout: SHELL_TIMEOUT.as_secs(),
         ..gate
     };
-    let cancel = cancel_with_graph(ctx);
+    // Inscrite comme une vérification : pause et annulation du graphe l'annulent et attendent
+    // sa sortie réelle (voir `verification_keys`).
+    let key = crate::tasks::verify::node_gate_key(ctx.graph, &node.id);
+    let registration = crate::tasks::verify::Registration::with(&key, cancel_with_graph(ctx));
+    // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
+    if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::msg("annulé"));
+    }
+    let cancel = registration.cancel.clone();
     let mut waited = false;
     // Ressources attendues avant le verrou du run : une gate qui les tient ailleurs (exclusive,
     // d'un autre graphe) ne bloque pas les fusions et les autres nœuds de ce run pendant qu'elle
@@ -486,14 +529,20 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     }
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let results = crate::gates::run_all(
-        &cwd,
-        &[gate],
-        &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
-        &cancel,
-        Some(&live),
-        |g| gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited),
-    )?;
+    let results = {
+        // Hors file des vérifications, mais son scope porte la clé du nœud.
+        let _key = crate::gates::keyed(&key);
+        crate::gates::run_all(
+            &cwd,
+            &[gate],
+            &crate::tasks::worktree_env(&ctx.root, &ctx.settings.tasks, &vars),
+            &cancel,
+            Some(&live),
+            |g| gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited),
+        )?
+    };
+    // Gate sortie : l'annulation ne l'attend plus.
+    drop(registration);
     let r = &results[0];
     if !r.passed {
         let tail: Vec<&str> = r.output.lines().rev().take(15).collect();

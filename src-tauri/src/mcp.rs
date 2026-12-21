@@ -326,7 +326,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_pause",
-            "Met un graphe en pause tout de suite : agents et vérifications en cours arrêtés, ils reprendront là où ils en étaient (graph_run). À préférer à graph_cancel, qui termine le graphe définitivement.",
+            "Met un graphe en pause tout de suite : agents et vérifications en cours arrêtés, sauf l'intégration en cours d'une tâche du graphe, qui se termine (la réponse le dit, et dit si la sortie des vérifications est confirmée), ils reprendront là où ils en étaient (graph_run). À préférer à graph_cancel, qui termine le graphe définitivement.",
             json!({ "graphId": graph_id }),
             &["graphId"],
         ),
@@ -768,11 +768,21 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         "graph_run" => run(app, root, graph()?),
         "graph_pause" => {
             let id = graph()?;
-            crate::scheduler::pause(root, id)?;
+            let stopped = crate::scheduler::pause(root, id)?;
             changed(app, root, id);
-            Ok(json!(
-                "Graphe en pause : agents et vérifications arrêtés, reprise avec graph_run."
-            ))
+            // Une intégration en cours d'une tâche du graphe n'est pas arrêtée par la pause : la
+            // réponse ne dit pas « vérifications sorties » tant qu'elle tourne.
+            Ok(json!(if !stopped {
+                crate::scheduler::with_integration_note(
+                    root,
+                    id,
+                    "Graphe en pause : l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore), il se poursuit en arrière-plan. Vérifiez avec graph_get avant de reprendre avec graph_run.",
+                )
+            } else if crate::scheduler::integration_running(root, id) {
+                "Graphe en pause : agents arrêtés ; l'intégration en cours d'une tâche du graphe n'est pas arrêtée par la pause et se termine (son résultat sera repris), reprise avec graph_run.".to_string()
+            } else {
+                "Graphe en pause : agents arrêtés et vérifications sorties, reprise avec graph_run.".to_string()
+            }))
         }
         "graph_wait" => wait(
             root,
@@ -858,9 +868,13 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         }
         "graph_cancel" => {
             let id = graph()?;
-            crate::scheduler::cancel(root, id, a["cleanup"].as_bool().unwrap_or(false))?;
+            let stopped = crate::scheduler::cancel(root, id, a["cleanup"].as_bool().unwrap_or(false))?;
             changed(app, root, id);
-            Ok(json!("Graphe annulé."))
+            Ok(json!(if stopped {
+                "Graphe annulé : agents arrêtés et vérifications sorties."
+            } else {
+                "Graphe annulé, mais l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore)."
+            }))
         }
         "graph_delete" => {
             let id = graph()?;

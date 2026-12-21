@@ -296,6 +296,8 @@ pub struct Supervision<'a> {
     /// [`Run::supervise`], puis toutes les [`HELD_NOTICE`], avec l'état du dernier arrêt ; enfin
     /// avec `None` quand `hold` est rendu.
     pub on_held: Option<HeldNotice>,
+    /// Commande affichée pour nommer la gate qui occupe la file des vérifications.
+    pub command: String,
 }
 
 /// Avis sur une ressource gardée après la fin de son processus (voir [`Supervision::on_held`]).
@@ -311,8 +313,15 @@ impl Default for Supervision<'_> {
             description: String::new(),
             hold: None,
             on_held: None,
+            command: String::new(),
         }
     }
+}
+
+/// Garde de `hold` : l'inscription du scope dure autant que lui (voir [`release`]).
+struct Held {
+    _hold: Box<dyn Send>,
+    _scope: crate::platform::ScopeLease,
 }
 
 /// Intervalle entre deux avis d'une ressource toujours tenue (voir [`Supervision::on_held`]).
@@ -512,12 +521,21 @@ impl<'a> Run<'a> {
         cmd.env(crate::platform::GATE_MARKER_VAR, &id);
         pipes(&mut cmd, false);
         crate::platform::new_group(&mut cmd);
+        // Inscrit avant le lancement : le scope n'est jamais « sans propriétaire » pendant la vie de sa gate.
+        let unit = crate::platform::gate_unit(&id);
+        let lease = crate::platform::register_scope(
+            &unit,
+            crate::gates::current_slot(),
+            &crate::gates::current_key(),
+            what,
+            &options.command,
+        );
         #[cfg(unix)]
         let crate::platform::SupervisedChild { mut child, scope, note } = crate::platform::spawn_supervised(
             options.runner,
             &mut cmd,
             &options.memory_max,
-            &crate::platform::gate_unit(&id),
+            &unit,
             &options.description,
             |c| pipes(c, false),
         )
@@ -528,6 +546,7 @@ impl<'a> Run<'a> {
             .map_err(|e| Error::msg(format!("{what} : lancement impossible ({e})")))?;
         #[cfg(windows)]
         let (scope, note) = (None, None);
+        lease.set_pid(child.id());
         let process = Spawned {
             pid: child.id(),
             scope,
@@ -585,9 +604,22 @@ impl<'a> Run<'a> {
         };
         tree.leader_reaped();
         let cancelled = self.cancel.is_some_and(Cancel::finished);
-        let held = options
-            .hold
-            .is_some_and(|hold| release(hold, tree, &cleanup, process.clone(), options.on_held));
+        // Avec `hold`, l'inscription (`lease`) passe au garde et dure jusqu'à la fin prouvée de
+        // l'arbre. Sans, elle reste ici et cesse à la sortie de cette fonction, que l'arrêt de
+        // l'arbre soit prouvé ou non (les gates passent toujours `hold`).
+        let held = match options.hold {
+            Some(hold) => release(
+                Box::new(Held {
+                    _hold: hold,
+                    _scope: lease,
+                }),
+                tree,
+                &cleanup,
+                process.clone(),
+                options.on_held,
+            ),
+            None => false,
+        };
         let mut error = None;
         let mut ending = ending.unwrap_or_else(|e| {
             error = Some(e.to_string());
