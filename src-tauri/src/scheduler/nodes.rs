@@ -87,10 +87,30 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let results = {
         let lock = crate::integration::run_lock(&ctx.root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _slot = crate::tasks::SLOTS.acquire_with(ctx.settings.tasks.test_slots(), || {
-            crate::gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
-            ctx.activity(&node.id, crate::tasks::WAITING.to_string())
-        });
+        let owner = crate::gates::Owner {
+            task: None,
+            graph: Some(ctx.graph),
+            node: Some(node.id.clone()),
+            what: None,
+        };
+        // Les vérifications du nœud ne sont pas annulables ici : seule l'attente l'est (jamais).
+        let _slot = crate::tasks::SLOTS
+            .acquire_unless(
+                ctx.settings.tasks.test_slots(),
+                owner,
+                || {
+                    crate::gates::stop_unowned_scopes();
+                },
+                |holders| {
+                    crate::gates::live_mark(
+                        Some(&live),
+                        serde_json::json!({ "note": "waiting", "resource": holders }),
+                    );
+                    ctx.activity(&node.id, crate::gates::waiting_message(holders))
+                },
+                || false,
+            )
+            .expect("sans abandon, la place est toujours obtenue");
         crate::tasks::baseline::run_gates(
             &ctx.root,
             &cwd,
@@ -130,7 +150,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
 /// son message, retiré quand la gate démarre.
 pub(super) fn gate_progress(ctx: &Ctx, node: &str, state: NodeState, progress: &str, waited: &mut bool) {
     let waiting = crate::resources::is_waiting(progress);
-    if waiting {
+    if waiting || crate::gates::is_queue_waiting(progress) {
         ctx.activity(node, progress.to_string());
     } else {
         ctx.activity(node, format!("gate : {progress}"));

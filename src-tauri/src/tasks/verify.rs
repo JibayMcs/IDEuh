@@ -168,8 +168,6 @@ pub(crate) fn cancel_and_wait(ids: &[String], timeout: Duration) -> bool {
 }
 /// Vérifications simultanées, toutes tâches confondues.
 pub(crate) static SLOTS: Slots = Slots::new();
-/// Étape affichée pendant l'attente d'une place dans la file des vérifications.
-pub(crate) const WAITING: &str = "en file d'attente (une autre vérification tourne)";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,7 +249,7 @@ pub fn verify(
     cfg: &crate::settings::Tasks,
     progress: impl FnMut(&str),
 ) -> Result<VerifyOutcome> {
-    verify_with(root, id, opts, cfg, &[], progress)
+    verify_with(root, id, opts, cfg, &[], gates::Owner::task(id), progress)
 }
 
 /// Comme [`verify`], avec des vérifications propres à la tâche après celles du projet
@@ -262,6 +260,7 @@ pub fn verify_with(
     opts: &VerifyOptions,
     cfg: &crate::settings::Tasks,
     extra: &[gates::Gate],
+    owner: gates::Owner,
     progress: impl FnMut(&str),
 ) -> Result<VerifyOutcome> {
     let db = open_db(root)?;
@@ -310,9 +309,16 @@ pub fn verify_with(
         // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
         match SLOTS.acquire_unless(
             cfg.test_slots(),
+            owner,
             || {
-                gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
-                progress(WAITING)
+                gates::stop_unowned_scopes();
+            },
+            |holders| {
+                gates::live_mark(
+                    Some(&live),
+                    serde_json::json!({ "note": "waiting", "resource": holders }),
+                );
+                progress(&gates::waiting_message(holders))
             },
             || cancel.requested(),
         ) {
@@ -513,6 +519,7 @@ pub(crate) fn also_failing_on_base(
     id: &str,
     results: &[GateResult],
     extra: &[gates::Gate],
+    owner: gates::Owner,
     cfg: &crate::settings::Tasks,
 ) -> bool {
     let failed: Vec<GateResult> = results.iter().filter(|r| !r.passed).cloned().collect();
@@ -537,7 +544,15 @@ pub(crate) fn also_failing_on_base(
         // interrompt aussi le calcul de la référence.
         let reg = Registration::new(id);
         let cancel = reg.cancel.clone();
-        let base = match SLOTS.acquire_unless(cfg.test_slots(), || {}, || cancel.requested()) {
+        let base = match SLOTS.acquire_unless(
+            cfg.test_slots(),
+            owner,
+            || {
+                gates::stop_unowned_scopes();
+            },
+            |_| {},
+            || cancel.requested(),
+        ) {
             Some(_slot) => super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel),
             None => Err(Error::msg("annulé")),
         };

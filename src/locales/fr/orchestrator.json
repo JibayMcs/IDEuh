@@ -438,7 +438,7 @@
       "resource": "« {gate} » : en attente de la ressource {resource}…",
       "machine": "« {gate} » : en attente de la machine entière (les autres vérifications doivent finir)…",
       "barrier": "« {gate} » : en attente de la fin d’une vérification qui occupe toute la machine…",
-      "waiting": "En attente d’une place dans la file des vérifications…",
+      "waiting": "En attente d’une place dans la file des vérifications, occupée par {holders}…",
       "conflict": "Conflit à la fusion dans la branche du run :"
     }
   },

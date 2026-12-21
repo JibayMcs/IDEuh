@@ -207,6 +207,12 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     }
 
     let mut stall = Stall::default();
+    let owner = crate::gates::Owner {
+        task: Some(task_id.clone()),
+        graph: Some(ctx.graph),
+        node: Some(node.id.clone()),
+        what: None,
+    };
     let live = crate::tasks::live_log(&ctx.root, &format!("task-{task_id}"));
     loop {
         if !std::mem::take(&mut in_queue) {
@@ -217,9 +223,10 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 repair: true,
             };
             let mut waited = false;
-            let out = crate::tasks::verify_with(&ctx.root, &task_id, &opts, &budget.tasks, &checks, |g| {
-                super::nodes::gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited)
-            })?;
+            let out =
+                crate::tasks::verify_with(&ctx.root, &task_id, &opts, &budget.tasks, &checks, owner.clone(), |g| {
+                    super::nodes::gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited)
+                })?;
             // Vérification reprise mais en échec : on la refait pour de bon (réparation comprise).
             if out.skipped && !out.passed {
                 continue;
@@ -250,8 +257,14 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                             .collect();
                         // Les mêmes gates échouent-elles sur la base du run ? Alors ce n'est pas l'agent.
                         ctx.activity(&node.id, "gates en échec relancées sur la base du run".into());
-                        if crate::tasks::also_failing_on_base(&ctx.root, &task_id, &out.results, &checks, &budget.tasks)
-                        {
+                        if crate::tasks::also_failing_on_base(
+                            &ctx.root,
+                            &task_id,
+                            &out.results,
+                            &checks,
+                            owner.clone(),
+                            &budget.tasks,
+                        ) {
                             return ctx.block(
                                 &node.id,
                                 AlertKind::Error,
