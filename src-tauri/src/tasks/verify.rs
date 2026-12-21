@@ -162,7 +162,8 @@ impl Drop for Registration {
 
 /// Annule toutes les vérifications en cours des tâches `ids` (ou des nœuds, voir
 /// [`node_gate_key`]), puis attend (au plus `timeout`) qu'elles soient réellement sorties.
-/// `true` : plus aucune ne tourne. L'attente bloque le fil appelant ; elle ne tient aucun
+/// `true` : plus aucune ne tourne, ni aucune gate confiée en arrière-plan (scope encore inscrit
+/// faute d'arrêt prouvé de son arbre). L'attente bloque le fil appelant ; elle ne tient aucun
 /// verrou pendant son attente (le registre est relâché entre deux réveils).
 pub(crate) fn cancel_and_wait(ids: &[String], timeout: Duration) -> bool {
     for id in ids {
@@ -171,14 +172,18 @@ pub(crate) fn cancel_and_wait(ids: &[String], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut running = RUNNING.lock().unwrap();
     loop {
-        if !ids.iter().any(|id| running.contains_key(id)) {
+        if !ids.iter().any(|id| running.contains_key(id)) && !crate::platform::any_live_scope_for(ids) {
             return true;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return false;
         }
-        running = EXITED.wait_timeout(running, left).unwrap().0;
+        // Le retrait d'un scope ne réveille personne : on revérifie à intervalle court.
+        running = EXITED
+            .wait_timeout(running, left.min(Duration::from_millis(50)))
+            .unwrap()
+            .0;
     }
 }
 /// Vérifications simultanées, toutes tâches confondues.

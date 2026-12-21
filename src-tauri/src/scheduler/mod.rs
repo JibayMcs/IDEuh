@@ -284,7 +284,22 @@ impl Ctx {
         let db = self.db()?;
         set_status(&db, self.graph, GraphStatus::Paused, Some(&message))?;
         // Même arrêt qu'une pause manuelle : les nœuds déjà lancés ne continuent pas à dépenser.
-        stop_runner(&self.root, &db, self.graph, &self.runner);
+        // L'attente de la sortie réelle des vérifications se fait en arrière-plan : elle ne
+        // retient pas le fil du nœud ; non confirmée, elle est dite dans le message du graphe.
+        // Plus aucun nœud ne démarre dès maintenant, sans attendre l'arrêt.
+        self.runner.stop.store(true, Ordering::SeqCst);
+        let (root, id, runner) = (self.root.clone(), self.graph, self.runner.clone());
+        std::thread::spawn(move || {
+            let Ok(db) = open_db(&root) else { return };
+            if !stop_runner(&root, &db, id, &runner) {
+                let unconfirmed = format!("{message} {UNCONFIRMED_NOTE}");
+                let _ = db.execute(
+                    "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'paused' AND message = ?3",
+                    params![unconfirmed, id, message],
+                );
+                settle_stop(&root, id, GraphStatus::Paused, unconfirmed, message);
+            }
+        });
         self.changed();
         Ok(())
     }
@@ -1136,9 +1151,40 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
             params![PAUSED_UNCONFIRMED, id],
         )
         .map_err(sql)?;
+        settle_stop(
+            root,
+            id,
+            GraphStatus::Paused,
+            PAUSED_UNCONFIRMED.to_string(),
+            PAUSED.to_string(),
+        );
     }
     Ok(stopped)
 }
+
+/// Délai accordé en arrière-plan à un arrêt non confirmé pour aboutir.
+const SETTLE_WAIT: Duration = Duration::from_secs(600);
+
+/// Un arrêt de vérifications non confirmé se poursuit en arrière-plan : s'il aboutit, le message
+/// « non confirmé » est remplacé par `confirmed`, mais seulement si le graphe est toujours dans le
+/// statut `status` et porte encore ce message (une reprise ou une autre décision a pu passer).
+fn settle_stop(root: &Path, id: i64, status: GraphStatus, unconfirmed: String, confirmed: String) {
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let Ok(db) = open_db(&root) else { return };
+        let Ok(graph) = load_graph(&db, id) else { return };
+        if !crate::tasks::cancel_and_wait(&verification_keys(id, &graph), SETTLE_WAIT) {
+            return;
+        }
+        let _ = db.execute(
+            "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = ?3 AND message = ?4",
+            params![confirmed, id, status.as_str(), unconfirmed],
+        );
+    });
+}
+
+const UNCONFIRMED_NOTE: &str =
+    "L'arrêt des vérifications en cours n'est pas encore confirmé (un gate peut tourner encore).";
 
 /// Annule les vérifications du graphe (gates des tâches, gates des nœuds de vérification et de
 /// tests) et attend leur sortie réelle. Renvoie `false` si le graphe ne peut pas être lu : rien
@@ -1170,7 +1216,11 @@ fn verification_keys(id: i64, graph: &Graph) -> Vec<String> {
 /// Attente bornée : pause et annulation (et leurs outils MCP) bloquent le fil appelant jusqu'à
 /// ce délai, sans rien tenir pendant l'attente (ni verrou du graphe, ni connexion à transaction
 /// ouverte). Au-delà, elles répondent « non confirmé ».
-const VERIFY_STOP_WAIT: Duration = Duration::from_secs(30);
+const VERIFY_STOP_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
 
 /// Arrête tout de suite les agents et vérifications en cours d'un graphe mis en pause
 /// (par l'utilisateur ou sur un échec d'environnement commun) : leurs nœuds redeviennent
@@ -1212,6 +1262,9 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) -> b
 const PAUSED_UNCONFIRMED: &str = "En pause : l'arrêt des vérifications en cours n'est pas encore confirmé \
 (un gate peut tourner encore) ; il se poursuit en arrière-plan. Les agents reprendront là où ils en étaient.";
 
+const CANCELLED_UNCONFIRMED: &str =
+    "Exécution annulée ; l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore).";
+
 const PAUSED: &str = "En pause : les agents et vérifications en cours sont arrêtés ; ils reprendront là \
 où ils en étaient (vous pouvez fermer IDEuh et éteindre la machine).";
 
@@ -1245,12 +1298,16 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<bool> {
     if !stopped {
         db.execute(
             "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'cancelled'",
-            params![
-                "Exécution annulée ; l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore).",
-                id
-            ],
+            params![CANCELLED_UNCONFIRMED, id],
         )
         .map_err(sql)?;
+        settle_stop(
+            root,
+            id,
+            GraphStatus::Cancelled,
+            CANCELLED_UNCONFIRMED.to_string(),
+            "Exécution annulée.".to_string(),
+        );
     }
     if cleanup {
         // Les agents arrêtés lâchent leurs worktrees.
@@ -2245,6 +2302,151 @@ mod tests {
     #[ignore]
     fn codex_agents_end_to_end() {
         agents_end_to_end(crate::orchestrator::Executor::Codex, "");
+    }
+
+    /// Graphe d'un seul nœud de tests, dans un dépôt vide ; renvoie (racine, graphe, clé de ses gates).
+    fn graph_with_test_node(tag: &str) -> (PathBuf, i64, String) {
+        use crate::orchestrator::PlannedTask;
+        let root = std::env::temp_dir().join(format!("ideuh-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        let node = PlannedTask {
+            // Identifiant propre au test : le registre des vérifications est commun à tous les tests.
+            id: tag.into(),
+            title: "Tests".into(),
+            goal: "tests".into(),
+            kind: NodeKind::Test,
+            repo: String::new(),
+            climb: None,
+            effort: None,
+            tier: None,
+            command: Some("true".into()),
+            depends: vec![],
+            paths: vec![],
+            locks: vec![],
+            acceptance: vec![],
+            checks: vec![],
+            read_only_paths: vec![],
+            risk: crate::orchestrator::Risk::Low,
+        };
+        let id = crate::orchestrator::create_graph(&root, "g", "", &[node])
+            .unwrap()
+            .graph
+            .id;
+        let key = crate::tasks::verify::node_gate_key(id, tag);
+        (root, id, key)
+    }
+
+    fn graph_message(root: &Path, id: i64) -> String {
+        open_db(root)
+            .unwrap()
+            .query_row("SELECT COALESCE(message, '') FROM graphs WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    fn wait_until(what: impl Fn() -> bool) -> bool {
+        let t0 = Instant::now();
+        while !what() && t0.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        what()
+    }
+
+    /// Une gate « held » (scope encore inscrit, hors registre) compte comme une vérification en
+    /// cours : la pause ne confirme pas, le dit, puis remplace le message quand la gate sort.
+    #[test]
+    fn pause_waits_for_a_held_gate_and_settles_its_message() {
+        let (root, id, key) = graph_with_test_node("pause-held");
+        let db = open_db(&root).unwrap();
+        // Sans rien en cours : arrêt confirmé tout de suite.
+        assert!(pause(&root, id).unwrap());
+        assert_eq!(graph_message(&root, id), PAUSED);
+        // Une gate confiée en arrière-plan : son scope reste inscrit pour la clé du nœud.
+        let lease = crate::platform::register_scope("ideuh-gate-0-0-held", 0, &key, "tests", "cargo test");
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        assert!(!pause(&root, id).unwrap(), "une gate held n'est pas « sortie »");
+        assert_eq!(graph_message(&root, id), PAUSED_UNCONFIRMED);
+        // Elle sort en arrière-plan : le message normal revient, le graphe étant toujours en pause.
+        drop(lease);
+        assert!(
+            wait_until(|| graph_message(&root, id) == PAUSED),
+            "{}",
+            graph_message(&root, id)
+        );
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Le message « non confirmé » n'écrase pas une décision plus récente (reprise, annulation).
+    #[test]
+    fn a_late_stop_does_not_overwrite_a_newer_message() {
+        let (root, id, key) = graph_with_test_node("pause-late");
+        let db = open_db(&root).unwrap();
+        let lease = crate::platform::register_scope("ideuh-gate-0-0-late", 0, &key, "tests", "cargo test");
+        assert!(!pause(&root, id).unwrap());
+        set_status(&db, id, GraphStatus::Running, Some("repris")).unwrap();
+        drop(lease);
+        // Le fil d'attente a le temps de conclure : sa condition (graphe en pause, message non confirmé) est fausse.
+        assert!(crate::tasks::cancel_and_wait(&[key], Duration::from_secs(30)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(graph_message(&root, id), "repris");
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Reprise d'un graphe en pause : un scope de gate de cette instance que plus personne
+    /// n'enregistre est arrêté (il ne bloque pas la file). Sans systemd utilisateur : sans objet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resume_stops_unowned_gate_scopes() {
+        let (root, id, _) = graph_with_test_node("resume-orphan");
+        let unit = crate::platform::gate_unit(&uuid::Uuid::new_v4().simple().to_string());
+        let spawned = std::process::Command::new("systemd-run")
+            .args([
+                "--user",
+                "--scope",
+                "--quiet",
+                &format!("--unit={unit}"),
+                "sleep",
+                "300",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut child) = spawned else { return };
+        let active = || {
+            std::process::Command::new("systemctl")
+                .args(["--user", "is-active", "--quiet", &format!("{unit}.scope")])
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !wait_until_short(&active) {
+            // Pas de systemd utilisateur ici : rien à vérifier.
+            let _ = child.kill();
+            crate::test_util::remove_dir(root);
+            return;
+        }
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Paused, Some(PAUSED)).unwrap();
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        let _ = start(None, &root, id, &settings);
+        let stopped = wait_until(|| !active());
+        let _ = cancel(&root, id, false);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(stopped, "le scope sans propriétaire devait être arrêté à la reprise");
+        crate::test_util::remove_dir(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until_short(what: &dyn Fn() -> bool) -> bool {
+        let t0 = Instant::now();
+        while !what() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        what()
     }
 
     /// Même parcours sous Claude (modèle haiku, peu coûteux).
