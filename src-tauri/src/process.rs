@@ -604,7 +604,9 @@ impl<'a> Run<'a> {
         };
         tree.leader_reaped();
         let cancelled = self.cancel.is_some_and(Cancel::finished);
-        // Sans `hold`, l'inscription cesse ici : l'arbre est arrêté. Avec, elle dure jusqu'à la fin prouvée.
+        // Avec `hold`, l'inscription (`lease`) passe au garde et dure jusqu'à la fin prouvée de
+        // l'arbre. Sans, elle reste ici et cesse à la sortie de cette fonction, que l'arrêt de
+        // l'arbre soit prouvé ou non (les gates passent toujours `hold`).
         let held = match options.hold {
             Some(hold) => release(
                 Box::new(Held {

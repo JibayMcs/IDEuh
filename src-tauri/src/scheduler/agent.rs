@@ -212,6 +212,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         graph: Some(ctx.graph),
         node: Some(node.id.clone()),
         what: None,
+        key: None,
     };
     let live = crate::tasks::live_log(&ctx.root, &format!("task-{task_id}"));
     loop {
