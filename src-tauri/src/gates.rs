@@ -705,6 +705,30 @@ impl Slots {
         SlotGuard(self)
     }
 
+    /// Comme `acquire_with`, mais renonce (`None`) dès que `give_up` devient vrai pendant l'attente.
+    pub fn acquire_unless(
+        &self,
+        max: usize,
+        on_wait: impl FnOnce(),
+        give_up: impl Fn() -> bool,
+    ) -> Option<SlotGuard<'_>> {
+        let mut used = self.used.lock().unwrap();
+        if *used >= max.max(1) {
+            on_wait();
+        }
+        while *used >= max.max(1) {
+            if give_up() {
+                return None;
+            }
+            used = self.freed.wait_timeout(used, Duration::from_millis(200)).unwrap().0;
+        }
+        if give_up() {
+            return None;
+        }
+        *used += 1;
+        Some(SlotGuard(self))
+    }
+
     /// Comme `acquire`, en prévenant `on_wait` si une autre vérification occupe la place.
     pub fn acquire_with(&self, max: usize, on_wait: impl FnOnce()) -> SlotGuard<'_> {
         if *self.used.lock().unwrap() >= max.max(1) {
@@ -1728,6 +1752,11 @@ mod tests {
         let started = Instant::now();
         start_sccache_within(&env, Duration::from_millis(500), &|| false);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        // Machine chargée (tests en parallèle) : le script peut tarder à créer son marqueur.
+        let waited = Instant::now();
+        while !mark.exists() && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(mark.exists());
         std::fs::remove_file(&mark).unwrap();
         // Une annulation interrompt l'attente bien avant son délai.

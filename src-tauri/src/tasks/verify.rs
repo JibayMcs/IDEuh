@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use git2::{Repository, StatusOptions};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -83,8 +85,87 @@ pub(crate) fn scan(worktree: &Path) -> Option<(usize, String)> {
     Some((count, format!("{:016x}", hasher.finish())))
 }
 
-/// Vérifications en cours, annulables par tâche.
-static RUNNING: LazyLock<Mutex<HashMap<String, Arc<Cancel>>>> = LazyLock::new(Default::default);
+/// Une vérification (ou un calcul de référence) d'une tâche : son jeton et de quoi l'annuler.
+struct Entry {
+    token: u64,
+    cancel: Arc<Cancel>,
+}
+
+/// Vérifications en cours, annulables par tâche. Une liste par tâche, dans l'ordre d'arrivée :
+/// chaque vérification y a sa propre entrée, que seule elle retire.
+static RUNNING: LazyLock<Mutex<HashMap<String, Vec<Entry>>>> = LazyLock::new(Default::default);
+/// Prévenu à chaque sortie d'une vérification (attente de la précédente, attente d'un arrêt).
+static EXITED: Condvar = Condvar::new();
+static TOKENS: AtomicU64 = AtomicU64::new(1);
+
+/// Place d'une vérification dans le registre ; rendue à la sortie (même sur erreur ou panique).
+struct Registration {
+    id: String,
+    token: u64,
+    cancel: Arc<Cancel>,
+}
+
+impl Registration {
+    /// S'inscrit, puis attend que les vérifications précédentes de la même tâche soient sorties :
+    /// deux vérifications d'une tâche ne tournent jamais en même temps. Inscrite dès l'attente,
+    /// l'annulation de la tâche la vise aussi (et est gardée jusqu'au premier lancement).
+    fn new(id: &str) -> Self {
+        let cancel = Arc::new(Cancel::new());
+        // Armé : une annulation reçue pendant l'attente n'est pas perdue.
+        cancel.wait(|_| ());
+        let token = TOKENS.fetch_add(1, Ordering::SeqCst);
+        let mut running = RUNNING.lock().unwrap();
+        running.entry(id.to_string()).or_default().push(Entry {
+            token,
+            cancel: cancel.clone(),
+        });
+        while running
+            .get(id)
+            .and_then(|l| l.first())
+            .is_some_and(|e| e.token != token)
+        {
+            running = EXITED.wait(running).unwrap();
+        }
+        Self {
+            id: id.to_string(),
+            token,
+            cancel,
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap();
+        if let Some(list) = running.get_mut(&self.id) {
+            list.retain(|e| e.token != self.token);
+            if list.is_empty() {
+                running.remove(&self.id);
+            }
+        }
+        EXITED.notify_all();
+    }
+}
+
+/// Annule toutes les vérifications en cours des tâches `ids`, puis attend (au plus `timeout`)
+/// qu'elles soient réellement sorties. `true` : plus aucune ne tourne.
+pub(crate) fn cancel_and_wait(ids: &[String], timeout: Duration) -> bool {
+    for id in ids {
+        task_verify_cancel(id.clone());
+    }
+    let deadline = Instant::now() + timeout;
+    let mut running = RUNNING.lock().unwrap();
+    loop {
+        if !ids.iter().any(|id| running.contains_key(id)) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        running = EXITED.wait_timeout(running, left).unwrap().0;
+    }
+}
 /// Vérifications simultanées, toutes tâches confondues.
 pub(crate) static SLOTS: Slots = Slots::new();
 /// Étape affichée pendant l'attente d'une place dans la file des vérifications.
@@ -155,8 +236,11 @@ pub async fn task_verify(
 
 #[tauri::command]
 pub fn task_verify_cancel(id: String) {
-    if let Some(cancel) = RUNNING.lock().unwrap().get(&id) {
-        cancel.cancel();
+    // Toutes les vérifications de la tâche, y compris celles qui attendent la précédente.
+    if let Some(list) = RUNNING.lock().unwrap().get(&id) {
+        for e in list {
+            e.cancel.cancel();
+        }
     }
 }
 
@@ -215,30 +299,41 @@ pub fn verify_with(
     super::ensure_prepared(&dir, &worktree, Path::new(&task.cwd), &vars, cfg)?;
     let mut all = gates::load(&dir)?.gates;
     all.extend_from_slice(extra);
-    let cancel = Arc::new(Cancel::new());
-    RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
+    // Attend la fin de la vérification précédente de la tâche (annulée ou non).
+    let reg = Registration::new(id);
+    let cancel = reg.cancel.clone();
     let base = super::baseline::baseline_sha(root, &row.repo, &row.base_sha);
     let live = super::live_log(root, &format!("task-{id}"));
     gates::live_phase(Some(&live), "verify");
     let results = {
         let mut progress = progress;
-        let _slot = SLOTS.acquire_with(cfg.test_slots(), || {
-            gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
-            progress(WAITING)
-        });
-        super::baseline::run_gates(
-            root,
-            Path::new(&task.cwd),
-            &all,
-            &vars,
-            cfg,
-            &cancel,
-            &base,
-            Some(&live),
-            progress,
-        )
+        // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
+        match SLOTS.acquire_unless(
+            cfg.test_slots(),
+            || {
+                gates::live_mark(Some(&live), serde_json::json!({ "note": "waiting" }));
+                progress(WAITING)
+            },
+            || cancel.requested(),
+        ) {
+            Some(_slot) => super::baseline::run_gates(
+                root,
+                Path::new(&task.cwd),
+                &all,
+                &vars,
+                cfg,
+                &cancel,
+                &base,
+                Some(&live),
+                progress,
+            ),
+            None => {
+                cancel.finished();
+                Err(Error::msg("annulé"))
+            }
+        }
     };
-    RUNNING.lock().unwrap().remove(id);
+    drop(reg);
     let results = results?;
     let passed = results.iter().all(|r| r.passed);
     let env_error = results.iter().any(|r| r.env_error);
@@ -440,11 +535,13 @@ pub(crate) fn also_failing_on_base(
         }
         // Enregistré comme la vérification de la tâche : l'annulation (graphe en pause ou annulé)
         // interrompt aussi le calcul de la référence.
-        let cancel = Arc::new(Cancel::new());
-        RUNNING.lock().unwrap().insert(id.to_string(), cancel.clone());
-        let _slot = SLOTS.acquire(cfg.test_slots());
-        let base = super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel);
-        RUNNING.lock().unwrap().remove(id);
+        let reg = Registration::new(id);
+        let cancel = reg.cancel.clone();
+        let base = match SLOTS.acquire_unless(cfg.test_slots(), || {}, || cancel.requested()) {
+            Some(_slot) => super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel),
+            None => Err(Error::msg("annulé")),
+        };
+        drop(reg);
         Ok(failing_on_base(&failed, &base?))
     };
     run().unwrap_or(false)
@@ -564,6 +661,45 @@ pub async fn gates_edit(root: String, app: AppHandle) -> Result<String> {
 mod tests {
     use super::*;
     use crate::tasks::baseline::Baseline;
+
+    fn pending(id: &str) -> usize {
+        RUNNING.lock().unwrap().get(id).map_or(0, Vec::len)
+    }
+
+    #[test]
+    fn overlapping_verifications_of_a_task_are_cancelled_together_and_never_run_together() {
+        let id = "t-chevauchement";
+        let first = Registration::new(id);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let reg = Registration::new(id);
+            tx.send(()).unwrap();
+            // Garde l'inscription jusqu'à ce que le test la libère.
+            std::thread::sleep(Duration::from_millis(400));
+            reg.cancel.requested()
+        });
+        // La seconde est inscrite (annulable) mais attend la fin de la première.
+        let t0 = Instant::now();
+        while pending(id) < 2 && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pending(id), 2);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "double lancement");
+
+        task_verify_cancel(id.to_string());
+        assert!(first.cancel.requested());
+
+        // La fin de la première ne retire que sa propre entrée.
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("la seconde démarre après la première");
+        assert_eq!(pending(id), 1);
+        // L'annulation de la tâche vise encore la seconde, et l'arrêt n'est confirmé qu'à sa sortie.
+        assert!(!cancel_and_wait(&[id.to_string()], Duration::from_millis(100)));
+        assert!(second.join().unwrap(), "annulation gardée pendant l'attente");
+        assert!(cancel_and_wait(&[id.to_string()], Duration::from_secs(5)));
+        assert_eq!(pending(id), 0);
+    }
 
     fn gate(name: &str, output: &str, env_error: bool, failures: &[&str]) -> GateResult {
         GateResult {
