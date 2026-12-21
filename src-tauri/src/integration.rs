@@ -290,7 +290,9 @@ fn next_queued(db: &Connection, run: i64) -> Result<Option<String>> {
 /// Traitement de la file : annulation de la vérification en cours, et arrêt avant la suivante.
 #[derive(Default)]
 pub struct Worker {
-    cancel: Cancel,
+    /// Partagée avec le registre des vérifications pendant les gates d'une tâche de graphe
+    /// (voir [`crate::tasks::verify::integration_key`]).
+    cancel: Arc<Cancel>,
     stop: AtomicBool,
 }
 
@@ -307,7 +309,6 @@ impl Worker {
 /// Traite la file du run ouvert jusqu'à ce qu'elle soit vide (ou arrêtée). `changed` est
 /// appelé à chaque changement d'état (l'interface se met à jour).
 pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn Fn()) -> Result<()> {
-    let cancel = &worker.cancel;
     loop {
         if worker.halted() {
             return Ok(());
@@ -324,7 +325,7 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
         let Some((run, task_id)) = next else { return Ok(()) };
         let lock = run_lock(root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = process_item(root, &db, &run, &task_id, settings, cancel, changed) {
+        if let Err(e) = process_item(root, &db, &run, &task_id, settings, &worker.cancel, changed) {
             set_item(&db, run.id, &task_id, ItemStatus::Failed, Some(&e.to_string()))?;
         }
         changed();
@@ -337,7 +338,7 @@ fn process_item(
     run: &RunRow,
     task_id: &str,
     settings: &Settings,
-    cancel: &Cancel,
+    cancel: &Arc<Cancel>,
     changed: &dyn Fn(),
 ) -> Result<()> {
     let row = find(db, task_id)?;
@@ -405,10 +406,29 @@ fn process_item(
     let config = gates::load(&dir)?;
     let cwd = run_cwd(&run_wt, &sub);
     let vars = WorktreeVars::run(&cwd, run.number, &dir);
+    // Tâche d'un graphe : ses gates d'intégration portent la clé du graphe et s'inscrivent au
+    // registre ; l'annulation du graphe les annule et les attend, la pause le signale.
+    let graph: Option<i64> = db
+        .query_row(
+            "SELECT graph_id FROM graph_nodes WHERE task_id = ?1 ORDER BY graph_id DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let key = graph.map(|g| crate::tasks::verify::integration_key(root, g));
     let results = crate::tasks::ensure_prepared(&dir, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
+        let _registration = key
+            .as_deref()
+            .map(|k| crate::tasks::verify::Registration::sharing(k, cancel.clone()));
         let _slot = crate::tasks::SLOTS.acquire(
             settings.tasks.test_slots(),
-            crate::gates::Owner::what("intégration du run"),
+            crate::gates::Owner {
+                task: Some(task_id.to_string()),
+                graph,
+                key: key.clone(),
+                ..crate::gates::Owner::what("intégration du run")
+            },
         );
         crate::tasks::baseline::run_gates(
             root,

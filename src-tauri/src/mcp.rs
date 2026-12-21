@@ -770,11 +770,16 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let id = graph()?;
             let stopped = crate::scheduler::pause(root, id)?;
             changed(app, root, id);
-            Ok(json!(if stopped {
-                "Graphe en pause : agents arrêtés et vérifications sorties, reprise avec graph_run."
-            } else {
-                "Graphe en pause : l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore), il se poursuit en arrière-plan. Vérifiez avec graph_get avant de reprendre avec graph_run."
-            }))
+            // Une intégration en cours d'une tâche du graphe n'est pas arrêtée par la pause : dit.
+            Ok(json!(crate::scheduler::with_integration_note(
+                root,
+                id,
+                if stopped {
+                    "Graphe en pause : agents arrêtés et vérifications sorties, reprise avec graph_run."
+                } else {
+                    "Graphe en pause : l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore), il se poursuit en arrière-plan. Vérifiez avec graph_get avant de reprendre avec graph_run."
+                }
+            )))
         }
         "graph_wait" => wait(
             root,

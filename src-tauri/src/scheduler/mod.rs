@@ -275,6 +275,7 @@ impl Ctx {
             "Graphe mis en pause : le même échec d'environnement touche {touched} nœuds ({why}). \
              Corrigez la machine ou la commande de vérification, puis reprenez le graphe."
         );
+        let message = with_integration_note(&self.root, self.graph, &message);
         let graph = self.graph()?;
         self.alert(
             AlertKind::Error,
@@ -299,7 +300,7 @@ impl Ctx {
                     "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'paused' AND message = ?3",
                     params![unconfirmed, id, message],
                 );
-                settle_stop(&root, id, GraphStatus::Paused, unconfirmed, message);
+                settle_stop(&root, id, GraphStatus::Paused, false, unconfirmed, message);
             }
         });
         self.changed();
@@ -1142,24 +1143,20 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 /// il est en cours ou non confirmé, et le message du graphe le dit.
 pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
     let db = open_db(root)?;
-    set_status(&db, id, GraphStatus::Paused, Some(PAUSED))?;
+    let paused = with_integration_note(root, id, PAUSED);
+    set_status(&db, id, GraphStatus::Paused, Some(&paused))?;
     let stopped = match existing_runner(root, id) {
         Some(runner) => stop_runner(root, &db, id, &runner),
-        None => stop_verifications(&db, id),
+        None => stop_verifications(root, &db, id, false),
     };
     if !stopped {
+        let unconfirmed = with_integration_note(root, id, PAUSED_UNCONFIRMED);
         db.execute(
             "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'paused'",
-            params![PAUSED_UNCONFIRMED, id],
+            params![unconfirmed, id],
         )
         .map_err(sql)?;
-        settle_stop(
-            root,
-            id,
-            GraphStatus::Paused,
-            PAUSED_UNCONFIRMED.to_string(),
-            PAUSED.to_string(),
-        );
+        settle_stop(root, id, GraphStatus::Paused, false, unconfirmed, paused);
     }
     Ok(stopped)
 }
@@ -1170,12 +1167,15 @@ const SETTLE_WAIT: Duration = Duration::from_secs(600);
 /// Un arrêt de vérifications non confirmé se poursuit en arrière-plan : s'il aboutit, le message
 /// « non confirmé » est remplacé par `confirmed`, mais seulement si le graphe est toujours dans le
 /// statut `status` et porte encore ce message (une reprise ou une autre décision a pu passer).
-fn settle_stop(root: &Path, id: i64, status: GraphStatus, unconfirmed: String, confirmed: String) {
+/// `integration` : les gates d'intégration du graphe sont arrêtées aussi (annulation).
+fn settle_stop(root: &Path, id: i64, status: GraphStatus, integration: bool, unconfirmed: String, confirmed: String) {
     let root = root.to_path_buf();
     std::thread::spawn(move || {
+        #[cfg(test)]
+        let _settled = Settled(root.clone(), id);
         let Ok(db) = open_db(&root) else { return };
         let Ok(graph) = load_graph(&db, id) else { return };
-        if !crate::tasks::cancel_and_wait(&verification_keys(id, &graph), SETTLE_WAIT) {
+        if !crate::tasks::cancel_and_wait(&verification_keys(&root, id, &graph, integration), SETTLE_WAIT) {
             return;
         }
         let _ = db.execute(
@@ -1185,31 +1185,66 @@ fn settle_stop(root: &Path, id: i64, status: GraphStatus, unconfirmed: String, c
     });
 }
 
+/// Fils de [`settle_stop`] terminés (racine, graphe) : point de synchronisation des tests.
+#[cfg(test)]
+static SETTLED: Mutex<Vec<(PathBuf, i64)>> = Mutex::new(Vec::new());
+
+/// Inscrit le fil de [`settle_stop`] dans [`SETTLED`] à sa sortie, quelle qu'elle soit.
+#[cfg(test)]
+struct Settled(PathBuf, i64);
+
+#[cfg(test)]
+impl Drop for Settled {
+    fn drop(&mut self) {
+        SETTLED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((std::mem::take(&mut self.0), self.1));
+    }
+}
+
+/// Note ajoutée au message de pause quand une intégration d'une tâche du graphe est en cours :
+/// la pause ne l'arrête pas (elle finit ses gates, son résultat est repris à la reprise).
+const INTEGRATION_NOTE: &str = "L'intégration en cours d'une tâche du graphe n'est pas arrêtée par la pause : \
+ses gates vont jusqu'au bout et son résultat sera repris à la reprise.";
+
+/// `message`, complété de [`INTEGRATION_NOTE`] si une gate d'intégration du graphe tourne.
+pub(crate) fn with_integration_note(root: &Path, id: i64, message: &str) -> String {
+    if crate::tasks::verify::is_running(&[crate::tasks::verify::integration_key(root, id)]) {
+        format!("{message} {INTEGRATION_NOTE}")
+    } else {
+        message.to_string()
+    }
+}
+
 const UNCONFIRMED_NOTE: &str =
     "L'arrêt des vérifications en cours n'est pas encore confirmé (un gate peut tourner encore).";
 
-/// Annule les vérifications du graphe (gates des tâches, gates des nœuds de vérification et de
-/// tests) et attend leur sortie réelle. Renvoie `false` si le graphe ne peut pas être lu : rien
-/// ne peut alors être confirmé.
-fn stop_verifications(db: &Connection, id: i64) -> bool {
+/// Annule les vérifications du graphe (gates des tâches, des nœuds de vérification, de tests et
+/// shell, et avec `integration` celles de l'intégration de ses tâches) et attend leur sortie
+/// réelle. Renvoie `false` si le graphe ne peut pas être lu : rien ne peut alors être confirmé.
+fn stop_verifications(root: &Path, db: &Connection, id: i64, integration: bool) -> bool {
     let Ok(graph) = load_graph(db, id) else {
         return false;
     };
-    crate::tasks::cancel_and_wait(&verification_keys(id, &graph), VERIFY_STOP_WAIT)
+    crate::tasks::cancel_and_wait(&verification_keys(root, id, &graph, integration), VERIFY_STOP_WAIT)
 }
 
 /// Clés, dans le registre des vérifications, de tout ce que le graphe peut faire tourner : la
-/// vérification d'une tâche de ses nœuds agent, et les gates des nœuds de vérification et de tests.
-fn verification_keys(id: i64, graph: &Graph) -> Vec<String> {
+/// vérification d'une tâche de ses nœuds agent, les gates des nœuds de vérification, de tests et
+/// shell, et avec `integration` les gates de l'intégration de ses tâches dans le run (que seule
+/// l'annulation arrête : la pause les laisse finir et le dit, voir [`INTEGRATION_NOTE`]).
+fn verification_keys(root: &Path, id: i64, graph: &Graph, integration: bool) -> Vec<String> {
     graph
         .nodes
         .iter()
         .flat_map(|n| {
             let task = n.task_id.clone();
-            let gate = matches!(n.kind, NodeKind::Check | NodeKind::Test)
+            let gate = matches!(n.kind, NodeKind::Check | NodeKind::Test | NodeKind::Shell)
                 .then(|| crate::tasks::verify::node_gate_key(id, &n.id));
             task.into_iter().chain(gate)
         })
+        .chain(integration.then(|| crate::tasks::verify::integration_key(root, id)))
         .collect()
 }
 
@@ -1239,7 +1274,7 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) -> b
     }
     // Vérifications en cours (gates des tâches et des nœuds de vérification) arrêtées aussi, et
     // attendues : sortie réelle.
-    let stopped = stop_verifications(db, id);
+    let stopped = stop_verifications(root, db, id, false);
     // Une fois les fils des nœuds sortis : leurs nœuds redeviennent prêts (à reprendre).
     let (root, runner) = (root.to_path_buf(), runner.clone());
     std::thread::spawn(move || {
@@ -1295,8 +1330,9 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<bool> {
     let db = open_db(root)?;
     db.execute(&interrupt_sql(), [id]).map_err(sql)?;
     set_status(&db, id, GraphStatus::Cancelled, Some("Exécution annulée."))?;
-    // Les vérifications en cours sont annulées aussi, puis attendues : sortie réelle.
-    let stopped = stop_verifications(&db, id);
+    // Les vérifications en cours (intégration de ses tâches comprise) sont annulées aussi,
+    // puis attendues : sortie réelle.
+    let stopped = stop_verifications(root, &db, id, true);
     if !stopped {
         db.execute(
             "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'cancelled'",
@@ -1307,6 +1343,7 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<bool> {
             root,
             id,
             GraphStatus::Cancelled,
+            true,
             CANCELLED_UNCONFIRMED.to_string(),
             "Exécution annulée.".to_string(),
         );
@@ -2389,10 +2426,176 @@ mod tests {
         assert!(!pause(&root, id).unwrap());
         set_status(&db, id, GraphStatus::Running, Some("repris")).unwrap();
         drop(lease);
-        // Le fil d'attente a le temps de conclure : sa condition (graphe en pause, message non confirmé) est fausse.
-        assert!(crate::tasks::cancel_and_wait(&[key], Duration::from_secs(30)));
-        std::thread::sleep(Duration::from_millis(200));
+        // Attente bornée de la fin du fil de `settle_stop` de ce graphe : sa condition (graphe en
+        // pause, message non confirmé) est alors évaluée, et fausse.
+        assert!(wait_until(|| settled(&root, id)), "le fil d'attente n'a pas conclu");
         assert_eq!(graph_message(&root, id), "repris");
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Le fil de [`settle_stop`] de ce graphe est-il sorti ?
+    fn settled(root: &Path, id: i64) -> bool {
+        SETTLED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(r, g)| r == root && *g == id)
+    }
+
+    /// Ajoute au graphe un nœud `kind` en cours, de commande `command`.
+    fn add_running_node(root: &Path, id: i64, nid: &str, kind: NodeKind, command: &str) {
+        use crate::orchestrator::PlannedTask;
+        let mut n = node(nid, &[]);
+        n.task.kind = kind;
+        n.task.command = Some(command.into());
+        let spec = serde_json::to_string(&PlannedTask { ..n.task.clone() }).unwrap();
+        open_db(root)
+            .unwrap()
+            .execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, 50, ?3, 'running')",
+                params![id, nid, spec],
+            )
+            .unwrap();
+    }
+
+    /// Une commande de nœud shell en cours à la pause : inscrite comme une vérification, elle est
+    /// annulée et attendue ; « arrêt confirmé » veut dire que son scope est sorti.
+    #[test]
+    fn pause_stops_and_waits_for_a_running_shell_node() {
+        let (root, id, _) = done_fixture("pause-shell");
+        // Identifiant propre au test : le registre des vérifications est commun à tous les tests.
+        let nid = format!("shell-{}", uuid::Uuid::new_v4().simple());
+        add_running_node(&root, id, &nid, NodeKind::Shell, "sleep 300");
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        let key = vec![crate::tasks::verify::node_gate_key(id, &nid)];
+        let ctx = Ctx {
+            app: None,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: Arc::new(Runner::default()),
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let shell = {
+            let nid = nid.clone();
+            std::thread::spawn(move || {
+                let out = nodes::run_node(&ctx, &nid);
+                let _ = done_tx.send(());
+                out
+            })
+        };
+        assert!(
+            wait_until(|| crate::platform::any_live_scope_for(&key)),
+            "la commande shell n'a pas démarré sous la clé de son nœud"
+        );
+        assert!(crate::tasks::verify::is_running(&key));
+        // Sans fil d'exécution du graphe : la pause passe par l'arrêt des vérifications seul.
+        // Confirmé, le scope est sorti ; sinon (arrêt plus long que l'attente des tests), le
+        // message le dit jusqu'à la sortie réelle.
+        if pause(&root, id).unwrap() {
+            assert!(
+                !crate::tasks::verify::is_running(&key),
+                "scope encore vivant après « arrêt confirmé »"
+            );
+        } else {
+            assert_eq!(graph_message(&root, id), PAUSED_UNCONFIRMED);
+            assert!(
+                wait_until(|| graph_message(&root, id) == PAUSED),
+                "{}",
+                graph_message(&root, id)
+            );
+            assert!(!crate::tasks::verify::is_running(&key));
+        }
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(30)).is_ok(),
+            "le fil du nœud shell n'est pas sorti"
+        );
+        let _ = shell.join();
+        assert_eq!(graph_message(&root, id), PAUSED);
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Pause sur un échec d'environnement commun : `block_env` rend la main sans attendre l'arrêt,
+    /// qui se fait en arrière-plan ; non confirmé (gate encore inscrite), il le dit, puis remet
+    /// le message de pause quand la gate sort.
+    #[test]
+    fn env_pause_stops_in_background_and_settles_its_message() {
+        let (root, id, task_id) = done_fixture("envpause-async");
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        let ctx = Ctx {
+            app: None,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: Arc::new(Runner::default()),
+        };
+        let broken = crate::gates::GateResult {
+            name: "tests".into(),
+            command: "cmd".into(),
+            passed: false,
+            code: Some(127),
+            duration_ms: 0,
+            output: String::new(),
+            env_error: true,
+            failures: Vec::new(),
+            note: None,
+            cause: Default::default(),
+            cleanup_confirmed: true,
+            process: None,
+        };
+        // Une gate de la tâche du nœud « a », confiée en arrière-plan : scope encore inscrit.
+        let unit = format!("ideuh-gate-0-0-{}", uuid::Uuid::new_v4().simple());
+        let lease = crate::platform::register_scope(&unit, 0, &task_id, "tests", "cargo test");
+        ctx.block_env("a", std::slice::from_ref(&broken)).unwrap();
+        ctx.block_env("h", std::slice::from_ref(&broken)).unwrap();
+        // La pause est posée tout de suite, sans attendre l'arrêt.
+        let status: String = db
+            .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "paused");
+        assert!(ctx.runner.cancelled.load(Ordering::SeqCst));
+        // Arrêt non confirmé en arrière-plan : il est dit dans le message.
+        assert!(
+            wait_until(|| graph_message(&root, id).ends_with(UNCONFIRMED_NOTE)),
+            "{}",
+            graph_message(&root, id)
+        );
+        // La gate sort : le message de pause revient, sans la note.
+        drop(lease);
+        assert!(
+            wait_until(|| {
+                let m = graph_message(&root, id);
+                m.starts_with("Graphe mis en pause") && !m.contains(UNCONFIRMED_NOTE)
+            }),
+            "{}",
+            graph_message(&root, id)
+        );
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Gates de l'intégration d'une tâche du graphe : la pause ne les arrête pas et le dit ;
+    /// l'annulation les annule et attend leur sortie (ici jamais : « non confirmé »).
+    #[test]
+    fn integration_gates_are_named_by_pause_and_stopped_by_cancel() {
+        let (root, id, _) = graph_with_test_node("integration-key");
+        let key = crate::tasks::verify::integration_key(&root, id);
+        let reg = crate::tasks::verify::Registration::with(&key, crate::process::Cancel::new());
+        assert!(pause(&root, id).unwrap(), "la pause n'attend pas l'intégration");
+        assert_eq!(graph_message(&root, id), format!("{PAUSED} {INTEGRATION_NOTE}"));
+        assert!(!reg.cancel.requested(), "la pause ne doit pas annuler l'intégration");
+        assert!(!cancel(&root, id, false).unwrap(), "l'intégration tourne encore");
+        assert!(reg.cancel.requested(), "l'annulation doit viser l'intégration");
+        assert_eq!(graph_message(&root, id), CANCELLED_UNCONFIRMED);
+        drop(reg);
+        assert!(
+            wait_until(|| graph_message(&root, id) == "Exécution annulée."),
+            "{}",
+            graph_message(&root, id)
+        );
         crate::test_util::remove_dir(root);
     }
 

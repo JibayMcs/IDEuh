@@ -104,6 +104,20 @@ pub(crate) fn node_gate_key(graph: i64, node: &str) -> String {
     format!("graphe-{graph}-noeud-{node}")
 }
 
+/// Clé, dans le registre, des gates de l'intégration (dans le run) d'une tâche d'un graphe :
+/// l'annulation du graphe les annule et les attend ; la pause les laisse finir et le dit.
+/// Propre au projet : chaque base numérote ses graphes à partir de 1, le registre est commun.
+pub(crate) fn integration_key(root: &Path, graph: i64) -> String {
+    format!("{}#graphe-{graph}-integration", root.display())
+}
+
+/// Une vérification inscrite sous l'une de ces clés tourne-t-elle encore (ou une gate confiée
+/// en arrière-plan, scope encore inscrit) ?
+pub(crate) fn is_running(ids: &[String]) -> bool {
+    let running = RUNNING.lock().unwrap();
+    ids.iter().any(|id| running.contains_key(id)) || crate::platform::any_live_scope_for(ids)
+}
+
 /// Place d'une vérification dans le registre ; rendue à la sortie (même sur erreur ou panique).
 pub(crate) struct Registration {
     id: String,
@@ -123,7 +137,12 @@ impl Registration {
     /// Comme [`Registration::new`], avec une annulation propre (qui peut aussi abandonner ses
     /// attentes, voir [`Cancel::abandoning_when`]).
     pub(crate) fn with(id: &str, cancel: Cancel) -> Self {
-        let cancel = Arc::new(cancel);
+        Self::sharing(id, Arc::new(cancel))
+    }
+
+    /// Comme [`Registration::with`], avec une annulation déjà partagée (celle de la file
+    /// d'intégration, par exemple) : l'annulation de la clé la vise aussi.
+    pub(crate) fn sharing(id: &str, cancel: Arc<Cancel>) -> Self {
         // Armé : une annulation reçue pendant l'attente n'est pas perdue.
         cancel.wait(|_| ());
         let token = TOKENS.fetch_add(1, Ordering::SeqCst);

@@ -690,6 +690,9 @@ pub struct Owner {
     pub node: Option<String>,
     /// Autre précision (intégration du run, référence de la base…).
     pub what: Option<String>,
+    /// Clé explicite dans le registre des vérifications (intégration d'une tâche d'un graphe,
+    /// voir [`crate::tasks::verify::integration_key`]) ; sinon déduite de la tâche ou du nœud.
+    pub key: Option<String>,
 }
 
 impl Owner {
@@ -707,9 +710,12 @@ impl Owner {
         }
     }
 
-    /// Clé de ce propriétaire dans le registre des vérifications (tâche, ou gate de nœud) ;
-    /// vide s'il n'en a pas (intégration du run, référence de la base).
+    /// Clé de ce propriétaire dans le registre des vérifications (clé explicite, tâche, ou gate
+    /// de nœud) ; vide s'il n'en a pas (intégration hors graphe, référence de la base).
     pub fn key(&self) -> String {
+        if let Some(k) = &self.key {
+            return k.clone();
+        }
         match (&self.task, self.graph, &self.node) {
             (Some(t), _, _) => t.clone(),
             (None, Some(g), Some(n)) => crate::tasks::verify::node_gate_key(g, n),
@@ -770,6 +776,23 @@ pub fn current_key() -> String {
 /// cas de toutes les vérifications : voir `baseline::run_gates`, appelé sous la place).
 pub fn current_slot() -> u64 {
     CURRENT_SLOT.with(|c| c.get())
+}
+
+/// Clé de vérification posée sur le fil courant sans prendre de place de la file (commande
+/// d'un nœud shell) : les scopes des gates qu'il lance la portent, et pause comme annulation du
+/// graphe les voient (voir [`crate::platform::any_live_scope_for`]). La clé précédente revient
+/// à la destruction du garde.
+pub fn keyed(key: &str) -> KeyGuard {
+    KeyGuard(CURRENT_KEY.with(|c| c.replace(key.to_string())))
+}
+
+pub struct KeyGuard(String);
+
+impl Drop for KeyGuard {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.0);
+        CURRENT_KEY.with(|c| *c.borrow_mut() = previous);
+    }
 }
 
 impl Slots {
@@ -1516,6 +1539,7 @@ mod tests {
             graph: Some(7),
             node: Some("n2".into()),
             what: None,
+            key: None,
         };
         let _slot = slots.acquire(1, owner);
         // Pas encore de gate : le nœud et la tâche suffisent.
