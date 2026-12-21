@@ -1180,6 +1180,9 @@ pub struct LiveScope {
     pub unit: String,
     /// Place de la file (voir `gates::Slots`) sous laquelle la gate tourne ; 0 : aucune.
     pub slot: u64,
+    /// Clé de la vérification (tâche ou nœud) qui l'a lancée ; vide : aucune. Gardée tant que le
+    /// scope vit, même si sa gate est confiée à `hold_until` (arbre non prouvé arrêté).
+    pub key: String,
     pub name: String,
     pub command: String,
     /// PID du chef de la gate, une fois lancée.
@@ -1193,10 +1196,11 @@ pub struct ScopeLease(String);
 
 /// Inscrit le scope `unit` AVANT son lancement : un scope listé par systemd est donc toujours
 /// connu tant que sa gate vit.
-pub fn register_scope(unit: &str, slot: u64, name: &str, command: &str) -> ScopeLease {
+pub fn register_scope(unit: &str, slot: u64, key: &str, name: &str, command: &str) -> ScopeLease {
     LIVE_SCOPES.lock().unwrap_or_else(|e| e.into_inner()).push(LiveScope {
         unit: unit.to_string(),
         slot,
+        key: key.to_string(),
         name: name.to_string(),
         command: command.to_string(),
         pid: None,
@@ -1220,6 +1224,15 @@ impl Drop for ScopeLease {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|s| s.unit != self.0);
     }
+}
+
+/// Un scope de gate lancé pour l'une de ces clés de vérification vit-il encore ?
+pub fn any_live_scope_for(keys: &[String]) -> bool {
+    LIVE_SCOPES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|s| !s.key.is_empty() && keys.contains(&s.key))
 }
 
 /// Gates en cours dans un scope de cette instance.
@@ -1893,7 +1906,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("gone"), "").unwrap();
-        let lease = register_scope(&alive_unit, 0, "vivante", "cargo test");
+        let lease = register_scope(&alive_unit, 0, "", "vivante", "cargo test");
         let orphans = stop_unowned_scopes_with(systemctl);
         assert_eq!(orphans.cleaned, vec![unowned]);
         assert!(orphans.unconfirmed.is_empty());

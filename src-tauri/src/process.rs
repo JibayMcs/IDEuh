@@ -523,7 +523,13 @@ impl<'a> Run<'a> {
         crate::platform::new_group(&mut cmd);
         // Inscrit avant le lancement : le scope n'est jamais « sans propriétaire » pendant la vie de sa gate.
         let unit = crate::platform::gate_unit(&id);
-        let lease = crate::platform::register_scope(&unit, crate::gates::current_slot(), what, &options.command);
+        let lease = crate::platform::register_scope(
+            &unit,
+            crate::gates::current_slot(),
+            &crate::gates::current_key(),
+            what,
+            &options.command,
+        );
         #[cfg(unix)]
         let crate::platform::SupervisedChild { mut child, scope, note } = crate::platform::spawn_supervised(
             options.runner,

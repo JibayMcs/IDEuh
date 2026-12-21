@@ -707,6 +707,16 @@ impl Owner {
         }
     }
 
+    /// Clé de ce propriétaire dans le registre des vérifications (tâche, ou gate de nœud) ;
+    /// vide s'il n'en a pas (intégration du run, référence de la base).
+    pub fn key(&self) -> String {
+        match (&self.task, self.graph, &self.node) {
+            (Some(t), _, _) => t.clone(),
+            (None, Some(g), Some(n)) => crate::tasks::verify::node_gate_key(g, n),
+            _ => String::new(),
+        }
+    }
+
     /// Nœud (et graphe) ou tâche, tels que l'utilisateur les reconnaît.
     pub fn label(&self) -> String {
         let mut parts = Vec::new();
@@ -745,6 +755,14 @@ pub struct Slots {
 thread_local! {
     /// Place tenue par ce fil : les gates qu'il lance s'y rattachent (voir [`current_slot`]).
     static CURRENT_SLOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Clé de vérification (tâche ou nœud, voir [`Owner::key`]) de la place tenue par ce fil.
+    static CURRENT_KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Clé, dans le registre des vérifications, du propriétaire de la place tenue par le fil
+/// courant (vide : aucune). Les scopes de ses gates la portent, tant qu'ils vivent.
+pub fn current_key() -> String {
+    CURRENT_KEY.with(|c| c.borrow().clone())
 }
 
 /// Place de la file tenue par le fil courant (0 : aucune). Une gate rattache son scope à la place
@@ -772,6 +790,7 @@ impl Slots {
     fn take(&self, mut state: std::sync::MutexGuard<'_, SlotState>, owner: Owner) -> SlotGuard<'_> {
         let id = state.next;
         state.next += 1;
+        CURRENT_KEY.with(|c| *c.borrow_mut() = owner.key());
         state.holders.push((id, owner));
         CURRENT_SLOT.with(|c| c.set(id));
         SlotGuard(self, id)
@@ -800,7 +819,12 @@ impl Slots {
                 .iter()
                 .filter(|s| s.slot == *id)
                 .map(|s| {
-                    let command: String = s.command.chars().take(80).collect();
+                    let command: String = s
+                        .command
+                        .chars()
+                        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                        .take(80)
+                        .collect();
                     let pid = s.pid.map_or(String::new(), |p| format!(", PID {p}"));
                     format!("gate « {} » (`{command}`){pid}", s.name)
                 })
@@ -856,7 +880,8 @@ impl Drop for SlotGuard<'_> {
         self.0.lock().holders.retain(|(id, _)| *id != self.1);
         CURRENT_SLOT.with(|c| {
             if c.get() == self.1 {
-                c.set(0)
+                c.set(0);
+                CURRENT_KEY.with(|k| k.borrow_mut().clear());
             }
         });
         self.0.freed.notify_all();
@@ -1499,7 +1524,13 @@ mod tests {
             holders.contains("nœud n2 du graphe 7") && holders.contains("tâche t1"),
             "{holders}"
         );
-        let lease = crate::platform::register_scope("ideuh-gate-0-0-x", current_slot(), "test", "cargo test --all");
+        let lease = crate::platform::register_scope(
+            "ideuh-gate-0-0-x",
+            current_slot(),
+            &current_key(),
+            "test",
+            "cargo test --all",
+        );
         lease.set_pid(4242);
         let holders = slots.holders();
         assert!(
