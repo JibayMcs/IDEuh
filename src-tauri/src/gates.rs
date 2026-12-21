@@ -819,6 +819,9 @@ impl Slots {
         SlotGuard(self, id)
     }
 
+    /// Prise bloquante, sans annulation : réservée aux tests (le code passe par
+    /// [`Slots::acquire_unless`], qui renonce sur annulation).
+    #[cfg(test)]
     pub fn acquire(&self, max: usize, owner: Owner) -> SlotGuard<'_> {
         let mut state = self.lock();
         while state.holders.len() >= max.max(1) {

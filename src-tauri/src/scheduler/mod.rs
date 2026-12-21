@@ -1143,7 +1143,7 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 /// il est en cours ou non confirmé, et le message du graphe le dit.
 pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
     let db = open_db(root)?;
-    let paused = with_integration_note(root, id, PAUSED);
+    let paused = paused_message(root, id).to_string();
     set_status(&db, id, GraphStatus::Paused, Some(&paused))?;
     let stopped = match existing_runner(root, id) {
         Some(runner) => stop_runner(root, &db, id, &runner),
@@ -1210,11 +1210,16 @@ ses gates vont jusqu'au bout et son résultat sera repris à la reprise.";
 
 /// `message`, complété de [`INTEGRATION_NOTE`] si une gate d'intégration du graphe tourne.
 pub(crate) fn with_integration_note(root: &Path, id: i64, message: &str) -> String {
-    if crate::tasks::verify::is_running(&[crate::tasks::verify::integration_key(root, id)]) {
+    if integration_running(root, id) {
         format!("{message} {INTEGRATION_NOTE}")
     } else {
         message.to_string()
     }
+}
+
+/// Une gate d'intégration d'une tâche du graphe tourne-t-elle (la pause ne l'arrête pas) ?
+pub(crate) fn integration_running(root: &Path, id: i64) -> bool {
+    crate::tasks::verify::is_running(&[crate::tasks::verify::integration_key(root, id)])
 }
 
 const UNCONFIRMED_NOTE: &str =
@@ -1304,6 +1309,22 @@ const CANCELLED_UNCONFIRMED: &str =
 
 const PAUSED: &str = "En pause : les agents et vérifications en cours sont arrêtés ; ils reprendront là \
 où ils en étaient (vous pouvez fermer IDEuh et éteindre la machine).";
+
+/// Pause confirmée pendant qu'une intégration d'une tâche du graphe tourne : les vérifications
+/// ne sont pas toutes sorties, l'intégration se termine.
+const PAUSED_INTEGRATING: &str = "En pause : les agents sont arrêtés ; l'intégration en cours d'une tâche \
+du graphe n'est pas arrêtée par la pause et se termine, son résultat sera repris à la reprise. Les agents \
+reprendront là où ils en étaient.";
+
+/// Message d'une pause confirmée : [`PAUSED_INTEGRATING`] plutôt que [`PAUSED`] (« vérifications
+/// arrêtées ») tant qu'une intégration du graphe tourne.
+fn paused_message(root: &Path, id: i64) -> &'static str {
+    if integration_running(root, id) {
+        PAUSED_INTEGRATING
+    } else {
+        PAUSED
+    }
+}
 
 #[tauri::command]
 pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
@@ -2585,7 +2606,7 @@ mod tests {
         let key = crate::tasks::verify::integration_key(&root, id);
         let reg = crate::tasks::verify::Registration::with(&key, crate::process::Cancel::new());
         assert!(pause(&root, id).unwrap(), "la pause n'attend pas l'intégration");
-        assert_eq!(graph_message(&root, id), format!("{PAUSED} {INTEGRATION_NOTE}"));
+        assert_eq!(graph_message(&root, id), PAUSED_INTEGRATING);
         assert!(!reg.cancel.requested(), "la pause ne doit pas annuler l'intégration");
         assert!(!cancel(&root, id, false).unwrap(), "l'intégration tourne encore");
         assert!(reg.cancel.requested(), "l'annulation doit viser l'intégration");
