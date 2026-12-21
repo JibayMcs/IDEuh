@@ -313,6 +313,42 @@ impl Worker {
 /// Traite la file du run ouvert jusqu'à ce qu'elle soit vide (ou arrêtée). `changed` est
 /// appelé à chaque changement d'état (l'interface se met à jour).
 pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn Fn()) -> Result<()> {
+    process_with(root, settings, worker, changed, TURN_WAIT)
+}
+
+/// Graphe de la tâche (le plus récent qui la porte), s'il y en a un.
+fn graph_of(db: &Connection, task_id: &str) -> Result<Option<i64>> {
+    db.query_row(
+        "SELECT graph_id FROM graph_nodes WHERE task_id = ?1 ORDER BY graph_id DESC LIMIT 1",
+        [task_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(sql)
+}
+
+/// Inscription sous la clé du graphe, une fois sorties les intégrations précédentes. Inscrite dès
+/// l'attente : l'annulation du graphe l'atteint et l'abandonne (`None`), comme le délai écoulé.
+fn await_turn(
+    key: &str,
+    cancel: &Arc<Cancel>,
+    timeout: std::time::Duration,
+) -> Option<crate::tasks::verify::Registration> {
+    let r = crate::tasks::verify::Registration::sharing(key, cancel.clone(), timeout);
+    if r.is_none() {
+        cancel.finished();
+    }
+    r
+}
+
+/// [`process`] avec un délai d'attente de tour explicite (les tests le raccourcissent).
+fn process_with(
+    root: &Path,
+    settings: &Settings,
+    worker: &Worker,
+    changed: &dyn Fn(),
+    turn_wait: std::time::Duration,
+) -> Result<()> {
     loop {
         if worker.halted() {
             return Ok(());
@@ -327,10 +363,49 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
             }
         }
         let Some((run, task_id)) = next else { return Ok(()) };
+        // Tâche d'un graphe : l'attente de la sortie de l'intégration précédente du graphe se fait
+        // AVANT `run_lock`, pour que les fusions et les nœuds du run ne soient pas bloqués
+        // pendant ce temps. Pas de course entre deux intégrations du même run : ce thread est le
+        // seul à traiter la file du projet, et l'inscription, obtenue en premier de sa clé, est
+        // gardée jusqu'à la fin de l'intégration.
+        let graph = graph_of(&db, &task_id)?;
+        let mut registration = None;
+        if let Some(g) = graph {
+            set_item(&db, run.id, &task_id, ItemStatus::Merging, None)?;
+            changed();
+            let key = crate::tasks::verify::integration_key(root, g);
+            match await_turn(&key, &worker.cancel, turn_wait) {
+                Some(r) => registration = Some(r),
+                None => {
+                    set_item(
+                        &db,
+                        run.id,
+                        &task_id,
+                        ItemStatus::Failed,
+                        Some("intégration abandonnée : une intégration précédente du graphe n'est pas sortie"),
+                    )?;
+                    changed();
+                    continue;
+                }
+            }
+        }
         let lock = run_lock(root);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = process_item(root, &db, &run, &task_id, settings, &worker.cancel, changed) {
+        let had_registration = registration.is_some();
+        if let Err(e) = process_item(
+            root,
+            &db,
+            (&run, &task_id),
+            settings,
+            &worker.cancel,
+            (graph, registration),
+            changed,
+        ) {
             set_item(&db, run.id, &task_id, ItemStatus::Failed, Some(&e.to_string()))?;
+        }
+        if had_registration {
+            // Rien (plus) n'est lancé : l'annulation reçue pendant l'attente ne vise pas la suite.
+            worker.cancel.finished();
         }
         changed();
     }
@@ -339,12 +414,13 @@ pub fn process(root: &Path, settings: &Settings, worker: &Worker, changed: &dyn 
 fn process_item(
     root: &Path,
     db: &Connection,
-    run: &RunRow,
-    task_id: &str,
+    (run, task_id): (&RunRow, &str),
     settings: &Settings,
     cancel: &Arc<Cancel>,
+    turn: (Option<i64>, Option<crate::tasks::verify::Registration>),
     changed: &dyn Fn(),
 ) -> Result<()> {
+    let (graph, registration) = turn;
     let row = find(db, task_id)?;
     let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(db, root, (&workdir, &sub), &row);
@@ -410,34 +486,11 @@ fn process_item(
     let config = gates::load(&dir)?;
     let cwd = run_cwd(&run_wt, &sub);
     let vars = WorktreeVars::run(&cwd, run.number, &dir);
-    // Tâche d'un graphe : ses gates d'intégration portent la clé du graphe et s'inscrivent au
-    // registre ; l'annulation du graphe les annule et les attend, la pause le signale.
-    let graph: Option<i64> = db
-        .query_row(
-            "SELECT graph_id FROM graph_nodes WHERE task_id = ?1 ORDER BY graph_id DESC LIMIT 1",
-            [task_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(sql)?;
+    // Tâche d'un graphe : ses gates d'intégration portent la clé du graphe et sont inscrites au
+    // registre (inscription prise par l'appelant, avant `run_lock`) ; l'annulation du graphe les
+    // annule et les attend, la pause le signale.
     let key = graph.map(|g| crate::tasks::verify::integration_key(root, g));
     let results = crate::tasks::ensure_prepared(&dir, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
-        // Inscrite sous la clé du graphe dès l'attente d'une place : c'est par elle que
-        // l'annulation du graphe atteint l'intégration, qui renonce alors à attendre et rend son
-        // inscription aussitôt. Attente bornée : une intégration précédente du graphe qui ne
-        // sort pas ne retient pas indéfiniment la file (ni `run_lock`).
-        let registration = match key.as_deref() {
-            Some(k) => match crate::tasks::verify::Registration::sharing(k, cancel.clone(), TURN_WAIT) {
-                Some(r) => Some(r),
-                None => {
-                    cancel.finished();
-                    return Err(Error::msg(
-                        "intégration abandonnée : une intégration précédente du graphe n'est pas sortie",
-                    ));
-                }
-            },
-            None => None,
-        };
         // Annulée (file arrêtée, graphe annulé) pendant l'attente d'une place : elle renonce.
         let slot = cancel.wait(|give_up| {
             crate::tasks::SLOTS.acquire_unless(
@@ -462,7 +515,6 @@ fn process_item(
         });
         let Some(_slot) = slot else {
             cancel.finished();
-            drop(registration);
             return Err(Error::msg("intégration annulée pendant l'attente d'une place"));
         };
         let _registration = registration;
@@ -1557,6 +1609,67 @@ mod tests {
         );
         worker.join().unwrap().unwrap();
         assert_eq!(status(&root, &t.id), ItemStatus::Failed);
+        drop(db);
+        for t in crate::tasks::list(&root).unwrap() {
+            crate::tasks::remove(&root, &t.id, true).unwrap();
+        }
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Une intégration dont l'inscription précédente du graphe reste vivante attend son tour sans
+    /// tenir `run_lock` : les fusions et les nœuds du run ne sont pas bloqués. Dès que
+    /// l'inscription précédente sort, elle s'intègre.
+    #[test]
+    fn waiting_for_the_previous_integration_does_not_hold_the_run_lock() {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let t = task(&root, "Nouveau fichier", "b.txt", "b\n");
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (id, title, objective, summary, status, config, created_at)
+             VALUES (94, 'G', '', '', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id)
+             VALUES (94, 'n1', 0, '{}', 'verifying', ?1)",
+            [&t.id],
+        )
+        .unwrap();
+        enqueue(&root, &t.id).unwrap();
+        let key = crate::tasks::verify::integration_key(&root, 94);
+        // Intégration précédente dont l'arrêt n'est pas confirmé : son inscription reste vivante.
+        let previous = crate::tasks::verify::Registration::with(&key, Cancel::new());
+
+        let worker = Arc::new(Worker::default());
+        // Comme en production : le projet est en cours de traitement (pas de reprise sur interruption).
+        WORKERS.lock().unwrap().insert(root.clone(), worker.clone());
+        let (r, s, w) = (root.clone(), settings.clone(), worker.clone());
+        let handle = std::thread::spawn(move || process(&r, &s, &w, &|| {}));
+        // « Fusion en cours » est posé juste avant l'attente du tour : la condition, pas un délai.
+        let t0 = std::time::Instant::now();
+        while status(&root, &t.id) != ItemStatus::Merging && t0.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(status(&root, &t.id), ItemStatus::Merging);
+        // Tant que l'inscription précédente est vivante, l'intégration attend et ne reste pas
+        // prête à finir : le verrou du run est libre à chaque lecture.
+        for _ in 0..40 {
+            assert!(!handle.is_finished(), "l'intégration attend son tour");
+            let lock = run_lock(&root);
+            assert!(
+                lock.try_lock().is_ok(),
+                "run_lock libre pendant l'attente d'inscription"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(previous);
+        let out = handle.join().unwrap();
+        WORKERS.lock().unwrap().remove(&root);
+        out.unwrap();
+        assert_eq!(status(&root, &t.id), ItemStatus::Integrated);
         drop(db);
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();

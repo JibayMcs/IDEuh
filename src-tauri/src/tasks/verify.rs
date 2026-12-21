@@ -834,10 +834,21 @@ mod tests {
 
         let cancel = Arc::new(Cancel::new());
         let (k, c) = (key.clone(), cancel.clone());
-        let waiting = std::thread::spawn(move || Registration::sharing(&k, c, Duration::from_secs(60)).is_none());
+        // Délai très long : seule l'annulation peut faire sortir l'attente avant la fin du test.
+        let patience = Duration::from_secs(600);
+        let waiting = std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let gave_up = Registration::sharing(&k, c, patience).is_none();
+            (gave_up, t0.elapsed())
+        });
         assert!(wait_until(|| pending(&key) == 2), "seconde inscrite");
         cancel.cancel();
-        assert!(waiting.join().unwrap(), "l'annulation abandonne l'attente");
+        let (gave_up, waited) = waiting.join().unwrap();
+        assert!(gave_up, "l'annulation abandonne l'attente");
+        assert!(
+            waited < patience,
+            "sortie par l'annulation, pas par le délai : {waited:?}"
+        );
         assert_eq!(pending(&key), 1);
         drop(stuck);
         assert_eq!(pending(&key), 0);
