@@ -749,6 +749,10 @@ impl Owner {
 struct SlotState {
     next: u64,
     holders: Vec<(u64, Owner)>,
+    /// Numéro du prochain ticket d'attente.
+    next_ticket: u64,
+    /// File d'attente par ordre d'arrivée : une place libérée revient au plus ancien.
+    queue: std::collections::VecDeque<u64>,
 }
 
 /// Limite le nombre de vérifications simultanées (builds et tests sont lourds). Chaque place a un
@@ -801,6 +805,8 @@ impl Slots {
             state: Mutex::new(SlotState {
                 next: 1,
                 holders: Vec::new(),
+                next_ticket: 1,
+                queue: std::collections::VecDeque::new(),
             }),
             freed: Condvar::new(),
         }
@@ -823,16 +829,14 @@ impl Slots {
     /// [`Slots::acquire_unless`], qui renonce sur annulation).
     #[cfg(test)]
     pub fn acquire(&self, max: usize, owner: Owner) -> SlotGuard<'_> {
-        let mut state = self.lock();
-        while state.holders.len() >= max.max(1) {
-            state = self.freed.wait(state).unwrap_or_else(|e| e.into_inner());
-        }
-        self.take(state, owner)
+        self.acquire_unless(max, owner, || {}, |_| {}, || false)
+            .expect("sans abandon")
     }
 
-    /// Les places sont-elles toutes prises ?
-    pub fn full(&self, max: usize) -> bool {
-        self.lock().holders.len() >= max.max(1)
+    /// Nombre d'attendants dans la file (tests).
+    #[cfg(test)]
+    pub fn queued(&self) -> usize {
+        self.lock().queue.len()
     }
 
     /// Propriétaires des places prises, avec la gate qui tourne sous chacune (nœud ou tâche,
@@ -865,8 +869,11 @@ impl Slots {
     }
 
     /// Prend une place, ou renonce (`None`) dès que `give_up` devient vrai pendant l'attente.
-    /// File pleine : `before_wait` passe d'abord (arrêt des scopes sans propriétaire, qui peut
-    /// libérer une place), puis `on_wait` reçoit les propriétaires des places si elle l'est encore.
+    /// Équitable : chaque appel prend un ticket à l'arrivée et une place libérée revient au plus
+    /// ancien attendant, tous usages et projets confondus. Une attente abandonnée rend son ticket
+    /// sans bloquer les suivants. File occupée : `before_wait` passe d'abord (arrêt des scopes sans
+    /// propriétaire, qui peut libérer une place), puis `on_wait` reçoit les propriétaires des
+    /// places et la position dans la file si elle l'est encore.
     pub fn acquire_unless(
         &self,
         max: usize,
@@ -875,14 +882,34 @@ impl Slots {
         on_wait: impl FnOnce(&str),
         give_up: impl Fn() -> bool,
     ) -> Option<SlotGuard<'_>> {
-        if self.full(max) {
+        let max = max.max(1);
+        let ticket = {
+            let mut state = self.lock();
+            let t = state.next_ticket;
+            state.next_ticket += 1;
+            state.queue.push_back(t);
+            t
+        };
+        let _ticket = TicketGuard(self, ticket);
+        let blocked = |s: &SlotState| s.holders.len() >= max || s.queue.front() != Some(&ticket);
+        let must_wait = blocked(&self.lock());
+        if must_wait {
             before_wait();
-            if self.full(max) {
-                on_wait(&self.holders());
+            let position = {
+                let state = self.lock();
+                blocked(&state).then(|| state.queue.iter().position(|t| *t == ticket).unwrap_or(0) + 1)
+            };
+            if let Some(position) = position {
+                let holders = self.holders();
+                on_wait(&if position > 1 {
+                    format!("{holders} ; position {position} dans la file")
+                } else {
+                    holders
+                });
             }
         }
         let mut state = self.lock();
-        while state.holders.len() >= max.max(1) {
+        while blocked(&state) {
             if give_up() {
                 return None;
             }
@@ -895,7 +922,27 @@ impl Slots {
         if give_up() {
             return None;
         }
-        Some(self.take(state, owner))
+        state.queue.retain(|t| *t != ticket);
+        let guard = self.take(state, owner);
+        // Le suivant peut passer si la capacité le permet encore.
+        self.freed.notify_all();
+        Some(guard)
+    }
+}
+
+/// Ticket d'attente : rendu à la sortie de l'attente, quelle qu'en soit l'issue.
+struct TicketGuard<'a>(&'a Slots, u64);
+
+impl Drop for TicketGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        let before = state.queue.len();
+        state.queue.retain(|t| *t != self.1);
+        let changed = state.queue.len() != before;
+        drop(state);
+        if changed {
+            self.0.freed.notify_all();
+        }
     }
 }
 
@@ -1576,6 +1623,127 @@ mod tests {
         assert!(seen.contains("PID 4242"), "{seen}");
         assert!(is_queue_waiting(&waiting_message("")));
         drop(lease);
+    }
+
+    /// Attend, borné, qu'une condition devienne vraie (jamais de sleep fixe comme preuve).
+    fn eventually(what: impl Fn() -> bool) -> bool {
+        let t0 = std::time::Instant::now();
+        while !what() && t0.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        what()
+    }
+
+    /// Lance un attendant sur `slots` et rend la main une fois son ticket pris.
+    fn spawn_waiter(
+        slots: &std::sync::Arc<Slots>,
+        max: usize,
+        id: u32,
+        order: &std::sync::Arc<Mutex<Vec<u32>>>,
+        give_up: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<bool> {
+        let before = slots.queued();
+        let (slots2, order, give_up) = (slots.clone(), order.clone(), give_up.clone());
+        let handle = std::thread::spawn(move || {
+            let slot = slots2.acquire_unless(
+                max,
+                Owner::task(&format!("t{id}")),
+                || {},
+                |_| {},
+                || give_up.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            let served = slot.is_some();
+            if served {
+                order.lock().unwrap().push(id);
+            }
+            served
+        });
+        assert!(
+            eventually(|| slots.queued() == before + 1),
+            "ticket de l'attendant {id} pris"
+        );
+        handle
+    }
+
+    #[test]
+    fn a_freed_slot_goes_to_the_oldest_waiter() {
+        let slots = std::sync::Arc::new(Slots::new());
+        let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = slots.acquire(1, Owner::task("tenant"));
+        let handles: Vec<_> = (1..=3).map(|id| spawn_waiter(&slots, 1, id, &order, &never)).collect();
+        assert!(
+            order.lock().unwrap().is_empty(),
+            "la place est tenue : personne ne passe"
+        );
+        drop(held);
+        for h in handles {
+            assert!(h.join().unwrap());
+        }
+        assert_eq!(*order.lock().unwrap(), vec![1, 2, 3]);
+        assert_eq!(slots.queued(), 0);
+    }
+
+    #[test]
+    fn a_cancelled_waiter_in_the_middle_does_not_block_the_next_ones() {
+        let slots = std::sync::Arc::new(Slots::new());
+        let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = slots.acquire(1, Owner::task("tenant"));
+        let first = spawn_waiter(&slots, 1, 1, &order, &never);
+        let middle = spawn_waiter(&slots, 1, 2, &order, &cancel);
+        let last = spawn_waiter(&slots, 1, 3, &order, &never);
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!middle.join().unwrap(), "l'attendant annulé renonce");
+        assert_eq!(slots.queued(), 2, "son ticket est rendu");
+        drop(held);
+        assert!(first.join().unwrap() && last.join().unwrap());
+        assert_eq!(*order.lock().unwrap(), vec![1, 3]);
+        assert_eq!(slots.queued(), 0);
+    }
+
+    #[test]
+    fn a_capacity_above_one_is_respected() {
+        let slots = std::sync::Arc::new(Slots::new());
+        let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let a = slots.acquire(2, Owner::task("a"));
+        let b = slots.acquire(2, Owner::task("b"));
+        let waiter = spawn_waiter(&slots, 2, 1, &order, &never);
+        assert!(order.lock().unwrap().is_empty(), "deux places tenues sur deux");
+        assert_eq!(slots.holders().matches("tâche").count(), 2);
+        drop(a);
+        assert!(waiter.join().unwrap());
+        // Avec une place libre et personne devant, on passe sans attendre.
+        drop(b);
+        let _c = slots.acquire(2, Owner::task("c"));
+        assert_eq!(slots.queued(), 0);
+    }
+
+    #[test]
+    fn the_waiting_message_gives_the_queue_position() {
+        let slots = std::sync::Arc::new(Slots::new());
+        let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = slots.acquire(1, Owner::task("tenant"));
+        let first = spawn_waiter(&slots, 1, 1, &order, &never);
+        let seen = Mutex::new(String::new());
+        assert!(
+            slots
+                .acquire_unless(
+                    1,
+                    Owner::task("t9"),
+                    || {},
+                    |h| *seen.lock().unwrap() = h.to_string(),
+                    || true
+                )
+                .is_none()
+        );
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.contains("position 2 dans la file"), "{seen}");
+        drop(held);
+        assert!(first.join().unwrap());
     }
 
     #[test]
