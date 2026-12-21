@@ -1107,19 +1107,42 @@ pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_
 /// Pause : tout s'arrête tout de suite (agents, vérifications), comme à la fermeture
 /// d'IDEuh, et reprend là où c'en était : chaque agent retrouve sa session, un travail déjà
 /// vérifié n'est pas revérifié. De quoi éteindre la machine entre-temps.
-pub(crate) fn pause(root: &Path, id: i64) -> Result<()> {
+///
+/// Renvoie `true` si l'arrêt des vérifications est confirmé (plus aucune ne tourne) ; `false` :
+/// il est en cours ou non confirmé, et le message du graphe le dit.
+pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
     let db = open_db(root)?;
     set_status(&db, id, GraphStatus::Paused, Some(PAUSED))?;
-    if let Some(runner) = existing_runner(root, id) {
-        stop_runner(root, &db, id, &runner);
+    let stopped = match existing_runner(root, id) {
+        Some(runner) => stop_runner(root, &db, id, &runner),
+        None => stop_verifications(&db, id),
+    };
+    if !stopped {
+        db.execute(
+            "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'paused'",
+            params![PAUSED_UNCONFIRMED, id],
+        )
+        .map_err(sql)?;
     }
-    Ok(())
+    Ok(stopped)
 }
+
+/// Annule les vérifications des tâches du graphe et attend leur sortie réelle.
+fn stop_verifications(db: &Connection, id: i64) -> bool {
+    let tasks: Vec<String> = load_graph(db, id)
+        .map(|g| g.nodes.iter().filter_map(|n| n.task_id.clone()).collect())
+        .unwrap_or_default();
+    crate::tasks::cancel_and_wait(&tasks, VERIFY_STOP_WAIT)
+}
+
+/// Délai accordé aux vérifications annulées pour sortir (arrêt de leur arbre de processus).
+const VERIFY_STOP_WAIT: Duration = Duration::from_secs(30);
 
 /// Arrête tout de suite les agents et vérifications en cours d'un graphe mis en pause
 /// (par l'utilisateur ou sur un échec d'environnement commun) : leurs nœuds redeviennent
 /// prêts, à reprendre.
-fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) {
+/// Renvoie `true` si plus aucune vérification du graphe ne tourne à la sortie.
+fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) -> bool {
     runner.stop.store(true, Ordering::SeqCst);
     runner.quota_paused.store(false, Ordering::SeqCst);
     // Tours arrêtés notés « interrompus » : ils reprendront, sans compter comme des échecs.
@@ -1128,12 +1151,8 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) {
     for pid in runner.pids.lock().unwrap().values() {
         crate::platform::terminate(*pid);
     }
-    // Vérifications en cours (gates des tâches) arrêtées aussi.
-    if let Ok(graph) = load_graph(db, id) {
-        for t in graph.nodes.iter().filter_map(|n| n.task_id.clone()) {
-            crate::tasks::task_verify_cancel(t);
-        }
-    }
+    // Vérifications en cours (gates des tâches) arrêtées aussi, et attendues : sortie réelle.
+    let stopped = stop_verifications(db, id);
     // Une fois les fils des nœuds sortis : leurs nœuds redeviennent prêts (à reprendre).
     let (root, runner) = (root.to_path_buf(), runner.clone());
     std::thread::spawn(move || {
@@ -1152,7 +1171,11 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>) {
             }
         }
     });
+    stopped
 }
+
+const PAUSED_UNCONFIRMED: &str = "En pause : l'arrêt des vérifications en cours n'est pas encore confirmé \
+(un gate peut tourner encore) ; il se poursuit en arrière-plan. Les agents reprendront là où ils en étaient.";
 
 const PAUSED: &str = "En pause : les agents et vérifications en cours sont arrêtés ; ils reprendront là \
 où ils en étaient (vous pouvez fermer IDEuh et éteindre la machine).";
@@ -1168,7 +1191,10 @@ pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
 
 /// Annulation : les agents en cours sont arrêtés ; tâches et branche d'intégration restent
 /// (sauf `cleanup` : worktrees et branches des nœuds supprimés).
-pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<()> {
+///
+/// Renvoie `true` si plus aucune vérification du graphe ne tourne ; `false` : leur arrêt n'est
+/// pas confirmé (le message du graphe le dit).
+pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<bool> {
     if let Some(runner) = existing_runner(root, id) {
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
@@ -1179,6 +1205,18 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<()> {
     let db = open_db(root)?;
     db.execute(&interrupt_sql(), [id]).map_err(sql)?;
     set_status(&db, id, GraphStatus::Cancelled, Some("Exécution annulée."))?;
+    // Les vérifications en cours sont annulées aussi, puis attendues : sortie réelle.
+    let stopped = stop_verifications(&db, id);
+    if !stopped {
+        db.execute(
+            "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'cancelled'",
+            params![
+                "Exécution annulée ; l'arrêt des vérifications en cours n'est pas confirmé (un gate peut tourner encore).",
+                id
+            ],
+        )
+        .map_err(sql)?;
+    }
     if cleanup {
         // Les agents arrêtés lâchent leurs worktrees.
         let t0 = Instant::now();
@@ -1189,7 +1227,7 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<()> {
         }
         cleanup_graph(root, id)?;
     }
-    Ok(())
+    Ok(stopped)
 }
 
 #[tauri::command]
