@@ -742,13 +742,38 @@ pub async fn gates_config(root: String, app: AppHandle) -> Result<gates::GatesCo
 #[tauri::command]
 pub async fn gates_edit(root: String, app: AppHandle) -> Result<String> {
     let root = guard::check(&app, &root)?;
-    blocking(move || gates::ensure_file(&root).map(|p| p.slash())).await
+    blocking(move || edit_gates(&root).map(|p| p.slash())).await
+}
+
+/// Créer `gates.toml` écrit la configuration de l'orchestrateur : refusé sans le bail. Un fichier
+/// existant s'ouvre sans rien écrire.
+fn edit_gates(root: &Path) -> Result<PathBuf> {
+    let _lease = if root.join(crate::tasks::STATE_DIR).join(gates::GATES_FILE).exists() {
+        None
+    } else {
+        Some(crate::lease::ensure(root)?)
+    };
+    gates::ensure_file(root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tasks::baseline::Baseline;
+
+    #[test]
+    fn gates_file_is_not_written_without_the_lease() {
+        let root = std::env::temp_dir().join(format!("ideuh-gates-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let theirs = crate::lease::tests::other_instance(&root);
+        let e = edit_gates(&root).unwrap_err().to_string();
+        assert!(e.contains("autre instance"), "{e}");
+        assert!(!root.join(".ideuh/gates.toml").exists());
+        drop(theirs);
+        assert!(edit_gates(&root).unwrap().is_file());
+        crate::lease::tests::forget(&root);
+        crate::test_util::remove_dir(root);
+    }
 
     fn pending(id: &str) -> usize {
         RUNNING.lock().unwrap().get(id).map_or(0, Vec::len)

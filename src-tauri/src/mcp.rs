@@ -781,8 +781,10 @@ pub fn answer(app: &AppHandle, call: Call, mut stream: UnixStream) {
     let _ = writeln!(stream, "{reply}");
 }
 
-/// Outils qui pilotent l'orchestrateur : refusés quand une autre instance tient le bail.
-const ORCHESTRATION_TOOLS: [&str; 12] = [
+/// Outils qui pilotent l'orchestrateur ou écrivent sa configuration (gates, worktrees) : refusés
+/// quand une autre instance tient le bail.
+const ORCHESTRATION_TOOLS: [&str; 13] = [
+    "project_config_set",
     "graph_create",
     "graph_update",
     "graph_update_nodes",
@@ -797,11 +799,12 @@ const ORCHESTRATION_TOOLS: [&str; 12] = [
     "run_merge",
 ];
 
-fn ensure_may_call(tool: &str, root: &Path) -> Result<()> {
-    if ORCHESTRATION_TOOLS.contains(&tool) {
-        crate::lease::ensure(root)?;
-    }
-    Ok(())
+/// Le bail rendu est à garder le temps de l'appel.
+fn ensure_may_call(tool: &str, root: &Path) -> Result<Option<crate::lease::Pin>> {
+    ORCHESTRATION_TOOLS
+        .contains(&tool)
+        .then(|| crate::lease::ensure(root))
+        .transpose()
 }
 
 fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
@@ -810,7 +813,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     let a = &call.args;
     check_tool_args(&call.tool, a)?;
     // Refusé avant tout : ni confirmation demandée à l'utilisateur, ni effet partiel.
-    ensure_may_call(&call.tool, root)?;
+    let _lease = ensure_may_call(&call.tool, root)?;
     let graph = || a["graphId"].as_i64().ok_or_else(|| Error::msg("graphId manquant"));
     let node = || {
         a["nodeId"]
@@ -1753,8 +1756,13 @@ mod tests {
         let e = ensure_may_call("graph_run", &root).unwrap_err().to_string();
         assert!(e.contains("autre instance"), "{e}");
         ensure_may_call("graph_get", &root).unwrap();
+        // La configuration (gates, worktrees) ne s'écrit pas non plus sans le bail.
+        let e = ensure_may_call("project_config_set", &root).unwrap_err().to_string();
+        assert!(e.contains("autre instance"), "{e}");
+        ensure_may_call("project_config_get", &root).unwrap();
         drop(lease);
-        ensure_may_call("graph_run", &root).unwrap();
+        drop(ensure_may_call("graph_run", &root).unwrap());
+        drop(ensure_may_call("project_config_set", &root).unwrap());
         crate::lease::tests::forget(&root);
         crate::test_util::remove_dir(root);
     }
