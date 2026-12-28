@@ -2,4 +2,5 @@
 //! Convention : `core/README.md`.
 
 pub mod alerts;
+pub mod git;
 pub mod tabs;
