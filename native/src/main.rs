@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     for arg in args {
         if arg == EXIT_AFTER_FIRST_FRAME {
             exit_after_first_frame = true;
-        } else {
+        } else if !editor::owns_arg(&arg) {
             eprintln!("option inconnue : {arg}");
             return usage();
         }
