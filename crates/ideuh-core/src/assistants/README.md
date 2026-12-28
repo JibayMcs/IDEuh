@@ -171,6 +171,8 @@ schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux 
   titre ni aperçu ; la session d'une tâche reprend celle de son agent quand il en a annoncé une
   (`interactive_resume_command`, exigé avec la capacité `resume`). Si une session est connue mais que
   la capacité manque, une session neuve est ouverte et le journal en avertit.
+  `interactive_command`, s'il est donné, doit contenir `{prompt}` : la consigne de la tâche y est
+  mise (argument retiré pour une conversation, qui n'en a pas).
 
 ## Ajouter un assistant intégré
 

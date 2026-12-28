@@ -56,7 +56,8 @@ pub fn settings_arg(name: &str, value: &serde_json::Value) -> String {
     if std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str()) {
         return file.slash();
     }
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    // Unique : plusieurs conversations du même processus écrivent le même `name`.
+    let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let written = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(&tmp, &text))
         .and_then(|_| std::fs::rename(&tmp, &file));
