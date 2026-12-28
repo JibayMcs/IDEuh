@@ -1,13 +1,10 @@
 browser.rs
-dap.rs
 integration.rs
 lease.rs
-lsp.rs
 mcp.rs
 media.rs
 orchestrator/planner.rs
 orchestrator/store.rs
-plugins.rs
 resources.rs
 reviewer.rs
 scheduler/interact.rs
@@ -17,5 +14,3 @@ tasks/mod.rs
 tasks/session.rs
 tasks/verify.rs
 tasks/worktree.rs
-toolchain.rs
-updater.rs

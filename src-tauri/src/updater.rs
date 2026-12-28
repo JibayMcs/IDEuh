@@ -1,19 +1,25 @@
 //! Mises à jour d'IDEuh. Le dépôt GitHub est privé : les releases sont servies par
 //! ideuh.jibaymcs.fr (dépôt ideuh-backend), qui exige une clé d'accès. La CI signe l'AppImage
-//! (Linux) et l'installateur NSIS (Windows) ;
-//! le plugin vérifie la signature avant d'installer. Recherche au démarrage puis toutes les six
-//! heures, une seule fois pour toute l'application ; l'installation est décidée par
-//! l'utilisateur (barre de titre), puis IDEuh redémarre.
+//! (Linux) et l'installateur NSIS (Windows). Recherche au démarrage puis toutes les six heures,
+//! une seule fois pour toute l'application ; l'installation est décidée par l'utilisateur
+//! (barre de titre), puis IDEuh redémarre.
+//!
+//! La recherche, le téléchargement et la vérification de la signature sont ici, sans Tauri, avec
+//! les points d'accès et la clé publique de `tauri.conf.json` et le même comportement que le
+//! plugin de mise à jour. L'installation reste à l'adaptateur (`commands/updater.rs`).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::ipc::Channel;
-use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Manager, Runtime, State};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use minisign_verify::{PublicKey, Signature};
+use reqwest::StatusCode;
+use reqwest::header::ACCEPT;
+use semver::Version;
+use serde::Deserialize;
 
-use crate::core::{AsCore, CoreEvent, UpdateInfo, UpdateProgress};
+use crate::core::{Core, CoreEvent, StreamSink, UpdateInfo, UpdateProgress, executor};
 use crate::error::{Error, Result};
 
 /// Clé d'accès au serveur de mises à jour, fournie à la compilation par la CI (secret
@@ -21,19 +27,9 @@ use crate::error::{Error, Result};
 const ACCESS_KEY: Option<&str> = option_env!("IDEUH_UPDATE_KEY");
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const PERIOD: Duration = Duration::from_secs(6 * 3600);
-
-/// Mise à jour trouvée, gardée pour l'installer à la demande.
-#[derive(Default)]
-pub struct UpdateState(Mutex<Option<Update>>);
-
-fn info_of(u: &Update) -> UpdateInfo {
-    UpdateInfo {
-        version: u.version.clone(),
-        current: u.current_version.clone(),
-        notes: u.body.clone().unwrap_or_default(),
-        date: u.date.map(|d| d.to_string()),
-    }
-}
+const USER_AGENT: &str = concat!("IDEuh/", env!("CARGO_PKG_VERSION"));
+/// Version installée, points d'accès et clé publique : la configuration de l'application.
+const CONFIG: &str = include_str!("../tauri.conf.json");
 
 /// En-tête qui porte la clé d'accès au serveur (contrat figé : `tests/contracts/updater.json`).
 const ACCESS_HEADER: &str = "Authorization";
@@ -42,14 +38,234 @@ fn access_header_value(key: &str) -> String {
     format!("Bearer {key}")
 }
 
-pub fn plugin<R: Runtime>() -> TauriPlugin<R, tauri_plugin_updater::Config> {
-    let mut builder = tauri_plugin_updater::Builder::new();
-    if let Some(key) = ACCESS_KEY {
-        builder = builder
-            .header(ACCESS_HEADER, access_header_value(key))
-            .expect("clé d'accès aux mises à jour invalide");
+/// En-tête d'accès de ce build (nom, valeur), pour l'installation par le plugin.
+pub fn access_header() -> Option<(&'static str, String)> {
+    ACCESS_KEY.map(|key| (ACCESS_HEADER, access_header_value(key)))
+}
+
+/// D'où viennent les mises à jour et comment les vérifier.
+struct Source {
+    current: Version,
+    endpoints: Vec<String>,
+    /// Fichier `.pub` minisign encodé en base64.
+    pubkey: String,
+    require_signed_version: bool,
+    key: Option<String>,
+}
+
+fn version(text: &str) -> Option<Version> {
+    Version::parse(text.trim_start_matches('v')).ok()
+}
+
+fn configured() -> Result<Source> {
+    let invalid = || Error::msg("mises à jour : configuration invalide");
+    let conf: serde_json::Value = serde_json::from_str(CONFIG).map_err(|_| invalid())?;
+    let updater = &conf["plugins"]["updater"];
+    let endpoints = updater["endpoints"].as_array().ok_or_else(invalid)?;
+    Ok(Source {
+        current: conf["version"].as_str().and_then(version).ok_or_else(invalid)?,
+        endpoints: endpoints
+            .iter()
+            .filter_map(|e| e.as_str().map(str::to_string))
+            .collect(),
+        pubkey: updater["pubkey"].as_str().ok_or_else(invalid)?.to_string(),
+        require_signed_version: updater["requireSignedVersion"].as_bool().unwrap_or(false),
+        key: ACCESS_KEY.map(str::to_string),
+    })
+}
+
+/// Noms de la plateforme et de l'architecture attendus par le serveur (ceux du plugin).
+fn target() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
     }
-    builder.build()
+}
+
+fn arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86" => "i686",
+        "arm" => "armv7",
+        arch => arch,
+    }
+}
+
+impl Source {
+    fn url(&self, endpoint: &str) -> String {
+        endpoint
+            .replace("{{current_version}}", &self.current.to_string().replace('+', "%2B"))
+            .replace("{{target}}", target())
+            .replace("{{arch}}", arch())
+    }
+
+    fn get(&self, client: &reqwest::Client, url: &str, accept: &str) -> reqwest::RequestBuilder {
+        let request = client.get(url).header(ACCEPT, accept);
+        match &self.key {
+            Some(key) => request.header(ACCESS_HEADER, access_header_value(key)),
+            None => request,
+        }
+    }
+}
+
+fn client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|e| Error::msg(e.to_string()))
+}
+
+/// Réponse du serveur quand une version est proposée.
+#[derive(Deserialize)]
+struct RemoteRelease {
+    version: String,
+    notes: Option<String>,
+    pub_date: Option<String>,
+    url: String,
+    signature: String,
+}
+
+/// Mise à jour trouvée : ce que l'interface en affiche, et de quoi la télécharger.
+#[derive(Debug, Clone)]
+pub struct Release {
+    pub info: UpdateInfo,
+    url: String,
+    signature: String,
+}
+
+/// Mise à jour trouvée, gardée pour l'installer à la demande.
+#[derive(Default, Clone)]
+pub struct UpdateState(Arc<Mutex<Option<Release>>>);
+
+impl UpdateState {
+    /// Retire la mise à jour trouvée pour l'installer.
+    pub fn take(&self) -> Option<Release> {
+        self.0.lock().unwrap().take()
+    }
+
+    /// Range la mise à jour trouvée (ou la remet après un échec d'installation).
+    pub fn set(&self, release: Option<Release>) {
+        *self.0.lock().unwrap() = release;
+    }
+}
+
+/// Interroge les points d'accès dans l'ordre ; `None` : pas de version plus récente.
+async fn find(source: &Source) -> Result<Option<Release>> {
+    let client = client()?;
+    let mut failure = None;
+    for endpoint in &source.endpoints {
+        let request = source.get(&client, &source.url(endpoint), "application/json");
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                failure = Some(e.to_string());
+                continue;
+            }
+        };
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            continue;
+        }
+        let parsed = response
+            .bytes()
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|body| serde_json::from_slice::<RemoteRelease>(&body).map_err(|e| e.to_string()));
+        match parsed {
+            Ok(remote) => return newer(source, remote),
+            Err(e) => failure = Some(e),
+        }
+    }
+    Err(Error::msg(
+        failure.unwrap_or_else(|| "aucune version annoncée par le serveur".into()),
+    ))
+}
+
+/// La version annoncée, seulement si elle est plus récente que la version installée.
+fn newer(source: &Source, remote: RemoteRelease) -> Result<Option<Release>> {
+    let announced =
+        version(&remote.version).ok_or_else(|| Error::msg(format!("version invalide : {}", remote.version)))?;
+    if announced <= source.current {
+        return Ok(None);
+    }
+    Ok(Some(Release {
+        info: UpdateInfo {
+            version: announced.to_string(),
+            current: source.current.to_string(),
+            notes: remote.notes.unwrap_or_default(),
+            date: remote.pub_date,
+        },
+        url: remote.url,
+        signature: remote.signature,
+    }))
+}
+
+/// Vérifie la signature minisign (clé et signature en base64) et, quand la signature la porte,
+/// que la version signée est celle annoncée : la réponse du serveur n'est pas signée.
+fn verify(data: &[u8], signature: &str, pubkey: &str, announced: &str, require_version: bool) -> Result<()> {
+    let text = |b64: &str| {
+        B64.decode(b64)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .ok_or_else(|| Error::msg("signature ou clé publique illisible"))
+    };
+    let invalid = |e: minisign_verify::Error| Error::msg(format!("signature refusée : {e}"));
+    let key = PublicKey::decode(&text(pubkey)?).map_err(invalid)?;
+    let signature = Signature::decode(&text(signature)?).map_err(invalid)?;
+    key.verify(data, &signature, true).map_err(invalid)?;
+    // Le commentaire n'est fiable qu'après la vérification, qui le couvre.
+    let signed = signature
+        .trusted_comment()
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"));
+    match signed {
+        Some(signed) => {
+            let same = match (version(signed), version(announced)) {
+                (Some(a), Some(b)) => a == b,
+                _ => signed == announced,
+            };
+            if same {
+                Ok(())
+            } else {
+                Err(Error::msg(format!(
+                    "version signée ({signed}) différente de la version annoncée ({announced})"
+                )))
+            }
+        }
+        None if require_version => Err(Error::msg("la signature ne porte pas de version")),
+        None => Ok(()),
+    }
+}
+
+async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
+    let interrupted = |e: reqwest::Error| Error::msg(format!("téléchargement : {e}"));
+    let request = source.get(&client()?, &release.url, "application/octet-stream");
+    let mut response = request.send().await.map_err(interrupted)?;
+    if !response.status().is_success() {
+        return Err(Error::msg(format!("téléchargement refusé : {}", response.status())));
+    }
+    let total = response.content_length();
+    let mut data = Vec::new();
+    let mut received = 0u64;
+    while let Some(chunk) = response.chunk().await.map_err(interrupted)? {
+        received += chunk.len() as u64;
+        let _ = progress.send(UpdateProgress { received, total });
+        data.extend_from_slice(&chunk);
+    }
+    verify(
+        &data,
+        &release.signature,
+        &source.pubkey,
+        &release.info.version,
+        source.require_signed_version,
+    )?;
+    Ok(data)
+}
+
+/// Télécharge une mise à jour ; ses octets ne sont rendus que si leur signature est valide.
+pub async fn download(release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
+    fetch(&configured()?, release, progress).await
 }
 
 /// Mises à jour possibles : build de la CI (clé d'accès). Sous Linux, lancé depuis son AppImage
@@ -59,31 +275,28 @@ fn enabled() -> bool {
     ACCESS_KEY.is_some() && (cfg!(windows) || std::env::var_os("APPIMAGE").is_some())
 }
 
-async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>> {
-    let update = app
-        .updater()
-        .map_err(|e| Error::msg(format!("mises à jour : {e}")))?
-        .check()
+/// Cherche une version plus récente, la garde et l'annonce.
+async fn check(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
+    let release = find(&configured()?)
         .await
         .map_err(|e| Error::msg(format!("mises à jour : {e}")))?;
-    let info = update.as_ref().map(info_of);
-    *app.state::<UpdateState>().0.lock().unwrap() = update;
+    let info = release.as_ref().map(|r| r.info.clone());
+    state.set(release);
     if let Some(info) = &info {
-        app.core().emit(CoreEvent::UpdateAvailable(info.clone()));
+        core.emit(CoreEvent::UpdateAvailable(info.clone()));
     }
     Ok(info)
 }
 
 /// Recherche au démarrage (après un délai, pour ne pas le ralentir) puis à intervalles.
-pub fn spawn_checks(app: &AppHandle) {
+pub fn spawn_checks(core: Core, state: UpdateState) {
     if !enabled() {
         return;
     }
-    let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         loop {
-            if let Err(e) = tauri::async_runtime::block_on(check(&app)) {
+            if let Err(e) = executor::block_on(check(&core, &state)) {
                 eprintln!("[ideuh] {e}");
             }
             std::thread::sleep(PERIOD);
@@ -92,49 +305,18 @@ pub fn spawn_checks(app: &AppHandle) {
 }
 
 /// Mise à jour déjà trouvée (un onglet ouvert après la recherche la demande ici).
-#[tauri::command]
-pub fn update_status(state: State<'_, UpdateState>) -> Option<UpdateInfo> {
-    state.0.lock().unwrap().as_ref().map(info_of)
+pub fn status(state: &UpdateState) -> Option<UpdateInfo> {
+    state.0.lock().unwrap().as_ref().map(|r| r.info.clone())
 }
 
 /// Recherche demandée par l'utilisateur.
-#[tauri::command]
-pub async fn update_check(app: AppHandle) -> Result<Option<UpdateInfo>> {
+pub async fn check_now(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
     if !enabled() {
         return Err(Error::msg(
             "mises à jour disponibles seulement pour une version publiée (pas pour un build local)",
         ));
     }
-    check(&app).await
-}
-
-/// Télécharge la mise à jour trouvée, vérifie sa signature, remplace l'application et redémarre
-/// (sous Windows, l'installateur ferme IDEuh lui-même).
-#[tauri::command]
-pub async fn update_install(app: AppHandle, on_progress: Channel<UpdateProgress>) -> Result<()> {
-    let update = app
-        .state::<UpdateState>()
-        .0
-        .lock()
-        .unwrap()
-        .take()
-        .ok_or_else(|| Error::msg("aucune mise à jour à installer"))?;
-    let mut received = 0u64;
-    let result = update
-        .download_and_install(
-            |chunk, total| {
-                received += chunk as u64;
-                let _ = on_progress.send(UpdateProgress { received, total });
-            },
-            || {},
-        )
-        .await;
-    if let Err(e) = result {
-        // Rien n'a été remplacé : la mise à jour reste proposée.
-        *app.state::<UpdateState>().0.lock().unwrap() = Some(update);
-        return Err(Error::msg(format!("installation de la mise à jour : {e}")));
-    }
-    app.restart()
+    check(core, state).await
 }
 
 /// Contrat des mises à jour : configuration, requêtes, fichiers, réponse et clé publique.
@@ -144,17 +326,15 @@ pub async fn update_install(app: AppHandle, on_progress: Channel<UpdateProgress>
 mod tests {
     use super::*;
 
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD as B64;
-    use minisign_verify::{PublicKey, Signature};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
     use ring::rand::{SecureRandom, SystemRandom};
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::{Value, json};
-    use tauri_plugin_updater::RemoteRelease;
 
-    /// `tauri.conf.json` et la CI de publication : la configuration lue par le plugin et les
-    /// noms de fichiers que la CI publie.
-    const CONFIG: &str = include_str!("../tauri.conf.json");
+    /// La CI de publication : les noms de fichiers qu'elle publie (la configuration lue par le
+    /// cœur et le plugin est `CONFIG`).
     const RELEASE: &str = include_str!("../../.github/workflows/release.yml");
 
     /// Noms publiés par la CI (`{version}` est remplacé par la variable de la CI).
@@ -237,13 +417,13 @@ mod tests {
         let snap = snapshot();
         crate::contracts::check("updater.json", &snap);
 
-        // Le plugin doit accepter la clé publique et la réponse telles que figées.
+        // Le cœur doit accepter la clé publique et la réponse telles que figées.
         let cle = String::from_utf8(B64.decode(snap["cle_publique"]["base64"].as_str().unwrap()).unwrap()).unwrap();
         PublicKey::decode(&cle).expect("clé publique minisign valide");
 
         let exemple = snap["reponse"]["exemple"].clone();
         let release: RemoteRelease = serde_json::from_value(exemple.clone()).expect("réponse du serveur");
-        assert_eq!(release.version.to_string(), "0.4.38");
+        assert_eq!(release.version, "0.4.38");
         assert!(release.pub_date.is_some());
         let url = exemple["url"].as_str().unwrap();
         assert!(
@@ -293,11 +473,14 @@ mod tests {
 
         /// Fichier `.sig` minisign, encodé en base64 comme le champ `signature` de la réponse.
         fn sig_b64(&self, donnees: &[u8]) -> String {
+            self.sig_commentee(donnees, "timestamp:0\tfile:test")
+        }
+
+        fn sig_commentee(&self, donnees: &[u8], commentaire: &str) -> String {
             let signature = self.paire.sign(donnees);
             let mut bin = b"Ed".to_vec();
             bin.extend(self.identifiant);
             bin.extend(signature.as_ref());
-            let commentaire = "timestamp:0\tfile:test";
             let mut globale = signature.as_ref().to_vec();
             globale.extend(commentaire.as_bytes());
             let globale = self.paire.sign(&globale);
@@ -310,16 +493,9 @@ mod tests {
         }
     }
 
-    /// Vérifie comme le plugin (`verify_signature`) : clé et signature décodées de base64.
+    /// Vérification du cœur, pour une signature sans version.
     fn verifie(pubkey_b64: &str, sig_b64: &str, donnees: &[u8]) -> bool {
-        let texte = |b64: &str| B64.decode(b64).ok().and_then(|b| String::from_utf8(b).ok());
-        let (Some(cle), Some(sig)) = (texte(pubkey_b64), texte(sig_b64)) else {
-            return false;
-        };
-        match (PublicKey::decode(&cle), Signature::decode(&sig)) {
-            (Ok(cle), Ok(sig)) => cle.verify(donnees, &sig, true).is_ok(),
-            _ => false,
-        }
+        verify(donnees, sig_b64, pubkey_b64, "0.4.38", false).is_ok()
     }
 
     /// Même signature, avec un octet de la partie signature modifié.
@@ -346,5 +522,97 @@ mod tests {
             !verifie(&CleDeTest::new().pubkey_b64(), &sig, donnees),
             "autre clé acceptée"
         );
+    }
+
+    #[test]
+    fn version_signee_differente_refusee() {
+        let cle = CleDeTest::new();
+        let sig = cle.sig_commentee(b"x", "timestamp:0\tversion:0.4.38");
+        assert!(verify(b"x", &sig, &cle.pubkey_b64(), "v0.4.38", true).is_ok());
+        assert!(verify(b"x", &sig, &cle.pubkey_b64(), "0.4.39", false).is_err());
+        assert!(verify(b"x", &cle.sig_b64(b"x"), &cle.pubkey_b64(), "0.4.38", true).is_err());
+    }
+
+    /// Serveur HTTP local : répond à une requête par connexion, et rend les requêtes reçues.
+    fn serveur(listener: TcpListener, reponses: Vec<(u16, Vec<u8>)>) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            reponses
+                .into_iter()
+                .map(|(statut, corps)| {
+                    let (mut flux, _) = listener.accept().unwrap();
+                    let mut lecture = BufReader::new(flux.try_clone().unwrap());
+                    let mut requete = String::new();
+                    while lecture.read_line(&mut requete).unwrap() > 2 {}
+                    let entete = format!(
+                        "HTTP/1.1 {statut} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        corps.len()
+                    );
+                    flux.write_all(entete.as_bytes()).unwrap();
+                    flux.write_all(&corps).unwrap();
+                    requete
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn recherche_et_telechargement_sans_tauri() {
+        let cle = CleDeTest::new();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let annonce = json!({
+            "version": "0.4.38",
+            "url": format!("{base}/fichier"),
+            "signature": cle.sig_b64(b"paquet"),
+        })
+        .to_string()
+        .into_bytes();
+        let requetes = serveur(
+            listener,
+            vec![
+                (200, annonce),
+                (200, b"paquet".to_vec()),
+                (200, b"altere".to_vec()),
+                (204, vec![]),
+            ],
+        );
+        let source = Source {
+            current: Version::new(0, 4, 37),
+            endpoints: vec![format!(
+                "{base}/update/{{{{target}}}}/{{{{arch}}}}/{{{{current_version}}}}"
+            )],
+            pubkey: cle.pubkey_b64(),
+            require_signed_version: false,
+            key: Some("secret".into()),
+        };
+
+        executor::block_on(async {
+            let release = find(&source).await.unwrap().expect("version plus récente");
+            assert_eq!(
+                (release.info.version.as_str(), release.info.current.as_str()),
+                ("0.4.38", "0.4.37")
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let progres: StreamSink<UpdateProgress> = Arc::new(tx);
+            assert_eq!(fetch(&source, &release, &progres).await.unwrap(), b"paquet");
+            assert_eq!(rx.try_iter().last().map(|p| p.received), Some(6));
+            assert!(
+                fetch(&source, &release, &progres).await.is_err(),
+                "contenu altéré accepté"
+            );
+            assert!(find(&source).await.unwrap().is_none());
+        });
+
+        let requetes = requetes.join().unwrap();
+        let attendue = format!("GET /update/{}/{}/0.4.37 ", target(), arch());
+        assert!(requetes[0].starts_with(&attendue), "{}", requetes[0]);
+        assert!(requetes[1].to_lowercase().contains("authorization: bearer secret"));
+    }
+
+    #[test]
+    fn configuration_lisible() {
+        let source = configured().unwrap();
+        assert_eq!(source.current.to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(source.endpoints.len(), 1);
     }
 }

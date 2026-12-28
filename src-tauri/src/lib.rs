@@ -93,7 +93,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(updater::plugin())
+        .plugin(commands::updater::plugin())
         .manage(updater::UpdateState::default())
         .setup(|app| {
             let core = adapter::init(app.handle());
@@ -116,7 +116,7 @@ pub fn run() {
             });
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             adapter::create_window(app.handle())?;
-            updater::spawn_checks(app.handle());
+            updater::spawn_checks(core.clone(), app.state::<updater::UpdateState>().inner().clone());
             // Bail des projets : reprise d'un bail libéré par une autre instance (lease.rs).
             lease::watch(app.handle().clone());
             Ok(())
@@ -165,16 +165,16 @@ pub fn run() {
             commands::conversations::conversation_launch,
             commands::conversations::conversation_rename,
             commands::conversations::conversation_hide,
-            // dap
-            dap::dap_start,
-            dap::dap_connect,
-            dap::dap_send,
-            dap::dap_stop,
-            dap::debug_cargo_build,
-            dap::debug_node_env,
-            dap::debug_dotnet_build,
-            dap::debug_find_program,
-            dap::debug_paths_exist,
+            // commands::dap
+            commands::dap::dap_start,
+            commands::dap::dap_connect,
+            commands::dap::dap_send,
+            commands::dap::dap_stop,
+            commands::dap::debug_cargo_build,
+            commands::dap::debug_node_env,
+            commands::dap::debug_dotnet_build,
+            commands::dap::debug_find_program,
+            commands::dap::debug_paths_exist,
             // commands::fs
             commands::fs::read_dir,
             commands::fs::read_file,
@@ -257,10 +257,10 @@ pub fn run() {
             lease::project_lease_warning,
             // commands::local_store
             commands::local_store::local_store_save,
-            // lsp
-            lsp::lsp_start,
-            lsp::lsp_send,
-            lsp::lsp_stop,
+            // commands::lsp
+            commands::lsp::lsp_start,
+            commands::lsp::lsp_send,
+            commands::lsp::lsp_stop,
             // mcp
             mcp::mcp_reply,
             mcp::mcp_install,
@@ -282,11 +282,11 @@ pub fn run() {
             orchestrator::store::graph_positions,
             orchestrator::store::graph_rename,
             orchestrator::store::graph_create,
-            // plugins
-            plugins::plugins_list,
-            plugins::plugin_code,
-            plugins::plugins_location,
-            plugins::plugin_create_sample,
+            // commands::plugins
+            commands::plugins::plugins_list,
+            commands::plugins::plugin_code,
+            commands::plugins::plugins_location,
+            commands::plugins::plugin_create_sample,
             // commands::project
             commands::project::project_open,
             commands::project::recent_projects,
@@ -355,19 +355,19 @@ pub fn run() {
             commands::templates::template_save,
             commands::templates::template_delete,
             commands::templates::graph_from_template,
-            // toolchain
-            toolchain::debugger_status,
-            toolchain::debugger_install,
-            toolchain::toolchain_status,
-            toolchain::toolchain_location,
-            toolchain::toolchain_install,
-            toolchain::toolchain_uninstall,
+            // commands::toolchain
+            commands::toolchain::debugger_status,
+            commands::toolchain::debugger_install,
+            commands::toolchain::toolchain_status,
+            commands::toolchain::toolchain_location,
+            commands::toolchain::toolchain_install,
+            commands::toolchain::toolchain_uninstall,
             // commands::turns
             commands::turns::graph_stats_get,
-            // updater
-            updater::update_status,
-            updater::update_check,
-            updater::update_install,
+            // commands::updater
+            commands::updater::update_status,
+            commands::updater::update_check,
+            commands::updater::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage de l'application")
