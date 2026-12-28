@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::handoff::{self, ClaudePluginInfo, HandoffPaths};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::handoff::{self, ClaudePluginInfo, HandoffPaths};
 
 #[tauri::command]
 pub async fn claude_plugin_info(root: String, core: State<'_, Core>) -> Result<ClaudePluginInfo> {

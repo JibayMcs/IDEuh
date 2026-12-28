@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::index::{self, IndexStatus, Symbol, SymbolHit};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::index::{self, IndexStatus, Symbol, SymbolHit};
 
 #[tauri::command]
 pub fn index_status(root: String, core: State<'_, Core>) -> Result<IndexStatus> {

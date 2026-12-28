@@ -25,8 +25,9 @@ use serde::Deserialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
 
-use crate::core::{AsCore, CoreEvent, WebPageChange, WorkspaceId};
-use crate::error::{Error, Result};
+use ideuh_core::core::{CoreEvent, WebPageChange, WorkspaceId};
+use ideuh_core::error::{Error, Result};
+use ideuh_core::web_page::{checked_id, parse_url};
 
 const WINDOW: &str = "main";
 const PREFIX: &str = "web-";
@@ -81,24 +82,6 @@ pub struct Viewport {
     pub height: f64,
 }
 
-/// Adresse à charger : http ou https, avec un hôte et sans identifiants incorporés.
-pub fn parse_url(raw: &str) -> Result<Url> {
-    let raw = raw.trim();
-    let url = Url::parse(raw).map_err(|_| Error::msg(format!("adresse invalide : {raw}")))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(Error::msg(format!(
-            "seules les adresses http et https sont permises : {raw}"
-        )));
-    }
-    if url.host_str().is_none_or(str::is_empty) {
-        return Err(Error::msg(format!("adresse sans hôte : {raw}")));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(Error::msg("adresse avec identifiants refusée"));
-    }
-    Ok(url)
-}
-
 /// Navigation permise dans la vue : `about:blank` (page vide) et les adresses qu'accepte
 /// `parse_url` (http ou https, avec un hôte, sans identifiants). Tout le reste (`file:`,
 /// `javascript:`, schémas d'application) est bloqué.
@@ -123,14 +106,6 @@ pub fn new_window_decision(url: &Url) -> NewWindow {
         Ok(url) => NewWindow::SameView(url),
         Err(_) => NewWindow::Deny,
     }
-}
-
-/// Identifiant d'une page : lettres, chiffres, `-` et `_` (il entre dans le nom de la vue).
-pub fn checked_id(id: &str) -> Result<&str> {
-    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(Error::msg(format!("identifiant de page invalide : {id}")));
-    }
-    Ok(id)
 }
 
 fn label_of(id: &str) -> String {
@@ -159,15 +134,16 @@ pub fn scale_rect(
 /// Changement d'une page : à l'onglet qui la possède, ou à tous pour un onglet global (dont
 /// l'adresse et le titre sont aussi enregistrés).
 fn emit(app: &AppHandle, change: WebPageChange) {
+    let core = crate::adapter::core(app);
     let targets = match owner_of(app, &change.id) {
         Some(Some(tab)) => vec![tab],
         Some(None) => {
-            crate::tabs::web_changed(app, &change.id, change.url.as_deref(), change.title.as_deref());
-            crate::tabs::loaded_labels(app)
+            ideuh_core::tabs::web_changed(core, &change.id, change.url.as_deref(), change.title.as_deref());
+            ideuh_core::tabs::loaded_labels(core)
         }
         None => return,
     };
-    app.core().emit(CoreEvent::WebChanged { targets, change });
+    core.emit(CoreEvent::WebChanged { targets, change });
 }
 
 fn data_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -610,26 +586,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_http_and_https() {
-        assert!(parse_url("https://example.com/a?b=1#c").is_ok());
-        assert!(parse_url("  http://localhost:3000  ").is_ok());
-        for bad in [
-            "",
-            "example.com",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "data:text/html,<b>x</b>",
-            "ftp://example.com",
-            "ideuh://localhost/index.html",
-            "https://",
-            "https://user:pw@example.com",
-            "mailto:a@b.c",
-        ] {
-            assert!(parse_url(bad).is_err(), "{bad} devrait être refusée");
-        }
-    }
-
-    #[test]
     fn new_windows_open_in_the_same_view_or_are_denied() {
         let decide = |raw: &str| new_window_decision(&Url::parse(raw).unwrap());
         assert_eq!(
@@ -671,12 +627,8 @@ mod tests {
     }
 
     #[test]
-    fn page_ids_are_safe_view_names() {
-        assert!(checked_id("page-1_a").is_ok());
-        for bad in ["", "a b", "a/b", "../x", "é"] {
-            assert!(checked_id(bad).is_err(), "{bad}");
-        }
-        // Le nom de la vue ne dépend plus de l'onglet : une page déplacée garde sa vue.
+    fn view_name_does_not_depend_on_the_tab() {
+        // Une page déplacée garde sa vue.
         assert_eq!(label_of("p1a2b3"), "web-p1a2b3");
     }
 

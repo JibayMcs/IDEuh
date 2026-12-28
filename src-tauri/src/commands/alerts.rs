@@ -1,7 +1,7 @@
 use tauri::State;
 
-use crate::alerts::{self, AlertKind};
-use crate::core::Core;
+use ideuh_core::alerts::{self, AlertKind};
+use ideuh_core::core::Core;
 
 /// Alerte demandée par l'interface (sessions Claude, tâches).
 #[tauri::command]

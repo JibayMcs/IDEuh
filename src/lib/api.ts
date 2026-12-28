@@ -1,4 +1,4 @@
-// Façade typée sur les commandes Rust (src-tauri/src/*.rs).
+// Façade typée sur les commandes Rust (src-tauri/src/commands/*.rs).
 import { Channel } from "@tauri-apps/api/core";
 import { recordEvent, timedInvoke as invoke } from "./perf";
 
@@ -256,7 +256,7 @@ export const EXECUTORS: Executor[] = ["claude", "codex", "local"];
 /** Modèles proposés par exécuteur (Codex et Ollama : ceux du compte ou de la machine, libres). */
 export const modelSuggestions = (executor: Executor) => (executor === "claude" ? CLAUDE_MODELS : []);
 
-/** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (src-tauri/src/tasks/). */
+/** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (crates/ideuh-core/src/tasks/). */
 /** Dépôt Git d'un projet (racine ou sous-dossier). */
 export interface RepoRef {
   /** Chemin relatif à la racine du projet, `""` pour le dépôt racine. */
@@ -657,7 +657,7 @@ export interface SystemStats {
   ideuh: IdeuhSpace | null;
 }
 
-/** Pourquoi une gate s'est arrêtée (src-tauri/src/gates.rs : GateCause). */
+/** Pourquoi une gate s'est arrêtée (crates/ideuh-core/src/gates.rs : GateCause). */
 export type GateCause = "passed" | "failed" | "timeout" | "idle" | "cancelled" | "crash" | "cleanup_failed";
 
 export interface GateProcess {
@@ -776,7 +776,7 @@ export interface RebaseStep {
 /** Fin d'un rebase : terminé, ou arrêté sur un conflit. */
 export type RebaseOutcome = "done" | { stopped: { message: string } };
 
-/** Nouvelle version d'IDEuh (src-tauri/src/updater.rs). */
+/** Nouvelle version d'IDEuh (crates/ideuh-core/src/updater.rs). */
 export interface UpdateInfo {
   version: string;
   current: string;

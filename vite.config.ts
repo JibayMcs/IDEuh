@@ -34,8 +34,8 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**", "**/.agent-worktrees/**", "**/.ideuh/**"],
+      // 3. tell Vite to ignore watching the Rust workspace
+      ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**", "**/.agent-worktrees/**", "**/.ideuh/**"],
     },
   },
 }));

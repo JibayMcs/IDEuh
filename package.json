@@ -11,9 +11,9 @@
     "tauri": "tauri",
     "i18n:check": "node scripts/i18n-check.mjs",
     "test": "vitest run",
-    "format": "prettier --write . && cd src-tauri && cargo fmt",
-    "format:check": "prettier --check . && cd src-tauri && cargo fmt --check",
-    "check": "npm run typecheck && npm run i18n:check && npm run format:check && npm test && cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test",
+    "format": "prettier --write . && cargo fmt --all",
+    "format:check": "prettier --check . && cargo fmt --all --check",
+    "check": "npm run typecheck && npm run i18n:check && npm run format:check && npm test && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
     "release": "node scripts/release.mjs"
   },
   "license": "MIT",

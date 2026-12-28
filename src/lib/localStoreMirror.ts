@@ -1,7 +1,7 @@
 // Miroir du localStorage dans `local-storage.json` (dossier de données de l'application), que
 // la version native pourra lire : elle n'a pas accès au stockage de la webview. L'interface
 // continue de lire et d'écrire le localStorage, qui reste la source. Les clés sont inventoriées
-// dans src-tauri/tests/contracts/README.md, section « Données de l'interface ».
+// dans crates/ideuh-core/tests/contracts/README.md, section « Données de l'interface ».
 import { invoke } from "@tauri-apps/api/core";
 
 const PREFIX = "ideuh.";

@@ -1,9 +1,9 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::git::CommitFile;
-use crate::integration::{self, MergeOutcome, RunInfo};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::git::CommitFile;
+use ideuh_core::integration::{self, MergeOutcome, RunInfo};
 
 #[tauri::command]
 pub async fn task_enqueue(root: String, id: String, core: State<'_, Core>) -> Result<()> {

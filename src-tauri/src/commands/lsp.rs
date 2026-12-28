@@ -1,13 +1,12 @@
 //! Serveurs de langage (`lsp.rs`).
 
-use std::sync::Arc;
-
 use tauri::State;
 use tauri::ipc::Channel;
 
-use crate::core::{Core, WorkspaceId};
-use crate::error::Result;
-use crate::lsp::{self, LspEvent, LspStarted};
+use crate::adapter::sink;
+use ideuh_core::core::{Core, WorkspaceId};
+use ideuh_core::error::Result;
+use ideuh_core::lsp::{self, LspEvent, LspStarted};
 
 #[tauri::command]
 pub async fn lsp_start(
@@ -18,7 +17,7 @@ pub async fn lsp_start(
     core: State<'_, Core>,
 ) -> Result<LspStarted> {
     let owner = WorkspaceId::new(webview.label());
-    lsp::start(&core, &root, &language, Arc::new(on_event), &owner).await
+    lsp::start(&core, &root, &language, sink(on_event), &owner).await
 }
 
 #[tauri::command]

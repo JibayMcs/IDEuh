@@ -1,21 +1,22 @@
-//! Adaptateur Tauri : l'implémentation des traits du cœur (`core/`) et le cycle de vie de
+//! Adaptateur Tauri : l'implémentation des traits du cœur (`ideuh_core::core`) et le cycle de vie de
 //! l'application. Avec `lib.rs` et `commands/`, le seul code qui connaisse Tauri.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tauri::ipc::{Channel, IpcResponse};
 use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, Manager, State, WebviewUrl, Window};
+use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, Manager, WebviewUrl, Window};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::core::{
-    AppPaths, AsCore, Closed, Confirm, Core, CoreEvent, CoreParts, EventSink, Host, SaveFile, Scope, Sink, Views,
+use ideuh_core::core::{
+    AppPaths, Closed, Confirm, Core, CoreEvent, CoreParts, EventSink, Host, SaveFile, Scope, Sink, StreamSink, Views,
     WorkspaceId,
 };
-use crate::error::{Error, Result};
-use crate::settings::SettingsState;
+use ideuh_core::error::{Error, Result};
+use ideuh_core::settings::SettingsState;
 
 /// Fenêtre principale : elle contient une vue web par onglet de projet.
 pub const WINDOW: &str = "main";
@@ -28,21 +29,13 @@ fn failed(e: impl std::fmt::Display) -> Error {
 // Contexte
 // ---------------------------------------------------------------------------
 
-impl AsCore for AppHandle {
-    fn core(&self) -> &Core {
-        self.state::<Core>().inner()
-    }
+/// Contexte du cœur, confié à Tauri par [`init`].
+pub fn core(app: &AppHandle) -> &Core {
+    app.state::<Core>().inner()
 }
 
-impl AsCore for State<'_, Core> {
-    fn core(&self) -> &Core {
-        self.inner()
-    }
-}
-
-/// Crée le contexte du cœur et le confie à Tauri. Les états que les modules pas encore migrés
-/// demandent par `State<...>` sont ceux du contexte, partagés : chaque domaine migré retire le
-/// sien.
+/// Crée le contexte du cœur et le confie à Tauri, avec les propriétaires des pages web
+/// (browser.rs), qui ne concernent que cette interface.
 pub fn init(app: &AppHandle) -> Core {
     let tauri = Arc::new(TauriHost(app.clone()));
     let core = Core::new(CoreParts {
@@ -51,7 +44,7 @@ pub fn init(app: &AppHandle) -> Core {
         events: tauri,
         settings: SettingsState::load(),
     });
-    app.manage(core.web_pages.clone());
+    app.manage(crate::browser::WebOwners::default());
     app.manage(core.clone());
     core
 }
@@ -82,7 +75,7 @@ impl EventSink for TauriHost {
                 return;
             }
             Scope::Project(root) => {
-                let tabs = crate::tabs::loaded_on(&self.0, root);
+                let tabs = ideuh_core::tabs::loaded_on(core(&self.0), root);
                 with_detached(tabs, self.0.webviews().into_keys())
             }
             Scope::Workspaces(ids) => ids.iter().map(|id| id.as_str().to_string()).collect(),
@@ -106,10 +99,17 @@ fn with_detached(tabs: Vec<WorkspaceId>, views: impl Iterator<Item = String>) ->
 }
 
 /// Flux vers la page qui a appelé la commande.
-impl<T: tauri::ipc::IpcResponse + Send + Sync> Sink<T> for tauri::ipc::Channel<T> {
+struct ChannelSink<T>(Channel<T>);
+
+impl<T: IpcResponse + Send + Sync> Sink<T> for ChannelSink<T> {
     fn send(&self, message: T) -> std::result::Result<(), Closed> {
-        tauri::ipc::Channel::send(self, message).map_err(|_| Closed)
+        self.0.send(message).map_err(|_| Closed)
     }
+}
+
+/// Le canal d'une commande, tel que le prennent les fonctions du cœur.
+pub fn sink<T: IpcResponse + Send + Sync + 'static>(channel: Channel<T>) -> StreamSink<T> {
+    Arc::new(ChannelSink(channel))
 }
 
 // ---------------------------------------------------------------------------
@@ -189,11 +189,11 @@ impl Host for TauriHost {
     }
 
     fn open_url(&self, url: &str) -> Result<()> {
-        crate::fs::open_in_browser(url)
+        ideuh_core::fs::open_in_browser(url)
     }
 
     fn reveal(&self, path: &Path) -> Result<()> {
-        crate::fs::reveal(path)
+        ideuh_core::fs::reveal(path)
     }
 
     fn allow_media(&self, root: &Path) -> Result<()> {
@@ -310,7 +310,7 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
     let _ = window.show();
     #[cfg(not(target_os = "linux"))]
     let _ = window;
-    crate::tabs::restore(app.core())
+    ideuh_core::tabs::restore(core(app))
 }
 
 /// Seconde invocation d'`ideuh`, reçue par la première instance.
@@ -321,7 +321,7 @@ pub fn second_instance(app: &AppHandle, argv: Vec<String>, cwd: String) {
         // La demande peut arriver pendant le démarrage, avant le contexte : on l'attend.
         for _ in 0..100 {
             if let Some(core) = app.try_state::<Core>() {
-                crate::tabs::handle_second_instance(&core, &argv, &cwd);
+                ideuh_core::tabs::handle_second_instance(&core, &argv, &cwd);
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -332,13 +332,13 @@ pub fn second_instance(app: &AppHandle, argv: Vec<String>, cwd: String) {
 
 /// Fermeture : ne laisse aucun shell ni session Claude orphelin derrière nous.
 pub fn shutdown(app: &AppHandle) {
-    crate::mcp::withdraw();
+    ideuh_core::mcp::withdraw();
     let Some(core) = app.try_state::<Core>() else { return };
     core.pty.kill_all();
     core.lsp.kill_all();
     core.dap.kill_all();
-    crate::index::shutdown(&core);
-    crate::scheduler::shutdown();
+    ideuh_core::index::shutdown(&core);
+    ideuh_core::scheduler::shutdown();
     if let Some(socket) = core.hook_socket() {
         let _ = std::fs::remove_file(&socket.0);
     }

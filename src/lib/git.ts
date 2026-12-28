@@ -1,6 +1,6 @@
 /* @refresh reload */
 // Actions Git de l'interface (commit, branches, dépôt distant, stash) et brouillon de commit.
-// Les opérations passent par la commande git du système (src-tauri/src/git_cli.rs).
+// Les opérations passent par la commande git du système (crates/ideuh-core/src/git_cli.rs).
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { ask } from "./dialogs";

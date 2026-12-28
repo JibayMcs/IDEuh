@@ -1,5 +1,5 @@
 /* @refresh reload */
-// État des sessions Claude ouvertes dans IDEuh, alimenté par les hooks (src-tauri/src/hooks.rs),
+// État des sessions Claude ouvertes dans IDEuh, alimenté par les hooks (crates/ideuh-core/src/hooks.rs),
 // et canal pour leur envoyer du texte (mentions de fichiers).
 import { createStore } from "solid-js/store";
 import { listen } from "./events";
@@ -128,6 +128,6 @@ listen<{ sessionId: string; event: string; message?: string; notificationType?: 
 
     // Pas de demande d'attention ici : les agents des graphes passent aussi par ces hooks et
     // finissent des tours en continu, l'icône s'agitait sans rien à voir. La fenêtre n'est
-    // signalée qu'avec une vraie notification de bureau (src-tauri/src/alerts.rs).
+    // signalée qu'avec une vraie notification de bureau (crates/ideuh-core/src/alerts.rs).
   },
 );

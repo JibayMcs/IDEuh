@@ -1,5 +1,5 @@
 //! Commandes appelées par l'interface Solid (`invoke`) : une par fonction du cœur, sans logique.
-//! Convention : `core/README.md`.
+//! Convention : `crates/ideuh-core/src/core/README.md`.
 
 pub mod alerts;
 pub mod claude_cli;

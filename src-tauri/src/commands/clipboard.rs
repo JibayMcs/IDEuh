@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::clipboard::{self, ClipboardData};
-use crate::core::Core;
-use crate::error::{Result, blocking};
+use ideuh_core::clipboard::{self, ClipboardData};
+use ideuh_core::core::Core;
+use ideuh_core::error::{Result, blocking};
 
 #[tauri::command]
 pub async fn clipboard_read() -> Result<ClipboardData> {

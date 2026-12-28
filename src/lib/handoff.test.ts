@@ -90,8 +90,8 @@ describe("handoffBlocker", () => {
 });
 
 describe("bornes du délai de passation", () => {
-  it("mêmes valeurs que côté Rust (src-tauri/src/settings.rs)", () => {
-    const rust = readFileSync(resolve(process.cwd(), "src-tauri/src/settings.rs"), "utf8");
+  it("mêmes valeurs que côté Rust (crates/ideuh-core/src/settings.rs)", () => {
+    const rust = readFileSync(resolve(process.cwd(), "crates/ideuh-core/src/settings.rs"), "utf8");
     const rustValue = (name: string) => Number(rust.match(new RegExp(`pub const ${name}: u32 = (\\d+);`))?.[1]);
     expect(HANDOFF_TIMEOUT_MIN).toBe(rustValue("HANDOFF_TIMEOUT_MIN"));
     expect(HANDOFF_TIMEOUT_MAX).toBe(rustValue("HANDOFF_TIMEOUT_MAX"));

@@ -1,6 +1,6 @@
-use crate::claude_cli::Usage;
-use crate::codex_sessions;
-use crate::error::{Result, blocking};
+use ideuh_core::claude_cli::Usage;
+use ideuh_core::codex_sessions;
+use ideuh_core::error::{Result, blocking};
 
 #[tauri::command]
 pub async fn codex_usage() -> Result<Usage> {

@@ -42,20 +42,16 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
       - name: Formatage (Rust)
-        working-directory: src-tauri
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (Rust)
-        working-directory: src-tauri
-        run: cargo test
+        run: cargo test --workspace
 
-  # Portage Windows : le backend compile, passe clippy et ses tests (chemins, processus, socket
-  # des hooks, boîte à outils). L'interface est la même que sous Linux, vérifiée ci-dessus.
+  # Portage Windows : le cœur et l'application compilent, passent clippy et leurs tests (chemins,
+  # processus, socket des hooks, boîte à outils). L'interface est la même que sous Linux,
+  # vérifiée ci-dessus.
   windows:
     runs-on: windows-latest
     steps:
@@ -64,16 +60,12 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
       # Tauri embarque dist/ à la compilation : un dossier vide suffit ici.
       - run: New-Item -ItemType Directory -Force dist
       - name: Clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (Rust)
-        working-directory: src-tauri
-        run: cargo test
+        run: cargo test --workspace
 
   # Prototype natif (gpui), projet Cargo indépendant : voir native/PROTO.md. Les exécutables sont
   # publiés en artefact pour être essayés.

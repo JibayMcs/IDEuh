@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::media::{self, MediaItem};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::media::{self, MediaItem};
 
 #[tauri::command]
 pub async fn graph_media_scan(root: String, id: i64, core: State<'_, Core>) -> Result<usize> {

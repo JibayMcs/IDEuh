@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::settings::{self, Settings, SettingsPayload};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::settings::{self, Settings, SettingsPayload};
 
 #[tauri::command]
 pub fn settings_get(core: State<'_, Core>) -> Result<SettingsPayload> {

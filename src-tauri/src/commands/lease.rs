@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::lease::{self, Holder};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::lease::{self, Holder};
 
 #[tauri::command]
 pub async fn project_lease(root: String, core: State<'_, Core>) -> Result<Option<Holder>> {

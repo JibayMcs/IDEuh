@@ -1,68 +1,15 @@
 mod adapter;
-mod alerts;
 mod browser;
-mod claude_cli;
-mod clipboard;
-mod codex_cli;
-mod codex_sessions;
 mod commands;
-mod context;
-#[cfg(test)]
-mod contracts;
-mod conversations;
-pub mod core;
-mod dap;
-mod dotnet;
-mod error;
 mod focus;
-mod framed;
-mod fs;
-mod gates;
-mod git;
-mod git_cli;
-mod git_rebase;
-mod guard;
-mod handoff;
-mod hooks;
-mod index;
-mod integration;
-mod lease;
-mod local_store;
-mod lsp;
-mod mcp;
-mod media;
-mod orchestrator;
-mod platform;
-mod plugins;
-mod process;
-mod project;
-mod pty;
-mod repos;
-mod resources;
-mod review;
-mod reviewer;
-mod run;
-mod scheduler;
-mod search;
-mod settings;
-mod sql_enum;
-mod sysmon;
-mod tabs;
-mod tasks;
-mod templates;
-#[cfg(test)]
-mod test_util;
-mod toolchain;
-mod turns;
-mod updater;
-mod watch;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
 
-use crate::core::{CoreEvent, WorkspaceId};
+use ideuh_core::core::{Core, CoreEvent, WorkspaceId};
+use ideuh_core::{hooks, lease, mcp, resources, settings, tabs, toolchain, updater};
 
-pub use project::{Launch, launch_of};
+pub use ideuh_core::project::{Launch, launch_of};
 
 /// Point d'entrée de `ideuh --hook` (voir hooks.rs).
 pub fn hook_relay() {
@@ -82,7 +29,7 @@ pub fn install_cli(language: &str) -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Un seul exécuteur pour Tauri et le cœur (core/executor.rs) : à faire avant tout usage.
-    tauri::async_runtime::set(crate::core::executor::handle());
+    tauri::async_runtime::set(ideuh_core::core::executor::handle());
     tauri::Builder::default()
         // Instance unique, identifiée par l'application et non par le chemin du binaire (l'AppImage
         // change de point de montage à chaque lancement). Les modes --hook/--mcp/--install sont
@@ -125,11 +72,11 @@ pub fn run() {
         // on les tue pour ne pas laisser de shells ni de sessions Claude orphelins.
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
-                tabs::reloaded(&webview.state::<core::Core>(), &WorkspaceId::new(webview.label()));
+                tabs::reloaded(&webview.state::<Core>(), &WorkspaceId::new(webview.label()));
             }
         })
         .invoke_handler(tauri::generate_handler![
-            // Rangées par module : un domaine migré ne change que son groupe.
+            // Rangées par module.
             // commands::alerts
             commands::alerts::desktop_alert,
             // commands::tabs

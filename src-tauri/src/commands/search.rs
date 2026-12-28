@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::search::{self, ReplaceFile, ReplaceOutcome, SearchQuery, SearchResult};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::search::{self, ReplaceFile, ReplaceOutcome, SearchQuery, SearchResult};
 
 #[tauri::command]
 pub async fn search_text(root: String, query: SearchQuery, core: State<'_, Core>) -> Result<SearchResult> {

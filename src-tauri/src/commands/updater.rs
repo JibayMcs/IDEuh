@@ -1,16 +1,15 @@
-//! Mises à jour (`updater.rs`), et leur installation par le plugin de Tauri : la recherche, le
+//! Mises à jour (`updater.rs` du cœur), et leur installation par le plugin de Tauri : la recherche, le
 //! téléchargement et la vérification de la signature sont au cœur.
-
-use std::sync::Arc;
 
 use tauri::ipc::Channel;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::core::{Core, StreamSink, UpdateInfo, UpdateProgress};
-use crate::error::{Error, Result};
-use crate::updater::{self, Release, UpdateState};
+use crate::adapter::sink;
+use ideuh_core::core::{Core, StreamSink, UpdateInfo, UpdateProgress};
+use ideuh_core::error::{Error, Result};
+use ideuh_core::updater::{self, Release, UpdateState};
 
 pub fn plugin<R: Runtime>() -> TauriPlugin<R, tauri_plugin_updater::Config> {
     let mut builder = tauri_plugin_updater::Builder::new();
@@ -43,7 +42,7 @@ pub async fn update_install(
     let release = state
         .take()
         .ok_or_else(|| Error::msg("aucune mise à jour à installer"))?;
-    if let Err(e) = install(&app, &release, Arc::new(on_progress)).await {
+    if let Err(e) = install(&app, &release, sink(on_progress)).await {
         // Rien n'a été remplacé : la mise à jour reste proposée.
         state.set(Some(release));
         return Err(Error::msg(format!("installation de la mise à jour : {e}")));

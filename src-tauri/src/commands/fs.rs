@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::fs::{self, DirEntry, FileContent};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::fs::{self, DirEntry, FileContent};
 
 #[tauri::command]
 pub async fn read_dir(path: String, core: State<'_, Core>) -> Result<Vec<DirEntry>> {
