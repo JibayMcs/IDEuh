@@ -8,12 +8,12 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::core::{AsCore, CoreEvent, UpdateInfo, UpdateProgress};
 use crate::error::{Error, Result};
 
 /// Clé d'accès au serveur de mises à jour, fournie à la compilation par la CI (secret
@@ -26,32 +26,13 @@ const PERIOD: Duration = Duration::from_secs(6 * 3600);
 #[derive(Default)]
 pub struct UpdateState(Mutex<Option<Update>>);
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateInfo {
-    pub version: String,
-    pub current: String,
-    pub notes: String,
-    pub date: Option<String>,
-}
-
-impl UpdateInfo {
-    fn of(u: &Update) -> Self {
-        Self {
-            version: u.version.clone(),
-            current: u.current_version.clone(),
-            notes: u.body.clone().unwrap_or_default(),
-            date: u.date.map(|d| d.to_string()),
-        }
+fn info_of(u: &Update) -> UpdateInfo {
+    UpdateInfo {
+        version: u.version.clone(),
+        current: u.current_version.clone(),
+        notes: u.body.clone().unwrap_or_default(),
+        date: u.date.map(|d| d.to_string()),
     }
-}
-
-/// Avancement du téléchargement (octets reçus, taille annoncée).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    pub received: u64,
-    pub total: Option<u64>,
 }
 
 /// En-tête qui porte la clé d'accès au serveur (contrat figé : `tests/contracts/updater.json`).
@@ -78,17 +59,17 @@ fn enabled() -> bool {
     ACCESS_KEY.is_some() && (cfg!(windows) || std::env::var_os("APPIMAGE").is_some())
 }
 
-async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateInfo>> {
+async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>> {
     let update = app
         .updater()
         .map_err(|e| Error::msg(format!("mises à jour : {e}")))?
         .check()
         .await
         .map_err(|e| Error::msg(format!("mises à jour : {e}")))?;
-    let info = update.as_ref().map(UpdateInfo::of);
+    let info = update.as_ref().map(info_of);
     *app.state::<UpdateState>().0.lock().unwrap() = update;
     if let Some(info) = &info {
-        let _ = app.emit("update:available", info);
+        app.core().emit(CoreEvent::UpdateAvailable(info.clone()));
     }
     Ok(info)
 }
@@ -113,7 +94,7 @@ pub fn spawn_checks(app: &AppHandle) {
 /// Mise à jour déjà trouvée (un onglet ouvert après la recherche la demande ici).
 #[tauri::command]
 pub fn update_status(state: State<'_, UpdateState>) -> Option<UpdateInfo> {
-    state.0.lock().unwrap().as_ref().map(UpdateInfo::of)
+    state.0.lock().unwrap().as_ref().map(info_of)
 }
 
 /// Recherche demandée par l'utilisateur.
@@ -130,7 +111,7 @@ pub async fn update_check(app: AppHandle) -> Result<Option<UpdateInfo>> {
 /// Télécharge la mise à jour trouvée, vérifie sa signature, remplace l'application et redémarre
 /// (sous Windows, l'installateur ferme IDEuh lui-même).
 #[tauri::command]
-pub async fn update_install(app: AppHandle, on_progress: Channel<Progress>) -> Result<()> {
+pub async fn update_install(app: AppHandle, on_progress: Channel<UpdateProgress>) -> Result<()> {
     let update = app
         .state::<UpdateState>()
         .0
@@ -143,7 +124,7 @@ pub async fn update_install(app: AppHandle, on_progress: Channel<Progress>) -> R
         .download_and_install(
             |chunk, total| {
                 received += chunk as u64;
-                let _ = on_progress.send(Progress { received, total });
+                let _ = on_progress.send(UpdateProgress { received, total });
             },
             || {},
         )

@@ -6,6 +6,7 @@
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
 //! relecture finale et la fusion du run, d'un clic.
 
+use crate::core::ProjectEvent;
 use crate::tasks::WorktreeVars;
 use crate::tasks::worktree::{WorkCommit, commit_work};
 use std::collections::HashMap;
@@ -602,7 +603,7 @@ pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
     };
     std::thread::spawn(move || {
         let changed = || {
-            crate::tabs::emit_project(&app, &root, "tasks:queue", ());
+            crate::tabs::emit_project(&app, &root, ProjectEvent::TasksQueue);
         };
         loop {
             if let Err(e) = process(&root, &settings, &worker, &changed) {
@@ -627,7 +628,7 @@ pub async fn task_enqueue(root: String, id: String, app: AppHandle, settings: St
     let r = root.clone();
     blocking(move || enqueue(&r, &id)).await?;
     spawn_worker(app.clone(), root, settings);
-    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
     Ok(())
 }
 
@@ -669,7 +670,7 @@ pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()
         Ok(())
     })
     .await?;
-    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
     Ok(())
 }
 
@@ -1152,7 +1153,7 @@ pub async fn run_merge(
     let out = blocking(move || merge_run(&r, &repo.unwrap_or_default(), cleanup, stash.unwrap_or(false))).await;
     // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
     std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
-    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
     out
 }
 
@@ -1174,7 +1175,7 @@ pub async fn run_mark_merged(root: String, repo: Option<String>, app: AppHandle)
         close_run(&root, &db, &workdir, &run, RunStatus::Merged)
     })
     .await?;
-    crate::tabs::emit_project(&app, &target, "tasks:queue", ());
+    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
     Ok(())
 }
 
@@ -1204,7 +1205,7 @@ pub async fn run_abandon(root: String, repo: Option<String>, app: AppHandle) -> 
     }
     let r = root.clone();
     let out = blocking(move || abandon(&r, &repo.unwrap_or_default())).await;
-    crate::tabs::emit_project(&app, &root, "tasks:queue", ());
+    crate::tabs::emit_project(&app, &root, ProjectEvent::TasksQueue);
     out
 }
 

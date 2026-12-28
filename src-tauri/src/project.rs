@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notify::RecursiveMode;
@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::conversations;
+use crate::core::{AsCore, ProjectEvent, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
 use crate::platform::Slash;
@@ -15,11 +16,11 @@ use crate::watch::{self, Watcher};
 
 const MAX_RECENTS: usize = 12;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ProjectState {
     /// Watchers de chaque onglet : ils vivent tant que son projet est ouvert ; les remplacer
     /// arrête les anciens.
-    watchers: Mutex<HashMap<String, Vec<Watcher>>>,
+    watchers: Arc<Mutex<HashMap<WorkspaceId, Vec<Watcher>>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,7 +78,7 @@ pub async fn project_open(
     if !root.is_dir() {
         return Err(Error::msg(format!("{} n'est pas un dossier", root.display())));
     }
-    let label = webview.label().to_string();
+    let label = WorkspaceId::new(webview.label());
     let previous = crate::tabs::root_of(&app, &label);
     crate::tabs::set_root(&app, &label, &root);
     // Projet remplacé dans cet onglet : son index s'arrête s'il n'est ouvert nulle part ailleurs.
@@ -276,7 +277,11 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
             }
             crate::index::files_changed(&app, &repo_root, &paths);
             if git || tasks || !paths.is_empty() {
-                crate::tabs::emit_project(&app, &repo_root, "fs:changed", FsChanged { paths, git, tasks });
+                crate::tabs::emit_project(
+                    &app,
+                    &repo_root,
+                    ProjectEvent::FsChanged(FsChanged { paths, git, tasks }),
+                );
             }
         },
     )
@@ -330,24 +335,24 @@ fn watch_claude_sessions(app: &AppHandle, root: &Path) -> Result<Watcher> {
     let root = root.to_path_buf();
     // Délai long : pendant qu'il répond, Claude écrit en continu dans le transcript.
     watch::watch(&dir, RecursiveMode::NonRecursive, Duration::from_secs(2), move |_| {
-        crate::tabs::emit_project(&app, &root, "conversations:changed", ());
+        crate::tabs::emit_project(&app, &root, ProjectEvent::ConversationsChanged);
     })
 }
 
-fn recents_file(app: &AppHandle) -> Result<PathBuf> {
-    let dir = app.path().app_config_dir().map_err(|e| Error::msg(e.to_string()))?;
-    std::fs::create_dir_all(&dir)?;
+fn recents_file(app: &impl AsCore) -> Result<PathBuf> {
+    let dir = app.core().paths.config_dir()?;
+    std::fs::create_dir_all(dir)?;
     Ok(dir.join("recent-projects.json"))
 }
 
-fn load_recents(app: &AppHandle) -> Result<Vec<String>> {
+fn load_recents(app: &impl AsCore) -> Result<Vec<String>> {
     match std::fs::read_to_string(recents_file(app)?) {
         Ok(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
         Err(_) => Ok(vec![]),
     }
 }
 
-pub fn push_recent(app: &AppHandle, root: &Path) -> Result<()> {
+pub fn push_recent(app: &impl AsCore, root: &Path) -> Result<()> {
     let root = root.slash();
     let mut list = load_recents(app)?;
     list.retain(|p| p != &root);
@@ -358,7 +363,7 @@ pub fn push_recent(app: &AppHandle, root: &Path) -> Result<()> {
 }
 
 /// Projets récents qui existent encore.
-pub fn recents(app: &AppHandle) -> Vec<String> {
+pub fn recents(app: &impl AsCore) -> Vec<String> {
     load_recents(app)
         .unwrap_or_default()
         .into_iter()
@@ -424,13 +429,14 @@ pub fn is_cli_mode(args: &[String]) -> bool {
 
 /// Onglet fermé : ses watchers et ses processus (terminaux, sessions, serveurs de langage,
 /// débogueurs) s'arrêtent ; l'index de son projet aussi s'il n'est ouvert nulle part ailleurs.
-pub fn closed(app: &AppHandle, label: &str, root: Option<&Path>) {
-    app.state::<ProjectState>().watchers.lock().unwrap().remove(label);
-    app.state::<crate::pty::PtyManager>().kill_owned(label);
-    app.state::<crate::lsp::LspManager>().kill_owned(label);
-    app.state::<crate::dap::DapManager>().kill_owned(label);
+pub fn closed(app: &impl AsCore, label: &WorkspaceId, root: Option<&Path>) {
+    let core = app.core();
+    core.projects.watchers.lock().unwrap().remove(label);
+    core.pty.kill_owned(label);
+    core.lsp.kill_owned(label);
+    core.dap.kill_owned(label);
     if let Some(root) = root {
-        crate::index::release(app, root);
+        crate::index::release(core, root);
     }
 }
 

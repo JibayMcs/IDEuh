@@ -35,6 +35,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
+use crate::core::ProjectEvent;
 use crate::error::{Error, Result, blocking};
 use crate::platform::Canonicalize;
 
@@ -413,12 +414,12 @@ pub fn watch(app: AppHandle) {
                 let now = other(&root);
                 let before = known.insert(root.clone(), now.clone());
                 if before.as_ref() != Some(&now) {
-                    crate::tabs::emit_project(&app, &root, "lease:changed", now);
+                    crate::tabs::emit_project(&app, &root, ProjectEvent::LeaseChanged(now));
                 }
                 let warning = unavailable(&root);
                 let before = warned.insert(root.clone(), warning.clone());
                 if before.as_ref() != Some(&warning) {
-                    crate::tabs::emit_project(&app, &root, "lease:warning", warning);
+                    crate::tabs::emit_project(&app, &root, ProjectEvent::LeaseWarning(warning));
                 }
             }
         }

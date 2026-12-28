@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use super::*;
+use crate::core::ProjectEvent;
 use crate::error::{Error, Result, blocking};
 use crate::gates::{self, GateCause, GateResult, Slots};
 use crate::guard;
@@ -264,13 +265,6 @@ pub struct VerifyOutcome {
 }
 
 /// Progression envoyée à l'interface : gate qui démarre, `None` à la fin.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GateProgress {
-    task_id: String,
-    gate: Option<String>,
-}
-
 #[tauri::command]
 pub async fn task_verify(
     root: String,
@@ -286,8 +280,7 @@ pub async fn task_verify(
             crate::tabs::emit_project(
                 &app,
                 &root,
-                "tasks:gate",
-                GateProgress {
+                ProjectEvent::TasksGate {
                     task_id: id.clone(),
                     gate: gate.map(String::from),
                 },

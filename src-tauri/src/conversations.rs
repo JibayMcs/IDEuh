@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -126,8 +126,8 @@ pub struct LaunchSpec {
 type CachedTitle = (SystemTime, u64, Option<String>);
 
 /// Cache des titres extraits des transcripts, invalidé quand le fichier change.
-#[derive(Default)]
-pub struct TitleCache(Mutex<HashMap<PathBuf, CachedTitle>>);
+#[derive(Default, Clone)]
+pub struct TitleCache(Arc<Mutex<HashMap<PathBuf, CachedTitle>>>);
 
 // ---------------------------------------------------------------------------
 // Chemins

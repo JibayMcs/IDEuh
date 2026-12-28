@@ -3,11 +3,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use tauri::{AppHandle, Manager};
-
+use crate::core::AsCore;
 use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
-use crate::settings::{SettingsState, settings_path};
+use crate::settings::settings_path;
 
 /// Résout `..`, `.` et les liens symboliques sans exiger que le chemin existe
 /// (création de fichier) : on canonicalise le plus long ancêtre existant.
@@ -56,9 +55,9 @@ pub fn authorize(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
 }
 
 /// Vérifie qu'un chemin est autorisé et le renvoie résolu.
-pub fn check(app: &AppHandle, path: impl AsRef<Path>) -> Result<PathBuf> {
+pub fn check(app: &impl AsCore, path: impl AsRef<Path>) -> Result<PathBuf> {
     let path = path.as_ref();
-    if app.state::<SettingsState>().get().security.bypass_permissions {
+    if app.core().settings.get().security.bypass_permissions {
         return Ok(path.to_path_buf());
     }
     // Projets ouverts dans les onglets.
@@ -99,6 +98,20 @@ mod tests {
         }
 
         assert!(resolve(Path::new("relatif/chemin")).is_err());
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Seuls les projets ouverts dans les onglets sont accessibles.
+    #[test]
+    fn check_follows_the_open_tabs() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-check-{}", uuid::Uuid::new_v4()));
+        let root = tmp.join("projet");
+        std::fs::create_dir_all(&root).unwrap();
+        let (core, _) = crate::core::testing::core_in(&tmp);
+        assert!(check(&core, &root).is_err());
+        crate::tabs::open_folder(&core, Some(&root)).unwrap();
+        assert_eq!(check(&core, &root).unwrap(), root.canonical().unwrap());
+        assert!(check(&core, &tmp).is_err());
         crate::test_util::remove_dir(tmp);
     }
 }

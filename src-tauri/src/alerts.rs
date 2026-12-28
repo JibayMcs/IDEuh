@@ -3,10 +3,8 @@
 //! (`[notifications]`), seulement quand IDEuh n'a pas le focus.
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::NotificationExt;
 
-use crate::settings::SettingsState;
+use crate::core::AsCore;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -29,28 +27,16 @@ pub fn wanted(settings: &crate::settings::Notifications, kind: AlertKind, focuse
     settings.desktop && enabled && !(settings.only_unfocused && focused)
 }
 
-pub fn alert(app: &AppHandle, kind: AlertKind, title: &str, body: &str) {
-    let settings = app.state::<SettingsState>().get().notifications;
-    let focused = app
-        .get_window("main")
-        .and_then(|w| w.is_focused().ok())
-        .unwrap_or(false);
-    if !wanted(&settings, kind, focused) {
+pub fn alert(app: &impl AsCore, kind: AlertKind, title: &str, body: &str) {
+    let core = app.core();
+    if !wanted(&core.settings.get().notifications, kind, core.host.is_focused()) {
         return;
     }
-    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+    if let Err(e) = core.host.notify(title, body) {
         eprintln!("[ideuh] alerte de bureau : {e}");
     }
     // La fenêtre est aussi signalée dans la barre des tâches.
-    if let Some(w) = app.get_window("main") {
-        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
-    }
-}
-
-/// Alerte demandée par l'interface (sessions Claude, tâches).
-#[tauri::command]
-pub fn desktop_alert(kind: AlertKind, title: String, body: String, app: AppHandle) {
-    alert(&app, kind, &title, &body);
+    core.host.request_attention();
 }
 
 #[cfg(test)]
@@ -69,5 +55,12 @@ mod tests {
         assert!(!wanted(&s, AlertKind::Done, false));
         s.desktop = false;
         assert!(!wanted(&s, AlertKind::Error, false));
+    }
+    #[test]
+    fn an_alert_notifies_and_asks_for_attention() {
+        let base = std::env::temp_dir().join("ideuh-alerts");
+        let (core, host) = crate::core::testing::core_in(&base);
+        alert(&core, AlertKind::Action, "IDEuh", "à valider");
+        assert_eq!(host.take_calls(), ["notify IDEuh : à valider", "attention"]);
     }
 }

@@ -15,12 +15,12 @@
 //!   les lit, la fenêtre est gérée sans cadre ou encadrée puis décadrée. Ce second chemin, une
 //!   course propre au lancement, est le suspect de la capture perdue (le clic va alors droit à
 //!   l'application, mutter ne le voit pas et n'active rien). Non prouvé faute de reproduction
-//!   ici : on crée la fenêtre masquée et on ne la montre qu'ensuite (`tabs::create_window`).
+//!   ici : on crée la fenêtre masquée et on ne la montre qu'ensuite (`adapter::create_window`).
 //!
 //! Correctifs : à chaque appui d'un bouton de la souris dans une fenêtre inactive, IDEuh
 //! demande lui-même son activation avec l'horodatage de ce clic, une action de l'utilisateur
 //! que mutter accepte (`install`) ; l'événement continue vers GTK et WebKit sans changement.
-//! Les activations demandées par IDEuh passent l'heure courante du serveur X (`raise`).
+//! Les activations demandées par IDEuh passent l'heure courante du serveur X (`present`).
 //! Sous Windows et macOS, rien ne change.
 
 /// Faut-il demander l'activation d'une fenêtre où un bouton vient d'être pressé ? Seulement
@@ -37,22 +37,10 @@ pub fn install() {
     x11::install();
 }
 
-/// Met la fenêtre au premier plan avec le focus clavier, depuis n'importe quel fil.
-pub fn raise(window: &tauri::Window) {
-    #[cfg(target_os = "linux")]
-    {
-        let w = window.clone();
-        // Au repos de la boucle GTK : après les demandes de tao déjà en attente (`show`).
-        let deferred = move || {
-            gtk::glib::idle_add_local_once(move || x11::present(&w));
-        };
-        if window.run_on_main_thread(deferred).is_err() {
-            let _ = window.set_focus();
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = window.set_focus();
-}
+/// Met une fenêtre au premier plan avec le focus clavier, sur le fil principal (Linux) : sous
+/// X11, avec un horodatage que mutter accepte.
+#[cfg(target_os = "linux")]
+pub use x11::present;
 
 #[cfg(target_os = "linux")]
 mod x11 {
@@ -94,14 +82,10 @@ mod x11 {
 
     /// Activation demandée par IDEuh : avec l'heure courante du serveur X, postérieure à
     /// toute action de l'utilisateur (un temps nul vaudrait le dernier clic dans IDEuh, refusé).
-    pub fn present(window: &tauri::Window) {
-        let Ok(gtk_window) = window.gtk_window() else {
-            let _ = window.set_focus();
-            return;
-        };
-        match gtk_window.window().and_then(|w| w.downcast::<gdkx11::X11Window>().ok()) {
-            Some(x) => gtk_window.present_with_time(gdkx11::functions::x11_get_server_time(&x)),
-            None => gtk_window.present(),
+    pub fn present(window: &gtk::ApplicationWindow) {
+        match window.window().and_then(|w| w.downcast::<gdkx11::X11Window>().ok()) {
+            Some(x) => window.present_with_time(gdkx11::functions::x11_get_server_time(&x)),
+            None => window.present(),
         }
     }
 }

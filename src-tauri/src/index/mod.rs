@@ -7,6 +7,7 @@
 //! réouverture immédiate : seuls les fichiers dont la date ou la taille ont changé sont
 //! réanalysés. Le watcher du projet le tient à jour ensuite.
 
+use crate::core::{AsCore, ProjectEvent};
 use crate::platform::Slash;
 
 mod languages;
@@ -65,8 +66,8 @@ pub struct ProjectIndex {
 }
 
 /// Index de chaque projet ouvert (un par projet, partagé par ses onglets).
-#[derive(Default)]
-pub struct IndexState(Mutex<HashMap<PathBuf, Arc<ProjectIndex>>>);
+#[derive(Default, Clone)]
+pub struct IndexState(Arc<Mutex<HashMap<PathBuf, Arc<ProjectIndex>>>>);
 
 impl IndexState {
     fn current(&self, root: &Path) -> Result<Arc<ProjectIndex>> {
@@ -339,7 +340,7 @@ impl ProjectIndex {
 }
 
 fn emit_status(app: &AppHandle, index: &ProjectIndex) {
-    crate::tabs::emit_project(app, &index.root, "index:status", index.status());
+    crate::tabs::emit_project(app, &index.root, ProjectEvent::IndexStatus(index.status()));
 }
 
 fn disabled_status() -> IndexStatus {
@@ -384,7 +385,7 @@ pub fn open(app: &AppHandle, root: &Path) {
         stop(previous);
     }
     let Some(index) = index else {
-        crate::tabs::emit_project(app, root, "index:status", disabled_status());
+        crate::tabs::emit_project(app, root, ProjectEvent::IndexStatus(disabled_status()));
         return;
     };
     let app = app.clone();
@@ -402,11 +403,11 @@ fn stop(index: Arc<ProjectIndex>) {
 
 /// Projet fermé (onglet fermé ou autre projet ouvert à sa place) : son index s'arrête s'il
 /// n'est plus ouvert dans aucun onglet.
-pub fn release(app: &AppHandle, root: &Path) {
+pub fn release(app: &impl AsCore, root: &Path) {
     if crate::tabs::roots(app).iter().any(|r| r == root) {
         return;
     }
-    let index = app.state::<IndexState>().0.lock().unwrap().remove(root);
+    let index = app.core().index.0.lock().unwrap().remove(root);
     if let Some(index) = index {
         stop(index);
     }
@@ -440,15 +441,8 @@ pub fn files_changed(app: &AppHandle, root: &Path, paths: &[String]) {
 }
 
 /// Instantané à jour en quittant.
-pub fn shutdown(app: &AppHandle) {
-    let all: Vec<Arc<ProjectIndex>> = app
-        .state::<IndexState>()
-        .0
-        .lock()
-        .unwrap()
-        .drain()
-        .map(|(_, i)| i)
-        .collect();
+pub fn shutdown(app: &impl AsCore) {
+    let all: Vec<Arc<ProjectIndex>> = app.core().index.0.lock().unwrap().drain().map(|(_, i)| i).collect();
     for index in all {
         index.closed.store(true, Ordering::Relaxed);
         if !index.indexing.load(Ordering::Relaxed) {

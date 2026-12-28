@@ -20,6 +20,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use crate::core::WorkspaceId;
 use crate::error::{Error, Result, blocking};
 use crate::framed::read_message;
 use crate::guard;
@@ -48,11 +49,11 @@ struct Session {
     stream: Option<TcpStream>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct DapManager {
-    next_id: AtomicU32,
-    sessions: Mutex<HashMap<u32, Arc<Mutex<Session>>>>,
-    owners: Mutex<HashMap<u32, String>>,
+    next_id: Arc<AtomicU32>,
+    sessions: Arc<Mutex<HashMap<u32, Arc<Mutex<Session>>>>>,
+    owners: Arc<Mutex<HashMap<u32, WorkspaceId>>>,
 }
 
 fn kill_group(pgid: i32) {
@@ -64,12 +65,12 @@ fn kill_group(pgid: i32) {
 
 impl DapManager {
     /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
-    pub fn own(&self, id: u32, label: &str) {
-        self.owners.lock().unwrap().insert(id, label.to_string());
+    pub fn own(&self, id: u32, label: &WorkspaceId) {
+        self.owners.lock().unwrap().insert(id, label.clone());
     }
 
     /// Arrête les processus lancés par un onglet.
-    pub fn kill_owned(&self, label: &str) {
+    pub fn kill_owned(&self, label: &WorkspaceId) {
         let ids: Vec<u32> = {
             let mut owners = self.owners.lock().unwrap();
             let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
@@ -172,7 +173,7 @@ pub fn dap_start(
     state: State<'_, DapManager>,
 ) -> Result<u32> {
     let id = start(root, adapter, on_event, app, state.clone())?;
-    state.own(id, webview.label());
+    state.own(id, &webview.label().into());
     Ok(id)
 }
 
@@ -293,7 +294,7 @@ pub fn dap_connect(
         stream: Some(stream.try_clone()?),
     });
     pump(id, app, stream, on_event, None)?;
-    state.own(id, webview.label());
+    state.own(id, &webview.label().into());
     Ok(id)
 }
 

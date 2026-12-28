@@ -30,7 +30,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Exécute un travail bloquant (disque, git, processus) hors du thread asynchrone.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(f)
+    crate::core::executor::spawn_blocking(f)
         .await
         .map_err(|e| Error::msg(e.to_string()))?
 }

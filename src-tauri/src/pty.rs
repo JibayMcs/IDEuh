@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use crate::core::{AsCore, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::guard;
 use crate::settings::SettingsState;
@@ -60,23 +61,23 @@ const SHELLS: [&str; 6] = ["bash", "zsh", "fish", "sh", "dash", "nu"];
 #[cfg(windows)]
 const SHELLS: [&str; 6] = ["pwsh", "powershell", "cmd", "bash", "sh", "nu"];
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct PtyManager {
-    next_id: AtomicU32,
+    next_id: Arc<AtomicU32>,
     // Un verrou par session : une écriture bloquante sur un PTY ne gèle pas les autres.
-    sessions: Mutex<HashMap<u32, Arc<Mutex<PtySession>>>>,
-    owners: Mutex<HashMap<u32, String>>,
+    sessions: Arc<Mutex<HashMap<u32, Arc<Mutex<PtySession>>>>>,
+    owners: Arc<Mutex<HashMap<u32, WorkspaceId>>>,
 }
 
 impl PtyManager {
     /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
-    pub fn own(&self, id: u32, label: &str) {
-        self.owners.lock().unwrap().insert(id, label.to_string());
+    pub fn own(&self, id: u32, label: &WorkspaceId) {
+        self.owners.lock().unwrap().insert(id, label.clone());
     }
 
     /// Ce qui tourne dans les terminaux d'un onglet : commande lancée dans un shell, ou
     /// programme du terminal lui-même (session Claude…).
-    pub fn busy(&self, label: &str) -> Vec<String> {
+    pub fn busy(&self, label: &WorkspaceId) -> Vec<String> {
         let ids: Vec<u32> = self
             .owners
             .lock()
@@ -102,7 +103,7 @@ impl PtyManager {
     }
 
     /// Arrête les processus lancés par un onglet.
-    pub fn kill_owned(&self, label: &str) {
+    pub fn kill_owned(&self, label: &WorkspaceId) {
         let ids: Vec<u32> = {
             let mut owners = self.owners.lock().unwrap();
             let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
@@ -193,7 +194,7 @@ pub fn pty_spawn(
     for (key, value) in &req.env {
         cmd.env(key, value);
     }
-    if let Some(socket) = app.try_state::<crate::hooks::HookSocket>() {
+    if let Some(socket) = app.core().hook_socket() {
         cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
     }
 
@@ -273,7 +274,7 @@ pub fn pty_spawn(
             app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
             let _ = on_event.send(PtyEvent::Exit { code });
         })?;
-    state.own(id, webview.label());
+    state.own(id, &webview.label().into());
     Ok(id)
 }
 

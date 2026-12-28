@@ -8,6 +8,7 @@
 //! fusionner le run demandent une confirmation à l'utilisateur, sauf avec le bypass des
 //! permissions : l'interface les valide alors seule (et le signale).
 
+use crate::core::{AsCore, ProjectEvent};
 use crate::platform::net::UnixStream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -52,7 +53,7 @@ const GATE_LINES: usize = 60;
 /// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
 /// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
 pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
-    let socket = app.try_state::<crate::hooks::HookSocket>()?;
+    let socket = app.core().hook_socket()?;
     let exe = std::env::current_exe().ok()?;
     let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
     Some(config_of(&exe, root, &socket.0, libs))
@@ -604,8 +605,8 @@ pub(crate) fn registry_dir() -> PathBuf {
 }
 
 /// Projets ouverts dans cette instance (annonce lue par les serveurs MCP lancés à part).
-pub fn announce(app: &AppHandle, roots: &[PathBuf]) {
-    let Some(socket) = app.try_state::<crate::hooks::HookSocket>() else {
+pub fn announce(app: &impl AsCore, roots: &[PathBuf]) {
+    let Some(socket) = app.core().hook_socket() else {
         return;
     };
     let me = Instance::new(std::process::id(), &socket.0, roots);
@@ -960,7 +961,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         }
         "run_abandon" => {
             crate::integration::abandon(root, a["repo"].as_str().unwrap_or_default())?;
-            crate::tabs::emit_project(app, root, "tasks:queue", ());
+            crate::tabs::emit_project(app, root, ProjectEvent::TasksQueue);
             Ok(json!("Run abandonné : branche et worktree d'intégration supprimés."))
         }
         "project_config_get" => project_view(app, root),
@@ -1304,7 +1305,7 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
 
 fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
     let id = new_graph(root, a)?;
-    crate::tabs::emit_project(app, root, "graph:open", json!({ "graphId": id }));
+    crate::tabs::emit_project(app, root, ProjectEvent::GraphOpen { graph_id: id });
     changed(app, root, id);
     with_warnings(view(root, id, &Detail::default())?, read_only_notice(root, id)?)
 }
@@ -1711,7 +1712,7 @@ fn ask_ui(app: &AppHandle, root: &Path, alert: &str, mut payload: Value) -> Resu
     payload["id"] = json!(id);
     // La question s'affiche dans l'onglet du projet, mis au premier plan.
     crate::tabs::focus_root(app, root);
-    crate::tabs::emit_project(app, root, "mcp:ask", payload);
+    crate::tabs::emit_project(app, root, ProjectEvent::McpAsk(payload));
     crate::alerts::alert(app, crate::alerts::AlertKind::Action, "IDEuh", alert);
     let answer = rx.recv_timeout(ASK_TIMEOUT);
     PENDING.lock().unwrap().remove(&id);
