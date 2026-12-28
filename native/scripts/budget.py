@@ -1,4 +1,4 @@
-"""Scénario « contenu équivalent » du budget mémoire J2 (voir PROTO.md, « Budget mémoire J2 »).
+"""Scénario « contenu équivalent » du budget mémoire J2, indicatif (voir PROTO.md, « Budget mémoire J2 »).
 
     python3 -B native/scripts/budget.py --native <binaire> --tauri <binaire> \\
         --db <projet>/.ideuh/ideuh.db --out native/results/budget-j2.json

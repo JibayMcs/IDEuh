@@ -22,9 +22,14 @@ pub fn pty_spawn(
     let (tx, rx) = mpsc::channel::<PtyEvent>();
     let page = sink(on_event);
     let id = pty::spawn(&core, req, Arc::new(tx), &WorkspaceId::new(webview.label()))?;
-    std::thread::Builder::new()
+    let relay = std::thread::Builder::new()
         .name(format!("pty-{id}-out"))
-        .spawn(move || pty::forward(rx, &*page))?;
+        .spawn(move || pty::forward(rx, &*page));
+    if let Err(e) = relay {
+        // L'interface ne recevra pas l'identifiant : le terminal ne doit pas lui survivre.
+        core.pty.kill(id);
+        return Err(e.into());
+    }
     Ok(id)
 }
 

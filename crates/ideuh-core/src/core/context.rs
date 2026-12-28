@@ -29,6 +29,8 @@ pub struct Shared {
     /// Surveillance des fichiers des projets ouverts.
     pub projects: crate::project::ProjectState,
     pub pty: crate::pty::PtyManager,
+    /// Propriétaires des pages web ouvertes.
+    pub web_pages: crate::web_page::WebOwners,
     pub lsp: crate::lsp::LspManager,
     pub dap: crate::dap::DapManager,
     pub index: crate::index::IndexState,
@@ -51,6 +53,7 @@ impl Core {
             tabs: Default::default(),
             projects: Default::default(),
             pty: Default::default(),
+            web_pages: Default::default(),
             lsp: Default::default(),
             dap: Default::default(),
             index: Default::default(),
