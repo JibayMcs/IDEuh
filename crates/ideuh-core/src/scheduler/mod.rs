@@ -2471,7 +2471,9 @@ mod tests {
             agent::sync_model(&db, &task_id, model).unwrap();
             let row = crate::tasks::find(&db, &task_id).unwrap();
             let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
-            let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &[]).unwrap();
+            let (args, _) =
+                crate::assistants::claude::launch::agent_options(&row, &task, &Settings::default(), "", true, &[])
+                    .unwrap();
             args.windows(2).any(|w| w[0] == "--model" && w[1] == "opus")
         };
         assert!(!start(None));
@@ -2491,7 +2493,9 @@ mod tests {
         let row = crate::tasks::find(&db, &task_id).unwrap();
         let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
         let read_only = crate::orchestrator::read_only_dirs(&root, &[dir.to_string_lossy().into_owned()], &[]).unwrap();
-        let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &read_only).unwrap();
+        let (args, _) =
+            crate::assistants::claude::launch::agent_options(&row, &task, &Settings::default(), "", true, &read_only)
+                .unwrap();
         // `--add-dir` suivi de son dossier, puis d'un autre drapeau (il ne doit pas avaler la consigne).
         let at = args.iter().position(|a| a == "--add-dir").expect("--add-dir");
         assert_eq!(args[at + 1], read_only[0], "{args:?}");
@@ -2502,7 +2506,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         let deny = json["permissions"]["deny"].to_string();
         // Même syntaxe que les règles de permission (`//c/...` sous Windows).
-        let abs = crate::hooks::permission_path(&read_only[0]);
+        let abs = crate::assistants::claude::hooks::permission_path(&read_only[0]);
         assert!(deny.contains(&format!("Edit({abs}/**)")), "{deny}");
         assert!(!deny.contains("Read("), "{deny}");
         assert_eq!(
@@ -2547,7 +2551,7 @@ mod tests {
             params![id, spec, agent.id()],
         )
         .unwrap();
-        let turn = crate::turns::Turn::claude("sonnet").graph(id, Some("t1"));
+        let turn = crate::turns::Turn::of_model("sonnet").graph(id, Some("t1"));
         crate::turns::begin(&db, crate::turns::TurnKind::Agent, &turn).unwrap();
         // Lancé à t = 1000 s, dernier signe de vie de l'agent à t = 2000 s.
         log_event(&db, id, None, "running", "").unwrap();

@@ -7,8 +7,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::assistants::AssistantId;
-use crate::core::Core;
 use crate::error::{Error, Result};
 
 /// Codex CLI : chemin des réglages, sinon recherché dans le PATH et les dossiers d'outils.
@@ -43,16 +41,14 @@ pub(crate) fn ollama_ready() -> Result<()> {
     }
 }
 
-/// Commande `codex exec` de base : dossier, environnement, modèle, fournisseur local.
+/// Commande `codex exec` de base : dossier, environnement, modèle, fournisseur de modèles
+/// (`None` : celui de Codex).
 pub(crate) fn exec_command(
     settings: &crate::settings::Settings,
-    engine: AssistantId,
+    provider: Option<&str>,
     cwd: &Path,
     model: Option<&str>,
 ) -> Result<Command> {
-    if engine == AssistantId::LOCAL {
-        ollama_ready()?;
-    }
     let mut cmd = Command::new(program(&settings.tasks.codex_binary)?);
     cmd.current_dir(cwd);
     crate::process::child_env(&mut cmd);
@@ -61,31 +57,13 @@ pub(crate) fn exec_command(
     if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
         cmd.args(["-m", model.trim()]);
     }
-    if engine == AssistantId::LOCAL {
-        cmd.args(["-c", "model_provider=\"ollama\""]);
+    if let Some(provider) = provider {
+        cmd.args([
+            "-c",
+            &format!("model_provider={}", toml::Value::String(provider.into())),
+        ]);
     }
     Ok(cmd)
-}
-
-/// Options d'une session interactive de Codex : modèle, mode sans restriction, serveur MCP
-/// d'IDEuh (orchestrateur pilotable depuis la conversation).
-pub(crate) fn interactive_args(
-    core: &Core,
-    root: &Path,
-    settings: &crate::settings::Settings,
-    model: Option<&str>,
-    bypass: bool,
-) -> Vec<String> {
-    let mut args = Vec::new();
-    let model = model.unwrap_or(&settings.assistants.codex_model).trim();
-    if !model.is_empty() {
-        args.extend(["-m".to_string(), model.to_string()]);
-    }
-    if bypass {
-        args.push("--dangerously-bypass-approvals-and-sandbox".into());
-    }
-    args.extend(crate::mcp::codex_config_args(core, root));
-    args
 }
 
 /// Marque `dir` comme dossier de confiance pour Codex (`[projects."<dir>"] trust_level =
@@ -272,7 +250,7 @@ pub(crate) fn read_events(stdout: &str) -> ExecReply {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn oneshot(
     settings: &crate::settings::Settings,
-    engine: AssistantId,
+    provider: Option<&str>,
     what: &str,
     model: Option<&str>,
     effort: &str,
@@ -282,7 +260,7 @@ pub(crate) fn oneshot(
     cwd: &Path,
     prompt: &str,
 ) -> Result<String> {
-    let mut cmd = exec_command(settings, engine, cwd, model)?;
+    let mut cmd = exec_command(settings, provider, cwd, model)?;
     // Lecture seule, jamais de question (personne pour répondre), rien dans l'historique de
     // Codex.
     cmd.args(["-s", "read-only", "-c", "approval_policy=\"never\"", "--ephemeral"]);
@@ -399,7 +377,7 @@ mod tests {
         let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"note":{"type":"string"}},"required":["answer"]}"#;
         let out = oneshot(
             &crate::settings::Settings::default(),
-            AssistantId::CODEX,
+            None,
             "test",
             None,
             "",

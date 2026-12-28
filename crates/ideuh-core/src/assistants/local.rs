@@ -1,17 +1,27 @@
 //! Modèle local servi par Ollama, piloté par Codex CLI : mêmes commandes et même flux que Codex,
 //! avec Ollama comme fournisseur (`codex_cli::exec_command`), sans quota.
+//! Sans conversation propre : une conversation demandée en local est menée par Codex.
 
 use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
-use super::{Assistant, AssistantId, Capabilities, HeadlessTurn, LogEntry, TurnReader, codex};
+use super::{
+    Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, TaskSession,
+    TurnReader, codex,
+};
+use crate::claude_cli::Oneshot;
+use crate::codex_cli::ollama_ready;
+use crate::core::Core;
 use crate::error::Result;
 use crate::settings::Settings;
 use crate::tasks::Autonomy;
 
 pub struct Local;
+
+/// Fournisseur de modèles de Codex pour le modèle local.
+const PROVIDER: &str = "ollama";
 
 impl Assistant for Local {
     fn id(&self) -> AssistantId {
@@ -37,7 +47,8 @@ impl Assistant for Local {
 
     /// Erreur claire si Ollama ne répond pas.
     fn turn_command(&self, turn: &HeadlessTurn) -> Result<Command> {
-        codex::exec_turn(self, turn)
+        ollama_ready()?;
+        codex::exec_turn(self, Some(PROVIDER), turn)
     }
 
     fn reader(&self) -> Box<dyn TurnReader> {
@@ -58,6 +69,32 @@ impl Assistant for Local {
 
     fn oneshot_model(&self, model: &str, default: &str) -> Option<String> {
         codex::oneshot_model(model, default)
+    }
+
+    fn run_oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        ollama_ready()?;
+        codex::oneshot(self, Some(PROVIDER), call, settings, cwd, prompt)
+    }
+
+    fn conversation_engine(&self) -> AssistantId {
+        AssistantId::CODEX
+    }
+
+    /// Pas encore de modèle local en interactif : Codex, avec son modèle par défaut.
+    fn interactive_command(&self, core: &Core, session: &ConversationSession) -> Result<SessionCommand> {
+        codex::conversation(self, core, session)
+    }
+
+    fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
+        codex::task(session)
+    }
+
+    fn follow_session(&self, core: &Core, id: &str, cwd: &Path, known: Option<String>, bind: Box<dyn Fn(&str) + Send>) {
+        crate::codex_sessions::follow(core, id, cwd, known, bind);
+    }
+
+    fn mcp_args(&self, core: &Core, root: &Path) -> Result<Vec<String>> {
+        codex::Codex.mcp_args(core, root)
     }
 }
 

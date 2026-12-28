@@ -1,15 +1,15 @@
-//! Registre des conversations Claude Code propre à l'IDE.
+//! Registre des conversations propre à l'IDE.
 //!
-//! On ne touche pas au stockage interne de Claude (`~/.claude/projects/<chemin encodé>/<id>.jsonl`) :
-//! on le lit seulement pour retrouver les sessions et leur titre. Notre `.ideuh/conversations/index.json`
-//! ajoute ce que Claude ne sait pas (titre choisi, branche de création, masquage…).
+//! On ne touche pas au stockage interne des assistants : leurs transcripts et journaux sont
+//! seulement lus, à travers [`crate::assistants::Assistant`], pour retrouver les sessions et leur
+//! titre. Notre `.ideuh/conversations/index.json` ajoute ce qu'ils ne savent pas (titre choisi,
+//! branche de création, masquage…).
 //!
-//! Astuce clé : on génère nous-mêmes l'UUID et on lance `claude --session-id <uuid>`,
-//! ce qui nous donne l'identifiant tout de suite, sans devoir le deviner après coup.
+//! L'UUID d'une conversation est choisi par IDEuh ; un outil qui choisit le sien
+//! ([`Assistant::tool_session`](crate::assistants::Assistant::tool_session)) a sa session
+//! rattachée après coup.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -17,12 +17,11 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::assistants::AssistantId;
+use crate::assistants::{Assistant, AssistantId, AssistantRegistry, ConversationSession, StoredSession};
 use crate::context::{self, ContextCache, Turn};
 use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::guard;
-use crate::platform::Slash;
 use crate::settings::ContextWindow;
 
 const INDEX: &str = "index.json";
@@ -31,7 +30,7 @@ const INDEX: &str = "index.json";
 #[serde(rename_all = "camelCase")]
 pub struct IndexEntry {
     pub id: String,
-    /// Titre choisi par l'utilisateur ; sinon on affiche celui déduit du transcript Claude.
+    /// Titre choisi par l'utilisateur ; sinon on affiche celui déduit du transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -42,14 +41,16 @@ pub struct IndexEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     /// Assistant de la conversation (Claude par défaut, pour les index d'avant).
-    #[serde(default = "claude_engine")]
+    #[serde(default = "first_engine")]
     pub engine: AssistantId,
-    /// Codex : identifiant de sa session, connu une fois son journal apparu (Codex le choisit).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_id: Option<String>,
+    /// Identifiant de la session chez un outil qui le choisit, connu une fois son journal apparu.
+    /// Son nom dans le fichier date du temps où seul Codex était dans ce cas.
+    #[serde(default, rename = "codexId", skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
 }
 
-fn claude_engine() -> AssistantId {
+/// Assistant des entrées écrites avant le choix de l'assistant, et des sessions inconnues.
+fn first_engine() -> AssistantId {
     AssistantId::CLAUDE
 }
 
@@ -62,17 +63,24 @@ impl IndexEntry {
             branch: None,
             last_opened: None,
             hidden: false,
-            engine: AssistantId::CLAUDE,
-            codex_id: None,
+            engine: first_engine(),
+            tool_id: None,
         }
     }
 
-    /// Journal de la conversation (transcript de Claude ou de Codex).
+    /// Assistant qui mène la conversation.
+    fn assistant(&self) -> Arc<dyn Assistant> {
+        self.engine.assistant().conversation_engine().assistant()
+    }
+
+    /// Identifiant de la session chez son outil, s'il est connu.
+    fn session(&self) -> Option<&str> {
+        self.assistant().tool_session(&self.id, self.tool_id.as_deref())
+    }
+
+    /// Transcript ou journal de la conversation.
     fn journal(&self, root: &Path) -> Option<PathBuf> {
-        match self.engine {
-            AssistantId::CLAUDE => transcript_path(root, &self.id),
-            _ => self.codex_id.as_deref().and_then(crate::codex_sessions::journal_of),
-        }
+        self.assistant().session_journal(root, self.session()?)
     }
 }
 
@@ -88,7 +96,7 @@ fn index_version() -> u32 {
     1
 }
 
-/// Vue fusionnée (index + transcript Claude) envoyée au frontend.
+/// Vue fusionnée (index + transcript) envoyée au frontend.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
@@ -97,13 +105,13 @@ pub struct Conversation {
     pub created_at: DateTime<Utc>,
     pub branch: Option<String>,
     pub last_activity: DateTime<Utc>,
-    /// Claude a déjà écrit un transcript → on peut faire `--resume`.
+    /// L'outil a déjà écrit un transcript → la session peut être reprise.
     pub has_transcript: bool,
     /// Présente dans notre index (sinon : session lancée hors de l'IDE).
     pub tracked: bool,
     /// Créée mais jamais utilisée (ni prompt, ni titre) : l'UI ne l'affiche que si son onglet est ouvert.
     pub empty: bool,
-    /// Claude ou Codex.
+    /// Assistant de la conversation.
     pub engine: AssistantId,
     /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
     pub context: Option<context::ContextUsage>,
@@ -139,107 +147,6 @@ fn index_path(root: &Path) -> PathBuf {
     let new = crate::tasks::conversations_dir(root).join(INDEX);
     let old = root.join(crate::tasks::LEGACY_CONVERSATIONS_DIR).join(INDEX);
     if !new.exists() && old.exists() { old } else { new }
-}
-
-/// Claude Code range les sessions dans `~/.claude/projects/` en remplaçant
-/// tout caractère non alphanumérique du chemin du projet par `-`.
-pub fn encode_project_path(root: &Path) -> String {
-    root.to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
-/// Dossier de données de Claude Code (`~/.claude`, ou `CLAUDE_CONFIG_DIR`).
-pub fn claude_home() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
-}
-
-pub fn claude_sessions_dir(root: &Path) -> Option<PathBuf> {
-    Some(claude_home()?.join("projects").join(encode_project_path(root)))
-}
-
-pub fn transcript_path(root: &Path, id: &str) -> Option<PathBuf> {
-    claude_sessions_dir(root).map(|d| d.join(format!("{id}.jsonl")))
-}
-
-/// Trouve le binaire `claude`. Une app lancée depuis le bureau n'hérite pas forcément
-/// du PATH du shell (ex. `~/.local/bin`), d'où les emplacements de repli.
-/// Binaire de Claude à lancer, ou une erreur qui dit pourquoi il est introuvable (plutôt que
-/// l'échec obscur du lancement) : lien `~/.local/bin/claude` cassé, Claude Code absent.
-pub fn claude_program(configured: &str) -> Result<String> {
-    let program = resolve_claude(configured);
-    let path = Path::new(&program);
-    if path.is_absolute() && path.is_file() {
-        return Ok(program);
-    }
-    if !configured.trim().is_empty() {
-        return Err(Error::msg(format!(
-            "claude introuvable : « {program} » (Préférences > Claude > binaire) n'existe pas"
-        )));
-    }
-    if let Some(link) = dirs::home_dir().map(|h| h.join(".local/bin/claude"))
-        && std::fs::symlink_metadata(&link).is_ok()
-        && !link.exists()
-    {
-        let target = std::fs::read_link(&link)
-            .map(|t| t.display().to_string())
-            .unwrap_or_default();
-        return Err(Error::msg(format!(
-            "claude introuvable : {} pointe vers {target}, qui n'existe plus. Réparez le lien (ln -sfn \
-             ~/.local/share/claude/versions/<version> ~/.local/bin/claude) ou réinstallez Claude Code \
-             (curl -fsSL https://claude.ai/install.sh | bash).",
-            link.display()
-        )));
-    }
-    #[cfg(unix)]
-    let install = "curl -fsSL https://claude.ai/install.sh | bash";
-    #[cfg(windows)]
-    let install = "dans PowerShell : irm https://claude.ai/install.ps1 | iex";
-    Err(Error::msg(format!(
-        "claude introuvable (PATH, ~/.local/bin, ~/.claude/local…) : installez Claude Code \
-         ({install}) ou indiquez son chemin dans Préférences > Claude."
-    )))
-}
-
-pub fn resolve_claude(configured: &str) -> String {
-    if !configured.trim().is_empty() {
-        return configured.trim().to_string();
-    }
-    if let Ok(p) = std::env::var("IDEUH_CLAUDE_BIN") {
-        return p;
-    }
-    if let Some(paths) = crate::process::user_path()
-        && let Some(candidate) = crate::platform::find_in(std::env::split_paths(&paths), "claude")
-    {
-        return candidate.slash();
-    }
-    #[cfg(unix)]
-    const USER_PATHS: [&str; 4] = [
-        ".local/bin/claude",
-        ".claude/local/claude",
-        ".npm-global/bin/claude",
-        ".bun/bin/claude",
-    ];
-    // Installateur natif (`~/.local/bin/claude.exe`), npm, bun.
-    #[cfg(windows)]
-    const USER_PATHS: [&str; 4] = [
-        ".local/bin/claude.exe",
-        ".claude/local/claude.exe",
-        "AppData/Roaming/npm/claude.cmd",
-        ".bun/bin/claude.exe",
-    ];
-    if let Some(home) = dirs::home_dir() {
-        for rel in USER_PATHS {
-            let candidate = home.join(rel);
-            if candidate.is_file() {
-                return candidate.slash();
-            }
-        }
-    }
-    "claude".into()
 }
 
 // ---------------------------------------------------------------------------
@@ -295,19 +202,6 @@ pub fn init(root: &Path) -> Result<()> {
 // Lecture des transcripts Claude
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-struct Line {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    #[serde(rename = "customTitle")]
-    custom_title: Option<String>,
-    #[serde(rename = "aiTitle")]
-    ai_title: Option<String>,
-    summary: Option<String>,
-    #[serde(rename = "lastPrompt")]
-    last_prompt: Option<String>,
-}
-
 /// Message d'une conversation, pour l'aperçu d'une session pas encore relancée.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TailMessage {
@@ -316,113 +210,18 @@ pub struct TailMessage {
     pub text: String,
 }
 
-/// Fin de transcript lue pour l'aperçu : assez pour une dizaine d'échanges, même longs.
-const TAIL_BYTES: u64 = 3_000_000;
-
-/// Derniers messages d'une conversation (tes messages et les réponses de Claude, sans le détail
-/// des outils ni les messages internes), lus à la fin de son transcript.
-pub fn tail_messages(path: &Path, limit: usize) -> Vec<TailMessage> {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = File::open(path) else { return vec![] };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(TAIL_BYTES);
-    let mut buf = Vec::new();
-    if f.seek(SeekFrom::Start(start)).is_err() || f.read_to_end(&mut buf).is_err() {
-        return vec![];
-    }
-    let text = String::from_utf8_lossy(&buf);
-    // Première ligne peut-être coupée : ignorée.
-    let lines = text.lines().skip(usize::from(start > 0));
-    let mut out: Vec<TailMessage> = Vec::new();
-    for line in lines {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let role = v["type"].as_str().unwrap_or("");
-        if !(role == "user" || role == "assistant") || v["isMeta"].as_bool() == Some(true) {
-            continue;
-        }
-        let content = &v["message"]["content"];
-        let text = match content {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(items) => items
-                .iter()
-                .filter(|i| i["type"] == "text")
-                .filter_map(|i| i["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        };
-        let text = text.trim();
-        // Sorties de commandes et rappels du système : pas des messages.
-        if text.is_empty() || text.starts_with('<') {
-            continue;
-        }
-        out.push(TailMessage {
-            role: role.to_string(),
-            text: text.to_string(),
-        });
-    }
-    let skip = out.len().saturating_sub(limit);
-    out.split_off(skip)
-}
-
-/// Aperçu d'une session Claude : ses derniers messages.
+/// Aperçu d'une session : ses derniers messages.
 pub async fn tail(core: &Core, root: &str, id: String) -> Result<Vec<TailMessage>> {
     let root = guard::check(core, root)?;
     crate::error::blocking(move || {
         let entry = load_index(&root)?.sessions.into_iter().find(|s| s.id == id);
-        Ok(match entry {
-            Some(e) if e.engine != AssistantId::CLAUDE => e
-                .journal(&root)
-                .map(|p| crate::codex_sessions::tail_messages(&p, 10))
-                .unwrap_or_default(),
-            _ => transcript_path(&root, &id)
-                .map(|p| tail_messages(&p, 10))
-                .unwrap_or_default(),
-        })
+        let entry = entry.unwrap_or_else(|| IndexEntry::new(id));
+        Ok(entry
+            .journal(&root)
+            .map(|p| entry.assistant().session_messages(&p, 10))
+            .unwrap_or_default())
     })
     .await
-}
-
-/// Déduit un titre lisible d'un transcript, par ordre de préférence :
-/// titre personnalisé (`/rename`) > titre généré par Claude > résumé > premier prompt.
-fn transcript_title(path: &Path) -> Option<String> {
-    let reader = BufReader::new(File::open(path).ok()?);
-    let (mut custom, mut ai, mut summary, mut prompt) = (None, None, None, None);
-    for line in reader.lines().map_while(std::result::Result::ok) {
-        // Filtre bon marché avant de parser : la plupart des lignes sont des messages volumineux.
-        let interesting = line.contains("custom-title")
-            || line.contains("ai-title")
-            || line.contains("\"summary\"")
-            || (prompt.is_none() && line.contains("last-prompt"));
-        if !interesting {
-            continue;
-        }
-        let Ok(l) = serde_json::from_str::<Line>(&line) else {
-            continue;
-        };
-        match l.kind.as_deref() {
-            Some("custom-title") => custom = l.custom_title.or(custom),
-            Some("ai-title") => ai = l.ai_title.or(ai),
-            Some("summary") => summary = l.summary.or(summary),
-            Some("last-prompt") if prompt.is_none() => prompt = l.last_prompt,
-            _ => {}
-        }
-    }
-    custom
-        .or(ai)
-        .or(summary)
-        .or(prompt.map(|p| truncate(p.lines().next().unwrap_or_default(), 60)))
-        .filter(|t| !t.trim().is_empty())
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(max).collect::<String>().trim_end())
-    }
 }
 
 impl TitleCache {
@@ -435,10 +234,7 @@ impl TitleCache {
         {
             return t.clone();
         }
-        let title = match engine {
-            AssistantId::CLAUDE => transcript_title(path),
-            _ => crate::codex_sessions::title(path),
-        };
+        let title = engine.assistant().session_title(path);
         self.0
             .lock()
             .unwrap()
@@ -447,80 +243,79 @@ impl TitleCache {
     }
 }
 
-/// Contexte et poids d'une conversation, d'après son transcript (Claude) ou son journal (Codex).
-/// Le dossier compagnon d'un transcript Claude (`<id>/`) porte les sous-agents et résultats d'outils.
-fn usage_of(engine: AssistantId, path: &Path, meta: &std::fs::Metadata, ctx: &ContextCache) -> (Option<Turn>, u64) {
-    match engine {
-        AssistantId::CLAUDE => (
-            ctx.get(path, meta, context::claude_context),
-            ctx.disk_bytes(path, meta, Some(&path.with_extension(""))),
-        ),
-        _ => (
-            ctx.get(path, meta, crate::codex_sessions::context_of),
-            ctx.disk_bytes(path, meta, None),
-        ),
-    }
+/// Contexte et poids d'une conversation, d'après son transcript ou son journal.
+fn usage_of(
+    assistant: &dyn Assistant,
+    path: &Path,
+    meta: &std::fs::Metadata,
+    ctx: &ContextCache,
+) -> (Option<Turn>, u64) {
+    (
+        ctx.get(path, meta, |p| assistant.session_context(p)),
+        ctx.disk_bytes(path, meta, assistant.session_companion(path).as_deref()),
+    )
+}
+
+/// Sessions enregistrées par les assistants pour un projet, avec leurs métadonnées.
+type Stored = Vec<(AssistantId, Vec<(StoredSession, std::fs::Metadata)>)>;
+
+fn stored_sessions(root: &Path) -> Stored {
+    AssistantRegistry::shared()
+        .iter()
+        .map(|a| (a.id(), with_metadata(a.stored_sessions(root))))
+        .collect()
+}
+
+fn with_metadata(sessions: Vec<StoredSession>) -> Vec<(StoredSession, std::fs::Metadata)> {
+    sessions
+        .into_iter()
+        .filter_map(|s| {
+            let meta = std::fs::metadata(&s.path).ok()?;
+            Some((s, meta))
+        })
+        .collect()
 }
 
 fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache, pref: ContextWindow) -> Result<Vec<Conversation>> {
-    list_in(root, claude_sessions_dir(root), cache, ctx, pref)
+    list_in(root, &stored_sessions(root), cache, ctx, pref)
 }
 
-/// [`list`] avec les transcripts Claude lus dans `sessions_dir` (un dossier temporaire en test).
+/// [`list`] avec les sessions des assistants données (un dossier temporaire en test).
 fn list_in(
     root: &Path,
-    sessions_dir: Option<PathBuf>,
+    stored: &Stored,
     cache: &TitleCache,
     ctx: &ContextCache,
     pref: ContextWindow,
 ) -> Result<Vec<Conversation>> {
     let index = load_index(root)?;
-
-    // Transcripts présents sur disque : id -> métadonnées.
-    let mut transcripts: HashMap<String, (PathBuf, std::fs::Metadata)> = HashMap::new();
-    if let Some(dir) = &sessions_dir
-        && let Ok(rd) = std::fs::read_dir(dir)
-    {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().is_some_and(|x| x == "jsonl")
-                && let (Some(stem), Ok(meta)) = (p.file_stem(), e.metadata())
-            {
-                transcripts.insert(stem.slash(), (p, meta));
-            }
-        }
-    }
+    let by_id: HashMap<(AssistantId, &str), &(StoredSession, std::fs::Metadata)> = stored
+        .iter()
+        .flat_map(|(engine, sessions)| sessions.iter().map(|s| ((*engine, s.0.id.as_str()), s)))
+        .collect();
 
     let mut out = Vec::new();
     // Dernier tour de chaque conversation, dans l'ordre de `out` : résolu après l'apprentissage des fenêtres.
     let mut turns: Vec<Option<Turn>> = Vec::new();
+    // Sessions des outils déjà listées ou rattachées.
     let mut seen = std::collections::HashSet::new();
-
-    // Sessions de Codex du projet (journaux de ~/.codex), et celles déjà rattachées.
-    let codex = crate::codex_sessions::sessions_in(root);
     for e in &index.sessions {
-        if let Some(c) = &e.codex_id {
-            crate::codex_sessions::claim(c);
-            seen.insert(c.clone());
+        if let Some(tool_id) = &e.tool_id {
+            e.assistant().claim_session(tool_id);
+            seen.insert(tool_id.clone());
         }
     }
-    let codex_journals: HashMap<String, (PathBuf, std::fs::Metadata)> = codex
-        .iter()
-        .filter_map(|s| Some((s.id.clone(), (s.path.clone(), std::fs::metadata(&s.path).ok()?))))
-        .collect();
 
     for entry in &index.sessions {
         seen.insert(entry.id.clone());
         if entry.hidden {
             continue;
         }
-        let transcript = match entry.engine {
-            AssistantId::CLAUDE => transcripts.get(&entry.id),
-            _ => entry.codex_id.as_ref().and_then(|c| codex_journals.get(c)),
-        };
-        let derived = transcript.and_then(|(p, m)| cache.title(entry.engine, p, m));
+        let assistant = entry.assistant();
+        let transcript = entry.session().and_then(|s| by_id.get(&(assistant.id(), s)));
+        let derived = transcript.and_then(|(s, m)| cache.title(assistant.id(), &s.path, m));
         let (context, disk_bytes) = transcript
-            .map(|(p, m)| usage_of(entry.engine, p, m, ctx))
+            .map(|(s, m)| usage_of(assistant.as_ref(), &s.path, m, ctx))
             .unwrap_or((None, 0));
         let modified = transcript
             .and_then(|(_, m)| m.modified().ok())
@@ -549,68 +344,38 @@ fn list_in(
         });
     }
 
-    // Sessions de Codex lancées hors de l'IDE (`codex` dans un terminal) dans ce projet.
-    for (id, (path, meta)) in &codex_journals {
-        if seen.contains(id) {
-            continue;
+    // Sessions lancées hors de l'IDE (ex. `claude` ou `codex` dans un terminal) : on les montre
+    // aussi.
+    for (engine, sessions) in stored {
+        let assistant = engine.assistant();
+        for (session, meta) in sessions {
+            if seen.contains(&session.id) {
+                continue;
+            }
+            let Some(title) = cache.title(*engine, &session.path, meta) else {
+                // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
+                continue;
+            };
+            let (context, disk_bytes) = usage_of(assistant.as_ref(), &session.path, meta, ctx);
+            let modified = meta
+                .modified()
+                .map(DateTime::<Utc>::from)
+                .unwrap_or_else(|_| Utc::now());
+            turns.push(context);
+            out.push(Conversation {
+                id: session.id.clone(),
+                title,
+                created_at: session.started.unwrap_or(modified),
+                branch: None,
+                last_activity: modified,
+                has_transcript: true,
+                tracked: false,
+                empty: false,
+                engine: *engine,
+                context: None,
+                disk_bytes,
+            });
         }
-        let Some(title) = cache.title(AssistantId::CODEX, path, meta) else {
-            continue;
-        };
-        let (context, disk_bytes) = usage_of(AssistantId::CODEX, path, meta, ctx);
-        let modified = meta
-            .modified()
-            .map(DateTime::<Utc>::from)
-            .unwrap_or_else(|_| Utc::now());
-        turns.push(context);
-        out.push(Conversation {
-            id: id.clone(),
-            title,
-            created_at: codex
-                .iter()
-                .find(|s| &s.id == id)
-                .map(|s| s.started)
-                .unwrap_or(modified),
-            branch: None,
-            last_activity: modified,
-            has_transcript: true,
-            tracked: false,
-            empty: false,
-            engine: AssistantId::CODEX,
-            context: None,
-            disk_bytes,
-        });
-    }
-
-    // Sessions lancées hors de l'IDE (ex. `claude` dans un terminal) : on les montre aussi.
-    for (id, (path, meta)) in &transcripts {
-        if seen.contains(id) {
-            continue;
-        }
-        let Some(title) = cache.title(AssistantId::CLAUDE, path, meta) else {
-            // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
-            continue;
-        };
-        let (context, disk_bytes) = usage_of(AssistantId::CLAUDE, path, meta, ctx);
-        let modified = meta
-            .modified()
-            .map(DateTime::<Utc>::from)
-            .unwrap_or_else(|_| Utc::now());
-        let created = meta.created().map(DateTime::<Utc>::from).unwrap_or(modified);
-        turns.push(context);
-        out.push(Conversation {
-            id: id.clone(),
-            title,
-            created_at: created,
-            branch: None,
-            last_activity: modified,
-            has_transcript: true,
-            tracked: false,
-            empty: false,
-            engine: AssistantId::CLAUDE,
-            context: None,
-            disk_bytes,
-        });
     }
 
     // Fenêtres : les modèles dont un contexte a dépassé 200k sont appris avant de résoudre les autres.
@@ -619,10 +384,9 @@ fn list_in(
         c.context = turn.as_ref().map(|t| ctx.usage(t, pref));
     }
     // Transcripts et journaux disparus : leurs contextes et poids ne sont plus gardés.
-    let live: std::collections::HashSet<PathBuf> = transcripts
-        .values()
-        .map(|(p, _)| p.clone())
-        .chain(codex_journals.values().map(|(p, _)| p.clone()))
+    let live: std::collections::HashSet<PathBuf> = stored
+        .iter()
+        .flat_map(|(_, sessions)| sessions.iter().map(|(s, _)| s.path.clone()))
         .collect();
     ctx.retain(root, live);
 
@@ -645,11 +409,10 @@ pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Opti
     let entry = IndexEntry {
         title: title.filter(|t| !t.trim().is_empty()),
         branch: crate::git::status(&root).ok().and_then(|s| s.branch),
-        // Pas encore de modèle local en interactif : Codex prend alors son modèle par défaut.
-        engine: match engine.unwrap_or(core.settings.get().assistants.conversations) {
-            AssistantId::CLAUDE => AssistantId::CLAUDE,
-            _ => AssistantId::CODEX,
-        },
+        engine: engine
+            .unwrap_or(core.settings.get().assistants.conversations)
+            .assistant()
+            .conversation_engine(),
         ..IndexEntry::new(id.clone())
     };
     update_index(&root, |idx| {
@@ -659,14 +422,22 @@ pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Opti
     Ok(id)
 }
 
-/// Prépare la commande d'une conversation et note son ouverture. Claude : `--resume` s'il a
-/// déjà un transcript, sinon `--session-id` pour démarrer une session neuve avec l'identifiant
-/// qu'on a choisi. Codex : `codex resume <id>` une fois sa session connue, sinon `codex`.
+/// Session lancée hors de l'IDE par un outil qui choisit ses identifiants : son assistant. Les
+/// autres se retrouvent par leur identifiant seul.
+fn external_engine(root: &Path, id: &str) -> Option<AssistantId> {
+    AssistantRegistry::shared()
+        .iter()
+        .find(|a| a.tool_session(id, None).is_none() && a.stored_sessions(root).iter().any(|s| s.id == id))
+        .map(|a| a.id())
+}
+
+/// Prépare la commande d'une conversation et note son ouverture : reprise de la session de son
+/// assistant si elle existe, sinon session neuve.
 pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
     let root = guard::check(core, root)?;
     uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
-    // Session de Codex lancée hors de l'IDE, ouverte depuis la liste : adoptée comme telle.
-    let external_codex = crate::codex_sessions::sessions_in(&root).iter().any(|s| s.id == id);
+    // Session lancée hors de l'IDE, ouverte depuis la liste : adoptée comme telle.
+    let external = external_engine(&root, &id);
     let mut entry = IndexEntry::new(id.clone());
     update_index(&root, |idx| {
         let now = Utc::now();
@@ -679,9 +450,9 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
             // Session externe ouverte depuis l'IDE : on l'adopte dans l'index.
             None => {
                 entry.last_opened = Some(now);
-                if external_codex {
-                    entry.engine = AssistantId::CODEX;
-                    entry.codex_id = Some(id.clone());
+                if let Some(engine) = external {
+                    entry.engine = engine;
+                    entry.tool_id = Some(id.clone());
                 }
                 idx.sessions.push(entry.clone());
             }
@@ -691,68 +462,46 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
 
     let settings = core.settings.get();
     let bypass = settings.security.bypass_permissions;
-    if entry.engine != AssistantId::CLAUDE {
-        return codex_launch(core, &root, &entry, &settings, bypass);
-    }
-    let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());
-    crate::claude_cli::ensure_trusted(&root, &settings);
-    let flag = if has_transcript { "--resume" } else { "--session-id" };
-    let mut args = vec![flag.into(), id];
-    args.extend(settings.claude.launch_args(bypass)?);
-    // Orchestrateur pilotable depuis la conversation (outils mcp__ideuh__*), en plus des
-    // serveurs MCP de l'utilisateur.
-    if let Some(mcp) = crate::mcp::config_json(core, &root) {
-        args.extend(["--mcp-config".to_string(), mcp]);
-    }
-    // Plugin intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise), sans rien installer.
-    let plugin_args = {
-        let (core, root, enabled) = (core.clone(), root.clone(), settings.plugins.claude_enabled);
-        // Génération du plugin (écriture, verrou) hors du fil asynchrone.
-        crate::error::blocking(move || Ok(crate::handoff::launch_args(&core, &root, enabled))).await?
+    let assistant = entry.assistant();
+    let command = {
+        let (core, root, assistant, entry) = (core.clone(), root.clone(), assistant.clone(), entry.clone());
+        // Écritures disque (confiance, plugin intégré) : hors du fil asynchrone.
+        crate::error::blocking(move || {
+            assistant.interactive_command(
+                &core,
+                &ConversationSession {
+                    settings: &settings,
+                    root: &root,
+                    id: &entry.id,
+                    resume: entry.session(),
+                    bypass,
+                },
+            )
+        })
+        .await?
     };
-    let plugin = !plugin_args.is_empty();
-    args.extend(plugin_args);
-    // Hooks d'état (travaille / attend), ajoutés à ceux de l'utilisateur.
-    if let Some(hooks) = crate::hooks::settings_value() {
-        args.extend(["--settings".to_string(), crate::hooks::settings_arg("hooks", &hooks)]);
-    }
+    // Session à rattacher et à suivre, pour un outil sans hooks.
+    let (r, id, tool) = (root.clone(), entry.id.clone(), assistant.clone());
+    assistant.follow_session(
+        core,
+        &entry.id,
+        &root,
+        entry.tool_id.clone(),
+        Box::new(move |tool_id| {
+            tool.claim_session(tool_id);
+            let _ = update_index(&r, |idx| {
+                if let Some(s) = idx.sessions.iter_mut().find(|s| s.id == id) {
+                    s.tool_id = Some(tool_id.to_string());
+                }
+                Ok(())
+            });
+        }),
+    );
     Ok(LaunchSpec {
-        program: claude_program(&settings.claude.binary)?,
-        args,
+        program: command.program,
+        args: command.args,
         bypass,
-        plugin,
-    })
-}
-
-/// Commande d'une conversation Codex, et suivi de sa session (rattachement, état).
-fn codex_launch(
-    core: &Core,
-    root: &Path,
-    entry: &IndexEntry,
-    settings: &crate::settings::Settings,
-    bypass: bool,
-) -> Result<LaunchSpec> {
-    crate::codex_cli::ensure_trusted(root, settings);
-    let mut args = Vec::new();
-    if let Some(codex_id) = &entry.codex_id {
-        args.extend(["resume".to_string(), codex_id.clone()]);
-    }
-    args.extend(crate::codex_cli::interactive_args(core, root, settings, None, bypass));
-    let (r, id) = (root.to_path_buf(), entry.id.clone());
-    crate::codex_sessions::follow(core, &entry.id, root, entry.codex_id.clone(), move |codex_id| {
-        crate::codex_sessions::claim(codex_id);
-        let _ = update_index(&r, |idx| {
-            if let Some(s) = idx.sessions.iter_mut().find(|s| s.id == id) {
-                s.codex_id = Some(codex_id.to_string());
-            }
-            Ok(())
-        });
-    });
-    Ok(LaunchSpec {
-        program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
-        args,
-        bypass,
-        plugin: false,
+        plugin: command.plugin,
     })
 }
 
@@ -787,67 +536,7 @@ pub async fn hide(core: &Core, root: &str, id: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn tail_keeps_prompts_and_answers() {
-        let path = std::env::temp_dir().join(format!("ideuh-tail-{}.jsonl", uuid::Uuid::new_v4()));
-        let lines = [
-            r#"{"type":"user","message":{"content":"Corrige le bug"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Je regarde."},{"type":"tool_use","name":"Read"}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"..."}]}}"#,
-            r#"{"type":"user","isMeta":true,"message":{"content":"interne"}}"#,
-            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"C'est corrigé."}]}}"#,
-            r#"{"type":"summary","summary":"x"}"#,
-        ];
-        std::fs::write(&path, lines.join("\n")).unwrap();
-        let tail = tail_messages(&path, 10);
-        let got: Vec<(&str, &str)> = tail.iter().map(|m| (m.role.as_str(), m.text.as_str())).collect();
-        assert_eq!(
-            got,
-            [
-                ("user", "Corrige le bug"),
-                ("assistant", "Je regarde."),
-                ("assistant", "C'est corrigé.")
-            ]
-        );
-        assert_eq!(tail_messages(&path, 1).len(), 1);
-        std::fs::remove_file(path).unwrap();
-    }
-
     use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn encodes_like_claude_code() {
-        assert_eq!(
-            encode_project_path(Path::new("/home/me/Programming/Rust/IDEuh")),
-            "-home-me-Programming-Rust-IDEuh"
-        );
-        assert_eq!(encode_project_path(Path::new("/tmp/.mount_x")), "-tmp--mount-x");
-    }
-
-    #[test]
-    fn title_priority() {
-        let tmp = std::env::temp_dir().join(format!("ideuh-conv-{}.jsonl", uuid::Uuid::new_v4()));
-        std::fs::write(
-            &tmp,
-            concat!(
-                r#"{"type":"last-prompt","lastPrompt":"Premier prompt\nsuite"}"#,
-                "\n",
-                r#"{"type":"user","message":{"content":"ignore"}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        assert_eq!(transcript_title(&tmp).as_deref(), Some("Premier prompt"));
-
-        let mut f = std::fs::OpenOptions::new().append(true).open(&tmp).unwrap();
-        writeln!(f, r#"{{"type":"ai-title","aiTitle":"Titre IA"}}"#).unwrap();
-        assert_eq!(transcript_title(&tmp).as_deref(), Some("Titre IA"));
-        writeln!(f, r#"{{"type":"custom-title","customTitle":"Mon titre"}}"#).unwrap();
-        assert_eq!(transcript_title(&tmp).as_deref(), Some("Mon titre"));
-        std::fs::remove_file(tmp).unwrap();
-    }
 
     #[test]
     fn init_keeps_conversations_out_of_git_without_exclude() {
@@ -938,8 +627,12 @@ mod tests {
         write(&dir_b, "autre", &[prompt("Autre"), answer("claude-y", 1_000)]);
 
         let (titles, ctx) = (TitleCache::default(), ContextCache::default());
-        let list_a = || list_in(&root_a, Some(dir_a.clone()), &titles, &ctx, ContextWindow::Auto).unwrap();
-        let list_b = || list_in(&root_b, Some(dir_b.clone()), &titles, &ctx, ContextWindow::Auto).unwrap();
+        let claude = |dir: &Path| {
+            let sessions = crate::assistants::claude::sessions::sessions_from(dir);
+            vec![(AssistantId::CLAUDE, with_metadata(sessions))]
+        };
+        let list_a = || list_in(&root_a, &claude(&dir_a), &titles, &ctx, ContextWindow::Auto).unwrap();
+        let list_b = || list_in(&root_b, &claude(&dir_b), &titles, &ctx, ContextWindow::Auto).unwrap();
         fn find<'a>(list: &'a [Conversation], id: &str) -> Option<&'a Conversation> {
             list.iter().find(|c| c.id == id)
         }

@@ -1,12 +1,25 @@
-//! Claude Code : `claude -p --output-format stream-json`.
+//! Claude Code : `claude -p --output-format stream-json`, sessions dans un terminal
+//! (`launch`), transcripts (`sessions`) et hooks (`hooks`).
 
-use std::path::Path;
+pub(crate) mod hooks;
+pub(crate) mod launch;
+pub(crate) mod sessions;
+
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
-use super::{Assistant, AssistantId, Capabilities, HeadlessTurn, LogEntry, TurnEvent, TurnReader, first_line};
+use super::{
+    Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, StoredSession,
+    TaskSession, TurnEvent, TurnReader, first_line,
+};
+use crate::claude_cli::Oneshot;
+use crate::context;
+use crate::conversations::TailMessage;
+use crate::core::Core;
 use crate::error::Result;
+use crate::hooks::HookOutcome;
 use crate::platform::Slash;
 use crate::settings::Settings;
 use crate::tasks::Autonomy;
@@ -43,14 +56,14 @@ impl Assistant for Claude {
     }
 
     /// Le bac à sable de l'autonomie « auto », dossier partagé compris, est dans les réglages
-    /// passés par `tasks::agent_options`.
+    /// passés par `launch::agent_options`.
     fn autonomy_args(&self, settings: &Settings, autonomy: Autonomy, _shared: Option<&Path>) -> Result<Vec<String>> {
         permission_args(settings, autonomy, true)
     }
 
     fn turn_command(&self, turn: &HeadlessTurn) -> Result<Command> {
         let binary = &turn.settings.claude.binary;
-        let (options, _) = crate::tasks::agent_options(
+        let (options, _) = launch::agent_options(
             turn.row,
             turn.task,
             turn.settings,
@@ -58,7 +71,7 @@ impl Assistant for Claude {
             true,
             turn.read_only,
         )?;
-        crate::conversations::claude_program(binary)?;
+        sessions::claude_program(binary)?;
         let mut cmd = crate::claude_cli::claude_command(binary, Path::new(&turn.task.cwd));
         let session = if turn.task.started { "--resume" } else { "--session-id" };
         cmd.args(["-p", session, &turn.row.session_id]);
@@ -118,7 +131,7 @@ impl Assistant for Claude {
 
     /// Claude a déjà enregistré un transcript sous l'identifiant choisi par IDEuh.
     fn session_started(&self, cwd: &Path, session: &str, _own: Option<&str>) -> bool {
-        crate::conversations::transcript_path(cwd, session).is_some_and(|p| p.exists())
+        sessions::transcript_path(cwd, session).is_some_and(|p| p.exists())
     }
 
     /// Le modèle par défaut des réglages est celui de Codex : jamais pour Claude.
@@ -129,6 +142,78 @@ impl Assistant for Claude {
     fn quota(&self, settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
         Some(crate::claude_cli::read_usage(&settings.claude.binary))
     }
+
+    fn run_oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        call.run_print(settings, cwd, prompt)
+    }
+
+    /// Sans modèle demandé, l'historique garde celui que l'appelant a noté.
+    fn recorded_model(&self, used: Option<String>, noted: Option<String>) -> Option<String> {
+        used.or(noted)
+    }
+
+    fn interactive_command(&self, core: &Core, session: &ConversationSession) -> Result<SessionCommand> {
+        let mcp = self.mcp_args(core, session.root)?;
+        launch::conversation(core, session, mcp, self.install_hooks()?)
+    }
+
+    fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
+        launch::task(session)
+    }
+
+    fn stored_sessions(&self, root: &Path) -> Vec<StoredSession> {
+        self.sessions_dir(root)
+            .map(|d| sessions::sessions_from(&d))
+            .unwrap_or_default()
+    }
+
+    fn sessions_dir(&self, root: &Path) -> Option<PathBuf> {
+        sessions::claude_sessions_dir(root)
+    }
+
+    fn session_journal(&self, root: &Path, id: &str) -> Option<PathBuf> {
+        sessions::transcript_path(root, id)
+    }
+
+    fn session_title(&self, path: &Path) -> Option<String> {
+        sessions::transcript_title(path)
+    }
+
+    fn session_messages(&self, path: &Path, limit: usize) -> Vec<TailMessage> {
+        sessions::tail_messages(path, limit)
+    }
+
+    fn session_context(&self, path: &Path) -> Option<context::Turn> {
+        context::claude_context(path)
+    }
+
+    /// Le dossier compagnon d'un transcript (`<id>/`) porte les sous-agents et résultats d'outils.
+    fn session_companion(&self, path: &Path) -> Option<PathBuf> {
+        Some(path.with_extension(""))
+    }
+
+    fn install_hooks(&self) -> Result<Vec<String>> {
+        Ok(match hooks::settings_value() {
+            Some(value) => vec!["--settings".into(), hooks::settings_arg("hooks", &value)],
+            None => vec![],
+        })
+    }
+
+    fn hook(&self, input: &str, deny: Option<&str>, allow_mcp: bool) -> HookOutcome {
+        hooks::outcome(input, deny, allow_mcp)
+    }
+
+    fn mcp_args(&self, core: &Core, root: &Path) -> Result<Vec<String>> {
+        Ok(match crate::mcp::conversation_server(core, root) {
+            Some(server) => vec!["--mcp-config".into(), mcp_config(&server)],
+            None => vec![],
+        })
+    }
+}
+
+/// Valeur de `--mcp-config` : le serveur `ideuh` (figée par contracts).
+pub(crate) fn mcp_config(server: &Value) -> String {
+    serde_json::json!({ "mcpServers": { "ideuh": server } }).to_string()
 }
 
 /// Options des réglages (celles du mode Bypass comprises) et mode de permission.
@@ -171,7 +256,7 @@ impl TurnReader for Reader {
             "result" => out.push(TurnEvent::Done {
                 ok: v["is_error"].as_bool() != Some(true),
                 text: v["result"].as_str().unwrap_or("").to_string(),
-                usage: Usage::from_claude(v),
+                usage: Usage::from_reply(v),
             }),
             _ => {}
         }

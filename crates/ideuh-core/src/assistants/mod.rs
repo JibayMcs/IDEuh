@@ -2,20 +2,24 @@
 //! Code, Codex CLI, modèle local) et leur registre. Le reste du code ne connaît qu'un
 //! [`AssistantId`] et passe par le trait. Rôle des méthodes, ajout d'un assistant : `README.md`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::claude_cli::Oneshot;
+use crate::context;
+use crate::conversations::TailMessage;
 use crate::core::Core;
 use crate::error::{Error, Result};
+use crate::hooks::HookOutcome;
 use crate::settings::{Assistants, Rung, Settings};
 use crate::tasks::{Autonomy, TaskInfo, TaskRow};
 
 pub(crate) mod claude;
-mod codex;
+pub(crate) mod codex;
 mod id;
 mod local;
 mod registry;
@@ -112,19 +116,28 @@ impl LogEntry {
     }
 }
 
-/// Session interactive à ouvrir (ou à reprendre) dans un terminal.
-pub struct InteractiveSession<'a> {
+/// Conversation à ouvrir (ou à reprendre) dans un terminal.
+pub struct ConversationSession<'a> {
     pub settings: &'a Settings,
-    pub cwd: &'a Path,
-    /// Identifiant de la session choisi par IDEuh.
+    /// Racine du projet, dossier de la session.
+    pub root: &'a Path,
+    /// Identifiant de la conversation, choisi par IDEuh.
     pub id: &'a str,
-    /// Session de l'outil à reprendre ; `None` : nouvelle session.
+    /// Session de l'outil à reprendre ([`Assistant::tool_session`]) ; `None` : pas encore connue.
     pub resume: Option<&'a str>,
-    pub model: Option<&'a str>,
-    /// Premier message.
-    pub prompt: Option<&'a str>,
     /// Sans restriction (réglage de sécurité).
     pub bypass: bool,
+}
+
+/// Session d'une tâche à ouvrir (ou à reprendre) dans un terminal, dans son worktree.
+pub struct TaskSession<'a> {
+    pub settings: &'a Settings,
+    /// Racine du projet.
+    pub root: &'a Path,
+    pub(crate) row: &'a TaskRow,
+    pub task: &'a TaskInfo,
+    /// Dossiers ouverts en lecture seule.
+    pub read_only: &'a [String],
 }
 
 /// Commande d'une session interactive.
@@ -132,7 +145,21 @@ pub struct InteractiveSession<'a> {
 pub struct SessionCommand {
     pub program: String,
     pub args: Vec<String>,
+    /// Variables propres à la session, en plus de celles du terminal.
     pub env: Vec<(String, String)>,
+    /// Le plugin intégré d'IDEuh (passation, reprise) est chargé.
+    pub plugin: bool,
+}
+
+/// Session enregistrée par l'outil pour un projet, lancée par IDEuh ou non.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredSession {
+    /// Identifiant de la session chez l'outil.
+    pub id: String,
+    /// Transcript ou journal.
+    pub path: PathBuf,
+    /// Début de la session, s'il est connu.
+    pub started: Option<DateTime<Utc>>,
 }
 
 /// Un assistant d'IA. Les méthodes sans implémentation par défaut suffisent à faire tourner les
@@ -177,10 +204,19 @@ pub trait Assistant: Send + Sync {
 
     // -- Appels ponctuels et modèles -------------------------------------------
 
-    /// Appel ponctuel en lecture seule (Planner, relecture, exploration), rendu au format de
-    /// `claude -p` (voir `claude_cli::reply_text` et `reply_structured`).
+    /// Appel ponctuel en lecture seule (Planner, relecture, exploration), noté dans l'historique.
     fn oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
         call.run(settings, cwd, prompt)
+    }
+
+    /// L'appel lui-même, rendu au format de `claude -p` (voir `claude_cli::reply_text` et
+    /// `reply_structured`). Appelé par [`Oneshot::run`].
+    fn run_oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String>;
+
+    /// Modèle noté dans l'historique d'un appel ponctuel : `used`, celui demandé à l'outil ;
+    /// `noted`, celui déjà porté par l'appel.
+    fn recorded_model(&self, used: Option<String>, _noted: Option<String>) -> Option<String> {
+        used
     }
 
     /// Modèle à donner à un agent ; `None` : celui par défaut de l'outil.
@@ -217,14 +253,93 @@ pub trait Assistant: Send + Sync {
 
     // -- Sessions interactives -------------------------------------------------
 
-    /// Commande d'une session dans un terminal, neuve ou reprise.
-    fn interactive_command(&self, _core: &Core, _session: &InteractiveSession) -> Result<SessionCommand> {
+    /// Assistant qui mène les conversations demandées à celui-ci.
+    fn conversation_engine(&self) -> AssistantId {
+        self.id()
+    }
+
+    /// Commande d'une conversation dans un terminal, neuve ou reprise (bloquant).
+    fn interactive_command(&self, _core: &Core, _session: &ConversationSession) -> Result<SessionCommand> {
         Err(Error::msg(format!("{} : pas de session interactive", self.name())))
     }
 
-    /// Installe les hooks qui annoncent l'activité des sessions.
-    fn install_hooks(&self, _core: &Core) -> Result<()> {
-        Ok(())
+    /// Commande de la session d'une tâche dans un terminal, neuve ou reprise.
+    fn task_command(&self, _session: &TaskSession) -> Result<SessionCommand> {
+        Err(Error::msg(format!("{} : pas de session interactive", self.name())))
+    }
+
+    /// Suit une session qui vient d'être lancée dans `cwd` pour la conversation ou la tâche `id` :
+    /// `bind` reçoit l'identifiant choisi par l'outil, son état est annoncé comme par des hooks.
+    /// `known` : session déjà rattachée. Rien pour un outil qui a des hooks et prend
+    /// l'identifiant d'IDEuh.
+    fn follow_session(
+        &self,
+        _core: &Core,
+        _id: &str,
+        _cwd: &Path,
+        _known: Option<String>,
+        _bind: Box<dyn Fn(&str) + Send>,
+    ) {
+    }
+
+    // -- Sessions enregistrées par l'outil --------------------------------------
+
+    /// Identifiant, chez l'outil, de la conversation `id` ; `recorded` : celui rattaché après
+    /// coup. Par défaut l'outil prend celui d'IDEuh.
+    fn tool_session<'a>(&self, id: &'a str, _recorded: Option<&'a str>) -> Option<&'a str> {
+        Some(id)
+    }
+
+    /// Session de l'outil déjà rattachée : le suivi ne la donnera pas à une autre.
+    fn claim_session(&self, _id: &str) {}
+
+    /// Sessions interactives du projet, lancées par IDEuh ou non.
+    fn stored_sessions(&self, _root: &Path) -> Vec<StoredSession> {
+        vec![]
+    }
+
+    /// Dossier à surveiller : les sessions du projet y apparaissent.
+    fn sessions_dir(&self, _root: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// Transcript ou journal d'une session (identifiant de l'outil).
+    fn session_journal(&self, _root: &Path, _id: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// Titre tiré d'un journal ; `None` : session sans aucun message.
+    fn session_title(&self, _path: &Path) -> Option<String> {
+        None
+    }
+
+    /// Derniers messages d'un journal, pour l'aperçu.
+    fn session_messages(&self, _path: &Path, _limit: usize) -> Vec<TailMessage> {
+        vec![]
+    }
+
+    /// Contexte au dernier tour d'un journal.
+    fn session_context(&self, _path: &Path) -> Option<context::Turn> {
+        None
+    }
+
+    /// Dossier qui accompagne un journal, compté dans son poids.
+    fn session_companion(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    // -- Hooks et MCP -----------------------------------------------------------
+
+    /// Installe les hooks qui annoncent l'activité d'une session : options à ajouter à sa
+    /// commande.
+    fn install_hooks(&self) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+
+    /// Entrée reçue par le relais `ideuh --hook` : décision et événement. `deny` : motifs de
+    /// fichiers verrouillés ; `allow_mcp` : outils MCP permis d'office.
+    fn hook(&self, _input: &str, _deny: Option<&str>, _allow_mcp: bool) -> HookOutcome {
+        HookOutcome::default()
     }
 
     /// Options qui branchent le serveur MCP d'IDEuh sur une conversation du projet `root`.

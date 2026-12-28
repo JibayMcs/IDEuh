@@ -46,8 +46,9 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Ligne `result` de Claude (`-p --output-format json` ou `stream-json`).
-    pub fn from_claude(v: &serde_json::Value) -> Self {
+    /// Réponse au format commun des appels ponctuels : la ligne `result` de `claude -p`
+    /// (`--output-format json` ou `stream-json`).
+    pub fn from_reply(v: &serde_json::Value) -> Self {
         let u = &v["usage"];
         let input = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
             .iter()
@@ -61,10 +62,10 @@ impl Usage {
         }
     }
 
-    /// Réponse complète de `claude -p --output-format json` (vide si illisible).
-    pub fn from_claude_reply(stdout: &str) -> Self {
+    /// [`Usage::from_reply`] sur une réponse complète (vide si illisible).
+    pub fn from_reply_text(stdout: &str) -> Self {
         serde_json::from_str::<serde_json::Value>(stdout.trim())
-            .map(|v| Self::from_claude(&v))
+            .map(|v| Self::from_reply(&v))
             .unwrap_or_default()
     }
 }
@@ -80,9 +81,9 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub fn claude(model: &str) -> Self {
+    /// Appel à noter avec ce modèle ; l'assistant est posé par l'appel (`Oneshot::run`).
+    pub fn of_model(model: &str) -> Self {
         Turn {
-            executor: "claude".into(),
             model: Some(model.to_string()),
             ..Default::default()
         }
@@ -362,13 +363,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_claude_usage() {
+    fn reads_reply_usage() {
         let v = serde_json::json!({
             "total_cost_usd": 0.25, "num_turns": 4,
             "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 7}
         });
         assert_eq!(
-            Usage::from_claude(&v),
+            Usage::from_reply(&v),
             Usage {
                 cost_usd: Some(0.25),
                 input_tokens: Some(100),
@@ -376,7 +377,7 @@ mod tests {
                 num_turns: Some(4)
             }
         );
-        assert_eq!(Usage::from_claude_reply("pas du json"), Usage::default());
+        assert_eq!(Usage::from_reply_text("pas du json"), Usage::default());
     }
 
     #[test]
@@ -398,7 +399,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ideuh-turns-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let db = open_db(&root).unwrap();
-        let turn = Turn::claude("sonnet").graph(1, Some("t1"));
+        let turn = Turn::of_model("sonnet").graph(1, Some("t1"));
         let a = begin(&db, TurnKind::Agent, &turn).unwrap();
         let usage = Usage {
             cost_usd: Some(0.5),
@@ -410,7 +411,7 @@ mod tests {
         record(
             &root,
             TurnKind::Planner,
-            &Turn::claude("opus").graph(1, None),
+            &Turn::of_model("opus").graph(1, None),
             now_ms(),
             Outcome::Done,
             &Usage {
