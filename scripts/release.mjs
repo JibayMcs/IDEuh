@@ -21,13 +21,17 @@ const json = (path, edit) => {
 };
 json("package.json", (d) => (d.version = version));
 json("src-tauri/tauri.conf.json", (d) => (d.version = version));
-const cargo = readFileSync("src-tauri/Cargo.toml", "utf8");
-writeFileSync("src-tauri/Cargo.toml", cargo.replace(/^version = "[^"]+"/m, `version = "${version}"`));
+// Les crates de l'espace de travail ont toutes la version de l'application.
+const crates = ["src-tauri/Cargo.toml", "crates/ideuh-core/Cargo.toml"];
+for (const path of crates) {
+  const cargo = readFileSync(path, "utf8");
+  writeFileSync(path, cargo.replace(/^version = "[^"]+"/m, `version = "${version}"`));
+}
 // Met à jour Cargo.lock et package-lock.json avec la nouvelle version.
-run("cargo update --manifest-path src-tauri/Cargo.toml --package ideuh --offline --quiet");
+run("cargo update --workspace --offline --quiet");
 run("npm install --package-lock-only --ignore-scripts --silent");
 
-run("git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock");
+run(`git add package.json package-lock.json src-tauri/tauri.conf.json Cargo.lock ${crates.join(" ")}`);
 run(`git commit -q -m "Version ${version}"`);
 run(`git tag -a v${version} -m "IDEuh ${version}"`);
 console.log(`\nVersion ${version} prête. Publier : git push --follow-tags`);

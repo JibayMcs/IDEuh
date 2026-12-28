@@ -1,4 +1,4 @@
-// Journal des vérifications d'un nœud (src-tauri/src/gates.rs : live_mark) : la sortie des
+// Journal des vérifications d'un nœud (crates/ideuh-core/src/gates.rs : live_mark) : la sortie des
 // gates au fil de l'eau, entre des lignes de marqueurs (séparateur U+001E puis un objet JSON).
 import type { GateCause } from "./api";
 

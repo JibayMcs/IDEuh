@@ -1,0 +1,473 @@
+//! Débogueur : sessions DAP (Debug Adapter Protocol) avec les adaptateurs de la boîte à
+//! outils. Le backend ne fait que transporter les messages (encadrés par `Content-Length`,
+//! comme LSP) ; le protocole est mené par l'interface (src/lib/debug/).
+//!
+//! - CodeLLDB (Rust, C, C++) : processus dialoguant sur stdin / stdout.
+//! - js-debug (JavaScript / TypeScript) : serveur TCP local ; chaque session enfant
+//!   (`startDebugging`) ouvre une nouvelle connexion au même serveur.
+//! - netcoredbg (C# / .NET, y compris les jeux Godot en C#) : stdin / stdout.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::core::{Core, StreamSink, WorkspaceId};
+use crate::error::{Error, Result, blocking};
+use crate::framed::read_message;
+use crate::guard;
+use crate::platform::Slash;
+use crate::toolchain;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "data")]
+pub enum DapEvent {
+    /// Message DAP complet reçu de l'adaptateur.
+    Message(String),
+    /// Ligne écrite par l'adaptateur sur sa sortie d'erreur (journal).
+    Log(String),
+    Exit {
+        code: Option<i32>,
+    },
+}
+
+struct Session {
+    writer: Box<dyn Write + Send>,
+    /// Groupe de processus de l'adaptateur (absent pour une connexion enfant).
+    pgid: Option<i32>,
+    /// Port du serveur js-debug, pour les connexions enfants.
+    port: Option<u16>,
+    /// Connexion TCP, fermée à l'arrêt.
+    stream: Option<TcpStream>,
+}
+
+#[derive(Default, Clone)]
+pub struct DapManager {
+    next_id: Arc<AtomicU32>,
+    sessions: Arc<Mutex<HashMap<u32, Arc<Mutex<Session>>>>>,
+    owners: Arc<Mutex<HashMap<u32, WorkspaceId>>>,
+}
+
+fn kill_group(pgid: i32) {
+    // pgid > 0 garantit qu'on ne vise pas notre propre groupe.
+    if pgid > 0 {
+        crate::platform::stop_group(pgid as u32);
+    }
+}
+
+impl DapManager {
+    /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
+    pub fn own(&self, id: u32, label: &WorkspaceId) {
+        self.owners.lock().unwrap().insert(id, label.clone());
+    }
+
+    /// Arrête les processus lancés par un onglet.
+    pub fn kill_owned(&self, label: &WorkspaceId) {
+        let ids: Vec<u32> = {
+            let mut owners = self.owners.lock().unwrap();
+            let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
+            for id in &ids {
+                owners.remove(id);
+            }
+            ids
+        };
+        for id in ids {
+            self.kill_one(id);
+        }
+    }
+
+    fn kill_one(&self, id: u32) {
+        if let Some(s) = self.sessions.lock().unwrap().remove(&id)
+            && let Some(pgid) = s.lock().unwrap().pgid
+        {
+            kill_group(pgid);
+        }
+    }
+
+    pub fn kill_all(&self) {
+        for (_, s) in self.sessions.lock().unwrap().drain() {
+            if let Some(pgid) = s.lock().unwrap().pgid {
+                kill_group(pgid);
+            }
+        }
+    }
+
+    fn insert(&self, session: Session) -> u32 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.sessions.lock().unwrap().insert(id, Arc::new(Mutex::new(session)));
+        id
+    }
+
+    fn get(&self, id: u32) -> Result<Arc<Mutex<Session>>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::msg(format!("session de débogage {id} terminée")))
+    }
+}
+
+/// Relaie les messages lus vers l'interface, puis signale la fin.
+fn pump(
+    id: u32,
+    core: Core,
+    reader: impl Read + Send + 'static,
+    on_event: StreamSink<DapEvent>,
+    child: Option<std::process::Child>,
+) -> Result<()> {
+    std::thread::Builder::new().name(format!("dap-{id}")).spawn(move || {
+        let mut reader = BufReader::new(reader);
+        while let Some(message) = read_message(&mut reader) {
+            if on_event.send(DapEvent::Message(message)).is_err() {
+                break;
+            }
+        }
+        let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
+        core.dap.sessions.lock().unwrap().remove(&id);
+        let _ = on_event.send(DapEvent::Exit { code });
+    })?;
+    Ok(())
+}
+
+fn forward_logs(reader: impl Read + Send + 'static, on_event: StreamSink<DapEvent>) -> Result<()> {
+    std::thread::Builder::new().name("dap-log".into()).spawn(move || {
+        for line in BufReader::new(reader).lines().map_while(std::result::Result::ok) {
+            let _ = on_event.send(DapEvent::Log(line));
+        }
+    })?;
+    Ok(())
+}
+
+fn free_port() -> Result<u16> {
+    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port())
+}
+
+fn connect(port: u16, timeout: Duration) -> Result<TcpStream> {
+    let start = Instant::now();
+    loop {
+        match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+            Ok(s) => return Ok(s),
+            Err(_) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(Error::msg(format!("adaptateur de débogage injoignable : {e}"))),
+        }
+    }
+}
+
+/// Lance l'adaptateur d'un débogueur et ouvre une session, arrêtée avec la vue `owner`.
+pub fn start(
+    core: &Core,
+    root: &str,
+    adapter: &str,
+    on_event: StreamSink<DapEvent>,
+    owner: &WorkspaceId,
+) -> Result<u32> {
+    let id = launch(core, root, adapter, on_event)?;
+    core.dap.own(id, owner);
+    Ok(id)
+}
+
+fn launch(core: &Core, root: &str, adapter: &str, on_event: StreamSink<DapEvent>) -> Result<u32> {
+    let root = guard::check(core, root)?;
+    match adapter {
+        "codelldb" => {
+            let program = toolchain::installed_path("codelldb", toolchain::bin::CODELLDB)?;
+            let liblldb = toolchain::installed_path("codelldb", toolchain::bin::LIBLLDB)?;
+            let mut cmd = Command::new(program);
+            cmd.arg("--liblldb").arg(liblldb);
+            crate::process::child_env(&mut cmd);
+            spawn_stdio(cmd, "CodeLLDB", &root, on_event, core)
+        }
+        "netcoredbg" => {
+            let mut cmd = Command::new(toolchain::installed_path("netcoredbg", toolchain::bin::NETCOREDBG)?);
+            // PATH complet : le programme débogué (`dotnet x.dll`, Godot) en hérite.
+            cmd.arg("--interpreter=vscode")
+                .env("PATH", toolchain::server_path_env(&[]));
+            crate::process::child_env(&mut cmd);
+            spawn_stdio(cmd, "netcoredbg", &root, on_event, core)
+        }
+        "js-debug" => {
+            let node = toolchain::installed_path("node", toolchain::bin::NODE)?;
+            let server = toolchain::installed_path("js-debug", "src/dapDebugServer.js")?;
+            let port = free_port()?;
+            let mut cmd = Command::new(node);
+            cmd.arg(server)
+                .arg(port.to_string())
+                .arg("127.0.0.1")
+                .current_dir(&root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            crate::process::child_env(&mut cmd);
+            let mut child = crate::platform::process_group(&mut cmd)
+                .spawn()
+                .map_err(|e| Error::msg(format!("lancement de js-debug impossible : {e}")))?;
+            forward_logs(child.stdout.take().unwrap(), on_event.clone())?;
+            forward_logs(child.stderr.take().unwrap(), on_event.clone())?;
+            let pgid = child.id() as i32;
+            let stream = match connect(port, Duration::from_secs(10)) {
+                Ok(s) => s,
+                Err(e) => {
+                    kill_group(pgid);
+                    return Err(e);
+                }
+            };
+            let id = core.dap.insert(Session {
+                writer: Box::new(stream.try_clone()?),
+                pgid: Some(pgid),
+                port: Some(port),
+                stream: Some(stream.try_clone()?),
+            });
+            pump(id, core.clone(), stream, on_event, Some(child))?;
+            Ok(id)
+        }
+        other => Err(Error::msg(format!("débogueur inconnu : {other}"))),
+    }
+}
+
+/// Adaptateur dialoguant sur stdin / stdout, dans son propre groupe de processus (le
+/// programme débogué, son enfant, s'arrête avec lui).
+fn spawn_stdio(mut cmd: Command, name: &str, root: &Path, on_event: StreamSink<DapEvent>, core: &Core) -> Result<u32> {
+    cmd.current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = crate::platform::process_group(&mut cmd)
+        .spawn()
+        .map_err(|e| Error::msg(format!("lancement de {name} impossible : {e}")))?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    forward_logs(child.stderr.take().unwrap(), on_event.clone())?;
+    let id = core.dap.insert(Session {
+        writer: Box::new(stdin),
+        pgid: Some(child.id() as i32),
+        port: None,
+        stream: None,
+    });
+    pump(id, core.clone(), stdout, on_event, Some(child))?;
+    Ok(id)
+}
+
+/// Session enfant (js-debug `startDebugging`) : nouvelle connexion au serveur du parent.
+pub fn connect_child(core: &Core, parent: u32, on_event: StreamSink<DapEvent>, owner: &WorkspaceId) -> Result<u32> {
+    let port = core
+        .dap
+        .get(parent)?
+        .lock()
+        .unwrap()
+        .port
+        .ok_or_else(|| Error::msg("cet adaptateur n'accepte pas de session enfant"))?;
+    let stream = connect(port, Duration::from_secs(5))?;
+    let id = core.dap.insert(Session {
+        writer: Box::new(stream.try_clone()?),
+        pgid: None,
+        port: Some(port),
+        stream: Some(stream.try_clone()?),
+    });
+    pump(id, core.clone(), stream, on_event, None)?;
+    core.dap.own(id, owner);
+    Ok(id)
+}
+
+pub fn send(core: &Core, id: u32, message: &str) -> Result<()> {
+    let session = core.dap.get(id)?;
+    let mut s = session.lock().unwrap();
+    write!(s.writer, "Content-Length: {}\r\n\r\n", message.len())?;
+    s.writer.write_all(message.as_bytes())?;
+    s.writer.flush()?;
+    Ok(())
+}
+
+pub fn stop(core: &Core, id: u32) {
+    if let Some(s) = core.dap.sessions.lock().unwrap().remove(&id) {
+        let s = s.lock().unwrap();
+        if let Some(stream) = &s.stream {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(pgid) = s.pgid {
+            kill_group(pgid);
+        }
+    }
+}
+
+/// Node géré par IDEuh, pour les programmes JavaScript débogués : son dossier `bin`, et
+/// le PATH à leur donner (ce dossier d'abord).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEnv {
+    pub node_bin: String,
+    pub path: String,
+}
+
+pub fn debug_node_env() -> Result<NodeEnv> {
+    let bin = toolchain::installed_path("node", toolchain::bin::NODE_DIR)?;
+    let path = toolchain::server_path_env(std::slice::from_ref(&bin));
+    Ok(NodeEnv {
+        node_bin: bin.slash(),
+        path: path.slash(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Programmes Rust à déboguer
+// ---------------------------------------------------------------------------
+
+/// Exécutables produits par `cargo <args> --message-format=json` (ex. `build --bin x`,
+/// `test --no-run`), dans l'ordre de production.
+fn cargo_executables(output: &str) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact")
+        .filter_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .collect()
+}
+
+/// Compile pour le débogage et renvoie l'exécutable (le dernier produit).
+pub async fn debug_cargo_build(core: &Core, root: &str, cwd: &str, args: Vec<String>) -> Result<String> {
+    let root = guard::check(core, root)?;
+    let cwd = guard::check(core, root.join(cwd))?;
+    if args.first().is_some_and(|a| a.starts_with('-')) {
+        return Err(Error::msg("commande cargo invalide"));
+    }
+    blocking(move || {
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(&cwd)
+            .args(&args)
+            .arg("--message-format=json-render-diagnostics");
+        let out = crate::process::Run::new("cargo", Duration::from_secs(1800)).finish(cmd)?;
+        if !out.success {
+            let tail: Vec<&str> = out.stderr.trim().lines().rev().take(15).collect();
+            return Err(Error::msg(format!(
+                "compilation en échec :\n{}",
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            )));
+        }
+        cargo_executables(&out.stdout)
+            .pop()
+            .map(|p| p.slash())
+            .ok_or_else(|| Error::msg("aucun exécutable produit par cargo"))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Programmes .NET et Godot à déboguer
+// ---------------------------------------------------------------------------
+
+/// Assemblages produits par `dotnet build` : lignes `  Projet -> /chemin/Projet.dll`.
+fn dotnet_outputs(output: &str) -> Vec<DotnetOutput> {
+    output
+        .lines()
+        .filter_map(|l| l.trim().split_once(" -> "))
+        .filter(|(project, path)| !project.contains(' ') && path.ends_with(".dll"))
+        .map(|(project, path)| DotnetOutput {
+            project: project.into(),
+            path: path.trim().into(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DotnetOutput {
+    pub project: String,
+    pub path: String,
+}
+
+/// Compile avec `dotnet build <args>` avant le débogage ; renvoie les assemblages produits.
+pub async fn debug_dotnet_build(core: &Core, root: &str, cwd: &str, args: Vec<String>) -> Result<Vec<DotnetOutput>> {
+    let root = guard::check(core, root)?;
+    let cwd = guard::check(core, root.join(cwd))?;
+    if args.first().map(String::as_str) != Some("build") {
+        return Err(Error::msg("commande dotnet invalide"));
+    }
+    blocking(move || {
+        let dotnet = toolchain::find_system("dotnet").unwrap_or_else(|| PathBuf::from("dotnet"));
+        let mut cmd = Command::new(dotnet);
+        cmd.current_dir(&cwd)
+            .args(&args)
+            .arg("--nologo")
+            // Sortie en anglais : les lignes `Projet -> chemin` sont lues plus bas.
+            .env("DOTNET_CLI_UI_LANGUAGE", "en")
+            .env("PATH", toolchain::server_path_env(&[]));
+        let out = crate::process::Run::new("dotnet build", Duration::from_secs(1800)).finish(cmd)?;
+        if !out.success {
+            // MSBuild écrit ses erreurs sur la sortie standard.
+            let errors: Vec<&str> = out
+                .stdout
+                .lines()
+                .chain(out.stderr.lines())
+                .filter(|l| l.contains(": error "))
+                .take(15)
+                .collect();
+            return Err(Error::msg(format!("compilation en échec :\n{}", errors.join("\n"))));
+        }
+        Ok(dotnet_outputs(&out.stdout))
+    })
+    .await
+}
+
+/// Chemin absolu d'un programme à lancer sous le débogueur (`godot`…) : relatif au dossier
+/// de la configuration, ou cherché dans le PATH et les dossiers d'outils de l'utilisateur
+/// (un alias du shell n'existe pas hors du terminal).
+pub fn debug_find_program(core: &Core, root: &str, cwd: &str, name: &str) -> Result<String> {
+    let root = guard::check(core, root)?;
+    let found = if name.contains('/') {
+        guard::check(core, root.join(cwd).join(name))
+            .ok()
+            .filter(|p| p.is_file())
+    } else {
+        toolchain::find_system(name)
+    };
+    found
+        .map(|p| p.slash())
+        .ok_or_else(|| Error::msg(format!("{name} introuvable (ni dans le PATH ni dans ~/.local/bin)")))
+}
+
+/// Fichiers sources de la pile d'appels présents sur le disque (ceux d'une bibliothèque
+/// compilée ailleurs, comme le glue C# de Godot, n'y sont pas).
+pub fn debug_paths_exist(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|p| Path::new(p).is_file()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_cargo_executables() {
+        let out = r#"{"reason":"compiler-artifact","target":{"kind":["lib"]},"executable":null}
+{"reason":"build-script-executed"}
+{"reason":"compiler-artifact","target":{"kind":["bin"]},"executable":"/p/target/debug/outil"}
+{"reason":"build-finished","success":true}"#;
+        assert_eq!(cargo_executables(out), [PathBuf::from("/p/target/debug/outil")]);
+    }
+
+    #[test]
+    fn finds_dotnet_outputs() {
+        let out = "  Determining projects to restore...
+  Aera.Domain -> /p/src/Aera.Domain/bin/Debug/net8.0/Aera.Domain.dll
+  Aera -> /p/.godot/mono/temp/bin/Debug/Aera.dll
+  outil -> /p/outil/bin/Debug/net8.0/outil
+Build succeeded.";
+        assert_eq!(
+            dotnet_outputs(out),
+            [
+                DotnetOutput {
+                    project: "Aera.Domain".into(),
+                    path: "/p/src/Aera.Domain/bin/Debug/net8.0/Aera.Domain.dll".into()
+                },
+                DotnetOutput {
+                    project: "Aera".into(),
+                    path: "/p/.godot/mono/temp/bin/Debug/Aera.dll".into()
+                },
+            ]
+        );
+    }
+}

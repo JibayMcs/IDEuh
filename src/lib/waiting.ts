@@ -1,4 +1,4 @@
-// Attentes de ressources annoncées par le backend (src-tauri/src/resources.rs : Wait::message),
+// Attentes de ressources annoncées par le backend (crates/ideuh-core/src/resources.rs : Wait::message),
 // écrites en français dans l'activité et le message d'un nœud : traduites ici à l'affichage.
 import { t } from "./i18n";
 

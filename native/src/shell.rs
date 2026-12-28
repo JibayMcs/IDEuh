@@ -26,6 +26,16 @@ pub struct Pane {
     pub focus: FocusHandle,
 }
 
+/// Volet affiché à l'ouverture (mesure de la mémoire d'un volet seul) : `--pane=graphe`.
+pub const PANE_OPTION: &str = "--pane=";
+
+/// Numéro du volet nommé, si le nom existe.
+pub fn pane_index(name: &str) -> Option<usize> {
+    ["editeur", "terminal", "graphe"]
+        .iter()
+        .position(|&pane| pane == name)
+}
+
 pub struct Shell {
     panes: [(&'static str, Pane); 3],
     active: usize,
@@ -40,11 +50,14 @@ impl Shell {
         ];
         // `--term-cmd` et `--bench-terminal` ouvrent directement le terminal, `--bench-graph`
         // le graphe.
-        let active = if graph::requested() {
+        let chosen = std::env::args()
+            .skip(1)
+            .find_map(|arg| arg.strip_prefix(PANE_OPTION).and_then(pane_index));
+        let active = chosen.unwrap_or(if graph::requested() {
             2
         } else {
             usize::from(terminal::requested())
-        };
+        });
         panes[active].1.focus.focus(window, cx);
         Self { panes, active }
     }

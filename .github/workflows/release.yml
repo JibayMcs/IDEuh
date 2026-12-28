@@ -47,7 +47,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
           key: release
 
       - name: Construction de l'AppImage
@@ -61,14 +60,14 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Clé d'accès au serveur de mises à jour (ideuh.jibaymcs.fr), compilée dans
-          # l'application (src-tauri/src/updater.rs).
+          # l'application (crates/ideuh-core/src/updater.rs).
           IDEUH_UPDATE_KEY: ${{ secrets.IDEUH_UPDATE_KEY }}
         run: npx tauri build --bundles appimage
 
       - name: Fichiers de la release
         id: files
         run: |
-          SRC=$(ls src-tauri/target/release/bundle/appimage/*.AppImage)
+          SRC=$(ls target/release/bundle/appimage/*.AppImage)
           mkdir -p release
           OUT="release/IDEuh-${{ steps.version.outputs.version }}-x86_64.AppImage"
           cp "$SRC" "$OUT"
@@ -127,7 +126,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
           key: release
 
       - name: Construction de l'installateur
@@ -143,7 +141,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          SRC=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe)
+          SRC=$(ls target/release/bundle/nsis/*-setup.exe)
           OUT="release/IDEuh-${{ steps.version.outputs.version }}-x64-setup.exe"
           cp "$SRC" "$OUT"
           # Signature (même contenu, nom suivi) : sans elle, le serveur ne propose pas la version.

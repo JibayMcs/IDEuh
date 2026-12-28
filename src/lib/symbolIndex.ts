@@ -1,5 +1,5 @@
 /* @refresh reload */
-// Index de projet (backend : src-tauri/src/index/) : état de l'indexation, et relais des
+// Index de projet (backend : crates/ideuh-core/src/index/) : état de l'indexation, et relais des
 // serveurs de langage dans l'éditeur. Quand aucun serveur ne répond pour un langage,
 // « aller à la définition » (F12, Ctrl+clic) et le plan du fichier (Ctrl+Maj+O, fil
 // d'Ariane) s'appuient sur l'index ; sinon, seuls les serveurs répondent (pas de doublons).

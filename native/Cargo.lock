@@ -2887,6 +2887,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "image",
+ "libc",
  "portable-pty",
  "serde",
  "serde_json",

@@ -14,99 +14,25 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Toute la logique : ici, seulement l'adaptateur et les commandes.
+ideuh-core = { path = "../crates/ideuh-core" }
 tauri = { version = "2", features = ["protocol-asset", "unstable"] }
-serde = { version = "1", features = ["derive", "rc"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
-# Presse-papiers riche (fichiers, images) : voir clipboard.rs.
-arboard = { version = "3.6", features = ["wayland-data-control"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 tauri-plugin-notification = "2"
-# Mises à jour (updater.rs), servies par ideuh.jibaymcs.fr.
+# Installation des mises à jour (commands/updater.rs), servies par ideuh.jibaymcs.fr.
 tauri-plugin-updater = "2"
-portable-pty = "0.9.0"
-notify = "8.2.0"
-uuid = { version = "1.27.0", features = ["v4"] }
-chrono = { version = "0.4.45", features = ["serde"] }
-dirs = "7.0.0"
-thiserror = "2.0.21"
-git2 = { version = "0.21.0", default-features = false }
-toml = "1.1.6"
-trash = "5.2.9"
-ignore = "0.4.33"
-globset = "0.4.20"
-flate2 = "1.1.10"
-tar = "0.4.46"
-sha2 = "0.11.0"
-base64 = "0.22"
-hex = "0.4.3"
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
-reqwest = { version = "0.13.5", features = ["blocking"] }
-libc = "0.2.190"
-shell-words = "1"
-regex = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
-# Index de projet : grammaires tree-sitter et leurs requêtes « tags ».
-tree-sitter = "0.27"
-tree-sitter-tags = "0.27"
-tree-sitter-rust = "0.24"
-tree-sitter-javascript = "0.25"
-tree-sitter-typescript = "0.23"
-tree-sitter-python = "0.25"
-tree-sitter-go = "0.25"
-tree-sitter-java = "0.23"
-tree-sitter-c-sharp = "0.23"
-tree-sitter-php = "0.24"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-ruby = "0.23"
-tree-sitter-gdscript = "6"
-tree-sitter-kotlin-ng = "1"
 tauri-plugin-single-instance = "2"
-
-# Windows : socket Unix (AF_UNIX) des hooks et du MCP, processus et ressources de la machine
-# (ce que Linux donne par `/proc`). Voir platform.rs.
-[target.'cfg(windows)'.dependencies]
-uds_windows = "1"
-dunce = "1"
-sysinfo = { version = "0.37", default-features = false, features = ["system"] }
-# Job Objects : l'arbre des gates est arrêté d'un bloc, sans viser un PID (platform.rs).
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_IO",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
 
 # Linux : couche GTK où les pages web natives sont posées à position absolue (browser.rs) ;
 # même version que celle de Tauri (tauri-runtime-wry, wry).
-[dev-dependencies]
-# Tests du contrat des mises à jour (updater.rs) : vérification minisign comme le plugin, et clé
-# de test (signature de test). Versions déjà dans Cargo.lock.
-minisign-verify = "0.3"
-ring = "0.17"
-
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 # Activation de la fenêtre sous X11 avec l'heure du serveur (focus.rs).
 gdkx11 = "0.18"
 
-# Développement : informations de débogage réduites (sans elles pour les dépendances, lignes
-# seulement pour IDEuh, assez pour des traces lisibles). Le dossier target/ passe d'environ
-# 25 Go à quelques Go, et l'édition de liens est plus rapide.
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
-debug = false
-
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-panic = "abort"
-strip = true
+[dev-dependencies]
+# Sockets des tests du relais des hooks (tests/hooks_contract.rs).
+uuid = { version = "1.27.0", features = ["v4"] }

@@ -204,6 +204,12 @@ fn keystroke(character: char) -> Keystroke {
 /// La mesure ne l'enregistre jamais.
 fn generate() -> anyhow::Result<PathBuf> {
     let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/src");
+    anyhow::ensure!(
+        sources.is_dir(),
+        "banc de frappe : le dossier {} est absent (le banc lit les sources de src-tauri, \
+         relancer depuis un dépôt complet)",
+        sources.display()
+    );
     let mut lines = Vec::with_capacity(LINES);
     for path in super::file::list(&sources) {
         if path.extension().is_some_and(|extension| extension == "rs") {

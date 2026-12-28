@@ -15,6 +15,7 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Config;
+use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use anyhow::{Context as _, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -22,7 +23,25 @@ use smol::channel::{Receiver, Sender};
 
 use super::colors;
 
+/// Historique, comme le réglage par défaut de la version Tauri.
 const SCROLLBACK: usize = 10_000;
+/// Plafond en octets des cellules de l'historique. Chaque ligne occupe toute la largeur de la
+/// grille, même vide : sans ce plafond, une fenêtre large multiplie la mémoire du terminal.
+const SCROLLBACK_BYTES: usize = 32 * 1024 * 1024;
+
+/// Nombre de lignes d'historique gardées pour une grille de `columns` colonnes. Les rares
+/// cellules à contenu annexe (accents combinants, liens) ne sont pas comptées.
+fn scrollback_lines(columns: u16) -> usize {
+    let line = usize::from(columns.max(1)) * size_of::<Cell>();
+    (SCROLLBACK_BYTES / line).min(SCROLLBACK)
+}
+
+fn config(columns: u16) -> Config {
+    Config {
+        scrolling_history: scrollback_lines(columns),
+        ..Config::default()
+    }
+}
 
 /// Ce que la session signale à l'interface.
 pub enum Msg {
@@ -170,12 +189,8 @@ impl Session {
             size: shared_size.clone(),
             bytes_read: bytes_read.clone(),
         };
-        let config = Config {
-            scrolling_history: SCROLLBACK,
-            ..Config::default()
-        };
         let emulator = Arc::new(FairMutex::new(Emulator {
-            term: Term::new(config, &size, listener),
+            term: Term::new(config(size.columns), &size, listener),
             parser: Processor::new(),
         }));
         let dirty = Arc::new(AtomicBool::new(false));
@@ -257,7 +272,19 @@ impl Session {
             }
             *current = size;
         }
-        self.emulator.lock().term.resize(size);
+        {
+            let mut emulator = self.emulator.lock();
+            // Le plafond est posé avant l'élargissement et après le rétrécissement : la grille
+            // ne dépasse ainsi jamais le budget, et un rétrécissement ne perd rien.
+            let widening = usize::from(size.columns) > emulator.term.columns();
+            if widening {
+                emulator.term.set_options(config(size.columns));
+            }
+            emulator.term.resize(size);
+            if !widening {
+                emulator.term.set_options(config(size.columns));
+            }
+        }
         // Échoue seulement si le programme est déjà parti.
         let _ = self.master.resize(size.pty());
     }

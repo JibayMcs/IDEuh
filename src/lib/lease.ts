@@ -1,5 +1,5 @@
 /* @refresh reload */
-// Bail du projet (src-tauri/src/lease.rs) : quand une autre instance le tient, l'orchestrateur
+// Bail du projet (crates/ideuh-core/src/lease.rs) : quand une autre instance le tient, l'orchestrateur
 // est en lecture seule ici (bandeau et actions désactivées).
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { api, type LeaseHolder } from "./api";

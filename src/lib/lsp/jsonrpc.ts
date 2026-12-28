@@ -1,4 +1,4 @@
-// JSON-RPC 2.0 sur le relais Tauri (src-tauri/src/lsp.rs) : requêtes avec réponse,
+// JSON-RPC 2.0 sur le relais Tauri (crates/ideuh-core/src/lsp.rs) : requêtes avec réponse,
 // notifications, et requêtes venant du serveur.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";

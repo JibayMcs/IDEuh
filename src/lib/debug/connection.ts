@@ -1,6 +1,6 @@
 // Connexion à un adaptateur de débogage (protocole DAP) : requêtes numérotées et leurs
 // réponses, événements, requêtes inverses de l'adaptateur (runInTerminal, startDebugging…).
-// Le transport (processus, socket) est assuré par le backend (src-tauri/src/dap.rs).
+// Le transport (processus, socket) est assuré par le backend (crates/ideuh-core/src/dap.rs).
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 type DapEvent =

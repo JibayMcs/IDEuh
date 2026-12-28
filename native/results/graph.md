@@ -31,7 +31,7 @@ fixe : le graphe est le même à chaque lancement. Les 270 PNG de 1024x768 sont 
 
 - Un seul élément `canvas` peint à la main : pas d'élément par carte.
 - Les cartes, liens et vignettes hors du volet ne sont pas envoyés à gpui.
-- Chaque PNG est décodé et réduit en 192x144 **une seule fois**, sur les fils de fond ; la
+- Chaque PNG est décodé et réduit en 192x144 **une seule fois**, sur 4 fils de fond ; la
   vignette reste en cache mémoire et dans l'atlas de textures de gpui. Rien n'est redimensionné
   pendant l'affichage, c'est le GPU qui met à l'échelle. L'image source n'est pas conservée.
 - Les images ne sont chargées qu'à la première ouverture de l'onglet : rien au démarrage.
@@ -64,8 +64,9 @@ En millisecondes, médiane / p95 / max ; les fourchettes couvrent les trois pass
 - « Intervalle » est le temps d'une image à la suivante, tout compris, plafonné par l'écran.
   « Peinture » est le seul temps processeur du canevas (culling, mise en forme, ordres de
   peinture), sans le tri de la scène ni le GPU.
-- Chargement des 270 vignettes : environ 110 ms, que les PNG soient à écrire ou déjà là (32 fils
-  d'exécution ; une machine plus modeste mettra plus longtemps, sans bloquer l'interface).
+- Chargement des 270 vignettes déjà écrites : environ 270 ms sur 4 fils, sans bloquer l'interface.
+  La campagne de J1 donnait 110 ms sur 32 fils ; les fils sont bornés depuis pour la mémoire
+  (PROTO.md, « Budget mémoire J2 »). Le premier lancement, qui écrit les PNG, est plus long.
 - Peinture de la première image mesurée, avec l'envoi de textures restant : 11 à 19 ms. C'est la
   seule valeur relevée au-dessus de 16 ms, une fois, à l'ouverture.
 

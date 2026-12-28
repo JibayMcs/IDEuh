@@ -164,10 +164,13 @@ valeur à 60 s ; celle à 5 s est donnée en plus.
 | Tauri, projet ouvert, un terminal (ouvert d'office)                             | 412 (664) | 396 (648) | référence           |
 | Natif, au repos (volet Éditeur, aucun fichier)                                  | 158 (214) | 161 (216) | 41 %                |
 | Natif, volet Terminal avec un shell (contenu le plus proche)                    | 161 (219) | 161 (219) | 41 %                |
-| Natif, les trois volets chargés (10 000 lignes, graphe de 200 nœuds, terminal)¹ | 407 (466) | 410 (468) | **103 %**           |
+| Natif, les trois volets chargés (10 000 lignes, graphe de 200 nœuds, terminal)¹ | 407 (466) | 410 (468) | non comparable²     |
 | Seuil : la moitié de Tauri                                                      | 206       | 198       | 50 %                |
 
 ¹ Chaque volet est affiché une fois, puis retour à l'éditeur. De 386 à 410 Mio selon les passes.
+
+² Tauri n'a été mesurée qu'avec un seul terminal, sans fichier ni graphe : le rapport brut (410 contre
+396 Mio) oppose deux contenus différents et ne vaut ni comme gain ni comme perte.
 
 Détail Tauri à 60 s : vue web 246 Mio, processus `ideuh` 131 Mio, réseau WebKit 16 Mio, shell 3 Mio.
 
@@ -204,46 +207,48 @@ La première peinture du graphe a pris 16,7 ms (une fois, à l'ouverture du vole
 
 ### Verdict par seuil
 
-| Critère                    | Verdict                                                               | Raison                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Mémoire au repos           | **Non atteint à contenu équivalent** : atteint seulement sans contenu | 161 Mio (160,5 en médiane) contre un plafond de 198, sans projet, fichier, Git, SQLite ni LSP. Avec les trois volets chargés, 409,5 Mio contre 396,3 pour Tauri (103 %)                                                                                                                                                                                                                                                                                                  |
-| Démarrage (500 ms au plus) | **Atteint**                                                           | 253 ms ; premier lancement à cache vide non compté par le protocole                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Frappe (sous 16 ms)        | **Mesure partielle, borne inférieure**                                | p95 7,2 ms, maximum 9,6 ms, à 240 Hz. Le trajet clavier vers l'application et la présentation à l'écran ne sont pas comptés : la latence réelle est au moins égale à ces valeurs. Le seuil n'est pas tranché ; à refaire à l'écran et à 60 Hz                                                                                                                                                                                                                            |
-| Graphe à 60 images/s       | **Atteint sur ce poste, sous réserve**                                | Grandeur qui fait foi : le temps de peinture du canevas (médiane 1,2 ms, p95 2,7 ms, maximum 9,4 ms), seule grandeur non plafonnée par l'écran. L'intervalle entre images (p95 8,3 ms, maximum 12,4 ms en zoom, pire cas) est plafonné par l'écran : à 60 Hz il ne descend pas sous 16,7 ms et ne prouve donc rien contre le seuil. Images factices en aplats, GPU non compté, mémoire du banc non relevée selon le protocole (pic de 450 à 480 Mio, `results/graph.md`) |
-| Accents et IME             | **Non mesurable ici**                                                 | Demande un clavier réel et un moteur IME. Sous Xvfb, touches mortes et AltGr passent (`results/editor.md`) ; Compose et préédition jamais essayés                                                                                                                                                                                                                                                                                                                        |
-| Claude Code utilisable     | **Non mesurable ici** (essais partiels)                               | Sous Xvfb : couleurs, saisie accentuée, collage encadré et redimensionnement corrects (`results/terminal.md`). Souris et vraie conversation à faire                                                                                                                                                                                                                                                                                                                      |
+| Critère                    | Verdict                                                                                      | Raison                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Mémoire au repos           | **NON TRANCHÉ : comparaison à contenu équivalent non faite**. Atteint seulement sans contenu | 161 Mio (160,5 en médiane) contre un plafond de 198, sans projet, fichier, Git, SQLite ni LSP. Avec les trois volets chargés, 409,5 Mio, sans mesure de Tauri à mettre en face : ses 396,3 Mio sont relevés avec un seul terminal, sans fichier ni graphe                                                                                                                                                                                                                |
+| Démarrage (500 ms au plus) | **Atteint**                                                                                  | 253 ms ; premier lancement à cache vide non compté par le protocole                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Frappe (sous 16 ms)        | **Mesure partielle, borne inférieure**                                                       | p95 7,2 ms, maximum 9,6 ms, à 240 Hz. Le trajet clavier vers l'application et la présentation à l'écran ne sont pas comptés : la latence réelle est au moins égale à ces valeurs. Le seuil n'est pas tranché ; à refaire à l'écran et à 60 Hz                                                                                                                                                                                                                            |
+| Graphe à 60 images/s       | **Atteint sur ce poste, sous réserve**                                                       | Grandeur qui fait foi : le temps de peinture du canevas (médiane 1,2 ms, p95 2,7 ms, maximum 9,4 ms), seule grandeur non plafonnée par l'écran. L'intervalle entre images (p95 8,3 ms, maximum 12,4 ms en zoom, pire cas) est plafonné par l'écran : à 60 Hz il ne descend pas sous 16,7 ms et ne prouve donc rien contre le seuil. Images factices en aplats, GPU non compté, mémoire du banc non relevée selon le protocole (pic de 450 à 480 Mio, `results/graph.md`) |
+| Accents et IME             | **Non mesurable ici**                                                                        | Demande un clavier réel et un moteur IME. Sous Xvfb, touches mortes et AltGr passent (`results/editor.md`) ; Compose et préédition jamais essayés                                                                                                                                                                                                                                                                                                                        |
+| Claude Code utilisable     | **Non mesurable ici** (essais partiels)                                                      | Sous Xvfb : couleurs, saisie accentuée, collage encadré et redimensionnement corrects (`results/terminal.md`). Souris et vraie conversation à faire                                                                                                                                                                                                                                                                                                                      |
 
 La fluidité « défilement et zoom » est mesurée avec une caméra pilotée par le banc, pas à la main.
 
 ### Critères éliminatoires
 
-| Critère                                     | Constat                                                                                                                                                                                                                        |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Accents ou IME inutilisables                | Rien de tel constaté, **non tranché**                                                                                                                                                                                          |
-| Claude Code mal rendu                       | Rien de tel constaté, à confirmer à la main                                                                                                                                                                                    |
-| Une plateforme cible ne fonctionne pas      | **Non tranché** : Linux X11 fonctionne ; Wayland jamais lancé ; Windows jamais exécuté (seul `cargo check` GNU a réussi, et le job `native` de la CI n'a pas encore tourné)                                                    |
-| Aucun gain en mémoire, démarrage ou latence | Écarté : gain en démarrage (premier contenu environ 2,9 fois plus tôt) et gain en mémoire au repos sans contenu (-236 Mio, -59 %). Avec les trois volets chargés, aucun gain en mémoire (103 % de Tauri). Latence non comparée |
+| Critère                                     | Constat                                                                                                                                                                                                                                                   |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Accents ou IME inutilisables                | Rien de tel constaté, **non tranché**                                                                                                                                                                                                                     |
+| Claude Code mal rendu                       | Rien de tel constaté, à confirmer à la main                                                                                                                                                                                                               |
+| Une plateforme cible ne fonctionne pas      | **Non tranché** : Linux X11 fonctionne ; Wayland jamais lancé ; Windows jamais exécuté (seul `cargo check` GNU a réussi, et le job `native` de la CI n'a pas encore tourné)                                                                               |
+| Aucun gain en mémoire, démarrage ou latence | Écarté : gain en démarrage (premier contenu environ 2,9 fois plus tôt) et gain en mémoire au repos sans contenu (-236 Mio, -59 %). Avec les trois volets chargés, gain en mémoire non tranché (Tauri mesurée avec un seul terminal). Latence non comparée |
 
 ### Recommandation
 
 **Continuer avec gpui vers J2, sans engager la migration avant les essais humains ci-dessous, et
 sous condition sur la mémoire.** Aucun point éliminatoire n'est constaté. Sur les seuils chiffrés :
-le démarrage est atteint, le graphe l'est sur ce poste, la frappe n'a qu'une mesure partielle
-(borne inférieure), et la mémoire n'est pas atteinte à contenu chargé (409,5 Mio contre 198 de
-plafond, soit 103 % de Tauri). Le gain du prototype en mémoire ne vaut donc que sans contenu. La
-recommandation tient parce que le démarrage est nettement meilleur et qu'aucun critère éliminatoire
-n'est franchi ; elle ne tient pas comme « les seuils sont atteints ». Premier chantier de J2 : un
-budget mémoire chiffré, à contenu équivalent, avant toute décision de migration.
+le démarrage est atteint, le graphe l'est sur ce poste, la frappe n'a qu'une mesure partielle (borne
+inférieure), et la mémoire à contenu chargé est **NON TRANCHÉ : comparaison à contenu équivalent non
+faite** (409,5 Mio avec les trois volets, alors que Tauri n'a été mesurée qu'avec un seul terminal).
+Le gain du prototype en mémoire n'est donc établi que sans contenu. La recommandation tient parce
+que le démarrage est nettement meilleur et qu'aucun critère éliminatoire n'est franchi ; elle ne
+tient pas comme « les seuils sont atteints ». Premier chantier de J2 : un budget mémoire chiffré, à
+contenu équivalent, avant toute décision de migration.
 
 Trois réserves pèsent sur cette recommandation :
 
-1. **La mémoire est le point faible, et le seuil n'est pas atteint à contenu chargé.** Le prototype
-   n'a ni Git, ni SQLite, ni client LSP, ni surveillance des fichiers, et il n'affiche qu'un volet à
-   la fois. Le seul scénario où les trois volets sont chargés (`results/measures.json`,
-   `trois_volets`) donne 409,5 Mio, soit 103 % de Tauri (396,3). Une fois les trois volets visités,
-   environ 250 Mio s'ajoutent à la mémoire au repos (161 Mio), dont 60 Mio de mémoire graphique, et
-   ne sont pas rendus. Ce qui pèse, d'après les chiffres du banc et des calculs (rien n'est isolé
-   par une mesure) :
+1. **La mémoire est le point faible. À contenu chargé, NON TRANCHÉ : comparaison à contenu
+   équivalent non faite.** Le prototype n'a ni Git, ni SQLite, ni client LSP, ni surveillance des
+   fichiers, et il n'affiche qu'un volet à la fois. Le seul scénario où les trois volets sont
+   chargés (`results/measures.json`, `trois_volets`) donne 409,5 Mio. Les 396,3 Mio de Tauri sont
+   relevés avec un seul terminal, sans fichier ni graphe : ils ne disent rien de ce scénario. Une
+   fois les trois volets visités, environ 250 Mio s'ajoutent à la mémoire au repos (161 Mio), dont
+   60 Mio de mémoire graphique, et ne sont pas rendus. Ce qui pèse, d'après les chiffres du banc et
+   des calculs (rien n'est isolé par une mesure) :
    - les vignettes : 270 vignettes de 192x144 en BGRA, soit 110 592 octets chacune, environ 29 Mio
      en mémoire vive, et autant dans l'atlas de textures de gpui ;
    - le décodage : chaque PNG source (1024x768, 3 Mio en RGBA) est décodé puis réduit ; avec jusqu'à
@@ -299,3 +304,192 @@ n'est retirée pour la mesure, et certaines servent aussi à l'usage courant. Se
 | `--bench-graph`                      | `graph.rs`, `graph/bench.rs`           | Banc du graphe (six phases, environ 16 s), puis arrêt                        |
 
 Aucune de ces options n'est protégée par un attribut `cfg` : il n'existe pas de build sans elles.
+
+## Budget mémoire J2
+
+Première réserve du verdict de J1 : environ 250 Mio s'ajoutaient une fois les trois volets visités.
+Les seuils de J1 ci-dessus restent tels quels. Pour le critère J1 (au plus la moitié de la mémoire
+de la version Tauri) à contenu chargé, le verdict est le même en J1 et en J2 : **NON TRANCHÉ :
+comparaison à contenu équivalent non faite.** En J1, Tauri a été mesurée avec un seul terminal, sans
+fichier ni graphe ; en J2, les contenus des deux côtés diffèrent encore. Le budget J2 ci-dessous est
+**a posteriori et indicatif** : il ne donne lieu à aucun verdict.
+
+### Attribution
+
+Un volet à la fois, avec `scripts/attribution.py` : PSS de l'arbre, médiane de 5 passes après une
+passe non comptée, relevé à 10 s, pic relevé en continu et mémoire ventilée d'après
+`/proc/<pid>/smaps`. Entre parenthèses, l'écart avec le repos de la même campagne.
+
+| Volet chargé seul                     | Avant, pic | Avant, stable | Après, pic | Après, stable |
+| ------------------------------------- | ---------- | ------------- | ---------- | ------------- |
+| Repos (éditeur sans fichier)          | 173        | 173           | 150        | 150           |
+| Éditeur, 10 000 lignes                | 189        | 186 (+12)     | 164        | 164 (+14)     |
+| Terminal, shell seul                  | 173        | 173 (0)       | 149        | 145 (-5)      |
+| Terminal, historique rempli           | 212        | 188 (+15)     | 174        | 174 (+23)     |
+| Graphe, 200 nœuds et 270 vignettes    | 400        | 395 (+221)    | 194        | 181 (+30)     |
+| Les trois volets (historique compris) | 427        | 426 (+253)    | 235        | 234 (+84)     |
+
+Le repos baisse de 23 Mio d'une campagne à l'autre sans que le code y soit pour quelque chose : la
+part des bibliothèques NVIDIA (78 à 101 Mio) est un PSS partagé, qui dépend des autres programmes
+ouverts sur la machine. **Seuls les écarts et les relevés d'une même campagne se comparent.** Le
+tas et la mémoire anonyme, propres au processus, sont stables : 29 Mio au repos. Sur cette seule
+part (le tableau donne l'écart du PSS total), l'écart du graphe est de +230 Mio avant (+221 en PSS
+total) et +35 après (+30) ; celui des trois volets de +252 avant (+253) et +83 après (+84).
+
+Suspects de J1, isolés avec des réglages de diagnostic temporaires (retirés du code ensuite) :
+
+| Suspect                      | Verdict                  | Mesure                                                                                                                                                                                                                                                                 |
+| ---------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Décodage des PNG sur 32 fils | **Confirmé, principal**  | Graphe sans vignettes : 172 Mio, soit le repos. Vignettes décodées mais jamais envoyées au GPU : 372. Sur ces 200 Mio, les pixels gardés n'en font que 28,5 : le reste est retenu par les arènes de glibc. Avec `glibc.malloc.arena_max=2`, sans toucher au code : 326 |
+| Vignettes en double          | **Confirmé, secondaire** | Copie en mémoire vive : 270 x 110 592 octets, 28,5 Mio. Envoi au GPU : +23 Mio de PSS (395 contre 372) et +80 Mio de mémoire graphique (`nvidia-smi`, 116 contre 36)                                                                                                   |
+| Taille de l'atlas            | Établie par calcul       | Textures BGRA de 1024x1024, 35 vignettes chacune : 8 textures, 32 Mio. gpui ne l'expose pas ; la mesure indirecte est l'écart ci-dessus                                                                                                                                |
+| Historique du terminal       | **Confirmé, modeste**    | +37 à +41 Mio de tas avec 10 000 lignes pleine largeur (24 octets par cellule, lignes vides comprises)                                                                                                                                                                 |
+| Polices système              | **Écarté**               | 1,2 à 1,5 Mio de fichiers de polices dans tous les scénarios                                                                                                                                                                                                           |
+| Fichier de 10 000 lignes     | Faible                   | +12 à +14 Mio : non réduit                                                                                                                                                                                                                                             |
+
+### Réductions
+
+- **Décodage** (`src/graph/thumbs.rs`) : 4 fils au lieu d'un par cœur, un tampon source réutilisé
+  par fil, plus de copie intermédiaire en RGBA.
+- **Rendre la mémoire** : `malloc_trim` une fois toutes les vignettes chargées (Linux avec glibc ;
+  sans effet ailleurs, non mesuré sous Windows).
+- **Historique du terminal** (`src/terminal/session.rs`) : 10 000 lignes, comme la version Tauri,
+  et au plus 32 Mio de cellules. Au-delà de 139 colonnes, le nombre de lignes baisse (3 495 à 400
+  colonnes, au lieu de 96 Mio de cellules). À la largeur de la mesure, le gain est dans le bruit.
+
+Part de chaque réduction, graphe seul (campagne « après ») :
+
+| Décodage                                 | Stable | Pic | Chargement des 270 vignettes |
+| ---------------------------------------- | ------ | --- | ---------------------------- |
+| 32 fils, tampons réutilisés, sans `trim` | 279    | 279 | non relevé                   |
+| 32 fils, avec `trim`                     | 195    | 260 | 75 ms (67 à 90)              |
+| 8 fils, avec `trim`                      | 187    | 208 | 150 ms (141 à 189)           |
+| **4 fils, avec `trim` (retenu)**         | 181    | 194 | 270 ms (235 à 274)           |
+| 4 fils, sans `trim`                      | 196    | 196 | non relevé                   |
+| 1 fil, avec `trim`                       | 180    | 183 | 900 ms (870 à 1 600)         |
+
+Le prix : les vignettes apparaissent en 270 ms au lieu de 75 ms, hors du fil d'interface, au premier
+affichage du graphe.
+
+Non réduit : la copie des vignettes en mémoire vive. `Window::paint_image` de gpui 0.3 exige
+l'image avec ses pixels et les relit si l'atlas l'a évincée ; aucune API publique ne permet de
+peindre une texture déjà envoyée sans eux. Les libérer demanderait de modifier gpui.
+
+### Scénario chargé (contenus proches, non équivalents)
+
+`scripts/budget.py`, fenêtres de 1280x800, des deux côtés dans le même dossier temporaire :
+
+- **Projet** : dépôt Git temporaire de `measure.py` (fichier Rust de 10 000 lignes, 8 modules,
+  README), plus une copie, faite en lecture seule, de la base `.ideuh` du projet IDEuh.
+- **Fichier** : `grand.rs` ouvert, à l'écran à la fin.
+- **Terminal** : un shell après `seq 1 20000`, donc un historique de 10 000 lignes rempli. Le même
+  script est lancé des deux côtés (réglage `terminal.shell` pour Tauri, `--term-cmd` en natif).
+- **Graphe** : affiché une fois puis retour au fichier. Natif : 200 nœuds, 270 vignettes sur les
+  cartes. Tauri : les graphes réels du projet réunis en un seul (151 nœuds, 32 médias au repérage,
+  33 à la campagne), sans tâche ni chemin de worktree. Sa carte n'affiche pas de vignettes,
+  seulement le nombre de médias : **la version native porte plus de contenu graphique**, l'écart
+  joue contre elle.
+- **Déroulé** : natif, `--load-all-panes` (graphe, terminal, éditeur, une seconde chacun). Tauri,
+  session préremplie avec les onglets du fichier et du graphe, le graphe affiché, puis un clic sur
+  l'onglet du fichier à 8 s.
+- **Relevé** : PSS de tout l'arbre à 60 s et pic depuis le lancement, médiane de 5 passes après une
+  passe non comptée.
+
+Ce qui n'est pas équivalent, et joue en faveur du natif : la version Tauri a en plus
+l'explorateur, le panneau Git, SQLite, la surveillance des fichiers, le serveur MCP et le panneau
+Claude. Le budget a posteriori leur réserve une part.
+
+### Budget a posteriori (indicatif)
+
+**Critère « budget écrit avant la mesure » : non rempli ; une vraie validation demande une nouvelle
+campagne avec budget figé avant mesure.**
+
+Ce budget est indicatif, et n'est pas préenregistré. Il a été posé après les relevés d'attribution à
+10 s ci-dessus et après un relevé de repérage de la version Tauri (842 Mio à 12 s), qui étaient donc
+connus. Les lignes par volet reprennent les écarts mesurés à ces relevés. Il ne sert pas de seuil et
+ne donne lieu à aucun verdict. Les valeurs sont en Mio de PSS de l'arbre, hors processus `claude` et
+serveurs de langage.
+
+| Poste                                                                       | Budget a posteriori |
+| --------------------------------------------------------------------------- | ------------------- |
+| Socle : fenêtre, pilote graphique, binaire, éditeur vide                    | 175                 |
+| Éditeur avec un fichier de 10 000 lignes                                    | +20                 |
+| Terminal avec historique rempli                                             | +40                 |
+| Graphe de 200 nœuds avec 270 vignettes                                      | +45                 |
+| **Scénario chargé du prototype, à 60 s (somme des lignes ci-dessus)**       | **280**             |
+| Pic du même scénario                                                        | 300                 |
+| Réserve pour le cœur à brancher en J2 (Git, SQLite, LSP, surveillance, MCP) | +60                 |
+| **Application complète, même contenu (280 + 60)**                           | **340**             |
+
+Le repère de 280 Mio porte sur ce que le prototype contient. Celui de 340 Mio, tout aussi indicatif,
+n'est comparé à rien : ni à une mesure du natif, impossible tant que le cœur n'est pas branché, ni à
+la version Tauri. L'écart entre 340 et 765 Mio (Tauri, ci-dessous) n'est donc pas un gain, et la
+réserve est une hypothèse, pas une mesure. La mémoire graphique, absente du PSS, est suivie à part :
+repère de 120 Mio d'après `nvidia-smi`.
+
+### Mesure et verdict
+
+Campagne du 28/12/2026, machine de J1. Données : `results/budget-j2.json`, attribution dans
+`results/attribution-avant.json` et `results/attribution-apres.json`.
+
+```sh
+python3 -B native/scripts/budget.py --native <binaire natif> --tauri <binaire Tauri de mesure> \
+    --db .ideuh/ideuh.db --out native/results/budget-j2.json
+```
+
+**Un défaut de la campagne** : la session s'est verrouillée et le moniteur éteint pendant la série
+Tauri. Les passes 4 et 5 de Tauri (599 et 603 Mio) sont écartées : la capture de la dernière est
+grise, et une reprise écran verrouillé a confirmé qu'aucune fenêtre n'est alors dessinée et que le
+clic échoue. Il reste **3 passes Tauri valides au lieu de 5** (763 à 772 Mio). Les passes natives,
+faites avant, sont les 5 prévues. La campagne n'a pas été refaite ; `budget.py` s'arrête désormais
+si la fenêtre n'affiche rien. Le clic des passes valides n'a pas de capture : il est attesté par le
+lancement de `rust-analyzer`, qui n'a lieu qu'à l'ouverture du fichier Rust.
+
+| Scénario (PSS de l'arbre, Mio, médiane) | Pic | Stable à 60 s | Étendue   | Mémoire graphique |
+| --------------------------------------- | --- | ------------- | --------- | ----------------- |
+| Natif, repos                            | 160 | 160           | 160 à 160 | 36                |
+| Natif, scénario chargé (5 passes)       | 247 | 247           | 246 à 249 | 80                |
+| Tauri, scénario chargé (3 passes)       | (a) | 765           | 763 à 772 | (a)               |
+
+(a) Le JSON ne garde le pic, la mémoire graphique et la ventilation par processus que sur
+l'ensemble des 5 passes, dont 2 invalides (clé `sur_5_passes_dont_2_invalides`) : ces valeurs ne
+sont pas reprises ici.
+
+| Poste                        | Budget a posteriori | Mesuré                                                       |
+| ---------------------------- | ------------------- | ------------------------------------------------------------ |
+| Socle                        | 175                 | 160                                                          |
+| Éditeur                      | +20                 | +14 (attribution, 10 s)                                      |
+| Terminal avec historique     | +40                 | +23 (attribution, 10 s)                                      |
+| Graphe                       | +45                 | +30 (attribution, 10 s)                                      |
+| Scénario chargé à 60 s       | 280                 | 247                                                          |
+| Pic                          | 300                 | 247                                                          |
+| Mémoire graphique            | 120                 | 80                                                           |
+| Application complète         | 340                 | non mesurable, comparé à rien                                |
+| Face à Tauri, contenu chargé | aucun               | **NON TRANCHÉ : comparaison à contenu équivalent non faite** |
+
+**Aucun verdict sur ce budget : il est indicatif, posé après les relevés.** Critère J1 (moitié de la
+version Tauri) à contenu chargé : **NON TRANCHÉ : comparaison à contenu équivalent non faite**. La
+première réserve de J1 est levée pour sa cause principale : les trois volets passent de 426 à 234
+Mio dans la campagne d'attribution, à nombre de vignettes égal. Elle ne l'est pas en entier :
+
+- L'écart au repère de 280 Mio n'est que de 33 Mio, et le repos varie à lui seul de 150 à 173 Mio
+  selon les autres programmes ouverts (bibliothèques NVIDIA partagées). Une campagne sur une
+  machine où IDEuh est seul à les charger pourrait dépasser 280.
+- 247 Mio dépassent les 198 Mio de J1, mais ce plafond est la moitié de la version Tauri avec un seul
+  terminal, sans fichier ni graphe : il ne s'applique pas à un contenu chargé et ne tranche rien.
+- La version Tauri (765 Mio) n'est pas comparable à la native (247 Mio) : contenus non équivalents
+  (200 nœuds et 270 vignettes côté natif, 151 nœuds et 32 médias sans vignettes côté Tauri, qui
+  porte en plus l'explorateur, Git, SQLite, LSP et MCP) et seulement 3 passes Tauri valides sur 5.
+  Elle passe aussi de 396 Mio (J1, sans graphe ni fichier) à 765 avec ce graphe.
+- Rien n'est mesuré sous Windows, sous Wayland ni sur un GPU intégré. `malloc_trim` n'agit que sous
+  Linux avec glibc.
+- Les bancs de latence, d'images et de débit de J1 n'ont pas été relancés après les réductions. La
+  peinture n'a pas changé ; l'historique du terminal est plafonné au-delà de 139 colonnes.
+
+**Recommandation** : continuer J2 avec 340 Mio comme repère indicatif pour l'application complète. Ce
+repère n'est ni un seuil ni un gain : il n'est comparé à rien, en particulier pas à la version Tauri.
+Relancer `budget.py` à chaque service branché (Git, SQLite, LSP,
+surveillance, MCP), la réserve de 60 Mio n'étant qu'une hypothèse.
+
+Option ajoutée au binaire pour ces mesures : `--pane=editeur|terminal|graphe` ouvre directement un
+volet.

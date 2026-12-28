@@ -1,0 +1,419 @@
+//! Copie du localStorage de l'interface dans `local-storage.json`, dossier de données de
+//! l'application : la version native ne peut pas relire le stockage de la webview.
+//!
+//! L'interface (`src/lib/localStoreMirror.ts`) envoie l'ensemble de ses clés `ideuh.*` après
+//! ses écritures ; le fichier est un objet JSON `clé -> valeur`, les valeurs étant les chaînes
+//! du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
+//! « Données de l'interface ». La lecture typée ([`read`]) ne dépend que de serde.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::core::Core;
+use crate::error::{Error, Result, blocking};
+
+pub const FILE: &str = "local-storage.json";
+const PREFIX: &str = "ideuh.";
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub async fn save(core: &Core, entries: BTreeMap<String, String>) -> Result<()> {
+    let base = core.paths.data_dir()?.to_path_buf();
+    blocking(move || write(&base.join(FILE), entries)).await
+}
+
+/// Écriture atomique : fichier temporaire du même dossier, puis renommage.
+fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
+    entries.retain(|key, _| key.starts_with(PREFIX));
+    let content = serde_json::to_string_pretty(&entries).map_err(|e| Error::msg(e.to_string()))?;
+    if std::fs::read_to_string(path).is_ok_and(|c| c == content) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp: PathBuf = path.with_extension(format!("{}.{seq}.tmp", std::process::id()));
+    let result = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(content.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| crate::handoff::rename_retrying(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(result?)
+}
+
+// Lecture : utilisée par la version native ; dans la version Tauri, seulement par les tests.
+
+/// Contenu du fichier. Une clé inconnue, ou dont la valeur est illisible, est gardée brute
+/// dans `unknown`. Les clés « par projet » sont indexées par la racine du projet.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Default, PartialEq)]
+pub struct LocalStore {
+    pub sessions: BTreeMap<String, Session>,
+    /// Configuration d'exécution sélectionnée.
+    pub selected_run: BTreeMap<String, String>,
+    /// Dépôt du panneau Git (`""` : la racine).
+    pub active_repo: BTreeMap<String, String>,
+    pub commit_drafts: BTreeMap<String, CommitDraft>,
+    /// Points d'arrêt : fichier -> lignes.
+    pub breakpoints: BTreeMap<String, BTreeMap<String, Vec<u32>>>,
+    /// Commandes récentes de la palette, la dernière d'abord.
+    pub recent_commands: Vec<String>,
+    pub layout: Option<Layout>,
+    pub lang: Option<Lang>,
+    pub planner_model: Option<String>,
+    pub task_autonomy: Option<Autonomy>,
+    pub changes_filter: Option<bool>,
+    pub markdown_mode: Option<MarkdownMode>,
+    pub graph_view: Option<GraphView>,
+    /// Données des extensions, par identifiant d'extension.
+    pub plugins: BTreeMap<String, Map<String, Value>>,
+    pub unknown: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Session {
+    pub tabs: Vec<SessionTab>,
+    pub active_tab: Option<String>,
+    pub claude_tabs: Vec<String>,
+    pub active_claude: Option<String>,
+    pub terminals: u32,
+    pub expanded: Vec<String>,
+    pub recent_files: Vec<String>,
+    pub web_pages: Vec<WebPage>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionTab {
+    pub id: String,
+    pub kind: String,
+    pub path: String,
+    pub conv: Option<String>,
+    pub rev: Option<String>,
+    pub task: Option<String>,
+    pub wt: Option<String>,
+    pub old_path: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WebPage {
+    pub id: String,
+    pub url: String,
+    pub title: Option<String>,
+    /// `tab` ou `panel`.
+    pub placement: String,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CommitDraft {
+    pub message: String,
+    /// Fichiers décochés.
+    pub excluded: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Layout {
+    pub left: Option<f64>,
+    pub right: Option<f64>,
+    pub bottom: Option<f64>,
+    pub show_left: Option<bool>,
+    pub show_right: Option<bool>,
+    pub show_bottom: Option<bool>,
+    pub show_center: Option<bool>,
+    pub zones: BTreeMap<String, Vec<String>>,
+    pub hidden: BTreeMap<String, bool>,
+    pub collapsed: BTreeMap<String, bool>,
+    pub weights: BTreeMap<String, f64>,
+    pub conversations_height: Option<f64>,
+    pub conversations_open: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    Fr,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Autonomy {
+    Auto,
+    Edits,
+    Bypass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkdownMode {
+    Source,
+    Split,
+    Preview,
+}
+
+/// Présentation de l'éditeur de graphe. Clés : `racine#graphe` ou `racine#graphe#nœud`.
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GraphView {
+    pub cards: BTreeMap<String, CardView>,
+    pub sections: BTreeMap<String, bool>,
+    pub panels: BTreeMap<String, PanelSize>,
+    pub graphs: BTreeMap<String, GraphState>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CardView {
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+    pub open: Option<bool>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PanelSize {
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GraphState {
+    pub view: Option<Viewport>,
+    /// Objectif et fusion déplacés ou redimensionnés à la main.
+    pub endpoints: BTreeMap<String, Endpoint>,
+    pub output: Option<bool>,
+    pub look: Option<GraphLook>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Viewport {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Endpoint {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GraphLook {
+    /// `lr` ou `tb`.
+    pub dir: Option<String>,
+    /// `curve` ou `step`.
+    pub edges: Option<String>,
+    /// `normal` ou `wide`.
+    pub spacing: Option<String>,
+    pub files: Option<bool>,
+}
+
+/// Lit le fichier ; `None` s'il n'existe pas encore.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn read(path: &Path) -> Result<Option<LocalStore>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let entries = serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} : {e}", path.display())))?;
+    Ok(Some(parse(entries)))
+}
+
+fn parse(entries: BTreeMap<String, String>) -> LocalStore {
+    let mut store = LocalStore::default();
+    for (key, value) in entries {
+        if !store.insert(&key, &value) {
+            store.unknown.insert(key, value);
+        }
+    }
+    store
+}
+
+fn json<T: DeserializeOwned>(value: &str) -> Option<T> {
+    serde_json::from_str(value).ok()
+}
+
+/// Valeur enregistrée sans guillemets JSON (`fr`, `bypass`…).
+fn word<T: DeserializeOwned>(value: &str) -> Option<T> {
+    serde_json::from_value(Value::String(value.to_string())).ok()
+}
+
+fn set<T>(slot: &mut Option<T>, value: Option<T>) -> bool {
+    let ok = value.is_some();
+    *slot = value;
+    ok
+}
+
+fn put<T>(map: &mut BTreeMap<String, T>, key: &str, value: Option<T>) -> bool {
+    value.map(|v| map.insert(key.to_string(), v)).is_some()
+}
+
+impl LocalStore {
+    /// Range une entrée connue ; `false` si la clé est inconnue ou la valeur illisible.
+    fn insert(&mut self, key: &str, value: &str) -> bool {
+        let Some(name) = key.strip_prefix(PREFIX) else {
+            return false;
+        };
+        let text = || Some(value.to_string());
+        if let Some(root) = name.strip_prefix("session:") {
+            return put(&mut self.sessions, root, json(value));
+        }
+        if let Some(root) = name.strip_prefix("run:") {
+            return put(&mut self.selected_run, root, text());
+        }
+        if let Some(root) = name.strip_prefix("activeRepo:") {
+            return put(&mut self.active_repo, root, text());
+        }
+        if let Some(root) = name.strip_prefix("commit:") {
+            return put(&mut self.commit_drafts, root, json(value));
+        }
+        if let Some(root) = name.strip_prefix("breakpoints:") {
+            return put(&mut self.breakpoints, root, json(value));
+        }
+        if let Some(plugin) = name.strip_prefix("plugin.") {
+            return put(&mut self.plugins, plugin, json(value));
+        }
+        match name {
+            "recentCommands" => match json(value) {
+                Some(list) => {
+                    self.recent_commands = list;
+                    true
+                }
+                None => false,
+            },
+            "layout" => set(&mut self.layout, json(value)),
+            "lang" => set(&mut self.lang, word(value)),
+            "plannerModel" => set(&mut self.planner_model, text()),
+            "taskAutonomy" => set(&mut self.task_autonomy, word(value)),
+            "changesFilter" => set(
+                &mut self.changes_filter,
+                match value {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                },
+            ),
+            "markdownMode" => set(&mut self.markdown_mode, word(value)),
+            "graphView" => set(&mut self.graph_view, json(value)),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+        list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("ideuh-local-store-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn known_keys_are_typed_after_a_write() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        let all = entries(&[
+            (
+                "ideuh.session:/p",
+                r#"{"tabs":[{"id":"file:/p/a","kind":"file","path":"/p/a","oldPath":"b"}],"activeTab":"file:/p/a","claudeTabs":["c"],"activeClaude":null,"terminals":2,"expanded":["/p/src"],"webPages":[{"id":"w","url":"https://x.fr","placement":"tab"}]}"#,
+            ),
+            ("ideuh.run:/p", "cargo"),
+            ("ideuh.activeRepo:/p", ""),
+            ("ideuh.commit:/p", r#"{"message":"m","excluded":{"a":true}}"#),
+            ("ideuh.breakpoints:/p", r#"{"/p/a.rs":[3,8]}"#),
+            ("ideuh.recentCommands", r#"["a","b"]"#),
+            (
+                "ideuh.layout",
+                r#"{"left":280,"showLeft":false,"zones":{"left":["files"]},"weights":{"files":1.5}}"#,
+            ),
+            ("ideuh.lang", "fr"),
+            ("ideuh.plannerModel", "opus"),
+            ("ideuh.taskAutonomy", "bypass"),
+            ("ideuh.changesFilter", "on"),
+            ("ideuh.markdownMode", "split"),
+            (
+                "ideuh.graphView",
+                r#"{"cards":{"/p#1#a":{"open":true}},"graphs":{"/p#1":{"view":{"x":1,"y":2,"z":0.5},"look":{"dir":"tb"}}}}"#,
+            ),
+            ("ideuh.plugin.demo", r#"{"compteur":3,"liste":[null]}"#),
+        ]);
+        write(&path, all).unwrap();
+        let s = read(&path).unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+        let session = &s.sessions["/p"];
+        assert_eq!(session.tabs[0].old_path.as_deref(), Some("b"));
+        assert_eq!((session.terminals, session.web_pages.len()), (2, 1));
+        assert_eq!(s.selected_run["/p"], "cargo");
+        assert_eq!(s.active_repo["/p"], "");
+        assert!(s.commit_drafts["/p"].excluded["a"]);
+        assert_eq!(s.breakpoints["/p"]["/p/a.rs"], [3, 8]);
+        assert_eq!(s.recent_commands, ["a", "b"]);
+        assert_eq!(s.layout.unwrap().show_left, Some(false));
+        assert_eq!(s.lang, Some(Lang::Fr));
+        assert_eq!(s.planner_model.as_deref(), Some("opus"));
+        assert_eq!(s.task_autonomy, Some(Autonomy::Bypass));
+        assert_eq!(s.changes_filter, Some(true));
+        assert_eq!(s.markdown_mode, Some(MarkdownMode::Split));
+        assert_eq!(s.graph_view.unwrap().graphs["/p#1"].view.as_ref().unwrap().z, 0.5);
+        assert_eq!(s.plugins["demo"]["compteur"], 3);
+    }
+
+    #[test]
+    fn unknown_or_unreadable_values_are_kept_raw() {
+        let all = entries(&[
+            ("ideuh.nouveau", "x"),
+            ("ideuh.layout", "{abîmé"),
+            ("ideuh.lang", "de"),
+            ("ideuh.plugin.demo", "[1]"),
+        ]);
+        let s = parse(all.clone());
+        assert_eq!(s.unknown, all);
+        assert_eq!((s.layout, s.lang), (None, None));
+    }
+
+    #[test]
+    fn write_replaces_the_file_and_leaves_nothing_behind() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        assert_eq!(read(&path).unwrap(), None);
+        write(&path, entries(&[("ideuh.lang", "fr"), ("autre", "non")])).unwrap();
+        write(&path, entries(&[("ideuh.lang", "en")])).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BTreeMap<String, String>>(&text).unwrap(),
+            entries(&[("ideuh.lang", "en")])
+        );
+        assert_eq!(files, 1);
+    }
+}
