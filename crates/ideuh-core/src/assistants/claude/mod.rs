@@ -44,6 +44,10 @@ impl Assistant for Claude {
         "Claude"
     }
 
+    fn process_name(&self) -> Option<String> {
+        Some("claude".into())
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             resume: true,

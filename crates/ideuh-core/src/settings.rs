@@ -947,7 +947,8 @@ codex_ladder = [{codex_ladder}]
 #   {{mcp_config}} (fichier du serveur MCP d'IDEuh) et {{autonomy}} (seule dans son argument, remplacée
 #   par auto_args, edits_args ou bypass_args). Une variable vide retire son argument et l'option
 #   qui le précède. command doit contenir {{prompt}}.
-#   capabilities : "resume" (avec resume_command ; stream claude ou codex), "mcp", "effort".
+#   capabilities : "resume" (avec resume_command et interactive_resume_command ; stream claude ou
+#   codex), "mcp", "effort".
 #   oneshot_command : appel en lecture seule (Planner, relecture, exploration, message de commit) ;
 #   sans {{prompt}}, la consigne arrive sur l'entrée standard. Sans lui, ces rôles sont refusés.
 # Attention : IDEuh ne met aucun bac à sable autour de ces commandes et n'y impose ni les verrous

@@ -58,6 +58,13 @@ impl AssistantRegistry {
         self.get(id.as_str()).unwrap_or_else(|| Arc::new(Missing::new(id)))
     }
 
+    /// Libellé d'un terminal dont le processus est la session d'un assistant.
+    pub fn session_label(&self, process: &str) -> Option<String> {
+        self.iter()
+            .find(|a| a.process_name().as_deref() == Some(process))
+            .map(|a| format!("session {}", a.name()))
+    }
+
     /// Tous les assistants, dans l'ordre d'affichage.
     pub fn iter(&self) -> impl Iterator<Item = Arc<dyn Assistant>> + use<> {
         let declared = DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -159,6 +166,26 @@ mod tests {
 
     fn ids() -> Vec<&'static str> {
         AssistantRegistry::shared().iter().map(|a| a.id().as_str()).collect()
+    }
+
+    #[test]
+    fn labels_sessions_by_assistant_name() {
+        let _lock = test_lock();
+        let registry = AssistantRegistry::shared();
+        registry.declare(&[Declaration {
+            id: "mon-agent".into(),
+            name: "Mon agent".into(),
+            binary: "/opt/mon-agent".into(),
+            interactive_command: vec!["chat".into()],
+            ..Default::default()
+        }]);
+        assert_eq!(registry.session_label("claude").as_deref(), Some("session Claude"));
+        assert_eq!(
+            registry.session_label("mon-agent").as_deref(),
+            Some("session Mon agent")
+        );
+        assert_eq!(registry.session_label("vim"), None);
+        registry.declare(&[]);
     }
 
     #[test]

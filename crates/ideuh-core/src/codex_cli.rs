@@ -41,6 +41,11 @@ pub(crate) fn ollama_ready() -> Result<()> {
     }
 }
 
+/// Valeur de `-c` qui fait servir le modèle par `provider`.
+pub(crate) fn provider_option(provider: &str) -> String {
+    format!("model_provider={}", toml::Value::String(provider.into()))
+}
+
 /// Commande `codex exec` de base : dossier, environnement, modèle, fournisseur de modèles
 /// (`None` : celui de Codex).
 pub(crate) fn exec_command(
@@ -58,10 +63,7 @@ pub(crate) fn exec_command(
         cmd.args(["-m", model.trim()]);
     }
     if let Some(provider) = provider {
-        cmd.args([
-            "-c",
-            &format!("model_provider={}", toml::Value::String(provider.into())),
-        ]);
+        cmd.args(["-c", &provider_option(provider)]);
     }
     Ok(cmd)
 }

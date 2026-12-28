@@ -125,7 +125,8 @@ schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux 
   répétées.
 - En texte brut, ni reprise de session ni consommation (jetons, coût).
 - Dans un terminal : une conversation est toujours neuve (`{session}` : identifiant d'IDEuh), sans
-  titre ni aperçu ; la session d'une tâche reprend celle de son agent quand il en a annoncé une.
+  titre ni aperçu ; la session d'une tâche reprend celle de son agent quand il en a annoncé une
+  (`interactive_resume_command`, exigé avec la capacité `resume`).
 
 ## Ajouter un assistant intégré
 

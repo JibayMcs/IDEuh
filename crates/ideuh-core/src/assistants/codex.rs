@@ -96,7 +96,7 @@ impl Assistant for Codex {
     }
 
     fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
-        task(session)
+        task(session, None)
     }
 
     fn follow_session(&self, core: &Core, id: &str, cwd: &Path, known: Option<String>, bind: Box<dyn Fn(&str) + Send>) {
@@ -202,7 +202,7 @@ pub(super) fn conversation(
 /// Session interactive pour la tâche : reprise de son fil s'il existe (agent de graphe
 /// compris), sinon nouvelle session avec la consigne. L'autonomie devient le bac à sable et les
 /// approbations de Codex.
-pub(super) fn task(session: &TaskSession) -> Result<SessionCommand> {
+pub(super) fn task(session: &TaskSession, provider: Option<&str>) -> Result<SessionCommand> {
     let (row, task, settings) = (session.row, session.task, session.settings);
     crate::codex_cli::ensure_trusted(Path::new(&task.worktree), settings);
     let mut args = Vec::new();
@@ -218,6 +218,9 @@ pub(super) fn task(session: &TaskSession) -> Result<SessionCommand> {
         .filter(|m| !m.trim().is_empty())
     {
         args.extend(["-m".to_string(), m.trim().to_string()]);
+    }
+    if let Some(provider) = provider {
+        args.extend(["-c".to_string(), crate::codex_cli::provider_option(provider)]);
     }
     match row.autonomy {
         Autonomy::Bypass => args.push("--dangerously-bypass-approvals-and-sandbox".into()),

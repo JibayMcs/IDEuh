@@ -166,6 +166,13 @@ impl Declaration {
         } else if !self.resume_command.is_empty() {
             return Err("resume_command demande la capacité « resume »".into());
         }
+        if self.has("resume") {
+            if !self.interactive_resume_command.iter().any(|a| a.contains("{session}")) {
+                return Err("capacité « resume » : interactive_resume_command doit contenir {session}".into());
+            }
+        } else if !self.interactive_resume_command.is_empty() {
+            return Err("interactive_resume_command demande la capacité « resume »".into());
+        }
         let autonomy_args = [&self.auto_args, &self.edits_args, &self.bypass_args];
         if autonomy_args.iter().any(|a| !a.is_empty()) && !self.command.iter().any(|a| a == "{autonomy}") {
             return Err("auto_args, edits_args et bypass_args demandent {autonomy} dans command".into());
@@ -466,6 +473,17 @@ impl Assistant for Declared {
         !self.declaration.interactive_command.is_empty()
     }
 
+    fn process_name(&self) -> Option<String> {
+        let name = Path::new(self.declaration.binary.trim()).file_name()?.to_str()?;
+        // Linux coupe le nom d'un processus à 15 octets (`/proc/<pid>/comm`).
+        let end = if cfg!(target_os = "linux") {
+            name.floor_char_boundary(15)
+        } else {
+            name.len()
+        };
+        self.interactive().then(|| name[..end].to_string())
+    }
+
     fn reader(&self) -> Box<dyn TurnReader> {
         match self.declaration.stream.as_str() {
             "claude" => Box::new(ClaudeStream {
@@ -606,7 +624,9 @@ impl Assistant for Declared {
     fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
         self.check()?;
         let (row, task, settings) = (session.row, session.task, session.settings);
-        let resumed = row.executor_session.as_deref().filter(|_| self.capabilities().resume);
+        // Sans reprise possible : session neuve, avec la consigne.
+        let can_resume = self.capabilities().resume && !self.declaration.interactive_resume_command.is_empty();
+        let resumed = row.executor_session.as_deref().filter(|_| can_resume);
         let template = self.terminal_template(resumed.is_some())?;
         let shared = crate::tasks::storage::shared_target_for(session.root, &settings.tasks);
         let prompt = if resumed.is_none() && !row.prompt.is_empty() {
@@ -755,12 +775,133 @@ mod tests {
         );
         refused(|d| d.capabilities = vec!["resume".into()], "texte brut");
         refused(|d| d.resume_command = vec!["{prompt}".into()], "resume_command");
+        refused(
+            |d| d.interactive_resume_command = vec!["{session}".into()],
+            "interactive_resume_command demande",
+        );
         refused(|d| d.bypass_args = vec!["--yolo".into()], "{autonomy}");
         refused(|d| d.env = vec!["SANS_VALEUR".into()], "NOM=valeur");
         // Des accolades littérales (JSON) ne sont pas des variables.
         let mut d = valid();
         d.command.push(r#"{"a": 1}"#.into());
         assert_eq!(d.validate(), Ok(()));
+    }
+
+    #[test]
+    fn resume_needs_a_terminal_template() {
+        let mut d = valid();
+        d.stream = "claude".into();
+        d.capabilities = strings(&["resume"]);
+        d.resume_command = strings(&["{session}", "{prompt}"]);
+        for template in [vec![], strings(&["chat"])] {
+            d.interactive_resume_command = template;
+            let err = d.validate().unwrap_err();
+            assert!(
+                err.contains("interactive_resume_command doit contenir {session}"),
+                "{err}"
+            );
+        }
+        d.interactive_resume_command = strings(&["chat", "{session}"]);
+        assert_eq!(d.validate(), Ok(()));
+    }
+
+    /// Consigne qu'un shell interpréterait.
+    const HOSTILE: &str = "a ; $(rm -rf ~) `id` \"double\" 'simple' {model} && b\nligne 2 | c > d";
+
+    /// Déclaration avec reprise, dont les gabarits passent par `/bin/sh`.
+    fn hostile_declaration() -> Declaration {
+        let mut d = valid();
+        d.binary = "/bin/sh".into();
+        d.stream = "claude".into();
+        d.model = "qwen".into();
+        d.capabilities = strings(&["resume"]);
+        let print = |marker| strings(&["-c", r#"printf '%s\0' "$@""#, "sh", marker, "{prompt}"]);
+        d.command = print("neuf");
+        d.resume_command = print("reprise");
+        d.resume_command.push("{session}".into());
+        d.interactive_command = print("neuf");
+        d.interactive_resume_command = strings(&["chat", "{session}"]);
+        d.env = strings(&["P={prompt}", "M=x-{model}", "VIDE={effort}", "S={session}"]);
+        d.capabilities.push("effort".into());
+        d
+    }
+
+    #[cfg(unix)]
+    fn env_of(cmd: &Command, name: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(k, _)| *k == name)
+            .and_then(|(_, v)| Some(v?.to_string_lossy().into_owned()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn turn_keeps_a_hostile_prompt_in_one_argument() {
+        let declared = Declared::new(AssistantId::stored("agent").unwrap(), hostile_declaration());
+        assert_eq!(declared.problem(), None);
+        let mut fixture = super::super::testing::TaskFixture::new(HOSTILE);
+        let run = |fixture: &super::super::testing::TaskFixture| {
+            let mut cmd = declared
+                .turn_command(&HeadlessTurn {
+                    settings: &fixture.settings,
+                    root: Path::new(&fixture.task.worktree),
+                    row: &fixture.row,
+                    task: &fixture.task,
+                    prompt: HOSTILE,
+                    effort: None,
+                    system_extra: "",
+                    read_only: &[],
+                    denied: &[],
+                    hook_socket: None,
+                    env: &[],
+                    mcp: None,
+                })
+                .unwrap();
+            let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+            let args: Vec<String> = out.split_terminator('\0').map(String::from).collect();
+            (cmd, args)
+        };
+        // Tour neuf : la consigne du système précède, dans le même argument.
+        let (_, args) = run(&fixture);
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0], "neuf");
+        assert!(args[1].ends_with(HOSTILE), "{}", args[1]);
+        fixture.row.executor_session = Some("th-1".into());
+        let (cmd, args) = run(&fixture);
+        assert_eq!(args, ["reprise", HOSTILE, "th-1"]);
+        assert_eq!(env_of(&cmd, "P").as_deref(), Some(HOSTILE));
+        assert_eq!(env_of(&cmd, "M").as_deref(), Some("x-qwen"));
+        assert_eq!(env_of(&cmd, "S").as_deref(), Some("th-1"));
+        assert_eq!(env_of(&cmd, "VIDE"), None);
+    }
+
+    #[test]
+    fn task_session_resumes_or_starts_with_the_prompt() {
+        let mut fixture = super::super::testing::TaskFixture::new(HOSTILE);
+        let id = AssistantId::stored("agent").unwrap();
+        let declared = Declared::new(id, hostile_declaration());
+        let command = declared.task_command(&fixture.session()).unwrap();
+        assert_eq!(command.args.len(), 5, "{:?}", command.args);
+        let prompt = &command.args[4];
+        assert!(prompt.ends_with(HOSTILE), "{prompt}");
+        let env = |name: &str| command.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(env("P"), Some(prompt.as_str()));
+        assert_eq!(env("M"), Some("x-qwen"));
+        assert_eq!(env("S"), Some("s-1"));
+        assert_eq!(env("VIDE"), None);
+
+        fixture.row.executor_session = Some("th-1".into());
+        let command = declared.task_command(&fixture.session()).unwrap();
+        assert_eq!(command.args, ["chat", "th-1"]);
+
+        // Aucune reprise possible : session neuve, avec la consigne.
+        let mut d = hostile_declaration();
+        d.capabilities = strings(&["effort"]);
+        d.resume_command = vec![];
+        d.interactive_resume_command = vec![];
+        let declared = Declared::new(id, d);
+        let command = declared.task_command(&fixture.session()).unwrap();
+        assert_eq!(command.args[3], "neuf");
+        assert!(command.args[4].ends_with(HOSTILE), "{:?}", command.args);
     }
 
     #[test]
@@ -863,6 +1004,7 @@ mod tests {
         d.stream = "claude".into();
         d.capabilities = strings(&["resume"]);
         d.resume_command = strings(&["{session}", "{prompt}"]);
+        d.interactive_resume_command = strings(&["{session}"]);
         let (events, _) = turn(
             d.clone(),
             r#"echo '{"type":"system","subtype":"init","session_id":"s-9"}'
