@@ -74,6 +74,13 @@ fn existing_runner(root: &Path, id: i64) -> Option<Arc<Runner>> {
     RUNNERS.lock().unwrap().get(&(root.to_path_buf(), id)).cloned()
 }
 
+/// Un graphe du projet a-t-il encore une boucle ou un fil de nœud dans cette instance ?
+pub(crate) fn has_activity(root: &Path) -> bool {
+    RUNNERS.lock().unwrap().iter().any(|((r, _), run)| {
+        r == root && (run.scheduling.load(Ordering::SeqCst) || !run.active.lock().unwrap().is_empty())
+    })
+}
+
 /// Graphes d'un projet qui tournent dans cette instance (titres).
 pub(crate) fn running_graphs(root: &Path) -> Vec<String> {
     let ids: Vec<i64> = RUNNERS
@@ -574,6 +581,7 @@ fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
+    let _lease = crate::lease::ensure(root)?;
     // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
     // avant que des agents n'y travaillent.
     // Le verrou de migration est tenu jusqu'à l'enregistrement de l'exécution : pas de
@@ -862,6 +870,7 @@ const STOPPED: &str = "Agent arrêté à votre demande. Son travail reste dans s
 /// Arrête tout de suite l'agent d'un nœud (le nœud attend ensuite une décision). Sans tour en
 /// cours : rien.
 pub(crate) fn stop_node(root: &Path, id: i64, node: &str) -> Result<bool> {
+    let _lease = crate::lease::ensure(root)?;
     let Some(runner) = existing_runner(root, id) else {
         return Ok(false);
     };
@@ -885,6 +894,7 @@ pub async fn graph_node_stop(root: String, id: i64, node: String, app: AppHandle
 /// Supprime les worktrees et branches `agent/*` des nœuds d'un graphe (travail non intégré
 /// perdu) ; renvoie leur nombre.
 pub(crate) fn cleanup_graph(root: &Path, id: i64) -> Result<usize> {
+    let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let mut removed = 0;
@@ -911,6 +921,7 @@ fermée, le nœud reprend : vérifications puis intégration du travail.";
 /// Prendre la main sur l'agent d'un nœud : son tour en cours est arrêté (le nœud attend
 /// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien.
 pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
+    let _lease = crate::lease::ensure(root)?;
     let Some(runner) = existing_runner(root, id) else {
         return Ok(false);
     };
@@ -1085,7 +1096,20 @@ fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
 
 /// Graphes « en cours » sans exécution (IDEuh fermé entre-temps) : mis en pause, leurs nœuds
 /// interrompus reviennent à « prête » (ils reprendront par une vérification de leur travail).
+///
+/// Sans le bail du projet, rien n'est touché : ces graphes sont ceux d'une autre instance.
 pub fn recover(root: &Path) -> Result<()> {
+    if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
+        return Ok(());
+    }
+    let Some(_lease) = crate::lease::pin(root) else {
+        return Ok(());
+    };
+    recover_held(root)
+}
+
+/// [`recover`] pour l'appelant qui tient le bail (reprise d'un bail, voir lease.rs).
+pub(crate) fn recover_held(root: &Path) -> Result<()> {
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return Ok(());
     }
@@ -1147,6 +1171,7 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
 
 /// [`pause`] avec un délai d'attente de l'arrêt explicite (les tests le fixent).
 fn pause_waiting(root: &Path, id: i64, wait: Duration) -> Result<bool> {
+    let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let paused = paused_message(root, id).to_string();
     set_status(&db, id, GraphStatus::Paused, Some(&paused))?;
@@ -1175,7 +1200,9 @@ const SETTLE_WAIT: Duration = Duration::from_secs(600);
 /// `integration` : les gates d'intégration du graphe sont arrêtées aussi (annulation).
 fn settle_stop(root: &Path, id: i64, status: GraphStatus, integration: bool, unconfirmed: String, confirmed: String) {
     let root = root.to_path_buf();
+    let lease = crate::lease::pin(&root);
     std::thread::spawn(move || {
+        let _lease = lease;
         #[cfg(test)]
         let _settled = Settled(root.clone(), id);
         let Ok(db) = open_db(&root) else { return };
@@ -1287,7 +1314,10 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>, wait
     let stopped = stop_verifications(root, db, id, false, wait);
     // Une fois les fils des nœuds sortis : leurs nœuds redeviennent prêts (à reprendre).
     let (root, runner) = (root.to_path_buf(), runner.clone());
+    let lease = crate::lease::pin(&root);
     std::thread::spawn(move || {
+        // Bail retenu tant que ce fil écrit ; aucun : une autre instance pilote le projet.
+        let Some(_lease) = lease else { return };
         let t0 = Instant::now();
         while !runner.active.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(200));
@@ -1351,6 +1381,7 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<bool> {
 
 /// [`cancel`] avec un délai d'attente de l'arrêt explicite (les tests le fixent).
 fn cancel_waiting(root: &Path, id: i64, cleanup: bool, wait: Duration) -> Result<bool> {
+    let _lease = crate::lease::ensure(root)?;
     if let Some(runner) = existing_runner(root, id) {
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
@@ -1423,6 +1454,7 @@ crate::sql_enum::sql_enum! {
 /// travail validé à la main part à l'intégration : l'appelant lance alors la file et le suivi
 /// du nœud (`start_integration`), graphe en pause ou non.
 pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<bool> {
+    let _lease = crate::lease::ensure(root)?;
     if existing_runner(root, id).is_some_and(|run| run.active.lock().unwrap().contains(node)) {
         return Err(Error::msg("ce nœud est en cours d'exécution"));
     }
@@ -1594,6 +1626,10 @@ fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
         let end = |state: NodeState, message: Option<String>| end_integration(&root, id, &node, state, message);
         let run = || -> Result<()> {
             loop {
+                // Aucune écriture sans le bail : repris par une autre instance, elle suit le nœud.
+                let Some(_lease) = crate::lease::pin(&root) else {
+                    return Ok(());
+                };
                 let db = open_db(&root)?;
                 let graph = load_graph(&db, id)?;
                 let n = node_of(&graph, &node)?;
@@ -1690,6 +1726,88 @@ mod tests {
             instruction: None,
             since: None,
         }
+    }
+
+    /// Projet piloté par une autre « instance » (second bail) : la reprise ne touche à rien,
+    /// aucun agent n'est arrêté et toute action d'orchestration est refusée. Bail libéré : repris,
+    /// et le graphe orphelin est alors mis en pause.
+    #[test]
+    fn project_leased_elsewhere_is_read_only() {
+        let root = std::env::temp_dir().join(format!("ideuh-leased-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        let task = node("t1", &[]).task;
+        let id = crate::orchestrator::create_graph(&root, "g", "", &[task])
+            .unwrap()
+            .graph
+            .id;
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        set_state(&db, id, "t1", NodeState::Running, None).unwrap();
+        // L'agent de l'autre instance, dans un worktree du projet.
+        #[cfg(unix)]
+        let mut agent = {
+            use std::os::unix::process::CommandExt;
+            let cwd = root.join(crate::tasks::WORKTREES_DIR).join("t1");
+            std::fs::create_dir_all(&cwd).unwrap();
+            let child = std::process::Command::new("sleep")
+                .arg("30")
+                .current_dir(&cwd)
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            db.execute(
+                "UPDATE graph_nodes SET pid = ?1 WHERE graph_id = ?2",
+                params![child.id(), id],
+            )
+            .unwrap();
+            child
+        };
+        crate::lease::tests::forget(&root);
+        let other = crate::lease::tests::other_instance(&root);
+
+        recover(&root).unwrap();
+        crate::orchestrator::store::list_graphs(&root).unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(graph.status, GraphStatus::Running);
+        assert_eq!(graph.nodes[0].state, NodeState::Running);
+        #[cfg(unix)]
+        assert!(agent.try_wait().unwrap().is_none(), "agent arrêté");
+
+        let refused = |r: Result<()>| {
+            let e = r.expect_err("action acceptée").to_string();
+            assert!(e.contains("autre instance"), "{e}");
+        };
+        let request: FixRequest = serde_json::from_str("{}").unwrap();
+        refused(start(None, &root, id, &Settings::default()));
+        refused(pause(&root, id).map(drop));
+        refused(cancel(&root, id, true).map(drop));
+        refused(node_action(&root, id, "t1", NodeAction::Skip).map(drop));
+        refused(stop_node(&root, id, "t1").map(drop));
+        refused(take_over(&root, id, "t1").map(drop));
+        refused(fix(&root, id, "t1", &request, &[]).map(drop));
+        refused(instruct(&root, id, "t1", "consigne"));
+        refused(crate::orchestrator::create_graph(&root, "h", "", &[]).map(drop));
+        refused(crate::orchestrator::save_graph(&root, id, &[]).map(drop));
+        refused(crate::orchestrator::store::delete(&root, id, true));
+        refused(crate::orchestrator::store::set_config(&root, id, &Default::default()));
+        refused(crate::orchestrator::store::rename_graph(&root, id, "autre", ""));
+        refused(crate::integration::merge_run(&root, "", true, false).map(drop));
+        refused(crate::integration::abandon(&root, ""));
+        assert_eq!(load_graph(&db, id).unwrap().status, GraphStatus::Running);
+
+        // Fermeture ou plantage de l'autre instance.
+        drop(other);
+        recover(&root).unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(graph.status, GraphStatus::Paused);
+        assert_eq!(graph.nodes[0].state, NodeState::Ready);
+        #[cfg(unix)]
+        agent.wait().unwrap();
+        pause(&root, id).unwrap();
+        crate::lease::tests::forget(&root);
+        drop(db);
+        crate::test_util::remove_dir(root);
     }
 
     /// Une migration incomplète n'empêche pas le lancement : la suite du lancement est atteinte

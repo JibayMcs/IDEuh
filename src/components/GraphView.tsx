@@ -45,6 +45,7 @@ import {
   setSelection,
   setFocusedNode,
 } from "../lib/orchestrator";
+import { readOnly } from "../lib/lease";
 import { showView } from "../lib/layout";
 import { detachNode, isDetached, selectInWindow } from "../lib/nodeWindow";
 import { notify, state } from "../lib/store";
@@ -176,7 +177,7 @@ export default function GraphView(props: { id: number }) {
   const update = (patch: Partial<ReturnType<typeof config>>) => setGraphConfig(props.id, { ...config(), ...patch });
   const draft = () => g().status === "draft";
   const node = () => g().nodes.find((n) => n.id === selected());
-  const editing = () => editingGraph() === props.id && canEdit(g().status);
+  const editing = () => !readOnly() && editingGraph() === props.id && canEdit(g().status);
   /** Nœud modifiable en édition : formulaire sur le côté, sinon panneau accroché au nœud. */
   const formNode = () => {
     const n = node();
@@ -352,7 +353,7 @@ export default function GraphView(props: { id: number }) {
             </span>
             <span class="spacer" />
             <div class="graph-acts">
-              <Show when={canEdit(g().status)}>
+              <Show when={canEdit(g().status) && !readOnly()}>
                 <button
                   class="icon-btn graph-act"
                   classList={{ on: editing() }}
@@ -367,7 +368,7 @@ export default function GraphView(props: { id: number }) {
                   class="icon-btn graph-act"
                   classList={{ on: feedback() !== null }}
                   title={t("orchestrator.replan")}
-                  disabled={!!planning()}
+                  disabled={!!planning() || readOnly()}
                   onClick={() => setFeedback(feedback() === null ? "" : null)}
                 >
                   <Sparkles />
@@ -417,6 +418,7 @@ export default function GraphView(props: { id: number }) {
                 <button
                   class="icon-btn graph-act"
                   title={t("orchestrator.pause")}
+                  disabled={readOnly()}
                   onClick={() => void pauseGraph(props.id)}
                 >
                   <Pause />
@@ -426,6 +428,7 @@ export default function GraphView(props: { id: number }) {
                 <button
                   class="icon-btn graph-act danger"
                   title={t("orchestrator.cancel")}
+                  disabled={readOnly()}
                   onClick={() => void cancelGraph(props.id)}
                 >
                   <Stop />
@@ -435,6 +438,7 @@ export default function GraphView(props: { id: number }) {
                 <button
                   class="icon-btn graph-act danger"
                   title={t("common.actions.delete")}
+                  disabled={readOnly()}
                   onClick={() => void deleteGraph(props.id)}
                 >
                   <Trash />
@@ -444,7 +448,7 @@ export default function GraphView(props: { id: number }) {
             <Show when={g().status === "draft" || g().status === "paused"}>
               <button
                 class="primary graph-run-btn"
-                disabled={!!data()!.errors.length || !!planning()}
+                disabled={!!data()!.errors.length || !!planning() || readOnly()}
                 title={data()!.errors.length ? t("orchestrator.invalid") : t("orchestrator.run")}
                 onClick={() => void runGraph(props.id)}
               >
@@ -510,7 +514,7 @@ export default function GraphView(props: { id: number }) {
               <span class="tree-dim graph-toolbar-hint">{t("orchestrator.editTips")}</span>
             </div>
           </Show>
-          <Show when={feedback() !== null}>
+          <Show when={feedback() !== null && !readOnly()}>
             <div class="graph-replan">
               <textarea
                 class="commit-message"
@@ -563,88 +567,94 @@ export default function GraphView(props: { id: number }) {
             </div>
           </Show>
           <div class="graph-config">
-            <label class="task-field" title={t("orchestrator.plannerExecutorHint")}>
-              <span>{t("orchestrator.plannerExecutor")}</span>
-              <ExecutorSelect
-                value={config().plannerExecutor ?? "claude"}
-                disabled={!draft()}
-                onChange={(plannerExecutor) => update({ plannerExecutor })}
-              />
-            </label>
-            <label class="task-field" title={t("orchestrator.executor.hint")}>
-              <span>{t("orchestrator.executor.label")}</span>
-              <select
-                value={config().executor}
-                disabled={!draft()}
-                onChange={(e) => update({ executor: e.currentTarget.value as Executor })}
-              >
-                <For each={EXECUTORS}>{(x) => <option value={x}>{t(`orchestrator.executor.${x}`)}</option>}</For>
-              </select>
-            </label>
-            <label class="task-field" title={t("orchestrator.config.agentModelHint")}>
-              <span>{t("orchestrator.config.agentModel")}</span>
-              <ChoiceField
-                value={config().agentModel}
-                options={modelSuggestions(config().executor)}
-                empty={t("orchestrator.executor.defaultModel")}
-                placeholder={t("orchestrator.executor.defaultModel")}
-                disabled={!draft()}
-                onChange={(v) => update({ agentModel: v })}
-              />
-            </label>
-            <label class="task-field" title={t("orchestrator.config.parallelismHint")}>
-              <span>{t("orchestrator.config.parallelism")}</span>
-              <input
-                type="number"
-                min="1"
-                max="8"
-                value={config().parallelism}
-                onInput={(e) =>
-                  update({ parallelism: Math.max(1, Math.min(8, parseInt(e.currentTarget.value, 10) || 1)) })
-                }
-              />
-            </label>
-            <label class="task-field task-check" title={t("orchestrator.config.escalateHint")}>
-              <input
-                type="checkbox"
-                checked={config().escalate ?? false}
-                onChange={(e) => update({ escalate: e.currentTarget.checked })}
-              />
-              <span>{t("orchestrator.config.escalate")}</span>
-            </label>
-            <label class="task-field" title={t("orchestrator.config.pauseAtHint")}>
-              <span>{t("orchestrator.config.pauseAt")}</span>
-              <input
-                type="number"
-                min="0"
-                max="100"
-                value={config().pauseAt}
-                onInput={(e) =>
-                  update({ pauseAt: Math.max(0, Math.min(100, parseInt(e.currentTarget.value, 10) || 0)) })
-                }
-              />
-            </label>
-            <label class="task-field graph-read-only" title={t("orchestrator.config.readOnlyPathsHint")}>
-              <span>{t("orchestrator.config.readOnlyPaths")}</span>
-              <LinesInput
-                value={(config().readOnlyPaths ?? []).join("\n")}
-                parse={toLines}
-                same={(text) => JSON.stringify(toLines(text)) === JSON.stringify(config().readOnlyPaths ?? [])}
-                onChange={(text) => update({ readOnlyPaths: toLines(text) })}
-                disabled={!draft()}
-                rows={2}
-                placeholder="~/Programming/Rust/autre-projet"
-              />
-              <ReadOnlyErrors paths={config().readOnlyPaths ?? []} />
-            </label>
-            <div class="task-field">
-              <span>{t("orchestrator.config.autonomy")}</span>
-              <AutonomyIcons value={config().autonomy} disabled={!draft()} onChange={(a) => update({ autonomy: a })} />
-            </div>
-            <div class="task-field graph-planner-model">
-              <span>{t("orchestrator.planner")}</span>
-              <span>{config().plannerModel}</span>
-            </div>
+            <fieldset class="ro-fieldset" disabled={readOnly()}>
+              <label class="task-field" title={t("orchestrator.plannerExecutorHint")}>
+                <span>{t("orchestrator.plannerExecutor")}</span>
+                <ExecutorSelect
+                  value={config().plannerExecutor ?? "claude"}
+                  disabled={!draft()}
+                  onChange={(plannerExecutor) => update({ plannerExecutor })}
+                />
+              </label>
+              <label class="task-field" title={t("orchestrator.executor.hint")}>
+                <span>{t("orchestrator.executor.label")}</span>
+                <select
+                  value={config().executor}
+                  disabled={!draft()}
+                  onChange={(e) => update({ executor: e.currentTarget.value as Executor })}
+                >
+                  <For each={EXECUTORS}>{(x) => <option value={x}>{t(`orchestrator.executor.${x}`)}</option>}</For>
+                </select>
+              </label>
+              <label class="task-field" title={t("orchestrator.config.agentModelHint")}>
+                <span>{t("orchestrator.config.agentModel")}</span>
+                <ChoiceField
+                  value={config().agentModel}
+                  options={modelSuggestions(config().executor)}
+                  empty={t("orchestrator.executor.defaultModel")}
+                  placeholder={t("orchestrator.executor.defaultModel")}
+                  disabled={!draft()}
+                  onChange={(v) => update({ agentModel: v })}
+                />
+              </label>
+              <label class="task-field" title={t("orchestrator.config.parallelismHint")}>
+                <span>{t("orchestrator.config.parallelism")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="8"
+                  value={config().parallelism}
+                  onInput={(e) =>
+                    update({ parallelism: Math.max(1, Math.min(8, parseInt(e.currentTarget.value, 10) || 1)) })
+                  }
+                />
+              </label>
+              <label class="task-field task-check" title={t("orchestrator.config.escalateHint")}>
+                <input
+                  type="checkbox"
+                  checked={config().escalate ?? false}
+                  onChange={(e) => update({ escalate: e.currentTarget.checked })}
+                />
+                <span>{t("orchestrator.config.escalate")}</span>
+              </label>
+              <label class="task-field" title={t("orchestrator.config.pauseAtHint")}>
+                <span>{t("orchestrator.config.pauseAt")}</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={config().pauseAt}
+                  onInput={(e) =>
+                    update({ pauseAt: Math.max(0, Math.min(100, parseInt(e.currentTarget.value, 10) || 0)) })
+                  }
+                />
+              </label>
+              <label class="task-field graph-read-only" title={t("orchestrator.config.readOnlyPathsHint")}>
+                <span>{t("orchestrator.config.readOnlyPaths")}</span>
+                <LinesInput
+                  value={(config().readOnlyPaths ?? []).join("\n")}
+                  parse={toLines}
+                  same={(text) => JSON.stringify(toLines(text)) === JSON.stringify(config().readOnlyPaths ?? [])}
+                  onChange={(text) => update({ readOnlyPaths: toLines(text) })}
+                  disabled={!draft()}
+                  rows={2}
+                  placeholder="~/Programming/Rust/autre-projet"
+                />
+                <ReadOnlyErrors paths={config().readOnlyPaths ?? []} />
+              </label>
+              <div class="task-field">
+                <span>{t("orchestrator.config.autonomy")}</span>
+                <AutonomyIcons
+                  value={config().autonomy}
+                  disabled={!draft()}
+                  onChange={(a) => update({ autonomy: a })}
+                />
+              </div>
+              <div class="task-field graph-planner-model">
+                <span>{t("orchestrator.planner")}</span>
+                <span>{config().plannerModel}</span>
+              </div>
+            </fieldset>
           </div>
         </header>
         <div class="graph-body">

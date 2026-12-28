@@ -1,0 +1,14 @@
+{
+  "directory": "<runtime_dir>/ideuh/instances",
+  "files": [
+    "4242.json"
+  ],
+  "content": {
+    "pid": 4242,
+    "socket": "/run/user/1000/ideuh-4242.sock",
+    "roots": [
+      "/projets/demo",
+      "/projets/api"
+    ]
+  }
+}

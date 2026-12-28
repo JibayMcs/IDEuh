@@ -9,6 +9,7 @@ import { graphs, loadGraph } from "../lib/orchestrator";
 import { setState } from "../lib/store";
 import { windowParams } from "../lib/windowRole";
 import NodePanel from "./graph/NodePanel";
+import LeaseBanner from "./LeaseBanner";
 import MediaLightbox from "./MediaLightbox";
 
 /**
@@ -37,6 +38,7 @@ export default function NodeWindow() {
   return (
     <div class="node-window">
       <DialogHost />
+      <LeaseBanner />
       <div class="node-window-bar">
         <span class="tree-dim">{graphs[graph]?.graph.title}</span>
         <span class="spacer" />

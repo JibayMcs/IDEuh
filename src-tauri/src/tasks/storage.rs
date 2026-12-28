@@ -171,9 +171,13 @@ fn trim_over(dir: &Path, limit: u64) -> u64 {
 /// Ménage à l'ouverture du projet (en arrière-plan) : journaux des graphes disparus ou trop
 /// anciens, dossier de build partagé au-delà de sa limite.
 pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
+    // Le ménage d'un projet piloté par une autre instance lui revient.
     if !root.join(STATE_DIR).join("ideuh.db").exists() {
         return;
     }
+    let Some(_lease) = crate::lease::pin(root) else {
+        return;
+    };
     if let Err(e) = crate::scheduler::cleanup_logs(root) {
         eprintln!("[ideuh] journaux des agents : {e}");
     }

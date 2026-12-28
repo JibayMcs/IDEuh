@@ -32,5 +32,6 @@
     "confirm": "IDEuh will download the update, check its signature, replace the application and restart. Open terminals and sessions will be closed.",
     "confirmRunning": "{count} graph(s) running in this project: their agents will be interrupted by the restart (they resume when the graph is resumed). IDEuh will download the update, check its signature, replace the application and restart.",
     "downloading": "Downloading: {done} of {total}…"
-  }
+  },
+  "newerDatabase": "This database was created by a newer version of IDEuh: please update IDEuh."
 }

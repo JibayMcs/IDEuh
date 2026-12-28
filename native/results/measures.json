@@ -1,0 +1,2202 @@
+{
+  "date": "2026-12-28T19:11:43+0100",
+  "passes": 5,
+  "machine": {
+    "systeme": "Ubuntu 24.04.5 LTS",
+    "noyau": "7.0.0-44-generic",
+    "processeur": "13th Gen Intel(R) Core(TM) i9-13900HX",
+    "coeurs_logiques": 32,
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU, 620.73.04",
+    "session": "x11",
+    "ecran": "2560x1600 à 240.00 Hz",
+    "webkitgtk": "2.52.6-0ubuntu0.24.04.2"
+  },
+  "charge_au_debut": [1.32666015625, 1.75537109375, 2.337890625],
+  "natif": {
+    "resume": {
+      "premiere_image_ms": {
+        "mediane": 253.1,
+        "min": 239.5,
+        "max": 254.1
+      },
+      "premiere_image_depuis_main_ms": {
+        "mediane": 251.1,
+        "min": 237.1,
+        "max": 252.1
+      },
+      "premier_contenu_ms": {
+        "mediane": 291.8,
+        "min": 274.3,
+        "max": 322.8
+      },
+      "contenu_complet_ms": {
+        "mediane": 291.8,
+        "min": 274.3,
+        "max": 322.8
+      },
+      "memoire_5s_pss": {
+        "mediane": 158.3,
+        "min": 158.0,
+        "max": 160.5
+      },
+      "memoire_5s_rss": {
+        "mediane": 214.2,
+        "min": 213.9,
+        "max": 216.4
+      },
+      "memoire_60s_pss": {
+        "mediane": 160.5,
+        "min": 148.2,
+        "max": 160.7
+      },
+      "memoire_60s_rss": {
+        "mediane": 216.2,
+        "min": 204.2,
+        "max": 216.6
+      },
+      "terminal_memoire_5s_pss": {
+        "mediane": 160.7,
+        "min": 160.2,
+        "max": 160.8
+      },
+      "terminal_memoire_5s_rss": {
+        "mediane": 219.1,
+        "min": 218.5,
+        "max": 219.2
+      },
+      "terminal_memoire_60s_pss": {
+        "mediane": 160.7,
+        "min": 160.5,
+        "max": 165.0
+      },
+      "terminal_memoire_60s_rss": {
+        "mediane": 219.2,
+        "min": 218.9,
+        "max": 223.4
+      },
+      "trois_volets_memoire_5s_pss": {
+        "mediane": 407.1,
+        "min": 383.6,
+        "max": 407.8
+      },
+      "trois_volets_memoire_5s_rss": {
+        "mediane": 466.1,
+        "min": 442.1,
+        "max": 466.3
+      },
+      "trois_volets_memoire_60s_pss": {
+        "mediane": 409.5,
+        "min": 385.5,
+        "max": 409.7
+      },
+      "trois_volets_memoire_60s_rss": {
+        "mediane": 468.0,
+        "min": 443.9,
+        "max": 468.2
+      }
+    },
+    "demarrages": [
+      {
+        "processus_a_ligne_ms": 254.1,
+        "depuis_main_ms": 252.1
+      },
+      {
+        "processus_a_ligne_ms": 244.0,
+        "depuis_main_ms": 241.8
+      },
+      {
+        "processus_a_ligne_ms": 239.5,
+        "depuis_main_ms": 237.1
+      },
+      {
+        "processus_a_ligne_ms": 253.1,
+        "depuis_main_ms": 251.1
+      },
+      {
+        "processus_a_ligne_ms": 253.5,
+        "depuis_main_ms": 251.1
+      }
+    ],
+    "repos": [
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 274.3,
+        "contenu_complet_ms": 274.3,
+        "memoire_5s": {
+          "pss_mio": 158.6,
+          "rss_mio": 214.4,
+          "processus": [
+            {
+              "pid": 343453,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 158.6,
+              "rss_mio": 214.4
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.7,
+          "rss_mio": 216.6,
+          "processus": [
+            {
+              "pid": 343453,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 160.7,
+              "rss_mio": 216.6
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 343453,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 322.8,
+        "contenu_complet_ms": 322.8,
+        "memoire_5s": {
+          "pss_mio": 160.5,
+          "rss_mio": 216.4,
+          "processus": [
+            {
+              "pid": 343733,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 160.5,
+              "rss_mio": 216.4
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 148.2,
+          "rss_mio": 204.2,
+          "processus": [
+            {
+              "pid": 343733,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 148.2,
+              "rss_mio": 204.2
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 343733,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 283.1,
+        "contenu_complet_ms": 283.1,
+        "memoire_5s": {
+          "pss_mio": 158.0,
+          "rss_mio": 213.9,
+          "processus": [
+            {
+              "pid": 343974,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 158.0,
+              "rss_mio": 213.9
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.2,
+          "rss_mio": 216.1,
+          "processus": [
+            {
+              "pid": 343974,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 160.2,
+              "rss_mio": 216.1
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 343974,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 313.1,
+        "contenu_complet_ms": 313.1,
+        "memoire_5s": {
+          "pss_mio": 158.3,
+          "rss_mio": 214.0,
+          "processus": [
+            {
+              "pid": 344253,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 158.3,
+              "rss_mio": 214.0
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.5,
+          "rss_mio": 216.2,
+          "processus": [
+            {
+              "pid": 344253,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 160.5,
+              "rss_mio": 216.2
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 344253,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 291.8,
+        "contenu_complet_ms": 291.8,
+        "memoire_5s": {
+          "pss_mio": 158.3,
+          "rss_mio": 214.2,
+          "processus": [
+            {
+              "pid": 344540,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 158.3,
+              "rss_mio": 214.2
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.5,
+          "rss_mio": 216.4,
+          "processus": [
+            {
+              "pid": 344540,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 160.5,
+              "rss_mio": 216.4
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 344540,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      }
+    ],
+    "terminal": [
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 311.6,
+        "contenu_complet_ms": 311.6,
+        "memoire_5s": {
+          "pss_mio": 160.8,
+          "rss_mio": 219.2,
+          "processus": [
+            {
+              "pid": 344997,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.6,
+              "rss_mio": 213.5
+            },
+            {
+              "pid": 345115,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.8,
+          "rss_mio": 219.2,
+          "processus": [
+            {
+              "pid": 344997,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.6,
+              "rss_mio": 213.5
+            },
+            {
+              "pid": 345115,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 344997,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 299.2,
+        "contenu_complet_ms": 299.2,
+        "memoire_5s": {
+          "pss_mio": 160.7,
+          "rss_mio": 219.1,
+          "processus": [
+            {
+              "pid": 345245,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.5,
+              "rss_mio": 213.4
+            },
+            {
+              "pid": 345363,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.7,
+          "rss_mio": 219.1,
+          "processus": [
+            {
+              "pid": 345245,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.5,
+              "rss_mio": 213.4
+            },
+            {
+              "pid": 345363,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 345245,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 271.0,
+        "contenu_complet_ms": 271.0,
+        "memoire_5s": {
+          "pss_mio": 160.7,
+          "rss_mio": 219.2,
+          "processus": [
+            {
+              "pid": 345542,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.5,
+              "rss_mio": 213.5
+            },
+            {
+              "pid": 345660,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.7,
+          "rss_mio": 219.2,
+          "processus": [
+            {
+              "pid": 345542,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.5,
+              "rss_mio": 213.5
+            },
+            {
+              "pid": 345660,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 345542,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 280.1,
+        "contenu_complet_ms": 280.1,
+        "memoire_5s": {
+          "pss_mio": 160.5,
+          "rss_mio": 218.9,
+          "processus": [
+            {
+              "pid": 346357,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.3,
+              "rss_mio": 213.2
+            },
+            {
+              "pid": 346475,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 160.5,
+          "rss_mio": 218.9,
+          "processus": [
+            {
+              "pid": 346357,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.3,
+              "rss_mio": 213.2
+            },
+            {
+              "pid": 346475,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 346357,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 286.8,
+        "contenu_complet_ms": 286.8,
+        "memoire_5s": {
+          "pss_mio": 160.2,
+          "rss_mio": 218.5,
+          "processus": [
+            {
+              "pid": 346710,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 157.0,
+              "rss_mio": 212.8
+            },
+            {
+              "pid": 346831,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 165.0,
+          "rss_mio": 223.4,
+          "processus": [
+            {
+              "pid": 346710,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 161.8,
+              "rss_mio": 217.7
+            },
+            {
+              "pid": 346831,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 346710,
+            "memoire_gpu_mio": 36
+          }
+        ],
+        "tues_a_la_fermeture": []
+      }
+    ],
+    "trois_volets": [
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 310.9,
+        "contenu_complet_ms": 350.6,
+        "memoire_5s": {
+          "pss_mio": 386.1,
+          "rss_mio": 444.6,
+          "processus": [
+            {
+              "pid": 347179,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 382.8,
+              "rss_mio": 438.8
+            },
+            {
+              "pid": 347301,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 387.9,
+          "rss_mio": 446.4,
+          "processus": [
+            {
+              "pid": 347179,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 384.6,
+              "rss_mio": 440.6
+            },
+            {
+              "pid": 347301,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 347179,
+            "memoire_gpu_mio": 96
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 282.4,
+        "contenu_complet_ms": 282.4,
+        "memoire_5s": {
+          "pss_mio": 407.6,
+          "rss_mio": 466.1,
+          "processus": [
+            {
+              "pid": 348956,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 404.3,
+              "rss_mio": 460.3
+            },
+            {
+              "pid": 349077,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 409.5,
+          "rss_mio": 468.0,
+          "processus": [
+            {
+              "pid": 348956,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 406.2,
+              "rss_mio": 462.2
+            },
+            {
+              "pid": 349077,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 348956,
+            "memoire_gpu_mio": 96
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 309.7,
+        "contenu_complet_ms": 349.5,
+        "memoire_5s": {
+          "pss_mio": 383.6,
+          "rss_mio": 442.1,
+          "processus": [
+            {
+              "pid": 354330,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 380.3,
+              "rss_mio": 436.3
+            },
+            {
+              "pid": 354450,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 385.5,
+          "rss_mio": 443.9,
+          "processus": [
+            {
+              "pid": 354330,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 382.2,
+              "rss_mio": 438.1
+            },
+            {
+              "pid": 354450,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 354330,
+            "memoire_gpu_mio": 96
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 315.7,
+        "contenu_complet_ms": 315.7,
+        "memoire_5s": {
+          "pss_mio": 407.1,
+          "rss_mio": 466.2,
+          "processus": [
+            {
+              "pid": 361909,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 404.4,
+              "rss_mio": 460.4
+            },
+            {
+              "pid": 362031,
+              "nom": "bash",
+              "pss_mio": 2.7,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 409.5,
+          "rss_mio": 468.0,
+          "processus": [
+            {
+              "pid": 361909,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 406.2,
+              "rss_mio": 462.2
+            },
+            {
+              "pid": 362031,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 361909,
+            "memoire_gpu_mio": 96
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [1280, 800],
+        "premier_contenu_ms": 342.0,
+        "contenu_complet_ms": 342.0,
+        "memoire_5s": {
+          "pss_mio": 407.8,
+          "rss_mio": 466.3,
+          "processus": [
+            {
+              "pid": 367992,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 404.5,
+              "rss_mio": 460.5
+            },
+            {
+              "pid": 368145,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 409.7,
+          "rss_mio": 468.2,
+          "processus": [
+            {
+              "pid": 367992,
+              "nom": "ideuh-native-pr",
+              "pss_mio": 406.4,
+              "rss_mio": 462.4
+            },
+            {
+              "pid": 368145,
+              "nom": "bash",
+              "pss_mio": 3.3,
+              "rss_mio": 5.8
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 367992,
+            "memoire_gpu_mio": 96
+          }
+        ],
+        "tues_a_la_fermeture": []
+      }
+    ],
+    "bancs": {
+      "editeur": {
+        "agrege": {
+          "keystroke_latency_ms": {
+            "mediane": 4.3,
+            "p95": 7.22,
+            "max": 9.57
+          },
+          "keystroke_frame_ms": {
+            "mediane": 2.57,
+            "p95": 2.98,
+            "max": 3.67
+          },
+          "scroll_latency_ms": {
+            "mediane": 1.84,
+            "p95": 3.7,
+            "max": 24.72
+          },
+          "scroll_frame_ms": {
+            "mediane": 1.39,
+            "p95": 2.17,
+            "max": 3.87
+          },
+          "ouverture_ms": 38.34
+        },
+        "passes": [
+          {
+            "keystroke_latency_ms": {
+              "mediane": 4.28,
+              "p95": 6.9,
+              "max": 9.22
+            },
+            "keystroke_frame_ms": {
+              "mediane": 2.55,
+              "p95": 2.97,
+              "max": 3.11
+            },
+            "scroll_latency_ms": {
+              "mediane": 1.56,
+              "p95": 3.7,
+              "max": 8.25
+            },
+            "scroll_frame_ms": {
+              "mediane": 1.17,
+              "p95": 1.7,
+              "max": 2.54
+            },
+            "ouverture_ms": 37.05
+          },
+          {
+            "keystroke_latency_ms": {
+              "mediane": 4.3,
+              "p95": 7.08,
+              "max": 9.52
+            },
+            "keystroke_frame_ms": {
+              "mediane": 2.6,
+              "p95": 2.98,
+              "max": 3.17
+            },
+            "scroll_latency_ms": {
+              "mediane": 1.85,
+              "p95": 3.42,
+              "max": 24.72
+            },
+            "scroll_frame_ms": {
+              "mediane": 1.39,
+              "p95": 2.17,
+              "max": 2.91
+            },
+            "ouverture_ms": 37.19
+          },
+          {
+            "keystroke_latency_ms": {
+              "mediane": 4.19,
+              "p95": 7.22,
+              "max": 9.44
+            },
+            "keystroke_frame_ms": {
+              "mediane": 2.54,
+              "p95": 2.94,
+              "max": 3.56
+            },
+            "scroll_latency_ms": {
+              "mediane": 1.84,
+              "p95": 3.62,
+              "max": 6.77
+            },
+            "scroll_frame_ms": {
+              "mediane": 1.38,
+              "p95": 2.04,
+              "max": 3.87
+            },
+            "ouverture_ms": 38.34
+          },
+          {
+            "keystroke_latency_ms": {
+              "mediane": 4.32,
+              "p95": 6.89,
+              "max": 9.46
+            },
+            "keystroke_frame_ms": {
+              "mediane": 2.57,
+              "p95": 2.92,
+              "max": 3.67
+            },
+            "scroll_latency_ms": {
+              "mediane": 1.84,
+              "p95": 3.43,
+              "max": 8.11
+            },
+            "scroll_frame_ms": {
+              "mediane": 1.41,
+              "p95": 1.9,
+              "max": 2.88
+            },
+            "ouverture_ms": 38.8
+          },
+          {
+            "keystroke_latency_ms": {
+              "mediane": 4.32,
+              "p95": 6.72,
+              "max": 9.57
+            },
+            "keystroke_frame_ms": {
+              "mediane": 2.57,
+              "p95": 2.94,
+              "max": 3.19
+            },
+            "scroll_latency_ms": {
+              "mediane": 1.87,
+              "p95": 3.09,
+              "max": 7.33
+            },
+            "scroll_frame_ms": {
+              "mediane": 1.44,
+              "p95": 2.15,
+              "max": 3.22
+            },
+            "ouverture_ms": 40.6
+          }
+        ]
+      },
+      "graphe": {
+        "agrege": {
+          "vue d'ensemble, avec vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.29,
+              "max": 8.48
+            },
+            "peinture_ms": {
+              "mediane": 1.29,
+              "p95": 2.73,
+              "max": 3.8
+            }
+          },
+          "défilement à 100 %, avec vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.27,
+              "max": 4.37
+            },
+            "peinture_ms": {
+              "mediane": 1.03,
+              "p95": 1.48,
+              "max": 2.17
+            }
+          },
+          "zoom continu, avec vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 8.29,
+              "max": 12.43
+            },
+            "peinture_ms": {
+              "mediane": 1.27,
+              "p95": 3.33,
+              "max": 9.39
+            }
+          },
+          "vue d'ensemble, sans vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.26,
+              "max": 8.5
+            },
+            "peinture_ms": {
+              "mediane": 1.32,
+              "p95": 2.53,
+              "max": 3.99
+            }
+          },
+          "défilement à 100 %, sans vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.26,
+              "max": 4.38
+            },
+            "peinture_ms": {
+              "mediane": 0.97,
+              "p95": 1.28,
+              "max": 1.86
+            }
+          },
+          "zoom continu, sans vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.27,
+              "max": 8.53
+            },
+            "peinture_ms": {
+              "mediane": 1.2,
+              "p95": 2.18,
+              "max": 5.45
+            }
+          },
+          "TOTAL avec vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.28,
+              "max": 12.43
+            },
+            "peinture_ms": {
+              "mediane": 1.21,
+              "p95": 2.67,
+              "max": 9.39
+            }
+          },
+          "TOTAL sans vignettes": {
+            "intervalle_ms": {
+              "mediane": 4.17,
+              "p95": 4.26,
+              "max": 8.53
+            },
+            "peinture_ms": {
+              "mediane": 1.19,
+              "p95": 1.9,
+              "max": 5.45
+            }
+          },
+          "peinture_premiere_image_ms": 16.7
+        },
+        "passes": [
+          {
+            "vue d'ensemble, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.48
+              },
+              "peinture_ms": {
+                "mediane": 1.27,
+                "p95": 1.5,
+                "max": 3.77
+              }
+            },
+            "défilement à 100 %, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.32
+              },
+              "peinture_ms": {
+                "mediane": 1.05,
+                "p95": 1.43,
+                "max": 2.11
+              }
+            },
+            "zoom continu, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.3,
+                "max": 8.46
+              },
+              "peinture_ms": {
+                "mediane": 1.32,
+                "p95": 3.06,
+                "max": 5.16
+              }
+            },
+            "vue d'ensemble, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.4
+              },
+              "peinture_ms": {
+                "mediane": 1.32,
+                "p95": 1.82,
+                "max": 3.99
+              }
+            },
+            "défilement à 100 %, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.34
+              },
+              "peinture_ms": {
+                "mediane": 0.97,
+                "p95": 1.28,
+                "max": 1.6
+              }
+            },
+            "zoom continu, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 8.39
+              },
+              "peinture_ms": {
+                "mediane": 1.23,
+                "p95": 2.18,
+                "max": 3.17
+              }
+            },
+            "TOTAL avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.27,
+                "max": 8.48
+              },
+              "peinture_ms": {
+                "mediane": 1.21,
+                "p95": 2.06,
+                "max": 5.16
+              }
+            },
+            "TOTAL sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 8.4
+              },
+              "peinture_ms": {
+                "mediane": 1.2,
+                "p95": 1.8,
+                "max": 3.99
+              }
+            },
+            "peinture_premiere_image_ms": 12.7
+          },
+          {
+            "vue d'ensemble, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.29,
+                "max": 8.45
+              },
+              "peinture_ms": {
+                "mediane": 1.29,
+                "p95": 2.73,
+                "max": 3.8
+              }
+            },
+            "défilement à 100 %, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.24,
+                "max": 4.33
+              },
+              "peinture_ms": {
+                "mediane": 0.84,
+                "p95": 1.18,
+                "max": 1.96
+              }
+            },
+            "zoom continu, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 8.29,
+                "max": 12.43
+              },
+              "peinture_ms": {
+                "mediane": 1.23,
+                "p95": 3.33,
+                "max": 9.39
+              }
+            },
+            "vue d'ensemble, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.49
+              },
+              "peinture_ms": {
+                "mediane": 1.35,
+                "p95": 2.53,
+                "max": 3.56
+              }
+            },
+            "défilement à 100 %, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.31
+              },
+              "peinture_ms": {
+                "mediane": 1.05,
+                "p95": 1.26,
+                "max": 1.86
+              }
+            },
+            "zoom continu, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 4.38
+              },
+              "peinture_ms": {
+                "mediane": 1.2,
+                "p95": 1.92,
+                "max": 3.24
+              }
+            },
+            "TOTAL avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.28,
+                "max": 12.43
+              },
+              "peinture_ms": {
+                "mediane": 1.13,
+                "p95": 2.67,
+                "max": 9.39
+              }
+            },
+            "TOTAL sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.49
+              },
+              "peinture_ms": {
+                "mediane": 1.2,
+                "p95": 1.9,
+                "max": 3.56
+              }
+            },
+            "peinture_premiere_image_ms": 17.9
+          },
+          {
+            "vue d'ensemble, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.27,
+                "max": 8.44
+              },
+              "peinture_ms": {
+                "mediane": 1.29,
+                "p95": 1.73,
+                "max": 3.52
+              }
+            },
+            "défilement à 100 %, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.24,
+                "max": 4.31
+              },
+              "peinture_ms": {
+                "mediane": 1.04,
+                "p95": 1.24,
+                "max": 1.48
+              }
+            },
+            "zoom continu, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.3,
+                "max": 12.43
+              },
+              "peinture_ms": {
+                "mediane": 1.31,
+                "p95": 3.15,
+                "max": 8.08
+              }
+            },
+            "vue d'ensemble, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 8.5
+              },
+              "peinture_ms": {
+                "mediane": 1.32,
+                "p95": 2.33,
+                "max": 3.48
+              }
+            },
+            "défilement à 100 %, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.33
+              },
+              "peinture_ms": {
+                "mediane": 1.02,
+                "p95": 1.26,
+                "max": 1.79
+              }
+            },
+            "zoom continu, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 4.32
+              },
+              "peinture_ms": {
+                "mediane": 1.22,
+                "p95": 1.81,
+                "max": 3.38
+              }
+            },
+            "TOTAL avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 12.43
+              },
+              "peinture_ms": {
+                "mediane": 1.2,
+                "p95": 2.17,
+                "max": 8.08
+              }
+            },
+            "TOTAL sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.5
+              },
+              "peinture_ms": {
+                "mediane": 1.19,
+                "p95": 1.69,
+                "max": 3.48
+              }
+            },
+            "peinture_premiere_image_ms": 17.6
+          },
+          {
+            "vue d'ensemble, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.44
+              },
+              "peinture_ms": {
+                "mediane": 1.36,
+                "p95": 1.58,
+                "max": 3.47
+              }
+            },
+            "défilement à 100 %, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.37
+              },
+              "peinture_ms": {
+                "mediane": 1.03,
+                "p95": 1.31,
+                "max": 1.79
+              }
+            },
+            "zoom continu, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.29,
+                "max": 8.45
+              },
+              "peinture_ms": {
+                "mediane": 1.27,
+                "p95": 2.89,
+                "max": 4.97
+              }
+            },
+            "vue d'ensemble, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.24,
+                "max": 4.31
+              },
+              "peinture_ms": {
+                "mediane": 1.23,
+                "p95": 1.37,
+                "max": 1.54
+              }
+            },
+            "défilement à 100 %, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 4.32
+              },
+              "peinture_ms": {
+                "mediane": 0.96,
+                "p95": 1.24,
+                "max": 1.5
+              }
+            },
+            "zoom continu, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.27,
+                "max": 8.53
+              },
+              "peinture_ms": {
+                "mediane": 1.16,
+                "p95": 1.97,
+                "max": 5.45
+              }
+            },
+            "TOTAL avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 8.45
+              },
+              "peinture_ms": {
+                "mediane": 1.23,
+                "p95": 2.02,
+                "max": 4.97
+              }
+            },
+            "TOTAL sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 8.53
+              },
+              "peinture_ms": {
+                "mediane": 1.12,
+                "p95": 1.5,
+                "max": 5.45
+              }
+            },
+            "peinture_premiere_image_ms": 11.3
+          },
+          {
+            "vue d'ensemble, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 8.45
+              },
+              "peinture_ms": {
+                "mediane": 1.38,
+                "p95": 1.57,
+                "max": 3.79
+              }
+            },
+            "défilement à 100 %, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.27,
+                "max": 4.34
+              },
+              "peinture_ms": {
+                "mediane": 0.94,
+                "p95": 1.48,
+                "max": 2.17
+              }
+            },
+            "zoom continu, avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.3,
+                "max": 8.48
+              },
+              "peinture_ms": {
+                "mediane": 1.21,
+                "p95": 2.97,
+                "max": 4.79
+              }
+            },
+            "vue d'ensemble, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.41
+              },
+              "peinture_ms": {
+                "mediane": 1.29,
+                "p95": 2.07,
+                "max": 3.02
+              }
+            },
+            "défilement à 100 %, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.25,
+                "max": 4.38
+              },
+              "peinture_ms": {
+                "mediane": 0.97,
+                "p95": 1.25,
+                "max": 1.56
+              }
+            },
+            "zoom continu, sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.27,
+                "max": 8.26
+              },
+              "peinture_ms": {
+                "mediane": 1.09,
+                "p95": 1.99,
+                "max": 3.04
+              }
+            },
+            "TOTAL avec vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.27,
+                "max": 8.48
+              },
+              "peinture_ms": {
+                "mediane": 1.24,
+                "p95": 1.98,
+                "max": 4.79
+              }
+            },
+            "TOTAL sans vignettes": {
+              "intervalle_ms": {
+                "mediane": 4.17,
+                "p95": 4.26,
+                "max": 8.26
+              },
+              "peinture_ms": {
+                "mediane": 1.09,
+                "p95": 1.8,
+                "max": 3.04
+              }
+            },
+            "peinture_premiere_image_ms": 16.7
+          }
+        ]
+      },
+      "terminal": {
+        "agrege": {
+          "seq": {
+            "mio": 1.42,
+            "duree_ms": 80.0,
+            "debit_mio_s": 17.6,
+            "images": 15.0,
+            "image_ms_moy": 3.8,
+            "image_ms_p95": 11.38,
+            "image_ms_max": 11.38,
+            "intervalle_ms_moy": 5.05,
+            "intervalle_ms_p95": 12.48,
+            "intervalle_ms_max": 12.48
+          },
+          "couleurs": {
+            "mio": 8.86,
+            "duree_ms": 65.0,
+            "debit_mio_s": 135.2,
+            "images": 14.0,
+            "image_ms_moy": 1.2,
+            "image_ms_p95": 7.64,
+            "image_ms_max": 7.64,
+            "intervalle_ms_moy": 4.48,
+            "intervalle_ms_p95": 8.34,
+            "intervalle_ms_max": 8.34
+          },
+          "redessin": {
+            "mio": 2.66,
+            "duree_ms": 2974.0,
+            "debit_mio_s": 0.9,
+            "images": 186.0,
+            "image_ms_moy": 1.78,
+            "image_ms_p95": 2.65,
+            "image_ms_max": 3.39,
+            "intervalle_ms_moy": 15.97,
+            "intervalle_ms_p95": 16.85,
+            "intervalle_ms_max": 16.98
+          }
+        },
+        "passes": [
+          {
+            "seq": {
+              "mio": 1.42,
+              "duree_ms": 77.0,
+              "debit_mio_s": 18.3,
+              "images": 14.0,
+              "image_ms_moy": 4.38,
+              "image_ms_p95": 10.34,
+              "image_ms_max": 10.34,
+              "intervalle_ms_moy": 5.44,
+              "intervalle_ms_p95": 12.48,
+              "intervalle_ms_max": 12.48
+            },
+            "couleurs": {
+              "mio": 8.86,
+              "duree_ms": 71.0,
+              "debit_mio_s": 124.8,
+              "images": 15.0,
+              "image_ms_moy": 1.25,
+              "image_ms_p95": 7.61,
+              "image_ms_max": 7.61,
+              "intervalle_ms_moy": 4.47,
+              "intervalle_ms_p95": 8.3,
+              "intervalle_ms_max": 8.3
+            },
+            "redessin": {
+              "mio": 2.66,
+              "duree_ms": 2974.0,
+              "debit_mio_s": 0.9,
+              "images": 189.0,
+              "image_ms_moy": 1.56,
+              "image_ms_p95": 2.65,
+              "image_ms_max": 3.39,
+              "intervalle_ms_moy": 15.71,
+              "intervalle_ms_p95": 16.83,
+              "intervalle_ms_max": 16.96
+            }
+          },
+          {
+            "seq": {
+              "mio": 1.42,
+              "duree_ms": 88.0,
+              "debit_mio_s": 16.2,
+              "images": 17.0,
+              "image_ms_moy": 3.55,
+              "image_ms_p95": 10.59,
+              "image_ms_max": 10.59,
+              "intervalle_ms_moy": 4.93,
+              "intervalle_ms_p95": 12.37,
+              "intervalle_ms_max": 12.37
+            },
+            "couleurs": {
+              "mio": 8.85,
+              "duree_ms": 65.0,
+              "debit_mio_s": 135.2,
+              "images": 14.0,
+              "image_ms_moy": 1.19,
+              "image_ms_p95": 7.36,
+              "image_ms_max": 7.36,
+              "intervalle_ms_moy": 4.48,
+              "intervalle_ms_p95": 8.19,
+              "intervalle_ms_max": 8.19
+            },
+            "redessin": {
+              "mio": 2.66,
+              "duree_ms": 2970.0,
+              "debit_mio_s": 0.9,
+              "images": 186.0,
+              "image_ms_moy": 1.72,
+              "image_ms_p95": 2.39,
+              "image_ms_max": 3.27,
+              "intervalle_ms_moy": 15.97,
+              "intervalle_ms_p95": 16.81,
+              "intervalle_ms_max": 16.91
+            }
+          },
+          {
+            "seq": {
+              "mio": 1.42,
+              "duree_ms": 85.0,
+              "debit_mio_s": 16.7,
+              "images": 16.0,
+              "image_ms_moy": 3.89,
+              "image_ms_p95": 7.66,
+              "image_ms_max": 7.66,
+              "intervalle_ms_moy": 5.27,
+              "intervalle_ms_p95": 9.27,
+              "intervalle_ms_max": 9.27
+            },
+            "couleurs": {
+              "mio": 8.86,
+              "duree_ms": 64.0,
+              "debit_mio_s": 138.1,
+              "images": 14.0,
+              "image_ms_moy": 1.21,
+              "image_ms_p95": 7.64,
+              "image_ms_max": 7.64,
+              "intervalle_ms_moy": 4.48,
+              "intervalle_ms_p95": 8.29,
+              "intervalle_ms_max": 8.29
+            },
+            "redessin": {
+              "mio": 2.66,
+              "duree_ms": 2979.0,
+              "debit_mio_s": 0.9,
+              "images": 186.0,
+              "image_ms_moy": 1.82,
+              "image_ms_p95": 2.44,
+              "image_ms_max": 3.16,
+              "intervalle_ms_moy": 16.01,
+              "intervalle_ms_p95": 16.84,
+              "intervalle_ms_max": 16.98
+            }
+          },
+          {
+            "seq": {
+              "mio": 1.42,
+              "duree_ms": 79.0,
+              "debit_mio_s": 17.9,
+              "images": 15.0,
+              "image_ms_moy": 3.48,
+              "image_ms_p95": 6.51,
+              "image_ms_max": 6.51,
+              "intervalle_ms_moy": 4.76,
+              "intervalle_ms_p95": 8.34,
+              "intervalle_ms_max": 8.34
+            },
+            "couleurs": {
+              "mio": 8.85,
+              "duree_ms": 79.0,
+              "debit_mio_s": 112.3,
+              "images": 18.0,
+              "image_ms_moy": 1.12,
+              "image_ms_p95": 6.89,
+              "image_ms_max": 6.89,
+              "intervalle_ms_moy": 4.4,
+              "intervalle_ms_p95": 8.34,
+              "intervalle_ms_max": 8.34
+            },
+            "redessin": {
+              "mio": 2.66,
+              "duree_ms": 2978.0,
+              "debit_mio_s": 0.9,
+              "images": 188.0,
+              "image_ms_moy": 1.84,
+              "image_ms_p95": 2.41,
+              "image_ms_max": 3.03,
+              "intervalle_ms_moy": 15.84,
+              "intervalle_ms_p95": 16.84,
+              "intervalle_ms_max": 16.92
+            }
+          },
+          {
+            "seq": {
+              "mio": 1.42,
+              "duree_ms": 80.0,
+              "debit_mio_s": 17.6,
+              "images": 15.0,
+              "image_ms_moy": 3.8,
+              "image_ms_p95": 11.38,
+              "image_ms_max": 11.38,
+              "intervalle_ms_moy": 5.05,
+              "intervalle_ms_p95": 12.46,
+              "intervalle_ms_max": 12.46
+            },
+            "couleurs": {
+              "mio": 8.86,
+              "duree_ms": 61.0,
+              "debit_mio_s": 145.0,
+              "images": 13.0,
+              "image_ms_moy": 1.2,
+              "image_ms_p95": 6.68,
+              "image_ms_max": 6.68,
+              "intervalle_ms_moy": 4.51,
+              "intervalle_ms_p95": 8.34,
+              "intervalle_ms_max": 8.34
+            },
+            "redessin": {
+              "mio": 2.66,
+              "duree_ms": 2972.0,
+              "debit_mio_s": 0.9,
+              "images": 185.0,
+              "image_ms_moy": 1.78,
+              "image_ms_p95": 2.48,
+              "image_ms_max": 3.26,
+              "intervalle_ms_moy": 16.08,
+              "intervalle_ms_p95": 16.85,
+              "intervalle_ms_max": 16.97
+            }
+          }
+        ]
+      }
+    }
+  },
+  "tauri": {
+    "resume": {
+      "premier_contenu_ms": {
+        "mediane": 841.5,
+        "min": 800.4,
+        "max": 1039.2
+      },
+      "contenu_complet_ms": {
+        "mediane": 1184.6,
+        "min": 1166.5,
+        "max": 1406.3
+      },
+      "memoire_5s_pss": {
+        "mediane": 412.4,
+        "min": 412.0,
+        "max": 415.8
+      },
+      "memoire_5s_rss": {
+        "mediane": 663.6,
+        "min": 663.2,
+        "max": 667.3
+      },
+      "memoire_60s_pss": {
+        "mediane": 396.3,
+        "min": 395.5,
+        "max": 397.5
+      },
+      "memoire_60s_rss": {
+        "mediane": 648.4,
+        "min": 646.7,
+        "max": 649.3
+      }
+    },
+    "repos": [
+      {
+        "fenetre_au_demarrage": [2560, 1552],
+        "premier_contenu_ms": 1039.2,
+        "contenu_complet_ms": 1406.3,
+        "memoire_5s": {
+          "pss_mio": 415.8,
+          "rss_mio": 667.3,
+          "processus": [
+            {
+              "pid": 372025,
+              "nom": "ideuh",
+              "pss_mio": 132.1,
+              "rss_mio": 247.8
+            },
+            {
+              "pid": 372048,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.6
+            },
+            {
+              "pid": 372065,
+              "nom": "WebKitWebProces",
+              "pss_mio": 264.1,
+              "rss_mio": 366.2
+            },
+            {
+              "pid": 373664,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 397.0,
+          "rss_mio": 648.8,
+          "processus": [
+            {
+              "pid": 372025,
+              "nom": "ideuh",
+              "pss_mio": 131.4,
+              "rss_mio": 247.2
+            },
+            {
+              "pid": 372048,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.5,
+              "rss_mio": 47.8
+            },
+            {
+              "pid": 372065,
+              "nom": "WebKitWebProces",
+              "pss_mio": 245.9,
+              "rss_mio": 348.1
+            },
+            {
+              "pid": 373664,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 372025,
+            "memoire_gpu_mio": 2
+          },
+          {
+            "pid": 372065,
+            "memoire_gpu_mio": 81
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [2560, 1552],
+        "premier_contenu_ms": 838.3,
+        "contenu_complet_ms": 1180.8,
+        "memoire_5s": {
+          "pss_mio": 412.0,
+          "rss_mio": 663.4,
+          "processus": [
+            {
+              "pid": 377416,
+              "nom": "ideuh",
+              "pss_mio": 132.0,
+              "rss_mio": 247.6
+            },
+            {
+              "pid": 377439,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.6
+            },
+            {
+              "pid": 377451,
+              "nom": "WebKitWebProces",
+              "pss_mio": 260.4,
+              "rss_mio": 362.5
+            },
+            {
+              "pid": 377549,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 396.2,
+          "rss_mio": 647.9,
+          "processus": [
+            {
+              "pid": 377416,
+              "nom": "ideuh",
+              "pss_mio": 131.3,
+              "rss_mio": 246.9
+            },
+            {
+              "pid": 377439,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.8
+            },
+            {
+              "pid": 377451,
+              "nom": "WebKitWebProces",
+              "pss_mio": 245.3,
+              "rss_mio": 347.5
+            },
+            {
+              "pid": 377549,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 377416,
+            "memoire_gpu_mio": 2
+          },
+          {
+            "pid": 377451,
+            "memoire_gpu_mio": 81
+          }
+        ],
+        "tues_a_la_fermeture": ["WebKitWebProces (SIGTERM)", "WebKitWebProces (SIGKILL)"]
+      },
+      {
+        "fenetre_au_demarrage": [2560, 1552],
+        "premier_contenu_ms": 953.1,
+        "contenu_complet_ms": 1361.0,
+        "memoire_5s": {
+          "pss_mio": 412.4,
+          "rss_mio": 663.2,
+          "processus": [
+            {
+              "pid": 380486,
+              "nom": "ideuh",
+              "pss_mio": 130.3,
+              "rss_mio": 245.2
+            },
+            {
+              "pid": 380516,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.7
+            },
+            {
+              "pid": 380528,
+              "nom": "WebKitWebProces",
+              "pss_mio": 262.5,
+              "rss_mio": 364.6
+            },
+            {
+              "pid": 380621,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 395.5,
+          "rss_mio": 646.7,
+          "processus": [
+            {
+              "pid": 380486,
+              "nom": "ideuh",
+              "pss_mio": 129.7,
+              "rss_mio": 244.7
+            },
+            {
+              "pid": 380516,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.9
+            },
+            {
+              "pid": 380528,
+              "nom": "WebKitWebProces",
+              "pss_mio": 246.2,
+              "rss_mio": 348.4
+            },
+            {
+              "pid": 380621,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 380486,
+            "memoire_gpu_mio": 2
+          },
+          {
+            "pid": 380528,
+            "memoire_gpu_mio": 81
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [2560, 1552],
+        "premier_contenu_ms": 841.5,
+        "contenu_complet_ms": 1184.6,
+        "memoire_5s": {
+          "pss_mio": 412.0,
+          "rss_mio": 663.6,
+          "processus": [
+            {
+              "pid": 386262,
+              "nom": "ideuh",
+              "pss_mio": 131.0,
+              "rss_mio": 246.7
+            },
+            {
+              "pid": 386285,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.6
+            },
+            {
+              "pid": 386297,
+              "nom": "WebKitWebProces",
+              "pss_mio": 261.4,
+              "rss_mio": 363.6
+            },
+            {
+              "pid": 386387,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 396.3,
+          "rss_mio": 648.4,
+          "processus": [
+            {
+              "pid": 386262,
+              "nom": "ideuh",
+              "pss_mio": 130.3,
+              "rss_mio": 246.1
+            },
+            {
+              "pid": 386285,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.8
+            },
+            {
+              "pid": 386297,
+              "nom": "WebKitWebProces",
+              "pss_mio": 246.4,
+              "rss_mio": 348.8
+            },
+            {
+              "pid": 386387,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 386262,
+            "memoire_gpu_mio": 2
+          },
+          {
+            "pid": 386297,
+            "memoire_gpu_mio": 82
+          }
+        ],
+        "tues_a_la_fermeture": []
+      },
+      {
+        "fenetre_au_demarrage": [2560, 1552],
+        "premier_contenu_ms": 800.4,
+        "contenu_complet_ms": 1166.5,
+        "memoire_5s": {
+          "pss_mio": 413.5,
+          "rss_mio": 665.1,
+          "processus": [
+            {
+              "pid": 386702,
+              "nom": "ideuh",
+              "pss_mio": 132.0,
+              "rss_mio": 247.8
+            },
+            {
+              "pid": 386726,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.7
+            },
+            {
+              "pid": 386738,
+              "nom": "WebKitWebProces",
+              "pss_mio": 261.9,
+              "rss_mio": 363.9
+            },
+            {
+              "pid": 386828,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "memoire_60s": {
+          "pss_mio": 397.5,
+          "rss_mio": 649.3,
+          "processus": [
+            {
+              "pid": 386702,
+              "nom": "ideuh",
+              "pss_mio": 131.4,
+              "rss_mio": 247.2
+            },
+            {
+              "pid": 386726,
+              "nom": "WebKitNetworkPr",
+              "pss_mio": 16.4,
+              "rss_mio": 47.8
+            },
+            {
+              "pid": 386738,
+              "nom": "WebKitWebProces",
+              "pss_mio": 246.5,
+              "rss_mio": 348.6
+            },
+            {
+              "pid": 386828,
+              "nom": "bash",
+              "pss_mio": 3.2,
+              "rss_mio": 5.7
+            }
+          ]
+        },
+        "fenetre": [1280, 800],
+        "gpu": [
+          {
+            "pid": 386702,
+            "memoire_gpu_mio": 2
+          },
+          {
+            "pid": 386738,
+            "memoire_gpu_mio": 81
+          }
+        ],
+        "tues_a_la_fermeture": []
+      }
+    ]
+  },
+  "charge_a_la_fin": [1.4375, 0.916015625, 1.14208984375],
+  "verifications": {
+    "processus_restants": [],
+    "lien_claude_inchange": true
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "description": "SessionStart : Claude Code ouvre une session ; le relais la signale à IDEuh, sans rien écrire sur stdout.",
+  "stdin": {
+    "session_id": "sess-demarrage",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-demarrage.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "SessionStart",
+    "source": "startup"
+  },
+  "socket": {
+    "sessionId": "sess-demarrage",
+    "event": "SessionStart"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

@@ -1,0 +1,17 @@
+{
+  "description": "PreToolUse sur un outil ordinaire (Bash) sans verrou ni autorisation MCP : le relais signale « travaille » à IDEuh et ne décide rien (stdout vide).",
+  "stdin": {
+    "session_id": "sess-outil",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-outil.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "npm run build" }
+  },
+  "socket": {
+    "sessionId": "sess-outil",
+    "event": "PreToolUse"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

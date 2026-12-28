@@ -624,6 +624,7 @@ pub fn tab_close(label: String, app: AppHandle) -> Result<()> {
         let _ = w.close();
     }
     crate::mcp::announce(&app, &roots(&app));
+    crate::lease::release_closed(&roots(&app));
     activate(&app, &next)
 }
 

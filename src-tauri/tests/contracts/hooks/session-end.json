@@ -1,0 +1,16 @@
+{
+  "description": "SessionEnd : la session se termine ; le relais le signale à IDEuh, rien sur stdout.",
+  "stdin": {
+    "session_id": "sess-fin",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-fin.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "SessionEnd",
+    "reason": "other"
+  },
+  "socket": {
+    "sessionId": "sess-fin",
+    "event": "SessionEnd"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

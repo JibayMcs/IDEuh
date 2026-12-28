@@ -74,3 +74,48 @@ jobs:
       - name: Tests (Rust)
         working-directory: src-tauri
         run: cargo test
+
+  # Prototype natif (gpui), projet Cargo indépendant : voir native/PROTO.md. Les exécutables sont
+  # publiés en artefact pour être essayés.
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            binaire: ideuh-native-proto
+          - os: windows-latest
+            binaire: ideuh-native-proto.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dépendances système (gpui)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+      # Même version que native/rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Formatage
+        working-directory: native
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: native
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        working-directory: native
+        run: cargo test
+      - name: Build
+        working-directory: native
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ideuh-native-proto-${{ runner.os }}
+          path: native/target/release/${{ matrix.binaire }}
+          if-no-files-found: error

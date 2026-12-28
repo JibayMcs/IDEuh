@@ -333,6 +333,40 @@ Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un gra
 
 - **Confiance des dossiers** : Claude Code demande « Do you trust this folder? » à la première session dans un dossier qu'il ne connaît pas, et la réponse vaut pour ses sous-dossiers. IDEuh note le projet ouvert comme dossier de confiance dans `~/.claude.json` avant d'y lancer une session (réglage `[claude] trust_projects`, actif par défaut) : la question ne bloque plus les conversations ni les tâches (leurs worktrees sont dans le projet). Jamais pour `/` ni le dossier personnel, dont la confiance couvrirait tout. Les agents sans interface de l'orchestrateur (`claude -p`) ne posent jamais la question.
 
+### Bail par projet
+
+Une seule instance pilote l'orchestrateur d'un projet, grâce à un verrou exclusif du noyau
+(`flock` sous Linux, `LockFileEx` sous Windows) sur `.ideuh/lease.lock`. **Ouvrir un projet n'y
+crée rien** : si `.ideuh/` existe, le bail est pris à l'ouverture ; sinon il est pris, et le
+dossier créé, au premier acte d'orchestration (créer ou lancer un graphe, écrire la configuration
+du projet, mettre une tâche en file…). Deux premiers actes simultanés sont départagés par le
+verrou. Le fichier reste dans le projet, et non dans le dossier de données de l'application, qui
+dépend de l'utilisateur et de l'environnement : deux instances pourraient sinon verrouiller deux
+fichiers différents. La future version native utilise le même fichier.
+
+Le bail est gardé tant que le projet est ouvert, qu'un de ses graphes ou sa file d'intégration y
+tourne, ou qu'une action d'orchestration est en cours : la libération et le démarrage d'une action
+s'excluent. Le noyau le libère si l'instance plante. Le fichier contient le PID et le nom de
+l'application qui le tient (`{"pid":1234,"app":"IDEuh"}`) ; il peut rester après la libération :
+seul le verrou fait foi. Ne le supprimez pas pendant qu'une instance est ouverte. Si le dossier
+`.ideuh/` est tout de même supprimé puis recréé, l'instance qui le tenait vérifie à chaque acte
+que le fichier est toujours celui qu'elle a verrouillé ; sinon elle rend le bail et le reprend, ou
+passe en lecture seule si une autre instance le tient.
+
+Si la prise du bail échoue pour une autre raison qu'un bail déjà pris (système de fichiers sans
+verrous, montage réseau, dossier en lecture seule…), le projet reste pilotable comme avant le bail,
+mais rien ne protège alors contre une seconde instance sur le même projet. Le bandeau de
+l'interface le signale tant que la prise échoue ; une prise réussie l'efface. Sur un montage réseau,
+ne laissez ouvrir le projet que dans une seule instance.
+
+Une seconde instance (autre application, instance de test) ouvre le projet normalement (éditeur,
+terminaux, Git, conversations), avec l'orchestrateur en **lecture seule** : un bandeau le signale,
+les graphes restent visibles, mais aucune reprise, aucun lancement, pause, annulation,
+modification, décision, fusion ni écriture de la configuration (`gates.toml`, `worktree.toml`,
+`project_config_set`) n'est possible, par l'interface comme par le MCP. Elle reprend le bail dès
+qu'il se libère (vérification toutes les 2 secondes, ou à la prochaine action). Le MCP `ideuh`
+vise l'instance qui tient le bail quand plusieurs annoncent le projet.
+
 ## Alertes de bureau
 
 Notifications du système (Préférences > Notifications, `[notifications]`) : graphe terminé, échec (vérifications, agent, commande, tentatives épuisées), action attendue (validation, décision, relecture à trancher, quota en pause, nœud de notification), et pour les sessions Claude interactives : Claude attend votre réponse, Claude a terminé son tour. Par défaut seulement quand IDEuh n'a pas le focus ; la fenêtre est aussi signalée dans la barre des tâches.

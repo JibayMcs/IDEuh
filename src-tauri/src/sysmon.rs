@@ -520,6 +520,10 @@ struct NodeDir {
 /// Dossiers de travail des nœuds en cours des graphes d'un projet : worktree de la tâche d'un
 /// agent, worktree du run pour une vérification, des tests ou une commande.
 fn node_dirs(root: &Path) -> Vec<NodeDir> {
+    // Pas de base : aucun nœud, et surtout ne pas créer `.ideuh/`.
+    if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
+        return vec![];
+    }
     let Ok(db) = crate::tasks::open_db(root) else {
         return vec![];
     };
@@ -651,6 +655,15 @@ pub fn perf_dump(label: String, json: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_dirs_creates_nothing_in_a_project() {
+        let root = std::env::temp_dir().join(format!("ideuh-sysmon-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(node_dirs(&root).is_empty());
+        assert!(!root.join(crate::tasks::STATE_DIR).exists());
+        crate::test_util::remove_dir(root);
+    }
 
     #[test]
     #[cfg(unix)]

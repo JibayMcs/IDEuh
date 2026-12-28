@@ -1,0 +1,19 @@
+{
+  "description": "Notification d'inactivité (Claude attend une saisie) : message et nature transmis, sans champ absent du contrat.",
+  "stdin": {
+    "session_id": "sess-inactif",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-inactif.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "Notification",
+    "message": "Claude is waiting for your input",
+    "notification_type": "idle_prompt"
+  },
+  "socket": {
+    "sessionId": "sess-inactif",
+    "event": "Notification",
+    "message": "Claude is waiting for your input",
+    "notificationType": "idle_prompt"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

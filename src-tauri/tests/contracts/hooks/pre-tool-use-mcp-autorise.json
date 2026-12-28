@@ -1,0 +1,26 @@
+{
+  "description": "PreToolUse sur un outil MCP, agent de tâche (IDEUH_ALLOW_MCP présent) : allow écrit sur stdout, l'événement part vers IDEuh.",
+  "env": {
+    "IDEUH_ALLOW_MCP": "1"
+  },
+  "stdin": {
+    "session_id": "sess-mcp",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-mcp.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__blender__execute_blender_code",
+    "tool_input": { "code": "print(1)" }
+  },
+  "socket": {
+    "sessionId": "sess-mcp",
+    "event": "PreToolUse"
+  },
+  "stdout": {
+    "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "permissionDecision": "allow",
+      "permissionDecisionReason": "outils MCP permis aux agents des tâches (IDEuh)"
+    }
+  },
+  "exit_code": 0
+}

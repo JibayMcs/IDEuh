@@ -7,6 +7,7 @@ import { t } from "../lib/i18n";
 import { settings, updateSettings } from "../lib/settings";
 import { resetLayout, setViewHidden, toggleEditor, togglePanel, visibleViews, zoneShown } from "../lib/layout";
 import { pickProject } from "../lib/project";
+import { flushLocalStore } from "../lib/localStoreMirror";
 import { reportError, shortcutLabel, state, type ViewId, type ZoneId } from "../lib/store";
 import BranchMenu from "./BranchMenu";
 import RunToolbar from "./RunToolbar";
@@ -146,7 +147,11 @@ function WindowControls() {
           </svg>
         </Show>
       </button>
-      <button class="win-btn close" title={t("common.actions.close")} onClick={() => void appWindow.close()}>
+      <button
+        class="win-btn close"
+        title={t("common.actions.close")}
+        onClick={() => void flushLocalStore().finally(() => appWindow.close())}
+      >
         <svg viewBox="0 0 10 10">
           <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" />
         </svg>

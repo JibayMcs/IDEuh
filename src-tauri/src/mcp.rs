@@ -54,19 +54,24 @@ const GATE_LINES: usize = 60;
 pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
     let socket = app.try_state::<crate::hooks::HookSocket>()?;
     let exe = std::env::current_exe().ok()?;
+    let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
+    Some(config_of(&exe, root, &socket.0, libs))
+}
+
+/// Contenu de `--mcp-config`, sans l'application ni l'environnement (figé par contracts).
+/// `libs` : `LD_LIBRARY_PATH` à rendre au serveur (AppImage).
+pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<String>) -> String {
     let mut env = json!({
         PROJECT_ENV: root.slash(),
-        crate::hooks::SOCKET_ENV: socket.0.to_string_lossy(),
+        crate::hooks::SOCKET_ENV: socket.to_string_lossy(),
     });
-    if std::env::var_os("APPDIR").is_some()
-        && let Ok(libs) = std::env::var("LD_LIBRARY_PATH")
-    {
+    if let Some(libs) = libs {
         env["LD_LIBRARY_PATH"] = json!(libs);
     }
     let config = json!({
         "mcpServers": { "ideuh": { "type": "stdio", "command": exe, "args": ["--mcp"], "env": env } }
     });
-    Some(config.to_string())
+    config.to_string()
 }
 
 /// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
@@ -74,7 +79,7 @@ pub fn codex_config_args(app: &AppHandle, root: &Path) -> Vec<String> {
     config_json(app, root).map(|c| codex_args_of(&c)).unwrap_or_default()
 }
 
-fn codex_args_of(config: &str) -> Vec<String> {
+pub(crate) fn codex_args_of(config: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<Value>(config) else {
         return vec![];
     };
@@ -251,6 +256,11 @@ fn config_schema() -> Value {
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
     })
+}
+
+/// Résultat de `tools/list` (figé par contracts).
+pub(crate) fn tools_list() -> Value {
+    json!({ "tools": tools() })
 }
 
 fn tools() -> Value {
@@ -502,7 +512,7 @@ pub fn serve() {
                 );
             }
             "ping" => send(&out, reply(json!({}))),
-            "tools/list" => send(&out, reply(json!({ "tools": tools() }))),
+            "tools/list" => send(&out, reply(tools_list())),
             "tools/call" => {
                 // Un appel peut durer (confirmation, attente) : les autres messages continuent.
                 let out = out.clone();
@@ -573,13 +583,23 @@ fn relay(tool: &str, mut args: Value) -> std::result::Result<Value, String> {
 
 /// Une instance d'IDEuh ouverte : son socket et ses projets.
 #[derive(Debug, Clone, serde::Serialize, Deserialize, PartialEq)]
-struct Instance {
+pub(crate) struct Instance {
     pid: u32,
     socket: String,
     roots: Vec<String>,
 }
 
-fn registry_dir() -> PathBuf {
+impl Instance {
+    pub(crate) fn new(pid: u32, socket: &Path, roots: &[PathBuf]) -> Self {
+        Instance {
+            pid,
+            socket: socket.slash(),
+            roots: roots.iter().map(|r| r.slash()).collect(),
+        }
+    }
+}
+
+pub(crate) fn registry_dir() -> PathBuf {
     crate::platform::runtime_dir().join("ideuh").join("instances")
 }
 
@@ -588,15 +608,15 @@ pub fn announce(app: &AppHandle, roots: &[PathBuf]) {
     let Some(socket) = app.try_state::<crate::hooks::HookSocket>() else {
         return;
     };
-    let me = Instance {
-        pid: std::process::id(),
-        socket: socket.0.slash(),
-        roots: roots.iter().map(|r| r.slash()).collect(),
-    };
-    let dir = registry_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let me = Instance::new(std::process::id(), &socket.0, roots);
+    write_announcement(&registry_dir(), &me);
+}
+
+/// Écrit `<dir>/<pid>.json`, par renommage pour qu'il ne soit jamais lu à moitié.
+pub(crate) fn write_announcement(dir: &Path, me: &Instance) {
+    let _ = std::fs::create_dir_all(dir);
     let tmp = dir.join(format!(".{}.json", me.pid));
-    if std::fs::write(&tmp, serde_json::to_string(&me).unwrap_or_default()).is_ok() {
+    if std::fs::write(&tmp, serde_json::to_string(me).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, dir.join(format!("{}.json", me.pid)));
     }
 }
@@ -626,30 +646,51 @@ fn instances() -> Vec<Instance> {
 }
 
 /// Projet visé par un appel : celui demandé (chemin ou nom), sinon celui de la conversation
-/// lancée par IDEuh, sinon celui qui contient le dossier courant.
+/// lancée par IDEuh, sinon celui qui contient le dossier courant. Quand plusieurs instances
+/// l'annoncent, celle qui tient son bail.
 fn target(wanted: Option<&str>) -> std::result::Result<(String, String), String> {
-    let all = instances();
+    let conversation = match (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) {
+        (Some(socket), Ok(root)) => Some((socket.slash(), root)),
+        _ => None,
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    target_in(&instances(), wanted, conversation, &cwd)
+}
+
+/// [`target`] sur une liste d'instances, un environnement et un dossier courant donnés.
+fn target_in(
+    all: &[Instance],
+    wanted: Option<&str>,
+    conversation: Option<(String, String)>,
+    cwd: &Path,
+) -> std::result::Result<(String, String), String> {
     let pairs: Vec<(String, String)> = all
         .iter()
         .flat_map(|i| i.roots.iter().map(|r| (i.socket.clone(), r.clone())))
         .collect();
+    // Instance qui tient le bail du projet, parmi celles qui l'annoncent ; sinon celle proposée.
+    let leader = |socket: &str, root: &str| -> (String, String) {
+        let socket = crate::lease::holder_written(Path::new(root))
+            .and_then(|h| all.iter().find(|i| i.pid == h.pid && i.roots.iter().any(|r| r == root)))
+            .map_or_else(|| socket.to_string(), |i| i.socket.clone());
+        (socket, root.to_string())
+    };
     if let Some(w) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
         let w = w.trim_end_matches('/');
         return pairs
             .iter()
             .find(|(_, r)| r == w || Path::new(r).file_name().is_some_and(|n| n.to_string_lossy() == w))
-            .cloned()
+            .map(|(socket, r)| leader(socket, r))
             .ok_or_else(|| no_project(&pairs, &format!("aucun IDEuh ouvert sur « {w} »")));
     }
-    if let (Some(socket), Ok(root)) = (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) {
-        return Ok((socket.slash(), root));
+    if let Some((socket, root)) = conversation {
+        return Ok(leader(&socket, &root));
     }
-    let cwd = std::env::current_dir().unwrap_or_default();
     pairs
         .iter()
         .filter(|(_, r)| cwd.starts_with(r))
         .max_by_key(|(_, r)| r.len())
-        .cloned()
+        .map(|(socket, r)| leader(socket, r))
         .ok_or_else(|| {
             no_project(
                 &pairs,
@@ -669,6 +710,13 @@ fn no_project(pairs: &[(String, String)], why: &str) -> String {
     )
 }
 
+/// Arguments de `claude` qui retirent puis ajoutent le serveur (figés par contracts).
+pub(crate) const INSTALL_REMOVE_ARGS: [&str; 5] = ["mcp", "remove", "--scope", "user", "ideuh"];
+
+pub(crate) fn install_add_args(program: &str) -> [&str; 8] {
+    ["mcp", "add", "--scope", "user", "ideuh", "--", program, "--mcp"]
+}
+
 /// Installe le serveur `ideuh` pour Claude, dans tous les dossiers (`claude mcp add --scope
 /// user`) : un Claude lancé dans un terminal pilote alors l'IDEuh ouvert sur son projet.
 #[tauri::command]
@@ -683,8 +731,8 @@ pub async fn mcp_install(app: AppHandle) -> Result<String> {
             crate::process::Run::new("claude mcp", Duration::from_secs(60)).finish(cmd)
         };
         // Déjà installé (autre chemin) : remplacé.
-        let _ = run(&["mcp", "remove", "--scope", "user", "ideuh"]);
-        let out = run(&["mcp", "add", "--scope", "user", "ideuh", "--", &program, "--mcp"])?;
+        let _ = run(&INSTALL_REMOVE_ARGS);
+        let out = run(&install_add_args(&program))?;
         if out.success {
             Ok(program)
         } else {
@@ -733,11 +781,39 @@ pub fn answer(app: &AppHandle, call: Call, mut stream: UnixStream) {
     let _ = writeln!(stream, "{reply}");
 }
 
+/// Outils qui pilotent l'orchestrateur ou écrivent sa configuration (gates, worktrees) : refusés
+/// quand une autre instance tient le bail.
+const ORCHESTRATION_TOOLS: [&str; 13] = [
+    "project_config_set",
+    "graph_create",
+    "graph_update",
+    "graph_update_nodes",
+    "graph_run",
+    "graph_pause",
+    "graph_cancel",
+    "graph_delete",
+    "node_fix",
+    "node_instruct",
+    "node_action",
+    "run_abandon",
+    "run_merge",
+];
+
+/// Le bail rendu est à garder le temps de l'appel.
+fn ensure_may_call(tool: &str, root: &Path) -> Result<Option<crate::lease::Pin>> {
+    ORCHESTRATION_TOOLS
+        .contains(&tool)
+        .then(|| crate::lease::ensure(root))
+        .transpose()
+}
+
 fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     let root = crate::guard::check(app, &call.root)?;
     let root = root.as_path();
     let a = &call.args;
     check_tool_args(&call.tool, a)?;
+    // Refusé avant tout : ni confirmation demandée à l'utilisateur, ni effet partiel.
+    let _lease = ensure_may_call(&call.tool, root)?;
     let graph = || a["graphId"].as_i64().ok_or_else(|| Error::msg("graphId manquant"));
     let node = || {
         a["nodeId"]
@@ -1652,6 +1728,44 @@ pub fn mcp_reply(id: u64, ok: bool, message: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deux instances annoncent le même projet : celle qui tient le bail est visée, et les
+    /// outils d'orchestration sont refusés par l'autre.
+    #[test]
+    fn target_is_the_lease_holder() {
+        let root = std::env::temp_dir().join(format!("ideuh-target-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let slash = root.slash();
+        let me = std::process::id();
+        let instance = |pid, socket: &str| Instance::new(pid, Path::new(socket), std::slice::from_ref(&root));
+        let lease = crate::lease::tests::other_instance(&root);
+        for all in [
+            [instance(me + 1, "/autre"), instance(me, "/bail")],
+            [instance(me, "/bail"), instance(me + 1, "/autre")],
+        ] {
+            let expected = ("/bail".to_string(), slash.clone());
+            assert_eq!(target_in(&all, Some(&slash), None, &root).unwrap(), expected);
+            assert_eq!(target_in(&all, None, None, &root.join("src")).unwrap(), expected);
+            // Conversation ouverte par l'instance en lecture seule.
+            let conversation = Some(("/autre".to_string(), slash.clone()));
+            assert_eq!(target_in(&all, None, conversation, &root).unwrap(), expected);
+        }
+        for tool in ORCHESTRATION_TOOLS {
+            assert!(tools().as_array().unwrap().iter().any(|t| t["name"] == tool), "{tool}");
+        }
+        let e = ensure_may_call("graph_run", &root).unwrap_err().to_string();
+        assert!(e.contains("autre instance"), "{e}");
+        ensure_may_call("graph_get", &root).unwrap();
+        // La configuration (gates, worktrees) ne s'écrit pas non plus sans le bail.
+        let e = ensure_may_call("project_config_set", &root).unwrap_err().to_string();
+        assert!(e.contains("autre instance"), "{e}");
+        ensure_may_call("project_config_get", &root).unwrap();
+        drop(lease);
+        drop(ensure_may_call("graph_run", &root).unwrap());
+        drop(ensure_may_call("project_config_set", &root).unwrap());
+        crate::lease::tests::forget(&root);
+        crate::test_util::remove_dir(root);
+    }
 
     #[test]
     fn mcp_server_for_codex() {

@@ -5,6 +5,8 @@ mod clipboard;
 mod codex_cli;
 mod codex_sessions;
 mod context;
+#[cfg(test)]
+mod contracts;
 mod conversations;
 mod dap;
 mod dotnet;
@@ -21,6 +23,8 @@ mod handoff;
 mod hooks;
 mod index;
 mod integration;
+mod lease;
+mod local_store;
 mod lsp;
 mod mcp;
 mod media;
@@ -52,6 +56,8 @@ mod watch;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, RunEvent};
+
+pub use project::{Launch, launch_of};
 
 /// Point d'entrée de `ideuh --hook` (voir hooks.rs).
 pub fn hook_relay() {
@@ -116,6 +122,8 @@ pub fn run() {
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             tabs::create_window(app.handle())?;
             updater::spawn_checks(app.handle());
+            // Bail des projets : reprise d'un bail libéré par une autre instance (lease.rs).
+            lease::watch(app.handle().clone());
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
@@ -132,6 +140,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             project::project_open,
+            lease::project_lease,
+            lease::project_lease_warning,
             repos::repo_list,
             updater::update_status,
             resources::orphan_holds,
@@ -266,6 +276,7 @@ pub fn run() {
             settings::settings_save,
             settings::layout_load,
             settings::layout_save,
+            local_store::local_store_save,
             tasks::task_list,
             tasks::task_create,
             tasks::task_files,

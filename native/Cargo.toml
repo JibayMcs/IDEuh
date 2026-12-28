@@ -1,0 +1,66 @@
+# Prototype natif d'IDEuh (gpui), voir PROTO.md. Projet indépendant : il a son propre espace de
+# travail et ne partage rien avec src-tauri.
+[workspace]
+
+[package]
+name = "ideuh-native-proto"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Interface. Les quatre crates sont épinglées et vont ensemble : toute montée de version se fait
+# pour toutes à la fois.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = [
+    "font-kit",
+    "runtime_shaders",
+    "wayland",
+    "x11",
+] }
+gpui-component = { version = "=1.2.0", features = [
+    "tree-sitter", # inclut la grammaire JSON
+    "tree-sitter-markdown",
+    "tree-sitter-rust",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+] }
+gpui-kit-assets = "=1.2.0"
+
+# Terminal
+portable-pty = "=0.9.0"
+alacritty_terminal = "=0.26.0"
+
+# Analyse syntaxique : mêmes versions que celles utilisées par gpui-component, pour les nœuds
+# qui interrogeraient l'arbre eux-mêmes.
+tree-sitter = "0.27.2"
+tree-sitter-json = "0.24.8"
+tree-sitter-md = "0.5.4"
+tree-sitter-rust = "0.24.0"
+tree-sitter-typescript = "0.23.2"
+
+# Images et utilitaires
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smol = "2"
+
+# Mêmes profils que src-tauri, pour comparer les deux versions à armes égales.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# Des dépendances sont déclarées d'avance pour les volets qui restent à écrire.
+[lints.cargo]
+unused_dependencies = "allow"

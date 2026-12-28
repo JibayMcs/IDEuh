@@ -11,6 +11,7 @@ import { showContextMenu } from "../ContextMenu";
 import { ChevronDown, ChevronRight, Workflow } from "../Icon";
 import { sectionOpen, setSectionOpen } from "../../lib/nodeView";
 import { settings } from "../../lib/settings";
+import { readOnly } from "../../lib/lease";
 
 /** Graphes de l'orchestrateur : un clic ouvre le graphe dans l'éditeur. La liste se replie
  *  (choix mémorisé) sans toucher au run en cours affiché en dessous. */
@@ -50,11 +51,16 @@ export function GraphList() {
             onContextMenu={(e) =>
               showContextMenu(e, [
                 { label: t("common.actions.open"), action: () => openGraph(g.id) },
-                { label: t("common.actions.delete"), danger: true, action: () => void deleteGraph(g.id) },
+                {
+                  label: t("common.actions.delete"),
+                  danger: true,
+                  disabled: readOnly(),
+                  action: () => void deleteGraph(g.id),
+                },
                 {
                   label: t("orchestrator.deleteCleanup"),
                   danger: true,
-                  disabled: g.status === "running",
+                  disabled: g.status === "running" || readOnly(),
                   action: () => void deleteGraph(g.id, true),
                 },
               ])
@@ -118,10 +124,14 @@ export function RunBar(props: { run: RunInfo }) {
       </div>
       <div class="run-bar-actions">
         <Show when={run().processing}>
-          <button onClick={cancelRun}>{t("tasks.run.stop")}</button>
+          <button disabled={readOnly()} onClick={cancelRun}>
+            {t("tasks.run.stop")}
+          </button>
         </Show>
         <Show when={!run().processing && count("queued")}>
-          <button onClick={resumeRun}>{t("tasks.run.resume")}</button>
+          <button disabled={readOnly()} onClick={resumeRun}>
+            {t("tasks.run.resume")}
+          </button>
         </Show>
         <button class="primary" disabled={!count("integrated")} onClick={() => openRunReview(run().repo)}>
           {t("tasks.run.review")}
