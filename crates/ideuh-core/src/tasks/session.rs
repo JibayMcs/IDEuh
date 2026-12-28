@@ -56,7 +56,7 @@ pub async fn task_launch(core: &Core, root: &str, id: String) -> Result<TaskLaun
     let i = id.clone();
     let spec = blocking(move || launch(&r, &i, &settings)).await?;
     let row = find(&open_db(&root)?, &id)?;
-    if row.executor != Executor::Claude {
+    if row.executor != AssistantId::CLAUDE {
         let (session_id, known) = (row.session_id, row.executor_session);
         let session = CodexSession {
             root,
@@ -85,7 +85,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         )));
     }
     let read_only = read_only_of_task(root, &db, &task)?;
-    if row.executor != Executor::Claude {
+    if row.executor != AssistantId::CLAUDE {
         return codex_launch(root, &row, &task, settings, &read_only);
     }
     let mut args = if task.started {
@@ -97,7 +97,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     args.extend(options);
     // Première ouverture : la consigne part comme premier message de la session. Une tâche
     // menée par un autre exécuteur (Codex…) a déjà son agent : on la reprend à la main.
-    if !task.started && !row.prompt.is_empty() && row.executor == Executor::Claude {
+    if !task.started && !row.prompt.is_empty() && row.executor == AssistantId::CLAUDE {
         args.push(row.prompt.clone());
     }
     let vars = task_vars(root, &row, &task);
@@ -149,7 +149,7 @@ fn codex_launch(
     let model = row
         .model
         .as_deref()
-        .filter(|m| crate::orchestrator::model_for(Executor::Codex, m, "").as_deref() == Some(*m));
+        .filter(|m| crate::orchestrator::model_for(AssistantId::CODEX, m, "").as_deref() == Some(*m));
     if let Some(m) = model
         .or(Some(settings.assistants.codex_model.as_str()))
         .filter(|m| !m.trim().is_empty())
@@ -220,15 +220,11 @@ pub(crate) fn agent_options(
         args.extend(["--model".to_string(), model.clone()]);
     }
     let bypass = row.autonomy == Autonomy::Bypass;
-    args.extend(settings.claude.launch_args(bypass)?);
-    match row.autonomy {
-        // Sans interface, le mode auto refuse les écritures qu'il ne sait pas juger : les
-        // modifications sont acceptées (dans le worktree), les commandes passent par le bac à sable.
-        Autonomy::Auto if headless => args.extend(["--permission-mode".into(), "acceptEdits".into()]),
-        Autonomy::Auto => args.extend(["--permission-mode".into(), "auto".into()]),
-        Autonomy::Edits => args.extend(["--permission-mode".into(), "acceptEdits".into()]),
-        Autonomy::Bypass => {}
-    }
+    args.extend(crate::assistants::claude::permission_args(
+        settings,
+        row.autonomy,
+        headless,
+    )?);
     // Hooks d'état (travaille / attend) et, en mode auto, bac à sable de Claude Code.
     let mut extra = crate::hooks::settings_value().unwrap_or_else(|| serde_json::json!({}));
     // Dossiers en lecture seule : ouverts à Claude sans qu'il puisse y écrire (règle `Edit`

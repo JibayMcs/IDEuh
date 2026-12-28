@@ -218,7 +218,7 @@ static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = Laz
 fn run_planner(
     root: &Path,
     settings: &crate::settings::Settings,
-    engine: Executor,
+    engine: AssistantId,
     model: &str,
     prompt: &str,
     graph: Option<i64>,
@@ -227,7 +227,7 @@ fn run_planner(
     turn.graph = graph;
     let cancel = Arc::new(Cancel::new());
     PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
-    let out = Oneshot {
+    let call = Oneshot {
         what: "Planner",
         engine,
         effort: "",
@@ -237,8 +237,8 @@ fn run_planner(
         timeout: PLANNER_TIMEOUT,
         cancel: Some(&cancel),
         record: Some((root, crate::turns::TurnKind::Planner, turn)),
-    }
-    .run(settings, root, prompt);
+    };
+    let out = engine.assistant().oneshot(&call, settings, root, prompt);
     PLANNING.lock().unwrap().remove(root);
     parse_plan(&out?)
 }
@@ -254,10 +254,10 @@ pub struct PlanRequest {
     pub planner_model: Option<String>,
     /// Assistant du Planner (sinon celui des préférences).
     #[serde(default)]
-    pub planner_executor: Option<Executor>,
+    pub planner_executor: Option<AssistantId>,
     /// Exécuteur des agents du graphe (sinon celui des préférences).
     #[serde(default)]
-    pub executor: Option<Executor>,
+    pub executor: Option<AssistantId>,
     pub max_tasks: Option<u32>,
 }
 
@@ -395,7 +395,7 @@ mod tests {
     fn planner_codex_live() {
         let out = crate::codex_cli::oneshot(
             &crate::settings::Settings::default(),
-            Executor::Codex,
+            AssistantId::CODEX,
             "Planner",
             None,
             "",

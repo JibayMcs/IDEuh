@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use super::{AppPaths, CoreEvent, EventSink, Host};
+use crate::assistants::AssistantRegistry;
 use crate::hooks::HookSocket;
 use crate::settings::SettingsState;
 
@@ -25,6 +26,8 @@ pub struct Shared {
     pub host: Arc<dyn Host>,
     events: Arc<dyn EventSink>,
     pub settings: SettingsState,
+    /// Assistants d'IA, par identifiant.
+    pub assistants: AssistantRegistry,
     pub tabs: crate::tabs::TabState,
     /// Surveillance des fichiers des projets ouverts.
     pub projects: crate::project::ProjectState,
@@ -50,6 +53,7 @@ impl Core {
             host: parts.host,
             events: parts.events,
             settings: parts.settings,
+            assistants: AssistantRegistry::shared().clone(),
             tabs: Default::default(),
             projects: Default::default(),
             pty: Default::default(),

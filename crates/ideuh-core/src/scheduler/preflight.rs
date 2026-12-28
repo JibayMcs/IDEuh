@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::gates::Gate;
-use crate::orchestrator::{Executor, Graph, NodeKind};
+use crate::orchestrator::{Graph, NodeKind};
 use crate::platform::Canonicalize;
 #[cfg(unix)]
 use crate::process::Run;
@@ -22,9 +22,11 @@ pub(crate) fn check(root: &Path, graph: &Graph) -> Vec<String> {
         .iter()
         .filter(|n| n.kind == NodeKind::Agent && !n.state.is_done())
         .collect::<Vec<_>>();
-    let claude = agents.iter().any(|n| n.executor_in(&graph.config) == Executor::Claude);
+    let bubblewrap = agents
+        .iter()
+        .any(|n| n.executor_in(&graph.config).assistant().capabilities().bubblewrap);
     if graph.config.autonomy == Autonomy::Auto
-        && claude
+        && bubblewrap
         && let Err(e) = sandbox()
     {
         #[cfg(unix)]

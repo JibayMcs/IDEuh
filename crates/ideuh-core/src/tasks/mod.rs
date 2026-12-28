@@ -18,11 +18,11 @@ use git2::{BranchType, Delta, DiffOptions, Oid, Repository};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::assistants::AssistantId;
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::git::{ChangeKind, CommitFile};
 use crate::guard;
-use crate::orchestrator::Executor;
 use crate::platform::Slash;
 
 /// Dossier des worktrees des agents, relatif à la racine du projet (dans `.ideuh/`, donc
@@ -127,7 +127,7 @@ pub(crate) struct TaskRow {
     /// Tentatives épuisées : la suite revient à l'utilisateur.
     pub(crate) needs_human: bool,
     /// Outil de l'agent (une tâche de graphe peut tourner sous Codex ou un modèle local).
-    pub(crate) executor: Executor,
+    pub(crate) executor: AssistantId,
     /// Session de cet outil quand ce n'est pas Claude (fil de Codex), pour la reprendre.
     pub(crate) executor_session: Option<String>,
     /// Dépôt de la tâche, relatif à la racine du projet (`""` : le dépôt racine).
@@ -182,7 +182,7 @@ pub struct TaskInfo {
     pub review: Option<crate::reviewer::ReviewSummary>,
     /// Graphe de l'orchestrateur qui pilote la tâche, et son nœud (état compris).
     pub graph: Option<GraphLink>,
-    pub executor: Executor,
+    pub executor: AssistantId,
 }
 
 #[derive(Debug, Serialize)]
@@ -635,12 +635,10 @@ fn task_info(
         let head = repo.head().ok().and_then(|h| h.target());
         merged = ahead > 0 && head.is_some_and(|h| h == tip || repo.graph_descendant_of(h, tip).unwrap_or(false));
     }
-    let started = match row.executor {
-        crate::orchestrator::Executor::Claude => {
-            crate::conversations::transcript_path(&cwd, &row.session_id).is_some_and(|p| p.exists())
-        }
-        _ => row.executor_session.is_some(),
-    };
+    let started = row
+        .executor
+        .assistant()
+        .session_started(&cwd, &row.session_id, row.executor_session.as_deref());
     let verification = last_verification(db, &row.id).ok().flatten().map(|v| VerifySummary {
         at: v.at,
         passed: v.passed,

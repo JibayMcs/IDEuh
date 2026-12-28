@@ -11,9 +11,9 @@ use std::time::Duration;
 use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
 
+use crate::assistants::AssistantId;
 use crate::core::{Core, CoreEvent};
 use crate::error::{Error, Result};
-use crate::orchestrator::Executor;
 use crate::platform::Slash;
 use crate::watch::Watcher;
 
@@ -368,18 +368,18 @@ impl Default for Tasks {
 #[serde(default, rename_all = "camelCase")]
 pub struct Assistants {
     /// Conversations du panneau.
-    pub conversations: Executor,
+    pub conversations: AssistantId,
     /// Sessions des tâches créées à la main.
-    pub tasks: Executor,
+    pub tasks: AssistantId,
     /// Planner des nouveaux graphes.
-    pub planner: Executor,
+    pub planner: AssistantId,
     /// Agents et nœuds (relecture, exploration) des nouveaux graphes ; chaque graphe et chaque
     /// nœud peut en changer.
-    pub agents: Executor,
+    pub agents: AssistantId,
     /// Relecture des tâches.
-    pub review: Executor,
+    pub review: AssistantId,
     /// Messages de commit générés.
-    pub commit: Executor,
+    pub commit: AssistantId,
     /// Modèle de Codex (sessions et appels ponctuels) ; vide = celui de ~/.codex/config.toml.
     pub codex_model: String,
     /// Escalade des agents des graphes : un nœud qui bute monte d'un palier (nouveau nœud
@@ -417,11 +417,11 @@ fn rung(model: &str, effort: &str, confirm: bool) -> Rung {
 
 impl Assistants {
     /// Paliers d'un exécuteur (aucun pour un modèle local).
-    pub fn ladder(&self, executor: Executor) -> &[Rung] {
+    pub fn ladder(&self, executor: AssistantId) -> &[Rung] {
         match executor {
-            Executor::Claude => &self.claude_ladder,
-            Executor::Codex => &self.codex_ladder,
-            Executor::Local => &[],
+            AssistantId::CLAUDE => &self.claude_ladder,
+            AssistantId::CODEX => &self.codex_ladder,
+            _ => &[],
         }
     }
 }
@@ -429,12 +429,12 @@ impl Assistants {
 impl Default for Assistants {
     fn default() -> Self {
         Self {
-            conversations: Executor::Claude,
-            tasks: Executor::Claude,
-            planner: Executor::Claude,
-            agents: Executor::Claude,
-            review: Executor::Claude,
-            commit: Executor::Claude,
+            conversations: AssistantId::CLAUDE,
+            tasks: AssistantId::CLAUDE,
+            planner: AssistantId::CLAUDE,
+            agents: AssistantId::CLAUDE,
+            review: AssistantId::CLAUDE,
+            commit: AssistantId::CLAUDE,
             codex_model: String::new(),
             escalation: true,
             repairs_per_rung: 1,

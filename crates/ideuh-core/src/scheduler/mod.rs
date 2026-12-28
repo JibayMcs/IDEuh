@@ -526,8 +526,9 @@ mod stall;
 
 use nodes::{node_of, run_node};
 
+pub use crate::assistants::LogEntry;
 pub use agent::cleanup_logs;
-pub use agent::{ChatEntry, LogEntry, node_log};
+pub use agent::{ChatEntry, node_log};
 pub(crate) use agent::{logs_dir as logs_path, tool_output as tool_output_text};
 pub use interact::{FixRequest, fix, instruct};
 
@@ -538,27 +539,22 @@ pub use interact::{FixRequest, fix, instruct};
 /// Assistants dont dépendent les nœuds restants du graphe (agents, relectures, explorations) :
 /// le quota le plus entamé parmi eux, avec le nom de l'assistant. Un modèle local n'a pas de
 /// quota.
-fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)> {
-    use crate::orchestrator::Executor;
-    let uses = |e: Executor| {
+fn worst_quota(core: &Core, settings: &Settings, graph: &Graph) -> Option<(String, u32)> {
+    let uses = |id| {
         graph
             .nodes
             .iter()
-            .any(|n| n.kind.uses_repo() && !n.state.is_done() && n.executor_in(&graph.config) == e)
+            .any(|n| n.kind.uses_repo() && !n.state.is_done() && n.executor_in(&graph.config) == id)
     };
-    let worst = |u: crate::claude_cli::Usage| u.limits.iter().map(|l| l.percent).max().unwrap_or(0);
-    let mut quotas = Vec::new();
-    if uses(Executor::Claude)
-        && let Ok(u) = crate::claude_cli::read_usage(&settings.claude.binary)
-    {
-        quotas.push(("Claude", worst(u)));
-    }
-    if uses(Executor::Codex)
-        && let Ok(u) = crate::codex_sessions::usage()
-    {
-        quotas.push(("Codex", worst(u)));
-    }
-    quotas.into_iter().max_by_key(|(_, w)| *w)
+    core.assistants
+        .iter()
+        .filter(|a| a.capabilities().quotas && uses(a.id()))
+        .filter_map(|a| {
+            let usage = a.quota(settings)?.ok()?;
+            let worst = usage.limits.iter().map(|l| l.percent).max().unwrap_or(0);
+            Some((a.name().to_string(), worst))
+        })
+        .max_by_key(|(_, w)| *w)
 }
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
@@ -746,7 +742,7 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         };
         if graph.config.pause_at > 0 && busy && last_quota.is_none_or(|t| t.elapsed().as_secs() >= every) {
             last_quota = Some(Instant::now());
-            if let Some((name, worst)) = worst_quota(&ctx.settings, &graph) {
+            if let Some((name, worst)) = worst_quota(&ctx.core, &ctx.settings, &graph) {
                 let paused = ctx.runner.quota_paused.load(Ordering::SeqCst);
                 if worst >= graph.config.pause_at && !paused {
                     ctx.runner.quota_paused.store(true, Ordering::SeqCst);
@@ -993,7 +989,7 @@ pub async fn graph_node_chat(
     blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
 }
 
-pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<agent::LogEntry>> {
+pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<LogEntry>> {
     let root = guard::check(core, root)?;
     blocking(move || agent::node_log(&root, id, &node, 300)).await
 }
@@ -1654,6 +1650,7 @@ pub async fn graph_node_action(core: &Core, root: &str, id: i64, node: String, a
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistants::AssistantId;
     use crate::core::testing::core_in;
     use crate::orchestrator::{Lock, PlannedTask, Risk};
     use crate::platform::{Canonicalize, Slash};
@@ -2626,7 +2623,7 @@ mod tests {
     #[test]
     #[ignore]
     fn codex_agents_end_to_end() {
-        agents_end_to_end(crate::orchestrator::Executor::Codex, "");
+        agents_end_to_end(AssistantId::CODEX, "");
     }
 
     /// Graphe d'un seul nœud de tests, dans un dépôt vide ; renvoie (racine, graphe, clé de ses gates).
@@ -3239,11 +3236,11 @@ mod tests {
     #[test]
     #[ignore]
     fn claude_agents_end_to_end() {
-        agents_end_to_end(crate::orchestrator::Executor::Claude, "haiku");
+        agents_end_to_end(AssistantId::CLAUDE, "haiku");
     }
 
-    fn agents_end_to_end(executor: crate::orchestrator::Executor, model: &str) {
-        use crate::orchestrator::{Executor, PlannedTask};
+    fn agents_end_to_end(executor: AssistantId, model: &str) {
+        use crate::orchestrator::PlannedTask;
         let root = std::env::temp_dir().join(format!("ideuh-codex-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join(".ideuh")).unwrap();
         let lc = crate::git_cli::LOCAL_TIMEOUT;
@@ -3299,7 +3296,7 @@ mod tests {
                 task("fix", "Corrige la fonction add de m.py : elle doit renvoyer a + b."),
                 None,
             ),
-            (task("local", "Ne fais rien."), Some(Executor::Local)),
+            (task("local", "Ne fais rien."), Some(AssistantId::LOCAL)),
         ];
         for (i, (n, executor)) in nodes.iter().enumerate() {
             db.execute(
@@ -3335,7 +3332,7 @@ mod tests {
         assert!(message.unwrap_or_default().contains("Ollama"));
         // Session de Codex retenue, tour noté avec ses jetons (et son coût), correctif intégré.
         let db = open_db(&root).unwrap();
-        if executor == Executor::Codex {
+        if executor == AssistantId::CODEX {
             let session: Option<String> = db
                 .query_row("SELECT executor_session FROM tasks WHERE executor = 'codex'", [], |r| {
                     r.get(0)
@@ -3347,7 +3344,7 @@ mod tests {
         let fix_stats = stats.nodes.iter().find(|n| n.node_id == "fix").unwrap();
         assert!(fix_stats.calls >= 1 && fix_stats.input_tokens > 0, "{stats:?}");
         // Claude donne aussi son coût équivalent API.
-        assert_eq!(fix_stats.cost_usd > 0.0, executor == Executor::Claude, "{stats:?}");
+        assert_eq!(fix_stats.cost_usd > 0.0, executor == AssistantId::CLAUDE, "{stats:?}");
         let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert!(std::fs::read_to_string(cwd.join("m.py")).unwrap().contains("a + b"));
         let log = agent::node_log(&root, id, "fix", 100).unwrap();

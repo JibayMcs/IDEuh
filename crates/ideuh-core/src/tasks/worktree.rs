@@ -84,7 +84,7 @@ pub struct NewTask {
     pub autonomy: Autonomy,
     /// Outil de l'agent (Claude par défaut ; les graphes peuvent choisir Codex ou un modèle local).
     #[serde(default)]
-    pub executor: Option<Executor>,
+    pub executor: Option<AssistantId>,
     /// Dépôt visé, relatif à la racine du projet (absent : le dépôt racine).
     #[serde(default)]
     pub repo: Option<String>,
@@ -153,7 +153,7 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
         created_at: chrono::Utc::now().timestamp(),
         attempts: 0,
         needs_human: false,
-        executor: new.executor.unwrap_or(Executor::Claude),
+        executor: new.executor.unwrap_or_default(),
         executor_session: None,
         repo: repo_id,
     };

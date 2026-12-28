@@ -107,7 +107,7 @@ pub enum Tools {
 pub struct Oneshot<'a> {
     /// Nom de l'appel dans les messages d'erreur (« Planner », « relecture »…).
     pub what: &'a str,
-    pub engine: crate::orchestrator::Executor,
+    pub engine: crate::assistants::AssistantId,
     /// Effort de raisonnement (vide = celui par défaut de l'outil).
     pub effort: &'a str,
     pub model: &'a str,
@@ -123,10 +123,10 @@ pub struct Oneshot<'a> {
 impl Oneshot<'_> {
     /// Lance l'appel dans `cwd` et rend la sortie standard.
     pub fn run(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
-        use crate::orchestrator::Executor;
+        use crate::assistants::AssistantId;
         let model = crate::orchestrator::model_for(self.engine, self.model, &settings.assistants.codex_model);
         let started = crate::turns::now_ms();
-        let out = if self.engine == Executor::Claude {
+        let out = if self.engine == AssistantId::CLAUDE {
             self.run_claude(settings, cwd, prompt)
         } else {
             crate::codex_cli::oneshot(
@@ -155,7 +155,7 @@ impl Oneshot<'_> {
             };
             let turn = crate::turns::Turn {
                 executor: self.engine.as_str().into(),
-                model: model.or_else(|| turn.model.clone().filter(|_| self.engine == Executor::Claude)),
+                model: model.or_else(|| turn.model.clone().filter(|_| self.engine == AssistantId::CLAUDE)),
                 ..turn.clone()
             };
             crate::turns::record(root, *kind, &turn, started, outcome, &usage);
