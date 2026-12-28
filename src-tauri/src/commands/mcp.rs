@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::mcp;
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::mcp;
 
 #[tauri::command]
 pub async fn mcp_install(core: State<'_, Core>) -> Result<String> {

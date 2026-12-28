@@ -3,13 +3,13 @@
 
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::fs::FileContent;
-use crate::git::{self, Blame, BranchInfo, CommitFile, CommitInfo, GitStatus, Ignored, StashInfo};
-use crate::git_cli::{self, ConflictSides, Generated, Hunk, PartialFile};
-use crate::git_rebase::{self, RebaseOutcome, Step};
-use crate::repos::{self, RepoRef};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::fs::FileContent;
+use ideuh_core::git::{self, Blame, BranchInfo, CommitFile, CommitInfo, GitStatus, Ignored, StashInfo};
+use ideuh_core::git_cli::{self, ConflictSides, Generated, Hunk, PartialFile};
+use ideuh_core::git_rebase::{self, RebaseOutcome, Step};
+use ideuh_core::repos::{self, RepoRef};
 
 #[tauri::command]
 pub async fn git_status(root: String, core: State<'_, Core>) -> Result<GitStatus> {

@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::sysmon::{self, SystemStats};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::sysmon::{self, SystemStats};
 
 #[tauri::command]
 pub async fn system_stats(root: Option<String>, core: State<'_, Core>) -> Result<SystemStats> {

@@ -4,12 +4,14 @@ use std::path::Path;
 
 use tauri::State;
 
-use crate::codex_sessions;
-use crate::core::Core;
-use crate::error::Result;
-use crate::gates::GatesConfig;
-use crate::git::CommitFile;
-use crate::tasks::{self, Created, NewTask, TaskInfo, TaskLaunch, VerificationDetails, VerifyOptions, VerifyOutcome};
+use ideuh_core::codex_sessions;
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::gates::GatesConfig;
+use ideuh_core::git::CommitFile;
+use ideuh_core::tasks::{
+    self, Created, NewTask, TaskInfo, TaskLaunch, VerificationDetails, VerifyOptions, VerifyOutcome,
+};
 
 #[tauri::command]
 pub async fn task_list(root: String, core: State<'_, Core>) -> Result<Vec<TaskInfo>> {

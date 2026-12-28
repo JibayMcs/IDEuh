@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::reviewer::{self, ReviewDetails, ReviewOptions, ReviewOutcome};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::reviewer::{self, ReviewDetails, ReviewOptions, ReviewOutcome};
 
 #[tauri::command]
 pub async fn task_review(

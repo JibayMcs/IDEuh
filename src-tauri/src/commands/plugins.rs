@@ -2,10 +2,10 @@
 
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::platform::Slash;
-use crate::plugins::{self, PluginInfo};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::platform::Slash;
+use ideuh_core::plugins::{self, PluginInfo};
 
 #[tauri::command]
 pub fn plugins_list(core: State<'_, Core>) -> Result<Vec<PluginInfo>> {

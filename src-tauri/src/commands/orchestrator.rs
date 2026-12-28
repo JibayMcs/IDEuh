@@ -2,11 +2,11 @@
 
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::orchestrator::planner::{self, PlanRequest};
-use crate::orchestrator::store;
-use crate::orchestrator::{GraphConfig, GraphSummary, NodeEdit, Planned};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::orchestrator::planner::{self, PlanRequest};
+use ideuh_core::orchestrator::store;
+use ideuh_core::orchestrator::{GraphConfig, GraphSummary, NodeEdit, Planned};
 
 #[tauri::command]
 pub async fn graph_plan(root: String, request: PlanRequest, core: State<'_, Core>) -> Result<Planned> {

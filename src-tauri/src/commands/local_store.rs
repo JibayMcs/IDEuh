@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::local_store;
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::local_store;
 
 #[tauri::command]
 pub async fn local_store_save(entries: BTreeMap<String, String>, core: State<'_, Core>) -> Result<()> {

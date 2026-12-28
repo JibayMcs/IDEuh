@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::{Core, WorkspaceId};
-use crate::error::Result;
-use crate::project::{self, ProjectInfo};
+use ideuh_core::core::{Core, WorkspaceId};
+use ideuh_core::error::Result;
+use ideuh_core::project::{self, ProjectInfo};
 
 #[tauri::command]
 pub async fn project_open(path: String, webview: tauri::Webview, core: State<'_, Core>) -> Result<ProjectInfo> {

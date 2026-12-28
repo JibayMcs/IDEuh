@@ -10,9 +10,10 @@ use serde::Serialize;
 use tauri::State;
 use tauri::ipc::Channel;
 
-use crate::core::{Closed, Core, Sink, WorkspaceId};
-use crate::error::Result;
-use crate::pty::{self, PtyEvent, SpawnRequest};
+use crate::adapter::sink;
+use ideuh_core::core::{Closed, Core, Sink, WorkspaceId};
+use ideuh_core::error::Result;
+use ideuh_core::pty::{self, PtyEvent, SpawnRequest};
 
 /// Fenêtre de regroupement de la sortie d'un PTY (latence ajoutée à l'écho, imperceptible).
 const PTY_BATCH: Duration = Duration::from_millis(6);
@@ -35,10 +36,11 @@ pub fn pty_spawn(
     core: State<'_, Core>,
 ) -> Result<u32> {
     let (tx, rx) = mpsc::channel();
+    let page = sink(on_event);
     let id = pty::spawn(&core, req, Arc::new(tx), &WorkspaceId::new(webview.label()))?;
     std::thread::Builder::new()
         .name(format!("pty-{id}-out"))
-        .spawn(move || forward(rx, &on_event))?;
+        .spawn(move || forward(rx, &*page))?;
     Ok(id)
 }
 
@@ -60,7 +62,7 @@ pub fn pty_kill(id: u32, core: State<'_, Core>) -> Result<()> {
 
 /// Relaie le flux d'un PTY : les lectures arrivées pendant `PTY_BATCH` partent en un seul
 /// message, décodé en UTF-8. S'arrête quand la page n'est plus là.
-fn forward(rx: Receiver<PtyEvent>, page: &impl Sink<PtyMessage>) {
+fn forward(rx: Receiver<PtyEvent>, page: &dyn Sink<PtyMessage>) {
     let send = || -> std::result::Result<(), Closed> {
         let mut decoder = Utf8Stream::default();
         let mut next = rx.recv().ok();

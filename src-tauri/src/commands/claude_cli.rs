@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::claude_cli::{self, CustomCommand, McpServer, Usage};
-use crate::core::Core;
-use crate::error::Result;
+use ideuh_core::claude_cli::{self, CustomCommand, McpServer, Usage};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
 
 #[tauri::command]
 pub async fn mcp_list(root: String, core: State<'_, Core>) -> Result<Vec<McpServer>> {

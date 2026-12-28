@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use tauri::State;
 
-use crate::core::{Core, WorkspaceId};
-use crate::error::Result;
-use crate::tabs::{self, TabsInfo};
+use ideuh_core::core::{Core, WorkspaceId};
+use ideuh_core::error::Result;
+use ideuh_core::tabs::{self, TabsInfo};
 
 #[tauri::command]
 pub fn tabs_list(core: State<'_, Core>) -> TabsInfo {

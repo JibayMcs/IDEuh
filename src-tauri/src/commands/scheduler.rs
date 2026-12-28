@@ -2,9 +2,9 @@
 
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::scheduler::{self, ChatEntry, FixRequest, LogEntry, NodeAction, interact};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::scheduler::{self, ChatEntry, FixRequest, LogEntry, NodeAction, interact};
 
 #[tauri::command]
 pub async fn graph_node_stop(root: String, id: i64, node: String, core: State<'_, Core>) -> Result<bool> {

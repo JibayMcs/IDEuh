@@ -23,8 +23,8 @@ Prérequis Linux : `webkit2gtk-4.1`, `libsoup-3.0` (voir [prérequis Tauri](http
 npm install
 npm run tauri dev                         # rouvre le dernier projet
 npm run tauri dev -- -- ~/mon/projet      # ouvre un dossier précis
-npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans src-tauri/target/release/bundle/deb/
-npm run tauri build -- --bundles appimage  # AppImage (WebKitGTK embarqué) dans src-tauri/target/release/bundle/appimage/
+npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans target/release/bundle/deb/
+npm run tauri build -- --bundles appimage  # AppImage (WebKitGTK embarqué) dans target/release/bundle/appimage/
 ```
 
 ### Windows
@@ -34,10 +34,10 @@ Prérequis : Windows 10 (1803) ou plus récent, [Build Tools de Visual Studio](h
 ```powershell
 npm install
 npm run tauri dev
-npm run tauri build -- --bundles nsis    # installateur .exe dans src-tauri\target\release\bundle\nsis\
+npm run tauri build -- --bundles nsis    # installateur .exe dans target\release\bundle\nsis\
 ```
 
-Différences avec Linux (tout est isolé dans `src-tauri/src/platform.rs` et `src/lib/platform.ts`) :
+Différences avec Linux (tout est isolé dans `crates/ideuh-core/src/platform.rs` et `src/lib/platform.ts`) :
 
 - Chemins : le backend les envoie à l'interface avec des `/` (`C:/Users/moi/projet/src/a.rs`), comme Claude Code les écrit dans `~/.claude.json`.
 - Réglages dans `%APPDATA%\ideuh\` (`settings.toml`, `layout.json`), boîte à outils dans `%LOCALAPPDATA%\ideuh\toolchain\` (versions Windows des serveurs et runtimes, mêmes versions qu'ailleurs).
@@ -57,7 +57,7 @@ La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : 
 
 ### Mises à jour automatiques
 
-Le dépôt étant privé, les releases sont servies par `https://ideuh.jibaymcs.fr` (dépôt `service-developpement/ideuh-backend`, hébergé sur Dokploy), qui exige une clé d'accès. IDEuh cherche une nouvelle version au démarrage puis toutes les six heures (`src-tauri/src/updater.rs`) ; la version courante s'affiche dans la barre de titre, devient « Mise à jour X.Y.Z » quand il y en a une, et l'installation (téléchargement, vérification de la signature, remplacement de l'AppImage, redémarrage) se fait à la demande.
+Le dépôt étant privé, les releases sont servies par `https://ideuh.jibaymcs.fr` (dépôt `service-developpement/ideuh-backend`, hébergé sur Dokploy), qui exige une clé d'accès. IDEuh cherche une nouvelle version au démarrage puis toutes les six heures (`crates/ideuh-core/src/updater.rs`) ; la version courante s'affiche dans la barre de titre, devient « Mise à jour X.Y.Z » quand il y en a une, et l'installation (téléchargement, vérification de la signature, remplacement de l'AppImage, redémarrage) se fait à la demande.
 
 - **Signature** : la CI signe l'AppImage et publie `IDEuh-<version>-x86_64.AppImage.sig` ; une release sans signature n'est pas proposée. Clé publique dans `tauri.conf.json` (`plugins.updater.pubkey`), clé privée et mot de passe dans les secrets du dépôt (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), sauvegardés dans `~/.tauri/ideuh-updater.*` : sans eux, plus aucune mise à jour ne peut être signée.
 - **Clé d'accès** : secret `IDEUH_UPDATE_KEY`, compilé dans l'application par la CI ; un build local n'en a pas et ne cherche pas de mise à jour.
@@ -169,8 +169,12 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
 
 ## Architecture
 
-- **`src-tauri/`** (Rust, Tauri 2) : tout ce qui touche au système.
-  - `pty.rs` : pseudo-terminaux (`portable-pty`), sortie streamée via un `Channel` Tauri, décodage UTF-8 en flux.
+Le code Rust est un espace de travail Cargo (`Cargo.toml`, `Cargo.lock` et `target/` à la racine) de deux crates ; `native/` (prototype gpui) garde le sien.
+
+- **`src-tauri/`** (Rust, Tauri 2) : l'application. `commands/` (commandes appelées par l'interface, sans logique), `adapter.rs` (fenêtre, dialogues, événements : ce que le cœur attend de Tauri), `browser.rs` (pages web natives), `focus.rs` (activation de la fenêtre sous X11).
+- **`crates/ideuh-core/`** (Rust, sans Tauri, vérifié par un test) : toute la logique et tout ce qui touche au système.
+  - `core/` : ce que la logique voit de l'interface qui l'héberge (`Core`, `Host`, `CoreEvent`, flux), voir son `README.md`.
+  - `pty.rs` : pseudo-terminaux (`portable-pty`), sortie en flux (regroupée et décodée en UTF-8 par `src-tauri/src/commands/pty.rs`).
   - `git.rs` : lecture via `git2` : statut, écart avec la branche suivie, branches, historique, fichiers d'un commit, contenu à une révision, stashs.
   - `git_cli.rs` : écritures via la commande `git` du système (hooks, signature, identifiants SSH de l'utilisateur) : commit des fichiers cochés, amend, annulation, push / pull / fetch, branches, fusion, revert, stash ; génération du message par `claude -p`.
   - `search.rs` : recherche de texte dans le projet (walker parallèle de `ignore`, `.gitignore` respecté).
@@ -184,7 +188,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
   - `resources.rs` : ressources des gates partagées par toute la machine (verrous de fichiers, file d'attente, barrière exclusive).
   - `reviewer.rs` : relecture des tâches par un second Claude en lecture seule, sortie structurée.
   - `orchestrator.rs` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
-  - `alerts.rs` : alertes de bureau (`tauri-plugin-notification`) selon les réglages et le focus.
+  - `alerts.rs` : alertes de bureau (affichées par `Host::notify`) selon les réglages et le focus.
   - `scheduler.rs` : ordonnanceur des graphes (dépendances, parallélisme, verrous, pause au seuil de quota) et fil de chaque nœud (agent sans interface, gates, réparation, relecture, intégration), reprise après fermeture.
   - `integration.rs` : file d'intégration (`ideuh/run-N` dans son worktree, fusion et gates une tâche à la fois, en tâche de fond), relecture et fusion du run.
   - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.

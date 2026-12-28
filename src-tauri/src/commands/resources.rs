@@ -1,4 +1,4 @@
-use crate::resources::{self, OrphanHold};
+use ideuh_core::resources::{self, OrphanHold};
 
 #[tauri::command]
 pub fn orphan_holds() -> Vec<OrphanHold> {

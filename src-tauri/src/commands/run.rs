@@ -1,8 +1,8 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::run::{self, RunConfig, RunConfigs};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::run::{self, RunConfig, RunConfigs};
 
 #[tauri::command]
 pub async fn run_configs(root: String, core: State<'_, Core>) -> Result<RunConfigs> {

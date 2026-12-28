@@ -1,13 +1,12 @@
 //! Débogueur (`dap.rs`).
 
-use std::sync::Arc;
-
 use tauri::State;
 use tauri::ipc::Channel;
 
-use crate::core::{Core, WorkspaceId};
-use crate::dap::{self, DapEvent, DotnetOutput, NodeEnv};
-use crate::error::Result;
+use crate::adapter::sink;
+use ideuh_core::core::{Core, WorkspaceId};
+use ideuh_core::dap::{self, DapEvent, DotnetOutput, NodeEnv};
+use ideuh_core::error::Result;
 
 #[tauri::command]
 pub fn dap_start(
@@ -18,7 +17,7 @@ pub fn dap_start(
     core: State<'_, Core>,
 ) -> Result<u32> {
     let owner = WorkspaceId::new(webview.label());
-    dap::start(&core, &root, &adapter, Arc::new(on_event), &owner)
+    dap::start(&core, &root, &adapter, sink(on_event), &owner)
 }
 
 #[tauri::command]
@@ -29,7 +28,7 @@ pub fn dap_connect(
     core: State<'_, Core>,
 ) -> Result<u32> {
     let owner = WorkspaceId::new(webview.label());
-    dap::connect_child(&core, parent, Arc::new(on_event), &owner)
+    dap::connect_child(&core, parent, sink(on_event), &owner)
 }
 
 #[tauri::command]

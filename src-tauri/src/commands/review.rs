@@ -1,9 +1,9 @@
 use tauri::State;
 
-use crate::core::Core;
-use crate::error::Result;
-use crate::fs::FileContent;
-use crate::review::{self, TouchedFile};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::fs::FileContent;
+use ideuh_core::review::{self, TouchedFile};
 
 #[tauri::command]
 pub async fn conversation_files(root: String, id: String, core: State<'_, Core>) -> Result<Vec<TouchedFile>> {

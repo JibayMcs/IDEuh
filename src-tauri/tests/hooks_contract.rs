@@ -1,6 +1,6 @@
 //! Contrat du relais des hooks Claude (`ideuh --hook`), figé par des exemples.
 //!
-//! Chaque fichier de `tests/contracts/hooks/` décrit un cas : l'entrée lue sur stdin (JSON envoyé
+//! Chaque fichier de `crates/ideuh-core/tests/contracts/hooks/` décrit un cas : l'entrée lue sur stdin (JSON envoyé
 //! par Claude Code), les variables d'environnement, le message attendu sur le socket de l'instance
 //! d'IDEuh, la sortie attendue sur stdout et le code de retour. Le test lance le vrai binaire : ce
 //! qui est figé, c'est le protocole observable, pas l'implémentation de `hooks.rs`.
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const SOCKET_ENV: &str = "IDEUH_HOOK_SOCKET";
 const DENY_ENV: &str = "IDEUH_DENY_PATHS";
 const ALLOW_MCP_ENV: &str = "IDEUH_ALLOW_MCP";
-/// Événements suivis par les réglages générés (`EVENTS` dans src/hooks.rs).
+/// Événements suivis par les réglages générés (`EVENTS` dans `hooks.rs` du cœur).
 const EVENTS: [&str; 6] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -30,7 +30,7 @@ const EVENTS: [&str; 6] = [
 const NEVER_BLOCK: Duration = Duration::from_secs(10);
 
 fn cases_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts/hooks")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/ideuh-core/tests/contracts/hooks")
 }
 
 struct Case {

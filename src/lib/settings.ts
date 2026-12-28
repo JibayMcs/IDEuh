@@ -1,5 +1,5 @@
 /* @refresh reload */
-// Réglages (miroir de src-tauri/src/settings.rs). Le fichier TOML est la source de vérité :
+// Réglages (miroir de crates/ideuh-core/src/settings.rs). Le fichier TOML est la source de vérité :
 // on le relit à chaque événement `settings:changed` émis par le backend.
 import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";

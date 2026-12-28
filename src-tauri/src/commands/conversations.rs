@@ -1,9 +1,9 @@
 use tauri::State;
 
-use crate::conversations::{self, Conversation, LaunchSpec, TailMessage};
-use crate::core::Core;
-use crate::error::Result;
-use crate::orchestrator::Executor;
+use ideuh_core::conversations::{self, Conversation, LaunchSpec, TailMessage};
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
+use ideuh_core::orchestrator::Executor;
 
 #[tauri::command]
 pub async fn conversations_list(root: String, core: State<'_, Core>) -> Result<Vec<Conversation>> {
