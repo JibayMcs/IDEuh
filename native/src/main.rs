@@ -24,7 +24,7 @@ fn main() -> ExitCode {
     for arg in std::env::args().skip(1) {
         if arg == EXIT_AFTER_FIRST_FRAME {
             exit_after_first_frame = true;
-        } else {
+        } else if !editor::owns_arg(&arg) {
             eprintln!("option inconnue : {arg}");
             eprintln!("usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}]");
             return ExitCode::from(2);
