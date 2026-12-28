@@ -5,6 +5,8 @@ mod clipboard;
 mod codex_cli;
 mod codex_sessions;
 mod context;
+#[cfg(test)]
+mod contracts;
 mod conversations;
 mod dap;
 mod dotnet;
@@ -52,6 +54,8 @@ mod watch;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, RunEvent};
+
+pub use project::{Launch, launch_of};
 
 /// Point d'entrée de `ideuh --hook` (voir hooks.rs).
 pub fn hook_relay() {

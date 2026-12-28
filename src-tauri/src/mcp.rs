@@ -54,19 +54,24 @@ const GATE_LINES: usize = 60;
 pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
     let socket = app.try_state::<crate::hooks::HookSocket>()?;
     let exe = std::env::current_exe().ok()?;
+    let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
+    Some(config_of(&exe, root, &socket.0, libs))
+}
+
+/// Contenu de `--mcp-config`, sans l'application ni l'environnement (figé par contracts).
+/// `libs` : `LD_LIBRARY_PATH` à rendre au serveur (AppImage).
+pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<String>) -> String {
     let mut env = json!({
         PROJECT_ENV: root.slash(),
-        crate::hooks::SOCKET_ENV: socket.0.to_string_lossy(),
+        crate::hooks::SOCKET_ENV: socket.to_string_lossy(),
     });
-    if std::env::var_os("APPDIR").is_some()
-        && let Ok(libs) = std::env::var("LD_LIBRARY_PATH")
-    {
+    if let Some(libs) = libs {
         env["LD_LIBRARY_PATH"] = json!(libs);
     }
     let config = json!({
         "mcpServers": { "ideuh": { "type": "stdio", "command": exe, "args": ["--mcp"], "env": env } }
     });
-    Some(config.to_string())
+    config.to_string()
 }
 
 /// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
@@ -74,7 +79,7 @@ pub fn codex_config_args(app: &AppHandle, root: &Path) -> Vec<String> {
     config_json(app, root).map(|c| codex_args_of(&c)).unwrap_or_default()
 }
 
-fn codex_args_of(config: &str) -> Vec<String> {
+pub(crate) fn codex_args_of(config: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<Value>(config) else {
         return vec![];
     };
@@ -251,6 +256,11 @@ fn config_schema() -> Value {
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
     })
+}
+
+/// Résultat de `tools/list` (figé par contracts).
+pub(crate) fn tools_list() -> Value {
+    json!({ "tools": tools() })
 }
 
 fn tools() -> Value {
@@ -502,7 +512,7 @@ pub fn serve() {
                 );
             }
             "ping" => send(&out, reply(json!({}))),
-            "tools/list" => send(&out, reply(json!({ "tools": tools() }))),
+            "tools/list" => send(&out, reply(tools_list())),
             "tools/call" => {
                 // Un appel peut durer (confirmation, attente) : les autres messages continuent.
                 let out = out.clone();
@@ -573,13 +583,23 @@ fn relay(tool: &str, mut args: Value) -> std::result::Result<Value, String> {
 
 /// Une instance d'IDEuh ouverte : son socket et ses projets.
 #[derive(Debug, Clone, serde::Serialize, Deserialize, PartialEq)]
-struct Instance {
+pub(crate) struct Instance {
     pid: u32,
     socket: String,
     roots: Vec<String>,
 }
 
-fn registry_dir() -> PathBuf {
+impl Instance {
+    pub(crate) fn new(pid: u32, socket: &Path, roots: &[PathBuf]) -> Self {
+        Instance {
+            pid,
+            socket: socket.slash(),
+            roots: roots.iter().map(|r| r.slash()).collect(),
+        }
+    }
+}
+
+pub(crate) fn registry_dir() -> PathBuf {
     crate::platform::runtime_dir().join("ideuh").join("instances")
 }
 
@@ -588,15 +608,15 @@ pub fn announce(app: &AppHandle, roots: &[PathBuf]) {
     let Some(socket) = app.try_state::<crate::hooks::HookSocket>() else {
         return;
     };
-    let me = Instance {
-        pid: std::process::id(),
-        socket: socket.0.slash(),
-        roots: roots.iter().map(|r| r.slash()).collect(),
-    };
-    let dir = registry_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let me = Instance::new(std::process::id(), &socket.0, roots);
+    write_announcement(&registry_dir(), &me);
+}
+
+/// Écrit `<dir>/<pid>.json`, par renommage pour qu'il ne soit jamais lu à moitié.
+pub(crate) fn write_announcement(dir: &Path, me: &Instance) {
+    let _ = std::fs::create_dir_all(dir);
     let tmp = dir.join(format!(".{}.json", me.pid));
-    if std::fs::write(&tmp, serde_json::to_string(&me).unwrap_or_default()).is_ok() {
+    if std::fs::write(&tmp, serde_json::to_string(me).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, dir.join(format!("{}.json", me.pid)));
     }
 }
@@ -669,6 +689,13 @@ fn no_project(pairs: &[(String, String)], why: &str) -> String {
     )
 }
 
+/// Arguments de `claude` qui retirent puis ajoutent le serveur (figés par contracts).
+pub(crate) const INSTALL_REMOVE_ARGS: [&str; 5] = ["mcp", "remove", "--scope", "user", "ideuh"];
+
+pub(crate) fn install_add_args(program: &str) -> [&str; 8] {
+    ["mcp", "add", "--scope", "user", "ideuh", "--", program, "--mcp"]
+}
+
 /// Installe le serveur `ideuh` pour Claude, dans tous les dossiers (`claude mcp add --scope
 /// user`) : un Claude lancé dans un terminal pilote alors l'IDEuh ouvert sur son projet.
 #[tauri::command]
@@ -683,8 +710,8 @@ pub async fn mcp_install(app: AppHandle) -> Result<String> {
             crate::process::Run::new("claude mcp", Duration::from_secs(60)).finish(cmd)
         };
         // Déjà installé (autre chemin) : remplacé.
-        let _ = run(&["mcp", "remove", "--scope", "user", "ideuh"]);
-        let out = run(&["mcp", "add", "--scope", "user", "ideuh", "--", &program, "--mcp"])?;
+        let _ = run(&INSTALL_REMOVE_ARGS);
+        let out = run(&install_add_args(&program))?;
         if out.success {
             Ok(program)
         } else {
