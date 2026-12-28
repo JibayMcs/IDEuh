@@ -10,6 +10,10 @@
     "merge": "Fusionner",
     "refuse": "Refuser"
   },
+  "lease": {
+    "banner": "Projet piloté par une autre instance d'{app}, PID {pid} : orchestrateur en lecture seule.",
+    "bannerUnknown": "Projet piloté par une autre instance d'{app} : orchestrateur en lecture seule."
+  },
   "title": "Orchestrateur",
   "createdAgo": "créé {ago}",
   "open": "Orchestrer",

@@ -19,6 +19,7 @@ import MediaThumb from "./MediaThumb";
 import { translateWait } from "../../lib/waiting";
 import { graphs, nodeAction, nodeActivity, stopAgent, takeOverAgent } from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
+import { readOnly } from "../../lib/lease";
 import { askMainWindow } from "../../lib/nodeWindow";
 import { focusTask, openTaskSession } from "../../lib/tasks";
 import { isMainWindow } from "../../lib/windowRole";
@@ -456,6 +457,7 @@ export default function NodePanel(props: {
                       <button
                         class="danger-btn"
                         title={t("orchestrator.node.takeOverHint")}
+                        disabled={readOnly()}
                         onClick={() => void takeOverAgent(props.graph, n().id, sid())}
                       >
                         {t("orchestrator.node.takeOver")}
@@ -466,6 +468,7 @@ export default function NodePanel(props: {
                     <button
                       class="danger-btn"
                       title={t("orchestrator.node.stopHint")}
+                      disabled={readOnly()}
                       onClick={() => void stopAgent(props.graph, n().id)}
                     >
                       {t("orchestrator.node.stop")}
@@ -477,6 +480,7 @@ export default function NodePanel(props: {
           </Show>
           <Show when={["pending", "ready"].includes(n().state)}>
             <button
+              disabled={readOnly()}
               onClick={() => void nodeAction(props.graph, n().id, "skip")}
               title={t("orchestrator.node.skipHint")}
             >

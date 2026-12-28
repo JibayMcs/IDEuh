@@ -19,6 +19,8 @@ import { hasRepos, shortcutLabel, state } from "../lib/store";
 import { KindIcon } from "./graph/kinds";
 import { Close } from "./Icon";
 import ChoiceField from "./ChoiceField";
+import { readOnly } from "../lib/lease";
+import LeaseBanner from "./LeaseBanner";
 
 const PLANNER_KEY = "ideuh.plannerModel";
 
@@ -38,7 +40,7 @@ function Dialog() {
   onCleanup(() => clearInterval(timer));
 
   const submit = async () => {
-    if (!objective().trim() || planning()) return;
+    if (!objective().trim() || planning() || readOnly()) return;
     if (plannerExecutor() === "claude") localStorage.setItem(PLANNER_KEY, model());
     const engines = { plannerExecutor: plannerExecutor(), executor: executor() };
     if (await planGraph(objective().trim(), model().trim(), maxTasks(), engines)) closeOrchestrate();
@@ -119,10 +121,10 @@ function Dialog() {
                 {(tpl) => (
                   <div
                     class="template-card"
-                    classList={{ disabled: !!planning() || !hasRepos() }}
+                    classList={{ disabled: !!planning() || !hasRepos() || readOnly() }}
                     title={tpl.description}
                     onClick={() => {
-                      if (planning() || !hasRepos()) return;
+                      if (planning() || !hasRepos() || readOnly()) return;
                       void graphFromTemplate(tpl.id, tpl.scope, objective()).then((ok) => ok && closeOrchestrate());
                     }}
                   >
@@ -166,6 +168,7 @@ function Dialog() {
               <button onClick={cancelPlanning}>{t("common.actions.cancel")}</button>
             </div>
           </Show>
+          <LeaseBanner />
           <Show when={!hasRepos()}>
             <div class="banner">{t("tasks.noRepo")}</div>
           </Show>
@@ -175,7 +178,7 @@ function Dialog() {
           <span class="spacer" />
           <button onClick={closeOrchestrate}>{t("common.actions.close")}</button>
           <button
-            disabled={!!planning() || !hasRepos()}
+            disabled={!!planning() || !hasRepos() || readOnly()}
             title={t("orchestrator.emptyHint")}
             onClick={() => {
               const text = objective().trim();
@@ -187,7 +190,7 @@ function Dialog() {
           </button>
           <button
             class="primary"
-            disabled={!objective().trim() || !!planning() || !hasRepos()}
+            disabled={!objective().trim() || !!planning() || !hasRepos() || readOnly()}
             title={shortcutLabel("Ctrl+Enter")}
             onClick={() => void submit()}
           >

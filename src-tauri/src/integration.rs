@@ -229,6 +229,7 @@ fn set_item(db: &Connection, run: i64, task: &str, status: ItemStatus, message: 
 /// Met une tâche dans la file du run ouvert (créé au besoin). Une tâche en échec ou en conflit
 /// y retourne en fin de file.
 pub fn enqueue(root: &Path, id: &str) -> Result<()> {
+    crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let (workdir, sub) = repo_paths(root, &row.repo)?;
@@ -585,6 +586,10 @@ fn has_queued(root: &Path) -> bool {
 /// Lance le traitement de la file s'il ne tourne pas déjà. Le thread ne s'arrête qu'après
 /// avoir vérifié, sous le verrou, qu'aucune tâche n'a été ajoutée entre-temps.
 pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
+    // La file d'un projet piloté par une autre instance est traitée par elle.
+    if !crate::lease::hold(&root) {
+        return;
+    }
     let worker = {
         let mut workers = WORKERS.lock().unwrap();
         if workers.contains_key(&root) {
@@ -629,6 +634,7 @@ pub async fn task_enqueue(root: String, id: String, app: AppHandle, settings: St
 #[tauri::command]
 pub async fn run_resume(root: String, app: AppHandle, settings: State<'_, SettingsState>) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    crate::lease::ensure(&root)?;
     spawn_worker(app, root, settings.get());
     Ok(())
 }
@@ -637,6 +643,7 @@ pub async fn run_resume(root: String, app: AppHandle, settings: State<'_, Settin
 #[tauri::command]
 pub fn run_cancel(root: String, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    crate::lease::ensure(&root)?;
     if let Some(worker) = WORKERS.lock().unwrap().get(&root) {
         worker.halt();
     }
@@ -648,6 +655,7 @@ pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()
     let root = guard::check(&app, &root)?;
     let target = root.clone();
     blocking(move || {
+        crate::lease::ensure(&root)?;
         let db = open_db(&root)?;
         let row = find(&db, &id)?;
         if let Some(run) = open_run(&db, &row.repo)? {
@@ -707,14 +715,16 @@ pub fn run_info(root: &Path, repo: &str) -> Result<Option<RunInfo>> {
     };
     let (workdir, sub) = repo_paths(root, repo)?;
     let processing = is_processing(root);
+    // Sans le bail, lecture seule : le run et son worktree sont menés par une autre instance.
+    let owner = crate::lease::hold(root);
     // Fusionné à la main (git en ligne de commande, autre outil) : le run est clos comme tel.
-    if !processing && merged_outside(&workdir, &run) {
+    if owner && !processing && merged_outside(&workdir, &run) {
         close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
         return Ok(None);
     }
     let worktree = run_worktree(root, repo, run.number);
     // Traitement interrompu (IDEuh fermé en pleine fusion) : état intégré restauré.
-    if !processing {
+    if owner && !processing {
         let stale: i64 = db
             .query_row(
                 "SELECT COUNT(*) FROM run_items WHERE run_id = ?1 AND status IN ('merging', 'verifying')",
@@ -1042,6 +1052,7 @@ fn paused_notes(db: &Connection, repo: &str) -> Result<Vec<String>> {
 /// gêneraient (voir `merge_branch`). Refusée tant qu'un graphe travaille encore sur le dépôt
 /// (voir `merge_blocker`).
 pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
+    crate::lease::ensure(root)?;
     let (workdir, _) = repo_paths(root, repo_id)?;
     let db = open_db(root)?;
     let run = open_run(&db, repo_id)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
@@ -1150,6 +1161,7 @@ pub async fn run_mark_merged(root: String, repo: Option<String>, app: AppHandle)
     let root = guard::check(&app, &root)?;
     let target = root.clone();
     blocking(move || {
+        crate::lease::ensure(&root)?;
         if is_processing(&root) {
             return Err(Error::msg("la file d'intégration est encore en cours"));
         }
@@ -1168,6 +1180,7 @@ pub async fn run_mark_merged(root: String, repo: Option<String>, app: AppHandle)
 /// restent intactes. La file s'arrête (elle reprend pour les autres dépôts à la prochaine mise
 /// en file ou reprise).
 pub fn abandon(root: &Path, repo: &str) -> Result<()> {
+    crate::lease::ensure(root)?;
     if let Some(worker) = WORKERS.lock().unwrap().get(root) {
         worker.halt();
     }
@@ -1183,6 +1196,7 @@ pub fn abandon(root: &Path, repo: &str) -> Result<()> {
 #[tauri::command]
 pub async fn run_abandon(root: String, repo: Option<String>, app: AppHandle) -> Result<()> {
     let root = guard::check(&app, &root)?;
+    crate::lease::ensure(&root)?;
     if let Some(worker) = WORKERS.lock().unwrap().get(&root) {
         worker.halt();
     }

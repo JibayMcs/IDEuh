@@ -26,6 +26,7 @@ import {
   repoLabel,
 } from "../lib/tasks";
 import { openGraph, openOrchestrate, planning } from "../lib/orchestrator";
+import { readOnly } from "../lib/lease";
 import { ActivityDot } from "./ClaudePanel";
 import { showContextMenu } from "./ContextMenu";
 import { formOpen, openTaskForm, setFormOpen, TaskForm } from "./tasks/TaskForm";
@@ -106,6 +107,7 @@ export function TasksActions() {
         class="icon-btn"
         title={`${t("orchestrator.open")} (${shortcutLabel(keyOf("orchestrator.open"))})`}
         onPointerDown={(e) => e.stopPropagation()}
+        disabled={readOnly()}
         onClick={openOrchestrate}
       >
         <Workflow />
@@ -164,12 +166,12 @@ function taskMenu(e: MouseEvent, task: TaskInfo) {
     "separator",
     {
       label: t("tasks.actions.enqueue"),
-      disabled: !canEnqueue(task),
+      disabled: readOnly() || !canEnqueue(task),
       action: () => void enqueueTask(task),
     },
     {
       label: t("tasks.actions.dequeue"),
-      disabled: !["queued", "failed", "conflict", "blocked"].includes(runItemOf(task.id)?.status ?? ""),
+      disabled: readOnly() || !["queued", "failed", "conflict", "blocked"].includes(runItemOf(task.id)?.status ?? ""),
       action: () => void dequeueTask(task),
     },
     {
@@ -314,7 +316,7 @@ function TaskCard(props: { task: TaskInfo }) {
           <button
             class="icon-btn"
             title={t("tasks.actions.enqueue")}
-            disabled={!canEnqueue(task())}
+            disabled={readOnly() || !canEnqueue(task())}
             onClick={(e) => {
               e.stopPropagation();
               void enqueueTask(task());

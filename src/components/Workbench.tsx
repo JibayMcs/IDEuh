@@ -10,6 +10,7 @@ import { toggleWebPage } from "../lib/browser";
 import { openCommandPalette } from "./CommandPalette";
 import { createViewBodies, DockProvider, Zone } from "./Dock";
 import EditorArea from "./EditorArea";
+import LeaseBanner from "./LeaseBanner";
 import { openPreferences } from "./Preferences";
 import { openQuickOpen } from "./QuickOpen";
 import { focusSearch } from "./Search";
@@ -73,6 +74,7 @@ export default function Workbench() {
   return (
     <DockProvider bodies={bodies}>
       <div class="workbench">
+        <LeaseBanner />
         <div class="workbench-main">
           <div class="workbench-top" style={{ display: topShown() ? undefined : "none" }}>
             <Show when={zoneShown("left")}>

@@ -10,6 +10,10 @@
     "merge": "Merge",
     "refuse": "Refuse"
   },
+  "lease": {
+    "banner": "Project driven by another {app} instance, PID {pid}: orchestrator is read-only.",
+    "bannerUnknown": "Project driven by another {app} instance: orchestrator is read-only."
+  },
   "title": "Orchestrator",
   "createdAgo": "created {ago}",
   "open": "Orchestrate",
