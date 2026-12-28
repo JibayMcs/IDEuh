@@ -447,9 +447,10 @@ complet, pas de spéculation.
         .or_else(|| node.effort.clone())
         .unwrap_or_default();
     ctx.activity(&node.id, "exploration".into());
-    let out = crate::claude_cli::Oneshot {
+    let engine = node.executor_in(&graph.config);
+    let call = crate::claude_cli::Oneshot {
         what: "exploration",
-        engine: node.executor_in(&graph.config),
+        engine,
         effort: &effort,
         model: &model,
         tools: crate::claude_cli::Tools::ReadOnly,
@@ -461,8 +462,12 @@ complet, pas de spéculation.
             crate::turns::TurnKind::Explore,
             crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id)),
         )),
-    }
-    .run(&ctx.settings, &cwd, &prompt)?;
+    };
+    let out = ctx
+        .core
+        .assistants
+        .of(engine)
+        .oneshot(&call, &ctx.settings, &cwd, &prompt)?;
     let text = match crate::claude_cli::reply_text(&out, "exploration") {
         Ok(text) if !text.is_empty() => text,
         Ok(_) => return ctx.block(&node.id, AlertKind::Error, "Exploration en échec : réponse vide"),

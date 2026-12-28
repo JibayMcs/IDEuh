@@ -17,11 +17,11 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::assistants::AssistantId;
 use crate::context::{self, ContextCache, Turn};
 use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::guard;
-use crate::orchestrator::Executor;
 use crate::platform::Slash;
 use crate::settings::ContextWindow;
 
@@ -43,14 +43,14 @@ pub struct IndexEntry {
     pub hidden: bool,
     /// Assistant de la conversation (Claude par défaut, pour les index d'avant).
     #[serde(default = "claude_engine")]
-    pub engine: Executor,
+    pub engine: AssistantId,
     /// Codex : identifiant de sa session, connu une fois son journal apparu (Codex le choisit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_id: Option<String>,
 }
 
-fn claude_engine() -> Executor {
-    Executor::Claude
+fn claude_engine() -> AssistantId {
+    AssistantId::CLAUDE
 }
 
 impl IndexEntry {
@@ -62,7 +62,7 @@ impl IndexEntry {
             branch: None,
             last_opened: None,
             hidden: false,
-            engine: Executor::Claude,
+            engine: AssistantId::CLAUDE,
             codex_id: None,
         }
     }
@@ -70,7 +70,7 @@ impl IndexEntry {
     /// Journal de la conversation (transcript de Claude ou de Codex).
     fn journal(&self, root: &Path) -> Option<PathBuf> {
         match self.engine {
-            Executor::Claude => transcript_path(root, &self.id),
+            AssistantId::CLAUDE => transcript_path(root, &self.id),
             _ => self.codex_id.as_deref().and_then(crate::codex_sessions::journal_of),
         }
     }
@@ -104,7 +104,7 @@ pub struct Conversation {
     /// Créée mais jamais utilisée (ni prompt, ni titre) : l'UI ne l'affiche que si son onglet est ouvert.
     pub empty: bool,
     /// Claude ou Codex.
-    pub engine: Executor,
+    pub engine: AssistantId,
     /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
     pub context: Option<context::ContextUsage>,
     /// Poids sur le disque : transcript (ou journal) plus son dossier compagnon, en octets.
@@ -373,7 +373,7 @@ pub async fn tail(core: &Core, root: &str, id: String) -> Result<Vec<TailMessage
     crate::error::blocking(move || {
         let entry = load_index(&root)?.sessions.into_iter().find(|s| s.id == id);
         Ok(match entry {
-            Some(e) if e.engine != Executor::Claude => e
+            Some(e) if e.engine != AssistantId::CLAUDE => e
                 .journal(&root)
                 .map(|p| crate::codex_sessions::tail_messages(&p, 10))
                 .unwrap_or_default(),
@@ -426,7 +426,7 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 impl TitleCache {
-    fn title(&self, engine: Executor, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    fn title(&self, engine: AssistantId, path: &Path, meta: &std::fs::Metadata) -> Option<String> {
         let mtime = meta.modified().ok()?;
         let len = meta.len();
         if let Some((m, l, t)) = self.0.lock().unwrap().get(path)
@@ -436,7 +436,7 @@ impl TitleCache {
             return t.clone();
         }
         let title = match engine {
-            Executor::Claude => transcript_title(path),
+            AssistantId::CLAUDE => transcript_title(path),
             _ => crate::codex_sessions::title(path),
         };
         self.0
@@ -449,9 +449,9 @@ impl TitleCache {
 
 /// Contexte et poids d'une conversation, d'après son transcript (Claude) ou son journal (Codex).
 /// Le dossier compagnon d'un transcript Claude (`<id>/`) porte les sous-agents et résultats d'outils.
-fn usage_of(engine: Executor, path: &Path, meta: &std::fs::Metadata, ctx: &ContextCache) -> (Option<Turn>, u64) {
+fn usage_of(engine: AssistantId, path: &Path, meta: &std::fs::Metadata, ctx: &ContextCache) -> (Option<Turn>, u64) {
     match engine {
-        Executor::Claude => (
+        AssistantId::CLAUDE => (
             ctx.get(path, meta, context::claude_context),
             ctx.disk_bytes(path, meta, Some(&path.with_extension(""))),
         ),
@@ -515,7 +515,7 @@ fn list_in(
             continue;
         }
         let transcript = match entry.engine {
-            Executor::Claude => transcripts.get(&entry.id),
+            AssistantId::CLAUDE => transcripts.get(&entry.id),
             _ => entry.codex_id.as_ref().and_then(|c| codex_journals.get(c)),
         };
         let derived = transcript.and_then(|(p, m)| cache.title(entry.engine, p, m));
@@ -554,10 +554,10 @@ fn list_in(
         if seen.contains(id) {
             continue;
         }
-        let Some(title) = cache.title(Executor::Codex, path, meta) else {
+        let Some(title) = cache.title(AssistantId::CODEX, path, meta) else {
             continue;
         };
-        let (context, disk_bytes) = usage_of(Executor::Codex, path, meta, ctx);
+        let (context, disk_bytes) = usage_of(AssistantId::CODEX, path, meta, ctx);
         let modified = meta
             .modified()
             .map(DateTime::<Utc>::from)
@@ -576,7 +576,7 @@ fn list_in(
             has_transcript: true,
             tracked: false,
             empty: false,
-            engine: Executor::Codex,
+            engine: AssistantId::CODEX,
             context: None,
             disk_bytes,
         });
@@ -587,11 +587,11 @@ fn list_in(
         if seen.contains(id) {
             continue;
         }
-        let Some(title) = cache.title(Executor::Claude, path, meta) else {
+        let Some(title) = cache.title(AssistantId::CLAUDE, path, meta) else {
             // Transcript sans aucun prompt (session ouverte puis quittée) : sans intérêt.
             continue;
         };
-        let (context, disk_bytes) = usage_of(Executor::Claude, path, meta, ctx);
+        let (context, disk_bytes) = usage_of(AssistantId::CLAUDE, path, meta, ctx);
         let modified = meta
             .modified()
             .map(DateTime::<Utc>::from)
@@ -607,7 +607,7 @@ fn list_in(
             has_transcript: true,
             tracked: false,
             empty: false,
-            engine: Executor::Claude,
+            engine: AssistantId::CLAUDE,
             context: None,
             disk_bytes,
         });
@@ -639,7 +639,7 @@ pub async fn conversations(core: &Core, root: &str) -> Result<Vec<Conversation>>
     list(&guard::check(core, root)?, &core.titles, &core.contexts, pref)
 }
 
-pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Option<Executor>) -> Result<String> {
+pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Option<AssistantId>) -> Result<String> {
     let root = guard::check(core, root)?;
     let id = uuid::Uuid::new_v4().to_string();
     let entry = IndexEntry {
@@ -647,8 +647,8 @@ pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Opti
         branch: crate::git::status(&root).ok().and_then(|s| s.branch),
         // Pas encore de modèle local en interactif : Codex prend alors son modèle par défaut.
         engine: match engine.unwrap_or(core.settings.get().assistants.conversations) {
-            Executor::Claude => Executor::Claude,
-            _ => Executor::Codex,
+            AssistantId::CLAUDE => AssistantId::CLAUDE,
+            _ => AssistantId::CODEX,
         },
         ..IndexEntry::new(id.clone())
     };
@@ -680,7 +680,7 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
             None => {
                 entry.last_opened = Some(now);
                 if external_codex {
-                    entry.engine = Executor::Codex;
+                    entry.engine = AssistantId::CODEX;
                     entry.codex_id = Some(id.clone());
                 }
                 idx.sessions.push(entry.clone());
@@ -691,7 +691,7 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
 
     let settings = core.settings.get();
     let bypass = settings.security.bypass_permissions;
-    if entry.engine != Executor::Claude {
+    if entry.engine != AssistantId::CLAUDE {
         return codex_launch(core, &root, &entry, &settings, bypass);
     }
     let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());

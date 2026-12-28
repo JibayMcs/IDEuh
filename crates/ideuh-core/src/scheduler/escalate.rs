@@ -89,7 +89,8 @@ fn graft(
     let Some((rung, _)) = node.rung_in(&graph.config, assistants) else {
         return Ok(None);
     };
-    let ladder = assistants.ladder(node.executor_in(&graph.config));
+    let assistant = node.executor_in(&graph.config).assistant();
+    let ladder = assistant.ladder(assistants);
     let next = rung + 1;
     let Some(target) = ladder.get(next as usize).cloned() else {
         return Ok(None);

@@ -21,13 +21,14 @@ use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::assistants::AssistantId;
 use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
-use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
 use crate::orchestrator::{
     GraphConfig, GraphNode, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs,
     read_only_warning, save_graph, validate,
 };
+use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
 use crate::reviewer::{Finding, Review};
 use crate::scheduler::{FixRequest, NodeAction};
@@ -1381,7 +1382,7 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
             serde_json::from_value(v).map_err(|e| Error::msg(format!("nœud « {node_id} » invalide : {e}")))?;
         let model = patch["model"].as_str().map(str::to_string);
         let executor = match patch.get("executor").filter(|x| !x.is_null()) {
-            Some(x) => Some(serde_json::from_value::<Executor>(x.clone()).map_err(|_| {
+            Some(x) => Some(serde_json::from_value::<AssistantId>(x.clone()).map_err(|_| {
                 Error::msg(format!(
                     "exécuteur de « {node_id} » inconnu : {x} (claude, codex ou local)"
                 ))
@@ -2335,7 +2336,7 @@ mod tests {
         )
         .unwrap();
         let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
-        assert_eq!(g.nodes[0].executor, Some(Executor::Codex));
+        assert_eq!(g.nodes[0].executor, Some(AssistantId::CODEX));
         // Un exécuteur inconnu est refusé, avec les valeurs possibles.
         let err = update_nodes(&root, id, &[json!({ "id": "t1", "executor": "gpt" })], &[]).unwrap_err();
         assert!(err.to_string().contains("claude, codex ou local"), "{err}");
@@ -2348,7 +2349,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (c.planner_model.as_str(), c.planner_executor),
-            ("sonnet", Executor::Codex)
+            ("sonnet", AssistantId::CODEX)
         );
         let props = &config_schema()["properties"];
         assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());

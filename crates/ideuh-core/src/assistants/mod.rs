@@ -1,0 +1,244 @@
+//! Assistants d'IA qu'IDEuh sait piloter : le trait [`Assistant`], ses implémentations (Claude
+//! Code, Codex CLI, modèle local) et leur registre. Le reste du code ne connaît qu'un
+//! [`AssistantId`] et passe par le trait. Rôle des méthodes, ajout d'un assistant : `README.md`.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::claude_cli::Oneshot;
+use crate::core::Core;
+use crate::error::{Error, Result};
+use crate::settings::{Assistants, Rung, Settings};
+use crate::tasks::{Autonomy, TaskInfo, TaskRow};
+
+pub(crate) mod claude;
+mod codex;
+mod id;
+mod local;
+mod registry;
+
+pub use claude::Claude;
+pub use codex::Codex;
+pub use id::AssistantId;
+pub use local::Local;
+pub use registry::AssistantRegistry;
+
+/// Ce qu'un assistant sait faire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Reprend une session d'un tour à l'autre.
+    pub resume: bool,
+    /// Annonce son activité par des hooks.
+    pub hooks: bool,
+    /// Accepte des serveurs MCP propres à une conversation.
+    pub mcp: bool,
+    /// Donne l'état de son quota ([`Assistant::quota`]).
+    pub quotas: bool,
+    /// Effort de raisonnement réglable.
+    pub effort: bool,
+    /// Son autonomie « auto » repose sur bubblewrap, à vérifier avant de lancer un graphe.
+    pub bubblewrap: bool,
+}
+
+/// Un tour d'agent sans interface, dans le worktree d'une tâche.
+pub struct HeadlessTurn<'a> {
+    pub settings: &'a Settings,
+    /// Racine du projet (le worktree de la tâche est dans `.ideuh/worktrees/`).
+    pub root: &'a Path,
+    /// Tâche : modèle (palier d'escalade appliqué), autonomie, sessions.
+    pub(crate) row: &'a TaskRow,
+    /// État de la tâche : dossier de travail (`cwd`), session déjà commencée (`started`).
+    pub task: &'a TaskInfo,
+    pub prompt: &'a str,
+    /// Effort de raisonnement ; `None` : celui par défaut de l'outil.
+    pub effort: Option<&'a str>,
+    /// Complément de la consigne système (règles du graphe).
+    pub system_extra: &'a str,
+    /// Dossiers ouverts en lecture seule.
+    pub read_only: &'a [String],
+    /// Fichiers interdits en écriture (verrous des autres tâches).
+    pub denied: &'a [String],
+    /// Socket d'IDEuh, pour les hooks de l'agent.
+    pub hook_socket: Option<&'a Path>,
+    /// Environnement du worktree, posé par [`Assistant::headless_command`].
+    pub env: &'a [(String, String)],
+}
+
+/// Ce qu'un tour d'agent produit, lu ligne à ligne.
+#[derive(Debug, PartialEq)]
+pub enum TurnEvent {
+    /// Outil appelé ou message de l'agent (activité affichée sur le nœud).
+    Activity(String),
+    /// Session à reprendre au tour suivant, quand l'outil choisit son identifiant.
+    Session(String),
+    /// Une commande de l'agent a buté sur le bac à sable du système : première ligne de l'erreur.
+    SandboxFailure(String),
+    /// Fin du tour : réussite, dernier message, consommation.
+    Done {
+        ok: bool,
+        text: String,
+        usage: crate::turns::Usage,
+    },
+}
+
+/// Lecteur du flux d'un tour (une ligne JSON par événement).
+pub trait TurnReader: Send {
+    fn feed(&mut self, line: &Value) -> Vec<TurnEvent>;
+
+    /// Dernière erreur signalée en cours de route, si le tour s'arrête sans fin propre.
+    fn last_error(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// Une étape du journal d'un agent, pour le détail du nœud.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    /// `tool`, `text`, `result` ou `error`.
+    pub kind: String,
+    pub text: String,
+}
+
+impl LogEntry {
+    fn new(kind: &str, text: String) -> Self {
+        Self {
+            kind: kind.into(),
+            text,
+        }
+    }
+}
+
+/// Session interactive à ouvrir (ou à reprendre) dans un terminal.
+pub struct InteractiveSession<'a> {
+    pub settings: &'a Settings,
+    pub cwd: &'a Path,
+    /// Identifiant de la session choisi par IDEuh.
+    pub id: &'a str,
+    /// Session de l'outil à reprendre ; `None` : nouvelle session.
+    pub resume: Option<&'a str>,
+    pub model: Option<&'a str>,
+    /// Premier message.
+    pub prompt: Option<&'a str>,
+    /// Sans restriction (réglage de sécurité).
+    pub bypass: bool,
+}
+
+/// Commande d'une session interactive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Un assistant d'IA. Les méthodes sans implémentation par défaut suffisent à faire tourner les
+/// nœuds d'un graphe.
+pub trait Assistant: Send + Sync {
+    /// Identifiant stable, enregistré en base et dans les réglages.
+    fn id(&self) -> AssistantId;
+
+    /// Nom affiché.
+    fn name(&self) -> &str;
+
+    fn capabilities(&self) -> Capabilities;
+
+    // -- Tours sans interface ------------------------------------------------
+
+    /// Options qui traduisent l'autonomie d'un tour sans interface. `shared` : dossier de build
+    /// partagé, à garder ouvert en écriture.
+    fn autonomy_args(&self, settings: &Settings, autonomy: Autonomy, shared: Option<&Path>) -> Result<Vec<String>>;
+
+    /// Programme, options et variables propres à l'assistant pour ce tour. L'ordonnanceur appelle
+    /// [`Assistant::headless_command`], qui la complète.
+    fn turn_command(&self, turn: &HeadlessTurn) -> Result<Command>;
+
+    /// Commande complète du tour : celle de l'assistant, avec les tubes et l'environnement du
+    /// worktree.
+    fn headless_command(&self, turn: &HeadlessTurn) -> Result<Command> {
+        let mut cmd = self.turn_command(turn)?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.envs(turn.env.iter().map(|(k, v)| (k, v)));
+        Ok(cmd)
+    }
+
+    /// Lecteur neuf pour le flux d'un tour.
+    fn reader(&self) -> Box<dyn TurnReader>;
+
+    /// Étapes lisibles d'une ligne du journal d'un tour (vide si elle n'est pas à lui).
+    fn log_entries(&self, line: &Value) -> Vec<LogEntry>;
+
+    /// La tâche a déjà une session à reprendre. `session` : identifiant choisi par IDEuh ;
+    /// `own` : identifiant annoncé par l'outil ([`TurnEvent::Session`]).
+    fn session_started(&self, cwd: &Path, session: &str, own: Option<&str>) -> bool;
+
+    // -- Appels ponctuels et modèles -------------------------------------------
+
+    /// Appel ponctuel en lecture seule (Planner, relecture, exploration), rendu au format de
+    /// `claude -p` (voir `claude_cli::reply_text` et `reply_structured`).
+    fn oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        call.run(settings, cwd, prompt)
+    }
+
+    /// Modèle à donner à un agent ; `None` : celui par défaut de l'outil.
+    fn agent_model(&self, model: &str) -> Option<String> {
+        some_model(model)
+    }
+
+    /// Modèle d'un appel ponctuel ; `default` : celui des réglages, pour un outil qui ne connaît
+    /// pas `model`.
+    fn oneshot_model(&self, model: &str, default: &str) -> Option<String> {
+        some_model(model).or_else(|| some_model(default))
+    }
+
+    /// Échelle d'escalade des agents, du modèle le plus économique au plus puissant.
+    fn ladder<'a>(&'a self, settings: &'a Assistants) -> &'a [Rung] {
+        settings.ladder(self.id())
+    }
+
+    /// Modèles proposés à l'utilisateur : par défaut, ceux de l'échelle.
+    fn models(&self, settings: &Assistants) -> Vec<String> {
+        let mut models: Vec<String> = Vec::new();
+        for rung in self.ladder(settings) {
+            if !rung.model.trim().is_empty() && !models.contains(&rung.model) {
+                models.push(rung.model.clone());
+            }
+        }
+        models
+    }
+
+    /// Quota de l'abonnement (bloquant) ; `None` : l'assistant n'en a pas.
+    fn quota(&self, _settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
+        None
+    }
+
+    // -- Sessions interactives -------------------------------------------------
+
+    /// Commande d'une session dans un terminal, neuve ou reprise.
+    fn interactive_command(&self, _core: &Core, _session: &InteractiveSession) -> Result<SessionCommand> {
+        Err(Error::msg(format!("{} : pas de session interactive", self.name())))
+    }
+
+    /// Installe les hooks qui annoncent l'activité des sessions.
+    fn install_hooks(&self, _core: &Core) -> Result<()> {
+        Ok(())
+    }
+
+    /// Options qui branchent le serveur MCP d'IDEuh sur une conversation du projet `root`.
+    fn mcp_args(&self, _core: &Core, _root: &Path) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+}
+
+/// Modèle sans espaces autour, s'il est renseigné.
+fn some_model(model: &str) -> Option<String> {
+    Some(model.trim().to_string()).filter(|m| !m.is_empty())
+}
+
+/// Première ligne d'un texte, limitée à `max` caractères.
+fn first_line(text: &str, max: usize) -> String {
+    text.trim().lines().next().unwrap_or("").chars().take(max).collect()
+}

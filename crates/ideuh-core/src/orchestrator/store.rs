@@ -138,7 +138,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, Option<f64>>(7)?,
                 r.get::<_, Option<f64>>(8)?,
-                r.get::<_, Option<Executor>>(9)?,
+                r.get::<_, Option<AssistantId>>(9)?,
                 r.get::<_, Option<String>>(10)?,
                 r.get::<_, Option<String>>(11)?,
             ))
@@ -346,7 +346,7 @@ pub struct NodeEdit {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
-    pub executor: Option<Executor>,
+    pub executor: Option<AssistantId>,
     #[serde(default)]
     pub x: Option<f64>,
     #[serde(default)]

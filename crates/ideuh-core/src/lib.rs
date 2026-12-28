@@ -3,6 +3,7 @@
 //! l'héberge est dans [`core`] ; `src-tauri` en est l'adaptateur pour Tauri.
 
 pub mod alerts;
+pub mod assistants;
 pub mod claude_cli;
 pub mod clipboard;
 pub mod codex_cli;

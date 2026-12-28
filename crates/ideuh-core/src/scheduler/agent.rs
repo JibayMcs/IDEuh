@@ -1,15 +1,15 @@
 //! Nœud agent : tâche parallèle, tours d'agent sans interface (Claude, Codex ou modèle local,
-//! voir executors.rs), gates, relecture, file d'intégration et réparations ; journal des tours.
+//! voir assistants/), gates, relecture, file d'intégration et réparations ; journal des tours.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::AtomicU32;
 
-use super::executors::{self, Event};
+use super::executors;
 use super::nodes::explorations;
 use super::stall::{self, Stall};
 use super::*;
+use crate::assistants::{AssistantRegistry, LogEntry, TurnEvent};
 use crate::gates::Gate;
-use crate::orchestrator::Executor;
 use crate::platform::Slash;
 use crate::settings::ReviewMode;
 use crate::tasks::{NewTask, TaskInfo, find, info, repo_paths};
@@ -147,7 +147,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     // Reprise sans tour d'agent (graphe relancé, IDEuh rouvert) : une vérification réussie du
     // travail inchangé vaut toujours, les gates (parfois longues) ne repartent pas.
     let mut reuse = false;
-    if !agent_started(&row, &task) {
+    if !task.started {
         // Hors autonomie auto (ou sous Windows), la lecture seule n'est pas garantie : le nœud le signale.
         let read_only = !crate::orchestrator::read_only_of(&ctx.root, graph, &node.id)?.is_empty();
         let warning = read_only
@@ -468,7 +468,6 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     ctx.wait_running()?;
     let graph = ctx.graph()?;
     let (row, task) = task_of(ctx, task_id)?;
-    let started = agent_started(&row, &task);
     let mut cmd = executors::command(
         ctx,
         &graph,
@@ -476,14 +475,13 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         &row,
         &task,
         prompt,
-        started,
         &system_extra(&graph, &ctx.settings.tasks),
     )?;
     // Groupe propre (setsid) : il sera tué d'un coup. Le scope mémoire enveloppe la commande,
     // et le groupe s'applique à systemd-run comme à la commande.
     crate::platform::new_group(&mut cmd);
     let (mut child, limit_warning) = crate::platform::spawn_limited(&mut cmd, &ctx.settings.tasks.memory_max, |c| {
-        // Mêmes tubes que ceux posés par `executors::command`.
+        // Mêmes tubes que ceux posés par `Assistant::headless_command`.
         c.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -545,7 +543,7 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         .append(true)
         .open(log_dir.join(format!("graph-{}-{node}.jsonl", ctx.graph)))
         .ok();
-    let mut parser = executors::Parser::default();
+    let mut reader = ctx.core.assistants.of(row.executor).reader();
     let mut media = crate::media::Collector::new(&ctx.root, ctx.graph, node, Path::new(&task.cwd));
     let mut result: Option<(bool, String)> = None;
     let mut usage = Usage::default();
@@ -560,24 +558,24 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        if sandbox_error.is_none() {
-            sandbox_error = sandbox_failure(&v);
-        }
         let added = media.feed(&db, &v);
         if !added.is_empty() {
             ctx.media_added(node, &added);
         }
-        for event in parser.feed(&v) {
+        for event in reader.feed(&v) {
             match event {
-                Event::Activity(text) => ctx.activity(node, text),
-                Event::Session(id) => {
+                TurnEvent::Activity(text) => ctx.activity(node, text),
+                TurnEvent::Session(id) => {
                     db.execute(
                         "UPDATE tasks SET executor_session = ?1 WHERE id = ?2",
                         params![id, task_id],
                     )
                     .map_err(sql)?;
                 }
-                Event::Done { ok, text, usage: u } => {
+                TurnEvent::SandboxFailure(line) => {
+                    sandbox_error.get_or_insert(line);
+                }
+                TurnEvent::Done { ok, text, usage: u } => {
                     result = Some((!ok, text));
                     usage = u;
                 }
@@ -637,46 +635,10 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
             let tail: Vec<&str> = stderr.trim().lines().rev().take(8).collect();
             Err(Error::msg(format!(
                 "agent : arrêt inattendu ({status}) {}{}",
-                parser.last_error.map(|e| format!("{e}\n")).unwrap_or_default(),
+                reader.last_error().map(|e| format!("{e}\n")).unwrap_or_default(),
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             )))
         }
-    }
-}
-
-/// Résultat d'outil de Claude montrant l'échec du bac à sable (`bwrap: …`) : sa première ligne.
-fn sandbox_failure(v: &serde_json::Value) -> Option<String> {
-    if v["type"] != "user" {
-        return None;
-    }
-    let text_of = |c: &serde_json::Value| -> String {
-        match c {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(parts) => parts
-                .iter()
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        }
-    };
-    v["message"]["content"].as_array()?.iter().find_map(|c| {
-        if c["type"] != "tool_result" {
-            return None;
-        }
-        let text = text_of(&c["content"]);
-        text.lines()
-            .find(|l| l.trim_start().starts_with("bwrap:"))
-            .map(|l| l.trim().chars().take(160).collect())
-    })
-}
-
-/// L'agent de la tâche a déjà une session à reprendre (Claude : un transcript ; autre
-/// exécuteur : l'identifiant de son fil).
-fn agent_started(row: &crate::tasks::TaskRow, task: &TaskInfo) -> bool {
-    match row.executor {
-        Executor::Claude => task.started,
-        _ => row.executor_session.is_some(),
     }
 }
 
@@ -727,15 +689,6 @@ pub fn cleanup_logs(root: &Path) -> Result<usize> {
     Ok(removed)
 }
 
-/// Une étape du journal d'un agent, pour le détail du nœud.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LogEntry {
-    /// `tool`, `text`, `result` ou `error`.
-    pub kind: String,
-    pub text: String,
-}
-
 /// Journal des tours d'agent d'un nœud (`.ideuh/logs/graph-<id>-<nœud>.jsonl`), résumé :
 /// appels d'outils, messages, fins de tour. Les `limit` dernières étapes.
 pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec<LogEntry>> {
@@ -746,7 +699,7 @@ pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec
     let out: Vec<LogEntry> = text
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .flat_map(|v| executors::log_entries(&v))
+        .flat_map(|v| AssistantRegistry::shared().log_entries(&v))
         .collect();
     let skip = out.len().saturating_sub(limit);
     Ok(out.into_iter().skip(skip).collect())
@@ -885,7 +838,10 @@ impl ChatLog {
                                     out.push(ChatEntry {
                                         tool: item["name"].as_str().map(str::to_string),
                                         input: serde_json::to_string_pretty(&item["input"]).ok().map(|s| clip(&s)),
-                                        ..entry("tool", executors::describe_tool(item).unwrap_or_default())
+                                        ..entry(
+                                            "tool",
+                                            crate::assistants::claude::describe_tool(item).unwrap_or_default(),
+                                        )
                                     });
                                 }
                                 _ => {}
@@ -923,7 +879,7 @@ impl ChatLog {
                         out.push(e);
                     }
                     // Codex : étapes résumées.
-                    _ => out.extend(executors::log_entries(&v).into_iter().map(|l| {
+                    _ => out.extend(AssistantRegistry::shared().log_entries(&v).into_iter().map(|l| {
                         let kind = match l.kind.as_str() {
                             "text" => "assistant",
                             k => k,
@@ -958,21 +914,7 @@ mod tests {
     use crate::orchestrator::{Lock, PlannedTask, Risk};
 
     #[test]
-    fn spots_sandbox_failures() {
-        let result = |content: serde_json::Value| {
-            serde_json::json!({ "type": "user", "message": { "content": [
-                { "type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": content }
-            ] } })
-        };
-        assert_eq!(
-            sandbox_failure(&result(serde_json::json!(
-                "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
-            )))
-            .as_deref(),
-            Some("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted")
-        );
-        assert!(sandbox_failure(&result(serde_json::json!([{ "type": "text", "text": "Exit code 1\nbwrap: setting up uid map: Permission denied" }]))).is_some());
-        assert!(sandbox_failure(&result(serde_json::json!("FAILED tests/unit"))).is_none());
+    fn tells_transient_sandbox_failures() {
         assert!(sandbox_transient(
             "bwrap: Can't get type of source /p/.git/config.lock: No such file or directory"
         ));

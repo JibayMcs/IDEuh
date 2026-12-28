@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::assistants::AssistantId;
 use crate::core::Core;
 use crate::error::{Error, Result};
-use crate::orchestrator::Executor;
 
 /// Codex CLI : chemin des réglages, sinon recherché dans le PATH et les dossiers d'outils.
 pub(crate) fn program(configured: &str) -> Result<PathBuf> {
@@ -46,11 +46,11 @@ pub(crate) fn ollama_ready() -> Result<()> {
 /// Commande `codex exec` de base : dossier, environnement, modèle, fournisseur local.
 pub(crate) fn exec_command(
     settings: &crate::settings::Settings,
-    engine: Executor,
+    engine: AssistantId,
     cwd: &Path,
     model: Option<&str>,
 ) -> Result<Command> {
-    if engine == Executor::Local {
+    if engine == AssistantId::LOCAL {
         ollama_ready()?;
     }
     let mut cmd = Command::new(program(&settings.tasks.codex_binary)?);
@@ -61,7 +61,7 @@ pub(crate) fn exec_command(
     if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
         cmd.args(["-m", model.trim()]);
     }
-    if engine == Executor::Local {
+    if engine == AssistantId::LOCAL {
         cmd.args(["-c", "model_provider=\"ollama\""]);
     }
     Ok(cmd)
@@ -272,7 +272,7 @@ pub(crate) fn read_events(stdout: &str) -> ExecReply {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn oneshot(
     settings: &crate::settings::Settings,
-    engine: Executor,
+    engine: AssistantId,
     what: &str,
     model: Option<&str>,
     effort: &str,
@@ -399,7 +399,7 @@ mod tests {
         let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"note":{"type":"string"}},"required":["answer"]}"#;
         let out = oneshot(
             &crate::settings::Settings::default(),
-            Executor::Codex,
+            AssistantId::CODEX,
             "test",
             None,
             "",
