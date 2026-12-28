@@ -8,8 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use git2::Repository;
 use serde::Serialize;
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::platform::{Canonicalize, Slash};
 
@@ -135,9 +135,8 @@ pub(crate) fn ctx(root: &Path, repo: &str) -> Result<RepoCtx> {
 }
 
 /// Dépôts du projet, pour l'interface (panneau Git, tâches, graphes).
-#[tauri::command]
-pub async fn repo_list(root: String, app: AppHandle) -> Result<Vec<RepoRef>> {
-    let root = crate::guard::check(&app, &root)?;
+pub async fn repo_list(core: &Core, root: &str) -> Result<Vec<RepoRef>> {
+    let root = crate::guard::check(core, root)?;
     blocking(move || Ok(discover(&root))).await
 }
 

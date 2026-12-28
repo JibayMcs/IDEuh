@@ -3,6 +3,7 @@
 
 pub mod alerts;
 pub mod fs;
+pub mod git;
 pub mod index;
 pub mod project;
 pub mod review;

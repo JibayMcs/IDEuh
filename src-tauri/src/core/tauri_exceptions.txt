@@ -5,9 +5,6 @@ codex_cli.rs
 codex_sessions.rs
 conversations.rs
 dap.rs
-git.rs
-git_cli.rs
-git_rebase.rs
 handoff.rs
 hooks.rs
 integration.rs
@@ -20,7 +17,6 @@ orchestrator/planner.rs
 orchestrator/store.rs
 plugins.rs
 pty.rs
-repos.rs
 resources.rs
 reviewer.rs
 scheduler/interact.rs

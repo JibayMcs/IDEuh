@@ -4,8 +4,7 @@ use std::path::Path;
 use git2::{BranchType, Delta, DiffFindOptions, Oid, Repository, RepositoryState, Sort, Status, StatusOptions};
 use serde::Serialize;
 
-use tauri::AppHandle;
-
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
 use crate::guard;
@@ -53,9 +52,8 @@ pub struct GitStatus {
     pub has_commits: bool,
 }
 
-#[tauri::command]
-pub async fn git_status(root: String, app: AppHandle) -> Result<GitStatus> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_status(core: &Core, root: &str) -> Result<GitStatus> {
+    let root = guard::check(core, root)?;
     blocking(move || status(&root)).await
 }
 
@@ -181,10 +179,9 @@ fn branch_name(repo: &Repository) -> Option<String> {
 
 /// Contenu du fichier dans HEAD, utilisé comme côté « original » du diff.
 /// `None` si le fichier n'existe pas dans HEAD (nouveau fichier, dépôt vide…).
-#[tauri::command]
-pub async fn git_head_content(root: String, path: String, app: AppHandle) -> Result<Option<FileContent>> {
-    let root = guard::check(&app, &root)?;
-    let path = guard::check(&app, &path)?;
+pub async fn git_head_content(core: &Core, root: &str, path: String) -> Result<Option<FileContent>> {
+    let root = guard::check(core, root)?;
+    let path = guard::check(core, &path)?;
     blocking(move || head_content(&root, &path)).await
 }
 
@@ -316,9 +313,8 @@ fn ignore_path(path: &Path, local: bool) -> Result<Ignored> {
     })
 }
 
-#[tauri::command]
-pub async fn git_ignore_path(path: String, local: bool, app: AppHandle) -> Result<Ignored> {
-    let path = guard::check(&app, &path)?;
+pub async fn git_ignore_path(core: &Core, path: String, local: bool) -> Result<Ignored> {
+    let path = guard::check(core, &path)?;
     blocking(move || ignore_path(&path, local)).await
 }
 
@@ -341,9 +337,8 @@ pub struct BranchInfo {
     pub time: i64,
 }
 
-#[tauri::command]
-pub async fn git_branches(root: String, app: AppHandle) -> Result<Vec<BranchInfo>> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_branches(core: &Core, root: &str) -> Result<Vec<BranchInfo>> {
+    let root = guard::check(core, root)?;
     blocking(move || branches(&root)).await
 }
 
@@ -411,17 +406,16 @@ pub struct CommitInfo {
     pub unpushed: bool,
 }
 
-#[tauri::command]
 pub async fn git_log(
-    root: String,
+    core: &Core,
+    root: &str,
     skip: usize,
     limit: usize,
     path: Option<String>,
     rev: Option<String>,
-    app: AppHandle,
 ) -> Result<Vec<CommitInfo>> {
-    let root = guard::check(&app, &root)?;
-    let path = path.map(|p| guard::check(&app, p)).transpose()?;
+    let root = guard::check(core, root)?;
+    let path = path.map(|p| guard::check(core, p)).transpose()?;
     blocking(move || log_from(&root, skip, limit, path.as_deref(), rev.as_deref())).await
 }
 
@@ -552,9 +546,8 @@ pub struct CommitFile {
 }
 
 /// Fichiers modifiés par un commit (par rapport à son premier parent).
-#[tauri::command]
-pub async fn git_commit_files(root: String, id: String, app: AppHandle) -> Result<Vec<CommitFile>> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_commit_files(core: &Core, root: &str, id: String) -> Result<Vec<CommitFile>> {
+    let root = guard::check(core, root)?;
     blocking(move || commit_files(&root, &id)).await
 }
 
@@ -591,9 +584,8 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<CommitFile>> {
 }
 
 /// Contenu d'un fichier à une révision (`<hash>`, `<hash>^`…). `None` s'il n'y existe pas.
-#[tauri::command]
-pub async fn git_file_at(root: String, rev: String, path: String, app: AppHandle) -> Result<Option<FileContent>> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_file_at(core: &Core, root: &str, rev: String, path: String) -> Result<Option<FileContent>> {
+    let root = guard::check(core, root)?;
     blocking(move || file_at(&root, &rev, Path::new(&path))).await
 }
 
@@ -619,9 +611,8 @@ pub struct StashInfo {
     pub time: i64,
 }
 
-#[tauri::command]
-pub async fn git_stash_list(root: String, app: AppHandle) -> Result<Vec<StashInfo>> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_stash_list(core: &Core, root: &str) -> Result<Vec<StashInfo>> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let mut repo = Repository::open(&root)?;
         let mut found = Vec::new();
@@ -664,10 +655,9 @@ pub struct Blame {
     pub commits: HashMap<String, BlameCommit>,
 }
 
-#[tauri::command]
-pub async fn git_blame(root: String, path: String, app: AppHandle) -> Result<Blame> {
-    let root = guard::check(&app, &root)?;
-    let path = guard::check(&app, &path)?;
+pub async fn git_blame(core: &Core, root: &str, path: String) -> Result<Blame> {
+    let root = guard::check(core, root)?;
+    let path = guard::check(core, &path)?;
     blocking(move || blame(&root, &path)).await
 }
 
@@ -856,5 +846,28 @@ filename a.txt
             ("Ada", 1700000000, "Premier")
         );
         assert_eq!(b.commits[&"0".repeat(40)].short, "0000000");
+    }
+
+    #[test]
+    fn commands_run_from_the_core_alone() {
+        use crate::core::executor::block_on;
+
+        let base = std::env::temp_dir().join(format!("ideuh-gitcore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("projet")).unwrap();
+        std::fs::create_dir_all(base.join("dehors")).unwrap();
+        let base = base.canonical().unwrap();
+        let root = base.join("projet");
+        Repository::init(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "1").unwrap();
+        let (core, _) = crate::core::testing::core_in(&base);
+        crate::tabs::open_folder(&core, Some(&root)).unwrap();
+
+        let st = block_on(git_status(&core, &root.slash())).unwrap();
+        assert_eq!(st.changes.len(), 1);
+        let repos = block_on(crate::repos::repo_list(&core, &root.slash())).unwrap();
+        assert_eq!(repos.len(), 1);
+        // Le garde-fou s'applique aussi : un dossier hors des onglets est refusé.
+        assert!(block_on(git_status(&core, &base.join("dehors").slash())).is_err());
+        crate::test_util::remove_dir(base);
     }
 }
