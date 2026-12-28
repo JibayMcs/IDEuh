@@ -417,26 +417,103 @@ const MIGRATIONS: [&str; 12] = [
      CREATE INDEX runs_repo_status ON runs (repo, status);",
 ];
 
+/// Nombre de sauvegardes d'avant migration conservées à côté de la base.
+const BACKUPS_KEPT: usize = 2;
+
+/// Début du nom des sauvegardes, suivi de la version du schéma sauvegardé.
+const BACKUP_PREFIX: &str = "ideuh.db.bak-v";
+
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
-    let mut db = Connection::open(dir.join("ideuh.db")).map_err(sql)?;
-    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
-        .map_err(sql)?;
-    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0));
-    if version(&db).map_err(sql)? < MIGRATIONS.len() {
+    let path = dir.join("ideuh.db");
+    let mut db = Connection::open(&path).map_err(sql)?;
+    db.execute_batch("PRAGMA busy_timeout = 5000;").map_err(sql)?;
+    // Refus avant toute écriture, changement de journal compris : une base d'un schéma plus
+    // récent reste telle quelle.
+    let version = schema_version(&db)?;
+    db.execute_batch("PRAGMA journal_mode = WAL;").map_err(sql)?;
+    if version < MIGRATIONS.len() {
         // Plusieurs connexions s'ouvrent en même temps (onglets, commandes en parallèle) :
         // la version se relit sous le verrou d'écriture, sinon deux migrations se doublent.
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql)?;
-        for step in MIGRATIONS.iter().skip(version(&tx).map_err(sql)?) {
-            tx.execute_batch(step).map_err(sql)?;
+        let version = schema_version(&tx)?;
+        if version < MIGRATIONS.len() {
+            backup(&path, version)?;
+            for step in MIGRATIONS.iter().skip(version) {
+                tx.execute_batch(step).map_err(sql)?;
+            }
+            tx.execute_batch(&format!("PRAGMA user_version = {}", MIGRATIONS.len()))
+                .map_err(sql)?;
         }
-        tx.execute_batch(&format!("PRAGMA user_version = {}", MIGRATIONS.len()))
-            .map_err(sql)?;
         tx.commit().map_err(sql)?;
     }
     Ok(db)
+}
+
+/// Version du schéma de la base ; erreur si elle dépasse les migrations connues.
+fn schema_version(db: &Connection) -> Result<usize> {
+    let version = db
+        .query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))
+        .map_err(sql)?;
+    if version > MIGRATIONS.len() {
+        // L'interface reconnaît « version plus récente d'IDEuh » pour traduire le message
+        // (`reportError`, src/lib/store.ts).
+        return Err(Error::msg(format!(
+            "base créée par une version plus récente d'IDEuh, mettez IDEuh à jour \
+             (schéma {version}, schéma connu {})",
+            MIGRATIONS.len()
+        )));
+    }
+    Ok(version)
+}
+
+/// Copie la base d'avant migration dans `ideuh.db.bak-v<version>`, sauf si elle est neuve.
+/// Appelée sous le verrou d'écriture : la copie passe par une seconde connexion, qui lit le
+/// dernier état validé (journal WAL compris).
+fn backup(path: &Path, version: usize) -> Result<()> {
+    let db = Connection::open(path).map_err(sql)?;
+    db.execute_batch("PRAGMA busy_timeout = 5000;").map_err(sql)?;
+    // Les bases d'avant `user_version` sont en version 0 mais ont déjà des tables.
+    let tables: i64 = db
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| {
+            r.get(0)
+        })
+        .map_err(sql)?;
+    if tables == 0 {
+        return Ok(());
+    }
+    let target = path.with_file_name(format!("{BACKUP_PREFIX}{version}"));
+    // Copie complète avant de prendre le nom définitif : jamais de sauvegarde tronquée.
+    let partial = path.with_file_name(format!("{BACKUP_PREFIX}{version}.tmp"));
+    if partial.exists() {
+        std::fs::remove_file(&partial)?;
+    }
+    let partial_name = partial
+        .to_str()
+        .ok_or_else(|| Error::msg("sauvegarde de la base : chemin non UTF-8"))?;
+    db.execute("VACUUM INTO ?1", [partial_name])
+        .map_err(|e| Error::msg(format!("sauvegarde de la base avant migration : {e}")))?;
+    std::fs::rename(&partial, &target)?;
+    prune_backups(path, version)
+}
+
+/// Ne garde que la sauvegarde qui vient d'être faite et les plus récentes des autres.
+fn prune_backups(path: &Path, current: usize) -> Result<()> {
+    let Some(dir) = path.parent() else { return Ok(()) };
+    let mut others: Vec<(usize, PathBuf)> = std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|entry| {
+            let version = entry.file_name().to_str()?.strip_prefix(BACKUP_PREFIX)?.parse().ok()?;
+            (version != current).then(|| (version, entry.path()))
+        })
+        .collect();
+    others.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+    for (_, old) in others.into_iter().skip(BACKUPS_KEPT - 1) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn sql(e: rusqlite::Error) -> Error {
@@ -903,6 +980,114 @@ mod tests {
         assert_eq!(l.args.last().unwrap(), "Fais quelque chose");
         assert!(!l.bypass);
         remove(&root, &t.id, true).unwrap();
+        crate::test_util::remove_dir(root);
+    }
+}
+
+#[cfg(test)]
+mod db_tests {
+    use super::*;
+
+    fn project() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ideuh-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// Base telle que l'aurait laissée une version d'IDEuh au schéma `version`.
+    fn base_at(root: &Path, version: usize) {
+        let dir = ensure_state_dir(root).unwrap();
+        let db = Connection::open(dir.join("ideuh.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+        for step in &MIGRATIONS[..version] {
+            db.execute_batch(step).unwrap();
+        }
+        db.execute_batch(&format!("PRAGMA user_version = {version}")).unwrap();
+    }
+
+    fn user_version(path: &Path) -> usize {
+        Connection::open(path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn backups(root: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root.join(STATE_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(BACKUP_PREFIX))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn newer_schema_is_refused_and_left_untouched() {
+        let root = project();
+        let dir = ensure_state_dir(&root).unwrap();
+        let path = dir.join("ideuh.db");
+        let newer = MIGRATIONS.len() + 1;
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("CREATE TABLE futur (id); PRAGMA user_version = {newer}"))
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        for error in [open_db(&root).unwrap_err(), list(&root).unwrap_err()] {
+            let text = error.to_string();
+            assert!(
+                text.contains("version plus récente d'IDEuh, mettez IDEuh à jour"),
+                "{text}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(backups(&root).is_empty());
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn new_base_is_not_backed_up() {
+        let root = project();
+        drop(open_db(&root).unwrap());
+        drop(open_db(&root).unwrap());
+        assert!(backups(&root).is_empty());
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn existing_base_is_backed_up_before_migration_two_kept() {
+        let root = project();
+        let dir = root.join(STATE_DIR);
+        base_at(&root, 1);
+        // Une ligne encore dans le journal WAL doit se retrouver dans la sauvegarde.
+        let writer = Connection::open(dir.join("ideuh.db")).unwrap();
+        writer
+            .execute_batch(
+                "INSERT INTO tasks (id, slug, title, prompt, base_sha, autonomy, session_id, created_at)
+                 VALUES ('a', 'a', 'A', '', '', '', '', 0)",
+            )
+            .unwrap();
+        drop(open_db(&root).unwrap());
+        drop(writer);
+        assert_eq!(backups(&root), ["ideuh.db.bak-v1"]);
+        let copy = dir.join("ideuh.db.bak-v1");
+        assert_eq!(user_version(&copy), 1);
+        let tasks: i64 = Connection::open(&copy)
+            .unwrap()
+            .query_row("SELECT count(*) FROM tasks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tasks, 1);
+        assert_eq!(user_version(&dir.join("ideuh.db")), MIGRATIONS.len());
+
+        for version in [2, 10] {
+            for file in ["ideuh.db", "ideuh.db-wal", "ideuh.db-shm"] {
+                let _ = std::fs::remove_file(dir.join(file));
+            }
+            base_at(&root, version);
+            drop(open_db(&root).unwrap());
+        }
+        // Tri par numéro de version et non par nom : v10 est plus récente que v2.
+        assert_eq!(backups(&root), ["ideuh.db.bak-v10", "ideuh.db.bak-v2"]);
         crate::test_util::remove_dir(root);
     }
 }
