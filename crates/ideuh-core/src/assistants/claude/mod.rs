@@ -52,6 +52,7 @@ impl Assistant for Claude {
             quotas: true,
             effort: true,
             bubblewrap: true,
+            reports_cost: true,
         }
     }
 

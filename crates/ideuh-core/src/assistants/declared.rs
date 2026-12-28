@@ -84,6 +84,11 @@ fn variables(arg: &str) -> impl Iterator<Item = &str> {
 impl Declaration {
     /// Refus d'une déclaration invalide, avec la raison (l'identifiant est vérifié à part, par
     /// le registre pour les doublons).
+    ///
+    /// Lecture seule des appels ponctuels (relecture, planification) : IDEuh ne la contrôle pas.
+    /// Elle repose entièrement sur `oneshot_command`, que cette validation ne peut pas juger : un
+    /// gabarit qui écrit (sans option de lecture seule de l'outil) écrit pendant une relecture.
+    /// Vérifier ce gabarit à la main avant de le déclarer.
     pub fn validate(&self) -> std::result::Result<(), String> {
         if !valid_id(&self.id) {
             return Err(format!(
@@ -567,8 +572,10 @@ impl Assistant for Declared {
         }
     }
 
-    /// Toujours une session neuve : l'outil n'annonce pas ses sessions de terminal, IDEuh ne sait
-    /// donc pas s'il y en a une à reprendre ([`Assistant::tool_session`]).
+    /// Session de terminal : une session neuve, ou la reprise de `session.resume` quand IDEuh la
+    /// connaît (gabarit `interactive_resume_command`, sinon celui d'une session neuve). L'outil
+    /// n'annonce pas ses sessions de terminal : IDEuh ne sait donc pas en reprendre une seule
+    /// de lui-même ([`Assistant::tool_session`]).
     fn interactive_command(&self, core: &Core, session: &ConversationSession) -> Result<SessionCommand> {
         self.check()?;
         let d = &self.declaration;

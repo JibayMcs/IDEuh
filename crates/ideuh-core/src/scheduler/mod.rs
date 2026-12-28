@@ -3404,20 +3404,23 @@ mod tests {
         assert_eq!(local, NodeState::Blocked);
         assert!(message.unwrap_or_default().contains("Ollama"));
         // Session de Codex retenue, tour noté avec ses jetons (et son coût), correctif intégré.
+        // Ce que l'assistant sait faire (capacités) : la session retenue, et le coût.
+        let caps = executor.assistant().capabilities();
         let db = open_db(&root).unwrap();
-        if executor == AssistantId::CODEX {
+        if caps.resume {
             let session: Option<String> = db
-                .query_row("SELECT executor_session FROM tasks WHERE executor = 'codex'", [], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT executor_session FROM tasks WHERE executor = ?1",
+                    params![executor],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert!(session.is_some());
         }
         let stats = crate::turns::graph_stats(&root, id).unwrap();
         let fix_stats = stats.nodes.iter().find(|n| n.node_id == "fix").unwrap();
         assert!(fix_stats.calls >= 1 && fix_stats.input_tokens > 0, "{stats:?}");
-        // Claude donne aussi son coût équivalent API.
-        assert_eq!(fix_stats.cost_usd > 0.0, executor == AssistantId::CLAUDE, "{stats:?}");
+        assert_eq!(fix_stats.cost_usd > 0.0, caps.reports_cost, "{stats:?}");
         let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert!(std::fs::read_to_string(cwd.join("m.py")).unwrap().contains("a + b"));
         let log = agent::node_log(&root, id, "fix", 100).unwrap();

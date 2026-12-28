@@ -117,6 +117,10 @@ schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux 
 - IDEuh n'impose à ces commandes ni bac à sable, ni verrous de fichiers, ni lecture seule : ce
   sont leurs options (`auto_args`, `oneshot_command`…) qui les limitent. `IDEUH_DENY_PATHS` leur
   est passé, à elles de le respecter.
+- La lecture seule des appels ponctuels (relecture, planification, `Tools::ReadOnly`) repose
+  entièrement sur `oneshot_command` : IDEuh ne contrôle ni l'outil ni le gabarit. Un gabarit qui
+  écrit fichiers ou dépôt pendant une relecture n'est pas détecté ; la validation de la déclaration
+  ne peut pas le juger non plus. Choisir un outil qui offre une option de lecture seule.
 - Sans `resume`, chaque tour repart de zéro : la consigne du système et celle de la tâche sont
   répétées.
 - En texte brut, ni reprise de session ni consommation (jetons, coût).
