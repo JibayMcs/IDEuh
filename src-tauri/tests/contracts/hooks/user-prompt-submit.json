@@ -1,0 +1,16 @@
+{
+  "description": "UserPromptSubmit : l'utilisateur envoie un message ; le relais le signale à IDEuh, sans rien écrire sur stdout. Le texte du message n'est pas transmis.",
+  "stdin": {
+    "session_id": "sess-prompt",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-prompt.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Corrige le bug de la liste des tâches"
+  },
+  "socket": {
+    "sessionId": "sess-prompt",
+    "event": "UserPromptSubmit"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

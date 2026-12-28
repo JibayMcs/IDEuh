@@ -1,0 +1,19 @@
+{
+  "description": "Notification de demande de permission : le texte et sa nature sont transmis à IDEuh, rien sur stdout.",
+  "stdin": {
+    "session_id": "sess-notif",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-notif.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "Notification",
+    "message": "Claude needs your permission to use Bash",
+    "notification_type": "permission_prompt"
+  },
+  "socket": {
+    "sessionId": "sess-notif",
+    "event": "Notification",
+    "message": "Claude needs your permission to use Bash",
+    "notificationType": "permission_prompt"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

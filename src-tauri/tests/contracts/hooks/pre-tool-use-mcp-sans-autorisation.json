@@ -1,0 +1,17 @@
+{
+  "description": "PreToolUse sur un outil MCP sans IDEUH_ALLOW_MCP (session hors agent de tâche) : aucune décision, la permission reste à l'utilisateur ; l'événement part vers IDEuh.",
+  "stdin": {
+    "session_id": "sess-mcp-libre",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-mcp-libre.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__blender__execute_blender_code",
+    "tool_input": { "code": "print(1)" }
+  },
+  "socket": {
+    "sessionId": "sess-mcp-libre",
+    "event": "PreToolUse"
+  },
+  "stdout": null,
+  "exit_code": 0
+}
