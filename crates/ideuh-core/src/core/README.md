@@ -84,4 +84,9 @@ note les appels à `Host` et `Views` et les événements émis.
   le suivi de la session (`codex_sessions::follow`) avant de rendre la commande.
 - `tabs.rs` appelle `Views` en tenant le verrou des onglets : une implémentation ne doit pas revenir
   vers `tabs` pendant l'appel.
+- `EventSink::send` (donc `core.emit` et `tabs::emit_project`) ne doit jamais être appelé en tenant
+  `core.tabs` : pour un événement de projet, l'interface cherche les destinataires par
+  `tabs::loaded_on`, qui reprend ce verrou, non réentrant, et le fil se bloquerait. Relâcher le verrou
+  avant d'émettre. Seule exception, interne à `tabs.rs` : `TabsChanged`, de portée `App`, que `send`
+  doit transmettre sans revenir vers `tabs`.
 - Le presse-papiers passe par `arboard` (`clipboard.rs`), sans Tauri : `Host` n'en a pas.
