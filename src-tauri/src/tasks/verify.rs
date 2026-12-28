@@ -12,16 +12,14 @@ use std::time::{Duration, Instant};
 use git2::{Repository, StatusOptions};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
 
 use super::*;
-use crate::core::ProjectEvent;
+use crate::core::{Core, ProjectEvent};
 use crate::error::{Error, Result, blocking};
 use crate::gates::{self, GateCause, GateResult, Slots};
 use crate::guard;
 use crate::platform::Slash;
 use crate::process::Cancel;
-use crate::settings::SettingsState;
 
 pub(crate) struct Verification {
     pub(crate) at: i64,
@@ -265,20 +263,14 @@ pub struct VerifyOutcome {
 }
 
 /// Progression envoyée à l'interface : gate qui démarre, `None` à la fin.
-#[tauri::command]
-pub async fn task_verify(
-    root: String,
-    id: String,
-    options: VerifyOptions,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<VerifyOutcome> {
-    let root = guard::check(&app, &root)?;
-    let cfg = settings.get().tasks;
+pub async fn task_verify(core: &Core, root: &str, id: String, options: VerifyOptions) -> Result<VerifyOutcome> {
+    let root = guard::check(core, root)?;
+    let cfg = core.settings.get().tasks;
+    let core = core.clone();
     blocking(move || {
         let emit = |gate: Option<&str>| {
             crate::tabs::emit_project(
-                &app,
+                &core,
                 &root,
                 ProjectEvent::TasksGate {
                     task_id: id.clone(),
@@ -303,7 +295,6 @@ fn cancel_key(id: &str) {
     }
 }
 
-#[tauri::command]
 pub fn task_verify_cancel(id: String) {
     cancel_key(&id);
 }
@@ -680,9 +671,8 @@ pub struct VerificationDetails {
 }
 
 /// Résultats complets de la dernière vérification (sorties comprises).
-#[tauri::command]
-pub async fn task_verification(root: String, id: String, app: AppHandle) -> Result<Option<VerificationDetails>> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_verification(core: &Core, root: &str, id: String) -> Result<Option<VerificationDetails>> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let db = open_db(&root)?;
         Ok(last_verification(&db, &id)?.map(|v| VerificationDetails {
@@ -696,9 +686,8 @@ pub async fn task_verification(root: String, id: String, app: AppHandle) -> Resu
 
 /// Rapport de la dernière vérification en échec, transmis à la demande de l'utilisateur
 /// (hors du compte des tentatives automatiques).
-#[tauri::command]
-pub async fn task_repair_message(root: String, id: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_repair_message(core: &Core, root: &str, id: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let db = open_db(&root)?;
         let row = find(&db, &id)?;
@@ -713,9 +702,8 @@ pub async fn task_repair_message(root: String, id: String, app: AppHandle) -> Re
 }
 
 /// Remet à zéro les tentatives : la réparation automatique reprend.
-#[tauri::command]
-pub async fn task_retry(root: String, id: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_retry(core: &Core, root: &str, id: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         open_db(&root)?
             .execute("UPDATE tasks SET attempts = 0, needs_human = 0 WHERE id = ?1", [&id])
@@ -725,16 +713,14 @@ pub async fn task_retry(root: String, id: String, app: AppHandle) -> Result<()> 
     .await
 }
 
-#[tauri::command]
-pub async fn gates_config(root: String, app: AppHandle) -> Result<gates::GatesConfig> {
-    let root = guard::check(&app, &root)?;
+pub async fn gates_config(core: &Core, root: &str) -> Result<gates::GatesConfig> {
+    let root = guard::check(core, root)?;
     blocking(move || gates::load(&root)).await
 }
 
 /// Crée `.ideuh/gates.toml` d'après la détection s'il n'existe pas, et renvoie son chemin.
-#[tauri::command]
-pub async fn gates_edit(root: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn gates_edit(core: &Core, root: &str) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || edit_gates(&root).map(|p| p.slash())).await
 }
 

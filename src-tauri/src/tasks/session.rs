@@ -4,13 +4,12 @@
 use std::path::Path;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
 
 use super::*;
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
-use crate::settings::SettingsState;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,40 +23,46 @@ pub struct TaskLaunch {
     pub plugin: bool,
 }
 
+/// Session de Codex d'une tâche : à rattacher dès que son journal apparaît, puis à suivre.
+pub struct CodexSession {
+    root: PathBuf,
+    task: String,
+    /// Session d'IDEuh.
+    pub session_id: String,
+    /// Session de Codex déjà rattachée.
+    pub known: Option<String>,
+}
+
+impl CodexSession {
+    /// Rattache la session de Codex trouvée à la tâche.
+    pub fn bind(&self, codex_id: &str) {
+        crate::codex_sessions::claim(codex_id);
+        if let Ok(db) = open_db(&self.root) {
+            let _ = db.execute(
+                "UPDATE tasks SET executor_session = ?1 WHERE id = ?2 AND executor_session IS NULL",
+                rusqlite::params![codex_id, self.task],
+            );
+        }
+    }
+}
+
 /// Commande de la session Claude de la tâche, dans son worktree : reprise si Claude a déjà
-/// un transcript, sinon nouvelle session lancée avec la consigne.
-#[tauri::command]
-pub async fn task_launch(
-    root: String,
-    id: String,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<TaskLaunch> {
-    let root = guard::check(&app, &root)?;
-    let settings = settings.get();
+/// un transcript, sinon nouvelle session lancée avec la consigne. Pour Codex, rend aussi la
+/// session à suivre.
+pub async fn task_launch(core: &Core, root: &str, id: String) -> Result<(TaskLaunch, Option<CodexSession>)> {
+    let root = guard::check(core, root)?;
+    let settings = core.settings.get();
     let r = root.clone();
     let i = id.clone();
     let spec = blocking(move || launch(&r, &i, &settings)).await?;
-    // Session de Codex : rattachée à la tâche dès que son journal apparaît, et suivie.
     let row = find(&open_db(&root)?, &id)?;
-    if row.executor != Executor::Claude {
-        crate::codex_sessions::follow(
-            &app,
-            &row.session_id,
-            Path::new(&spec.cwd),
-            row.executor_session.clone(),
-            move |codex_id| {
-                crate::codex_sessions::claim(codex_id);
-                if let Ok(db) = open_db(&root) {
-                    let _ = db.execute(
-                        "UPDATE tasks SET executor_session = ?1 WHERE id = ?2 AND executor_session IS NULL",
-                        rusqlite::params![codex_id, id],
-                    );
-                }
-            },
-        );
-    }
-    Ok(spec)
+    let codex = (row.executor != Executor::Claude).then_some(CodexSession {
+        root,
+        task: id,
+        session_id: row.session_id,
+        known: row.executor_session,
+    });
+    Ok((spec, codex))
 }
 
 pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Result<TaskLaunch> {

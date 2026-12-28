@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::nodes::node_of;
 use super::*;
-use crate::core::ProjectEvent;
+use crate::core::{Core, ProjectEvent};
 use crate::orchestrator::{Dismissed, PlannedTask, Risk};
 use crate::reviewer::{Finding, Severity};
 
@@ -298,29 +298,26 @@ pub fn instruct(root: &Path, id: i64, node: &str, text: &str) -> Result<()> {
     log_event(&db, id, Some(node), "instruction", text)
 }
 
-#[tauri::command]
 pub async fn graph_node_fix(
-    root: String,
+    core: &Core,
+    root: &str,
     id: i64,
     node: String,
     request: FixRequest,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
 ) -> Result<Option<String>> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     let target = root.clone();
-    let rungs = settings.get().assistants.correction_rungs;
+    let rungs = core.settings.get().assistants.correction_rungs;
     let created = blocking(move || fix(&root, id, &node, &request, &rungs)).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(created)
 }
 
-#[tauri::command]
-pub async fn graph_node_instruct(root: String, id: i64, node: String, text: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_node_instruct(core: &Core, root: &str, id: i64, node: String, text: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     blocking(move || instruct(&root, id, &node, &text)).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(())
 }
 

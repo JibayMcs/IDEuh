@@ -10,13 +10,13 @@ use std::time::Duration;
 use git2::{DiffFormat, DiffOptions, Oid, Repository};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
 
 use crate::claude_cli::{Oneshot, Tools};
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::process::Cancel;
-use crate::settings::{ReviewMode, SettingsState};
+use crate::settings::ReviewMode;
 use crate::tasks::{TaskInfo, find, fingerprint, info, last_verification, open_db, repo_paths, sql};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -258,20 +258,12 @@ pub struct ReviewOutcome {
     pub needs_human: bool,
 }
 
-#[tauri::command]
-pub async fn task_review(
-    root: String,
-    id: String,
-    options: ReviewOptions,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<ReviewOutcome> {
-    let root = guard::check(&app, &root)?;
-    let settings = settings.get();
+pub async fn task_review(core: &Core, root: &str, id: String, options: ReviewOptions) -> Result<ReviewOutcome> {
+    let root = guard::check(core, root)?;
+    let settings = core.settings.get();
     blocking(move || review(&root, &id, &options, &settings)).await
 }
 
-#[tauri::command]
 pub fn task_review_cancel(id: String) {
     if let Some(cancel) = RUNNING.lock().unwrap().get(&id) {
         cancel.cancel();
@@ -531,9 +523,8 @@ pub struct ReviewDetails {
     pub review: Review,
 }
 
-#[tauri::command]
-pub async fn task_review_details(root: String, id: String, app: AppHandle) -> Result<Option<ReviewDetails>> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_review_details(core: &Core, root: &str, id: String) -> Result<Option<ReviewDetails>> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let db = open_db(&root)?;
         Ok(last(&db, &id)?.map(|s| ReviewDetails {
@@ -546,9 +537,8 @@ pub async fn task_review_details(root: String, id: String, app: AppHandle) -> Re
 }
 
 /// Rapport de la dernière revue transmis à la demande de l'utilisateur.
-#[tauri::command]
-pub async fn task_review_message(root: String, id: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_review_message(core: &Core, root: &str, id: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let db = open_db(&root)?;
         let row = find(&db, &id)?;

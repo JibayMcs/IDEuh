@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Result, blocking};
 
 /// Deux lectures plus rapprochées que ça renvoient le même échantillon.
@@ -611,12 +611,11 @@ fn node_usage(procs: &[ProcUsage], dirs: &[NodeDir]) -> Vec<NodeUsage> {
 
 /// Ressources de la machine, avec la part des nœuds en cours des graphes de tous les projets
 /// ouverts (`root`, le projet de l'appelant, compris même s'il n'a pas d'onglet).
-#[tauri::command]
-pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<SystemStats> {
-    let mut roots = crate::tabs::roots(&app);
+pub async fn system_stats(core: &Core, root: Option<String>) -> Result<SystemStats> {
+    let mut roots = crate::tabs::roots(core);
     let mut here = None;
     if let Some(r) = root {
-        let r = crate::guard::check(&app, &r)?;
+        let r = crate::guard::check(core, &r)?;
         here = Some(r.clone());
         if !roots.contains(&r) {
             roots.push(r);
@@ -638,7 +637,6 @@ pub async fn system_stats(root: Option<String>, app: AppHandle) -> Result<System
 
 /// Relevés de la sonde de performance de l'interface (src/lib/perf.ts), lisibles sans outils
 /// de développement : `~/.cache/ideuh/perf-<onglet>.json`.
-#[tauri::command]
 pub fn perf_dump(label: String, json: String) -> Result<()> {
     let dir = dirs::cache_dir()
         .ok_or_else(|| crate::error::Error::msg("cache introuvable"))?

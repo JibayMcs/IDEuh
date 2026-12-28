@@ -8,15 +8,14 @@ use std::time::Duration;
 
 use rusqlite::params;
 use serde::Deserialize;
-use tauri::{AppHandle, State};
 
 use super::store::save_nodes;
 use super::*;
 use crate::claude_cli::{Oneshot, Tools};
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::process::Cancel;
-use crate::settings::SettingsState;
 use crate::tasks::{open_db, sql};
 
 const PLANNER_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -356,34 +355,20 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     })
 }
 
-#[tauri::command]
-pub async fn graph_plan(
-    root: String,
-    request: PlanRequest,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<Planned> {
-    let root = guard::check(&app, &root)?;
-    let settings = settings.get();
+pub async fn graph_plan(core: &Core, root: &str, request: PlanRequest) -> Result<Planned> {
+    let root = guard::check(core, root)?;
+    let settings = core.settings.get();
     blocking(move || plan(&root, &request, &settings)).await
 }
 
-#[tauri::command]
-pub async fn graph_replan(
-    root: String,
-    id: i64,
-    feedback: String,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<Planned> {
-    let root = guard::check(&app, &root)?;
-    let settings = settings.get();
+pub async fn graph_replan(core: &Core, root: &str, id: i64, feedback: String) -> Result<Planned> {
+    let root = guard::check(core, root)?;
+    let settings = core.settings.get();
     blocking(move || replan(&root, id, &feedback, &settings)).await
 }
 
-#[tauri::command]
-pub fn graph_plan_cancel(root: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub fn graph_plan_cancel(core: &Core, root: &str) -> Result<()> {
+    let root = guard::check(core, root)?;
     if let Some(cancel) = PLANNING.lock().unwrap().get(&root) {
         cancel.cancel();
     }

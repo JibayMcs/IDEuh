@@ -5,7 +5,6 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::core::AsCore;
 use serde_json::Value;
 
 use super::*;
@@ -288,7 +287,7 @@ pub(super) fn command(
                     crate::hooks::DENY_ENV,
                     serde_json::to_string(&denied_paths(graph, node))?,
                 );
-            if let Some(socket) = ctx.app.as_ref().and_then(|a| a.core().hook_socket()) {
+            if let Some(socket) = ctx.core.hook_socket() {
                 cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
             }
             if ctx.settings.tasks.allow_mcp {

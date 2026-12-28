@@ -1,16 +1,1 @@
 browser.rs
-integration.rs
-lease.rs
-mcp.rs
-media.rs
-orchestrator/planner.rs
-orchestrator/store.rs
-resources.rs
-reviewer.rs
-scheduler/interact.rs
-scheduler/mod.rs
-sysmon.rs
-tasks/mod.rs
-tasks/session.rs
-tasks/verify.rs
-tasks/worktree.rs

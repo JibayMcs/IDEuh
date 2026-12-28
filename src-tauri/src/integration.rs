@@ -6,7 +6,7 @@
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
 //! relecture finale et la fusion du run, d'un clic.
 
-use crate::core::ProjectEvent;
+use crate::core::{Core, ProjectEvent};
 use crate::tasks::WorktreeVars;
 use crate::tasks::worktree::{WorkCommit, commit_work};
 use std::collections::HashMap;
@@ -17,7 +17,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use git2::Repository;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use tauri::{AppHandle, State};
 
 use crate::error::{Error, Result, blocking};
 use crate::gates::{self, GateResult};
@@ -26,7 +25,7 @@ use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
 use crate::platform::Slash;
 use crate::process::Cancel;
-use crate::settings::{ReviewMode, Settings, SettingsState};
+use crate::settings::{ReviewMode, Settings};
 use crate::tasks::{TaskInfo, find, info, open_db, repo_paths, sql, worktrees_dir};
 
 const RUN_BRANCH: &str = "ideuh/run-";
@@ -586,7 +585,7 @@ fn has_queued(root: &Path) -> bool {
 
 /// Lance le traitement de la file s'il ne tourne pas déjà. Le thread ne s'arrête qu'après
 /// avoir vérifié, sous le verrou, qu'aucune tâche n'a été ajoutée entre-temps.
-pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
+pub fn spawn_worker(core: Core, root: PathBuf, settings: Settings) {
     // La file d'un projet piloté par une autre instance est traitée par elle.
     // Retenu jusqu'à l'enregistrement de la file : pas de libération entre les deux.
     let Ok(_lease) = crate::lease::ensure(&root) else {
@@ -603,7 +602,7 @@ pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
     };
     std::thread::spawn(move || {
         let changed = || {
-            crate::tabs::emit_project(&app, &root, ProjectEvent::TasksQueue);
+            crate::tabs::emit_project(&core, &root, ProjectEvent::TasksQueue);
         };
         loop {
             if let Err(e) = process(&root, &settings, &worker, &changed) {
@@ -620,31 +619,28 @@ pub fn spawn_worker(app: AppHandle, root: PathBuf, settings: Settings) {
     });
 }
 
-#[tauri::command]
-pub async fn task_enqueue(root: String, id: String, app: AppHandle, settings: State<'_, SettingsState>) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_enqueue(core: &Core, root: &str, id: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
-    let settings = settings.get();
+    let settings = core.settings.get();
     let r = root.clone();
     blocking(move || enqueue(&r, &id)).await?;
-    spawn_worker(app.clone(), root, settings);
-    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
+    spawn_worker(core.clone(), root, settings);
+    crate::tabs::emit_project(core, &target, ProjectEvent::TasksQueue);
     Ok(())
 }
 
 /// Relance le traitement de la file (après un redémarrage, ou une annulation).
-#[tauri::command]
-pub async fn run_resume(root: String, app: AppHandle, settings: State<'_, SettingsState>) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_resume(core: &Core, root: &str) -> Result<()> {
+    let root = guard::check(core, root)?;
     let _lease = crate::lease::ensure(&root)?;
-    spawn_worker(app, root, settings.get());
+    spawn_worker(core.clone(), root, core.settings.get());
     Ok(())
 }
 
 /// Arrête la vérification en cours ; les tâches suivantes restent en file.
-#[tauri::command]
-pub fn run_cancel(root: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub fn run_cancel(core: &Core, root: &str) -> Result<()> {
+    let root = guard::check(core, root)?;
     let _lease = crate::lease::ensure(&root)?;
     if let Some(worker) = WORKERS.lock().unwrap().get(&root) {
         worker.halt();
@@ -652,9 +648,8 @@ pub fn run_cancel(root: String, app: AppHandle) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_dequeue(core: &Core, root: &str, id: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     blocking(move || {
         let _lease = crate::lease::ensure(&root)?;
@@ -670,7 +665,7 @@ pub async fn task_dequeue(root: String, id: String, app: AppHandle) -> Result<()
         Ok(())
     })
     .await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
+    crate::tabs::emit_project(core, &target, ProjectEvent::TasksQueue);
     Ok(())
 }
 
@@ -809,22 +804,19 @@ pub fn run_infos(root: &Path) -> Result<Vec<RunInfo>> {
     Ok(out)
 }
 
-#[tauri::command]
-pub async fn run_status(root: String, repo: Option<String>, app: AppHandle) -> Result<Option<RunInfo>> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_status(core: &Core, root: &str, repo: Option<String>) -> Result<Option<RunInfo>> {
+    let root = guard::check(core, root)?;
     blocking(move || run_info(&root, &repo.unwrap_or_default())).await
 }
 
-#[tauri::command]
-pub async fn run_list(root: String, app: AppHandle) -> Result<Vec<RunInfo>> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_list(core: &Core, root: &str) -> Result<Vec<RunInfo>> {
+    let root = guard::check(core, root)?;
     blocking(move || run_infos(&root)).await
 }
 
 /// Fichiers modifiés par le run depuis sa base (diff global de la relecture finale).
-#[tauri::command]
-pub async fn run_files(root: String, repo: Option<String>, app: AppHandle) -> Result<Vec<CommitFile>> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_files(core: &Core, root: &str, repo: Option<String>) -> Result<Vec<CommitFile>> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let repo = repo.unwrap_or_default();
         let db = open_db(&root)?;
@@ -1131,37 +1123,33 @@ fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status:
 
 /// Raison qui retient la fusion du run du dépôt `repo` (`null` : aucune). Sert à griser le
 /// bouton de fusion avant le clic.
-#[tauri::command]
-pub async fn run_merge_blocker(root: String, repo: Option<String>, app: AppHandle) -> Result<Option<String>> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_merge_blocker(core: &Core, root: &str, repo: Option<String>) -> Result<Option<String>> {
+    let root = guard::check(core, root)?;
     blocking(move || merge_blocker(&root, &repo.unwrap_or_default())).await
 }
 
-#[tauri::command]
 pub async fn run_merge(
-    root: String,
+    core: &Core,
+    root: &str,
     repo: Option<String>,
     cleanup: bool,
     stash: Option<bool>,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
 ) -> Result<MergeOutcome> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     let target = root.clone();
-    let tasks = settings.get().tasks;
+    let tasks = core.settings.get().tasks;
     let r = root.clone();
     let out = blocking(move || merge_run(&r, &repo.unwrap_or_default(), cleanup, stash.unwrap_or(false))).await;
     // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
     std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
-    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
+    crate::tabs::emit_project(core, &target, ProjectEvent::TasksQueue);
     out
 }
 
 /// Le run a été fusionné hors d'IDEuh sans que ce soit détectable (la cible a changé depuis
 /// sur les mêmes lignes) : il est clos comme fusionné, sans rien fusionner.
-#[tauri::command]
-pub async fn run_mark_merged(root: String, repo: Option<String>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_mark_merged(core: &Core, root: &str, repo: Option<String>) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     blocking(move || {
         let _lease = crate::lease::ensure(&root)?;
@@ -1175,7 +1163,7 @@ pub async fn run_mark_merged(root: String, repo: Option<String>, app: AppHandle)
         close_run(&root, &db, &workdir, &run, RunStatus::Merged)
     })
     .await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::TasksQueue);
+    crate::tabs::emit_project(core, &target, ProjectEvent::TasksQueue);
     Ok(())
 }
 
@@ -1196,24 +1184,22 @@ pub fn abandon(root: &Path, repo: &str) -> Result<()> {
     close_run(root, &db, &workdir, &run, RunStatus::Abandoned)
 }
 
-#[tauri::command]
-pub async fn run_abandon(root: String, repo: Option<String>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_abandon(core: &Core, root: &str, repo: Option<String>) -> Result<()> {
+    let root = guard::check(core, root)?;
     let _lease = crate::lease::ensure(&root)?;
     if let Some(worker) = WORKERS.lock().unwrap().get(&root) {
         worker.halt();
     }
     let r = root.clone();
     let out = blocking(move || abandon(&r, &repo.unwrap_or_default())).await;
-    crate::tabs::emit_project(&app, &root, ProjectEvent::TasksQueue);
+    crate::tabs::emit_project(core, &root, ProjectEvent::TasksQueue);
     out
 }
 
 /// Message pour l'agent d'une tâche en conflit ou en échec dans la file : intégrer la
 /// branche du run dans la sienne, corriger, puis la remettre en file.
-#[tauri::command]
-pub async fn run_item_message(root: String, id: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_item_message(core: &Core, root: &str, id: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || item_message(&root, &id)).await
 }
 

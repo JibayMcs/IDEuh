@@ -6,9 +6,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
 use super::*;
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::tasks::{open_db, sql};
@@ -258,16 +258,14 @@ pub fn list_graphs(root: &Path) -> Result<Vec<GraphSummary>> {
 // Commandes
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub async fn graph_list(root: String, app: AppHandle) -> Result<Vec<GraphSummary>> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_list(core: &Core, root: &str) -> Result<Vec<GraphSummary>> {
+    let root = guard::check(core, root)?;
     blocking(move || list_graphs(&root)).await
 }
 
 /// Graphe et, pour un brouillon, les problèmes de son plan.
-#[tauri::command]
-pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_get(core: &Core, root: &str, id: i64) -> Result<Planned> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         crate::scheduler::recover(&root)?;
         let graph = load_graph(&open_db(&root)?, id)?;
@@ -298,16 +296,14 @@ pub(crate) fn set_config(root: &Path, id: i64, config: &GraphConfig) -> Result<(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn graph_set_config(root: String, id: i64, config: GraphConfig, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_set_config(core: &Core, root: &str, id: i64, config: GraphConfig) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || set_config(&root, id, &config)).await
 }
 
 /// Supprime un graphe qui ne tourne pas (ses tâches éventuelles restent dans le panneau Tâches).
-#[tauri::command]
-pub async fn graph_delete(root: String, id: i64, cleanup: Option<bool>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_delete(core: &Core, root: &str, id: i64, cleanup: Option<bool>) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || delete(&root, id, cleanup.unwrap_or(false))).await
 }
 
@@ -572,21 +568,19 @@ pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedT
     })
 }
 
-#[tauri::command]
-pub async fn graph_save(root: String, id: i64, nodes: Vec<NodeEdit>, app: AppHandle) -> Result<Planned> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_save(core: &Core, root: &str, id: i64, nodes: Vec<NodeEdit>) -> Result<Planned> {
+    let root = guard::check(core, root)?;
     blocking(move || save_graph(&root, id, &nodes)).await
 }
 
 /// Positions seules (déplacement d'un nœud, « Réorganiser ») : permises à tout moment.
-#[tauri::command]
 pub async fn graph_positions(
-    root: String,
+    core: &Core,
+    root: &str,
     id: i64,
     positions: Vec<(String, Option<f64>, Option<f64>)>,
-    app: AppHandle,
 ) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     blocking(move || {
         let _lease = crate::lease::ensure(&root)?;
         let db = open_db(&root)?;
@@ -640,15 +634,13 @@ pub(crate) fn rename_graph(root: &Path, id: i64, title: &str, objective: &str) -
     Ok(())
 }
 
-#[tauri::command]
-pub async fn graph_rename(root: String, id: i64, title: String, objective: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_rename(core: &Core, root: &str, id: i64, title: String, objective: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || rename_graph(&root, id, &title, &objective)).await
 }
 
-#[tauri::command]
-pub async fn graph_create(root: String, title: String, objective: String, app: AppHandle) -> Result<Planned> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_create(core: &Core, root: &str, title: String, objective: String) -> Result<Planned> {
+    let root = guard::check(core, root)?;
     blocking(move || create_graph(&root, &title, &objective, &[])).await
 }
 

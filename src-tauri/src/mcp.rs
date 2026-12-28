@@ -8,7 +8,7 @@
 //! fusionner le run demandent une confirmation à l'utilisateur, sauf avec le bypass des
 //! permissions : l'interface les valide alors seule (et le signale).
 
-use crate::core::{AsCore, ProjectEvent};
+use crate::core::{AsCore, Core, ProjectEvent};
 use crate::platform::net::UnixStream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager};
 
 use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
@@ -32,7 +31,6 @@ use crate::orchestrator::{
 use crate::platform::Slash;
 use crate::reviewer::{Finding, Review};
 use crate::scheduler::{FixRequest, NodeAction};
-use crate::settings::SettingsState;
 use crate::tasks::{open_db, sql};
 
 /// Projet de la conversation, passé au serveur par `--mcp-config`.
@@ -52,8 +50,8 @@ const GATE_LINES: usize = 60;
 
 /// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
 /// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
-pub fn config_json(app: &impl AsCore, root: &Path) -> Option<String> {
-    let socket = app.core().hook_socket()?;
+pub fn config_json(core: &Core, root: &Path) -> Option<String> {
+    let socket = core.hook_socket()?;
     let exe = std::env::current_exe().ok()?;
     let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
     Some(config_of(&exe, root, &socket.0, libs))
@@ -76,8 +74,8 @@ pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<Str
 }
 
 /// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
-pub fn codex_config_args(app: &impl AsCore, root: &Path) -> Vec<String> {
-    config_json(app, root).map(|c| codex_args_of(&c)).unwrap_or_default()
+pub fn codex_config_args(core: &Core, root: &Path) -> Vec<String> {
+    config_json(core, root).map(|c| codex_args_of(&c)).unwrap_or_default()
 }
 
 pub(crate) fn codex_args_of(config: &str) -> Vec<String> {
@@ -720,9 +718,8 @@ pub(crate) fn install_add_args(program: &str) -> [&str; 8] {
 
 /// Installe le serveur `ideuh` pour Claude, dans tous les dossiers (`claude mcp add --scope
 /// user`) : un Claude lancé dans un terminal pilote alors l'IDEuh ouvert sur son projet.
-#[tauri::command]
-pub async fn mcp_install(app: AppHandle) -> Result<String> {
-    let settings = app.state::<SettingsState>().get();
+pub async fn mcp_install(core: &Core) -> Result<String> {
+    let settings = core.settings.get();
     blocking(move || {
         let program = launcher();
         let claude = crate::conversations::resolve_claude(&settings.claude.binary);
@@ -774,8 +771,8 @@ pub struct Call {
 }
 
 /// Exécute l'appel et écrit la réponse sur le socket.
-pub fn answer(app: &AppHandle, call: Call, mut stream: UnixStream) {
-    let reply = match call_tool(app, &call) {
+pub fn answer(core: &Core, call: Call, mut stream: UnixStream) {
+    let reply = match call_tool(core, &call) {
         Ok(v) => json!({ "ok": v }),
         Err(e) => json!({ "error": e.to_string() }),
     };
@@ -808,8 +805,8 @@ fn ensure_may_call(tool: &str, root: &Path) -> Result<Option<crate::lease::Pin>>
         .transpose()
 }
 
-fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
-    let root = crate::guard::check(app, &call.root)?;
+fn call_tool(core: &Core, call: &Call) -> Result<Value> {
+    let root = crate::guard::check(core, &call.root)?;
     let root = root.as_path();
     let a = &call.args;
     check_tool_args(&call.tool, a)?;
@@ -825,28 +822,28 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     match call.tool.as_str() {
         "graph_list" => Ok(serde_json::to_value(store::list_graphs(root)?)?),
         "graph_get" => view(root, graph()?, &Detail::of_get(a)?),
-        "graph_create" => create(app, root, a),
+        "graph_create" => create(core, root, a),
         "graph_update_nodes" => {
             let id = graph()?;
             let upsert = a["upsert"].as_array().cloned().unwrap_or_default();
             let remove: Vec<String> = serde_json::from_value(a["remove"].clone()).unwrap_or_default();
             let mut warnings = update_nodes(root, id, &upsert, &remove)?;
             warnings.extend(read_only_notice(root, id)?);
-            changed(app, root, id);
+            changed(core, root, id);
             with_warnings(view(root, id, &Detail::default())?, warnings)
         }
         "graph_update" => {
             let id = graph()?;
             let mut warnings = update(root, id, a)?;
             warnings.extend(read_only_notice(root, id)?);
-            changed(app, root, id);
+            changed(core, root, id);
             with_warnings(view(root, id, &Detail::default())?, warnings)
         }
-        "graph_run" => run(app, root, graph()?),
+        "graph_run" => run(core, root, graph()?),
         "graph_pause" => {
             let id = graph()?;
             let stopped = crate::scheduler::pause(root, id)?;
-            changed(app, root, id);
+            changed(core, root, id);
             // Une intégration en cours d'une tâche du graphe n'est pas arrêtée par la pause : la
             // réponse ne dit pas « vérifications sorties » tant qu'elle tourne.
             Ok(json!(if !stopped {
@@ -893,9 +890,9 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                 id,
                 &node,
                 &request,
-                &app.state::<SettingsState>().get().assistants.correction_rungs,
+                &core.settings.get().assistants.correction_rungs,
             )?;
-            changed(app, root, id);
+            changed(core, root, id);
             let head = match created {
                 Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
                 None if target.kind == NodeKind::Review && target.review.is_some() => {
@@ -913,7 +910,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         "node_instruct" => {
             let id = graph()?;
             crate::scheduler::instruct(root, id, &node()?, a["text"].as_str().unwrap_or(""))?;
-            changed(app, root, id);
+            changed(core, root, id);
             Ok(json!("Consigne transmise : l'agent reprend sa session avec."))
         }
         "node_action" => {
@@ -921,7 +918,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             let name = a["action"].as_str().unwrap_or("");
             if name == "stop" {
                 let stopped = crate::scheduler::stop_node(root, id, &node()?)?;
-                changed(app, root, id);
+                changed(core, root, id);
                 return Ok(json!(if stopped {
                     "Agent arrêté : le nœud attend une décision (retry, reset, skip…)."
                 } else {
@@ -933,9 +930,9 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
             })?;
             let queued = crate::scheduler::node_action(root, id, &node()?, action)?;
             if queued {
-                crate::scheduler::start_integration(app, root, id, &node()?);
+                crate::scheduler::start_integration(core, root, id, &node()?);
             }
-            changed(app, root, id);
+            changed(core, root, id);
             Ok(json!(match (action, queued) {
                 (NodeAction::Done, true) => {
                     "Nœud : done. Travail commité et mis dans la file d'intégration du run : le nœud est « integrating », puis « merged » une fois fusionné (ou « blocked » en cas de conflit), même graphe en pause.".to_string()
@@ -946,7 +943,7 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         "graph_cancel" => {
             let id = graph()?;
             let stopped = crate::scheduler::cancel(root, id, a["cleanup"].as_bool().unwrap_or(false))?;
-            changed(app, root, id);
+            changed(core, root, id);
             Ok(json!(if stopped {
                 "Graphe annulé : agents arrêtés et vérifications sorties."
             } else {
@@ -956,15 +953,15 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
         "graph_delete" => {
             let id = graph()?;
             crate::orchestrator::store::delete(root, id, a["cleanup"].as_bool().unwrap_or(false))?;
-            changed(app, root, id);
+            changed(core, root, id);
             Ok(json!("Graphe supprimé."))
         }
         "run_abandon" => {
             crate::integration::abandon(root, a["repo"].as_str().unwrap_or_default())?;
-            crate::tabs::emit_project(app, root, ProjectEvent::TasksQueue);
+            crate::tabs::emit_project(core, root, ProjectEvent::TasksQueue);
             Ok(json!("Run abandonné : branche et worktree d'intégration supprimés."))
         }
-        "project_config_get" => project_view(app, root),
+        "project_config_get" => project_view(core, root),
         "project_config_set" => {
             set_gates(root, a)?;
             if let Some(w) = a.get("worktree").filter(|w| !w.is_null()) {
@@ -972,14 +969,14 @@ fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
                     serde_json::from_value(w.clone()).map_err(|e| Error::msg(format!("worktree : {e}")))?;
                 crate::tasks::setup::save(root, &config)?;
             }
-            project_view(app, root)
+            project_view(core, root)
         }
         "run_status" => match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
             Some(run) => run_view(run, a["full"].as_bool().unwrap_or(false)),
             None => Ok(json!("Aucun run ouvert : rien n'a encore été intégré.")),
         },
         "run_merge" => merge(
-            app,
+            core,
             root,
             a["repo"].as_str().unwrap_or_default(),
             a["cleanup"].as_bool().unwrap_or(true),
@@ -1055,8 +1052,8 @@ fn fix_request(node: &str, findings: &[Finding], a: &Value) -> Result<(FixReques
     Ok((request, lines))
 }
 
-fn changed(app: &AppHandle, root: &Path, id: i64) {
-    crate::scheduler::emit_changed(app, root, id);
+fn changed(core: &Core, root: &Path, id: i64) {
+    crate::scheduler::emit_changed(core, root, id);
 }
 
 /// Niveau de détail d'un graphe renvoyé à Claude : par défaut le résumé, sans consignes ni sorties.
@@ -1303,10 +1300,10 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
     Ok(config)
 }
 
-fn create(app: &AppHandle, root: &Path, a: &Value) -> Result<Value> {
+fn create(core: &Core, root: &Path, a: &Value) -> Result<Value> {
     let id = new_graph(root, a)?;
-    crate::tabs::emit_project(app, root, ProjectEvent::GraphOpen { graph_id: id });
-    changed(app, root, id);
+    crate::tabs::emit_project(core, root, ProjectEvent::GraphOpen { graph_id: id });
+    changed(core, root, id);
     with_warnings(view(root, id, &Detail::default())?, read_only_notice(root, id)?)
 }
 
@@ -1482,9 +1479,9 @@ fn set_gates(root: &Path, a: &Value) -> Result<()> {
 /// Configuration du projet pour les graphes (project_config_get).
 /// Configuration du projet, avec les assistants et les échelles d'escalade des préférences
 /// (lecture seule : ce sont les réglages de l'utilisateur).
-fn project_view(app: &AppHandle, root: &Path) -> Result<Value> {
+fn project_view(core: &Core, root: &Path) -> Result<Value> {
     let mut v = project_config(root)?;
-    let a = app.state::<SettingsState>().get().assistants;
+    let a = core.settings.get().assistants;
     v["assistants"] = json!({
         "planner": a.planner,
         "agents": a.agents,
@@ -1531,7 +1528,7 @@ fn project_config(root: &Path) -> Result<Value> {
     }))
 }
 
-fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
+fn run(core: &Core, root: &Path, id: i64) -> Result<Value> {
     let graph = load_graph(&open_db(root)?, id)?;
     let errors = validate(&store::plan_of(&graph), root, &crate::repos::ids(root));
     if !errors.is_empty() {
@@ -1544,7 +1541,7 @@ fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
         return Ok(json!("Le graphe tourne déjà."));
     }
     let (ok, _) = ask_ui(
-        app,
+        core,
         root,
         "Claude veut lancer un graphe",
         json!({ "kind": "run", "graphId": id, "title": graph.title, "nodes": graph.nodes.len(),
@@ -1556,22 +1553,22 @@ fn run(app: &AppHandle, root: &Path, id: i64) -> Result<Value> {
             "l'utilisateur a refusé le lancement : demande-lui ce qu'il veut changer",
         ));
     }
-    let settings = app.state::<SettingsState>().get();
-    crate::scheduler::start(Some(app.clone()), root, id, &settings)?;
-    changed(app, root, id);
+    let settings = core.settings.get();
+    crate::scheduler::start(core, root, id, &settings)?;
+    changed(core, root, id);
     Ok(json!(
         "Graphe lancé. Suis-le avec graph_wait (il rend la main quand une décision est attendue)."
     ))
 }
 
-fn merge(app: &AppHandle, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
+fn merge(core: &Core, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
     let run = crate::integration::run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     // Inutile de demander l'accord de l'utilisateur pour une fusion qui sera refusée.
     if let Some(reason) = crate::integration::merge_blocker(root, repo)? {
         return Err(Error::msg(reason));
     }
     let (ok, message) = ask_ui(
-        app,
+        core,
         root,
         "Claude veut fusionner le run",
         json!({ "kind": "merge", "cleanup": cleanup, "repo": repo, "branch": run.branch, "target": run.target }),
@@ -1705,22 +1702,21 @@ type Reply = mpsc::Sender<(bool, String)>;
 static PENDING: LazyLock<Mutex<HashMap<u64, Reply>>> = LazyLock::new(Default::default);
 
 /// Demande à l'interface (confirmation, fusion menée par elle) et attend sa réponse.
-fn ask_ui(app: &AppHandle, root: &Path, alert: &str, mut payload: Value) -> Result<(bool, String)> {
+fn ask_ui(core: &Core, root: &Path, alert: &str, mut payload: Value) -> Result<(bool, String)> {
     let id = NEXT_ASK.fetch_add(1, Ordering::SeqCst);
     let (tx, rx) = mpsc::channel();
     PENDING.lock().unwrap().insert(id, tx);
     payload["id"] = json!(id);
     // La question s'affiche dans l'onglet du projet, mis au premier plan.
-    crate::tabs::focus_root(app, root);
-    crate::tabs::emit_project(app, root, ProjectEvent::McpAsk(payload));
-    crate::alerts::alert(app, crate::alerts::AlertKind::Action, "IDEuh", alert);
+    crate::tabs::focus_root(core, root);
+    crate::tabs::emit_project(core, root, ProjectEvent::McpAsk(payload));
+    crate::alerts::alert(core, crate::alerts::AlertKind::Action, "IDEuh", alert);
     let answer = rx.recv_timeout(ASK_TIMEOUT);
     PENDING.lock().unwrap().remove(&id);
     answer.map_err(|_| Error::msg("pas de réponse de l'utilisateur dans IDEuh (15 min)"))
 }
 
 /// Réponse de l'interface à une demande du MCP.
-#[tauri::command]
 pub fn mcp_reply(id: u64, ok: bool, message: String) {
     if let Some(tx) = PENDING.lock().unwrap().remove(&id) {
         let _ = tx.send((ok, message));

@@ -33,9 +33,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
-use crate::core::ProjectEvent;
+use crate::core::{Core, ProjectEvent};
 use crate::error::{Error, Result, blocking};
 use crate::platform::Canonicalize;
 
@@ -400,13 +399,13 @@ pub fn unavailable(root: &Path) -> Option<String> {
 
 /// Surveillance périodique : reprend le bail libéré d'un projet ouvert, rend les baux devenus
 /// inutiles et prévient l'interface (`lease:changed`, `lease:warning`) de tout changement.
-pub fn watch(app: AppHandle) {
+pub fn watch(core: Core) {
     std::thread::spawn(move || {
         let mut known: HashMap<PathBuf, Option<Holder>> = HashMap::new();
         let mut warned: HashMap<PathBuf, Option<String>> = HashMap::new();
         loop {
             std::thread::sleep(PERIOD);
-            let open = crate::tabs::roots(&app);
+            let open = crate::tabs::roots(&core);
             release_closed(&open);
             known.retain(|r, _| open.contains(r));
             warned.retain(|r, _| open.contains(r));
@@ -414,12 +413,12 @@ pub fn watch(app: AppHandle) {
                 let now = other(&root);
                 let before = known.insert(root.clone(), now.clone());
                 if before.as_ref() != Some(&now) {
-                    crate::tabs::emit_project(&app, &root, ProjectEvent::LeaseChanged(now));
+                    crate::tabs::emit_project(&core, &root, ProjectEvent::LeaseChanged(now));
                 }
                 let warning = unavailable(&root);
                 let before = warned.insert(root.clone(), warning.clone());
                 if before.as_ref() != Some(&warning) {
-                    crate::tabs::emit_project(&app, &root, ProjectEvent::LeaseWarning(warning));
+                    crate::tabs::emit_project(&core, &root, ProjectEvent::LeaseWarning(warning));
                 }
             }
         }
@@ -427,16 +426,14 @@ pub fn watch(app: AppHandle) {
 }
 
 /// Détenteur du projet quand ce n'est pas cette instance (bandeau de l'interface).
-#[tauri::command]
-pub async fn project_lease(root: String, app: AppHandle) -> Result<Option<Holder>> {
-    let root = crate::guard::check(&app, &root)?;
+pub async fn project_lease(core: &Core, root: &str) -> Result<Option<Holder>> {
+    let root = crate::guard::check(core, root)?;
     blocking(move || Ok(other(&root))).await
 }
 
 /// Raison pour laquelle le bail du projet n'a pas pu être pris (bandeau de l'interface).
-#[tauri::command]
-pub async fn project_lease_warning(root: String, app: AppHandle) -> Result<Option<String>> {
-    let root = crate::guard::check(&app, &root)?;
+pub async fn project_lease_warning(core: &Core, root: &str) -> Result<Option<String>> {
+    let root = crate::guard::check(core, root)?;
     blocking(move || Ok(unavailable(&root))).await
 }
 
