@@ -23,7 +23,9 @@ cargo run --release -- --bench-graph    # mesure (environ 16 s) puis quitte
 
 200 nœuds en couches, 273 dépendances, 112 nœuds à vignettes pour 270 vignettes. La graine est
 fixe : le graphe est le même à chaque lancement. Les 270 PNG de 1024x768 sont tous différents,
-écrits au premier affichage dans `<dossier temporaire>/ideuh-native-graph-images-v1` (7 Mo).
+écrits au premier affichage dans le cache de l'utilisateur, `$XDG_CACHE_HOME/ideuh-native/graph-images-v1`
+(7 Mo). Avant ce correctif, ils allaient dans le dossier temporaire partagé ; les mesures du 28/12
+étaient faites avec ce chemin.
 
 ## Comment c'est dessiné
 

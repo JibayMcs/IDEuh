@@ -16,8 +16,18 @@ pub const SOURCE_H: u32 = 768;
 pub const THUMB_W: u32 = 192;
 pub const THUMB_H: u32 = 144;
 
+/// Dossier des images de test : dans le cache de l'utilisateur (`XDG_CACHE_HOME`, sinon
+/// `~/.cache`, sinon `%LOCALAPPDATA%`, sinon le dossier temporaire). Un chemin fixe dans `/tmp`
+/// peut être préparé par un autre utilisateur, d'où le cache de l'utilisateur. `measure.py` pose
+/// son propre `XDG_CACHE_HOME` pour chaque campagne et le supprime à la fin.
 pub fn directory() -> PathBuf {
-    std::env::temp_dir().join("ideuh-native-graph-images-v1")
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
+    cache.join("ideuh-native").join("graph-images-v1")
 }
 
 /// Vignette de l'image `index`, en générant le PNG source s'il manque ou s'il est illisible.
