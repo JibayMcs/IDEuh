@@ -214,9 +214,10 @@ pub struct GraphStats {
     pub nodes: Vec<NodeStats>,
 }
 
-/// Événements d'un graphe : (nœud, instant en secondes, nature).
+/// Changements d'état d'un graphe : (nœud, instant en secondes, nature). Un avertissement n'en est
+/// pas un : il ne doit pas arrêter le décompte du temps.
 fn events(db: &Connection, graph: i64) -> Result<Vec<(Option<String>, i64, String)>> {
-    db.prepare("SELECT node_id, at, kind FROM graph_events WHERE graph_id = ?1 ORDER BY id")
+    db.prepare("SELECT node_id, at, kind FROM graph_events WHERE graph_id = ?1 AND kind != 'warning' ORDER BY id")
         .and_then(|mut s| {
             s.query_map([graph], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -425,7 +426,17 @@ mod tests {
         assert_eq!(interrupt_open(&db, 1).unwrap(), 1);
         assert!(last_agent_interrupted(&db, 1, "t1").unwrap());
 
+        // Graphe en cours depuis 100 s : un avertissement n'arrête pas le décompte.
+        for (ago, kind) in [(100, "running"), (50, "warning")] {
+            db.execute(
+                "INSERT INTO graph_events (graph_id, node_id, at, kind, text) VALUES (1, NULL, ?1, ?2, '')",
+                params![chrono::Utc::now().timestamp() - ago, kind],
+            )
+            .unwrap();
+        }
+
         let stats = graph_stats(&root, 1).unwrap();
+        assert!(stats.running_secs >= 100, "{}", stats.running_secs);
         assert_eq!((stats.calls, stats.cost_usd, stats.planner_cost_usd), (3, 1.5, 1.0));
         assert_eq!(stats.nodes.len(), 1);
         assert_eq!(

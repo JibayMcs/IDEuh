@@ -9,16 +9,17 @@ relecteur ne connaissent qu'un `AssistantId` : aucun `match` sur un assistant pr
 | `mod.rs`      | le trait, le tour (`HeadlessTurn`), les sessions, les événements             |
 | `id.rs`       | `AssistantId` : sérialisation, SQLite, refus des noms inconnus               |
 | `registry.rs` | `AssistantRegistry` : `core.assistants`                                      |
-| `claude/`     | Claude Code : tours (`mod.rs`), terminal (`launch.rs`), transcripts (`sessions.rs`), hooks (`hooks.rs`) |
+| `chat.rs`     | conversation détaillée d'un nœud (`Chat`), remplie par `read_chat`           |
+| `claude/`     | Claude Code : tours (`mod.rs`), terminal (`launch.rs`), transcripts (`sessions.rs`), hooks (`hooks.rs`), conversation d'un nœud (`chat.rs`) |
 | `codex.rs`    | Codex CLI (`codex exec --json`, sessions, options MCP)                       |
 | `local.rs`    | modèle local servi par Ollama, piloté par Codex CLI                          |
 | `declared.rs` | assistants déclarés par les réglages (`[[assistants.custom]]`)               |
 
 Propres à un assistant aussi, hors du dossier : `claude_cli.rs` (commandes `claude`, qui porte
 encore l'appel ponctuel commun `Oneshot` et le format de ses réponses), `codex_cli.rs`,
-`codex_sessions.rs` et `handoff.rs` (plugin de passation de Claude Code). La conversation détaillée
-d'un nœud (`scheduler::node_chat`) et les fichiers modifiés par une conversation (`review.rs`)
-lisent encore le format de Claude.
+`codex_sessions.rs` et `handoff.rs` (plugin de passation de Claude Code). Les fichiers modifiés par
+une conversation (`review.rs`) et les médias produits par un agent (`media.rs`) lisent encore le
+format de Claude.
 
 ## Identifiant et registre
 
@@ -44,7 +45,7 @@ Sans implémentation par défaut (assez pour faire tourner les nœuds d'un graph
 | Méthode           | Rôle                                                                              |
 | ----------------- | --------------------------------------------------------------------------------- |
 | `id`, `name`      | identifiant stable, nom affiché                                                   |
-| `capabilities`    | reprise de session, hooks, MCP, quotas, effort, dépendance à bubblewrap           |
+| `capabilities`    | reprise de session, hooks, MCP, quotas, effort, bubblewrap, coût, verrous         |
 | `autonomy_args`   | autonomie (auto, edits, bypass) traduite en options d'un tour sans interface      |
 | `turn_command`    | programme, options et variables propres à l'assistant pour un tour                |
 | `reader`          | lecteur neuf du flux d'un tour : lignes JSON vers `TurnEvent`                     |
@@ -77,13 +78,16 @@ Avec une implémentation par défaut :
 | `stored_sessions`     | sessions enregistrées pour un projet                  | aucune                            |
 | `sessions_dir`        | dossier de sessions à surveiller                      | aucun                             |
 | `session_journal`, `session_title`, `session_messages`, `session_context`, `session_companion` | lecture d'un transcript ou journal | rien |
+| `read_chat`           | range une ligne de journal dans la conversation détaillée | étapes de `log_entries`       |
 | `install_hooks`       | options qui installent les hooks d'une session        | aucune option                     |
 | `hook`                | entrée du relais `ideuh --hook` : décision, événement | rien                              |
 | `mcp_args`            | serveur MCP d'IDEuh branché sur une conversation      | aucune option                     |
 
-`conversations.rs`, `tasks/session.rs`, `hooks.rs` et `mcp.rs` ne testent aucun assistant : ils
-appellent ces méthodes. L'interface lit la liste par `assistants::list` (commande
-`assistants_list`) et les quotas par `assistants::usage` (`assistant_usage`).
+`conversations.rs`, `tasks/session.rs`, `hooks.rs` et `mcp.rs` ne distinguent aucun assistant : ils
+appellent ces méthodes. (Le test unitaire de la liste des conversations, dans `conversations.rs`,
+écrit des transcripts au format de Claude pour données.) L'interface lit la liste par
+`assistants::list` (commande `assistants_list`) et les quotas par `assistants::usage`
+(`assistant_usage`).
 
 ## Flux d'un tour
 
@@ -100,8 +104,36 @@ sortie : c'est lui qui termine un tour en texte brut, dont les lignes sont marqu
 (`journal`).
 
 Un journal ne dit pas qui l'a écrit : `AssistantRegistry::log_entries` prend le premier assistant qui
-reconnaît la ligne. La conversation détaillée d'un nœud (`scheduler::node_chat`) lit elle-même le
-format de Claude et se rabat sur ces étapes pour les autres.
+reconnaît la ligne, et `AssistantRegistry::read_chat` fait de même pour la conversation détaillée
+d'un nœud (`scheduler::graph_node_chat`). Claude y range chaque appel d'outil avec son résultat ; les
+autres, leurs étapes résumées.
+
+## Verrous des autres tâches
+
+L'ordonnanceur ne lance jamais ensemble deux nœuds dont les verrous exclusifs se recouvrent. Pendant
+un tour, il donne aussi à l'assistant les zones verrouillées par les autres tâches
+(`HeadlessTurn::denied`). Seul un assistant qui a la capacité `write_locks` les fait respecter :
+
+| Assistant     | Verrous appliqués                                                              |
+| ------------- | ------------------------------------------------------------------------------ |
+| Claude        | en partie : le hook d'IDEuh refuse Edit, Write, MultiEdit et NotebookEdit      |
+| Codex, local  | non : ils n'ont pas de hook, et leur bac à sable ouvre tout le worktree        |
+| déclarés      | non : `IDEUH_DENY_PATHS` leur est passé, IDEuh ne vérifie pas qu'ils le lisent |
+
+- Avec Claude, une commande Bash (`sed -i`, redirection, `tee`…) écrit dans un fichier verrouillé
+  sans passer par le hook ; le bac à sable de l'autonomie « auto » ne l'arrête pas, le fichier étant
+  dans le worktree de la tâche.
+- Chaque tâche écrit dans son propre worktree : une écriture hors verrou n'abîme pas le travail d'une
+  autre tâche, elle peut provoquer un conflit à l'intégration.
+- Quand l'agent d'un assistant sans cette capacité démarre alors que d'autres tâches tiennent des
+  verrous, l'ordonnanceur note un avertissement au journal du graphe (`graph_events`, `warning`) et
+  l'affiche dans l'activité du nœud, une fois par nœud et par exécution.
+
+## Réseau du bac à sable de Codex
+
+En autonomie « edits », un tour sans interface a le réseau et une session dans un terminal ne l'a
+pas. C'est voulu : dans un terminal, Codex demande avant de sortir du bac à sable ; sans interface,
+personne ne répondrait, et une installation de paquets échouerait.
 
 ## Assistants déclarés
 

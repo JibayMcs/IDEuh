@@ -1,9 +1,12 @@
 //! Claude Code : `claude -p --output-format stream-json`, sessions dans un terminal
-//! (`launch`), transcripts (`sessions`) et hooks (`hooks`).
+//! (`launch`), transcripts (`sessions`), hooks (`hooks`) et conversation d'un nœud (`chat`).
 
+mod chat;
 pub(crate) mod hooks;
 pub(crate) mod launch;
 pub(crate) mod sessions;
+
+pub(crate) use chat::tool_output;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,8 +14,8 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::{
-    Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, StoredSession,
-    TaskSession, TurnEvent, TurnReader, first_line,
+    Assistant, AssistantId, Capabilities, Chat, ConversationSession, HeadlessTurn, LogEntry, SessionCommand,
+    StoredSession, TaskSession, TurnEvent, TurnReader, first_line,
 };
 use crate::claude_cli::Oneshot;
 use crate::context;
@@ -57,6 +60,7 @@ impl Assistant for Claude {
             effort: true,
             bubblewrap: true,
             reports_cost: true,
+            write_locks: true,
         }
     }
 
@@ -132,6 +136,10 @@ impl Assistant for Claude {
             )],
             _ => vec![],
         }
+    }
+
+    fn read_chat(&self, line: &Value, chat: &mut Chat) -> bool {
+        chat::read(line, chat)
     }
 
     /// Claude a déjà enregistré un transcript sous l'identifiant choisi par IDEuh.
@@ -212,7 +220,10 @@ impl Assistant for Claude {
 
     fn install_hooks(&self) -> Result<Vec<String>> {
         Ok(match hooks::settings_value() {
-            Some(value) => vec!["--settings".into(), hooks::settings_arg("hooks", &value)],
+            Some(value) => vec![
+                "--settings".into(),
+                hooks::settings_arg(&hooks::settings_name(), &value),
+            ],
             None => vec![],
         })
     }
@@ -288,7 +299,7 @@ fn sandbox_failure(v: &Value) -> Option<String> {
         if c["type"] != "tool_result" {
             return None;
         }
-        crate::scheduler::tool_output_text(&c["content"])
+        tool_output(&c["content"])
             .lines()
             .find(|l| l.trim_start().starts_with("bwrap:"))
             .map(|l| l.trim().chars().take(160).collect())
@@ -296,7 +307,7 @@ fn sandbox_failure(v: &Value) -> Option<String> {
 }
 
 /// Résumé lisible d'un appel d'outil (`Edit math.ts`, `Bash npm test`…).
-pub(crate) fn describe_tool(item: &Value) -> Option<String> {
+fn describe_tool(item: &Value) -> Option<String> {
     let name = item["name"].as_str()?;
     let input = &item["input"];
     let detail = [

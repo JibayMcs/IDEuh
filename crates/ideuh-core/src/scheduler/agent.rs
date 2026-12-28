@@ -8,7 +8,7 @@ use super::executors;
 use super::nodes::explorations;
 use super::stall::{self, Stall};
 use super::*;
-use crate::assistants::{AssistantRegistry, LogEntry, TurnEvent};
+use crate::assistants::{AssistantRegistry, Chat, ChatEntry, LogEntry, TurnEvent};
 use crate::gates::Gate;
 use crate::platform::Slash;
 use crate::settings::ReviewMode;
@@ -493,6 +493,19 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     {
         ctx.activity(node, warning);
     }
+    // Verrous d'autres tâches que l'assistant n'applique pas : signalés une fois par nœud. Sur le
+    // graphe, pas sur le nœud : ce n'est pas un changement d'état.
+    if let Some(warning) = unenforced_locks(&graph, node, &*ctx.core.assistants.of(row.executor))
+        && ctx.runner.locks_warned.lock().unwrap().insert(node.to_string())
+    {
+        if let Err(e) = ctx
+            .db()
+            .and_then(|db| log_event(&db, ctx.graph, None, "warning", &warning))
+        {
+            eprintln!("[ideuh] {warning} ({e})");
+        }
+        ctx.activity(node, warning);
+    }
     let pid = child.id();
     ctx.runner.pids.lock().unwrap().insert(node.to_string(), pid);
     // Groupe de l'agent noté en base : après un plantage d'IDEuh, la reprise l'arrête.
@@ -711,56 +724,8 @@ pub fn node_log(root: &Path, graph: i64, node: &str, limit: usize) -> Result<Vec
     Ok(out.into_iter().skip(skip).collect())
 }
 
-/// Un message de la conversation d'un agent : ce qu'il dit, chaque outil appelé (paramètres
-/// et résultat), fins de tour et erreurs.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatEntry {
-    /// Rang dans toute la conversation : identifiant stable d'un rechargement à l'autre.
-    pub seq: usize,
-    /// `assistant`, `tool`, `result`, `error` ou `start` (nouveau tour).
-    pub kind: String,
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    /// Paramètres de l'outil (JSON lisible).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input: Option<String>,
-    /// Résultat de l'outil.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub failed: bool,
-    /// Coût du tour (équivalent API), affiché selon les réglages.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
-}
-
-const CHAT_TEXT: usize = 8_000;
-
-fn clip(text: &str) -> String {
-    let mut out: String = text.chars().take(CHAT_TEXT).collect();
-    if text.chars().count() > CHAT_TEXT {
-        out.push_str("\n[… tronqué]");
-    }
-    out
-}
-
-/// Texte du résultat d'un outil (chaîne, ou liste de blocs de texte).
-pub(crate) fn tool_output(content: &serde_json::Value) -> String {
-    match content {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(items) => items
-            .iter()
-            .filter_map(|i| i["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// Conversation d'un agent d'après son journal (sortie `stream-json` de Claude ; pour Codex,
-/// les étapes résumées). Les `limit` derniers messages, à partir du rang `since` : l'interface
+/// Conversation d'un agent d'après son journal, lu par l'assistant qui en reconnaît les lignes
+/// (`Assistant::read_chat`). Les `limit` derniers messages, à partir du rang `since` : l'interface
 /// ne redemande que la fin du fil (nouveaux messages, résultats d'outils en attente).
 pub fn node_chat(root: &Path, graph: i64, node: &str, limit: usize, since: usize) -> Result<Vec<ChatEntry>> {
     let path = logs_dir(root).join(format!("graph-{graph}-{node}.jsonl"));
@@ -782,7 +747,7 @@ pub fn node_chat(root: &Path, graph: i64, node: &str, limit: usize, since: usize
         log.feed(&String::from_utf8_lossy(&buf[..complete]));
         log.offset += complete as u64;
     }
-    let out = log.select(limit, since);
+    let out = log.chat.select(limit, since);
     if cache.len() >= CHATS_KEPT {
         cache.clear();
     }
@@ -798,120 +763,15 @@ static CHATS: std::sync::LazyLock<Mutex<HashMap<PathBuf, ChatLog>>> = std::sync:
 #[derive(Default)]
 struct ChatLog {
     offset: u64,
-    out: Vec<ChatEntry>,
-    /// Appel d'outil → position de son message, pour y ranger le résultat.
-    calls: HashMap<String, usize>,
+    chat: Chat,
 }
 
 impl ChatLog {
     fn feed(&mut self, text: &str) {
-        let entry = |kind: &str, text: String| ChatEntry {
-            seq: 0,
-            kind: kind.into(),
-            text,
-            tool: None,
-            input: None,
-            output: None,
-            failed: false,
-            cost_usd: None,
-        };
-        let out = &mut self.out;
-        let calls = &mut self.calls;
-        for v in text
-            .lines()
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        {
-            let start = out.len();
-            {
-                match (v["type"].as_str().unwrap_or(""), v["subtype"].as_str()) {
-                    ("system", Some("init")) => out.push(entry(
-                        "start",
-                        v["model"].as_str().map(str::to_string).unwrap_or_default(),
-                    )),
-                    ("assistant", _) => {
-                        for item in v["message"]["content"].as_array().into_iter().flatten() {
-                            match item["type"].as_str() {
-                                Some("text") => {
-                                    let t = item["text"].as_str().unwrap_or("").trim();
-                                    if !t.is_empty() {
-                                        out.push(entry("assistant", clip(t)));
-                                    }
-                                }
-                                Some("tool_use") => {
-                                    if let Some(id) = item["id"].as_str() {
-                                        calls.insert(id.to_string(), out.len());
-                                    }
-                                    out.push(ChatEntry {
-                                        tool: item["name"].as_str().map(str::to_string),
-                                        input: serde_json::to_string_pretty(&item["input"]).ok().map(|s| clip(&s)),
-                                        ..entry(
-                                            "tool",
-                                            crate::assistants::claude::describe_tool(item).unwrap_or_default(),
-                                        )
-                                    });
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    ("user", _) => {
-                        for item in v["message"]["content"].as_array().into_iter().flatten() {
-                            if item["type"] != "tool_result" {
-                                continue;
-                            }
-                            let at = item["tool_use_id"].as_str().and_then(|id| calls.get(id)).copied();
-                            if let Some(e) = at.and_then(|i| out.get_mut(i)) {
-                                e.output = Some(clip(tool_output(&item["content"]).trim()));
-                                e.failed = item["is_error"].as_bool() == Some(true);
-                            }
-                        }
-                    }
-                    ("result", _) => {
-                        let failed = v["is_error"].as_bool() == Some(true);
-                        let mut text = v["result"].as_str().map(clip).unwrap_or_default();
-                        // Le message final répète d'ordinaire la dernière réponse : pas deux fois.
-                        if out
-                            .iter()
-                            .rev()
-                            .find(|e| e.kind == "assistant")
-                            .is_some_and(|e| e.text == text.trim())
-                        {
-                            text.clear();
-                        }
-                        let mut e = entry(if failed { "error" } else { "result" }, text);
-                        e.output = Some(format!("{} échange(s)", v["num_turns"].as_u64().unwrap_or(0)));
-                        e.cost_usd = v["total_cost_usd"].as_f64();
-                        e.failed = failed;
-                        out.push(e);
-                    }
-                    // Codex : étapes résumées.
-                    _ => out.extend(AssistantRegistry::shared().log_entries(&v).into_iter().map(|l| {
-                        let kind = match l.kind.as_str() {
-                            "text" => "assistant",
-                            k => k,
-                        };
-                        entry(kind, l.text)
-                    })),
-                }
-            }
-            for (i, e) in out.iter_mut().enumerate().skip(start) {
-                e.seq = i;
-            }
+        for v in text.lines().filter_map(|l| serde_json::from_str(l).ok()) {
+            AssistantRegistry::shared().read_chat(&v, &mut self.chat);
         }
     }
-
-    /// Les `limit` derniers messages, à partir du rang `since`.
-    fn select(&self, limit: usize, since: usize) -> Vec<ChatEntry> {
-        let skip = self.out.len().saturating_sub(limit).max(since);
-        self.out[skip.min(self.out.len())..].to_vec()
-    }
-}
-
-#[cfg(test)]
-fn chat_entries(text: &str, limit: usize, since: usize) -> Vec<ChatEntry> {
-    let mut log = ChatLog::default();
-    log.feed(text);
-    log.select(limit, since)
 }
 
 #[cfg(test)]
@@ -934,57 +794,26 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ideuh-chat-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(logs_dir(&root)).unwrap();
         let path = logs_dir(&root).join("graph-1-n.jsonl");
-        let lines = [
-            r#"{"type":"system","subtype":"init","model":"opus"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}"#,
-        ];
+        // Lignes sans format d'assistant ; celle qui n'est pas du JSON est ignorée.
+        let line = |text: &str| serde_json::json!({ "type": crate::assistants::TEXT_LINE, "text": text }).to_string();
+        let lines = [line("un"), "pas du json".into(), line("deux"), line("trois")];
+        let read = |limit, since| -> Vec<(usize, String)> {
+            let chat = node_chat(&root, 1, "n", limit, since).unwrap();
+            chat.into_iter().map(|e| (e.seq, e.text)).collect()
+        };
+        let all = [(0, "un".to_string()), (1, "deux".to_string()), (2, "trois".to_string())];
         // Premier passage : la dernière ligne n'est pas finie (écriture en cours).
-        std::fs::write(&path, format!("{}\n{}\n{}", lines[0], lines[1], &lines[2][..20])).unwrap();
-        let first = node_chat(&root, 1, "n", 100, 0).unwrap();
-        assert_eq!(first.len(), 2);
-        assert_eq!(first[1].output, None);
-        // Suite du journal : le résultat de l'outil rejoint son appel, rangs inchangés.
-        std::fs::write(&path, format!("{}\n{}\n{}\n", lines[0], lines[1], lines[2])).unwrap();
-        let next = node_chat(&root, 1, "n", 100, 0).unwrap();
-        assert_eq!(next, chat_entries(&lines.join("\n"), 100, 0));
-        assert_eq!((next[1].seq, next[1].output.as_deref()), (1, Some("a.txt")));
+        std::fs::write(&path, format!("{}\n{}", lines[..3].join("\n"), &lines[3][..20])).unwrap();
+        assert_eq!(read(100, 0), all[..2]);
+        // Suite du journal : la ligne terminée est lue une seule fois, rangs inchangés.
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(read(100, 0), all);
+        assert_eq!(read(2, 0), all[1..]);
+        assert_eq!(read(100, 2), all[2..]);
         // Journal recommencé (plus court) : relu depuis le début.
         std::fs::write(&path, format!("{}\n", lines[0])).unwrap();
-        assert_eq!(node_chat(&root, 1, "n", 100, 0).unwrap().len(), 1);
+        assert_eq!(read(100, 0), all[..1]);
         crate::test_util::remove_dir(root);
-    }
-
-    #[test]
-    fn chat_pairs_tools_with_results() {
-        let log = [
-            r#"{"type":"system","subtype":"init","model":"claude-haiku"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"Je regarde."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt\nb.txt"}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/x/c.rs"}}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":[{"type":"text","text":"introuvable"}]}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Bilan."}]}}"#,
-            r#"{"type":"result","is_error":false,"result":"Bilan.","num_turns":3,"total_cost_usd":0.05}"#,
-            "pas du json",
-        ]
-        .join("\n");
-        let chat = chat_entries(&log, 100, 0);
-        let kinds: Vec<&str> = chat.iter().map(|e| e.kind.as_str()).collect();
-        assert_eq!(kinds, ["start", "assistant", "tool", "tool", "assistant", "result"]);
-        assert_eq!(chat[0].text, "claude-haiku");
-        assert_eq!(chat[2].tool.as_deref(), Some("Bash"));
-        assert!(chat[2].input.as_deref().unwrap().contains("\"ls\""));
-        assert_eq!(chat[2].output.as_deref(), Some("a.txt\nb.txt"));
-        assert!(!chat[2].failed);
-        assert_eq!((chat[3].output.as_deref(), chat[3].failed), (Some("introuvable"), true));
-        assert_eq!(chat[5].text, "", "réponse finale déjà affichée");
-        assert_eq!(chat[5].output.as_deref(), Some("3 échange(s)"));
-        assert_eq!(chat[5].cost_usd, Some(0.05));
-        assert_eq!(chat_entries(&log, 2, 0).len(), 2);
-        // Fin du fil seulement : rangs conservés.
-        let tail = chat_entries(&log, 100, 1);
-        assert_eq!(tail.first().map(|e| e.seq), Some(1));
-        assert_eq!(tail.len(), chat.len() - 1);
     }
 
     fn node(id: &str, locks: &[(&str, LockMode)]) -> GraphNode {

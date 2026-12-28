@@ -237,7 +237,8 @@ pub(super) fn task(session: &TaskSession, provider: Option<&str>) -> Result<Sess
             ]
             .map(String::from),
         ),
-        // Sans réseau : une installation de paquets passe par une question.
+        // Sans réseau, contrairement à un tour sans interface (`sandbox_args`) : quelqu'un est là
+        // pour répondre, une installation de paquets passe par une question.
         Autonomy::Edits => args.extend(["-s", "workspace-write", "-a", "on-request"].map(String::from)),
     }
     let shared = crate::tasks::storage::shared_target_for(session.root, &settings.tasks);
@@ -297,7 +298,8 @@ pub(super) fn oneshot_model(model: &str, default: &str) -> Option<String> {
 }
 
 /// Bac à sable de Codex selon l'autonomie. Écritures limitées au worktree (et au dossier de build
-/// partagé), réseau permis pour les gestionnaires de paquets, comme le bac à sable de Claude. Les
+/// partagé), réseau permis pour les gestionnaires de paquets, comme le bac à sable de Claude, et
+/// aussi en autonomie « edits » : personne ne peut répondre à une demande d'accès au réseau. Les
 /// dossiers en lecture seule sont hors de ces racines, donc refusés en écriture par ce bac à sable
 /// (comportement attendu de workspace-write, non vérifié ici : Codex ne tourne pas dans les tests).
 pub(super) fn sandbox_args(autonomy: Autonomy, shared: Option<&Path>) -> Result<Vec<String>> {
@@ -511,6 +513,20 @@ mod tests {
             ]
         );
         assert_eq!(sandbox_args(Autonomy::Edits, None).unwrap(), auto[..4]);
+    }
+
+    /// Réseau en autonomie « edits » : permis sans interface, sur demande dans un terminal.
+    #[test]
+    fn network_depends_on_someone_answering() {
+        let network = |args: &[String]| args.iter().any(|a| a == "sandbox_workspace_write.network_access=true");
+        let mut fixture = super::super::testing::TaskFixture::new("Corrige le test");
+        fixture.settings.tasks.codex_binary = "/opt/codex".into();
+        fixture.settings.claude.trust_projects = false;
+        for (autonomy, terminal) in [(Autonomy::Edits, false), (Autonomy::Auto, true)] {
+            fixture.row.autonomy = autonomy;
+            assert!(network(&sandbox_args(autonomy, None).unwrap()));
+            assert_eq!(network(&task(&fixture.session(), None).unwrap().args), terminal);
+        }
     }
 
     #[test]
