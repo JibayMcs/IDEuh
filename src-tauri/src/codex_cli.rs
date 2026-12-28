@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::orchestrator::Executor;
 
@@ -69,7 +70,7 @@ pub(crate) fn exec_command(
 /// Options d'une session interactive de Codex : modèle, mode sans restriction, serveur MCP
 /// d'IDEuh (orchestrateur pilotable depuis la conversation).
 pub(crate) fn interactive_args(
-    app: &tauri::AppHandle,
+    core: &Core,
     root: &Path,
     settings: &crate::settings::Settings,
     model: Option<&str>,
@@ -83,7 +84,7 @@ pub(crate) fn interactive_args(
     if bypass {
         args.push("--dangerously-bypass-approvals-and-sandbox".into());
     }
-    args.extend(crate::mcp::codex_config_args(app, root));
+    args.extend(crate::mcp::codex_config_args(core, root));
     args
 }
 

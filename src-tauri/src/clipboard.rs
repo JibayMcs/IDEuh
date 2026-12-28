@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use arboard::{Clipboard, ImageData};
 use serde::Serialize;
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
@@ -154,7 +154,7 @@ fn file_manager_files() -> Option<(Vec<String>, bool)> {
 
 /// Contenu du presse-papiers, par ordre de préférence : fichiers copiés (gestionnaire de
 /// fichiers), image (capture, navigateur), texte.
-fn read() -> Result<ClipboardData> {
+pub fn read() -> Result<ClipboardData> {
     if let Some((paths, cut)) = file_manager_files() {
         return Ok(ClipboardData::Files { paths, cut });
     }
@@ -201,22 +201,15 @@ fn save_png(image: &ImageData, path: &Path) -> Result<()> {
         .map_err(|e| Error::msg(format!("enregistrement de l'image : {e}")))
 }
 
-#[tauri::command]
-pub async fn clipboard_read() -> Result<ClipboardData> {
-    blocking(read).await
-}
-
 /// Copie des fichiers ou dossiers, à coller dans le gestionnaire de fichiers.
-#[tauri::command]
-pub async fn clipboard_copy_files(paths: Vec<String>) -> Result<()> {
+pub async fn copy_files(paths: Vec<String>) -> Result<()> {
     blocking(move || with(|c| c.set().file_list(&paths))).await
 }
 
 /// Copie le contenu d'une image (et non son chemin), à coller dans un navigateur, une
 /// messagerie, un éditeur d'images…
-#[tauri::command]
-pub async fn clipboard_copy_image(path: String, app: AppHandle) -> Result<()> {
-    let path = guard::check(&app, &path)?;
+pub async fn copy_image(core: &Core, path: &str) -> Result<()> {
+    let path = guard::check(core, path)?;
     blocking(move || {
         let rgba = image::open(&path)
             .map_err(|e| Error::msg(format!("lecture de l'image : {e}")))?
@@ -236,9 +229,8 @@ pub async fn clipboard_copy_image(path: String, app: AppHandle) -> Result<()> {
 /// Colle dans `dir` les fichiers copiés ou l'image du presse-papiers ; jamais par-dessus un
 /// fichier existant (« nom (2).ext »). Des fichiers coupés sont déplacés, puis le
 /// presse-papiers est vidé (comme dans le gestionnaire de fichiers). Renvoie les chemins créés.
-#[tauri::command]
-pub async fn clipboard_paste_into(dir: String, app: AppHandle) -> Result<Vec<String>> {
-    let dir = guard::check(&app, &dir)?;
+pub async fn paste_into(core: &Core, dir: &str) -> Result<Vec<String>> {
+    let dir = guard::check(core, dir)?;
     blocking(move || {
         let created = match read()? {
             ClipboardData::Files { paths, cut } => {

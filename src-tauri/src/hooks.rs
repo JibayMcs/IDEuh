@@ -12,9 +12,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
-use crate::core::{AsCore, CoreEvent};
+use crate::core::{Core, CoreEvent};
 
 pub const SOCKET_ENV: &str = "IDEUH_HOOK_SOCKET";
 /// Motifs de chemins (JSON, relatifs au dossier de la session) qu'un agent de l'orchestrateur
@@ -70,7 +69,9 @@ fn socket_path() -> PathBuf {
 
 /// Démarre l'écoute. Un échec n'empêche pas l'application de fonctionner :
 /// on perd seulement les indicateurs d'état.
-pub fn start(app: &AppHandle) -> Option<HookSocket> {
+///
+/// `mcp` répond aux appels d'outils du MCP, chacun sur son fil (mcp.rs).
+pub fn start(core: &Core, mcp: impl Fn(crate::mcp::Call, UnixStream) + Clone + Send + 'static) -> Option<HookSocket> {
     let path = socket_path();
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
@@ -80,7 +81,8 @@ pub fn start(app: &AppHandle) -> Option<HookSocket> {
             return None;
         }
     };
-    let app = app.clone();
+    let core = core.clone();
+    let answer = mcp;
     std::thread::Builder::new()
         .name("claude-hooks".into())
         .spawn(move || {
@@ -91,11 +93,11 @@ pub fn start(app: &AppHandle) -> Option<HookSocket> {
                     continue;
                 }
                 if let Ok(event) = serde_json::from_str::<HookEvent>(&line) {
-                    app.core().emit(CoreEvent::ClaudeHook(event));
+                    core.emit(CoreEvent::ClaudeHook(event));
                 } else if let Ok(McpRequest { mcp }) = serde_json::from_str(&line) {
                     // Appel d'outil du MCP (mcp.rs) : il peut attendre l'utilisateur.
-                    let app = app.clone();
-                    std::thread::spawn(move || crate::mcp::answer(&app, mcp, stream));
+                    let answer = answer.clone();
+                    std::thread::spawn(move || answer(mcp, stream));
                 }
             }
         })

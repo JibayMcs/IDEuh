@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use tauri::{AppHandle, State};
+use tauri::State;
 
 use crate::codex_sessions;
-use crate::core::{AsCore, Core};
+use crate::core::Core;
 use crate::error::Result;
 use crate::gates::GatesConfig;
 use crate::git::CommitFile;
@@ -37,11 +37,11 @@ pub async fn task_remove(root: String, id: String, force: bool, core: State<'_, 
 }
 
 #[tauri::command]
-pub async fn task_launch(root: String, id: String, app: AppHandle) -> Result<TaskLaunch> {
-    let (spec, codex) = tasks::task_launch(app.core(), &root, id).await?;
+pub async fn task_launch(root: String, id: String, core: State<'_, Core>) -> Result<TaskLaunch> {
+    let (spec, codex) = tasks::task_launch(&core, &root, id).await?;
     if let Some(session) = codex {
         let (id, known) = (session.session_id.clone(), session.known.clone());
-        codex_sessions::follow(&app, &id, Path::new(&spec.cwd), known, move |codex_id| {
+        codex_sessions::follow(&core, &id, Path::new(&spec.cwd), known, move |codex_id| {
             session.bind(codex_id)
         });
     }

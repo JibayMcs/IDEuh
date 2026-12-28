@@ -14,7 +14,6 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tauri::AppHandle;
 
 use crate::core::{AsCore, CoreEvent};
 
@@ -293,11 +292,6 @@ fn usage_of(r: &Value) -> crate::claude_cli::Usage {
     }
 }
 
-#[tauri::command]
-pub async fn codex_usage() -> crate::error::Result<crate::claude_cli::Usage> {
-    crate::error::blocking(usage).await
-}
-
 /// Suivi des sessions Codex lancées : conversation (ou session de tâche) → génération du suivi.
 static FOLLOWED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 
@@ -305,18 +299,18 @@ static FOLLOWED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::
 /// (`bind`, appelé avec l'identifiant de Codex quand il apparaît), puis émet son état comme les
 /// hooks de Claude (`claude:hook` : SessionStart, UserPromptSubmit, Stop). `known` : session
 /// déjà rattachée (reprise).
-pub fn follow(app: &AppHandle, id: &str, cwd: &Path, known: Option<String>, bind: impl Fn(&str) + Send + 'static) {
+pub fn follow(app: &impl AsCore, id: &str, cwd: &Path, known: Option<String>, bind: impl Fn(&str) + Send + 'static) {
     let generation = {
         let mut followed = FOLLOWED.lock().unwrap();
         let g = followed.get(id).copied().unwrap_or(0) + 1;
         followed.insert(id.to_string(), g);
         g
     };
-    let (app, id, cwd) = (app.clone(), id.to_string(), cwd.to_path_buf());
+    let (core, id, cwd) = (app.core().clone(), id.to_string(), cwd.to_path_buf());
     let launched = Utc::now() - chrono::Duration::seconds(5);
     std::thread::spawn(move || {
         let emit = |event: &str| {
-            app.core().emit(CoreEvent::ClaudeHook(crate::hooks::HookEvent {
+            core.emit(CoreEvent::ClaudeHook(crate::hooks::HookEvent {
                 session_id: id.clone(),
                 event: event.into(),
                 message: None,

@@ -50,8 +50,8 @@ const GATE_LINES: usize = 60;
 
 /// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
 /// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
-pub fn config_json(app: &impl AsCore, root: &Path) -> Option<String> {
-    let socket = app.core().hook_socket()?;
+pub fn config_json(core: &Core, root: &Path) -> Option<String> {
+    let socket = core.hook_socket()?;
     let exe = std::env::current_exe().ok()?;
     let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
     Some(config_of(&exe, root, &socket.0, libs))
@@ -74,8 +74,8 @@ pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<Str
 }
 
 /// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
-pub fn codex_config_args(app: &impl AsCore, root: &Path) -> Vec<String> {
-    config_json(app, root).map(|c| codex_args_of(&c)).unwrap_or_default()
+pub fn codex_config_args(core: &Core, root: &Path) -> Vec<String> {
+    config_json(core, root).map(|c| codex_args_of(&c)).unwrap_or_default()
 }
 
 pub(crate) fn codex_args_of(config: &str) -> Vec<String> {
@@ -771,8 +771,8 @@ pub struct Call {
 }
 
 /// Exécute l'appel et écrit la réponse sur le socket.
-pub fn answer(app: &impl AsCore, call: Call, mut stream: UnixStream) {
-    let reply = match call_tool(app.core(), &call) {
+pub fn answer(core: &Core, call: Call, mut stream: UnixStream) {
+    let reply = match call_tool(core, &call) {
         Ok(v) => json!({ "ok": v }),
         Err(e) => json!({ "error": e.to_string() }),
     };

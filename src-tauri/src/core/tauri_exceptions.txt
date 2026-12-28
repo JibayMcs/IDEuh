@@ -1,16 +1,6 @@
 browser.rs
-claude_cli.rs
-clipboard.rs
-codex_cli.rs
-codex_sessions.rs
-conversations.rs
 dap.rs
-handoff.rs
-hooks.rs
-local_store.rs
 lsp.rs
 plugins.rs
-pty.rs
 toolchain.rs
-turns.rs
 updater.rs

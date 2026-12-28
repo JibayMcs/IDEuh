@@ -98,7 +98,9 @@ pub fn run() {
         .setup(|app| {
             let core = adapter::init(app.handle());
             settings::start_watch(&core);
-            if let Some(socket) = hooks::start(app.handle()) {
+            let mcp_core = core.clone();
+            let mcp = move |call, stream| mcp::answer(&mcp_core, call, stream);
+            if let Some(socket) = hooks::start(&core, mcp) {
                 core.set_hook_socket(socket);
             }
             // Linux X11 : un clic active la fenêtre inactive (voir focus.rs).
@@ -145,24 +147,24 @@ pub fn run() {
             browser::web_bounds,
             browser::web_nav,
             browser::web_close,
-            // claude_cli
-            claude_cli::mcp_list,
-            claude_cli::claude_usage,
-            claude_cli::claude_custom_commands,
-            // clipboard
-            clipboard::clipboard_read,
-            clipboard::clipboard_copy_files,
-            clipboard::clipboard_copy_image,
-            clipboard::clipboard_paste_into,
-            // codex_sessions
-            codex_sessions::codex_usage,
-            // conversations
-            conversations::conversations_list,
-            conversations::conversation_tail,
-            conversations::conversation_create,
-            conversations::conversation_launch,
-            conversations::conversation_rename,
-            conversations::conversation_hide,
+            // commands::claude_cli
+            commands::claude_cli::mcp_list,
+            commands::claude_cli::claude_usage,
+            commands::claude_cli::claude_custom_commands,
+            // commands::clipboard
+            commands::clipboard::clipboard_read,
+            commands::clipboard::clipboard_copy_files,
+            commands::clipboard::clipboard_copy_image,
+            commands::clipboard::clipboard_paste_into,
+            // commands::codex_sessions
+            commands::codex_sessions::codex_usage,
+            // commands::conversations
+            commands::conversations::conversations_list,
+            commands::conversations::conversation_tail,
+            commands::conversations::conversation_create,
+            commands::conversations::conversation_launch,
+            commands::conversations::conversation_rename,
+            commands::conversations::conversation_hide,
             // dap
             dap::dap_start,
             dap::dap_connect,
@@ -228,10 +230,10 @@ pub fn run() {
             // git_rebase
             commands::git::git_rebase_interactive,
             commands::git::git_continue,
-            // handoff
-            handoff::claude_plugin_info,
-            handoff::claude_plugin_reveal,
-            handoff::handoff_paths_save,
+            // commands::handoff
+            commands::handoff::claude_plugin_info,
+            commands::handoff::claude_plugin_reveal,
+            commands::handoff::handoff_paths_save,
             // commands::index
             commands::index::index_status,
             commands::index::index_search,
@@ -253,8 +255,8 @@ pub fn run() {
             // commands::lease
             commands::lease::project_lease,
             commands::lease::project_lease_warning,
-            // local_store
-            local_store::local_store_save,
+            // commands::local_store
+            commands::local_store::local_store_save,
             // lsp
             lsp::lsp_start,
             lsp::lsp_send,
@@ -289,11 +291,11 @@ pub fn run() {
             commands::project::project_open,
             commands::project::recent_projects,
             commands::project::startup_project,
-            // pty
-            pty::pty_spawn,
-            pty::pty_write,
-            pty::pty_resize,
-            pty::pty_kill,
+            // commands::pty
+            commands::pty::pty_spawn,
+            commands::pty::pty_write,
+            commands::pty::pty_resize,
+            commands::pty::pty_kill,
             // repos
             commands::git::repo_list,
             // commands::resources
@@ -360,8 +362,8 @@ pub fn run() {
             toolchain::toolchain_location,
             toolchain::toolchain_install,
             toolchain::toolchain_uninstall,
-            // turns
-            turns::graph_stats_get,
+            // commands::turns
+            commands::turns::graph_stats_get,
             // updater
             updater::update_status,
             updater::update_check,

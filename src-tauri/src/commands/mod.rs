@@ -2,15 +2,22 @@
 //! Convention : `core/README.md`.
 
 pub mod alerts;
+pub mod claude_cli;
+pub mod clipboard;
+pub mod codex_sessions;
+pub mod conversations;
 pub mod fs;
 pub mod git;
+pub mod handoff;
 pub mod index;
 pub mod integration;
 pub mod lease;
+pub mod local_store;
 pub mod mcp;
 pub mod media;
 pub mod orchestrator;
 pub mod project;
+pub mod pty;
 pub mod resources;
 pub mod review;
 pub mod reviewer;
@@ -22,3 +29,4 @@ pub mod sysmon;
 pub mod tabs;
 pub mod tasks;
 pub mod templates;
+pub mod turns;
