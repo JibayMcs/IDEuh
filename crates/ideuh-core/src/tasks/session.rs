@@ -98,6 +98,8 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     )?;
     let mut env = super::worktree_env(root, &settings.tasks, &vars);
     env.extend(command.env);
+    // Session d'agent : dans son propre scope, comme un tour sans interface (voir pty.rs).
+    env.push((crate::platform::AGENT_SCOPE_VAR.into(), row.title.clone()));
     Ok(TaskLaunch {
         program: command.program,
         args: command.args,

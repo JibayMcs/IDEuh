@@ -511,7 +511,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let gate = Gate::new(&node.title, &command, "");
     let gate = Gate {
         timeout: SHELL_TIMEOUT.as_secs(),
-        ..gate
+        ..gate.bounded(ctx.settings.tasks.rust_builds)
     };
     // Inscrite comme une vérification : pause et annulation du graphe l'annulent et attendent
     // sa sortie réelle (voir `verification_keys`).

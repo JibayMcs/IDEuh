@@ -107,6 +107,20 @@ impl Gate {
         }
     }
 
+    /// Une gate qui compile du Rust prend une place de [`RUST_BUILD`], au plus `max` en même temps
+    /// sur la machine (0 : sans limite). Un projet qui déclare la capacité garde la sienne.
+    pub fn bounded(mut self, max: u32) -> Self {
+        let listed = self.resources.iter().any(|r| r == RUST_BUILD);
+        if max == 0 || !(listed || compiles_rust(&self.command)) {
+            return self;
+        }
+        if !listed {
+            self.resources.push(RUST_BUILD.into());
+        }
+        self.capacities.entry(RUST_BUILD.into()).or_insert(max as usize);
+        self
+    }
+
     /// Commande avec les variables du worktree remplacées (`{worktree}`, `{slug}`…).
     pub fn expanded(&self, vars: &crate::tasks::WorktreeVars) -> Self {
         Self {
@@ -115,6 +129,32 @@ impl Gate {
             ..self.clone()
         }
     }
+}
+
+/// Ressource de la machine que prennent les gates Rust (voir [`Gate::bounded`]). Une gate dont la
+/// commande cache la compilation (script npm…) peut la demander elle-même.
+pub const RUST_BUILD: &str = "rust-build";
+
+/// Sous-commandes de Cargo qui ne compilent pas.
+const LIGHT_CARGO: [&str; 9] = [
+    "fmt", "metadata", "tree", "clean", "update", "fetch", "audit", "deny", "machete",
+];
+
+/// La commande lance-t-elle une compilation Rust (`cargo`, `cross`) ?
+fn compiles_rust(command: &str) -> bool {
+    let mut words = command
+        .split(|c: char| c.is_whitespace() || ";&|()\"'`".contains(c))
+        .filter(|w| !w.is_empty());
+    while let Some(word) = words.next() {
+        let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        if matches!(program.trim_end_matches(".exe"), "cargo" | "cross") {
+            let sub = words.find(|w| !w.starts_with(['-', '+']));
+            if sub.is_some_and(|s| !LIGHT_CARGO.contains(&s)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1562,6 +1602,39 @@ mod tests {
     }
 
     /// Résultats enregistrés avant l'ajout de `cause` : la cause se déduit de `passed`.
+    #[test]
+    fn rust_gates_share_the_machine_build_slots() {
+        for heavy in [
+            "cargo test",
+            "cargo +nightly --locked clippy",
+            "cd x && ~/.cargo/bin/cargo build",
+            "cargo fmt --check && cargo check",
+            "sh -c 'cargo nextest run'",
+        ] {
+            assert!(compiles_rust(heavy), "{heavy}");
+        }
+        for light in [
+            "npm test",
+            "cargo fmt --all --check",
+            "cargo --version",
+            "echo cargos build",
+        ] {
+            assert!(!compiles_rust(light), "{light}");
+        }
+        let request = |g: Gate, max| g.bounded(max).request().resources;
+        let slot = |n| vec![(RUST_BUILD.to_string(), n)];
+        assert_eq!(request(Gate::new("t", "cargo test", ""), 2), slot(2));
+        assert_eq!(request(Gate::new("t", "cargo test", ""), 0), []);
+        assert_eq!(request(Gate::new("t", "npm test", ""), 2), []);
+        // Demandée par le projet : capacité du réglage, sauf si le projet la déclare.
+        let mut asked = Gate::new("t", "npm run check", "");
+        asked.resources = vec![RUST_BUILD.into()];
+        assert_eq!(request(asked.clone(), 2), slot(2));
+        asked.capacities.insert(RUST_BUILD.into(), 1);
+        assert_eq!(request(asked, 2), slot(1));
+        assert!(resources::valid_name(RUST_BUILD));
+    }
+
     #[test]
     fn old_results_derive_their_cause() {
         let old = |passed: bool| {

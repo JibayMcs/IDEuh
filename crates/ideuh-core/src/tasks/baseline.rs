@@ -48,7 +48,10 @@ pub(crate) fn run_gates(
     live: Option<&Path>,
     progress: impl FnMut(&str),
 ) -> Result<Vec<GateResult>> {
-    let expanded: Vec<Gate> = gates.iter().map(|g| g.expanded(vars)).collect();
+    let expanded: Vec<Gate> = gates
+        .iter()
+        .map(|g| g.expanded(vars).bounded(cfg.rust_builds))
+        .collect();
     let env = super::worktree_env(root, cfg, vars);
     let mut results = gates::run_all(cwd, &expanded, &env, cancel, live, progress)?;
     let wanted: Vec<&Gate> = gates
@@ -183,7 +186,10 @@ pub(crate) fn reference(
         super::prepare_dependencies(&dir, &wt, &sub);
         let vars = WorktreeVars::new(&cwd, "baseline", "baseline", &dir);
         super::ensure_prepared(&dir, &wt, &cwd, &vars, cfg)?;
-        let gates: Vec<Gate> = missing.iter().map(|g| g.expanded(&vars)).collect();
+        let gates: Vec<Gate> = missing
+            .iter()
+            .map(|g| g.expanded(&vars).bounded(cfg.rust_builds))
+            .collect();
         let env = super::worktree_env(root, cfg, &vars);
         gates::run_all(&cwd, &gates, &env, cancel, None, |_| {})
     })();

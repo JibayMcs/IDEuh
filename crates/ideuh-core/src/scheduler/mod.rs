@@ -867,7 +867,7 @@ pub(crate) fn stop_node(root: &Path, id: i64, node: &str) -> Result<bool> {
         return Ok(false);
     };
     runner.stopped.lock().unwrap().insert(node.to_string());
-    crate::platform::terminate(pid);
+    crate::platform::stop_agent(pid);
     Ok(true)
 }
 
@@ -917,7 +917,7 @@ pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
         return Ok(false);
     };
     runner.taken.lock().unwrap().insert(node.to_string());
-    crate::platform::terminate(pid);
+    crate::platform::stop_agent(pid);
     Ok(true)
 }
 
@@ -941,7 +941,7 @@ pub fn shutdown() {
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
         for pid in runner.pids.lock().unwrap().values() {
-            crate::platform::terminate(*pid);
+            crate::platform::stop_agent(*pid);
         }
     }
 }
@@ -1290,7 +1290,7 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>, wait
     runner.closing.store(true, Ordering::SeqCst);
     runner.cancelled.store(true, Ordering::SeqCst);
     for pid in runner.pids.lock().unwrap().values() {
-        crate::platform::terminate(*pid);
+        crate::platform::stop_agent(*pid);
     }
     // Vérifications en cours (gates des tâches et des nœuds de vérification) arrêtées aussi, et
     // attendues : sortie réelle.
@@ -1368,7 +1368,7 @@ fn cancel_waiting(root: &Path, id: i64, cleanup: bool, wait: Duration) -> Result
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
         for pid in runner.pids.lock().unwrap().values() {
-            crate::platform::terminate(*pid);
+            crate::platform::stop_agent(*pid);
         }
     }
     let db = open_db(root)?;
@@ -2993,6 +2993,119 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         what()
+    }
+
+    /// Un agent (assistant déclaré, sans modèle) qui dépasse sa limite de mémoire : son nœud échoue
+    /// avec la limite dans le message, celui d'à côté va au bout de son tour.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_out_of_memory_only_fails_its_node() {
+        use crate::orchestrator::PlannedTask;
+        if !crate::platform::scope_available(crate::platform::SYSTEMD_RUN, "60M") {
+            eprintln!("ignoré : systemd-run --user --scope indisponible sur ce système");
+            return;
+        }
+        let _registry = crate::assistants::registry_lock();
+        let root = std::env::temp_dir().join(format!("ideuh-oom-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        std::fs::write(root.join("README.md"), "x\n").unwrap();
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "-A"],
+            &["commit", "-qm", "init"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        // La consigne choisit le comportement : `tail` garde en mémoire une ligne sans fin.
+        let script = "case \"$0\" in *GOURMAND*) exec tail /dev/zero ;; *) echo x > sobre.txt; echo fini ;; esac";
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        settings.tasks.memory_max = "60M".into();
+        settings.assistants.escalation = false;
+        settings.assistants.custom = vec![crate::assistants::Declaration {
+            id: "essai-memoire".into(),
+            name: "Essai".into(),
+            binary: "/bin/sh".into(),
+            stream: "text".into(),
+            command: vec!["-c".into(), script.into(), "{prompt}".into()],
+            ..Default::default()
+        }];
+        let (core, _) = core_in(&root);
+        core.assistants.declare(&settings.assistants.custom);
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            parallelism: 2,
+            executor: crate::assistants::AssistantId::stored("essai-memoire").unwrap(),
+            autonomy: crate::tasks::Autonomy::Bypass,
+            ..Default::default()
+        };
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        for (i, (n, goal)) in [("gourmand", "GOURMAND"), ("sobre", "rien")].iter().enumerate() {
+            let task = PlannedTask {
+                id: n.to_string(),
+                title: n.to_string(),
+                goal: goal.to_string(),
+                kind: NodeKind::Agent,
+                repo: String::new(),
+                climb: None,
+                effort: None,
+                tier: None,
+                command: None,
+                depends: vec![],
+                paths: vec![format!("{n}.txt")],
+                locks: vec![],
+                acceptance: vec![],
+                checks: vec![],
+                read_only_paths: vec![],
+                risk: crate::orchestrator::Risk::Low,
+            };
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+                params![id, n, i as i64, serde_json::to_string(&task).unwrap()],
+            )
+            .unwrap();
+        }
+        let node = |n: &str| -> (NodeState, Option<String>) {
+            db.query_row(
+                "SELECT state, message FROM graph_nodes WHERE graph_id = ?1 AND node_id = ?2",
+                params![id, n],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        start(&core, &root, id, &settings).unwrap();
+        let t0 = Instant::now();
+        while (node("gourmand").0 != NodeState::Blocked || node("sobre").0 != NodeState::Merged)
+            && t0.elapsed() < Duration::from_secs(60)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let (state, message) = node("gourmand");
+        assert_eq!(state, NodeState::Blocked, "{message:?}");
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("tué faute de mémoire, limite 60M")),
+            "{message:?}"
+        );
+        assert_eq!(node("sobre").0, NodeState::Merged, "{:?}", node("sobre").1);
+        let _ = cancel(&root, id, false);
+        let t1 = Instant::now();
+        while has_activity(&root) && t1.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(db);
+        crate::test_util::remove_dir(root);
     }
 
     /// Même parcours sous Claude (modèle haiku, peu coûteux).

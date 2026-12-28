@@ -142,11 +142,13 @@ const HEADER: &str = "# Préparation des worktrees des tâches d'IDEuh (et du ru
 # Exemple d'isolation : [worktree.env] DB_DATABASE = \"app_wt_{slug}\"";
 
 /// Environnement d'un worktree : celui des tâches (cache de compilation…), ses variables et
-/// celles de `worktree.toml`.
+/// celles de `worktree.toml`, qui remplacent les précédentes. Le même pour l'agent, ses gates et
+/// `setup` : ils partagent ainsi leurs artefacts de compilation.
 pub fn worktree_env(root: &Path, cfg: &crate::settings::Tasks, vars: &WorktreeVars) -> Vec<(String, String)> {
-    let mut env = super::build_env(root, cfg);
+    let mut env = super::build_env(root, Path::new(&vars.worktree), cfg);
     env.extend(vars.env());
     if let Ok(Some(config)) = load(root) {
+        env.retain(|(k, _)| !config.env.contains_key(k));
         env.extend(config.env.iter().map(|(k, v)| (k.clone(), vars.expand(v))));
     }
     env
@@ -305,5 +307,31 @@ mod tests {
         assert!(env.iter().any(|(k, v)| k == "DB" && v == "app_t1"));
         assert!(env.iter().any(|(k, v)| k == "IDEUH_SLUG" && v == "t1"));
         crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn project_variables_replace_the_cargo_defaults() {
+        let root = std::env::temp_dir().join(format!("ideuh-env-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vars = WorktreeVars::new(&root, "t1", "id", &root);
+        let get = |k: &str| -> Vec<String> {
+            worktree_env(&root, &Default::default(), &vars)
+                .into_iter()
+                .filter(|(n, _)| n == k)
+                .map(|(_, v)| v)
+                .collect()
+        };
+        assert!(get("CARGO_INCREMENTAL").is_empty(), "pas un projet Cargo");
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        assert_eq!(get("CARGO_INCREMENTAL"), ["0"]);
+        assert_eq!(get("CARGO_BUILD_JOBS").len(), 1);
+        let config = WorktreeConfig {
+            env: BTreeMap::from([("CARGO_INCREMENTAL".into(), "1".into())]),
+            ..Default::default()
+        };
+        save(&root, &config).unwrap();
+        assert_eq!(get("CARGO_INCREMENTAL"), ["1"], "celle du projet, seule");
+        assert_eq!(get("CARGO_PROFILE_DEV_DEBUG"), ["0"]);
+        crate::test_util::remove_dir(root);
     }
 }
