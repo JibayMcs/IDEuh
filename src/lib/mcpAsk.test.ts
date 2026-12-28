@@ -12,6 +12,11 @@ describe("mcpAskDecision", () => {
     expect(mcpAskDecision(false, "merge")).toBe("ask");
   });
 
+  it("nettoyer le disque : validé sans demander en bypass, confirmé sinon", () => {
+    expect(mcpAskDecision(true, "cleanup")).toBe("auto");
+    expect(mcpAskDecision(false, "cleanup")).toBe("ask");
+  });
+
   it("une sorte future demande confirmation, bypass actif ou non", () => {
     const future = "delete" as McpAskKind;
     expect(mcpAskDecision(true, future)).toBe("ask");

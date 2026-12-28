@@ -14,6 +14,7 @@ mod contracts;
 pub mod conversations;
 pub mod core;
 pub mod dap;
+pub mod disk;
 pub mod dotnet;
 pub mod error;
 pub mod framed;

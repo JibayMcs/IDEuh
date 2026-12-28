@@ -201,10 +201,11 @@ type McpAsk = { id: number } & (
       executor: string;
     }
   | { kind: "merge"; cleanup: boolean; repo: string; branch: string; target: string }
+  | { kind: "cleanup"; project: string; count: number; size: string; items: string[] }
 );
 
 /**
- * Demandes de Claude par le MCP : lancer un graphe, fusionner le run. Confirmées dans une boîte,
+ * Demandes de Claude par le MCP : lancer un graphe, fusionner le run, nettoyer le disque. Confirmées dans une boîte,
  * sauf avec le bypass des permissions : validées tout de suite, avec une notification.
  */
 listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
@@ -232,6 +233,25 @@ listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
           },
         ));
       if (ok && auto) notify(t("orchestrator.mcp.autoRun", { id: p.graphId }), "info");
+      reply(ok);
+    } else if (p.kind === "cleanup") {
+      const ok =
+        auto ||
+        (await ask(
+          t("orchestrator.mcp.cleanupConfirm", {
+            project: p.project,
+            count: p.count,
+            size: p.size,
+            items: p.items.slice(0, 10).join("\n") + (p.items.length > 10 ? "\n…" : ""),
+          }),
+          {
+            title: t("orchestrator.mcp.title"),
+            okLabel: t("orchestrator.mcp.cleanup"),
+            cancelLabel: t("orchestrator.mcp.refuse"),
+            dismissible: false,
+          },
+        ));
+      if (ok && auto) notify(t("orchestrator.mcp.autoCleanup", { project: p.project }), "info");
       reply(ok);
     } else {
       if (!auto) {

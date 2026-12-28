@@ -139,7 +139,7 @@ fn open_runs(db: &Connection) -> Result<Vec<RunRow>> {
 }
 
 /// Worktree d'un run : `_run-N` pour le dépôt racine, `_run-<dépôt>-N` pour un dépôt imbriqué.
-fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
+pub(crate) fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
     let name = if repo.is_empty() {
         format!("{RUN_DIR}{number}")
     } else {

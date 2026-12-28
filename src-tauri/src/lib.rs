@@ -280,6 +280,9 @@ pub fn run() {
             commands::settings::settings_save,
             commands::settings::layout_load,
             commands::settings::layout_save,
+            // commands::disk
+            commands::disk::disk_overview,
+            commands::disk::disk_project,
             // commands::sysmon
             commands::sysmon::system_stats,
             commands::sysmon::perf_dump,

@@ -116,7 +116,7 @@ pub fn disk_usage(dir: &Path) -> u64 {
 }
 
 /// Un build tient le verrou de cargo sur un profil du dossier (`<profil>/.cargo-lock`).
-fn building(target: &Path) -> bool {
+pub(crate) fn building(target: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(target) else {
         return false;
     };
