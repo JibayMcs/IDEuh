@@ -116,7 +116,7 @@ pub fn run() {
             adapter::create_window(app.handle())?;
             updater::spawn_checks(app.handle());
             // Bail des projets : reprise d'un bail libéré par une autre instance (lease.rs).
-            lease::watch(app.handle().clone());
+            lease::watch(core.clone());
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
@@ -237,49 +237,49 @@ pub fn run() {
             commands::index::index_search,
             commands::index::index_definitions,
             commands::index::index_outline,
-            // integration
-            integration::task_enqueue,
-            integration::task_dequeue,
-            integration::run_status,
-            integration::run_list,
-            integration::run_mark_merged,
-            integration::run_files,
-            integration::run_merge,
-            integration::run_merge_blocker,
-            integration::run_abandon,
-            integration::run_resume,
-            integration::run_cancel,
-            integration::run_item_message,
-            // lease
-            lease::project_lease,
-            lease::project_lease_warning,
+            // commands::integration
+            commands::integration::task_enqueue,
+            commands::integration::task_dequeue,
+            commands::integration::run_status,
+            commands::integration::run_list,
+            commands::integration::run_mark_merged,
+            commands::integration::run_files,
+            commands::integration::run_merge,
+            commands::integration::run_merge_blocker,
+            commands::integration::run_abandon,
+            commands::integration::run_resume,
+            commands::integration::run_cancel,
+            commands::integration::run_item_message,
+            // commands::lease
+            commands::lease::project_lease,
+            commands::lease::project_lease_warning,
             // local_store
             local_store::local_store_save,
             // lsp
             lsp::lsp_start,
             lsp::lsp_send,
             lsp::lsp_stop,
-            // mcp
-            mcp::mcp_reply,
-            mcp::mcp_install,
-            // media
-            media::graph_media,
-            media::graph_media_seen,
-            media::graph_media_delete,
-            media::graph_media_scan,
-            // orchestrator::planner
-            orchestrator::planner::graph_plan,
-            orchestrator::planner::graph_replan,
-            orchestrator::planner::graph_plan_cancel,
-            // orchestrator::store
-            orchestrator::store::graph_list,
-            orchestrator::store::graph_get,
-            orchestrator::store::graph_set_config,
-            orchestrator::store::graph_delete,
-            orchestrator::store::graph_save,
-            orchestrator::store::graph_positions,
-            orchestrator::store::graph_rename,
-            orchestrator::store::graph_create,
+            // commands::mcp
+            commands::mcp::mcp_reply,
+            commands::mcp::mcp_install,
+            // commands::media
+            commands::media::graph_media,
+            commands::media::graph_media_seen,
+            commands::media::graph_media_delete,
+            commands::media::graph_media_scan,
+            // commands::orchestrator (planner)
+            commands::orchestrator::graph_plan,
+            commands::orchestrator::graph_replan,
+            commands::orchestrator::graph_plan_cancel,
+            // commands::orchestrator (store)
+            commands::orchestrator::graph_list,
+            commands::orchestrator::graph_get,
+            commands::orchestrator::graph_set_config,
+            commands::orchestrator::graph_delete,
+            commands::orchestrator::graph_save,
+            commands::orchestrator::graph_positions,
+            commands::orchestrator::graph_rename,
+            commands::orchestrator::graph_create,
             // plugins
             plugins::plugins_list,
             plugins::plugin_code,
@@ -296,32 +296,32 @@ pub fn run() {
             pty::pty_kill,
             // repos
             commands::git::repo_list,
-            // resources
-            resources::orphan_holds,
+            // commands::resources
+            commands::resources::orphan_holds,
             // commands::review
             commands::review::conversation_files,
             commands::review::conversation_baseline,
-            // reviewer
-            reviewer::task_review,
-            reviewer::task_review_cancel,
-            reviewer::task_review_details,
-            reviewer::task_review_message,
+            // commands::reviewer
+            commands::reviewer::task_review,
+            commands::reviewer::task_review_cancel,
+            commands::reviewer::task_review_details,
+            commands::reviewer::task_review_message,
             // commands::run
             commands::run::run_configs,
             commands::run::run_configs_save,
-            // scheduler
-            scheduler::graph_run,
-            scheduler::graph_pause,
-            scheduler::graph_cancel,
-            scheduler::graph_node_action,
-            scheduler::graph_node_log,
-            scheduler::graph_node_chat,
-            scheduler::graph_node_live,
-            scheduler::graph_node_takeover,
-            scheduler::graph_node_stop,
-            // scheduler::interact
-            scheduler::interact::graph_node_fix,
-            scheduler::interact::graph_node_instruct,
+            // commands::scheduler
+            commands::scheduler::graph_run,
+            commands::scheduler::graph_pause,
+            commands::scheduler::graph_cancel,
+            commands::scheduler::graph_node_action,
+            commands::scheduler::graph_node_log,
+            commands::scheduler::graph_node_chat,
+            commands::scheduler::graph_node_live,
+            commands::scheduler::graph_node_takeover,
+            commands::scheduler::graph_node_stop,
+            // commands::scheduler (interact)
+            commands::scheduler::graph_node_fix,
+            commands::scheduler::graph_node_instruct,
             // commands::search
             commands::search::search_text,
             commands::search::replace_text,
@@ -331,23 +331,23 @@ pub fn run() {
             commands::settings::settings_save,
             commands::settings::layout_load,
             commands::settings::layout_save,
-            // sysmon
-            sysmon::system_stats,
-            sysmon::perf_dump,
-            // tasks
-            tasks::task_list,
-            tasks::task_create,
-            tasks::task_files,
-            tasks::task_launch,
-            tasks::task_merge,
-            tasks::task_remove,
-            tasks::task_verify,
-            tasks::task_verify_cancel,
-            tasks::task_verification,
-            tasks::task_repair_message,
-            tasks::task_retry,
-            tasks::gates_config,
-            tasks::gates_edit,
+            // commands::sysmon
+            commands::sysmon::system_stats,
+            commands::sysmon::perf_dump,
+            // commands::tasks
+            commands::tasks::task_list,
+            commands::tasks::task_create,
+            commands::tasks::task_files,
+            commands::tasks::task_launch,
+            commands::tasks::task_merge,
+            commands::tasks::task_remove,
+            commands::tasks::task_verify,
+            commands::tasks::task_verify_cancel,
+            commands::tasks::task_verification,
+            commands::tasks::task_repair_message,
+            commands::tasks::task_retry,
+            commands::tasks::gates_config,
+            commands::tasks::gates_edit,
             // commands::templates
             commands::templates::template_list,
             commands::templates::template_save,

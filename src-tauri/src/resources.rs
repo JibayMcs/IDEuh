@@ -502,7 +502,6 @@ pub struct OrphanHold {
 static ORPHAN_HOLDS: std::sync::Mutex<Vec<OrphanHold>> = std::sync::Mutex::new(Vec::new());
 
 /// Scopes orphelins dont les ressources sont encore gardées (avis de l'interface).
-#[tauri::command]
 pub fn orphan_holds() -> Vec<OrphanHold> {
     ORPHAN_HOLDS.lock().unwrap().clone()
 }

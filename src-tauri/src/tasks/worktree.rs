@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use git2::{BranchType, Repository};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
 use super::*;
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
@@ -98,9 +98,8 @@ pub struct Created {
     pub notes: Vec<String>,
 }
 
-#[tauri::command]
-pub async fn task_create(root: String, task: NewTask, app: AppHandle) -> Result<Created> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_create(core: &Core, root: &str, task: NewTask) -> Result<Created> {
+    let root = guard::check(core, root)?;
     blocking(move || create(&root, task)).await
 }
 
@@ -328,9 +327,8 @@ pub(crate) fn commit_work(wt: &Path, msg: &str) -> Result<WorkCommit> {
 
 /// Fusionne la branche de la tâche dans la branche courante du projet (`--no-ff`, pour que
 /// l'historique garde la tâche groupée). Le travail non commité est d'abord commité.
-#[tauri::command]
-pub async fn task_merge(root: String, id: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_merge(core: &Core, root: &str, id: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || merge(&root, &id)).await
 }
 
@@ -353,9 +351,8 @@ pub fn merge(root: &Path, id: &str) -> Result<String> {
 
 /// Supprime la tâche : worktree et branche. Sans `force`, refuse s'il reste du travail non
 /// fusionné (commits ou modifications), pour ne rien perdre par erreur.
-#[tauri::command]
-pub async fn task_remove(root: String, id: String, force: bool, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_remove(core: &Core, root: &str, id: String, force: bool) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || remove(&root, &id, force)).await
 }
 

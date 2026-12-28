@@ -324,12 +324,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             crate::gates::live_phase(Some(&live), "queue");
             crate::integration::enqueue(&ctx.root, &task_id)?;
         }
-        if let Some(app) = &ctx.app {
-            crate::integration::spawn_worker(app.clone(), ctx.root.clone(), ctx.settings.clone());
-        } else {
-            // Sans interface (tests) : traitement direct.
-            crate::integration::process(&ctx.root, &ctx.settings, &Default::default(), &|| {})?;
-        }
+        crate::integration::spawn_worker(ctx.core.clone(), ctx.root.clone(), ctx.settings.clone());
         let outcome = loop {
             if ctx.runner.cancelled.load(Ordering::SeqCst) {
                 return Err(Error::msg("annulé"));

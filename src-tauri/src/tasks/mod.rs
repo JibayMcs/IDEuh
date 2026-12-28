@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use git2::{BranchType, Delta, DiffOptions, Oid, Repository};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::git::{ChangeKind, CommitFile};
 use crate::guard;
@@ -555,9 +555,8 @@ pub(crate) fn find(db: &Connection, id: &str) -> Result<TaskRow> {
 // Liste et état
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub async fn task_list(root: String, app: AppHandle) -> Result<Vec<TaskInfo>> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_list(core: &Core, root: &str) -> Result<Vec<TaskInfo>> {
+    let root = guard::check(core, root)?;
     blocking(move || list(&root)).await
 }
 
@@ -695,9 +694,8 @@ fn task_info(
 
 /// Fichiers modifiés par la tâche depuis sa base : commits de la branche et travail en
 /// cours (non commité, nouveaux fichiers compris).
-#[tauri::command]
-pub async fn task_files(root: String, id: String, app: AppHandle) -> Result<Vec<CommitFile>> {
-    let root = guard::check(&app, &root)?;
+pub async fn task_files(core: &Core, root: &str, id: String) -> Result<Vec<CommitFile>> {
+    let root = guard::check(core, root)?;
     blocking(move || files(&root, &id)).await
 }
 

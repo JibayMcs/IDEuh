@@ -1,0 +1,72 @@
+use tauri::State;
+
+use crate::core::Core;
+use crate::error::Result;
+use crate::git::CommitFile;
+use crate::integration::{self, MergeOutcome, RunInfo};
+
+#[tauri::command]
+pub async fn task_enqueue(root: String, id: String, core: State<'_, Core>) -> Result<()> {
+    integration::task_enqueue(&core, &root, id).await
+}
+
+#[tauri::command]
+pub async fn run_resume(root: String, core: State<'_, Core>) -> Result<()> {
+    integration::run_resume(&core, &root).await
+}
+
+#[tauri::command]
+pub fn run_cancel(root: String, core: State<'_, Core>) -> Result<()> {
+    integration::run_cancel(&core, &root)
+}
+
+#[tauri::command]
+pub async fn task_dequeue(root: String, id: String, core: State<'_, Core>) -> Result<()> {
+    integration::task_dequeue(&core, &root, id).await
+}
+
+#[tauri::command]
+pub async fn run_status(root: String, repo: Option<String>, core: State<'_, Core>) -> Result<Option<RunInfo>> {
+    integration::run_status(&core, &root, repo).await
+}
+
+#[tauri::command]
+pub async fn run_list(root: String, core: State<'_, Core>) -> Result<Vec<RunInfo>> {
+    integration::run_list(&core, &root).await
+}
+
+#[tauri::command]
+pub async fn run_files(root: String, repo: Option<String>, core: State<'_, Core>) -> Result<Vec<CommitFile>> {
+    integration::run_files(&core, &root, repo).await
+}
+
+#[tauri::command]
+pub async fn run_merge_blocker(root: String, repo: Option<String>, core: State<'_, Core>) -> Result<Option<String>> {
+    integration::run_merge_blocker(&core, &root, repo).await
+}
+
+#[tauri::command]
+pub async fn run_merge(
+    root: String,
+    repo: Option<String>,
+    cleanup: bool,
+    stash: Option<bool>,
+    core: State<'_, Core>,
+) -> Result<MergeOutcome> {
+    integration::run_merge(&core, &root, repo, cleanup, stash).await
+}
+
+#[tauri::command]
+pub async fn run_mark_merged(root: String, repo: Option<String>, core: State<'_, Core>) -> Result<()> {
+    integration::run_mark_merged(&core, &root, repo).await
+}
+
+#[tauri::command]
+pub async fn run_abandon(root: String, repo: Option<String>, core: State<'_, Core>) -> Result<()> {
+    integration::run_abandon(&core, &root, repo).await
+}
+
+#[tauri::command]
+pub async fn run_item_message(root: String, id: String, core: State<'_, Core>) -> Result<String> {
+    integration::run_item_message(&core, &root, id).await
+}

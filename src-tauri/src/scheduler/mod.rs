@@ -16,14 +16,13 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
 
 use crate::alerts::AlertKind;
-use crate::core::ProjectEvent;
+use crate::core::{Core, ProjectEvent};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, NodeState, load_graph, validate};
-use crate::settings::{Settings, SettingsState};
+use crate::settings::Settings;
 use crate::tasks::{open_db, sql};
 
 /// Nombre de nœuds touchés par le même échec d'environnement qui met le graphe en pause.
@@ -145,14 +144,14 @@ pub(crate) fn set_state(
 }
 
 /// Prévient l'interface qu'un graphe a changé (elle le recharge).
-pub(crate) fn emit_changed(app: &AppHandle, root: &Path, id: i64) {
-    crate::tabs::emit_project(app, root, ProjectEvent::GraphChanged { graph_id: id });
+pub(crate) fn emit_changed(core: &Core, root: &Path, id: i64) {
+    crate::tabs::emit_project(core, root, ProjectEvent::GraphChanged { graph_id: id });
 }
 
 /// Contexte d'un graphe en exécution.
 #[derive(Clone)]
 struct Ctx {
-    app: Option<AppHandle>,
+    core: Core,
     root: PathBuf,
     graph: i64,
     settings: Settings,
@@ -165,10 +164,8 @@ impl Ctx {
     }
 
     fn changed(&self) {
-        if let Some(app) = &self.app {
-            crate::tabs::emit_project(app, &self.root, ProjectEvent::GraphChanged { graph_id: self.graph });
-            crate::tabs::emit_project(app, &self.root, ProjectEvent::TasksQueue);
-        }
+        emit_changed(&self.core, &self.root, self.graph);
+        crate::tabs::emit_project(&self.core, &self.root, ProjectEvent::TasksQueue);
     }
 
     /// Médias ajoutés par l'agent d'un nœud : l'interface les liste ; alerte de bureau si la
@@ -176,8 +173,11 @@ impl Ctx {
     fn media_added(&self, node: &str, names: &[String]) {
         static LAST: std::sync::LazyLock<Mutex<HashMap<(i64, String), Instant>>> =
             std::sync::LazyLock::new(Default::default);
-        let Some(app) = &self.app else { return };
-        crate::tabs::emit_project(app, &self.root, ProjectEvent::GraphMedia { graph_id: self.graph });
+        crate::tabs::emit_project(
+            &self.core,
+            &self.root,
+            ProjectEvent::GraphMedia { graph_id: self.graph },
+        );
         let key = (self.graph, node.to_string());
         let mut last = LAST.lock().unwrap();
         if last.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
@@ -190,7 +190,7 @@ impl Ctx {
             .and_then(|g| g.nodes.into_iter().find(|n| n.id == node).map(|n| n.title.clone()))
             .unwrap_or_else(|| node.to_string());
         crate::alerts::alert(
-            app,
+            &self.core,
             AlertKind::Action,
             &format!("IDEuh : média de « {title} »"),
             &names.join(", "),
@@ -198,17 +198,15 @@ impl Ctx {
     }
 
     fn activity(&self, node: &str, text: String) {
-        if let Some(app) = &self.app {
-            crate::tabs::emit_project(
-                app,
-                &self.root,
-                ProjectEvent::GraphActivity {
-                    graph_id: self.graph,
-                    node_id: node.to_string(),
-                    text,
-                },
-            );
-        }
+        crate::tabs::emit_project(
+            &self.core,
+            &self.root,
+            ProjectEvent::GraphActivity {
+                graph_id: self.graph,
+                node_id: node.to_string(),
+                text,
+            },
+        );
     }
 
     fn set(&self, node: &str, state: NodeState, message: Option<&str>) -> Result<()> {
@@ -222,9 +220,7 @@ impl Ctx {
     }
 
     fn alert(&self, kind: AlertKind, title: &str, body: &str) {
-        if let Some(app) = &self.app {
-            crate::alerts::alert(app, kind, title, body);
-        }
+        crate::alerts::alert(&self.core, kind, title, body);
     }
 
     /// Nœud arrêté en attente de l'utilisateur (décision, validation, ou échec) : alerte.
@@ -531,7 +527,7 @@ mod stall;
 use nodes::{node_of, run_node};
 
 pub use agent::cleanup_logs;
-pub(crate) use agent::node_log;
+pub(crate) use agent::{ChatEntry, LogEntry, node_log};
 pub(crate) use agent::{logs_dir as logs_path, tool_output as tool_output_text};
 pub(crate) use interact::{FixRequest, fix, instruct};
 
@@ -566,7 +562,7 @@ fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)
 }
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
-pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
+pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<()> {
     let _lease = crate::lease::ensure(root)?;
     // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
     // avant que des agents n'y travaillent.
@@ -580,14 +576,12 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     let graph = load_graph(&db, id)?;
     if let Some(warning) = report.warning() {
         log_event(&db, id, None, "warning", &warning)?;
-        if let Some(app) = &app {
-            crate::alerts::alert(
-                app,
-                AlertKind::Action,
-                &format!("IDEuh : migration vers .ideuh/ ({})", graph.title),
-                &warning,
-            );
-        }
+        crate::alerts::alert(
+            core,
+            AlertKind::Action,
+            &format!("IDEuh : migration vers .ideuh/ ({})", graph.title),
+            &warning,
+        );
     }
     if matches!(
         graph.status,
@@ -624,14 +618,12 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
     // Avertissements (Node, watches inotify) : signalés, sans bloquer le lancement.
     for warning in preflight::warnings(root, &graph) {
         log_event(&db, id, None, "warning", &warning)?;
-        if let Some(app) = &app {
-            crate::alerts::alert(
-                app,
-                AlertKind::Action,
-                &format!("IDEuh : environnement ({})", graph.title),
-                &warning,
-            );
-        }
+        crate::alerts::alert(
+            core,
+            AlertKind::Action,
+            &format!("IDEuh : environnement ({})", graph.title),
+            &warning,
+        );
     }
     // Branche d'intégration de chaque dépôt du graphe : les tâches partent de son état (et donc
     // du travail de leurs dépendances).
@@ -667,7 +659,7 @@ pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) 
         return Ok(());
     }
     let ctx = Ctx {
-        app,
+        core: core.clone(),
         root: root.to_path_buf(),
         graph: id,
         settings: settings.clone(),
@@ -868,12 +860,11 @@ pub(crate) fn stop_node(root: &Path, id: i64, node: &str) -> Result<bool> {
     Ok(true)
 }
 
-#[tauri::command]
-pub async fn graph_node_stop(root: String, id: i64, node: String, app: AppHandle) -> Result<bool> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_node_stop(core: &Core, root: &str, id: i64, node: String) -> Result<bool> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     let stopped = blocking(move || stop_node(&root, id, &node)).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(stopped)
 }
 
@@ -919,12 +910,11 @@ pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
     Ok(true)
 }
 
-#[tauri::command]
-pub async fn graph_node_takeover(root: String, id: i64, node: String, app: AppHandle) -> Result<bool> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_node_takeover(core: &Core, root: &str, id: i64, node: String) -> Result<bool> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     let stopped = blocking(move || take_over(&root, id, &node)).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(stopped)
 }
 
@@ -947,9 +937,8 @@ pub fn shutdown() {
 
 /// Fin du journal des vérifications d'un nœud (src/components/graph/NodeChecks.tsx) : étapes,
 /// gates et leur sortie, écrit au fil de l'eau (voir `gates::live_mark`).
-#[tauri::command]
-pub async fn graph_node_live(root: String, id: i64, node: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_node_live(core: &Core, root: &str, id: i64, node: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         use rusqlite::OptionalExtension;
         let task: Option<String> = crate::tasks::open_db(&root)?
@@ -993,21 +982,19 @@ fn live_tail(path: &Path) -> String {
 const CHAT_LIMIT: usize = 600;
 
 /// Conversation de l'agent d'un nœud (messages, outils et leurs résultats).
-#[tauri::command]
 pub async fn graph_node_chat(
-    root: String,
+    core: &Core,
+    root: &str,
     id: i64,
     node: String,
     since: Option<usize>,
-    app: AppHandle,
 ) -> Result<Vec<agent::ChatEntry>> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
 }
 
-#[tauri::command]
-pub async fn graph_node_log(root: String, id: i64, node: String, app: AppHandle) -> Result<Vec<agent::LogEntry>> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<agent::LogEntry>> {
+    let root = guard::check(core, root)?;
     blocking(move || agent::node_log(&root, id, &node, 300)).await
 }
 
@@ -1133,14 +1120,13 @@ pub(crate) fn recover_held(root: &Path) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn graph_run(root: String, id: i64, app: AppHandle, settings: State<'_, SettingsState>) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_run(core: &Core, root: &str, id: i64) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
-    let settings = settings.get();
-    let a = app.clone();
-    blocking(move || start(Some(a), &root, id, &settings)).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    let settings = core.settings.get();
+    let c = core.clone();
+    blocking(move || start(&c, &root, id, &settings)).await?;
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(())
 }
 
@@ -1347,12 +1333,11 @@ fn paused_message(root: &Path, id: i64) -> &'static str {
     }
 }
 
-#[tauri::command]
-pub async fn graph_pause(root: String, id: i64, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_pause(core: &Core, root: &str, id: i64) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     blocking(move || pause(&root, id)).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(())
 }
 
@@ -1409,12 +1394,11 @@ fn cancel_waiting(root: &Path, id: i64, cleanup: bool, wait: Duration) -> Result
     Ok(stopped)
 }
 
-#[tauri::command]
-pub async fn graph_cancel(root: String, id: i64, cleanup: Option<bool>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_cancel(core: &Core, root: &str, id: i64, cleanup: Option<bool>) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     blocking(move || cancel(&root, id, cleanup.unwrap_or(false))).await?;
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(())
 }
 
@@ -1606,7 +1590,7 @@ pub(crate) fn end_integration(
 /// Suit l'intégration d'un nœud validé à la main jusqu'à son terme, même graphe en pause : le
 /// nœud passe `merged`, ou `blocked` (message de la file) si la fusion ou les vérifications
 /// échouent. S'arrête si le nœud n'est plus `integrating` (décision de l'utilisateur, reprise).
-fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
+fn follow_integration(core: Core, root: PathBuf, id: i64, node: String) {
     std::thread::spawn(move || {
         use crate::integration::ItemStatus;
         let end = |state: NodeState, message: Option<String>| end_integration(&root, id, &node, state, message);
@@ -1643,35 +1627,36 @@ fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
         if let Err(e) = run() {
             eprintln!("[ideuh] suivi de l'intégration du nœud {node} : {e}");
         }
-        emit_changed(&app, &root, id);
+        emit_changed(&core, &root, id);
     });
 }
 
 /// Lance la file d'intégration après un « done » mis en file, et suit le nœud jusqu'au bout.
-pub(crate) fn start_integration(app: &AppHandle, root: &Path, id: i64, node: &str) {
-    let settings = app.state::<SettingsState>().get();
-    crate::integration::spawn_worker(app.clone(), root.to_path_buf(), settings);
-    follow_integration(app.clone(), root.to_path_buf(), id, node.to_string());
+pub(crate) fn start_integration(core: &Core, root: &Path, id: i64, node: &str) {
+    let settings = core.settings.get();
+    crate::integration::spawn_worker(core.clone(), root.to_path_buf(), settings);
+    follow_integration(core.clone(), root.to_path_buf(), id, node.to_string());
 }
 
-#[tauri::command]
-pub async fn graph_node_action(root: String, id: i64, node: String, action: NodeAction, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_node_action(core: &Core, root: &str, id: i64, node: String, action: NodeAction) -> Result<()> {
+    let root = guard::check(core, root)?;
     let target = root.clone();
     let r = root.clone();
     let name = node.clone();
     let queued = blocking(move || node_action(&r, id, &node, action)).await?;
     if queued {
-        start_integration(&app, &root, id, &name);
+        start_integration(core, &root, id, &name);
     }
-    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
+    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::testing::core_in;
     use crate::orchestrator::{Lock, PlannedTask, Risk};
+    use crate::platform::{Canonicalize, Slash};
 
     fn node(id: &str, locks: &[(&str, LockMode)]) -> GraphNode {
         GraphNode {
@@ -1765,7 +1750,7 @@ mod tests {
             assert!(e.contains("autre instance"), "{e}");
         };
         let request: FixRequest = serde_json::from_str("{}").unwrap();
-        refused(start(None, &root, id, &Settings::default()));
+        refused(start(&core_in(&root).0, &root, id, &Settings::default()));
         refused(pause(&root, id).map(drop));
         refused(cancel(&root, id, true).map(drop));
         refused(node_action(&root, id, "t1", NodeAction::Skip).map(drop));
@@ -1808,7 +1793,9 @@ mod tests {
         let id = crate::orchestrator::create_graph(&root, "g", "", &[]).unwrap().graph.id;
         let db = open_db(&root).unwrap();
         set_status(&db, id, GraphStatus::Done, None).unwrap();
-        let err = start(None, &root, id, &Settings::default()).unwrap_err().to_string();
+        let err = start(&core_in(&root).0, &root, id, &Settings::default())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("terminé"), "{err}");
         let warning: String = db
             .query_row(
@@ -1985,7 +1972,7 @@ mod tests {
             )
             .unwrap();
         }
-        start(None, &root, id, &Settings::default()).unwrap();
+        start(&core_in(&root).0, &root, id, &Settings::default()).unwrap();
         let state = |node: &str| -> (String, Option<String>) {
             open_db(&root)
                 .unwrap()
@@ -2129,6 +2116,170 @@ mod tests {
         crate::test_util::remove_dir(root);
     }
 
+    /// Projet Git temporaire ouvert dans un onglet d'un contexte sans Tauri, et son graphe. Les
+    /// dossiers du contexte sont à part : le dépôt ne contient que le projet.
+    fn project_with_core(
+        tag: &str,
+        nodes: &[PlannedTask],
+    ) -> (PathBuf, i64, crate::core::Core, Arc<crate::core::testing::Recorder>) {
+        let base = std::env::temp_dir().join(format!("ideuh-core-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("projet")).unwrap();
+        let root = base.join("projet").canonical().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            crate::git_cli::git(&root, args, crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        }
+        let planned = crate::orchestrator::create_graph(&root, "g", "", nodes).unwrap();
+        assert!(planned.errors.is_empty(), "{:?}", planned.errors);
+        let config = crate::orchestrator::GraphConfig {
+            // Ni lecture de quota ni bac à sable : le test ne dépend pas de la machine.
+            pause_at: 0,
+            autonomy: crate::tasks::Autonomy::Bypass,
+            ..Default::default()
+        };
+        crate::orchestrator::store::set_config(&root, planned.graph.id, &config).unwrap();
+        let (core, recorder) = core_in(&base);
+        crate::tabs::open_folder(&core, Some(&root)).unwrap();
+        (root, planned.graph.id, core, recorder)
+    }
+
+    fn small_node(id: &str, kind: NodeKind, command: Option<&str>, deps: &[&str]) -> PlannedTask {
+        PlannedTask {
+            title: format!("Nœud {id}"),
+            goal: "Écrire un fichier".into(),
+            kind,
+            command: command.map(String::from),
+            depends: deps.iter().map(|d| d.to_string()).collect(),
+            ..node(id, &[]).task
+        }
+    }
+
+    fn graph_events(recorder: &crate::core::testing::Recorder, root: &Path) -> Vec<&'static str> {
+        let events = recorder.take_events().into_iter();
+        events
+            .filter(|e| matches!(e.scope(), crate::core::Scope::Project(r) if r == root))
+            .map(|e| e.name())
+            .collect()
+    }
+
+    /// Un petit graphe, lancé comme le fait l'interface, va jusqu'au bout avec un contexte sans
+    /// Tauri : commandes commitées sur la branche d'intégration, graphe terminé, interface prévenue.
+    #[test]
+    fn small_graph_runs_end_to_end_without_tauri() {
+        use crate::core::executor::block_on;
+        let nodes = [
+            small_node("gen", NodeKind::Shell, Some("echo produit > gen.txt"), &[]),
+            small_node("suite", NodeKind::Shell, Some("cat gen.txt > suite.txt"), &["gen"]),
+        ];
+        let (root, id, core, recorder) = project_with_core("shell", &nodes);
+        recorder.take_events();
+        // Un projet qui n'est ouvert dans aucun onglet reste refusé.
+        let elsewhere = std::env::temp_dir().slash();
+        assert!(block_on(graph_run(&core, &elsewhere, id)).is_err());
+
+        block_on(graph_run(&core, &root.slash(), id)).unwrap();
+        let graph = || load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert!(
+            wait_until(|| graph().status == GraphStatus::Done && existing_runner(&root, id).is_none()),
+            "{:?} {:?}",
+            graph().status,
+            graph_message(&root, id)
+        );
+        assert!(graph().nodes.iter().all(|n| n.state == NodeState::Merged));
+        let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("suite.txt")).unwrap().trim(),
+            "produit"
+        );
+        let seen = graph_events(&recorder, &root);
+        assert!(
+            seen.contains(&"graph:changed") && seen.contains(&"tasks:queue"),
+            "{seen:?}"
+        );
+        // Graphe terminé : alerte de bureau, par l'interface qui héberge le cœur.
+        assert!(recorder.take_calls().iter().any(|c| c.starts_with("notify ")));
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Un nœud d'agent passe par la file d'intégration en tâche de fond (`spawn_worker`), sans
+    /// Tauri. Un script tient lieu de `claude`.
+    #[cfg(unix)]
+    #[test]
+    fn agent_node_goes_through_the_queue_without_tauri() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, id, core, recorder) = project_with_core("agent", &[small_node("a", NodeKind::Agent, None, &[])]);
+        let claude = root.parent().unwrap().join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\necho travail > agent.txt\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"fait\"}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = Settings::default();
+        settings.claude.binary = claude.slash();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        recorder.take_events();
+
+        start(&core, &root, id, &settings).unwrap();
+        assert!(
+            wait_until(|| matches!(node_row(&root, id, "a").0.as_str(), "merged" | "blocked" | "failed")),
+            "{:?}",
+            node_row(&root, id, "a")
+        );
+        assert_eq!(node_row(&root, id, "a"), ("merged".into(), None));
+        let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("agent.txt")).unwrap().trim(),
+            "travail"
+        );
+        // La file s'arrête d'elle-même une fois vide.
+        assert!(wait_until(|| !crate::integration::is_processing(&root)));
+        assert!(wait_until(|| existing_runner(&root, id).is_none()));
+        assert!(graph_events(&recorder, &root).contains(&"tasks:queue"));
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Travail validé à la main, graphe à l'arrêt : la file et le suivi du nœud tournent avec un
+    /// contexte sans Tauri.
+    #[test]
+    fn done_runs_the_queue_without_tauri() {
+        let (root, id, task_id) = done_fixture("core");
+        let root = root.canonical().unwrap();
+        let task = crate::tasks::list(&root).unwrap().remove(0);
+        std::fs::write(Path::new(&task.worktree).join("new.txt"), "travail").unwrap();
+        let base = std::env::temp_dir().join(format!("ideuh-core-done-{}", uuid::Uuid::new_v4()));
+        let (core, recorder) = core_in(&base);
+        crate::tabs::open_folder(&core, Some(&root)).unwrap();
+        recorder.take_events();
+
+        let shown = root.slash();
+        let done = graph_node_action(&core, &shown, id, "a".into(), NodeAction::Done);
+        crate::core::executor::block_on(done).unwrap();
+        assert!(
+            wait_until(|| node_row(&root, id, "a").0 != "integrating"),
+            "{:?}",
+            node_row(&root, id, "a")
+        );
+        assert_eq!(node_row(&root, id, "a").0, "merged");
+        assert_eq!(
+            crate::integration::item_status(&root, &task_id).unwrap(),
+            Some(crate::integration::ItemStatus::Integrated)
+        );
+        assert!(wait_until(|| !crate::integration::is_processing(&root)));
+        let seen = graph_events(&recorder, &root);
+        assert!(
+            seen.contains(&"graph:changed") && seen.contains(&"tasks:queue"),
+            "{seen:?}"
+        );
+        crate::test_util::remove_dir(root);
+        crate::test_util::remove_dir(base);
+    }
+
     #[test]
     fn escalated_node_refuses_verdicts() {
         let (root, id, _) = done_fixture("relay");
@@ -2176,7 +2327,7 @@ mod tests {
             .unwrap();
         }
         let ctx = Ctx {
-            app: None,
+            core: core_in(&root).0,
             root: root.clone(),
             graph: id,
             settings: Settings::default(),
@@ -2615,7 +2766,7 @@ mod tests {
         set_status(&db, id, GraphStatus::Running, None).unwrap();
         let key = vec![crate::tasks::verify::node_gate_key(id, &nid)];
         let ctx = Ctx {
-            app: None,
+            core: core_in(&root).0,
             root: root.clone(),
             graph: id,
             settings: Settings::default(),
@@ -2665,7 +2816,7 @@ mod tests {
         let db = open_db(&root).unwrap();
         set_status(&db, id, GraphStatus::Running, None).unwrap();
         let ctx = Ctx {
-            app: None,
+            core: core_in(&root).0,
             root: root.clone(),
             graph: id,
             settings: Settings::default(),
@@ -2802,7 +2953,7 @@ mod tests {
         set_status(&db, id, GraphStatus::Paused, Some(PAUSED)).unwrap();
         let mut settings = Settings::default();
         settings.tasks.review = crate::settings::ReviewMode::Off;
-        let _ = start(None, &root, id, &settings);
+        let _ = start(&core_in(&root).0, &root, id, &settings);
         let stopped = wait_until(|| !active());
         let _ = cancel(&root, id, false);
         let _ = child.kill();
@@ -2892,7 +3043,7 @@ mod tests {
                 .map(|r| r.unwrap())
                 .collect()
         };
-        start(None, &root, id, &settings).unwrap();
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
         let t0 = Instant::now();
         while existing_runner(&root, id).is_none_or(|r| r.pids.lock().unwrap().len() < 3)
             && t0.elapsed() < Duration::from_secs(120)
@@ -2925,7 +3076,7 @@ mod tests {
         assert!(pids.iter().all(|p| !alive(p)), "agents encore en vie");
         assert!(states().iter().all(|(_, s)| *s == NodeState::Ready), "{:?}", states());
         assert!(stopped_in < Duration::from_secs(20), "{stopped_in:?}");
-        start(None, &root, id, &settings).unwrap();
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
         let t2 = Instant::now();
         while !states().iter().all(|(_, s)| *s == NodeState::Merged) && t2.elapsed() < Duration::from_secs(600) {
             std::thread::sleep(Duration::from_millis(500));
@@ -3038,7 +3189,7 @@ mod tests {
                 .map(|r| r.unwrap())
                 .collect()
         };
-        start(None, &root, id, &settings).unwrap();
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
         let t0 = Instant::now();
         while states().iter().filter(|(_, s)| *s == NodeState::Merged).count() < 2
             && t0.elapsed() < Duration::from_secs(600)
@@ -3064,7 +3215,7 @@ mod tests {
         let verified = verifications();
         let queued = before.iter().filter(|(_, s)| *s == NodeState::Ready).count();
         eprintln!("après réouverture : {before:?} / tours {turns_before:?}");
-        start(None, &root, id, &settings).unwrap();
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
         let t2 = Instant::now();
         while !states().iter().all(|(_, s)| *s == NodeState::Merged) && t2.elapsed() < Duration::from_secs(600) {
             std::thread::sleep(Duration::from_millis(500));
@@ -3159,7 +3310,7 @@ mod tests {
         }
         let mut settings = Settings::default();
         settings.tasks.review = crate::settings::ReviewMode::Off;
-        start(None, &root, id, &settings).unwrap();
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
         let state = |node: &str| -> (NodeState, Option<String>) {
             open_db(&root)
                 .unwrap()

@@ -14,9 +14,8 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::Digest;
-use tauri::AppHandle;
 
-use crate::core::ProjectEvent;
+use crate::core::{Core, ProjectEvent, executor};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
@@ -338,9 +337,8 @@ pub fn scan(root: &Path, graph: i64) -> Result<usize> {
     Ok(added)
 }
 
-#[tauri::command]
-pub async fn graph_media_scan(root: String, id: i64, app: AppHandle) -> Result<usize> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_media_scan(core: &Core, root: &str, id: i64) -> Result<usize> {
+    let root = guard::check(core, root)?;
     blocking(move || scan(&root, id)).await
 }
 
@@ -482,7 +480,7 @@ static THUMBS_RUNNING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default
 
 /// Génère en tâche de fond les miniatures manquantes, par petits lots hors du fil principal, et
 /// prévient l'interface (« graph:media ») après chaque lot : elle relit la liste.
-fn spawn_thumbs(app: AppHandle, root: PathBuf, graph: i64, missing: Vec<PathBuf>) {
+fn spawn_thumbs(core: Core, root: PathBuf, graph: i64, missing: Vec<PathBuf>) {
     let todo: Vec<PathBuf> = {
         let mut running = THUMBS_RUNNING.lock().unwrap();
         missing.into_iter().filter(|p| running.insert(p.clone())).collect()
@@ -490,10 +488,10 @@ fn spawn_thumbs(app: AppHandle, root: PathBuf, graph: i64, missing: Vec<PathBuf>
     if todo.is_empty() {
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    executor::spawn(async move {
         for batch in todo.chunks(THUMB_BATCH) {
             let paths = batch.to_vec();
-            let made = tauri::async_runtime::spawn_blocking({
+            let made = executor::spawn_blocking({
                 let paths = paths.clone();
                 move || paths.iter().filter(|p| thumb_for(p).is_some()).count()
             })
@@ -506,7 +504,7 @@ fn spawn_thumbs(app: AppHandle, root: PathBuf, graph: i64, missing: Vec<PathBuf>
                 }
             }
             if made > 0 {
-                crate::tabs::emit_project(&app, &root, ProjectEvent::GraphMedia { graph_id: graph });
+                crate::tabs::emit_project(&core, &root, ProjectEvent::GraphMedia { graph_id: graph });
             }
         }
     });
@@ -571,9 +569,8 @@ pub fn delete(root: &Path, graph: i64, node: Option<&str>, ids: &[i64]) -> Resul
     Ok(items.len())
 }
 
-#[tauri::command]
-pub async fn graph_media(root: String, id: i64, app: AppHandle) -> Result<Vec<MediaItem>> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_media(core: &Core, root: &str, id: i64) -> Result<Vec<MediaItem>> {
+    let root = guard::check(core, root)?;
     let items = blocking({
         let root = root.clone();
         move || list(&root, id)
@@ -584,14 +581,13 @@ pub async fn graph_media(root: String, id: i64, app: AppHandle) -> Result<Vec<Me
         .filter(|m| m.thumb.is_none() && thumbable(Path::new(&m.path)))
         .map(|m| PathBuf::from(&m.path))
         .collect();
-    spawn_thumbs(app, root, id, missing);
+    spawn_thumbs(core.clone(), root, id, missing);
     Ok(items)
 }
 
 /// Médias vus (un nœud, ou tout le graphe) : la pastille « nouveau » s'éteint.
-#[tauri::command]
-pub async fn graph_media_seen(root: String, id: i64, node: Option<String>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn graph_media_seen(core: &Core, root: &str, id: i64, node: Option<String>) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         open_db(&root)?
             .execute(
@@ -604,15 +600,14 @@ pub async fn graph_media_seen(root: String, id: i64, node: Option<String>, app: 
     .await
 }
 
-#[tauri::command]
 pub async fn graph_media_delete(
-    root: String,
+    core: &Core,
+    root: &str,
     id: i64,
     node: Option<String>,
     ids: Vec<i64>,
-    app: AppHandle,
 ) -> Result<usize> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     if ids.is_empty() && node.is_none() && id <= 0 {
         return Err(Error::msg("graphe inconnu"));
     }
