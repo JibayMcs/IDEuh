@@ -4,6 +4,8 @@
 //! `build(window, cx) -> Pane`. Ce qu'il y a derrière (vues, entités, sous-modules) lui
 //! appartient, la coquille n'a pas à changer.
 
+use std::time::Duration;
+
 use gpui::{
     AnyView, App, Context, FocusHandle, IntoElement, ParentElement, Render, Styled, Window, div,
 };
@@ -11,6 +13,9 @@ use gpui_component::ActiveTheme;
 use gpui_component::tab::{Tab, TabBar};
 
 use crate::{editor, graph, terminal};
+
+/// Mesure de la mémoire : affiche une fois chaque volet (voir `scripts/measure.sh`).
+pub const LOAD_ALL_PANES: &str = "--load-all-panes";
 
 /// Un volet prêt à afficher.
 pub struct Pane {
@@ -42,6 +47,24 @@ impl Shell {
         };
         panes[active].1.focus.focus(window, cx);
         Self { panes, active }
+    }
+
+    /// Graphe, terminal puis éditeur, une seconde chacun : tout ce qui se charge au premier
+    /// affichage l'est ensuite.
+    pub fn load_all_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            for index in [2, 1, 0] {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // La fenêtre a pu être fermée entre-temps : il n'y a alors plus rien à charger.
+                if this
+                    .update_in(cx, |this, window, cx| this.select(index, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
