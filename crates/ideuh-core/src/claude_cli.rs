@@ -126,22 +126,10 @@ impl Oneshot<'_> {
         use crate::assistants::AssistantId;
         let model = crate::orchestrator::model_for(self.engine, self.model, &settings.assistants.codex_model);
         let started = crate::turns::now_ms();
-        let out = if self.engine == AssistantId::CLAUDE {
-            self.run_claude(settings, cwd, prompt)
-        } else {
-            crate::codex_cli::oneshot(
-                settings,
-                self.engine,
-                self.what,
-                model.as_deref(),
-                self.effort,
-                self.schema,
-                self.timeout,
-                self.cancel,
-                cwd,
-                prompt,
-            )
-        };
+        let out = self
+            .engine
+            .assistant()
+            .oneshot_exec(self, settings, cwd, prompt, model.as_deref());
         if let Some((root, kind, turn)) = &self.record {
             use crate::turns::{Outcome, Usage};
             let (outcome, usage) = match &out {
@@ -163,7 +151,7 @@ impl Oneshot<'_> {
         out
     }
 
-    fn run_claude(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
+    pub(crate) fn run_claude(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
         crate::conversations::claude_program(&settings.claude.binary)?;
         let mut cmd = claude_command(&settings.claude.binary, cwd);
         cmd.args(["-p", "--model", self.model]);
@@ -304,12 +292,7 @@ pub fn parse_usage(text: &str) -> Usage {
 
 /// Quota de l'abonnement, comme `/usage` dans Claude : `claude -p "/usage"` exécute la
 /// commande localement (aucune requête au modèle, aucun coût) en ≈ 1 s, sans transcript.
-pub async fn usage(core: &Core) -> Result<Usage> {
-    let binary = core.settings.get().claude.binary;
-    blocking(move || read_usage(&binary)).await
-}
-
-/// Lecture du quota (bloquante, ≈ 1 s).
+/// Lecture bloquante.
 pub fn read_usage(binary: &str) -> Result<Usage> {
     {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));

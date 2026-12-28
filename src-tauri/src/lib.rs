@@ -96,7 +96,8 @@ pub fn run() {
             browser::web_close,
             // commands::claude_cli
             commands::claude_cli::mcp_list,
-            commands::claude_cli::claude_usage,
+            commands::assistants::assistants_list,
+            commands::assistants::assistant_usage,
             commands::claude_cli::claude_custom_commands,
             // commands::clipboard
             commands::clipboard::clipboard_read,
@@ -104,7 +105,6 @@ pub fn run() {
             commands::clipboard::clipboard_copy_image,
             commands::clipboard::clipboard_paste_into,
             // commands::codex_sessions
-            commands::codex_sessions::codex_usage,
             // commands::conversations
             commands::conversations::conversations_list,
             commands::conversations::conversation_tail,

@@ -449,8 +449,10 @@ pub struct GraphConfig {
     /// Pause automatique quand une limite du quota Claude atteint ce pourcentage (0 = jamais).
     pub pause_at: u32,
     /// Exécuteur des agents (chaque tâche peut le remplacer).
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub executor: AssistantId,
     /// Assistant du Planner (replanification).
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub planner_executor: AssistantId,
     /// Escalade des agents (échelle de modèles des préférences).
     pub escalate: bool,

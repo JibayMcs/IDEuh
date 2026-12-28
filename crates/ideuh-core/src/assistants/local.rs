@@ -7,6 +7,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::{Assistant, AssistantId, Capabilities, HeadlessTurn, LogEntry, TurnReader, codex};
+use crate::claude_cli::Oneshot;
 use crate::error::Result;
 use crate::settings::Settings;
 use crate::tasks::Autonomy;
@@ -50,6 +51,17 @@ impl Assistant for Local {
 
     fn session_started(&self, _cwd: &Path, _session: &str, own: Option<&str>) -> bool {
         own.is_some()
+    }
+
+    fn oneshot_exec(
+        &self,
+        call: &Oneshot,
+        settings: &Settings,
+        cwd: &Path,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<String> {
+        codex::exec_oneshot(self.id(), call, settings, cwd, prompt, model)
     }
 
     fn agent_model(&self, model: &str) -> Option<String> {

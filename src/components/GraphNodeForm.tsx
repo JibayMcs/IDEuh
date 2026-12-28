@@ -1,19 +1,13 @@
 import { For, Show } from "solid-js";
-import {
-  EXECUTORS,
-  modelSuggestions,
-  type Executor,
-  type GraphConfig,
-  type GraphNode,
-  type NodeKind,
-} from "../lib/api";
+import { modelSuggestions, type Executor, type GraphConfig, type GraphNode, type NodeKind } from "../lib/api";
+import { executorIds, executorName } from "./ExecutorSelect";
+import { ladderOf } from "../lib/settings";
 import { agentExecutor, agentModel, formatLocks, parseLocks, removeLink, type EditNode } from "../lib/graphEdit";
 import { t } from "../lib/i18n";
 import { editNodes } from "../lib/orchestrator";
 import { Close } from "./Icon";
 import ChoiceField from "./ChoiceField";
 import { RepoSelect } from "./RepoSelect";
-import { settings } from "../lib/settings";
 import { rungLabel } from "./graph/Canvas";
 import LinesInput, { toLines } from "./graph/LinesInput";
 import ReadOnlyErrors from "./graph/ReadOnlyErrors";
@@ -52,10 +46,7 @@ export default function GraphNodeForm(props: {
   });
   const has = (...kinds: NodeKind[]) => kinds.includes(n().kind);
   /** Échelle de l'assistant du nœud (palier de départ). */
-  const ladder = () => {
-    const x = agentExecutor(n(), props.config);
-    return x === "claude" ? settings.assistants.claudeLadder : x === "codex" ? settings.assistants.codexLadder : [];
-  };
+  const ladder = () => ladderOf(agentExecutor(n(), props.config));
 
   return (
     <aside class="graph-details graph-form">
@@ -113,9 +104,9 @@ export default function GraphNodeForm(props: {
             onChange={(e) => set({ executor: (e.currentTarget.value || null) as Executor | null })}
           >
             <option value="">
-              {t("orchestrator.executor.inherit", { name: t(`orchestrator.executor.${props.config.executor}`) })}
+              {t("orchestrator.executor.inherit", { name: executorName(props.config.executor) })}
             </option>
-            <For each={EXECUTORS}>{(x) => <option value={x}>{t(`orchestrator.executor.${x}`)}</option>}</For>
+            <For each={executorIds(n().executor)}>{(x) => <option value={x}>{executorName(x)}</option>}</For>
           </select>
         </label>
       </Show>

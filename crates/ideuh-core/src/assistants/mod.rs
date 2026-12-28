@@ -2,6 +2,7 @@
 //! Code, Codex CLI, modèle local) et leur registre. Le reste du code ne connaît qu'un
 //! [`AssistantId`] et passe par le trait. Rôle des méthodes, ajout d'un assistant : `README.md`.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -16,15 +17,19 @@ use crate::tasks::{Autonomy, TaskInfo, TaskRow};
 
 pub(crate) mod claude;
 mod codex;
+mod declared;
 mod id;
 mod local;
 mod registry;
 
 pub use claude::Claude;
 pub use codex::Codex;
-pub use id::AssistantId;
+pub use declared::{CAPABILITIES, Declaration, Declared, STREAMS};
+pub use id::{AssistantId, stored_id};
 pub use local::Local;
 pub use registry::AssistantRegistry;
+#[cfg(test)]
+pub(crate) use registry::test_lock as registry_lock;
 
 /// Ce qu'un assistant sait faire.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -65,6 +70,9 @@ pub struct HeadlessTurn<'a> {
     pub hook_socket: Option<&'a Path>,
     /// Environnement du worktree, posé par [`Assistant::headless_command`].
     pub env: &'a [(String, String)],
+    /// Serveur MCP d'IDEuh pour ce projet (contenu de `--mcp-config`), pour un assistant qui
+    /// accepte la configuration MCP.
+    pub mcp: Option<&'a str>,
 }
 
 /// Ce qu'un tour d'agent produit, lu ligne à ligne.
@@ -87,6 +95,21 @@ pub enum TurnEvent {
 /// Lecteur du flux d'un tour (une ligne JSON par événement).
 pub trait TurnReader: Send {
     fn feed(&mut self, line: &Value) -> Vec<TurnEvent>;
+
+    /// Ligne brute de la sortie ; par défaut, une ligne qui n'est pas du JSON est ignorée.
+    fn feed_line(&mut self, line: &str) -> Vec<TurnEvent> {
+        serde_json::from_str(line).map(|v| self.feed(&v)).unwrap_or_default()
+    }
+
+    /// Événements ajoutés une fois le programme sorti ; `success` : code de sortie nul.
+    fn finish(&mut self, _success: bool) -> Vec<TurnEvent> {
+        vec![]
+    }
+
+    /// Ligne à écrire au journal du nœud.
+    fn journal<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(line)
+    }
 
     /// Dernière erreur signalée en cours de route, si le tour s'arrête sans fin propre.
     fn last_error(&self) -> Option<&str> {
@@ -146,6 +169,16 @@ pub trait Assistant: Send + Sync {
 
     fn capabilities(&self) -> Capabilities;
 
+    /// Déclaré par les réglages (`[[assistants.custom]]`), et non intégré.
+    fn declared(&self) -> bool {
+        false
+    }
+
+    /// Pourquoi l'assistant ne peut pas être choisi (déclaration invalide ou retirée).
+    fn problem(&self) -> Option<&str> {
+        None
+    }
+
     // -- Tours sans interface ------------------------------------------------
 
     /// Options qui traduisent l'autonomie d'un tour sans interface. `shared` : dossier de build
@@ -178,10 +211,21 @@ pub trait Assistant: Send + Sync {
     // -- Appels ponctuels et modèles -------------------------------------------
 
     /// Appel ponctuel en lecture seule (Planner, relecture, exploration), rendu au format de
-    /// `claude -p` (voir `claude_cli::reply_text` et `reply_structured`).
+    /// `claude -p` (voir `claude_cli::reply_text` et `reply_structured`) et noté à l'historique.
     fn oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
         call.run(settings, cwd, prompt)
     }
+
+    /// Exécution de l'appel par cet assistant, appelée par [`Oneshot::run`]. `model` : celui
+    /// retenu par [`Assistant::oneshot_model`].
+    fn oneshot_exec(
+        &self,
+        call: &Oneshot,
+        settings: &Settings,
+        cwd: &Path,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<String>;
 
     /// Modèle à donner à un agent ; `None` : celui par défaut de l'outil.
     fn agent_model(&self, model: &str) -> Option<String> {
@@ -195,19 +239,18 @@ pub trait Assistant: Send + Sync {
     }
 
     /// Échelle d'escalade des agents, du modèle le plus économique au plus puissant.
-    fn ladder<'a>(&'a self, settings: &'a Assistants) -> &'a [Rung] {
-        settings.ladder(self.id())
+    fn ladder<'a>(&'a self, _settings: &'a Assistants) -> &'a [Rung] {
+        &[]
+    }
+
+    /// L'échelle est à montrer, même vide.
+    fn has_ladder(&self, settings: &Assistants) -> bool {
+        !self.ladder(settings).is_empty()
     }
 
     /// Modèles proposés à l'utilisateur : par défaut, ceux de l'échelle.
     fn models(&self, settings: &Assistants) -> Vec<String> {
-        let mut models: Vec<String> = Vec::new();
-        for rung in self.ladder(settings) {
-            if !rung.model.trim().is_empty() && !models.contains(&rung.model) {
-                models.push(rung.model.clone());
-            }
-        }
-        models
+        ladder_models(self.ladder(settings))
     }
 
     /// Quota de l'abonnement (bloquant) ; `None` : l'assistant n'en a pas.
@@ -231,6 +274,63 @@ pub trait Assistant: Send + Sync {
     fn mcp_args(&self, _core: &Core, _root: &Path) -> Result<Vec<String>> {
         Ok(vec![])
     }
+}
+
+/// Modèles d'une échelle, sans doublon.
+fn ladder_models(ladder: &[Rung]) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for rung in ladder {
+        if !rung.model.trim().is_empty() && !models.contains(&rung.model) {
+            models.push(rung.model.clone());
+        }
+    }
+    models
+}
+
+/// Type d'une ligne de journal venue d'une sortie en texte brut.
+const TEXT_LINE: &str = "ideuh.text";
+
+/// Un assistant tel que l'interface le liste.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantInfo {
+    pub id: AssistantId,
+    pub name: String,
+    pub declared: bool,
+    pub quotas: bool,
+    pub effort: bool,
+    pub models: Vec<String>,
+    pub ladder: Vec<Rung>,
+}
+
+/// Assistants qu'on peut choisir, dans l'ordre d'affichage.
+pub fn list(core: &Core) -> Vec<AssistantInfo> {
+    let settings = core.settings.get().assistants;
+    core.assistants
+        .iter()
+        .filter(|a| a.problem().is_none())
+        .map(|a| AssistantInfo {
+            id: a.id(),
+            name: a.name().to_string(),
+            declared: a.declared(),
+            quotas: a.capabilities().quotas,
+            effort: a.capabilities().effort,
+            models: a.models(&settings),
+            ladder: a.ladder(&settings).to_vec(),
+        })
+        .collect()
+}
+
+/// Quota de l'abonnement d'un assistant.
+pub async fn usage(core: &Core, id: AssistantId) -> Result<crate::claude_cli::Usage> {
+    let settings = core.settings.get();
+    let assistant = core.assistants.of(id);
+    crate::error::blocking(move || {
+        assistant
+            .quota(&settings)
+            .unwrap_or_else(|| Err(Error::msg(format!("{} : pas de quota", assistant.name()))))
+    })
+    .await
 }
 
 /// Modèle sans espaces autour, s'il est renseigné.

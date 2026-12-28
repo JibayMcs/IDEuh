@@ -1,6 +1,7 @@
 // Édition d'un graphe de tâches, sans effet de bord : chaque fonction rend une nouvelle liste
 // de nœuds. Un lien « A → B » signifie que B dépend de A.
-import { CLAUDE_MODELS, type Executor, type GraphConfig, type GraphNode, type NodeKind, type PlannedTask } from "./api";
+import { keepsModel } from "./assistants";
+import { type Executor, type GraphConfig, type GraphNode, type NodeKind, type PlannedTask } from "./api";
 
 export type EditNode = PlannedTask & {
   model: string | null;
@@ -18,8 +19,7 @@ export const agentExecutor = (node: { executor: Executor | null }, config: Graph
 export function agentModel(node: { model: string | null; executor: Executor | null }, config: GraphConfig) {
   const model = (node.model ?? config.agentModel).trim();
   if (!model) return null;
-  if (agentExecutor(node, config) !== "claude" && CLAUDE_MODELS.includes(model)) return null;
-  return model;
+  return keepsModel(agentExecutor(node, config), model) ? model : null;
 }
 
 /** Identifiant libre le plus court : n1, n2… */

@@ -11,7 +11,7 @@ use std::time::Duration;
 use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
 
-use crate::assistants::AssistantId;
+use crate::assistants::{AssistantId, AssistantRegistry, Declaration};
 use crate::core::{Core, CoreEvent};
 use crate::error::{Error, Result};
 use crate::platform::Slash;
@@ -368,17 +368,23 @@ impl Default for Tasks {
 #[serde(default, rename_all = "camelCase")]
 pub struct Assistants {
     /// Conversations du panneau.
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub conversations: AssistantId,
     /// Sessions des tâches créées à la main.
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub tasks: AssistantId,
     /// Planner des nouveaux graphes.
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub planner: AssistantId,
     /// Agents et nœuds (relecture, exploration) des nouveaux graphes ; chaque graphe et chaque
     /// nœud peut en changer.
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub agents: AssistantId,
     /// Relecture des tâches.
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub review: AssistantId,
     /// Messages de commit générés.
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
     pub commit: AssistantId,
     /// Modèle de Codex (sessions et appels ponctuels) ; vide = celui de ~/.codex/config.toml.
     pub codex_model: String,
@@ -394,6 +400,8 @@ pub struct Assistants {
     pub claude_ladder: Vec<Rung>,
     /// Paliers des agents sous Codex.
     pub codex_ladder: Vec<Rung>,
+    /// Assistants déclarés (`[[assistants.custom]]`).
+    pub custom: Vec<Declaration>,
 }
 
 /// Palier d'escalade : modèle et effort de raisonnement ; `confirm` : la montée vers ce palier
@@ -412,17 +420,6 @@ fn rung(model: &str, effort: &str, confirm: bool) -> Rung {
         model: model.into(),
         effort: effort.into(),
         confirm,
-    }
-}
-
-impl Assistants {
-    /// Paliers d'un exécuteur (aucun pour un modèle local).
-    pub fn ladder(&self, executor: AssistantId) -> &[Rung] {
-        match executor {
-            AssistantId::CLAUDE => &self.claude_ladder,
-            AssistantId::CODEX => &self.codex_ladder,
-            _ => &[],
-        }
     }
 }
 
@@ -452,6 +449,7 @@ impl Default for Assistants {
                 rung("gpt-6.1-sol", "high", false),
                 rung("gpt-6-astra", "high", true),
             ],
+            custom: Vec::new(),
         }
     }
 }
@@ -639,8 +637,59 @@ fn parse_checked(text: &str) -> Result<(Settings, Vec<String>)> {
 
 /// Valide les réglages (bornes) ; renvoie les réglages corrigés et les messages de correction.
 fn checked(mut settings: Settings) -> (Settings, Vec<String>) {
-    let warnings = settings.claude.normalize_handoff_timeout().into_iter().collect();
+    let mut warnings: Vec<String> = settings.claude.normalize_handoff_timeout().into_iter().collect();
+    warnings.extend(check_assistants(&settings.assistants));
     (settings, warnings)
+}
+
+/// Déclarations refusées et rôles sans assistant : signalés, jamais effacés.
+fn check_assistants(a: &Assistants) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (i, d) in a.custom.iter().enumerate() {
+        let refused = match d.validate() {
+            Err(e) => Some(e),
+            Ok(()) => (!seen.insert(d.id.as_str())).then(|| format!("identifiant « {} » déjà déclaré", d.id)),
+        };
+        if let Some(e) = refused {
+            warnings.push(format!("assistants.custom n° {} refusé : {e}", i + 1));
+        }
+    }
+    let builtin = [AssistantId::CLAUDE, AssistantId::CODEX, AssistantId::LOCAL];
+    let roles = [
+        ("conversations", a.conversations),
+        ("tasks", a.tasks),
+        ("planner", a.planner),
+        ("agents", a.agents),
+        ("review", a.review),
+        ("commit", a.commit),
+    ];
+    for (role, id) in roles {
+        if builtin.contains(&id) {
+            continue;
+        }
+        if !a.custom.iter().any(|d| d.id == id.as_str()) {
+            warnings.push(format!("assistants.{role} : « {id} » n'est pas déclaré"));
+        } else if role == "conversations" || role == "tasks" {
+            warnings.push(format!(
+                "assistants.{role} : les sessions interactives ne prennent pas encore en charge « {id} »"
+            ));
+        }
+    }
+    warnings
+}
+
+/// Assistants déclarés par les réglages, mis au registre.
+fn declare(settings: &Settings) {
+    AssistantRegistry::shared().declare(&settings.assistants.custom);
+}
+
+/// Pour un processus sans contexte (`ideuh --mcp`) : ses schémas listent les assistants déclarés.
+pub(crate) fn load_declarations() {
+    let text = settings_path().ok().and_then(|p| std::fs::read_to_string(p).ok());
+    if let Some(s) = text.and_then(|t| parse_checked(&t).ok()) {
+        declare(&s.0);
+    }
 }
 
 #[cfg(test)]
@@ -689,6 +738,31 @@ fn q_multiline(s: &str) -> String {
     }
 }
 
+/// Exemples d'assistants déclarés, écrits en commentaire dans le fichier.
+const CUSTOM_EXAMPLES: &str = r#"# Un agent en ligne de commande quelconque, sortie en texte brut.
+[[assistants.custom]]
+id = "mon-agent"
+name = "Mon agent"
+binary = "mon-agent"
+stream = "text"
+command = ["run", "--model", "{model}", "--dir", "{cwd}", "{autonomy}", "{prompt}"]
+oneshot_command = ["ask", "--read-only", "--model", "{model}"]
+interactive_command = ["chat", "--model", "{model}"]
+bypass_args = ["--yes"]
+models = ["rapide", "precis"]
+ladder = [{ model = "rapide", effort = "", confirm = false }, { model = "precis", effort = "", confirm = true }]
+
+# Un modèle Ollama servi par Aider, qui parle à l'API compatible OpenAI d'Ollama.
+[[assistants.custom]]
+id = "aider-ollama"
+name = "Aider (Ollama)"
+binary = "aider"
+stream = "text"
+model = "openai/qwen3-coder"
+command = ["--model", "{model}", "--yes-always", "--no-auto-commits", "--no-gitignore", "--map-tokens", "0", "--chat-history-file", "/dev/null", "--input-history-file", "/dev/null", "--message", "{prompt}"]
+oneshot_command = ["--model", "{model}", "--chat-mode", "ask", "--no-gitignore", "--map-tokens", "0", "--chat-history-file", "/dev/null", "--input-history-file", "/dev/null", "--message", "{prompt}"]
+env = ["OPENAI_API_BASE=http://127.0.0.1:11434/v1", "OPENAI_API_KEY=ollama"]"#;
+
 /// Rendu du fichier, documenté clé par clé.
 pub fn render(s: &Settings) -> String {
     let theme = match s.appearance.theme {
@@ -722,6 +796,48 @@ pub fn render(s: &Settings) -> String {
             format!("{},\n", rungs.join(","))
         }
     };
+    let custom: String = s
+        .assistants
+        .custom
+        .iter()
+        .map(|d| {
+            let mut out = format!(
+                "\n[[assistants.custom]]\nid = {}\nname = {}\nbinary = {}\nstream = {}\n",
+                q(&d.id),
+                q(&d.name),
+                q(&d.binary),
+                q(&d.stream)
+            );
+            if !d.model.is_empty() {
+                out += &format!("model = {}\n", q(&d.model));
+            }
+            for (key, values) in [
+                ("command", &d.command),
+                ("resume_command", &d.resume_command),
+                ("oneshot_command", &d.oneshot_command),
+                ("interactive_command", &d.interactive_command),
+                ("interactive_resume_command", &d.interactive_resume_command),
+                ("auto_args", &d.auto_args),
+                ("edits_args", &d.edits_args),
+                ("bypass_args", &d.bypass_args),
+                ("env", &d.env),
+                ("models", &d.models),
+                ("capabilities", &d.capabilities),
+            ] {
+                if !values.is_empty() {
+                    out += &format!("{key} = [{}]\n", list(values));
+                }
+            }
+            if !d.ladder.is_empty() {
+                out += &format!("ladder = [{}]\n", ladder(&d.ladder));
+            }
+            out
+        })
+        .collect();
+    let examples: String = CUSTOM_EXAMPLES
+        .lines()
+        .map(|l| if l.is_empty() { "#\n".into() } else { format!("# {l}\n") })
+        .collect();
     let keys: String = s
         .keys
         .iter()
@@ -823,7 +939,22 @@ correction_rungs = [{correction_rungs}]
 # de l'outil ; Claude : low, medium, high, xhigh, max ; Codex : low, medium, high, xhigh…)
 claude_ladder = [{claude_ladder}]
 codex_ladder = [{codex_ladder}]
-
+# Assistants ajoutés à claude, codex et local : une table [[assistants.custom]] chacun, utilisable
+# comme exécuteur d'un graphe ou d'un nœud (et comme planner, agents, review ou commit).
+#   stream : sortie de la commande, "claude" (flux JSON de `claude -p --output-format stream-json`),
+#   "codex" (flux de `codex exec --json`) ou "text" (texte brut, code de sortie 0 = réussite).
+#   Variables des arguments et de env : {{prompt}}, {{model}}, {{effort}}, {{session}}, {{cwd}},
+#   {{mcp_config}} (fichier du serveur MCP d'IDEuh) et {{autonomy}} (seule dans son argument, remplacée
+#   par auto_args, edits_args ou bypass_args). Une variable vide retire son argument et l'option
+#   qui le précède. command doit contenir {{prompt}}.
+#   capabilities : "resume" (avec resume_command ; stream claude ou codex), "mcp", "effort".
+#   oneshot_command : appel en lecture seule (Planner, relecture, exploration, message de commit) ;
+#   sans {{prompt}}, la consigne arrive sur l'entrée standard. Sans lui, ces rôles sont refusés.
+# Attention : IDEuh ne met aucun bac à sable autour de ces commandes et n'y impose ni les verrous
+# de fichiers ni la lecture seule ; ce sont leurs options qui les limitent.
+# Deux exemples (à vérifier avec la version installée) :
+#
+{examples}{custom}
 [security]
 # true = aucune restriction : accès aux fichiers hors du projet, et Claude lancé avec
 # les options claude.bypass_args
@@ -967,6 +1098,8 @@ claude_enabled = {plugins_claude}
             .join(", "),
         claude_ladder = ladder(&s.assistants.claude_ladder),
         codex_ladder = ladder(&s.assistants.codex_ladder),
+        examples = examples,
+        custom = custom,
         bypass = s.security.bypass_permissions,
         commit_model = q(&s.git.commit_model),
         commit_prompt = q_multiline(&s.git.commit_prompt),
@@ -1010,6 +1143,7 @@ pub(crate) fn load_or_create() -> Result<Settings> {
     match std::fs::read_to_string(&path) {
         Ok(text) => {
             let (s, warnings) = parse_checked(&text)?;
+            declare(&s);
             for w in warnings {
                 eprintln!("[ideuh] settings.toml : {w}");
             }
@@ -1098,6 +1232,7 @@ fn reload(core: &Core, file: &Path) {
             }
             let old = core.settings.get();
             if old != new {
+                declare(&new);
                 crate::platform::set_memory_max(&new.tasks.memory_max);
                 *core.settings.current.write().unwrap() = new.clone();
                 crate::index::settings_changed(core, &old, &new);
@@ -1155,6 +1290,7 @@ pub fn settings_save(core: &Core, settings: Settings) -> Result<()> {
 fn save_to(core: &Core, path: &Path, settings: Settings) -> Result<()> {
     let (settings, warnings) = checked(settings);
     write(path, &settings)?;
+    declare(&settings);
     crate::platform::set_memory_max(&settings.tasks.memory_max);
     let old = core.settings.get();
     *core.settings.current.write().unwrap() = settings.clone();
@@ -1262,6 +1398,45 @@ mod tests {
     }
 
     #[test]
+    fn keeps_declared_assistants() {
+        // Les deux exemples du gabarit sont valides.
+        let examples = parse(CUSTOM_EXAMPLES).unwrap().assistants.custom;
+        assert_eq!(examples.len(), 2);
+        for d in &examples {
+            assert_eq!(d.validate(), Ok(()), "{}", d.id);
+        }
+        let mut s = Settings::default();
+        s.assistants.custom = examples;
+        s.assistants.custom[0].capabilities = vec!["effort".into(), "mcp".into()];
+        s.assistants.agents = AssistantId::stored("mon-agent").unwrap();
+        let (read, warnings) = parse_checked(&render(&s)).unwrap();
+        assert_eq!(read, s);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // Déclaration invalide ou rôle sans assistant : signalés, rien n'est perdu.
+        s.assistants.custom[0].stream = "xml".into();
+        s.assistants.review = AssistantId::stored("absent").unwrap();
+        let (read, warnings) = parse_checked(&render(&s)).unwrap();
+        assert_eq!(read, s);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("n° 1 refusé : stream « xml »"), "{warnings:?}");
+        assert!(warnings[1].contains("absent"), "{warnings:?}");
+    }
+
+    #[test]
+    fn reads_existing_assistant_settings() {
+        let s = parse(
+            "[claude]\nbinary = \"/opt/claude\"\n[assistants]\nagents = \"codex\"\ncodex_model = \"gpt-6.1-sol\"\n\
+             claude_ladder = [{ model = \"opus\", effort = \"high\", confirm = true }]\ncodex_ladder = []\n",
+        )
+        .unwrap();
+        assert_eq!(s.claude.binary, "/opt/claude");
+        assert_eq!(s.assistants.agents, AssistantId::CODEX);
+        assert_eq!(s.assistants.codex_model, "gpt-6.1-sol");
+        assert_eq!(s.assistants.claude_ladder, [rung("opus", "high", true)]);
+        assert!(s.assistants.codex_ladder.is_empty() && s.assistants.custom.is_empty());
+    }
+
+    #[test]
     fn claude_launch_args() {
         let mut c = Claude::default();
         assert!(c.launch_args(false).unwrap().is_empty());
@@ -1341,6 +1516,7 @@ mod tests {
     /// Enregistrement puis relecture à chaud par le cœur seul, sans interface Tauri.
     #[test]
     fn saves_and_reloads_without_tauri() {
+        let _registry = crate::assistants::registry_lock();
         let base = std::env::temp_dir().join(format!("ideuh-settings-{}", uuid::Uuid::new_v4()));
         let (core, recorder) = crate::core::testing::core_in(&base);
         let path = base.join("config").join("settings.toml");

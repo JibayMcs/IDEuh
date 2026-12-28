@@ -12,18 +12,24 @@ relecteur ne connaissent qu'un `AssistantId` : aucun `match` sur un assistant pr
 | `claude.rs`   | Claude Code (`claude -p`, flux `stream-json`)                                |
 | `codex.rs`    | Codex CLI (`codex exec --json`)                                              |
 | `local.rs`    | modèle local servi par Ollama, piloté par Codex CLI                          |
+| `declared.rs` | assistants déclarés par les réglages (`[[assistants.custom]]`)               |
 
 ## Identifiant et registre
 
 `AssistantId` s'écrit comme une chaîne (« claude », « codex », « local ») en base, dans les réglages
-et dans les outils MCP. serde et SQLite le valident auprès du registre, sans contexte : il n'y a donc
-qu'un registre par processus, que `Core` partage.
+et dans les outils MCP. serde le valide auprès du registre, sans contexte : il n'y a donc qu'un
+registre par processus, que `Core` partage.
+
+Une **demande** (outil MCP, commande de l'interface) refuse un nom inconnu. Une valeur
+**enregistrée** (base, réglages, configuration d'un graphe) est toujours relue
+(`AssistantId::stored`, `stored_id`) : retirer une déclaration ne rend rien illisible, le
+lancement dit simplement que l'assistant n'est plus déclaré.
 
 - avec un `Core` : `core.assistants.of(id)` ;
 - sans `Core` : `id.assistant()` ;
 - depuis un texte : `AssistantId::parse(texte)`, `None` s'il est inconnu.
 
-Renommer un identifiant rend illisibles les tâches, les graphes et les réglages qui le portent.
+Renommer un identifiant laisse les tâches, les graphes et les réglages qui le portent sans assistant.
 
 ## Méthodes du trait
 
@@ -38,6 +44,7 @@ Sans implémentation par défaut (assez pour faire tourner les nœuds d'un graph
 | `reader`          | lecteur neuf du flux d'un tour : lignes JSON vers `TurnEvent`                     |
 | `log_entries`     | étapes lisibles d'une ligne de journal ; vide si la ligne n'est pas à lui         |
 | `session_started` | la tâche a déjà une session à reprendre                                           |
+| `oneshot_exec`    | exécution d'un appel ponctuel en lecture seule (appelée par `Oneshot::run`)       |
 
 Avec une implémentation par défaut :
 
@@ -47,16 +54,19 @@ Avec une implémentation par défaut :
 | `oneshot`             | Planner, relecture, exploration, en lecture seule    | `claude_cli::Oneshot::run`       |
 | `agent_model`         | modèle d'un agent (`None` : celui de l'outil)        | le modèle demandé                |
 | `oneshot_model`       | modèle d'un appel ponctuel                           | demandé, sinon celui des réglages |
-| `ladder`              | échelle d'escalade                                   | `settings::Assistants::ladder`   |
+| `ladder`, `has_ladder` | échelle d'escalade, et faut-il la montrer vide      | aucune                           |
 | `models`              | modèles proposés                                     | ceux de l'échelle                |
 | `quota`               | quota de l'abonnement (bloquant)                     | aucun                            |
+| `declared`, `problem` | déclaré par les réglages ; pourquoi on ne peut pas le choisir | intégré, aucun problème |
 | `interactive_command` | session dans un terminal, neuve ou reprise           | erreur « pas de session »        |
 | `install_hooks`       | installation des hooks                               | rien                             |
 | `mcp_args`            | serveur MCP d'IDEuh branché sur une conversation     | aucune option                    |
 
-`interactive_command`, `install_hooks` et `mcp_args` ne sont encore ni implémentées ni appelées :
-`conversations.rs`, `tasks/session.rs` et `hooks.rs` font toujours ce travail. De même, l'échelle est
-encore choisie dans `settings.rs`, et `Oneshot::run` choisit lui-même entre Claude et Codex.
+`install_hooks` et `mcp_args` ne sont encore ni implémentées ni appelées, et
+`interactive_command` n'est implémentée que par les assistants déclarés, sans être encore appelée :
+`conversations.rs`, `tasks/session.rs` et `hooks.rs` font toujours ce travail (et traitent tout
+assistant autre que Claude comme Codex). L'interface lit la liste par `assistants::list`
+(commande `assistants_list`) et les quotas par `assistants::usage` (`assistant_usage`).
 
 ## Flux d'un tour
 
@@ -68,19 +78,86 @@ L'ordonnanceur écrit chaque ligne au journal, puis la donne au lecteur, qui ren
 - `Done` : réussite, dernier message, consommation. Sans lui, le tour est un échec, expliqué par
   `last_error` et la sortie d'erreur.
 
+La sortie est donnée ligne à ligne au lecteur (`feed_line`), puis `finish` reçoit le code de
+sortie : c'est lui qui termine un tour en texte brut, dont les lignes sont marquées au journal
+(`journal`).
+
 Un journal ne dit pas qui l'a écrit : `AssistantRegistry::log_entries` prend le premier assistant qui
 reconnaît la ligne. La conversation détaillée d'un nœud (`scheduler::node_chat`) lit elle-même le
 format de Claude et se rabat sur ces étapes pour les autres.
 
-## Ajouter un assistant
+## Assistants déclarés
+
+Une table `[[assistants.custom]]` des réglages décrit un assistant de plus : identifiant, nom,
+binaire, gabarits des commandes (tour, reprise, appel ponctuel, sessions interactives), format du
+flux (`claude`, `codex` ou `text`), arguments d'autonomie, environnement, modèles, échelle et
+capacités (`resume`, `mcp`, `effort`). Les variables et deux exemples commentés sont dans le
+fichier des réglages (`settings::render`). Le registre les recharge avec les réglages ; les
+schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux des contrats).
+
+- Une déclaration refusée (`Declaration::validate`) est signalée, gardée dans le fichier, et ne
+  peut ni être choisie ni être lancée.
+- IDEuh n'impose à ces commandes ni bac à sable, ni verrous de fichiers, ni lecture seule : ce
+  sont leurs options (`auto_args`, `oneshot_command`…) qui les limitent. `IDEUH_DENY_PATHS` leur
+  est passé, à elles de le respecter.
+- Sans `resume`, chaque tour repart de zéro : la consigne du système et celle de la tâche sont
+  répétées.
+- En texte brut, ni reprise de session ni consommation (jetons, coût).
+
+## Ajouter un assistant intégré
+
+Essayez d'abord une déclaration (ci-dessus). Sinon :
 
 1. Un module `assistants/<nom>.rs` avec une structure qui implémente `Assistant`, et une constante
-   dans `id.rs`.
-2. L'ajouter à `SHARED` dans `registry.rs` : l'ordre est celui de l'affichage.
-3. Remplacer `oneshot` : l'implémentation par défaut enverrait l'appel à Codex. Le résultat garde le
-   format de `claude -p` (`result`, `structured_output`, `usage`).
+   dans `id.rs` (ajoutée aussi à `AssistantId::stored`).
+2. L'ajouter à `BUILTINS` dans `registry.rs` : l'ordre est celui de l'affichage.
+3. `oneshot_exec` rend le format de `claude -p` (`result`, `structured_output`, `usage`).
 4. Déclarer ses capacités sans en promettre : `quotas` fait appeler `quota` pour la pause
    automatique, `bubblewrap` fait vérifier le bac à sable avant le lancement.
 5. Des tests du lecteur avec de vraies lignes du flux, dans le même module.
-6. Ajouter l'identifiant aux schémas MCP d'`executor` (`mcp.rs`) et mettre à jour leur instantané
-   (`tests/contracts/README.md`), puis aux choix de l'interface (`src/`).
+6. Les schémas MCP d'`executor` suivent le registre : mettre à jour leur instantané
+   (`tests/contracts/README.md`), puis les noms traduits de l'interface (`ExecutorSelect.tsx`).
+
+## Ollama sans Codex
+
+Aujourd'hui « local » est Codex CLI avec Ollama pour fournisseur : il faut installer Codex pour un
+modèle local. Deux façons de s'en passer (aucune n'est implémentée).
+
+### A. Agent natif : une boucle intégrée au cœur
+
+Ce qu'il faudrait :
+
+- un client HTTP d'Ollama (`/api/chat` avec appels d'outils, flux, `num_ctx` réglé) ;
+- la boucle : consigne, appels d'outils, résultats, jusqu'à la réponse finale, avec limite de
+  tours, détection des boucles et reprise des appels mal formés (fréquents sur les petits modèles) ;
+- les outils : lire, chercher, écrire et remplacer dans des fichiers ; lancer une commande shell ;
+  lire l'état et le diff Git (le commit reste à IDEuh) ;
+- les permissions, que Claude Code et Codex apportent aujourd'hui : chemins limités au worktree
+  (liens symboliques compris), verrous des autres tâches, dossiers en lecture seule, shell sous
+  bubblewrap (autonomie « auto »), rien de tel sous Windows ;
+- l'historique des messages, enregistré pour reprendre une session, et compacté quand la fenêtre
+  de contexte se remplit ;
+- un flux d'événements (`TurnEvent`), la sortie structurée des appels ponctuels (le paramètre
+  `format` d'Ollama), et plus tard une session interactive dans l'interface.
+
+Avantages : aucun outil à installer en dehors d'Ollama ; permissions et journal maîtrisés de bout
+en bout ; consignes et outils taillés pour les petits modèles ; comportement stable, sans
+dépendre des versions d'un CLI.
+
+Coûts : de l'ordre de plusieurs semaines pour une première version sûre, puis un entretien
+continu. La sécurité du shell et des écritures devient la nôtre. La qualité (édition de fichiers,
+gestion du contexte) demandera beaucoup de réglages avant d'approcher un agent existant.
+
+### B. CLI tiers, déclaré par configuration
+
+Un agent qui parle à un serveur compatible OpenAI (Aider, l'exemple des réglages, ou un autre),
+branché par `[[assistants.custom]]`. Avantages : disponible maintenant, sans code, et
+remplaçable. Coûts : un outil de plus à installer ; ses permissions sont les siennes (souvent pas
+de bac à sable) ; flux en texte brut, donc ni reprise ni consommation.
+
+### Recommandation
+
+Commencer par B, et mesurer sur de vraies tâches ce que les modèles locaux réussissent. Ne
+construire A que si cet usage devient courant et que les limites de B (permissions, reprise,
+suivi) gênent vraiment ; dans ce cas, se limiter d'abord aux appels en lecture seule (relecture,
+exploration, message de commit), qui évitent toute la question des écritures et du shell.

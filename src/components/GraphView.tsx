@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import {
   ACTIVE_STATES,
-  EXECUTORS,
   modelSuggestions,
   type Executor,
   type GraphNode,
@@ -87,7 +86,7 @@ import {
   Stop,
   Trash,
 } from "./Icon";
-import ExecutorSelect from "./ExecutorSelect";
+import ExecutorSelect, { executorIds, executorName } from "./ExecutorSelect";
 import ChoiceField from "./ChoiceField";
 
 /** « Enregistrer comme modèle » : nom, description, dans le projet ou pour tous les projets. */
@@ -583,7 +582,7 @@ export default function GraphView(props: { id: number }) {
                   disabled={!draft()}
                   onChange={(e) => update({ executor: e.currentTarget.value as Executor })}
                 >
-                  <For each={EXECUTORS}>{(x) => <option value={x}>{t(`orchestrator.executor.${x}`)}</option>}</For>
+                  <For each={executorIds(config().executor)}>{(x) => <option value={x}>{executorName(x)}</option>}</For>
                 </select>
               </label>
               <label class="task-field" title={t("orchestrator.config.agentModelHint")}>

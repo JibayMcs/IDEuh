@@ -9,9 +9,10 @@ use serde_json::Value;
 use super::{
     Assistant, AssistantId, Capabilities, HeadlessTurn, LogEntry, TurnEvent, TurnReader, claude, first_line, some_model,
 };
+use crate::claude_cli::Oneshot;
 use crate::error::Result;
 use crate::platform::Slash;
-use crate::settings::Settings;
+use crate::settings::{Assistants, Rung, Settings};
 use crate::tasks::Autonomy;
 use crate::turns::Usage;
 
@@ -65,6 +66,30 @@ impl Assistant for Codex {
         oneshot_model(model, default)
     }
 
+    fn oneshot_exec(
+        &self,
+        call: &Oneshot,
+        settings: &Settings,
+        cwd: &Path,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<String> {
+        exec_oneshot(self.id(), call, settings, cwd, prompt, model)
+    }
+
+    fn ladder<'a>(&'a self, settings: &'a Assistants) -> &'a [Rung] {
+        &settings.codex_ladder
+    }
+
+    fn has_ladder(&self, _settings: &Assistants) -> bool {
+        true
+    }
+
+    /// Ceux du compte : saisie libre, aucune proposition.
+    fn models(&self, _settings: &Assistants) -> Vec<String> {
+        vec![]
+    }
+
     fn quota(&self, _settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
         Some(crate::codex_sessions::usage())
     }
@@ -103,6 +128,29 @@ pub(super) fn sandbox_args(autonomy: Autonomy, shared: Option<&Path>) -> Result<
         args.extend(["-c".into(), format!("sandbox_workspace_write.writable_roots={roots}")]);
     }
     Ok(args)
+}
+
+/// Appel ponctuel par `codex exec`, pour Codex ou le modèle local.
+pub(super) fn exec_oneshot(
+    engine: AssistantId,
+    call: &Oneshot,
+    settings: &Settings,
+    cwd: &Path,
+    prompt: &str,
+    model: Option<&str>,
+) -> Result<String> {
+    crate::codex_cli::oneshot(
+        settings,
+        engine,
+        call.what,
+        model,
+        call.effort,
+        call.schema,
+        call.timeout,
+        call.cancel,
+        cwd,
+        prompt,
+    )
 }
 
 /// Tour de `codex exec` pour `assistant` (Codex ou modèle local).
