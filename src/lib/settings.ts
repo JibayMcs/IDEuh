@@ -1,6 +1,7 @@
 /* @refresh reload */
 // Réglages (miroir de crates/ideuh-core/src/settings.rs). Le fichier TOML est la source de vérité :
 // on le relit à chaque événement `settings:changed` émis par le backend.
+import { type AssistantInfo, assistantOf, type Rung, setAssistants } from "./assistants";
 import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,12 +9,7 @@ import { listen } from "./events";
 import type { Executor } from "./api";
 import { DEFAULT_HANDOFF_TIMEOUT_MIN } from "./handoff";
 
-/** Palier d'escalade : modèle, effort de raisonnement ("" = défaut), montée à valider. */
-export interface Rung {
-  model: string;
-  effort: string;
-  confirm: boolean;
-}
+export type { Rung };
 
 export type ThemeSetting = "dark" | "light" | "system";
 /** « auto » = langue du système. */
@@ -65,6 +61,8 @@ export interface Settings {
     correctionRungs: number[];
     claudeLadder: Rung[];
     codexLadder: Rung[];
+    /** Assistants déclarés (`[[assistants.custom]]`) : édités dans le fichier, rendus tels quels. */
+    custom: unknown[];
   };
   /** Par langage : utiliser le serveur du système plutôt que celui géré par IDEuh. */
   lsp: Record<string, { useSystem: boolean; systemPath: string }>;
@@ -183,6 +181,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
       { model: "gpt-6.1-sol", effort: "high", confirm: false },
       { model: "gpt-6-astra", effort: "high", confirm: true },
     ],
+    custom: [],
   },
   lsp: {},
   keys: {},
@@ -238,6 +237,24 @@ export async function loadSettings() {
   const { settings: s, path } = await invoke<{ settings: Settings; path: string }>("settings_get");
   setSettingsStore(reconcile(s));
   setSettingsPath(path);
+  await loadAssistants();
+}
+
+/** Liste du registre, relue avec les réglages ; en cas d'échec, la précédente reste. */
+async function loadAssistants() {
+  try {
+    const list = await invoke<AssistantInfo[] | undefined>("assistants_list");
+    if (list?.length) setAssistants(list);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/** Échelle d'escalade d'un assistant : celles des préférences, ou celle de sa déclaration. */
+export function ladderOf(id: string): Rung[] {
+  if (id === "claude") return settings.assistants.claudeLadder;
+  if (id === "codex") return settings.assistants.codexLadder;
+  return assistantOf(id)?.ladder ?? [];
 }
 
 export async function saveSettings(s: Settings) {
@@ -251,7 +268,10 @@ export async function updateSettings(mutate: (s: Settings) => void) {
   await saveSettings(copy);
 }
 
-listen<Settings>("settings:changed", ({ payload }) => setSettingsStore(reconcile(payload)));
+listen<Settings>("settings:changed", ({ payload }) => {
+  setSettingsStore(reconcile(payload));
+  void loadAssistants();
+});
 
 // Thème et taille de l'interface appliqués au document.
 createRoot(() => {

@@ -553,16 +553,15 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         .map_while(|l| l.ok())
     {
         if let Some(f) = log.as_mut() {
-            let _ = writeln!(f, "{line}");
+            let _ = writeln!(f, "{}", reader.journal(&line));
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        let added = media.feed(&db, &v);
-        if !added.is_empty() {
-            ctx.media_added(node, &added);
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            let added = media.feed(&db, &v);
+            if !added.is_empty() {
+                ctx.media_added(node, &added);
+            }
         }
-        for event in reader.feed(&v) {
+        for event in reader.feed_line(&line) {
             match event {
                 TurnEvent::Activity(text) => ctx.activity(node, text),
                 TurnEvent::Session(id) => {
@@ -583,6 +582,13 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         }
     }
     let status = child.wait()?;
+    // Sortie en texte brut : la fin du tour vient du code de sortie.
+    for event in reader.finish(status.success()) {
+        if let TurnEvent::Done { ok, text, usage: u } = event {
+            result = Some((!ok, text));
+            usage = u;
+        }
+    }
     // Ce qui reste du groupe de l'agent (serveurs de build, processus lancés en arrière-plan)
     // ne survit pas à son tour.
     crate::platform::kill(pid);

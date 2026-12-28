@@ -41,7 +41,7 @@ pub struct IndexEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     /// Assistant de la conversation (Claude par défaut, pour les index d'avant).
-    #[serde(default = "first_engine")]
+    #[serde(default = "first_engine", deserialize_with = "crate::assistants::stored_id")]
     pub engine: AssistantId,
     /// Identifiant de la session chez un outil qui le choisit, connu une fois son journal apparu.
     /// Son nom dans le fichier date du temps où seul Codex était dans ce cas.

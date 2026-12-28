@@ -1,15 +1,30 @@
-//! Registre des assistants : un par identifiant, le même pour tout le processus.
+//! Registre des assistants : un par identifiant, le même pour tout le processus. Aux assistants
+//! intégrés s'ajoutent ceux que les réglages déclarent ([`AssistantRegistry::declare`]).
 
-use std::sync::{Arc, LazyLock};
+use std::collections::HashSet;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, LazyLock, RwLock};
 
-use super::{Assistant, AssistantId, Claude, Codex, Local, LogEntry};
+use serde_json::Value;
 
-/// Assistants disponibles, à cloner librement (un `Arc`). Dans le contexte : `core.assistants`.
+use super::{
+    Assistant, AssistantId, Capabilities, Claude, Codex, Declaration, Declared, HeadlessTurn, Local, LogEntry,
+    TEXT_LINE, TurnReader, claude,
+};
+use crate::claude_cli::Oneshot;
+use crate::error::{Error, Result};
+use crate::settings::Settings;
+use crate::tasks::Autonomy;
+
+/// Assistants disponibles, à cloner librement. Dans le contexte : `core.assistants`.
 #[derive(Clone)]
-pub struct AssistantRegistry(Arc<[Arc<dyn Assistant>]>);
+pub struct AssistantRegistry;
 
-static SHARED: LazyLock<AssistantRegistry> =
-    LazyLock::new(|| AssistantRegistry(Arc::new([Arc::new(Claude), Arc::new(Codex), Arc::new(Local)])));
+static BUILTINS: LazyLock<[Arc<dyn Assistant>; 3]> =
+    LazyLock::new(|| [Arc::new(Claude), Arc::new(Codex), Arc::new(Local)]);
+static DECLARED: RwLock<Vec<Arc<dyn Assistant>>> = RwLock::new(Vec::new());
+static SHARED: AssistantRegistry = AssistantRegistry;
 
 impl AssistantRegistry {
     /// Le registre du processus. serde et SQLite valident les identifiants sans contexte : il n'y
@@ -18,24 +33,47 @@ impl AssistantRegistry {
         &SHARED
     }
 
-    /// Assistant nommé `id`.
-    pub fn get(&self, id: &str) -> Option<Arc<dyn Assistant>> {
-        self.iter().find(|a| a.id().as_str() == id).cloned()
+    /// Remplace les assistants déclarés par ceux des réglages. Une déclaration invalide dont
+    /// l'identifiant est utilisable reste au registre, et refuse de tourner.
+    pub fn declare(&self, declarations: &[Declaration]) {
+        let mut seen = HashSet::new();
+        let list: Vec<Arc<dyn Assistant>> = declarations
+            .iter()
+            .filter_map(|d| {
+                let id = AssistantId::stored(&d.id)?;
+                let builtin = BUILTINS.iter().any(|a| a.id() == id);
+                (!builtin && seen.insert(id)).then(|| Arc::new(Declared::new(id, d.clone())) as Arc<dyn Assistant>)
+            })
+            .collect();
+        *DECLARED.write().unwrap_or_else(|e| e.into_inner()) = list;
     }
 
-    /// Assistant d'un identifiant déjà validé.
+    /// Assistant nommé `id`.
+    pub fn get(&self, id: &str) -> Option<Arc<dyn Assistant>> {
+        self.iter().find(|a| a.id().as_str() == id)
+    }
+
+    /// Assistant d'un identifiant ; s'il n'est plus déclaré, un assistant qui le dit.
     pub fn of(&self, id: AssistantId) -> Arc<dyn Assistant> {
-        self.get(id.as_str()).expect("identifiant validé par le registre")
+        self.get(id.as_str()).unwrap_or_else(|| Arc::new(Missing::new(id)))
     }
 
     /// Tous les assistants, dans l'ordre d'affichage.
-    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Assistant>> {
-        self.0.iter()
+    pub fn iter(&self) -> impl Iterator<Item = Arc<dyn Assistant>> + use<> {
+        let declared = DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone();
+        BUILTINS.iter().cloned().chain(declared)
     }
 
     /// Étapes d'une ligne de journal, lues par le premier assistant qui la reconnaît : un journal
     /// ne dit pas qui l'a écrit.
-    pub fn log_entries(&self, line: &serde_json::Value) -> Vec<LogEntry> {
+    pub fn log_entries(&self, line: &Value) -> Vec<LogEntry> {
+        if line["type"] == TEXT_LINE {
+            let text = line["text"].as_str().unwrap_or("").trim();
+            return (!text.is_empty())
+                .then(|| LogEntry::new("text", text.chars().take(600).collect()))
+                .into_iter()
+                .collect();
+        }
         self.iter()
             .map(|a| a.log_entries(line))
             .find(|e| !e.is_empty())
@@ -43,20 +81,126 @@ impl AssistantRegistry {
     }
 }
 
+/// Assistant dont la déclaration a été retirée.
+struct Missing {
+    id: AssistantId,
+    problem: String,
+}
+
+impl Missing {
+    fn new(id: AssistantId) -> Self {
+        let problem = format!("l'assistant « {id} » n'est pas déclaré dans les réglages ([[assistants.custom]])");
+        Self { id, problem }
+    }
+
+    fn error<T>(&self) -> Result<T> {
+        Err(Error::msg(self.problem.clone()))
+    }
+}
+
+impl Assistant for Missing {
+    fn id(&self) -> AssistantId {
+        self.id
+    }
+
+    fn name(&self) -> &str {
+        self.id.as_str()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn declared(&self) -> bool {
+        true
+    }
+
+    fn problem(&self) -> Option<&str> {
+        Some(&self.problem)
+    }
+
+    fn autonomy_args(&self, _: &Settings, _: Autonomy, _: Option<&Path>) -> Result<Vec<String>> {
+        self.error()
+    }
+
+    fn turn_command(&self, _: &HeadlessTurn) -> Result<Command> {
+        self.error()
+    }
+
+    fn reader(&self) -> Box<dyn TurnReader> {
+        claude::Claude.reader()
+    }
+
+    fn log_entries(&self, _: &Value) -> Vec<LogEntry> {
+        vec![]
+    }
+
+    fn session_started(&self, _: &Path, _: &str, _: Option<&str>) -> bool {
+        false
+    }
+
+    fn run_oneshot(&self, _: &Oneshot, _: &Settings, _: &Path, _: &str) -> Result<String> {
+        self.error()
+    }
+}
+
+/// Le registre est commun aux tests d'un même processus : ceux qui le remplacent ou le
+/// comptent passent un par un.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
+    fn ids() -> Vec<&'static str> {
+        AssistantRegistry::shared().iter().map(|a| a.id().as_str()).collect()
+    }
+
     #[test]
     fn finds_assistants_by_id() {
+        let _lock = test_lock();
         let registry = AssistantRegistry::shared();
-        let ids: Vec<&str> = registry.iter().map(|a| a.id().as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "local"]);
+        assert_eq!(ids(), ["claude", "codex", "local"]);
         for id in [AssistantId::CLAUDE, AssistantId::CODEX, AssistantId::LOCAL] {
             assert_eq!(registry.of(id).id(), id);
         }
         assert!(registry.get("gpt").is_none());
+    }
+
+    #[test]
+    fn loads_declared_assistants() {
+        let _lock = test_lock();
+        let registry = AssistantRegistry::shared();
+        let declare = |id: &str, stream: &str| Declaration {
+            id: id.into(),
+            name: "Mon agent".into(),
+            binary: "agent".into(),
+            stream: stream.into(),
+            command: vec!["{prompt}".into()],
+            ..Default::default()
+        };
+        registry.declare(&[
+            declare("mon-agent", "text"),
+            declare("casse", "xml"),
+            declare("codex", "text"),
+            declare("mon-agent", "codex"),
+            declare("Pas un nom", "text"),
+        ]);
+        assert_eq!(ids(), ["claude", "codex", "local", "mon-agent", "casse"]);
+        let id = AssistantId::parse("mon-agent").unwrap();
+        assert_eq!(registry.of(id).name(), "Mon agent");
+        assert_eq!(serde_json::from_value::<AssistantId>("mon-agent".into()).unwrap(), id);
+        // Invalide : connu, mais pas proposé.
+        assert_eq!(AssistantId::parse("casse"), None);
+        assert!(registry.get("casse").unwrap().problem().unwrap().contains("xml"));
+        registry.declare(&[]);
+        assert_eq!(ids(), ["claude", "codex", "local"]);
+        assert_eq!(registry.of(id).id(), id);
     }
 
     #[test]
@@ -67,6 +211,10 @@ mod tests {
         let codex = json!({"type": "item.completed", "item": {"type": "agent_message", "text": "Corrigé"}});
         // Codex et le modèle local ont le même format : une seule étape, pas deux.
         assert_eq!(registry.log_entries(&codex).len(), 1);
+        assert_eq!(
+            registry.log_entries(&json!({"type": TEXT_LINE, "text": "lu"}))[0].text,
+            "lu"
+        );
         assert!(registry.log_entries(&json!({"type": "autre"})).is_empty());
     }
 }

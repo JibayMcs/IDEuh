@@ -2,9 +2,9 @@
 //! Convention : `crates/ideuh-core/src/core/README.md`.
 
 pub mod alerts;
+pub mod assistants;
 pub mod claude_cli;
 pub mod clipboard;
-pub mod codex_sessions;
 pub mod conversations;
 pub mod dap;
 pub mod fs;

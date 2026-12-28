@@ -16,7 +16,7 @@ use crate::conversations::TailMessage;
 use crate::core::Core;
 use crate::error::Result;
 use crate::platform::Slash;
-use crate::settings::Settings;
+use crate::settings::{Assistants, Rung, Settings};
 use crate::tasks::Autonomy;
 use crate::turns::Usage;
 
@@ -68,6 +68,19 @@ impl Assistant for Codex {
 
     fn oneshot_model(&self, model: &str, default: &str) -> Option<String> {
         oneshot_model(model, default)
+    }
+
+    fn ladder<'a>(&'a self, settings: &'a Assistants) -> &'a [Rung] {
+        &settings.codex_ladder
+    }
+
+    fn has_ladder(&self, _settings: &Assistants) -> bool {
+        true
+    }
+
+    /// Ceux du compte : saisie libre, aucune proposition.
+    fn models(&self, _settings: &Assistants) -> Vec<String> {
+        vec![]
     }
 
     fn quota(&self, _settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {

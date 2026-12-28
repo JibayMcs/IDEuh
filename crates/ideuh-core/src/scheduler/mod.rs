@@ -3243,6 +3243,75 @@ mod tests {
         agents_end_to_end(AssistantId::CLAUDE, "haiku");
     }
 
+    /// Un assistant déclaré exécute un nœud d'agent : commande du gabarit dans le worktree, sortie
+    /// en texte brut, vérification puis intégration.
+    #[cfg(unix)]
+    #[test]
+    fn declared_assistant_runs_a_node() {
+        let _lock = crate::assistants::registry_lock();
+        let registry = crate::assistants::AssistantRegistry::shared();
+        registry.declare(&[crate::assistants::Declaration {
+            id: "script".into(),
+            binary: "/bin/sh".into(),
+            stream: "text".into(),
+            command: ["-c", "printf '%s' \"$1\" > fait.txt; echo terminé", "sh", "{prompt}"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        }]);
+        let executor = AssistantId::parse("script").unwrap();
+        let root = std::env::temp_dir().join(format!("ideuh-declared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            "[[gate]]\nname = \"fait\"\ncommand = \"grep -q 'Écris le fichier' fait.txt\"\n",
+        )
+        .unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let mut node = small_node("fait", NodeKind::Agent, None, &[]);
+        node.goal = "Écris le fichier".into();
+        let db = open_db(&root).unwrap();
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            executor,
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, 'fait', 0, ?2, 'pending')",
+            params![id, serde_json::to_string(&node).unwrap()],
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
+        let t0 = Instant::now();
+        let (state, message) = loop {
+            let (state, message) = node_row(&root, id, "fait");
+            if ["merged", "blocked", "failed"].contains(&state.as_str()) || t0.elapsed() > Duration::from_secs(60) {
+                break (state, message);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        registry.declare(&[]);
+        assert_eq!(state, "merged", "{message:?}");
+    }
+
     fn agents_end_to_end(executor: AssistantId, model: &str) {
         use crate::orchestrator::PlannedTask;
         let root = std::env::temp_dir().join(format!("ideuh-codex-{}", uuid::Uuid::new_v4()));

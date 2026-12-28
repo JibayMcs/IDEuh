@@ -292,12 +292,7 @@ pub fn parse_usage(text: &str) -> Usage {
 
 /// Quota de l'abonnement, comme `/usage` dans Claude : `claude -p "/usage"` exécute la
 /// commande localement (aucune requête au modèle, aucun coût) en ≈ 1 s, sans transcript.
-pub async fn usage(core: &Core) -> Result<Usage> {
-    let binary = core.settings.get().claude.binary;
-    blocking(move || read_usage(&binary)).await
-}
-
-/// Lecture du quota (bloquante, ≈ 1 s).
+/// Lecture bloquante.
 pub fn read_usage(binary: &str) -> Result<Usage> {
     {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));

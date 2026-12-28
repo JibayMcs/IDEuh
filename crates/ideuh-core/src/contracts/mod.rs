@@ -110,6 +110,8 @@ fn sqlite_schema() {
 
 #[test]
 fn mcp_tools_list() {
+    // Sans assistant déclaré : les tests qui en déclarent passent avant ou après.
+    let _registry = crate::assistants::registry_lock();
     check("mcp-tools.json", &mcp::tools_list());
 }
 

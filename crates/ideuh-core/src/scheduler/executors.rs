@@ -51,7 +51,13 @@ pub(super) fn command(
     if row.autonomy == crate::tasks::Autonomy::Auto {
         env.retain(|(k, _)| k != "RUSTC_WRAPPER");
     }
-    ctx.core.assistants.of(row.executor).headless_command(&HeadlessTurn {
+    let assistant = ctx.core.assistants.of(row.executor);
+    let mcp = assistant
+        .capabilities()
+        .mcp
+        .then(|| crate::assistants::mcp_config(&ctx.core, &ctx.root))
+        .flatten();
+    assistant.headless_command(&HeadlessTurn {
         settings: &ctx.settings,
         root: &ctx.root,
         row,
@@ -63,5 +69,6 @@ pub(super) fn command(
         denied: &denied_paths(graph, node),
         hook_socket: ctx.core.hook_socket().map(|s| s.0.as_path()),
         env: &env,
+        mcp: mcp.as_deref(),
     })
 }

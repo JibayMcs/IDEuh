@@ -176,6 +176,15 @@ bloque le nœud au lieu d'envoyer l'agent en réparation.",
     )
 }
 
+/// Assistants qu'un graphe ou un nœud peut choisir : les intégrés et ceux des réglages.
+fn executors() -> Vec<String> {
+    crate::assistants::AssistantRegistry::shared()
+        .iter()
+        .filter(|a| a.problem().is_none())
+        .map(|a| a.id().to_string())
+        .collect()
+}
+
 fn node_schema() -> Value {
     json!({
         "type": "object",
@@ -198,7 +207,7 @@ fn node_schema() -> Value {
             "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
             "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },
-            "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
+            "executor": { "type": "string", "enum": executors(), "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
             "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que l'agent du nœud peut lire mais jamais modifier, en plus de ceux du graphe (config.readOnlyPaths) : code d'un autre projet, documentation. Un dossier absent est refusé." }
         },
@@ -214,9 +223,9 @@ fn config_schema() -> Value {
             "agentModel": { "type": "string", "description": "Modèle des agents : alias (opus, sonnet, haiku) ou identifiant complet (claude-opus-5-5…)." },
             "parallelism": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Tâches menées de front." },
             "autonomy": { "type": "string", "enum": ["auto", "edits", "bypass"], "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)." },
-            "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant des agents (chaque nœud peut en changer)." },
+            "executor": { "type": "string", "enum": executors(), "description": "Assistant des agents (chaque nœud peut en changer)." },
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
-            "plannerExecutor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant du Planner (replanification)." },
+            "plannerExecutor": { "type": "string", "enum": executors(), "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
@@ -478,7 +487,10 @@ pub fn serve() {
                 );
             }
             "ping" => send(&out, reply(json!({}))),
-            "tools/list" => send(&out, reply(tools_list())),
+            "tools/list" => {
+                crate::settings::load_declarations();
+                send(&out, reply(tools_list()));
+            }
             "tools/call" => {
                 // Un appel peut durer (confirmation, attente) : les autres messages continuent.
                 let out = out.clone();
@@ -1262,7 +1274,14 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
             }
         }
     }
-    let config: GraphConfig = serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))?;
+    let invalid = |e: serde_json::Error| Error::msg(format!("réglages invalides : {e}"));
+    // Un assistant demandé doit être au registre (la base, elle, relit aussi les anciens).
+    for key in ["executor", "plannerExecutor"] {
+        if let Some(id) = patch.get(key) {
+            serde_json::from_value::<crate::assistants::AssistantId>(id.clone()).map_err(invalid)?;
+        }
+    }
+    let config: GraphConfig = serde_json::from_value(v).map_err(invalid)?;
     read_only_dirs(root, &config.read_only_paths, &[])?;
     Ok(config)
 }
@@ -1456,7 +1475,12 @@ fn project_view(core: &Core, root: &Path) -> Result<Value> {
         "escalation": a.escalation,
         "repairsPerRung": a.repairs_per_rung,
         "correctionRungs": a.correction_rungs,
-        "ladders": { "claude": a.claude_ladder, "codex": a.codex_ladder },
+        "ladders": core
+            .assistants
+            .iter()
+            .filter(|x| x.problem().is_none() && x.has_ladder(&a))
+            .map(|x| (x.id().to_string(), json!(x.ladder(&a))))
+            .collect::<serde_json::Map<_, _>>(),
     });
     Ok(v)
 }
@@ -2269,6 +2293,44 @@ mod tests {
             warnings[0].contains("model") && warnings[0].contains("tier"),
             "{warnings:?}"
         );
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn declared_assistants_join_the_schemas() {
+        let _lock = crate::assistants::registry_lock();
+        let registry = crate::assistants::AssistantRegistry::shared();
+        let listed = |schema: Value, key: &str| schema["properties"][key]["enum"].clone();
+        assert_eq!(listed(node_schema(), "executor"), json!(["claude", "codex", "local"]));
+        let declaration = crate::assistants::Declaration {
+            id: "mon-agent".into(),
+            binary: "agent".into(),
+            stream: "text".into(),
+            command: vec!["{prompt}".into()],
+            ..Default::default()
+        };
+        registry.declare(std::slice::from_ref(&declaration));
+        let all = json!(["claude", "codex", "local", "mon-agent"]);
+        assert_eq!(listed(node_schema(), "executor"), all);
+        assert_eq!(listed(config_schema(), "executor"), all);
+        assert_eq!(listed(config_schema(), "plannerExecutor"), all);
+
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-declared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        let node = json!({ "id": "t1", "title": "A", "executor": "mon-agent" });
+        update_nodes(&root, id, &[node], &[]).unwrap();
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(graph.nodes[0].executor.map(AssistantId::as_str), Some("mon-agent"));
+        let unknown = json!({ "executor": "absent" });
+        assert!(merged_config(&root, &graph.config, &unknown).is_err());
+        let config = merged_config(&root, &graph.config, &json!({ "executor": "mon-agent" })).unwrap();
+        store::set_config(&root, id, &config).unwrap();
+        // Déclaration retirée : le graphe et son nœud restent lisibles.
+        registry.declare(&[]);
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(graph.config.executor.as_str(), "mon-agent");
         crate::test_util::remove_dir(root);
     }
 

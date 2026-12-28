@@ -21,7 +21,7 @@ use crate::core::Core;
 use crate::error::Result;
 use crate::hooks::HookOutcome;
 use crate::platform::Slash;
-use crate::settings::Settings;
+use crate::settings::{Assistants, Rung, Settings};
 use crate::tasks::Autonomy;
 use crate::turns::Usage;
 
@@ -132,6 +132,19 @@ impl Assistant for Claude {
     /// Claude a déjà enregistré un transcript sous l'identifiant choisi par IDEuh.
     fn session_started(&self, cwd: &Path, session: &str, _own: Option<&str>) -> bool {
         sessions::transcript_path(cwd, session).is_some_and(|p| p.exists())
+    }
+
+    fn ladder<'a>(&'a self, settings: &'a Assistants) -> &'a [Rung] {
+        &settings.claude_ladder
+    }
+
+    fn has_ladder(&self, _settings: &Assistants) -> bool {
+        true
+    }
+
+    /// Les alias, que Claude Code résout lui-même.
+    fn models(&self, _settings: &Assistants) -> Vec<String> {
+        ALIASES.map(String::from).to_vec()
     }
 
     /// Le modèle par défaut des réglages est celui de Codex : jamais pour Claude.
