@@ -742,7 +742,7 @@ binary = "mon-agent"
 stream = "text"
 command = ["run", "--model", "{model}", "--dir", "{cwd}", "{autonomy}", "{prompt}"]
 oneshot_command = ["ask", "--read-only", "--model", "{model}"]
-interactive_command = ["chat", "--model", "{model}"]
+interactive_command = ["chat", "--model", "{model}", "{prompt}"]
 bypass_args = ["--yes"]
 models = ["rapide", "precis"]
 ladder = [{ model = "rapide", effort = "", confirm = false }, { model = "precis", effort = "", confirm = true }]

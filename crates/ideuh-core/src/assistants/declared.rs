@@ -74,6 +74,11 @@ pub(super) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// Identifiant de session utilisable dans un nom de fichier.
+fn valid_session(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Variables `{nom}` d'un argument (les accolades d'un JSON littéral n'en sont pas).
 fn variables(arg: &str) -> impl Iterator<Item = &str> {
     arg.split('{').skip(1).filter_map(|part| {
@@ -124,6 +129,10 @@ impl Declaration {
         }
         if !self.command.iter().any(|a| a.contains("{prompt}")) {
             return Err("command doit contenir {prompt}".into());
+        }
+        // Sans lui, la session d'une tâche s'ouvrirait sans sa consigne.
+        if !self.interactive_command.is_empty() && !self.interactive_command.iter().any(|a| a.contains("{prompt}")) {
+            return Err("interactive_command doit contenir {prompt}".into());
         }
         let templates = [
             &self.command,
@@ -365,6 +374,12 @@ impl Declared {
         let Some(config) = config.filter(|_| wanted) else {
             return Ok(String::new());
         };
+        if !valid_session(key) {
+            return Err(Error::msg(format!(
+                "assistant « {} » : identifiant de session « {key} » invalide (lettres, chiffres, - et _)",
+                self.id
+            )));
+        }
         let dir = crate::platform::runtime_dir().join("ideuh").join("declared-mcp");
         std::fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{}-{key}.json", self.id));
@@ -812,6 +827,10 @@ mod tests {
         refused(|d| d.stream = "xml".into(), "stream « xml » inconnu");
         refused(|d| d.command = vec![], "command manquant");
         refused(|d| d.command = vec!["run".into()], "{prompt}");
+        refused(
+            |d| d.interactive_command = vec!["chat".into()],
+            "interactive_command doit contenir {prompt}",
+        );
         refused(|d| d.command.push("{modele}".into()), "variable {modele} inconnue");
         refused(|d| d.command.push("{effort}".into()), "capacité « effort »");
         refused(|d| d.command.push("--mcp={mcp_config}".into()), "capacité « mcp »");
@@ -1018,7 +1037,15 @@ mod tests {
         let declared = Declared::new(AssistantId::stored("agent").unwrap(), d.clone());
         assert!(!declared.interactive());
         assert!(declared.interactive_command(&core, &session).is_err());
-        d.interactive_command = strings(&["chat", "--session", "{session}", "--model", "{model}", "{autonomy}"]);
+        d.interactive_command = strings(&[
+            "chat",
+            "--session",
+            "{session}",
+            "--model",
+            "{model}",
+            "{autonomy}",
+            "{prompt}",
+        ]);
         d.bypass_args = strings(&["--yes"]);
         d.command.push("{autonomy}".into());
         let declared = Declared::new(declared.id(), d);
@@ -1046,6 +1073,48 @@ mod tests {
         assert_eq!(command.args, ["chat", "th-1"]);
         assert_eq!(declared.resume_warning(known.resume), None);
         crate::test_util::remove_dir(base);
+    }
+
+    #[test]
+    fn refuses_a_session_id_unfit_for_a_file_name() {
+        let declared = Declared::new(AssistantId::stored("agent").unwrap(), valid());
+        let template = strings(&["--mcp", "{mcp_config}"]);
+        for key in ["", "..", "../x", "a/b", r"a\b", "a.b", "é"] {
+            let err = declared.mcp_file(&template, Some("{}"), key).unwrap_err().to_string();
+            assert!(err.contains("identifiant de session"), "{key} : {err}");
+        }
+        assert!(valid_session("0b9c1f5e-7d1a-4c1e-9a53-2f1f3f0c8d11"));
+        assert!(valid_session("Th_1"));
+        // Sans configuration MCP à écrire, l'identifiant ne nomme aucun fichier.
+        assert_eq!(declared.mcp_file(&[], Some("{}"), "../x").unwrap(), "");
+    }
+
+    #[test]
+    fn text_keeps_the_end_of_a_long_output() {
+        let mut reader = Text::default();
+        // « € » : 3 octets ; la coupe, à TEXT_KEPT de la fin, tombe au milieu d'un caractère.
+        let line = "€".repeat(2 * TEXT_KEPT / 3 + 1);
+        assert!(!line.is_char_boundary(line.len() + 1 - TEXT_KEPT));
+        reader.feed_line(&line);
+        assert!(reader.output.len() <= TEXT_KEPT, "{}", reader.output.len());
+        assert!(reader.output.len() > TEXT_KEPT - 3, "{}", reader.output.len());
+        reader.feed_line("fin");
+        let events = reader.finish(true);
+        let [TurnEvent::Done { ok: true, text, .. }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(text.starts_with('€') && text.ends_with("€\nfin"));
+    }
+
+    #[test]
+    fn text_failure_keeps_the_last_eight_lines() {
+        let mut reader = Text::default();
+        for i in 1..=12 {
+            reader.feed_line(&format!("étape {i}"));
+        }
+        assert!(reader.finish(false).is_empty());
+        let expected: Vec<String> = (5..=12).map(|i| format!("étape {i}")).collect();
+        assert_eq!(reader.last_error(), Some(expected.join("\n").as_str()));
     }
 
     /// Lance `script` comme le ferait un tour, et lit sa sortie par le lecteur de l'assistant.
