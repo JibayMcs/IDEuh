@@ -111,6 +111,9 @@ faux ou hors sujet, et dis-le à l'utilisateur.
 permissions actif, l'utilisateur la confirme dans IDEuh ; en bypass, IDEuh la mène sans aucune \
 confirmation : ne lance run_merge qu'après l'accord explicite de l'utilisateur dans la conversation.
 
+Disque : disk_usage dit ce que pèse chaque projet et ce qui est récupérable ; propose alors un \
+nettoyage (disk_cleanup), que l'utilisateur confirme dans IDEuh.
+
 Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_get renvoient un résumé du graphe (réglages, état, message, problèmes du plan et, pour chaque nœud, id, titre, kind, état, message, dépendances, modèle, effort, palier) : ni consigne ni sortie. Pour la consigne ou la sortie d'un nœud, graph_get avec `nodeIds` (détail complet de ces nœuds) ; `detail: full` renvoie tout. graph_get garde les relectures en attente de décision, points numérotés. run_status ne montre la sortie que des vérifications en échec (60 dernières lignes) ; `full: true` montre toute la sortie.
 
 Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
@@ -438,6 +441,22 @@ fn tools() -> Value {
             }),
             &[],
         ),
+        tool(
+            "disk_usage",
+            "Poids sur le disque du projet visé, ou de tous les projets connus d'IDEuh (`all`) : poids total, poids de .ideuh/, part récupérable par disk_cleanup, dernier usage et graphes en cours. Les fichiers en liens physiques ne sont comptés qu'une fois. Résultat gardé en cache quelques minutes ; le premier calcul d'un gros projet peut prendre du temps.",
+            json!({
+                "all": { "type": "boolean", "description": "Tous les projets connus (onglets et projets récents), du plus lourd au plus léger ; false par défaut." },
+                "detail": { "type": "boolean", "description": "Ajoute la ventilation de .ideuh/ et la liste des éléments récupérables ; false par défaut." },
+                "refresh": { "type": "boolean", "description": "Recalcule sans le cache ; false par défaut." },
+            }),
+            &[],
+        ),
+        tool(
+            "disk_cleanup",
+            "Supprime la part récupérable du projet visé (worktrees de tâches intégrées et de runs fusionnés, builds périmés, worktrees orphelins), jamais celui d'un nœud actif ni un travail non commité. L'utilisateur confirme dans IDEuh, sauf bypass des permissions actif : le nettoyage part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (voir disk_usage avec detail).",
+            json!({}),
+            &[],
+        ),
     ]);
     // Chaque outil peut viser un autre projet ouvert que celui du dossier courant.
     for t in list.as_array_mut().into_iter().flatten() {
@@ -760,7 +779,7 @@ pub fn answer(core: &Core, call: Call, mut stream: UnixStream) {
 
 /// Outils qui pilotent l'orchestrateur ou écrivent sa configuration (gates, worktrees) : refusés
 /// quand une autre instance tient le bail.
-const ORCHESTRATION_TOOLS: [&str; 13] = [
+const ORCHESTRATION_TOOLS: [&str; 14] = [
     "project_config_set",
     "graph_create",
     "graph_update",
@@ -774,6 +793,7 @@ const ORCHESTRATION_TOOLS: [&str; 13] = [
     "node_action",
     "run_abandon",
     "run_merge",
+    "disk_cleanup",
 ];
 
 /// Le bail rendu est à garder le temps de l'appel.
@@ -960,8 +980,106 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
             a["repo"].as_str().unwrap_or_default(),
             a["cleanup"].as_bool().unwrap_or(true),
         ),
+        "disk_usage" => disk_usage(core, root, a),
+        "disk_cleanup" => disk_cleanup(core, root),
         other => Err(Error::msg(format!("outil inconnu : {other}"))),
     }
+}
+
+/// Poids des projets (disk_usage) : celui visé, ou tous les projets connus (`all`).
+fn disk_usage(core: &Core, root: &Path, a: &Value) -> Result<Value> {
+    let flag = |key: &str| a[key].as_bool().unwrap_or(false);
+    let roots = if flag("all") {
+        crate::disk::known_projects(core)
+    } else {
+        vec![root.to_path_buf()]
+    };
+    let mut reports: Vec<_> = roots.iter().map(|r| crate::disk::measure(r, flag("refresh"))).collect();
+    reports.sort_by_key(|r| std::cmp::Reverse(r.total));
+    let total: u64 = reports.iter().map(|r| r.total).sum();
+    let recoverable: u64 = reports.iter().map(|r| r.recoverable_bytes).sum();
+    let projects: Vec<Value> = reports.iter().map(|r| disk_view(r, flag("detail"))).collect();
+    Ok(json!({
+        "total": crate::disk::human(total),
+        "recoverable": crate::disk::human(recoverable),
+        "projects": projects,
+    }))
+}
+
+/// Un projet pour Claude : tailles lisibles, ventilation et éléments seulement avec `detail`.
+fn disk_view(r: &crate::disk::ProjectDisk, detail: bool) -> Value {
+    let size = crate::disk::human;
+    let graphs: Vec<String> = r
+        .running_graphs
+        .iter()
+        .map(|g| format!("#{} « {} » ({} nœud(s) actif(s))", g.id, g.title, g.active_nodes))
+        .collect();
+    let mut out = json!({
+        "project": r.root,
+        "total": size(r.total),
+        "totalBytes": r.total,
+        "ideuh": size(r.ideuh.total),
+        "recoverable": size(r.recoverable_bytes),
+        "recoverableBytes": r.recoverable_bytes,
+        "lastUsed": r.last_used.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.to_rfc3339()),
+        "runningGraphs": graphs,
+        "warning": r.warning,
+    });
+    if detail {
+        let i = &r.ideuh;
+        out["breakdown"] = json!({
+            "taskWorktrees": size(i.task_worktrees),
+            "integrationWorktrees": size(i.integration_worktrees),
+            "targets": size(i.targets),
+            "dependencies": size(i.dependencies),
+            "database": size(i.database),
+            "reports": size(i.reports),
+            "media": size(i.media),
+            "conversations": size(i.conversations),
+            "other": size(i.other),
+        });
+        out["items"] = r
+            .recoverable
+            .iter()
+            .map(|x| json!({ "kind": x.kind, "path": x.label, "size": size(x.bytes) }))
+            .collect();
+    }
+    prune(out)
+}
+
+/// Nettoyage confirmé par l'utilisateur : seuls les éléments annoncés sont supprimés, et
+/// seulement s'ils sont toujours récupérables au moment de le faire.
+fn disk_cleanup(core: &Core, root: &Path) -> Result<Value> {
+    let report = crate::disk::measure(root, true);
+    if let Some(warning) = &report.warning {
+        return Err(Error::msg(format!("nettoyage impossible : {warning}")));
+    }
+    if report.recoverable.is_empty() {
+        return Ok(json!("Rien à nettoyer dans ce projet."));
+    }
+    let (ok, _) = ask_ui(
+        core,
+        root,
+        "Claude demande à nettoyer le disque",
+        json!({
+            "kind": "cleanup",
+            "project": report.name,
+            "count": report.recoverable.len(),
+            "size": crate::disk::human(report.recoverable_bytes),
+            "items": report.recoverable.iter().map(|r| r.label.clone()).collect::<Vec<_>>(),
+        }),
+    )?;
+    if !ok {
+        return Err(Error::msg("nettoyage refusé par l'utilisateur dans IDEuh"));
+    }
+    let approved: Vec<String> = report.recoverable.iter().map(|r| r.path.clone()).collect();
+    let done = crate::disk::cleanup(root, &approved)?;
+    crate::tabs::emit_project(core, root, ProjectEvent::TasksQueue);
+    Ok(prune(json!({
+        "freed": crate::disk::human(done.freed),
+        "removed": done.removed,
+        "kept": done.kept,
+    })))
 }
 
 /// Paramètres de `node_fix`. Les numéros (à partir de 1, comme `number` dans la relecture) sont
@@ -1801,7 +1919,7 @@ mod tests {
     fn tools_are_well_formed() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 22);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert_eq!(t["inputSchema"]["type"], "object");

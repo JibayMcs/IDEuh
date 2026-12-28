@@ -113,7 +113,7 @@ pub enum ProjectEvent {
     GraphOpen {
         graph_id: i64,
     },
-    /// Question du MCP à l'utilisateur : `id`, `kind` (`run`, `merge`) et les champs de ce genre.
+    /// Question du MCP à l'utilisateur : `id`, `kind` (`run`, `merge`, `cleanup`) et les champs de ce genre.
     McpAsk(Value),
     IndexStatus(IndexStatus),
 }

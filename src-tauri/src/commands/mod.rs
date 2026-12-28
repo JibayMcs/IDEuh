@@ -7,6 +7,7 @@ pub mod claude_cli;
 pub mod clipboard;
 pub mod conversations;
 pub mod dap;
+pub mod disk;
 pub mod fs;
 pub mod git;
 pub mod handoff;

@@ -1,8 +1,9 @@
-// Décision pour les demandes de Claude par le MCP (lancer un graphe, fusionner un run) :
+// Décision pour les demandes de Claude par le MCP (lancer un graphe, fusionner un run,
+// nettoyer le disque) :
 // validées sans boîte de confirmation quand le bypass global des permissions est actif.
 
 /** Demandes du MCP qui passent par l'interface. */
-export type McpAskKind = "run" | "merge";
+export type McpAskKind = "run" | "merge" | "cleanup";
 
 /**
  * « auto » : la demande est validée sans rien demander (bypass actif) ;
@@ -17,6 +18,7 @@ export type McpAskDecision = "auto" | "ask";
 const AUTO_IN_BYPASS: Record<McpAskKind, boolean> = {
   run: true,
   merge: true,
+  cleanup: true,
 };
 
 /** Décide d'une demande du MCP d'après le réglage bypass au moment de la demande, et sa sorte. */
