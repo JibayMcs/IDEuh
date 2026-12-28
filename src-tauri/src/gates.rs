@@ -2163,11 +2163,11 @@ mod tests {
         let started = Instant::now();
         start_sccache_within(&env, Duration::from_millis(500), &|| false);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-        // Machine chargée (tests en parallèle) : le script peut tarder à créer son marqueur.
-        let waited = Instant::now();
-        while !mark.exists() && waited.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        // Démarrage : le script crée son marqueur. Sur une machine chargée (tests en parallèle) il
+        // peut tarder plus que la limite ci-dessus, qui tue le client : on ne compte donc pas sur
+        // ce délai, mais on attend le marqueur, l'annulation dès qu'il existe interrompt l'appel.
+        let mark_seen = mark.clone();
+        start_sccache_within(&env, Duration::from_secs(60), &|| mark_seen.exists());
         assert!(mark.exists());
         std::fs::remove_file(&mark).unwrap();
         // Une annulation interrompt l'attente bien avant son délai.

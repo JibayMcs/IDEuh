@@ -801,6 +801,7 @@ export const api = {
     return invoke<void>("update_install", { onProgress: channel });
   },
   projectLease: (root: string) => invoke<LeaseHolder | null>("project_lease", { root }),
+  projectLeaseWarning: (root: string) => invoke<string | null>("project_lease_warning", { root }),
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
   tabsList: () => invoke<TabsInfo>("tabs_list"),

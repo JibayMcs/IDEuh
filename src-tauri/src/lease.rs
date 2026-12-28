@@ -131,6 +131,43 @@ pub fn holder_written(root: &Path) -> Option<Holder> {
     serde_json::from_str(&text).ok()
 }
 
+/// Identité d'un fichier sur le disque (périphérique, numéro d'inode ou d'index) : deux chemins
+/// de même identité désignent le même fichier, même après une suppression et une recréation.
+type FileId = (u64, u64);
+
+#[cfg(unix)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: descripteur ouvert le temps de l'appel, `info` valide.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+/// Le fichier `.ideuh/lease.lock` actuel est-il celui que `lease` tient ? Non s'il a été supprimé
+/// puis recréé (par une autre instance, par exemple) : le verrou tenu porte alors sur l'ancien.
+fn is_current(root: &Path, lease: &Lease) -> bool {
+    match (
+        File::open(lease_file(root)).and_then(|f| file_id(&f)),
+        file_id(&lease.file),
+    ) {
+        (Ok(now), Ok(mine)) => now == mine,
+        _ => false,
+    }
+}
+
 #[cfg(unix)]
 fn lock(file: &File) -> io::Result<bool> {
     // `flock` sous Linux.
@@ -213,6 +250,9 @@ struct Registry {
     pins: HashMap<PathBuf, usize>,
     /// Projets dont le bail a été refusé : le prendre ensuite est une reprise.
     refused: HashSet<PathBuf>,
+    /// Projets dont la dernière prise a échoué pour une autre raison que « déjà pris » : ils restent
+    /// pilotables sans protection, l'interface doit le dire.
+    unavailable: HashMap<PathBuf, String>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
@@ -265,9 +305,11 @@ fn take(root: &Path, create: bool) -> std::result::Result<Pin, Holder> {
     }
     let key = key(root);
     let mut reg = registry();
-    if reg.held.contains_key(&key) {
-        // Le dossier `.ideuh` a pu être supprimé puis recréé : l'ancien verrou ne protège plus.
-        if lease_file(&key).exists() {
+    let current = reg.held.get(&key).map(|lease| is_current(&key, lease));
+    if let Some(current) = current {
+        // Le dossier `.ideuh` a pu être supprimé puis recréé : le verrou tenu porte alors sur
+        // l'ancien fichier, qui ne protège plus rien. On le rend et on reprend le bail.
+        if current {
             return Ok(reg.pin(key));
         }
         reg.held.remove(&key);
@@ -277,6 +319,7 @@ fn take(root: &Path, create: bool) -> std::result::Result<Pin, Holder> {
     }
     match Lease::try_acquire(&key, APP_NAME) {
         Ok(Acquired::Mine(lease)) => {
+            reg.unavailable.remove(&key);
             reg.held.insert(key.clone(), lease);
             if reg.refused.remove(&key)
                 && let Err(e) = crate::scheduler::recover_held(root)
@@ -286,13 +329,15 @@ fn take(root: &Path, create: bool) -> std::result::Result<Pin, Holder> {
             Ok(reg.pin(key))
         }
         Ok(Acquired::Held(holder)) => {
+            reg.unavailable.remove(&key);
             reg.refused.insert(key);
             Err(holder)
         }
         // Système de fichiers sans verrous, dossier en lecture seule… : on ne sait rien d'une
-        // autre instance, le projet reste pilotable comme avant le bail.
+        // autre instance, le projet reste pilotable comme avant le bail, et l'interface le signale.
         Err(e) => {
             eprintln!("[ideuh] bail de {} indisponible : {e}", root.display());
+            reg.unavailable.insert(key.clone(), e.to_string());
             Ok(reg.pin(key))
         }
     }
@@ -341,25 +386,39 @@ fn release_idle(open: &[PathBuf], busy: impl Fn(&Path) -> bool) {
         if !reg.pins.contains_key(&root) && !busy(&root) {
             reg.held.remove(&root);
             reg.refused.remove(&root);
+            reg.unavailable.remove(&root);
         }
     }
 }
 
+/// Raison pour laquelle le bail n'a pas pu être pris (verrou impossible, erreur d'E/S) : le projet
+/// reste pilotable sans protection contre une autre instance. `None` : pris, ou jamais tenté.
+pub fn unavailable(root: &Path) -> Option<String> {
+    registry().unavailable.get(&key(root)).cloned()
+}
+
 /// Surveillance périodique : reprend le bail libéré d'un projet ouvert, rend les baux devenus
-/// inutiles et prévient l'interface (`lease:changed`) de tout changement.
+/// inutiles et prévient l'interface (`lease:changed`, `lease:warning`) de tout changement.
 pub fn watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut known: HashMap<PathBuf, Option<Holder>> = HashMap::new();
+        let mut warned: HashMap<PathBuf, Option<String>> = HashMap::new();
         loop {
             std::thread::sleep(PERIOD);
             let open = crate::tabs::roots(&app);
             release_closed(&open);
             known.retain(|r, _| open.contains(r));
+            warned.retain(|r, _| open.contains(r));
             for root in open {
                 let now = other(&root);
                 let before = known.insert(root.clone(), now.clone());
                 if before.as_ref() != Some(&now) {
                     crate::tabs::emit_project(&app, &root, "lease:changed", now);
+                }
+                let warning = unavailable(&root);
+                let before = warned.insert(root.clone(), warning.clone());
+                if before.as_ref() != Some(&warning) {
+                    crate::tabs::emit_project(&app, &root, "lease:warning", warning);
                 }
             }
         }
@@ -371,6 +430,13 @@ pub fn watch(app: AppHandle) {
 pub async fn project_lease(root: String, app: AppHandle) -> Result<Option<Holder>> {
     let root = crate::guard::check(&app, &root)?;
     blocking(move || Ok(other(&root))).await
+}
+
+/// Raison pour laquelle le bail du projet n'a pas pu être pris (bandeau de l'interface).
+#[tauri::command]
+pub async fn project_lease_warning(root: String, app: AppHandle) -> Result<Option<String>> {
+    let root = crate::guard::check(&app, &root)?;
+    blocking(move || Ok(unavailable(&root))).await
 }
 
 #[cfg(test)]
@@ -521,6 +587,44 @@ pub(crate) mod tests {
         let (thread, hold_tx) = graph.into_inner().unwrap();
         drop(hold_tx);
         thread.join().unwrap();
+        forget(&root);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// `.ideuh` supprimé puis recréé par une autre instance, qui y prend son propre verrou : le
+    /// bail gardé porte sur l'ancien fichier, il ne doit plus être considéré comme tenu.
+    #[test]
+    fn recreated_lease_file_is_not_trusted() {
+        let root = temp();
+        let mine = ensure(&root).unwrap();
+        std::fs::remove_dir_all(root.join(".ideuh")).unwrap();
+        let theirs = other_instance(&root);
+        assert!(pin(&root).is_none(), "bail gardé sur un fichier remplacé");
+        assert!(
+            ensure(&root).is_err(),
+            "acte accepté pendant que l'autre instance pilote"
+        );
+        drop(theirs);
+        // L'autre instance partie, le bail est repris sur le fichier actuel.
+        assert!(pin(&root).is_some());
+        assert_eq!(holder_written(&root).unwrap().app, APP_NAME);
+        drop(mine);
+        forget(&root);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Prise impossible (`.ideuh` est un fichier) : le projet reste pilotable, l'interface en est
+    /// prévenue ; une prise réussie ensuite efface l'avertissement.
+    #[test]
+    fn lease_error_is_reported_until_a_later_take() {
+        let root = temp();
+        std::fs::write(root.join(".ideuh"), "pas un dossier").unwrap();
+        let mine = ensure(&root).unwrap();
+        assert!(unavailable(&root).is_some(), "erreur de bail non signalée");
+        drop(mine);
+        std::fs::remove_file(root.join(".ideuh")).unwrap();
+        drop(ensure(&root).unwrap());
+        assert_eq!(unavailable(&root), None);
         forget(&root);
         crate::test_util::remove_dir(root);
     }

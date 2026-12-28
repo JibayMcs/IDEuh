@@ -141,6 +141,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             project::project_open,
             lease::project_lease,
+            lease::project_lease_warning,
             repos::repo_list,
             updater::update_status,
             resources::orphan_holds,
