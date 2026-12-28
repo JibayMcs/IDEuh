@@ -17,17 +17,15 @@
 //! Changer une page d'emplacement ne change que son propriétaire et son rectangle : la même vue
 //! est replacée, sans rechargement ni perte de session.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl};
 
 use ideuh_core::core::{CoreEvent, WebPageChange, WorkspaceId};
 use ideuh_core::error::{Error, Result};
-use ideuh_core::web_page::{checked_id, parse_url};
+use ideuh_core::web_page::{NewWindow, checked_id, navigation_allowed, new_window_decision, parse_url};
 
 const WINDOW: &str = "main";
 const PREFIX: &str = "web-";
@@ -36,35 +34,6 @@ const PREFIX: &str = "web-";
 /// introuvable). L'interface la reconnaît pour l'expliquer dans la langue de l'utilisateur.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const LAYER_ERROR: &str = "web-layer-unavailable";
-
-/// Propriétaire de chaque page ouverte : l'onglet de projet, ou aucun pour un onglet global.
-#[derive(Default, Clone)]
-pub struct WebOwners(Arc<Mutex<HashMap<String, Option<WorkspaceId>>>>);
-
-fn set_owner(app: &AppHandle, id: &str, owner: Option<WorkspaceId>) {
-    app.state::<WebOwners>().0.lock().unwrap().insert(id.to_string(), owner);
-}
-
-fn owner_of(app: &AppHandle, id: &str) -> Option<Option<WorkspaceId>> {
-    app.state::<WebOwners>().0.lock().unwrap().get(id).cloned()
-}
-
-/// Pages retenues par `keep` (identifiant, propriétaire), retirées de la table si `forget`.
-fn pages_where(app: &AppHandle, keep: impl Fn(&str, Option<&WorkspaceId>) -> bool, forget: bool) -> Vec<String> {
-    let state = app.state::<WebOwners>();
-    let mut owners = state.0.lock().unwrap();
-    let ids: Vec<String> = owners
-        .iter()
-        .filter(|(id, owner)| keep(id, owner.as_ref()))
-        .map(|(id, _)| id.clone())
-        .collect();
-    if forget {
-        for id in &ids {
-            owners.remove(id);
-        }
-    }
-    ids
-}
 
 /// Rectangle en pixels CSS de l'interface, dans le repère de la vue qui l'a mesuré.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -80,32 +49,6 @@ pub struct Rect {
 pub struct Viewport {
     pub width: f64,
     pub height: f64,
-}
-
-/// Navigation permise dans la vue : `about:blank` (page vide) et les adresses qu'accepte
-/// `parse_url` (http ou https, avec un hôte, sans identifiants). Tout le reste (`file:`,
-/// `javascript:`, schémas d'application) est bloqué.
-pub fn navigation_allowed(url: &Url) -> bool {
-    url.as_str() == "about:blank" || parse_url(url.as_str()).is_ok()
-}
-
-/// Ce qu'on fait d'une demande de nouvelle fenêtre d'une page (`window.open`, `target=_blank`).
-#[derive(Debug, PartialEq, Eq)]
-pub enum NewWindow {
-    /// Adresse http(s) : chargée dans la même vue. Jamais dans le navigateur du système sans
-    /// geste de l'utilisateur (une page pourrait sinon y ouvrir des onglets à volonté).
-    SameView(Url),
-    /// Tout le reste (schéma interne, `javascript:`, `file:`…) : refusé.
-    Deny,
-}
-
-/// Décision pour une nouvelle fenêtre : jamais une fenêtre d'IDEuh, qui échapperait au filtre
-/// de navigation de la vue.
-pub fn new_window_decision(url: &Url) -> NewWindow {
-    match parse_url(url.as_str()) {
-        Ok(url) => NewWindow::SameView(url),
-        Err(_) => NewWindow::Deny,
-    }
 }
 
 fn label_of(id: &str) -> String {
@@ -135,7 +78,7 @@ pub fn scale_rect(
 /// l'adresse et le titre sont aussi enregistrés).
 fn emit(app: &AppHandle, change: WebPageChange) {
     let core = crate::adapter::core(app);
-    let targets = match owner_of(app, &change.id) {
+    let targets = match core.web_pages.owner_of(&change.id) {
         Some(Some(tab)) => vec![tab],
         Some(None) => {
             ideuh_core::tabs::web_changed(core, &change.id, change.url.as_deref(), change.title.as_deref());
@@ -398,7 +341,9 @@ pub fn web_open(
     let url = parse_url(&url)?;
     let label = label_of(&id);
     if let Some(view) = app.get_webview(&label) {
-        set_owner(&app, &id, owner_for(&caller, global));
+        crate::adapter::core(&app)
+            .web_pages
+            .set_owner(&id, owner_for(&caller, global));
         return place(&app, &view, rect, viewport, visible);
     }
     #[cfg(target_os = "linux")]
@@ -470,7 +415,9 @@ pub fn web_open(
     let dir = data_dir(&app).ok_or_else(|| Error::msg("dossier des pages web introuvable"))?;
     builder = builder.data_directory(dir);
     let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
-    set_owner(&app, &id, owner_for(&caller, global));
+    crate::adapter::core(&app)
+        .web_pages
+        .set_owner(&id, owner_for(&caller, global));
     let view = window
         .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
         .map_err(|e| {
@@ -494,7 +441,7 @@ pub fn web_open(
 }
 
 fn forget(app: &AppHandle, id: &str) {
-    app.state::<WebOwners>().0.lock().unwrap().remove(id);
+    crate::adapter::core(app).web_pages.forget(id);
 }
 
 /// Déplace, redimensionne, affiche ou masque la page `id` (zone suivie par l'interface) ; son
@@ -512,7 +459,9 @@ pub fn web_bounds(
     let id = checked_id(&id)?;
     match app.get_webview(&label_of(id)) {
         Some(view) => {
-            set_owner(&app, id, owner_for(&caller, global));
+            crate::adapter::core(&app)
+                .web_pages
+                .set_owner(id, owner_for(&caller, global));
             place(&app, &view, rect, viewport, visible)
         }
         None => Ok(()),
@@ -552,7 +501,8 @@ pub fn close(app: &AppHandle, id: &str) {
 /// Ferme les pages d'un onglet de projet (onglet fermé ou interface rechargée). Les onglets
 /// globaux restent.
 pub fn close_for_tab(app: &AppHandle, tab: &WorkspaceId) {
-    for id in pages_where(app, |_, owner| owner == Some(tab), true) {
+    let pages = &crate::adapter::core(app).web_pages;
+    for id in pages.pages_where(|_, owner| owner == Some(tab), true) {
         if let Some(view) = app.get_webview(&label_of(&id)) {
             let _ = view.close();
         }
@@ -562,14 +512,16 @@ pub fn close_for_tab(app: &AppHandle, tab: &WorkspaceId) {
 /// Masque les pages d'un onglet qui passe en arrière-plan (celles de l'onglet activé sont
 /// réaffichées par son interface).
 pub fn hide_for_tab(app: &AppHandle, tab: &WorkspaceId) {
-    hide(app, pages_where(app, |_, owner| owner == Some(tab), false));
+    let pages = &crate::adapter::core(app).web_pages;
+    hide(app, pages.pages_where(|_, owner| owner == Some(tab), false));
 }
 
 /// Masque les onglets globaux, sauf `except` (celui qui s'affiche, posé par l'interface).
 pub fn hide_global(app: &AppHandle, except: Option<&str>) {
+    let pages = &crate::adapter::core(app).web_pages;
     hide(
         app,
-        pages_where(app, |id, owner| owner.is_none() && Some(id) != except, false),
+        pages.pages_where(|id, owner| owner.is_none() && Some(id) != except, false),
     );
 }
 
@@ -584,47 +536,6 @@ fn hide(app: &AppHandle, ids: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn new_windows_open_in_the_same_view_or_are_denied() {
-        let decide = |raw: &str| new_window_decision(&Url::parse(raw).unwrap());
-        assert_eq!(
-            decide("https://example.com/a?b=1"),
-            NewWindow::SameView(Url::parse("https://example.com/a?b=1").unwrap())
-        );
-        assert!(matches!(decide("http://localhost:3000/"), NewWindow::SameView(_)));
-        for bad in [
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "data:text/html,x",
-            "about:blank",
-            "ideuh://localhost/index.html",
-            "mailto:a@b.c",
-            "https://user:pw@example.com/",
-        ] {
-            assert_eq!(decide(bad), NewWindow::Deny, "{bad}");
-        }
-    }
-
-    #[test]
-    fn navigation_stays_on_the_web() {
-        let allowed = |raw: &str| navigation_allowed(&Url::parse(raw).unwrap());
-        assert!(allowed("https://example.com/a"));
-        assert!(allowed("http://localhost:3000/"));
-        assert!(allowed("about:blank"));
-        for bad in [
-            "about:config",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "data:text/html,x",
-            "ideuh://localhost/index.html",
-            "tauri://localhost/",
-            "mailto:a@b.c",
-            "https://user:mdp@example.com/",
-        ] {
-            assert!(!allowed(bad), "{bad}");
-        }
-    }
 
     #[test]
     fn view_name_does_not_depend_on_the_tab() {

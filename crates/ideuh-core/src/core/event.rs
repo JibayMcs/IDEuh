@@ -377,5 +377,21 @@ mod tests {
             project(ProjectEvent::TasksQueue).scope(),
             Scope::Project(Path::new("/p"))
         );
+        // Une page web ne s'adresse qu'aux vues qui l'affichent.
+        let targets = vec![WorkspaceId::tab(1), WorkspaceId::tab(2)];
+        let web = CoreEvent::WebChanged {
+            targets: targets.clone(),
+            change: WebPageChange {
+                id: "p1".into(),
+                url: None,
+                title: Some("Titre".into()),
+                loading: None,
+            },
+        };
+        assert_eq!(web.scope(), Scope::Workspaces(&targets));
+        assert_eq!(
+            web.payload().to_string(),
+            r#"{"id":"p1","url":null,"title":"Titre","loading":null}"#
+        );
     }
 }

@@ -34,8 +34,7 @@ pub fn core(app: &AppHandle) -> &Core {
     app.state::<Core>().inner()
 }
 
-/// Crée le contexte du cœur et le confie à Tauri, avec les propriétaires des pages web
-/// (browser.rs), qui ne concernent que cette interface.
+/// Crée le contexte du cœur et le confie à Tauri.
 pub fn init(app: &AppHandle) -> Core {
     let tauri = Arc::new(TauriHost(app.clone()));
     let core = Core::new(CoreParts {
@@ -44,7 +43,6 @@ pub fn init(app: &AppHandle) -> Core {
         events: tauri,
         settings: SettingsState::load(),
     });
-    app.manage(crate::browser::WebOwners::default());
     app.manage(core.clone());
     core
 }

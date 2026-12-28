@@ -75,12 +75,14 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
 
 pub async fn read_file(core: &Core, path: &str) -> Result<FileContent> {
     let path = guard::check(core, path)?;
-    let size = std::fs::metadata(&path)?.len();
-    if size > MAX_EDITABLE_SIZE {
-        return Ok(FileContent::TooLarge { size });
-    }
-    let bytes = std::fs::read(&path)?;
-    Ok(decode_text(bytes))
+    blocking(move || {
+        let size = std::fs::metadata(&path)?.len();
+        if size > MAX_EDITABLE_SIZE {
+            return Ok(FileContent::TooLarge { size });
+        }
+        Ok(decode_text(std::fs::read(&path)?))
+    })
+    .await
 }
 
 /// Un octet nul dans les 8 premiers Ko signe un binaire (même heuristique que Git).
@@ -97,8 +99,9 @@ pub fn decode_text(bytes: Vec<u8>) -> FileContent {
 }
 
 pub async fn write_file(core: &Core, path: &str, content: &str) -> Result<()> {
-    std::fs::write(guard::check(core, path)?, content)?;
-    Ok(())
+    let path = guard::check(core, path)?;
+    let content = content.to_owned();
+    blocking(move || Ok(std::fs::write(path, content)?)).await
 }
 
 /// Décode `base64` et écrit le résultat dans `target`, chemin déjà autorisé.

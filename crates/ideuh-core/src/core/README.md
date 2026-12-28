@@ -75,7 +75,8 @@ note les appels à `Host` et `Views` et les événements émis.
   reste hors de `Core`, confié à Tauri ; l'installation est faite par le plugin dans
   `src-tauri/src/commands/updater.rs`.
 - Les pages web natives sont des vues de Tauri (`src-tauri/src/browser.rs`) : le cœur n'en voit que
-  les méthodes de `Views` et les règles d'adresse (`web_page.rs`). La fonction « Page web » est
+  les méthodes de `Views`, les règles d'adresse, de navigation et de nouvelle fenêtre et la
+  propriété des pages (`web_page.rs`, `core.web_pages`). La fonction « Page web » est
   abandonnée dans la version native.
 - Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : `pty::forward` les regroupe et
   les décode en UTF-8 pour l'interface (`pty::PtyMessage`), pour toutes les interfaces.

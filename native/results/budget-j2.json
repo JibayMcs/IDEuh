@@ -61,30 +61,35 @@
       "passes_pss_mio": [246.1, 246.6, 247.1, 248.9, 247.4]
     },
     "tauri_equivalent": {
-      "pic_pss_mio": 850.0,
-      "stable_pss_mio": 762.6,
-      "stable_min_max": [599.1, 772.2],
-      "rss_mio": 1019.2,
-      "par_processus_mio": {
-        "WebKitNetworkPr": 17.0,
-        "WebKitWebProces": 559.5,
-        "bash": 3.2,
-        "ideuh": 147.3,
-        "rust-analyzer": 35.4
-      },
-      "repartition": {
-        "autres_bibliotheques": 108.6,
-        "autres_fichiers": 8.0,
-        "bibliotheques_gpu": 72.4,
-        "binaire": 36.1,
-        "memoire_partagee": 7.8,
-        "peripherique_gpu": 50.6,
-        "piles": 0.3,
-        "polices": 3.6,
-        "tas_et_anonyme": 472.6
-      },
-      "gpu_mio": [2, 61],
-      "passes_pss_mio": [765.1, 762.6, 772.2, 599.1, 603.4]
+      "passes_valides": 3,
+      "stable_pss_mio": 765.1,
+      "stable_min_max": [762.6, 772.2],
+      "passes_pss_mio": [765.1, 762.6, 772.2],
+      "sur_5_passes_dont_2_invalides": {
+        "passes_ecartees_pss_mio": [599.1, 603.4],
+        "pic_pss_mio": 850.0,
+        "stable_pss_mio": 762.6,
+        "rss_mio": 1019.2,
+        "par_processus_mio": {
+          "WebKitNetworkPr": 17.0,
+          "WebKitWebProces": 559.5,
+          "bash": 3.2,
+          "ideuh": 147.3,
+          "rust-analyzer": 35.4
+        },
+        "repartition": {
+          "autres_bibliotheques": 108.6,
+          "autres_fichiers": 8.0,
+          "bibliotheques_gpu": 72.4,
+          "binaire": 36.1,
+          "memoire_partagee": 7.8,
+          "peripherique_gpu": 50.6,
+          "piles": 0.3,
+          "polices": 3.6,
+          "tas_et_anonyme": 472.6
+        },
+        "gpu_mio": [2, 61]
+      }
     }
   },
   "graphe_tauri": {

@@ -303,7 +303,9 @@ Aucune de ces options n'est protégée par un attribut `cfg` : il n'existe pas d
 ## Budget mémoire J2
 
 Première réserve du verdict de J1 : environ 250 Mio s'ajoutaient une fois les trois volets visités.
-Les seuils et les verdicts de J1 ci-dessus restent tels quels.
+Les seuils et les verdicts de J1 ci-dessus restent tels quels : **le critère J1 (au plus la moitié
+de la mémoire de la version Tauri à contenu chargé) reste NON ATTEINT.** Le budget J2 ci-dessous est
+**indicatif**, posé après les relevés : il ne donne lieu à aucun verdict.
 
 ### Attribution
 
@@ -323,8 +325,9 @@ passe non comptée, relevé à 10 s, pic relevé en continu et mémoire ventilé
 Le repos baisse de 23 Mio d'une campagne à l'autre sans que le code y soit pour quelque chose : la
 part des bibliothèques NVIDIA (78 à 101 Mio) est un PSS partagé, qui dépend des autres programmes
 ouverts sur la machine. **Seuls les écarts et les relevés d'une même campagne se comparent.** Le
-tas et la mémoire anonyme, propres au processus, sont stables : 29 Mio au repos ; écart du graphe
-+230 Mio avant, +35 après ; trois volets +252 avant, +83 après.
+tas et la mémoire anonyme, propres au processus, sont stables : 29 Mio au repos. Sur cette seule
+part (le tableau donne l'écart du PSS total), l'écart du graphe est de +230 Mio avant (+221 en PSS
+total) et +35 après (+30) ; celui des trois volets de +252 avant (+253) et +83 après (+84).
 
 Suspects de J1, isolés avec des réglages de diagnostic temporaires (retirés du code ensuite) :
 
@@ -386,32 +389,32 @@ peindre une texture déjà envoyée sans eux. Les libérer demanderait de modifi
 
 Ce qui n'est pas équivalent, et joue en faveur du natif : la version Tauri a en plus
 l'explorateur, le panneau Git, SQLite, la surveillance des fichiers, le serveur MCP et le panneau
-Claude. Le budget leur réserve une part.
+Claude. Le budget indicatif leur réserve une part.
 
-### Budget
+### Budget indicatif
 
-**Ce budget n'est pas préenregistré.** Il a été posé après les relevés d'attribution à 10 s
-ci-dessus et après un relevé de repérage de la version Tauri (842 Mio à 12 s), qui étaient donc
-connus. Les lignes par volet reprennent les écarts mesurés à ces relevés. Il ne sert pas de seuil
-fixé à l'avance : les verdicts « Tenu » ci-dessous vérifient seulement que la campagne reste sous
-ces valeurs. Un vrai test exigerait une nouvelle campagne avec un budget figé avant la mesure.
-Les valeurs sont en Mio de PSS de l'arbre, hors processus `claude` et serveurs de langage.
+**Ce budget est indicatif, et n'est pas préenregistré.** Il a été posé après les relevés
+d'attribution à 10 s ci-dessus et après un relevé de repérage de la version Tauri (842 Mio à 12 s),
+qui étaient donc connus. Les lignes par volet reprennent les écarts mesurés à ces relevés. Il ne
+sert pas de seuil et ne donne lieu à aucun verdict : un vrai test exigerait une nouvelle campagne
+avec un budget figé avant la mesure. Les valeurs sont en Mio de PSS de l'arbre, hors processus
+`claude` et serveurs de langage.
 
-| Poste                                                                       | Budget   |
-| --------------------------------------------------------------------------- | -------- |
-| Socle : fenêtre, pilote graphique, binaire, éditeur vide                    | 175      |
-| Éditeur avec un fichier de 10 000 lignes                                    | +20      |
-| Terminal avec historique rempli                                             | +40      |
-| Graphe de 200 nœuds avec 270 vignettes                                      | +45      |
-| **Scénario équivalent du prototype, à 60 s (somme des lignes ci-dessus)**   | **280**  |
-| Pic du même scénario                                                        | 300      |
-| Réserve pour le cœur à brancher en J2 (Git, SQLite, LSP, surveillance, MCP) | +60      |
-| **Application complète, même contenu (280 + 60)**                           | **340**  |
-| Face à la version Tauri, même scénario, même campagne                       | 50 % max |
+| Poste                                                                       | Budget indicatif |
+| --------------------------------------------------------------------------- | ---------------- |
+| Socle : fenêtre, pilote graphique, binaire, éditeur vide                    | 175              |
+| Éditeur avec un fichier de 10 000 lignes                                    | +20              |
+| Terminal avec historique rempli                                             | +40              |
+| Graphe de 200 nœuds avec 270 vignettes                                      | +45              |
+| **Scénario équivalent du prototype, à 60 s (somme des lignes ci-dessus)**   | **280**          |
+| Pic du même scénario                                                        | 300              |
+| Réserve pour le cœur à brancher en J2 (Git, SQLite, LSP, surveillance, MCP) | +60              |
+| **Application complète, même contenu (280 + 60)**                           | **340**          |
 
-Le budget de 280 Mio vaut pour ce que le prototype contient. Celui de 340 Mio ne sera vérifiable
-qu'avec le cœur branché : d'ici là, la réserve est une hypothèse, pas une mesure. La mémoire
-graphique, absente du PSS, est suivie à part : 120 Mio au plus d'après `nvidia-smi`.
+Le repère de 280 Mio porte sur ce que le prototype contient. Celui de 340 Mio, tout aussi
+indicatif, ne pourra être confronté à une mesure qu'avec le cœur branché : d'ici là, la réserve est
+une hypothèse, pas une mesure. La mémoire graphique, absente du PSS, est suivie à part : repère de
+120 Mio d'après `nvidia-smi`.
 
 ### Mesure et verdict
 
@@ -437,51 +440,44 @@ lancement de `rust-analyzer`, qui n'a lieu qu'à l'ouverture du fichier Rust.
 | Natif, scénario équivalent (5 passes)   | 247 | 247           | 246 à 249 | 80                |
 | Tauri, scénario équivalent (3 passes)   | (a) | 765           | 763 à 772 | (a)               |
 
-(a) Le JSON ne garde ces valeurs que pour l'ensemble des 5 passes (pic médian 850 Mio) ou pour la
-dernière, invalide : elles ne sont pas retenues.
+(a) Le JSON ne garde le pic, la mémoire graphique et la ventilation par processus que sur
+l'ensemble des 5 passes, dont 2 invalides (clé `sur_5_passes_dont_2_invalides`) : ces valeurs ne
+sont pas reprises ici.
 
-Détail Tauri, à titre indicatif (médianes du JSON sur les 5 passes) : processus web 560 Mio,
-processus `ideuh` 147, réseau WebKit 17, `rust-analyzer` 35, shell 3. Sans `rust-analyzer`, que le
-budget exclut, Tauri tient environ 730 Mio.
+| Poste                       | Budget indicatif | Mesuré                  |
+| --------------------------- | ---------------- | ----------------------- |
+| Socle                       | 175              | 160                     |
+| Éditeur                     | +20              | +14 (attribution, 10 s) |
+| Terminal avec historique    | +40              | +23 (attribution, 10 s) |
+| Graphe                      | +45              | +30 (attribution, 10 s) |
+| Scénario équivalent à 60 s  | 280              | 247                     |
+| Pic                         | 300              | 247                     |
+| Mémoire graphique           | 120              | 80                      |
+| Application complète        | 340              | non mesurable           |
+| Face à Tauri, même scénario | aucun            | **non comparable**      |
 
-| Poste du budget             | Budget   | Mesuré                           | Verdict                                 |
-| --------------------------- | -------- | -------------------------------- | --------------------------------------- |
-| Socle                       | 175      | 160                              | Tenu                                    |
-| Éditeur                     | +20      | +14 (attribution, 10 s)          | Tenu                                    |
-| Terminal avec historique    | +40      | +23 (attribution, 10 s)          | Tenu                                    |
-| Graphe                      | +45      | +30 (attribution, 10 s)          | Tenu                                    |
-| Scénario équivalent à 60 s  | 280      | 247                              | Tenu, à 33 Mio                          |
-| Pic                         | 300      | 247                              | Tenu                                    |
-| Face à Tauri, même scénario | 50 % max | 32 % (34 % sans `rust-analyzer`) | Tenu : non équivalent, 3 passes valides |
-| Mémoire graphique           | 120      | 80                               | Tenu                                    |
-| Application complète        | 340      | non mesurable                    | **Non vérifié**                         |
+**Aucun verdict sur ce budget : il est indicatif, posé après les relevés.** Le critère J1 (moitié
+de la version Tauri à contenu chargé) reste **NON ATTEINT**. La première réserve de J1 est levée
+pour sa cause principale : les trois volets passent de 426 à 234 Mio dans la campagne
+d'attribution, à nombre de vignettes égal. Elle ne l'est pas en entier :
 
-**Verdict : les valeurs mesurées restent sous le budget du prototype, posé après l'attribution
-(ce n'est pas un test préenregistré) ; celui de l'application complète n'est pas vérifié.**
-La première réserve de J1 est levée pour sa cause principale : les trois volets passent de 426 à
-234 Mio dans la campagne d'attribution, à nombre de vignettes égal. Elle ne l'est pas en entier :
-
-- La marge est de 33 Mio sur 280, et le repos varie à lui seul de 150 à 173 Mio selon les autres
-  programmes ouverts (bibliothèques NVIDIA partagées). Une campagne sur une machine où IDEuh est
-  seul à les charger pourrait dépasser 280.
+- L'écart au repère de 280 Mio n'est que de 33 Mio, et le repos varie à lui seul de 150 à 173 Mio
+  selon les autres programmes ouverts (bibliothèques NVIDIA partagées). Une campagne sur une
+  machine où IDEuh est seul à les charger pourrait dépasser 280.
 - 247 Mio restent **au-dessus du plafond de J1** (198 Mio, la moitié de la version Tauri au repos).
-  Le verdict de J1 « non atteint à contenu chargé » ne change pas ; ce budget est un autre critère,
-  à contenu équivalent des deux côtés.
-- Le rapport à Tauri dépend beaucoup du graphe : la version Tauri passe de 396 Mio (J1, sans graphe
-  ni fichier) à 765 avec un graphe de 151 nœuds. Il ne se transpose pas à un usage sans graphe.
-- Le budget n'est pas préenregistré : posé après les relevés d'attribution, il reprend leurs écarts.
-  Les verdicts « Tenu » ne sont donc pas la réussite d'un seuil fixé à l'avance.
-- La ligne « Face à Tauri » compare deux contenus non équivalents (200 nœuds et 270 vignettes côté
-  natif, 151 nœuds et 32 médias sans vignettes côté Tauri, Tauri porte en plus l'explorateur, Git,
-  SQLite, LSP et MCP) et seulement 3 passes Tauri sur 5.
+  Le verdict de J1 « non atteint à contenu chargé » ne change pas.
+- La version Tauri (765 Mio) n'est pas comparable à la native (247 Mio) : contenus non équivalents
+  (200 nœuds et 270 vignettes côté natif, 151 nœuds et 32 médias sans vignettes côté Tauri, qui
+  porte en plus l'explorateur, Git, SQLite, LSP et MCP) et seulement 3 passes Tauri valides sur 5.
+  Elle passe aussi de 396 Mio (J1, sans graphe ni fichier) à 765 avec ce graphe.
 - Rien n'est mesuré sous Windows, sous Wayland ni sur un GPU intégré. `malloc_trim` n'agit que sous
   Linux avec glibc.
 - Les bancs de latence, d'images et de débit de J1 n'ont pas été relancés après les réductions. La
   peinture n'a pas changé ; l'historique du terminal est plafonné au-delà de 139 colonnes.
 
-**Recommandation** : continuer J2 avec 340 Mio comme plafond de l'application complète, et relancer
-`budget.py` à chaque service branché (Git, SQLite, LSP, surveillance, MCP), la réserve de 60 Mio
-n'étant qu'une hypothèse.
+**Recommandation** : continuer J2 avec 340 Mio comme repère indicatif (pas un seuil) pour
+l'application complète, et relancer `budget.py` à chaque service branché (Git, SQLite, LSP,
+surveillance, MCP), la réserve de 60 Mio n'étant qu'une hypothèse.
 
 Option ajoutée au binaire pour ces mesures : `--pane=editeur|terminal|graphe` ouvre directement un
 volet.
