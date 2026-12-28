@@ -194,7 +194,7 @@ fn transient_denial(e: &std::io::Error) -> bool {
 }
 
 /// Renommage qui réessaie les refus passagers de Windows (au plus ~1 s).
-fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
         match std::fs::rename(from, to) {
