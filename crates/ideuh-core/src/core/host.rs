@@ -2,6 +2,12 @@
 //!
 //! Les méthodes s'appellent depuis n'importe quel fil. Le presse-papiers n'y est pas : le cœur
 //! le lit et l'écrit lui-même (`clipboard.rs`, par `arboard`).
+//!
+//! Verrou des onglets : `EventSink::send` (`event.rs`), donc `Core::emit` et `tabs::emit_project`,
+//! ne doit jamais être appelé en tenant `core.tabs`. Pour un événement de projet, l'interface
+//! cherche les onglets destinataires par `tabs::loaded_on`, qui reprend ce verrou, non réentrant :
+//! le fil se bloquerait. Seule exception, interne à `tabs.rs` : `TabsChanged`, de portée `App`, que
+//! `send` doit donc transmettre sans revenir vers `tabs`.
 
 use std::path::{Path, PathBuf};
 
