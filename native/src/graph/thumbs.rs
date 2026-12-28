@@ -1,0 +1,95 @@
+//! Images de test et vignettes.
+//!
+//! Les PNG de 1024x768 sont écrits au premier lancement dans le dossier temporaire. Chacun est
+//! décodé et réduit une seule fois, hors du fil d'interface ; seule la vignette reste en mémoire.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use gpui::RenderImage;
+use image::{Frame, Rgb, RgbImage, imageops};
+
+pub const SOURCE_W: u32 = 1024;
+pub const SOURCE_H: u32 = 768;
+/// Taille des vignettes : nette jusqu'au zoom maximal sur un écran à l'échelle 1,5.
+pub const THUMB_W: u32 = 192;
+pub const THUMB_H: u32 = 144;
+
+pub fn directory() -> PathBuf {
+    std::env::temp_dir().join("ideuh-native-graph-images-v1")
+}
+
+/// Vignette de l'image `index`, en générant le PNG source s'il manque ou s'il est illisible.
+/// Bloquant : à appeler hors du fil d'interface.
+pub fn load(directory: &Path, index: usize) -> Result<Arc<RenderImage>> {
+    let path = directory.join(format!("image-{index:04}.png"));
+    let source = match image::open(&path) {
+        Ok(source) if source.width() == SOURCE_W && source.height() == SOURCE_H => source,
+        _ => {
+            std::fs::create_dir_all(directory)
+                .with_context(|| format!("création de {}", directory.display()))?;
+            let picture = draw(index);
+            // Écriture puis renommage : un autre lancement ne voit jamais un fichier partiel.
+            let partial = path.with_extension(format!("{}.part", std::process::id()));
+            picture
+                .save_with_format(&partial, image::ImageFormat::Png)
+                .with_context(|| format!("écriture de {}", partial.display()))?;
+            std::fs::rename(&partial, &path)
+                .with_context(|| format!("renommage vers {}", path.display()))?;
+            picture.into()
+        }
+    };
+    let mut small = imageops::thumbnail(&source.to_rgba8(), THUMB_W, THUMB_H);
+    // gpui attend des pixels BGRA.
+    for pixel in small.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new(vec![Frame::new(small)])))
+}
+
+/// Fausse capture d'écran, propre à chaque numéro : dégradé, barre, panneaux et lignes.
+fn draw(index: usize) -> RgbImage {
+    let seed = (index as u32).wrapping_mul(2_654_435_761);
+    let hue = |shift: u32| 60 + ((seed >> shift) % 180) as u8;
+    let base = [hue(0), hue(8), hue(16)];
+    let mut picture = RgbImage::from_fn(SOURCE_W, SOURCE_H, |x, y| {
+        let fade = |c: u8, t: u32| (u32::from(c) * (t + 512) / 1536) as u8;
+        Rgb([
+            fade(base[0], x),
+            fade(base[1], y),
+            fade(base[2], (x + y) / 2),
+        ])
+    });
+    let mut block = |x: u32, y: u32, w: u32, h: u32, color: [u8; 3]| {
+        for py in y..(y + h).min(SOURCE_H) {
+            for px in x..(x + w).min(SOURCE_W) {
+                picture.put_pixel(px, py, Rgb(color));
+            }
+        }
+    };
+    block(0, 0, SOURCE_W, 56, [30, 31, 34]);
+    block(24, 80, 240, 664, [43, 45, 48]);
+    block(288, 80, 712, 664, [30, 31, 34]);
+    for line in 0..24 {
+        let n = seed.rotate_left(line);
+        let color = [base[1], base[2], base[0]];
+        block(
+            320 + n % 80,
+            112 + line * 26,
+            120 + (n >> 7) % 460,
+            12,
+            color,
+        );
+        block(
+            48,
+            112 + line * 26,
+            80 + (n >> 3) % 120,
+            10,
+            [134, 138, 145],
+        );
+    }
+    // Une pastille de plus en plus à droite : deux vignettes voisines se distinguent.
+    block(32 + (index as u32 % 40) * 24, 16, 24, 24, base);
+    picture
+}
