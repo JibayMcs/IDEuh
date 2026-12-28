@@ -92,6 +92,23 @@ volet se remplit dans son fichier, avec des sous-modules au besoin, sans toucher
 `gpui` et `gpui_platform` 0.3.0, `gpui-component` et `gpui-kit-assets` 1.2.0, toutes publiées sur
 crates.io et épinglées. Les montées de version se font ensemble.
 
+## Licences
+
+Le détail par paquet est dans `THIRD_PARTY.md` (783 dépendances, généré depuis `Cargo.lock`).
+
+- Aucune dépendance n'impose une licence GPL, LGPL ou AGPL. Deux expressions à double licence
+  offrent une option GPL ou LGPL ; le projet retient l'option permissive (`self_cell` : Apache-2.0 ;
+  `r-efi` : MIT).
+- Non permissives, à signaler : `cbindgen`, `dwrote` et `option-ext` sont sous MPL-2.0 seul, une
+  licence à copyleft de fichier. `dwrote` est propre à Windows ; `option-ext` vient de `dirs` ;
+  `cbindgen` sert à la compilation de gpui sur macOS et n'entre pas dans le binaire Linux. Le
+  projet ne modifie aucun fichier MPL.
+- Apache-2.0 (gpui, gpui-component, gpui-kit-assets, alacritty_terminal, etc.) : aucun fichier
+  NOTICE amont n'est à reproduire, donc aucun `NOTICE` n'est créé.
+- Reste à faire avant toute diffusion du binaire hors de la CI : joindre à la distribution les
+  textes des licences Apache-2.0, MIT, BSD et Unicode-3.0, par exemple avec `cargo about`. Non fait :
+  `cargo-about` et `cargo-deny` ne sont pas installés.
+
 ## État par plateforme
 
 - Linux : compile et ouvre la fenêtre (vérifié sous X11 avec Xvfb). Wayland reste à essayer.
@@ -125,6 +142,10 @@ machine pendant la mesure.
 - Même projet Git temporaire (dont un fichier Rust de 10 000 lignes), environnement reconstruit,
   dossiers XDG de configuration, de cache et d'exécution temporaires, bus D-Bus privé,
   `DISABLE_AUTOUPDATER=1`. Claude Code n'est pas lancé. `XDG_DATA_HOME` n'est pas surchargé.
+  Le cache des images de test du graphe (`$XDG_CACHE_HOME/ideuh-native`) est dans ce même dossier
+  temporaire, supprimé en fin de campagne : chaque campagne repart d'un cache vide. Avant ce
+  correctif, ce cache était dans `/tmp` et survivait aux campagnes. Son effet est faible : le
+  chargement des vignettes dure environ 110 ms dans les deux cas (`results/graph.md`).
 - Arbre mesuré : tous les processus portant la marque de la mesure, vue web et shell compris.
   Médiane de 5 lancements, après un lancement non compté. Aucun processus ne reste à la fin
   (sur une des passes Tauri, le processus web a survécu à la fermeture de la fenêtre et a été tué).
@@ -183,42 +204,63 @@ La première peinture du graphe a pris 16,7 ms (une fois, à l'ouverture du vole
 
 ### Verdict par seuil
 
-| Critère                    | Verdict                                   | Raison                                                                                                                                              |
-| -------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mémoire au repos           | **Atteint** à contenu équivalent, fragile | 161 Mio contre un plafond de 198. Avec les trois volets chargés (410 Mio), le prototype dépasse la version Tauri au repos (396 Mio)                 |
-| Démarrage (500 ms au plus) | **Atteint**                               | 253 ms ; premier lancement à cache vide non compté par le protocole                                                                                 |
-| Frappe (sous 16 ms)        | **Atteint**                               | p95 7,2 ms, maximum 9,6 ms. Trajet clavier et affichage non comptés ; écran à 240 Hz, à revoir à 60 Hz                                              |
-| Graphe à 60 images/s       | **Atteint**                               | p95 8,3 ms et maximum 12,4 ms dans le pire cas                                                                                                      |
-| Accents et IME             | **Non mesurable ici**                     | Demande un clavier réel et un moteur IME. Sous Xvfb, touches mortes et AltGr passent (`results/editor.md`) ; Compose et préédition jamais essayés   |
-| Claude Code utilisable     | **Non mesurable ici** (essais partiels)   | Sous Xvfb : couleurs, saisie accentuée, collage encadré et redimensionnement corrects (`results/terminal.md`). Souris et vraie conversation à faire |
+| Critère                    | Verdict                                                               | Raison                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Mémoire au repos           | **Non atteint à contenu équivalent** : atteint seulement sans contenu | 161 Mio (160,5 en médiane) contre un plafond de 198, sans projet, fichier, Git, SQLite ni LSP. Avec les trois volets chargés, 409,5 Mio contre 396,3 pour Tauri (103 %)                                                                                                                                                                                                                                                                                                  |
+| Démarrage (500 ms au plus) | **Atteint**                                                           | 253 ms ; premier lancement à cache vide non compté par le protocole                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Frappe (sous 16 ms)        | **Mesure partielle, borne inférieure**                                | p95 7,2 ms, maximum 9,6 ms, à 240 Hz. Le trajet clavier vers l'application et la présentation à l'écran ne sont pas comptés : la latence réelle est au moins égale à ces valeurs. Le seuil n'est pas tranché ; à refaire à l'écran et à 60 Hz                                                                                                                                                                                                                            |
+| Graphe à 60 images/s       | **Atteint sur ce poste, sous réserve**                                | Grandeur qui fait foi : le temps de peinture du canevas (médiane 1,2 ms, p95 2,7 ms, maximum 9,4 ms), seule grandeur non plafonnée par l'écran. L'intervalle entre images (p95 8,3 ms, maximum 12,4 ms en zoom, pire cas) est plafonné par l'écran : à 60 Hz il ne descend pas sous 16,7 ms et ne prouve donc rien contre le seuil. Images factices en aplats, GPU non compté, mémoire du banc non relevée selon le protocole (pic de 450 à 480 Mio, `results/graph.md`) |
+| Accents et IME             | **Non mesurable ici**                                                 | Demande un clavier réel et un moteur IME. Sous Xvfb, touches mortes et AltGr passent (`results/editor.md`) ; Compose et préédition jamais essayés                                                                                                                                                                                                                                                                                                                        |
+| Claude Code utilisable     | **Non mesurable ici** (essais partiels)                               | Sous Xvfb : couleurs, saisie accentuée, collage encadré et redimensionnement corrects (`results/terminal.md`). Souris et vraie conversation à faire                                                                                                                                                                                                                                                                                                                      |
 
 La fluidité « défilement et zoom » est mesurée avec une caméra pilotée par le banc, pas à la main.
 
 ### Critères éliminatoires
 
-| Critère                                     | Constat                                                                                                                                                                     |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Accents ou IME inutilisables                | Rien de tel constaté, **non tranché**                                                                                                                                       |
-| Claude Code mal rendu                       | Rien de tel constaté, à confirmer à la main                                                                                                                                 |
-| Une plateforme cible ne fonctionne pas      | **Non tranché** : Linux X11 fonctionne ; Wayland jamais lancé ; Windows jamais exécuté (seul `cargo check` GNU a réussi, et le job `native` de la CI n'a pas encore tourné) |
-| Aucun gain en mémoire, démarrage ou latence | Écarté : gain en mémoire (-236 Mio, -59 % à contenu équivalent) et en démarrage (premier contenu environ 2,9 fois plus tôt). Latence non comparée                           |
+| Critère                                     | Constat                                                                                                                                                                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Accents ou IME inutilisables                | Rien de tel constaté, **non tranché**                                                                                                                                                                                          |
+| Claude Code mal rendu                       | Rien de tel constaté, à confirmer à la main                                                                                                                                                                                    |
+| Une plateforme cible ne fonctionne pas      | **Non tranché** : Linux X11 fonctionne ; Wayland jamais lancé ; Windows jamais exécuté (seul `cargo check` GNU a réussi, et le job `native` de la CI n'a pas encore tourné)                                                    |
+| Aucun gain en mémoire, démarrage ou latence | Écarté : gain en démarrage (premier contenu environ 2,9 fois plus tôt) et gain en mémoire au repos sans contenu (-236 Mio, -59 %). Avec les trois volets chargés, aucun gain en mémoire (103 % de Tauri). Latence non comparée |
 
 ### Recommandation
 
-**Continuer avec gpui, sans engager la migration avant les essais humains ci-dessous.** Aucun point
-éliminatoire n'est constaté, et les quatre seuils chiffrés sont atteints sur cette machine, avec
-une large marge pour le démarrage, la frappe et le graphe.
+**Continuer avec gpui vers J2, sans engager la migration avant les essais humains ci-dessous, et
+sous condition sur la mémoire.** Aucun point éliminatoire n'est constaté. Sur les seuils chiffrés :
+le démarrage est atteint, le graphe l'est sur ce poste, la frappe n'a qu'une mesure partielle
+(borne inférieure), et la mémoire n'est pas atteinte à contenu chargé (409,5 Mio contre 198 de
+plafond, soit 103 % de Tauri). Le gain du prototype en mémoire ne vaut donc que sans contenu. La
+recommandation tient parce que le démarrage est nettement meilleur et qu'aucun critère éliminatoire
+n'est franchi ; elle ne tient pas comme « les seuils sont atteints ». Premier chantier de J2 : un
+budget mémoire chiffré, à contenu équivalent, avant toute décision de migration.
 
 Trois réserves pèsent sur cette recommandation :
 
-1. **La mémoire est le point faible.** La marge sous le seuil n'est que de 37 Mio, alors que le
-   prototype n'a ni Git, ni SQLite, ni client LSP, ni surveillance des fichiers, et qu'il n'affiche
-   qu'un volet à la fois. Une fois les trois volets visités, environ 250 Mio s'ajoutent (et 60 Mio
-   de mémoire graphique) et ne sont pas rendus. Un relevé ponctuel montre que le fichier de
-   10 000 lignes n'y est presque pour rien : cela vient du graphe et du terminal. La cause n'est pas
-   établie (les 270 vignettes ne devraient peser qu'environ 29 Mio ; le décodage en parallèle est un
-   suspect). À élucider au début de J2, avec un budget mémoire chiffré. La version Tauri, elle,
-   n'a pas été mesurée avec un contenu équivalent aux trois volets.
+1. **La mémoire est le point faible, et le seuil n'est pas atteint à contenu chargé.** Le prototype
+   n'a ni Git, ni SQLite, ni client LSP, ni surveillance des fichiers, et il n'affiche qu'un volet à
+   la fois. Le seul scénario où les trois volets sont chargés (`results/measures.json`,
+   `trois_volets`) donne 409,5 Mio, soit 103 % de Tauri (396,3). Une fois les trois volets visités,
+   environ 250 Mio s'ajoutent à la mémoire au repos (161 Mio), dont 60 Mio de mémoire graphique, et
+   ne sont pas rendus. Ce qui pèse, d'après les chiffres du banc et des calculs (rien n'est isolé
+   par une mesure) :
+   - les vignettes : 270 vignettes de 192x144 en BGRA, soit 110 592 octets chacune, environ 29 Mio
+     en mémoire vive, et autant dans l'atlas de textures de gpui ;
+   - le décodage : chaque PNG source (1024x768, 3 Mio en RGBA) est décodé puis réduit ; avec jusqu'à
+     32 fils en parallèle, une centaine de Mio peut rester tenue si l'allocateur ne la rend pas au
+     système. Suspect non vérifié ;
+   - les polices système, chargées par gpui à la première peinture de texte : non isolées ;
+   - le terminal : historique de 10 000 lignes (`src/terminal/session.rs`). Un shell seul reste à
+     161 Mio ; l'effet d'un historique rempli n'est pas mesuré ;
+   - le fichier de 10 000 lignes n'y pèse presque rien d'après un relevé ponctuel ; la cause reste
+     non établie.
+
+   Pistes, sans toucher au code : relever le pic avec chaque volet chargé seul (graphe, éditeur,
+   terminal) pour attribuer les 250 Mio ; mesurer le décodage à part (une image à la fois, ou un
+   autre allocateur) ; relever la taille de l'atlas de textures. Côté Tauri, la version n'a pas de
+   graphe de 200 nœuds : un contenu équivalent se définit donc avant la campagne, avec le seuil.
+   À traiter au début de J2, avec un budget mémoire chiffré.
+
 2. **Le matériel est haut de gamme.** Rien n'est mesuré sur un GPU intégré ni sur un écran à 60 Hz.
 3. **La comparaison vaut pour ce poste.** WebKitGTK n'a pas de composition GPU sur ce couple X11 et
    NVIDIA, et Windows (WebView2) peut donner un tout autre écart.
@@ -239,7 +281,21 @@ Trois réserves pèsent sur cette recommandation :
       tactile, comparés à la version Tauri.
 - [ ] **Écran à 60 Hz et machine modeste** (GPU intégré) : relancer `measure.sh`.
 
-### Écart avec le code des volets
+### Options de ligne de commande du binaire mesuré
 
-Aucun volet n'est modifié. Seul ajout, pour la mesure : l'option `--load-all-panes` (`shell.rs`,
-`main.rs`), qui affiche chaque volet une fois.
+Le binaire mesuré est celui que publie la CI. Il contient toutes les options ci-dessous ; aucune
+n'est retirée pour la mesure, et certaines servent aussi à l'usage courant. Seule
+`--load-all-panes` a été ajoutée pour la mesure : elle affiche chaque volet une fois.
+
+| Option                               | Où                                     | Rôle                                                                         |
+| ------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------- |
+| `--exit-after-first-frame`           | `main.rs`                              | Mesure de démarrage : imprime `first_frame_ms=` puis quitte                  |
+| `--load-all-panes`                   | `shell.rs`, `main.rs`                  | Mesure des trois volets : affiche chaque volet une fois                      |
+| `--open <chemin>`, `--open=<chemin>` | `editor/options.rs`                    | Ouvre un fichier dans le volet Éditeur (usage courant)                       |
+| `--bench-editor`                     | `editor/options.rs`, `editor/bench.rs` | Banc de frappe et de défilement sur un fichier de 10 000 lignes              |
+| `--term-cmd <commande>`              | `terminal.rs`                          | Lance une commande dans le terminal, par exemple Claude Code (usage courant) |
+| `--bench-terminal`                   | `terminal.rs`, `terminal/bench.rs`     | Banc du terminal (débit, images)                                             |
+| `--bench-terminal-emit`              | `terminal.rs`, `terminal/bench.rs`     | Interne : programme émetteur lancé par `--bench-terminal`, puis arrêt        |
+| `--bench-graph`                      | `graph.rs`, `graph/bench.rs`           | Banc du graphe (six phases, environ 16 s), puis arrêt                        |
+
+Aucune de ces options n'est protégée par un attribut `cfg` : il n'existe pas de build sans elles.

@@ -108,6 +108,9 @@ jobs:
       - name: Clippy
         working-directory: native
         run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        working-directory: native
+        run: cargo test
       - name: Build
         working-directory: native
         run: cargo build --release
