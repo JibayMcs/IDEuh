@@ -12,9 +12,9 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
 use crate::conversations::{claude_home, transcript_path};
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
 use crate::guard;
@@ -119,10 +119,9 @@ pub struct TouchedFile {
 }
 
 /// Fichiers modifiés par une conversation.
-#[tauri::command]
-pub async fn conversation_files(root: String, id: String, app: AppHandle) -> Result<Vec<TouchedFile>> {
-    let root = guard::check(&app, &root)?;
-    let Some(transcript) = transcript_path(&root, &id).filter(|p| p.exists()) else {
+pub async fn conversation_files(core: &Core, root: &str, id: &str) -> Result<Vec<TouchedFile>> {
+    let root = guard::check(core, root)?;
+    let Some(transcript) = transcript_path(&root, id).filter(|p| p.exists()) else {
         return Ok(vec![]);
     };
     let files = blocking(move || tracked_files(&transcript)).await?;
@@ -138,16 +137,10 @@ pub async fn conversation_files(root: String, id: String, app: AppHandle) -> Res
 }
 
 /// Contenu d'un fichier avant la conversation. `None` si la conversation ne l'a pas touché.
-#[tauri::command]
-pub async fn conversation_baseline(
-    root: String,
-    id: String,
-    path: String,
-    app: AppHandle,
-) -> Result<Option<FileContent>> {
-    let root = guard::check(&app, &root)?;
-    uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
-    let Some(transcript) = transcript_path(&root, &id).filter(|p| p.exists()) else {
+pub async fn conversation_baseline(core: &Core, root: &str, id: &str, path: &str) -> Result<Option<FileContent>> {
+    let root = guard::check(core, root)?;
+    uuid::Uuid::parse_str(id).map_err(|_| Error::msg("identifiant de session invalide"))?;
+    let Some(transcript) = transcript_path(&root, id).filter(|p| p.exists()) else {
         return Ok(None);
     };
     let path = PathBuf::from(path);
@@ -165,7 +158,7 @@ pub async fn conversation_baseline(
             let file = claude_home()
                 .ok_or_else(|| Error::msg("dossier ~/.claude introuvable"))?
                 .join("file-history")
-                .join(&id)
+                .join(id)
                 .join(name);
             match std::fs::read(&file) {
                 Ok(bytes) => Ok(Some(decode_text(bytes))),

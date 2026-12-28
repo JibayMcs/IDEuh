@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::orchestrator::{Lock, LockMode, NodeKind, Planned, PlannedTask, Risk, load_graph};
@@ -437,43 +437,39 @@ pub fn graph_from(root: &Path, id: &str, scope: Scope, objective: &str) -> Resul
 }
 
 // ---------------------------------------------------------------------------
-// Commandes
+// Demandes de l'interface (chemin vérifié, hors du fil appelant)
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub async fn template_list(root: String, app: AppHandle) -> Result<Vec<TemplateInfo>> {
-    let root = guard::check(&app, &root)?;
+pub async fn template_list(core: &Core, root: &str) -> Result<Vec<TemplateInfo>> {
+    let root = guard::check(core, root)?;
     blocking(move || Ok(list(&root))).await
 }
 
-#[tauri::command]
 pub async fn template_save(
-    root: String,
+    core: &Core,
+    root: &str,
     graph: i64,
     name: String,
     description: String,
     scope: Scope,
-    app: AppHandle,
 ) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     blocking(move || save_from_graph(&root, graph, &name, &description, scope)).await
 }
 
-#[tauri::command]
-pub async fn template_delete(root: String, id: String, scope: Scope, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn template_delete(core: &Core, root: &str, id: String, scope: Scope) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || delete(&root, &id, scope)).await
 }
 
-#[tauri::command]
 pub async fn graph_from_template(
-    root: String,
+    core: &Core,
+    root: &str,
     id: String,
     scope: Scope,
     objective: String,
-    app: AppHandle,
 ) -> Result<Planned> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     blocking(move || graph_from(&root, &id, scope, &objective)).await
 }
 

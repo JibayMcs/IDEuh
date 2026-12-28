@@ -4,15 +4,14 @@
 //! à la main est rechargée à chaud (watcher). On le régénère toujours avec un commentaire
 //! par clé, pour qu'il reste lisible et documenté.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
 
-use crate::core::{AsCore, CoreEvent};
+use crate::core::{Core, CoreEvent};
 use crate::error::{Error, Result};
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
@@ -1018,15 +1017,14 @@ pub(crate) fn load_or_create() -> Result<Settings> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let s = Settings::default();
-            write(&s)?;
+            write(&path, &s)?;
             Ok(s)
         }
         Err(e) => Err(e.into()),
     }
 }
 
-fn write(s: &Settings) -> Result<()> {
-    let path = settings_path()?;
+fn write(path: &Path, s: &Settings) -> Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(path, render(s))?;
     Ok(())
@@ -1067,13 +1065,13 @@ impl SettingsState {
 }
 
 /// Surveille le fichier des réglages, une fois le contexte du cœur en place.
-pub fn start_watch(app: &AppHandle) {
-    let watcher = settings_path().ok().and_then(|path| watch(app, path).ok());
-    *app.core().settings.watcher.lock().unwrap() = watcher;
+pub fn start_watch(core: &Core) {
+    let watcher = settings_path().ok().and_then(|path| watch(core, path).ok());
+    *core.settings.watcher.lock().unwrap() = watcher;
 }
 
-fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
-    let app = app.clone();
+fn watch(core: &Core, path: PathBuf) -> Result<Watcher> {
+    let core = core.clone();
     let file = path.clone();
     // On surveille le dossier : les éditeurs remplacent souvent le fichier (écriture atomique).
     crate::watch::watch(
@@ -1081,32 +1079,35 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
         RecursiveMode::NonRecursive,
         Duration::from_millis(200),
         move |paths| {
-            if !paths.contains(&file) {
-                return;
-            }
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                return;
-            };
-            match parse_checked(&text) {
-                Ok((new, warnings)) => {
-                    for w in warnings {
-                        app.core().emit(CoreEvent::SettingsError(w));
-                    }
-                    let state = &app.core().settings;
-                    let old = state.get();
-                    if old != new {
-                        crate::platform::set_memory_max(&new.tasks.memory_max);
-                        *state.current.write().unwrap() = new.clone();
-                        crate::index::settings_changed(&app, &old, &new);
-                        app.core().emit(CoreEvent::SettingsChanged(Box::new(new)));
-                    }
-                }
-                Err(e) => {
-                    app.core().emit(CoreEvent::SettingsError(e.to_string()));
-                }
+            if paths.contains(&file) {
+                reload(&core, &file);
             }
         },
     )
+}
+
+/// Fichier modifié à la main : ses réglages remplacent ceux en mémoire.
+fn reload(core: &Core, file: &Path) {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return;
+    };
+    match parse_checked(&text) {
+        Ok((new, warnings)) => {
+            for w in warnings {
+                core.emit(CoreEvent::SettingsError(w));
+            }
+            let old = core.settings.get();
+            if old != new {
+                crate::platform::set_memory_max(&new.tasks.memory_max);
+                *core.settings.current.write().unwrap() = new.clone();
+                crate::index::settings_changed(core, &old, &new);
+                core.emit(CoreEvent::SettingsChanged(Box::new(new)));
+            }
+        }
+        Err(e) => {
+            core.emit(CoreEvent::SettingsError(e.to_string()));
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -1116,16 +1117,14 @@ pub struct SettingsPayload {
     path: String,
 }
 
-#[tauri::command]
-pub fn settings_get(state: State<'_, SettingsState>) -> Result<SettingsPayload> {
+pub fn settings_get(core: &Core) -> Result<SettingsPayload> {
     Ok(SettingsPayload {
-        settings: state.get(),
+        settings: core.settings.get(),
         path: settings_path()?.slash(),
     })
 }
 
 /// Polices à chasse fixe installées (`fc-list`), pour le choix de la police de l'éditeur.
-#[tauri::command]
 pub async fn monospace_fonts() -> Vec<String> {
     let out = std::process::Command::new("fc-list")
         .args([":spacing=mono", "family"])
@@ -1149,19 +1148,22 @@ fn monospace_families(fc_list: &str) -> Vec<String> {
     fonts
 }
 
-#[tauri::command]
-pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, SettingsState>) -> Result<()> {
+pub fn settings_save(core: &Core, settings: Settings) -> Result<()> {
+    save_to(core, &settings_path()?, settings)
+}
+
+fn save_to(core: &Core, path: &Path, settings: Settings) -> Result<()> {
     let (settings, warnings) = checked(settings);
-    write(&settings)?;
+    write(path, &settings)?;
     crate::platform::set_memory_max(&settings.tasks.memory_max);
-    let old = state.get();
-    *state.current.write().unwrap() = settings.clone();
-    crate::index::settings_changed(&app, &old, &settings);
+    let old = core.settings.get();
+    *core.settings.current.write().unwrap() = settings.clone();
+    crate::index::settings_changed(core, &old, &settings);
     // Le watcher verra le même contenu et n'émettra rien : on prévient nous-mêmes.
-    app.core().emit(CoreEvent::SettingsChanged(Box::new(settings)));
+    core.emit(CoreEvent::SettingsChanged(Box::new(settings)));
     // Valeur ramenée dans ses bornes : on le signale à l'interface.
     for w in warnings {
-        app.core().emit(CoreEvent::SettingsError(w));
+        core.emit(CoreEvent::SettingsError(w));
     }
     Ok(())
 }
@@ -1177,7 +1179,6 @@ fn layout_path() -> Result<PathBuf> {
     Ok(settings_path()?.with_file_name("layout.json"))
 }
 
-#[tauri::command]
 pub fn layout_load() -> Result<Option<serde_json::Value>> {
     match std::fs::read_to_string(layout_path()?) {
         // Fichier abîmé : disposition par défaut plutôt qu'une erreur au démarrage.
@@ -1187,7 +1188,6 @@ pub fn layout_load() -> Result<Option<serde_json::Value>> {
     }
 }
 
-#[tauri::command]
 pub fn layout_save(layout: serde_json::Value) -> Result<()> {
     let path = layout_path()?;
     std::fs::create_dir_all(path.parent().unwrap())?;
@@ -1336,6 +1336,41 @@ mod tests {
             (s.claude.handoff_timeout_min, w.is_empty()),
             (DEFAULT_HANDOFF_TIMEOUT_MIN, true)
         );
+    }
+
+    /// Enregistrement puis relecture à chaud par le cœur seul, sans interface Tauri.
+    #[test]
+    fn saves_and_reloads_without_tauri() {
+        let base = std::env::temp_dir().join(format!("ideuh-settings-{}", uuid::Uuid::new_v4()));
+        let (core, recorder) = crate::core::testing::core_in(&base);
+        let path = base.join("config").join("settings.toml");
+
+        let mut s = Settings::default();
+        s.claude.handoff_timeout_min = 500;
+        save_to(&core, &path, s).unwrap();
+        assert_eq!(core.settings.get().claude.handoff_timeout_min, HANDOFF_TIMEOUT_MAX);
+        assert_eq!(
+            parse(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+            core.settings.get()
+        );
+        let names: Vec<_> = recorder.take_events().iter().map(CoreEvent::name).collect();
+        assert_eq!(names, ["settings:changed", "settings:error"]);
+
+        // Fichier inchangé : rien à annoncer.
+        reload(&core, &path);
+        assert!(recorder.take_events().is_empty());
+        std::fs::write(&path, "[editor]\nfont_size = 18\n").unwrap();
+        reload(&core, &path);
+        assert_eq!(settings_get(&core).unwrap().settings.editor.font_size, 18);
+        let names: Vec<_> = recorder.take_events().iter().map(CoreEvent::name).collect();
+        assert_eq!(names, ["settings:changed"]);
+        // Fichier invalide : signalé, les réglages restent.
+        std::fs::write(&path, "[editor\n").unwrap();
+        reload(&core, &path);
+        assert_eq!(core.settings.get().editor.font_size, 18);
+        let names: Vec<_> = recorder.take_events().iter().map(CoreEvent::name).collect();
+        assert_eq!(names, ["settings:error"]);
+        crate::test_util::remove_dir(base);
     }
 
     #[test]

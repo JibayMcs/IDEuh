@@ -2,9 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use tauri::AppHandle;
-use tauri_plugin_dialog::DialogExt;
-
+use crate::core::{Core, SaveFile};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
@@ -31,9 +29,8 @@ pub enum FileContent {
 }
 
 /// Liste un dossier : dossiers d'abord, puis tri alphabétique insensible à la casse.
-#[tauri::command]
-pub async fn read_dir(path: String, app: AppHandle) -> Result<Vec<DirEntry>> {
-    let path = guard::check(&app, &path)?;
+pub async fn read_dir(core: &Core, path: &str) -> Result<Vec<DirEntry>> {
+    let path = guard::check(core, path)?;
     blocking(move || list_dir(&path)).await
 }
 
@@ -76,9 +73,8 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
     Ok(entries)
 }
 
-#[tauri::command]
-pub async fn read_file(path: String, app: AppHandle) -> Result<FileContent> {
-    let path = guard::check(&app, &path)?;
+pub async fn read_file(core: &Core, path: &str) -> Result<FileContent> {
+    let path = guard::check(core, path)?;
     let size = std::fs::metadata(&path)?.len();
     if size > MAX_EDITABLE_SIZE {
         return Ok(FileContent::TooLarge { size });
@@ -100,9 +96,8 @@ pub fn decode_text(bytes: Vec<u8>) -> FileContent {
     }
 }
 
-#[tauri::command]
-pub async fn write_file(path: String, content: String, app: AppHandle) -> Result<()> {
-    std::fs::write(guard::check(&app, &path)?, content)?;
+pub async fn write_file(core: &Core, path: &str, content: &str) -> Result<()> {
+    std::fs::write(guard::check(core, path)?, content)?;
     Ok(())
 }
 
@@ -117,29 +112,25 @@ fn write_base64(target: &Path, base64: &str) -> Result<()> {
 }
 
 /// Écrit des octets (donnés en base64) : export d'images, que `write_file` (texte) ne sait pas faire.
-#[tauri::command]
-pub async fn write_file_bytes(path: String, base64: String, app: AppHandle) -> Result<()> {
-    let target = guard::check(&app, &path)?;
-    write_base64(&target, &base64)
+pub async fn write_file_bytes(core: &Core, path: &str, base64: &str) -> Result<()> {
+    let target = guard::check(core, path)?;
+    write_base64(&target, base64)
 }
 
 /// Export PNG : le dialogue d'enregistrement est ouvert ici, et seul le fichier qu'il renvoie
 /// est écrit, sans passer par `guard::check` (qui reste inchangé pour les autres écritures).
 /// Renvoie le chemin écrit, `None` si l'utilisateur annule.
-#[tauri::command]
-pub async fn export_png(title: String, file_name: String, base64: String, app: AppHandle) -> Result<Option<String>> {
+pub async fn export_png(core: &Core, title: String, file_name: String, base64: String) -> Result<Option<String>> {
+    let core = core.clone();
     blocking(move || {
-        let Some(picked) = app
-            .dialog()
-            .file()
-            .set_title(title)
-            .add_filter("PNG", &["png"])
-            .set_file_name(file_name)
-            .blocking_save_file()
-        else {
+        let request = SaveFile {
+            title,
+            file_name,
+            filter: Some(("PNG".into(), vec!["png".into()])),
+        };
+        let Some(path) = core.host.save_file(request)? else {
             return Ok(None);
         };
-        let path = picked.into_path().map_err(|e| Error::msg(e.to_string()))?;
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
             return Err(Error::msg("le fichier exporté doit avoir l'extension .png"));
         }
@@ -159,10 +150,9 @@ fn valid_name(name: &str) -> Result<()> {
 }
 
 /// Crée un fichier vide ou un dossier `name` dans `dir`. Échoue si le nom est déjà pris.
-#[tauri::command]
-pub fn fs_create(dir: String, name: String, is_dir: bool, app: AppHandle) -> Result<String> {
-    valid_name(&name)?;
-    let target = guard::check(&app, Path::new(&dir).join(&name))?;
+pub fn fs_create(core: &Core, dir: &str, name: &str, is_dir: bool) -> Result<String> {
+    valid_name(name)?;
+    let target = guard::check(core, Path::new(dir).join(name))?;
     if target.exists() {
         return Err(Error::msg(format!("« {name} » existe déjà")));
     }
@@ -175,11 +165,10 @@ pub fn fs_create(dir: String, name: String, is_dir: bool, app: AppHandle) -> Res
 }
 
 /// Renomme sur place (même dossier). Renvoie le nouveau chemin.
-#[tauri::command]
-pub fn fs_rename(path: String, new_name: String, app: AppHandle) -> Result<String> {
-    valid_name(&new_name)?;
-    let from = guard::check(&app, &path)?;
-    let to = guard::check(&app, from.with_file_name(&new_name))?;
+pub fn fs_rename(core: &Core, path: &str, new_name: &str) -> Result<String> {
+    valid_name(new_name)?;
+    let from = guard::check(core, path)?;
+    let to = guard::check(core, from.with_file_name(new_name))?;
     if to.exists() {
         return Err(Error::msg(format!("« {new_name} » existe déjà")));
     }
@@ -189,10 +178,9 @@ pub fn fs_rename(path: String, new_name: String, app: AppHandle) -> Result<Strin
 
 /// Déplace (ou renomme) vers un chemin complet du projet, en créant les dossiers manquants ;
 /// jamais par-dessus un fichier existant.
-#[tauri::command]
-pub fn fs_move(from: String, to: String, app: AppHandle) -> Result<String> {
-    let from = guard::check(&app, &from)?;
-    let to = guard::check(&app, &to)?;
+pub fn fs_move(core: &Core, from: &str, to: &str) -> Result<String> {
+    let from = guard::check(core, from)?;
+    let to = guard::check(core, to)?;
     if to.exists() {
         return Err(Error::msg(format!("« {} » existe déjà", to.display())));
     }
@@ -205,9 +193,8 @@ pub fn fs_move(from: String, to: String, app: AppHandle) -> Result<String> {
 
 /// Ouvre le gestionnaire de fichiers du système : sur un dossier, ou sur le dossier d'un
 /// fichier avec ce fichier sélectionné (quand le gestionnaire sait le faire).
-#[tauri::command]
-pub fn reveal_path(path: String, app: AppHandle) -> Result<()> {
-    reveal(&guard::check(&app, &path)?)
+pub fn reveal_path(core: &Core, path: &str) -> Result<()> {
+    core.host.reveal(&guard::check(core, path)?)
 }
 
 /// Montre un chemin déjà autorisé dans le gestionnaire de fichiers.
@@ -263,13 +250,8 @@ fn reveal_command(path: &Path) -> std::process::Command {
 }
 
 /// Ouvre un lien web dans le navigateur du système (liens d'un aperçu Markdown). Seuls `http`,
-/// `https` et `mailto` sont acceptés : jamais un fichier ou un programme local.
-#[tauri::command]
-pub fn open_url(url: String) -> Result<()> {
-    open_in_browser(&url)
-}
-
-/// Même filtre pour le cœur (`Host::open_url`).
+/// `https` et `mailto` sont acceptés : jamais un fichier ou un programme local. Sert aussi à
+/// `Host::open_url`.
 pub fn open_in_browser(url: &str) -> Result<()> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
@@ -311,9 +293,8 @@ fn file_uri(path: &Path) -> String {
 }
 
 /// Envoie à la corbeille (récupérable) plutôt que supprimer définitivement.
-#[tauri::command]
-pub async fn fs_trash(path: String, app: AppHandle) -> Result<()> {
-    let path = guard::check(&app, &path)?;
+pub async fn fs_trash(core: &Core, path: &str) -> Result<()> {
+    let path = guard::check(core, path)?;
     blocking(move || trash::delete(&path).map_err(|e| Error::msg(format!("corbeille : {e}")))).await
 }
 
@@ -322,9 +303,8 @@ const MAX_LISTED_FILES: usize = 100_000;
 
 /// Tous les fichiers du projet (chemins relatifs), en respectant .gitignore et
 /// .ignore comme ripgrep. Sert à la recherche rapide de fichiers (Ctrl+P).
-#[tauri::command]
-pub async fn list_files(root: String, app: AppHandle) -> Result<Vec<String>> {
-    let root = guard::check(&app, &root)?;
+pub async fn list_files(core: &Core, root: &str) -> Result<Vec<String>> {
+    let root = guard::check(core, root)?;
     blocking(move || Ok(walk_files(&root))).await
 }
 
@@ -342,11 +322,10 @@ fn walk_files(root: &Path) -> Vec<String> {
 
 /// Existence de plusieurs chemins d'un coup (restauration de session). Un chemin
 /// refusé par le garde-fou compte comme absent.
-#[tauri::command]
-pub fn paths_exist(paths: Vec<String>, app: AppHandle) -> Vec<bool> {
+pub fn paths_exist(core: &Core, paths: &[String]) -> Vec<bool> {
     paths
         .iter()
-        .map(|p| guard::check(&app, p).is_ok_and(|p| p.exists()))
+        .map(|p| guard::check(core, p).is_ok_and(|p| p.exists()))
         .collect()
 }
 
