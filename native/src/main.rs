@@ -22,7 +22,8 @@ fn main() -> ExitCode {
 
     let usage = || {
         eprintln!(
-            "usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}] {}",
+            "usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}] [{}] {}",
+            graph::BENCH_OPTION,
             terminal::USAGE
         );
         ExitCode::from(2)
@@ -38,7 +39,8 @@ fn main() -> ExitCode {
     for arg in args {
         if arg == EXIT_AFTER_FIRST_FRAME {
             exit_after_first_frame = true;
-        } else if !editor::owns_arg(&arg) {
+        } else if arg != graph::BENCH_OPTION && !editor::owns_arg(&arg) {
+            // Les volets Graphe et Éditeur lisent eux-mêmes leurs options.
             eprintln!("option inconnue : {arg}");
             return usage();
         }

@@ -33,8 +33,13 @@ impl Shell {
             ("Terminal", terminal::build(window, cx)),
             ("Graphe", graph::build(window, cx)),
         ];
-        // `--term-cmd` et `--bench-terminal` ouvrent directement le terminal.
-        let active = usize::from(terminal::requested());
+        // `--term-cmd` et `--bench-terminal` ouvrent directement le terminal, `--bench-graph`
+        // le graphe.
+        let active = if graph::requested() {
+            2
+        } else {
+            usize::from(terminal::requested())
+        };
         panes[active].1.focus.focus(window, cx);
         Self { panes, active }
     }
