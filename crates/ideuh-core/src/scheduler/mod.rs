@@ -15,9 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
-use serde::Serialize;
 
 use crate::alerts::AlertKind;
+use crate::assistants::Assistant;
 use crate::core::{Core, ProjectEvent};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
@@ -53,6 +53,8 @@ pub struct Runner {
     stopped: Mutex<HashSet<String>>,
     /// Nœuds dont le journal signale déjà le repli de la limite mémoire (une fois par nœud).
     limit_warned: Mutex<HashSet<String>>,
+    /// Nœuds déjà signalés comme n'appliquant pas les verrous des autres (une fois par nœud).
+    locks_warned: Mutex<HashSet<String>>,
     /// Échecs d'environnement vus ce coup-ci (signature de l'échec) et nœuds touchés.
     env_failures: Mutex<HashMap<String, std::collections::BTreeSet<String>>>,
 }
@@ -516,6 +518,20 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
         .collect()
 }
 
+/// Avertissement au départ de l'agent de `node` : son assistant n'applique pas les verrous
+/// d'écriture, alors que d'autres tâches en tiennent.
+fn unenforced_locks(graph: &Graph, node: &str, assistant: &dyn Assistant) -> Option<String> {
+    let denied = denied_paths(graph, node);
+    if denied.is_empty() || assistant.capabilities().write_locks {
+        return None;
+    }
+    Some(format!(
+        "{node} : {} n'applique pas les verrous des autres tâches, rien ne l'empêche d'écrire dans {}",
+        assistant.name(),
+        denied.join(", ")
+    ))
+}
+
 mod agent;
 mod escalate;
 mod executors;
@@ -526,9 +542,9 @@ mod stall;
 
 use nodes::{node_of, run_node};
 
-pub use agent::cleanup_logs;
-pub use agent::{ChatEntry, LogEntry, node_log};
-pub(crate) use agent::{logs_dir as logs_path, tool_output as tool_output_text};
+pub use crate::assistants::{ChatEntry, LogEntry};
+pub(crate) use agent::logs_dir as logs_path;
+pub use agent::{cleanup_logs, node_log};
 pub use interact::{FixRequest, fix, instruct};
 
 // ---------------------------------------------------------------------------
@@ -538,27 +554,22 @@ pub use interact::{FixRequest, fix, instruct};
 /// Assistants dont dépendent les nœuds restants du graphe (agents, relectures, explorations) :
 /// le quota le plus entamé parmi eux, avec le nom de l'assistant. Un modèle local n'a pas de
 /// quota.
-fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)> {
-    use crate::orchestrator::Executor;
-    let uses = |e: Executor| {
+fn worst_quota(core: &Core, settings: &Settings, graph: &Graph) -> Option<(String, u32)> {
+    let uses = |id| {
         graph
             .nodes
             .iter()
-            .any(|n| n.kind.uses_repo() && !n.state.is_done() && n.executor_in(&graph.config) == e)
+            .any(|n| n.kind.uses_repo() && !n.state.is_done() && n.executor_in(&graph.config) == id)
     };
-    let worst = |u: crate::claude_cli::Usage| u.limits.iter().map(|l| l.percent).max().unwrap_or(0);
-    let mut quotas = Vec::new();
-    if uses(Executor::Claude)
-        && let Ok(u) = crate::claude_cli::read_usage(&settings.claude.binary)
-    {
-        quotas.push(("Claude", worst(u)));
-    }
-    if uses(Executor::Codex)
-        && let Ok(u) = crate::codex_sessions::usage()
-    {
-        quotas.push(("Codex", worst(u)));
-    }
-    quotas.into_iter().max_by_key(|(_, w)| *w)
+    core.assistants
+        .iter()
+        .filter(|a| a.capabilities().quotas && uses(a.id()))
+        .filter_map(|a| {
+            let usage = a.quota(settings)?.ok()?;
+            let worst = usage.limits.iter().map(|l| l.percent).max().unwrap_or(0);
+            Some((a.name().to_string(), worst))
+        })
+        .max_by_key(|(_, w)| *w)
 }
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
@@ -746,7 +757,7 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         };
         if graph.config.pause_at > 0 && busy && last_quota.is_none_or(|t| t.elapsed().as_secs() >= every) {
             last_quota = Some(Instant::now());
-            if let Some((name, worst)) = worst_quota(&ctx.settings, &graph) {
+            if let Some((name, worst)) = worst_quota(&ctx.core, &ctx.settings, &graph) {
                 let paused = ctx.runner.quota_paused.load(Ordering::SeqCst);
                 if worst >= graph.config.pause_at && !paused {
                     ctx.runner.quota_paused.store(true, Ordering::SeqCst);
@@ -988,12 +999,12 @@ pub async fn graph_node_chat(
     id: i64,
     node: String,
     since: Option<usize>,
-) -> Result<Vec<agent::ChatEntry>> {
+) -> Result<Vec<ChatEntry>> {
     let root = guard::check(core, root)?;
     blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
 }
 
-pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<agent::LogEntry>> {
+pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<LogEntry>> {
     let root = guard::check(core, root)?;
     blocking(move || agent::node_log(&root, id, &node, 300)).await
 }
@@ -1654,6 +1665,7 @@ pub async fn graph_node_action(core: &Core, root: &str, id: i64, node: String, a
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistants::AssistantId;
     use crate::core::testing::core_in;
     use crate::orchestrator::{Lock, PlannedTask, Risk};
     use crate::platform::{Canonicalize, Slash};
@@ -1910,6 +1922,14 @@ mod tests {
         assert_eq!(denied_paths(&graph([Running, Pending, Running]), "t1"), ["README.md"]);
         // t3 intégré : plus de verrou.
         assert!(denied_paths(&graph([Running, Pending, Merged]), "t1").is_empty());
+        // Assistant qui n'applique pas les verrous : signalé, seulement s'il y en a.
+        let warn = |states, id: AssistantId| unenforced_locks(&graph(states), "t1", &*id.assistant());
+        let locked = [Running, Pending, Running];
+        let text = warn(locked, AssistantId::CODEX).unwrap();
+        assert!(text.contains("Codex") && text.contains("README.md"), "{text}");
+        assert!(warn(locked, AssistantId::LOCAL).is_some());
+        assert_eq!(warn(locked, AssistantId::CLAUDE), None);
+        assert_eq!(warn([Running, Pending, Merged], AssistantId::CODEX), None);
     }
 
     #[test]
@@ -2474,7 +2494,9 @@ mod tests {
             agent::sync_model(&db, &task_id, model).unwrap();
             let row = crate::tasks::find(&db, &task_id).unwrap();
             let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
-            let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &[]).unwrap();
+            let (args, _) =
+                crate::assistants::claude::launch::agent_options(&row, &task, &Settings::default(), "", true, &[])
+                    .unwrap();
             args.windows(2).any(|w| w[0] == "--model" && w[1] == "opus")
         };
         assert!(!start(None));
@@ -2494,7 +2516,9 @@ mod tests {
         let row = crate::tasks::find(&db, &task_id).unwrap();
         let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
         let read_only = crate::orchestrator::read_only_dirs(&root, &[dir.to_string_lossy().into_owned()], &[]).unwrap();
-        let (args, _) = crate::tasks::agent_options(&row, &task, &Settings::default(), "", true, &read_only).unwrap();
+        let (args, _) =
+            crate::assistants::claude::launch::agent_options(&row, &task, &Settings::default(), "", true, &read_only)
+                .unwrap();
         // `--add-dir` suivi de son dossier, puis d'un autre drapeau (il ne doit pas avaler la consigne).
         let at = args.iter().position(|a| a == "--add-dir").expect("--add-dir");
         assert_eq!(args[at + 1], read_only[0], "{args:?}");
@@ -2505,7 +2529,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         let deny = json["permissions"]["deny"].to_string();
         // Même syntaxe que les règles de permission (`//c/...` sous Windows).
-        let abs = crate::hooks::permission_path(&read_only[0]);
+        let abs = crate::assistants::claude::hooks::permission_path(&read_only[0]);
         assert!(deny.contains(&format!("Edit({abs}/**)")), "{deny}");
         assert!(!deny.contains("Read("), "{deny}");
         assert_eq!(
@@ -2550,7 +2574,7 @@ mod tests {
             params![id, spec, agent.id()],
         )
         .unwrap();
-        let turn = crate::turns::Turn::claude("sonnet").graph(id, Some("t1"));
+        let turn = crate::turns::Turn::of_model("sonnet").graph(id, Some("t1"));
         crate::turns::begin(&db, crate::turns::TurnKind::Agent, &turn).unwrap();
         // Lancé à t = 1000 s, dernier signe de vie de l'agent à t = 2000 s.
         log_event(&db, id, None, "running", "").unwrap();
@@ -2626,7 +2650,7 @@ mod tests {
     #[test]
     #[ignore]
     fn codex_agents_end_to_end() {
-        agents_end_to_end(crate::orchestrator::Executor::Codex, "");
+        agents_end_to_end(AssistantId::CODEX, "");
     }
 
     /// Graphe d'un seul nœud de tests, dans un dépôt vide ; renvoie (racine, graphe, clé de ses gates).
@@ -3239,11 +3263,80 @@ mod tests {
     #[test]
     #[ignore]
     fn claude_agents_end_to_end() {
-        agents_end_to_end(crate::orchestrator::Executor::Claude, "haiku");
+        agents_end_to_end(AssistantId::CLAUDE, "haiku");
     }
 
-    fn agents_end_to_end(executor: crate::orchestrator::Executor, model: &str) {
-        use crate::orchestrator::{Executor, PlannedTask};
+    /// Un assistant déclaré exécute un nœud d'agent : commande du gabarit dans le worktree, sortie
+    /// en texte brut, vérification puis intégration.
+    #[cfg(unix)]
+    #[test]
+    fn declared_assistant_runs_a_node() {
+        let _lock = crate::assistants::registry_lock();
+        let registry = crate::assistants::AssistantRegistry::shared();
+        registry.declare(&[crate::assistants::Declaration {
+            id: "script".into(),
+            binary: "/bin/sh".into(),
+            stream: "text".into(),
+            command: ["-c", "printf '%s' \"$1\" > fait.txt; echo terminé", "sh", "{prompt}"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        }]);
+        let executor = AssistantId::parse("script").unwrap();
+        let root = std::env::temp_dir().join(format!("ideuh-declared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+        let lc = crate::git_cli::LOCAL_TIMEOUT;
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            crate::git_cli::git(&root, a, lc).unwrap();
+        }
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            "[[gate]]\nname = \"fait\"\ncommand = \"grep -q 'Écris le fichier' fait.txt\"\n",
+        )
+        .unwrap();
+        crate::git_cli::git(&root, &["add", "-A"], lc).unwrap();
+        crate::git_cli::git(&root, &["commit", "-qm", "init"], lc).unwrap();
+        let mut node = small_node("fait", NodeKind::Agent, None, &[]);
+        node.goal = "Écris le fichier".into();
+        let db = open_db(&root).unwrap();
+        let cfg = crate::orchestrator::GraphConfig {
+            pause_at: 0,
+            executor,
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+            [serde_json::to_string(&cfg).unwrap()],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, 'fait', 0, ?2, 'pending')",
+            params![id, serde_json::to_string(&node).unwrap()],
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.tasks.review = crate::settings::ReviewMode::Off;
+        start(&core_in(&root).0, &root, id, &settings).unwrap();
+        let t0 = Instant::now();
+        let (state, message) = loop {
+            let (state, message) = node_row(&root, id, "fait");
+            if ["merged", "blocked", "failed"].contains(&state.as_str()) || t0.elapsed() > Duration::from_secs(60) {
+                break (state, message);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        registry.declare(&[]);
+        assert_eq!(state, "merged", "{message:?}");
+    }
+
+    fn agents_end_to_end(executor: AssistantId, model: &str) {
+        use crate::orchestrator::PlannedTask;
         let root = std::env::temp_dir().join(format!("ideuh-codex-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join(".ideuh")).unwrap();
         let lc = crate::git_cli::LOCAL_TIMEOUT;
@@ -3299,7 +3392,7 @@ mod tests {
                 task("fix", "Corrige la fonction add de m.py : elle doit renvoyer a + b."),
                 None,
             ),
-            (task("local", "Ne fais rien."), Some(Executor::Local)),
+            (task("local", "Ne fais rien."), Some(AssistantId::LOCAL)),
         ];
         for (i, (n, executor)) in nodes.iter().enumerate() {
             db.execute(
@@ -3334,20 +3427,23 @@ mod tests {
         assert_eq!(local, NodeState::Blocked);
         assert!(message.unwrap_or_default().contains("Ollama"));
         // Session de Codex retenue, tour noté avec ses jetons (et son coût), correctif intégré.
+        // Ce que l'assistant sait faire (capacités) : la session retenue, et le coût.
+        let caps = executor.assistant().capabilities();
         let db = open_db(&root).unwrap();
-        if executor == Executor::Codex {
+        if caps.resume {
             let session: Option<String> = db
-                .query_row("SELECT executor_session FROM tasks WHERE executor = 'codex'", [], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT executor_session FROM tasks WHERE executor = ?1",
+                    params![executor],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert!(session.is_some());
         }
         let stats = crate::turns::graph_stats(&root, id).unwrap();
         let fix_stats = stats.nodes.iter().find(|n| n.node_id == "fix").unwrap();
         assert!(fix_stats.calls >= 1 && fix_stats.input_tokens > 0, "{stats:?}");
-        // Claude donne aussi son coût équivalent API.
-        assert_eq!(fix_stats.cost_usd > 0.0, executor == Executor::Claude, "{stats:?}");
+        assert_eq!(fix_stats.cost_usd > 0.0, caps.reports_cost, "{stats:?}");
         let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert!(std::fs::read_to_string(cwd.join("m.py")).unwrap().contains("a + b"));
         let log = agent::node_log(&root, id, "fix", 100).unwrap();

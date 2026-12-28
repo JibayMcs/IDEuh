@@ -321,7 +321,7 @@ pub fn review(
     let cwd = Path::new(&task.cwd);
     let input = prompt(&task, &diff, truncated, &gates, &rules(cwd));
     let model = settings.tasks.review_model.trim().to_string();
-    let turn = crate::turns::Turn::claude(&model).task(id);
+    let turn = crate::turns::Turn::of_model(&model).task(id);
     let review = run_reviewer(
         cwd,
         &input,
@@ -373,7 +373,7 @@ pub fn review(
 pub fn run_reviewer(
     cwd: &Path,
     input: &str,
-    engine: crate::orchestrator::Executor,
+    engine: crate::assistants::AssistantId,
     effort: &str,
     model: &str,
     settings: &crate::settings::Settings,
@@ -382,7 +382,7 @@ pub fn run_reviewer(
 ) -> Result<Review> {
     let cancel = Arc::new(Cancel::new());
     RUNNING.lock().unwrap().insert(key.to_string(), cancel.clone());
-    let out = Oneshot {
+    let call = Oneshot {
         what: "relecture",
         engine,
         effort,
@@ -392,8 +392,8 @@ pub fn run_reviewer(
         timeout: REVIEW_TIMEOUT,
         cancel: Some(&cancel),
         record: Some((root, crate::turns::TurnKind::Review, turn)),
-    }
-    .run(settings, cwd, input);
+    };
+    let out = engine.assistant().oneshot(&call, settings, cwd, input);
     RUNNING.lock().unwrap().remove(key);
     parse(&out?)
 }

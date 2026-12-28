@@ -21,19 +21,20 @@ use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::assistants::AssistantId;
 use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
-use crate::orchestrator::{Executor, GraphStatus, NodeState, store};
 use crate::orchestrator::{
     GraphConfig, GraphNode, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs,
     read_only_warning, save_graph, validate,
 };
+use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
 use crate::reviewer::{Finding, Review};
 use crate::scheduler::{FixRequest, NodeAction};
 use crate::tasks::{open_db, sql};
 
-/// Projet de la conversation, passé au serveur par `--mcp-config`.
+/// Projet de la conversation, passé au serveur par la configuration MCP.
 const PROJECT_ENV: &str = "IDEUH_PROJECT";
 /// Réponse de l'utilisateur à une confirmation, ou fusion menée par l'interface.
 const ASK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -45,21 +46,22 @@ const OUTPUT_CHARS: usize = 6_000;
 const GATE_LINES: usize = 60;
 
 // ---------------------------------------------------------------------------
-// Configuration passée à Claude
+// Configuration passée aux conversations
 // ---------------------------------------------------------------------------
 
-/// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
-/// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
-pub fn config_json(core: &Core, root: &Path) -> Option<String> {
+/// Serveur `ideuh` à brancher sur une conversation du projet, sur le socket de cette instance ;
+/// chaque assistant l'écrit à sa façon ([`crate::assistants::Assistant::mcp_args`]). Dans une
+/// AppImage, ses bibliothèques lui sont rendues : ce serveur est le binaire d'IDEuh.
+pub(crate) fn conversation_server(core: &Core, root: &Path) -> Option<Value> {
     let socket = core.hook_socket()?;
     let exe = std::env::current_exe().ok()?;
     let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
-    Some(config_of(&exe, root, &socket.0, libs))
+    Some(server_of(&exe, root, &socket.0, libs))
 }
 
-/// Contenu de `--mcp-config`, sans l'application ni l'environnement (figé par contracts).
+/// Description du serveur, sans l'application ni l'environnement (figée par contracts).
 /// `libs` : `LD_LIBRARY_PATH` à rendre au serveur (AppImage).
-pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<String>) -> String {
+pub(crate) fn server_of(exe: &Path, root: &Path, socket: &Path, libs: Option<String>) -> Value {
     let mut env = json!({
         PROJECT_ENV: root.slash(),
         crate::hooks::SOCKET_ENV: socket.to_string_lossy(),
@@ -67,42 +69,7 @@ pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<Str
     if let Some(libs) = libs {
         env["LD_LIBRARY_PATH"] = json!(libs);
     }
-    let config = json!({
-        "mcpServers": { "ideuh": { "type": "stdio", "command": exe, "args": ["--mcp"], "env": env } }
-    });
-    config.to_string()
-}
-
-/// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
-pub fn codex_config_args(core: &Core, root: &Path) -> Vec<String> {
-    config_json(core, root).map(|c| codex_args_of(&c)).unwrap_or_default()
-}
-
-pub(crate) fn codex_args_of(config: &str) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<Value>(config) else {
-        return vec![];
-    };
-    let server = &v["mcpServers"]["ideuh"];
-    let toml_of = |v: &Value| -> Option<String> {
-        let t: toml::Value = serde_json::from_value(v.clone()).ok()?;
-        Some(match t {
-            toml::Value::Table(table) => {
-                let fields: Vec<String> = table.iter().map(|(k, v)| format!("{k} = {v}")).collect();
-                format!("{{ {} }}", fields.join(", "))
-            }
-            other => other.to_string(),
-        })
-    };
-    ["command", "args", "env"]
-        .iter()
-        .filter_map(|k| {
-            Some([
-                "-c".to_string(),
-                format!("mcp_servers.ideuh.{k}={}", toml_of(&server[*k])?),
-            ])
-        })
-        .flatten()
-        .collect()
+    json!({ "type": "stdio", "command": exe, "args": ["--mcp"], "env": env })
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +176,15 @@ bloque le nœud au lieu d'envoyer l'agent en réparation.",
     )
 }
 
+/// Assistants qu'un graphe ou un nœud peut choisir : les intégrés et ceux des réglages.
+fn executors() -> Vec<String> {
+    crate::assistants::AssistantRegistry::shared()
+        .iter()
+        .filter(|a| a.problem().is_none())
+        .map(|a| a.id().to_string())
+        .collect()
+}
+
 fn node_schema() -> Value {
     json!({
         "type": "object",
@@ -231,7 +207,7 @@ fn node_schema() -> Value {
             "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
             "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },
-            "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
+            "executor": { "type": "string", "enum": executors(), "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré." },
             "tier": { "type": "integer", "minimum": 0, "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que l'agent du nœud peut lire mais jamais modifier, en plus de ceux du graphe (config.readOnlyPaths) : code d'un autre projet, documentation. Un dossier absent est refusé." }
         },
@@ -247,9 +223,9 @@ fn config_schema() -> Value {
             "agentModel": { "type": "string", "description": "Modèle des agents : alias (opus, sonnet, haiku) ou identifiant complet (claude-opus-5-5…)." },
             "parallelism": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Tâches menées de front." },
             "autonomy": { "type": "string", "enum": ["auto", "edits", "bypass"], "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)." },
-            "executor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant des agents (chaque nœud peut en changer)." },
+            "executor": { "type": "string", "enum": executors(), "description": "Assistant des agents (chaque nœud peut en changer)." },
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
-            "plannerExecutor": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Assistant du Planner (replanification)." },
+            "plannerExecutor": { "type": "string", "enum": executors(), "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
@@ -511,7 +487,10 @@ pub fn serve() {
                 );
             }
             "ping" => send(&out, reply(json!({}))),
-            "tools/list" => send(&out, reply(tools_list())),
+            "tools/list" => {
+                crate::settings::load_declarations();
+                send(&out, reply(tools_list()));
+            }
             "tools/call" => {
                 // Un appel peut durer (confirmation, attente) : les autres messages continuent.
                 let out = out.clone();
@@ -722,7 +701,7 @@ pub async fn mcp_install(core: &Core) -> Result<String> {
     let settings = core.settings.get();
     blocking(move || {
         let program = launcher();
-        let claude = crate::conversations::resolve_claude(&settings.claude.binary);
+        let claude = crate::assistants::claude::sessions::resolve_claude(&settings.claude.binary);
         let run = |args: &[&str]| {
             let mut cmd = std::process::Command::new(&claude);
             cmd.args(args);
@@ -1295,7 +1274,14 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
             }
         }
     }
-    let config: GraphConfig = serde_json::from_value(v).map_err(|e| Error::msg(format!("réglages invalides : {e}")))?;
+    let invalid = |e: serde_json::Error| Error::msg(format!("réglages invalides : {e}"));
+    // Un assistant demandé doit être au registre (la base, elle, relit aussi les anciens).
+    for key in ["executor", "plannerExecutor"] {
+        if let Some(id) = patch.get(key) {
+            serde_json::from_value::<crate::assistants::AssistantId>(id.clone()).map_err(invalid)?;
+        }
+    }
+    let config: GraphConfig = serde_json::from_value(v).map_err(invalid)?;
     read_only_dirs(root, &config.read_only_paths, &[])?;
     Ok(config)
 }
@@ -1381,7 +1367,7 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
             serde_json::from_value(v).map_err(|e| Error::msg(format!("nœud « {node_id} » invalide : {e}")))?;
         let model = patch["model"].as_str().map(str::to_string);
         let executor = match patch.get("executor").filter(|x| !x.is_null()) {
-            Some(x) => Some(serde_json::from_value::<Executor>(x.clone()).map_err(|_| {
+            Some(x) => Some(serde_json::from_value::<AssistantId>(x.clone()).map_err(|_| {
                 Error::msg(format!(
                     "exécuteur de « {node_id} » inconnu : {x} (claude, codex ou local)"
                 ))
@@ -1489,7 +1475,12 @@ fn project_view(core: &Core, root: &Path) -> Result<Value> {
         "escalation": a.escalation,
         "repairsPerRung": a.repairs_per_rung,
         "correctionRungs": a.correction_rungs,
-        "ladders": { "claude": a.claude_ladder, "codex": a.codex_ladder },
+        "ladders": core
+            .assistants
+            .iter()
+            .filter(|x| x.problem().is_none() && x.has_ladder(&a))
+            .map(|x| (x.id().to_string(), json!(x.ladder(&a))))
+            .collect::<serde_json::Map<_, _>>(),
     });
     Ok(v)
 }
@@ -1762,22 +1753,6 @@ mod tests {
         drop(ensure_may_call("project_config_set", &root).unwrap());
         crate::lease::tests::forget(&root);
         crate::test_util::remove_dir(root);
-    }
-
-    #[test]
-    fn mcp_server_for_codex() {
-        let config = r#"{"mcpServers":{"ideuh":{"type":"stdio","command":"/opt/ideuh","args":["--mcp"],"env":{"IDEUH_PROJECT":"/p"}}}}"#;
-        assert_eq!(
-            codex_args_of(config),
-            [
-                "-c",
-                "mcp_servers.ideuh.command=\"/opt/ideuh\"",
-                "-c",
-                "mcp_servers.ideuh.args=[\"--mcp\"]",
-                "-c",
-                "mcp_servers.ideuh.env={ IDEUH_PROJECT = \"/p\" }"
-            ]
-        );
     }
 
     #[test]
@@ -2322,6 +2297,44 @@ mod tests {
     }
 
     #[test]
+    fn declared_assistants_join_the_schemas() {
+        let _lock = crate::assistants::registry_lock();
+        let registry = crate::assistants::AssistantRegistry::shared();
+        let listed = |schema: Value, key: &str| schema["properties"][key]["enum"].clone();
+        assert_eq!(listed(node_schema(), "executor"), json!(["claude", "codex", "local"]));
+        let declaration = crate::assistants::Declaration {
+            id: "mon-agent".into(),
+            binary: "agent".into(),
+            stream: "text".into(),
+            command: vec!["{prompt}".into()],
+            ..Default::default()
+        };
+        registry.declare(std::slice::from_ref(&declaration));
+        let all = json!(["claude", "codex", "local", "mon-agent"]);
+        assert_eq!(listed(node_schema(), "executor"), all);
+        assert_eq!(listed(config_schema(), "executor"), all);
+        assert_eq!(listed(config_schema(), "plannerExecutor"), all);
+
+        let root = std::env::temp_dir().join(format!("ideuh-mcp-declared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        let node = json!({ "id": "t1", "title": "A", "executor": "mon-agent" });
+        update_nodes(&root, id, &[node], &[]).unwrap();
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(graph.nodes[0].executor.map(AssistantId::as_str), Some("mon-agent"));
+        let unknown = json!({ "executor": "absent" });
+        assert!(merged_config(&root, &graph.config, &unknown).is_err());
+        let config = merged_config(&root, &graph.config, &json!({ "executor": "mon-agent" })).unwrap();
+        store::set_config(&root, id, &config).unwrap();
+        // Déclaration retirée : le graphe et son nœud restent lisibles.
+        registry.declare(&[]);
+        let graph = load_graph(&open_db(&root).unwrap(), id).unwrap();
+        assert_eq!(graph.config.executor.as_str(), "mon-agent");
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
     fn node_executor_and_planner_settings_are_applied() {
         let root = std::env::temp_dir().join(format!("ideuh-mcp-exec-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -2335,7 +2348,7 @@ mod tests {
         )
         .unwrap();
         let g = load_graph(&open_db(&root).unwrap(), id).unwrap();
-        assert_eq!(g.nodes[0].executor, Some(Executor::Codex));
+        assert_eq!(g.nodes[0].executor, Some(AssistantId::CODEX));
         // Un exécuteur inconnu est refusé, avec les valeurs possibles.
         let err = update_nodes(&root, id, &[json!({ "id": "t1", "executor": "gpt" })], &[]).unwrap_err();
         assert!(err.to_string().contains("claude, codex ou local"), "{err}");
@@ -2348,7 +2361,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (c.planner_model.as_str(), c.planner_executor),
-            ("sonnet", Executor::Codex)
+            ("sonnet", AssistantId::CODEX)
         );
         let props = &config_schema()["properties"];
         assert!(props["plannerModel"].is_object() && props["plannerExecutor"].is_object());

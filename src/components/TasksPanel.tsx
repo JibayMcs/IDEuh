@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, Show } from "solid-js";
+import { executorName } from "./ExecutorSelect";
 import { keyOf } from "../lib/keymap";
 import { Portal } from "solid-js/web";
 import { api, type TaskInfo } from "../lib/api";
@@ -265,7 +266,7 @@ function TaskCard(props: { task: TaskInfo }) {
               <span class="task-stat">{t("tasks.card.uncommitted", { count: task().uncommitted })}</span>
             </Show>
             <Show when={task().executor !== "claude"}>
-              <span class="task-stat">{t(`orchestrator.executor.${task().executor}`)}</span>
+              <span class="task-stat">{executorName(task().executor)}</span>
             </Show>
             <Show when={task().model}>
               <span class="task-stat">{task().model}</span>

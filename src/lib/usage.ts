@@ -50,15 +50,23 @@ function meter(fetch: () => Promise<Usage>): Meter {
 }
 
 /** Claude : `claude -p "/usage"`. Codex : limites notées dans ses journaux à chaque tour. */
-export const meters: Record<"claude" | "codex", Meter> = {
-  claude: meter(() => api.claudeUsage()),
-  codex: meter(() => api.codexUsage()),
-};
+const meters = new Map<string, Meter>();
+
+/** Suivi du quota d'un assistant, créé au premier usage. */
+export function meterOf(id: string): Meter {
+  let m = meters.get(id);
+  if (!m) {
+    m = meter(() => api.assistantUsage(id));
+    meters.set(id, m);
+  }
+  return m;
+}
 
 // Quota du compte : mesuré par l'onglet affiché seulement (les autres onglets de projets
 // recevraient les mêmes événements).
 const measures = () => isMainWindow && (!thisTab || isActiveTab());
-const all = (f: (m: Meter) => void) => Object.values(meters).forEach(f);
+const all = (f: (m: Meter) => void) => meters.forEach(f);
+["claude", "codex"].forEach(meterOf);
 if (measures()) all((m) => void m.refresh());
 setInterval(() => measures() && all((m) => m.refreshIfOlder(PERIOD - 5000)), PERIOD);
 createRoot(() =>

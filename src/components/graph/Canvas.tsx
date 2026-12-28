@@ -69,18 +69,14 @@ import {
   Target,
 } from "../Icon";
 import { frameScheduler } from "../../lib/frame";
-import { settings, type Rung } from "../../lib/settings";
+import { ladderOf, type Rung } from "../../lib/settings";
+import { executorName } from "../ExecutorSelect";
 
 /** Palier de l'escalade d'un nœud, comme le backend (`GraphNode::rung_in`) : celui de sa
  *  montée, sinon le premier quand le graphe escalade et que le nœud n'a pas de modèle à lui. */
 export function nodeRung(node: GraphNode, config: GraphConfig): { index: number; rung: Rung } | undefined {
   const executor = agentExecutor(node, config);
-  const ladder =
-    executor === "claude"
-      ? settings.assistants.claudeLadder
-      : executor === "codex"
-        ? settings.assistants.codexLadder
-        : [];
+  const ladder = ladderOf(executor);
   // Le dernier palier attend toujours un accord : sans palier avant lui, rien ne démarre.
   const last = ladder.length - 2;
   const start = Math.min(node.tier ?? 0, last);
@@ -98,7 +94,7 @@ export function agentLabel(node: GraphNode, config: GraphConfig) {
   const executor = agentExecutor(node, config);
   const rung = nodeRung(node, config);
   const model = rung ? rungLabel(rung.rung) : (agentModel(node, config) ?? t("orchestrator.executor.defaultModel"));
-  return executor === "claude" ? model : `${t(`orchestrator.executor.${executor}`)} · ${model}`;
+  return executor === "claude" ? model : `${executorName(executor)} · ${model}`;
 }
 
 /** Couleur d'un état : en cours, à vous, fait, en échec, en attente. */

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::assistants::{claude, codex};
 use crate::platform::Slash;
 use crate::project::{Launch, is_cli_mode, launch_of};
 use crate::{hooks, mcp};
@@ -109,6 +110,8 @@ fn sqlite_schema() {
 
 #[test]
 fn mcp_tools_list() {
+    // Sans assistant déclaré : les tests qui en déclarent passent avant ou après.
+    let _registry = crate::assistants::registry_lock();
     check("mcp-tools.json", &mcp::tools_list());
 }
 
@@ -139,20 +142,20 @@ fn instance_announcement() {
 #[test]
 fn claude_mcp_config() {
     let config = |libs: Option<&str>| {
-        mcp::config_of(
+        mcp::server_of(
             Path::new("/opt/ideuh"),
             Path::new("/projets/demo"),
             Path::new("/run/user/1000/ideuh-4242.sock"),
             libs.map(str::to_string),
         )
     };
-    let parsed = |c: &str| serde_json::from_str::<Value>(c).unwrap();
+    let parsed = |server: &Value| serde_json::from_str::<Value>(&claude::mcp_config(server)).unwrap();
     check(
         "mcp-config.json",
         &json!({
             "claude": parsed(&config(None)),
             "claudeAppImage": parsed(&config(Some("/tmp/.mount_ideuh/usr/lib"))),
-            "codex": mcp::codex_args_of(&config(None)),
+            "codex": codex::mcp_options(&config(None)),
             "claudeMcpRemove": mcp::INSTALL_REMOVE_ARGS,
             "claudeMcpAdd": mcp::install_add_args("/usr/local/bin/ideuh"),
             "environment": [

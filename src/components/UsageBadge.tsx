@@ -1,8 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import { t } from "../lib/i18n";
-import { levelOf, limitLabel, meters, resetsLabel } from "../lib/usage";
+import { levelOf, limitLabel, meterOf, resetsLabel } from "../lib/usage";
 import { dismissOnOutside } from "../lib/popover";
 import { Claude } from "./Icon";
+import { executorName } from "./ExecutorSelect";
 
 function Bar(props: { percent: number; small?: boolean }) {
   return (
@@ -25,9 +26,9 @@ const ago = (at?: number) => {
  * Quota de l'abonnement Claude dans la barre de titre : la limite la plus entamée en
  * barre ; un clic montre toutes les limites (session, semaine…) et leurs échéances.
  */
-export default function UsageBadge(props: { engine?: "claude" | "codex" }) {
+export default function UsageBadge(props: { engine?: string }) {
   const engine = () => props.engine ?? "claude";
-  const m = meters[engine()];
+  const m = meterOf(engine());
   const usage = m.usage;
   const [open, setOpen] = createSignal(false);
   let el!: HTMLDivElement;
@@ -57,7 +58,7 @@ export default function UsageBadge(props: { engine?: "claude" | "codex" }) {
         }}
       >
         <span class="usage-logo">
-          <Show when={engine() === "claude"} fallback={<span class="usage-engine">Codex</span>}>
+          <Show when={engine() === "claude"} fallback={<span class="usage-engine">{executorName(engine())}</span>}>
             <Claude size={13} />
           </Show>
         </span>
@@ -76,7 +77,7 @@ export default function UsageBadge(props: { engine?: "claude" | "codex" }) {
         <div class="menu usage-menu">
           <div class="menu-label usage-head">
             <span>
-              {engine() === "claude" ? t("usage.title") : (usage.data?.plan ?? "Codex")}
+              {engine() === "claude" ? t("usage.title") : (usage.data?.plan ?? executorName(engine()))}
               <Show when={usage.checkedAt && !usage.loading}> · {ago(usage.checkedAt)}</Show>
             </span>
             <button class="link-btn" disabled={usage.loading} onClick={() => void m.refresh()}>

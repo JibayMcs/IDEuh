@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::assistants::AssistantId;
 use crate::error::{Error, Result};
 use crate::platform::{Canonicalize, Slash};
 use crate::tasks::Autonomy;
@@ -342,6 +343,16 @@ pub fn validate(plan: &Plan, root: &Path, repos: &[String]) -> Vec<String> {
                 ));
             }
         }
+        // Un verrou invalide ferait refuser toutes les écritures des autres tâches (hook) :
+        // refusé dès la création du plan.
+        for l in &t.locks {
+            if let Err(e) = globset::Glob::new(&l.pattern) {
+                errors.push(format!(
+                    "{} : verrou « {} » n'est pas un motif valide ({e})",
+                    t.id, l.pattern
+                ));
+            }
+        }
         for p in &t.read_only_paths {
             if let Err(e) = resolve_read_only(p, root) {
                 errors.push(format!("{} : {e}", t.id));
@@ -428,32 +439,11 @@ fn find_cycle(tasks: &[PlannedTask]) -> Option<Vec<String>> {
 // Graphes
 // ---------------------------------------------------------------------------
 
-crate::sql_enum::sql_enum! {
-    /// Outil qui fait tourner les agents des tâches.
-    pub enum Executor {
-        /// Claude Code (`claude -p`).
-        Claude = "claude",
-        /// Codex CLI (`codex exec`), modèles d'OpenAI.
-        Codex = "codex",
-        /// Modèle local servi par Ollama, piloté par Codex CLI (`--oss`).
-        Local = "local",
-    }
-}
-
-/// Alias de modèles de Claude : sans objet pour un autre exécuteur.
-const CLAUDE_ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
-
-/// Modèle à passer à `executor` ; `None` : celui par défaut de l'exécuteur (un modèle de Claude
-/// ne veut rien dire pour Codex ou un modèle local, qui prennent alors `codex_model`).
-pub fn model_for(executor: Executor, model: &str, codex_model: &str) -> Option<String> {
-    let model = model.trim();
-    let claude = CLAUDE_ALIASES.contains(&model) || model.starts_with("claude-");
-    match executor {
-        _ if model.is_empty() && executor == Executor::Claude => None,
-        Executor::Claude => Some(model.to_string()),
-        _ if model.is_empty() || claude => Some(codex_model.trim().to_string()).filter(|m| !m.is_empty()),
-        _ => Some(model.to_string()),
-    }
+/// Modèle à passer à `executor` pour un appel ponctuel ; `None` : celui par défaut de l'outil (un
+/// modèle de Claude ne veut rien dire pour Codex ou un modèle local, qui prennent alors
+/// `codex_model`).
+pub fn model_for(executor: AssistantId, model: &str, codex_model: &str) -> Option<String> {
+    executor.assistant().oneshot_model(model, codex_model)
 }
 
 /// Réglages d'exécution, choisis sur l'écran d'approbation.
@@ -469,9 +459,11 @@ pub struct GraphConfig {
     /// Pause automatique quand une limite du quota Claude atteint ce pourcentage (0 = jamais).
     pub pause_at: u32,
     /// Exécuteur des agents (chaque tâche peut le remplacer).
-    pub executor: Executor,
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
+    pub executor: AssistantId,
     /// Assistant du Planner (replanification).
-    pub planner_executor: Executor,
+    #[serde(deserialize_with = "crate::assistants::stored_id")]
+    pub planner_executor: AssistantId,
     /// Escalade des agents (échelle de modèles des préférences).
     pub escalate: bool,
     /// Dossiers en lecture seule pour tous les agents du graphe (absolus, ou `~/…`).
@@ -514,8 +506,8 @@ impl Default for GraphConfig {
             parallelism: 2,
             autonomy: Autonomy::Auto,
             pause_at: 90,
-            executor: Executor::Claude,
-            planner_executor: Executor::Claude,
+            executor: AssistantId::default(),
+            planner_executor: AssistantId::default(),
             escalate: false,
             read_only_paths: vec![],
         }
@@ -602,7 +594,7 @@ pub struct GraphNode {
     /// Modèle propre à ce nœud (sinon celui du graphe).
     pub model: Option<String>,
     /// Exécuteur propre à ce nœud (sinon celui du graphe).
-    pub executor: Option<Executor>,
+    pub executor: Option<AssistantId>,
     pub state: NodeState,
     pub attempts: u32,
     pub message: Option<String>,
@@ -623,7 +615,7 @@ pub struct GraphNode {
 
 impl GraphNode {
     /// Exécuteur de l'agent du nœud.
-    pub fn executor_in(&self, config: &GraphConfig) -> Executor {
+    pub fn executor_in(&self, config: &GraphConfig) -> AssistantId {
         self.executor.unwrap_or(config.executor)
     }
 
@@ -634,7 +626,8 @@ impl GraphNode {
         config: &GraphConfig,
         assistants: &crate::settings::Assistants,
     ) -> Option<(u32, crate::settings::Rung)> {
-        let ladder = assistants.ladder(self.executor_in(config));
+        let assistant = self.executor_in(config).assistant();
+        let ladder = assistant.ladder(assistants);
         let index = match &self.climb {
             Some(c) => c.rung,
             // Palier de départ demandé, borné à l'échelle (le dernier attend toujours un accord :
@@ -652,15 +645,8 @@ impl GraphNode {
     /// Modèle de l'agent du nœud ; `None` : celui par défaut de l'exécuteur (un alias de
     /// Claude ne veut rien dire pour Codex ou un modèle local).
     pub fn agent_model(&self, config: &GraphConfig) -> Option<String> {
-        let model = self.model.clone().unwrap_or_else(|| config.agent_model.clone());
-        let model = model.trim();
-        let claude_alias = CLAUDE_ALIASES.contains(&model);
-        match self.executor_in(config) {
-            _ if model.is_empty() => None,
-            Executor::Claude => Some(model.to_string()),
-            _ if claude_alias => None,
-            _ => Some(model.to_string()),
-        }
+        let model = self.model.as_deref().unwrap_or(&config.agent_model);
+        self.executor_in(config).assistant().agent_model(model)
     }
 }
 
@@ -839,6 +825,17 @@ pub(super) mod tests {
         bad.kind = NodeKind::Shell;
         let errs = validate(&plan(vec![bad]), project(), &root());
         assert_eq!(errs.len(), 3, "{errs:?}");
+    }
+
+    #[test]
+    fn refuses_locks_that_are_not_patterns() {
+        let mut t = task("t1", &[]);
+        t.locks = vec![Lock {
+            pattern: "src/[".into(),
+            mode: LockMode::Exclusive,
+        }];
+        let errs = validate(&plan(vec![t]), project(), &root());
+        assert!(errs.iter().any(|e| e.contains("verrou « src/[ »")), "{errs:?}");
     }
 
     #[test]

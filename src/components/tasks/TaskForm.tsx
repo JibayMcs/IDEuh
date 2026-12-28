@@ -19,7 +19,10 @@ export function TaskForm() {
   const [base, setBase] = createSignal("");
   const [model, setModel] = createSignal("");
   const [autonomy, setAutonomy] = createSignal<Autonomy>(lastAutonomy());
-  const [executor, setExecutor] = createSignal<Executor>(settings.assistants.tasks === "claude" ? "claude" : "codex");
+  const [executor, setExecutor] = createSignal<Executor>(
+    // Pas de session de tâche sur un modèle local : Codex.
+    settings.assistants.tasks === "local" ? "codex" : settings.assistants.tasks,
+  );
   const [busy, setBusy] = createSignal(false);
   // Dépôt de la tâche : celui du panneau Git par défaut.
   const [repo, setRepo] = createSignal(state.activeRepo);

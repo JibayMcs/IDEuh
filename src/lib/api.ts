@@ -248,13 +248,10 @@ export interface FsChanged {
 /** Autonomie d'une tâche : auto + bac à sable, modifications seules, ou bypass. */
 export type Autonomy = "auto" | "edits" | "bypass";
 export const AUTONOMIES: Autonomy[] = ["auto", "edits", "bypass"];
-/** Modèles Claude proposés (le champ accepte aussi un identifiant complet). */
-export const CLAUDE_MODELS = ["opus", "sonnet", "haiku", "fable"];
-/** Outil des agents : Claude Code, Codex CLI, ou modèle local (Ollama, piloté par Codex). */
-export type Executor = "claude" | "codex" | "local";
-export const EXECUTORS: Executor[] = ["claude", "codex", "local"];
-/** Modèles proposés par exécuteur (Codex et Ollama : ceux du compte ou de la machine, libres). */
-export const modelSuggestions = (executor: Executor) => (executor === "claude" ? CLAUDE_MODELS : []);
+/** Identifiant d'un assistant : « claude », « codex », « local » ou un assistant déclaré
+ *  (liste du registre : lib/assistants.ts). */
+export type Executor = string;
+export { CLAUDE_MODELS, modelSuggestions } from "./assistants";
 
 /** Tâche parallèle : branche `agent/<slug>` + worktree + session Claude (crates/ideuh-core/src/tasks/). */
 /** Dépôt Git d'un projet (racine ou sous-dossier). */
@@ -921,8 +918,7 @@ export const api = {
   conversationCreate: (root: string, title?: string, engine?: Executor) =>
     invoke<string>("conversation_create", { root, title, engine }),
   conversationLaunch: (root: string, id: string) => invoke<LaunchSpec>("conversation_launch", { root, id }),
-  claudeUsage: () => invoke<Usage>("claude_usage"),
-  codexUsage: () => invoke<Usage>("codex_usage"),
+  assistantUsage: (id: Executor) => invoke<Usage>("assistant_usage", { id }),
   mcpList: (root: string) => invoke<McpServer[]>("mcp_list", { root }),
   customCommands: (root: string) => invoke<CustomCommand[]>("claude_custom_commands", { root }),
   conversationRename: (root: string, id: string, title: string) =>
