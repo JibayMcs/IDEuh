@@ -24,6 +24,7 @@ mod hooks;
 mod index;
 mod integration;
 mod lease;
+mod local_store;
 mod lsp;
 mod mcp;
 mod media;
@@ -274,6 +275,7 @@ pub fn run() {
             settings::settings_save,
             settings::layout_load,
             settings::layout_save,
+            local_store::local_store_save,
             tasks::task_list,
             tasks::task_create,
             tasks::task_files,

@@ -141,3 +141,40 @@ IDEUH_UPDATE_CONTRACTS=1 cargo test --lib contracts_mise_a_jour
 ```
 
 Relire le diff de `updater.json` avant de le committer, et ne pas laisser la variable définie.
+
+## Données de l'interface
+
+Certaines données ne vivent que dans le localStorage de la webview, qu'une application native ne
+peut pas relire. La version Tauri les recopie dans `local-storage.json`, dans le dossier de
+données de l'application (`app_data_dir` de Tauri, sous Linux
+`~/.local/share/<identifiant>/`) : objet JSON `clé -> valeur`, les valeurs étant les chaînes du
+localStorage telles quelles. Seules les clés `ideuh.*` sont copiées.
+
+- Le localStorage reste la source ; le fichier n'est qu'un miroir (`src/lib/localStoreMirror.ts`),
+  réécrit en entier au démarrage, au plus 500 ms après une écriture, et à la fermeture de la
+  fenêtre (au mieux : une fermeture par le système peut perdre la dernière demi-seconde).
+- Écriture atomique par la commande `local_store_save` (`src/local_store.rs`).
+- Lecture typée : `local_store::read`, qui garde brutes les clés inconnues ou illisibles. Testée
+  par `cargo test --lib local_store`.
+- Les builds de développement utilisent le même fichier, avec le localStorage de leur propre
+  origine : il reflète le dernier IDEuh lancé.
+
+Toute nouvelle clé doit commencer par `ideuh.`, être ajoutée ici et à `LocalStore`.
+`<racine>` désigne le chemin absolu du projet.
+
+| Clé | Fichier | Sens | Format |
+| --- | --- | --- | --- |
+| `ideuh.session:<racine>` | `src/lib/project.ts` | Session d'un projet : onglets, conversations, terminaux, dossiers dépliés, fichiers récents, pages web | JSON `{tabs: [{id, kind, path, conv?, rev?, task?, wt?, oldPath?}], activeTab, claudeTabs: [], activeClaude, terminals: n, expanded: [], recentFiles: [], webPages: [{id, url, title?, placement}]}` |
+| `ideuh.run:<racine>` | `src/lib/run.ts` | Configuration d'exécution sélectionnée | identifiant (texte) |
+| `ideuh.activeRepo:<racine>` | `src/lib/tasks.ts` | Dépôt du panneau Git | identifiant du dépôt (texte, vide pour la racine) |
+| `ideuh.commit:<racine du dépôt>` | `src/lib/git.ts` | Brouillon de commit (racine Git affichée : dépôt ou worktree) | JSON `{message, excluded: {chemin: true}}` |
+| `ideuh.breakpoints:<racine>` | `src/lib/debug/breakpoints.ts` | Points d'arrêt du débogueur | JSON `{fichier: [lignes]}` |
+| `ideuh.recentCommands` | `src/components/CommandPalette.tsx` | 12 dernières commandes de la palette | JSON `["catégorie: titre"]` |
+| `ideuh.layout` | `src/lib/layout.ts`, `src/lib/layoutModel.ts` | Disposition des panneaux (aussi enregistrée par `layout_save`) | JSON `{left, right, bottom, showLeft, showRight, showBottom, showCenter, zones, hidden, collapsed, weights, conversationsHeight, conversationsOpen}` |
+| `ideuh.lang` | `src/lib/monacoLocale.ts` | Langue de Monaco au dernier lancement | `fr` ou `en` |
+| `ideuh.plannerModel` | `src/components/OrchestrateDialog.tsx` | Dernier modèle choisi pour le Planner | nom du modèle (texte) |
+| `ideuh.taskAutonomy` | `src/lib/tasks.ts` | Dernière autonomie choisie pour une tâche | `auto`, `edits` ou `bypass` |
+| `ideuh.changesFilter` | `src/components/Changes.tsx` | Filtre du panneau des changements | `on` ou `off` |
+| `ideuh.markdownMode` | `src/lib/markdownPreview.ts` | Mode d'affichage des fichiers Markdown | `source`, `split` ou `preview` |
+| `ideuh.graphView` | `src/lib/nodeView.ts` | Présentation de l'éditeur de graphe | JSON `{cards: {"<racine>#<graphe>#<nœud>": {w?, h?, open?}}, sections: {nom: bool}, panels: {nom: {w, h}}, graphs: {"<racine>#<graphe>": {view?: {x, y, z}, endpoints?, output?, look?: {dir, edges, spacing, files}}}}` |
+| `ideuh.plugin.<extension>` | `src/lib/plugins/host.ts` | Données d'une extension (`ideuh.storage`) | JSON `{clé: valeur quelconque}` |

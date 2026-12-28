@@ -9,6 +9,7 @@ import NodeWindow from "./components/NodeWindow";
 import { isMainWindow } from "./lib/windowRole";
 import { loadSettings } from "./lib/settings";
 import { startPerfProbe } from "./lib/perf";
+import { installLocalStoreMirror } from "./lib/localStoreMirror";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 // Erreurs non rattrapées : visibles dans le terminal de `tauri dev` (Vite relaie la console).
@@ -16,6 +17,8 @@ window.addEventListener("error", (e) => console.error("[ideuh] erreur non géré
 window.addEventListener("unhandledrejection", (e) => console.error("[ideuh] promesse rejetée", e.reason));
 
 startPerfProbe(getCurrentWebview().label);
+// Copie du localStorage dans un fichier, pour la version native (voir lib/localStoreMirror.ts).
+installLocalStoreMirror();
 
 // Animations (pastilles, spinners, liens du graphe) en pause quand la fenêtre n'a pas le
 // focus ou que l'onglet de projet est caché : sous WebKitGTK sans accélération, chacune
