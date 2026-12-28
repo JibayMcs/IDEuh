@@ -248,6 +248,72 @@ def memory(pids):
     }
 
 
+def category(path, executable):
+    """Famille d'une zone mémoire d'après son chemin dans /proc/<pid>/smaps."""
+    if path == "[heap]" or not path or path.startswith("[anon"):
+        return "tas_et_anonyme"
+    if path.startswith("[stack"):
+        return "piles"
+    if path.startswith(("/dev/nvidia", "/dev/dri")):
+        return "peripherique_gpu"
+    if path.startswith(("/dev/shm", "/memfd:")):
+        return "memoire_partagee"
+    if re.search(r"\.(ttf|otf|ttc)$|/fonts/|fontconfig", path, re.I):
+        return "polices"
+    if re.search(r"nvidia|libGL|libEGL|vulkan|libLLVM|mesa|gallium", path, re.I):
+        return "bibliotheques_gpu"
+    if ".so" in path:
+        return "autres_bibliotheques"
+    if path == executable:
+        return "binaire"
+    return "autres_fichiers"
+
+
+def breakdown(pids):
+    """PSS de l'arbre par famille de zones mémoire, en Mio."""
+    totals = {}
+    for pid in pids:
+        try:
+            executable = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            continue
+        kind = None
+        for line in read(f"/proc/{pid}/smaps").decode(errors="replace").splitlines():
+            if re.match(r"^[0-9a-f]+-[0-9a-f]+ ", line):
+                fields = line.split(None, 5)
+                kind = category(fields[5] if len(fields) > 5 else "", executable)
+            elif line.startswith("Pss:"):
+                totals[kind] = totals.get(kind, 0) + int(line.split()[1])
+    return {name: round(kib / 1024, 1) for name, kib in sorted(totals.items())}
+
+
+class Peak(threading.Thread):
+    """Relève le PSS de l'arbre environ toutes les 30 ms et garde le plus haut."""
+
+    def __init__(self, mark, root):
+        super().__init__(daemon=True)
+        self.mark, self.root, self.peak = mark, root, 0.0
+        self.done = threading.Event()
+
+    def run(self):
+        pids, scanned = set(), 0.0
+        while not self.done.is_set():
+            if time.monotonic() - scanned > 0.25:
+                pids, scanned = tree(self.mark, self.root), time.monotonic()
+            total = 0
+            for pid in pids:
+                found = re.search(rb"^Pss:\s+(\d+)", read(f"/proc/{pid}/smaps_rollup"), re.M)
+                if found:
+                    total += int(found.group(1))
+            self.peak = max(self.peak, round(total / 1024, 1))
+            self.done.wait(0.03)
+
+    def stop(self):
+        self.done.set()
+        self.join()
+        return self.peak
+
+
 def gpu_processes(pids):
     """Processus de l'arbre vus par le pilote NVIDIA, avec leur mémoire graphique."""
     if not shutil.which("nvidia-smi"):
@@ -339,10 +405,10 @@ class Bench:
         shutil.copy2(binary, target)
         return str(target)
 
-    def spawn(self, command):
+    def spawn(self, command, extra_env=None):
         log = open(self.tmp / "app.log", "ab")
-        return subprocess.Popen(command, cwd=self.project, env=self.env, stdout=log, stderr=log,
-                                start_new_session=True)
+        return subprocess.Popen(command, cwd=self.project, env={**self.env, **(extra_env or {})},
+                                stdout=log, stderr=log, start_new_session=True)
 
     def first_frame(self, binary):
         """De la création du processus à la réception de la ligne `first_frame_ms=`."""
@@ -367,10 +433,18 @@ class Bench:
             sys.exit("first_frame_ms absent : la fenêtre ne s'est pas ouverte")
         return result
 
-    def window_run(self, command, samples, resize, shot=None):
-        """Lance, chronomètre l'affichage, relève la mémoire aux instants voulus, ferme."""
+    def window_run(self, command, samples, resize, shot=None, extra_env=None, peak=False,
+                   actions=()):
+        """Lance, chronomètre l'affichage, relève la mémoire aux instants voulus, ferme.
+
+        Avec `peak`, le pic de PSS est aussi relevé en continu (les temps d'affichage en sont
+        alors perturbés) et la mémoire finale est ventilée par famille de zones. `actions` est une
+        suite de (instant en secondes, fonction de la fenêtre), jouées dans l'ordre."""
         started = time.monotonic()
-        process = self.spawn(command)
+        process = self.spawn(command, extra_env)
+        sampler = Peak(self.mark, process.pid) if peak else None
+        if sampler:
+            sampler.start()
         window, pids, seen, scanned = None, set(), [], 0.0
         # Suivi de l'affichage pendant 4 s.
         while time.monotonic() - started < 4:
@@ -394,11 +468,17 @@ class Bench:
         result["contenu_complet_ms"] = next((t for t, n in seen if n >= max(8, 0.95 * final)), None)
         if resize:
             self.x11.resize(window, WIDTH, HEIGHT)
+        for instant, action in actions:
+            time.sleep(max(0, started + instant - time.monotonic()))
+            action(window)
         for instant in samples:
             time.sleep(max(0, started + instant - time.monotonic()))
             if process.poll() is not None:
                 sys.exit(f"{command[0]} s'est arrêté pendant la mesure")
             result[f"memoire_{instant}s"] = memory(tree(self.mark, process.pid))
+        if sampler:
+            result["pic_pss_mio"] = sampler.stop()
+            result["repartition"] = breakdown(tree(self.mark, process.pid))
         a = self.x11.attributes(window)
         result["fenetre"] = [a.width, a.height]
         result["gpu"] = gpu_processes(tree(self.mark, process.pid))

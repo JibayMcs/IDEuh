@@ -299,3 +299,182 @@ n'est retirée pour la mesure, et certaines servent aussi à l'usage courant. Se
 | `--bench-graph`                      | `graph.rs`, `graph/bench.rs`           | Banc du graphe (six phases, environ 16 s), puis arrêt                        |
 
 Aucune de ces options n'est protégée par un attribut `cfg` : il n'existe pas de build sans elles.
+
+## Budget mémoire J2
+
+Première réserve du verdict de J1 : environ 250 Mio s'ajoutaient une fois les trois volets visités.
+Les seuils et les verdicts de J1 ci-dessus restent tels quels.
+
+### Attribution
+
+Un volet à la fois, avec `scripts/attribution.py` : PSS de l'arbre, médiane de 5 passes après une
+passe non comptée, relevé à 10 s, pic relevé en continu et mémoire ventilée d'après
+`/proc/<pid>/smaps`. Entre parenthèses, l'écart avec le repos de la même campagne.
+
+| Volet chargé seul                     | Avant, pic | Avant, stable | Après, pic | Après, stable |
+| ------------------------------------- | ---------- | ------------- | ---------- | ------------- |
+| Repos (éditeur sans fichier)          | 173        | 173           | 150        | 150           |
+| Éditeur, 10 000 lignes                | 189        | 186 (+12)     | 164        | 164 (+14)     |
+| Terminal, shell seul                  | 173        | 173 (0)       | 149        | 145 (-5)      |
+| Terminal, historique rempli           | 212        | 188 (+15)     | 174        | 174 (+23)     |
+| Graphe, 200 nœuds et 270 vignettes    | 400        | 395 (+221)    | 194        | 181 (+30)     |
+| Les trois volets (historique compris) | 427        | 426 (+253)    | 235        | 234 (+84)     |
+
+Le repos baisse de 23 Mio d'une campagne à l'autre sans que le code y soit pour quelque chose : la
+part des bibliothèques NVIDIA (78 à 101 Mio) est un PSS partagé, qui dépend des autres programmes
+ouverts sur la machine. **Seuls les écarts et les relevés d'une même campagne se comparent.** Le
+tas et la mémoire anonyme, propres au processus, sont stables : 29 Mio au repos ; écart du graphe
++230 Mio avant, +35 après ; trois volets +252 avant, +83 après.
+
+Suspects de J1, isolés avec des réglages de diagnostic temporaires (retirés du code ensuite) :
+
+| Suspect                      | Verdict                  | Mesure                                                                                                                                                                                                                                                                 |
+| ---------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Décodage des PNG sur 32 fils | **Confirmé, principal**  | Graphe sans vignettes : 172 Mio, soit le repos. Vignettes décodées mais jamais envoyées au GPU : 372. Sur ces 200 Mio, les pixels gardés n'en font que 28,5 : le reste est retenu par les arènes de glibc. Avec `glibc.malloc.arena_max=2`, sans toucher au code : 326 |
+| Vignettes en double          | **Confirmé, secondaire** | Copie en mémoire vive : 270 x 110 592 octets, 28,5 Mio. Envoi au GPU : +23 Mio de PSS (395 contre 372) et +80 Mio de mémoire graphique (`nvidia-smi`, 116 contre 36)                                                                                                   |
+| Taille de l'atlas            | Établie par calcul       | Textures BGRA de 1024x1024, 35 vignettes chacune : 8 textures, 32 Mio. gpui ne l'expose pas ; la mesure indirecte est l'écart ci-dessus                                                                                                                                |
+| Historique du terminal       | **Confirmé, modeste**    | +37 à +41 Mio de tas avec 10 000 lignes pleine largeur (24 octets par cellule, lignes vides comprises)                                                                                                                                                                 |
+| Polices système              | **Écarté**               | 1,2 à 1,5 Mio de fichiers de polices dans tous les scénarios                                                                                                                                                                                                           |
+| Fichier de 10 000 lignes     | Faible                   | +12 à +14 Mio : non réduit                                                                                                                                                                                                                                             |
+
+### Réductions
+
+- **Décodage** (`src/graph/thumbs.rs`) : 4 fils au lieu d'un par cœur, un tampon source réutilisé
+  par fil, plus de copie intermédiaire en RGBA.
+- **Rendre la mémoire** : `malloc_trim` une fois toutes les vignettes chargées (Linux avec glibc ;
+  sans effet ailleurs, non mesuré sous Windows).
+- **Historique du terminal** (`src/terminal/session.rs`) : 10 000 lignes, comme la version Tauri,
+  et au plus 32 Mio de cellules. Au-delà de 139 colonnes, le nombre de lignes baisse (3 495 à 400
+  colonnes, au lieu de 96 Mio de cellules). À la largeur de la mesure, le gain est dans le bruit.
+
+Part de chaque réduction, graphe seul (campagne « après ») :
+
+| Décodage                                 | Stable | Pic | Chargement des 270 vignettes |
+| ---------------------------------------- | ------ | --- | ---------------------------- |
+| 32 fils, tampons réutilisés, sans `trim` | 279    | 279 | non relevé                   |
+| 32 fils, avec `trim`                     | 195    | 260 | 75 ms (67 à 90)              |
+| 8 fils, avec `trim`                      | 187    | 208 | 150 ms (141 à 189)           |
+| **4 fils, avec `trim` (retenu)**         | 181    | 194 | 270 ms (235 à 274)           |
+| 4 fils, sans `trim`                      | 196    | 196 | non relevé                   |
+| 1 fil, avec `trim`                       | 180    | 183 | 900 ms (870 à 1 600)         |
+
+Le prix : les vignettes apparaissent en 270 ms au lieu de 75 ms, hors du fil d'interface, au premier
+affichage du graphe.
+
+Non réduit : la copie des vignettes en mémoire vive. `Window::paint_image` de gpui 0.3 exige
+l'image avec ses pixels et les relit si l'atlas l'a évincée ; aucune API publique ne permet de
+peindre une texture déjà envoyée sans eux. Les libérer demanderait de modifier gpui.
+
+### Scénario « contenu équivalent »
+
+`scripts/budget.py`, fenêtres de 1280x800, des deux côtés dans le même dossier temporaire :
+
+- **Projet** : dépôt Git temporaire de `measure.py` (fichier Rust de 10 000 lignes, 8 modules,
+  README), plus une copie, faite en lecture seule, de la base `.ideuh` du projet IDEuh.
+- **Fichier** : `grand.rs` ouvert, à l'écran à la fin.
+- **Terminal** : un shell après `seq 1 20000`, donc un historique de 10 000 lignes rempli. Le même
+  script est lancé des deux côtés (réglage `terminal.shell` pour Tauri, `--term-cmd` en natif).
+- **Graphe** : affiché une fois puis retour au fichier. Natif : 200 nœuds, 270 vignettes sur les
+  cartes. Tauri : les graphes réels du projet réunis en un seul (151 nœuds, 32 médias au repérage, 33 à la campagne), sans tâche
+  ni chemin de worktree. Sa carte n'affiche pas de vignettes, seulement le nombre de médias : **la
+  version native porte plus de contenu graphique**, l'écart joue contre elle.
+- **Déroulé** : natif, `--load-all-panes` (graphe, terminal, éditeur, une seconde chacun). Tauri,
+  session préremplie avec les onglets du fichier et du graphe, le graphe affiché, puis un clic sur
+  l'onglet du fichier à 8 s.
+- **Relevé** : PSS de tout l'arbre à 60 s et pic depuis le lancement, médiane de 5 passes après une
+  passe non comptée.
+
+Ce qui n'est pas équivalent, et joue en faveur du natif : la version Tauri a en plus
+l'explorateur, le panneau Git, SQLite, la surveillance des fichiers, le serveur MCP et le panneau
+Claude. Le budget leur réserve une part.
+
+### Budget
+
+Écrit avant la mesure finale. Il n'est pas écrit à l'aveugle : les relevés d'attribution à 10 s
+ci-dessus et un relevé de repérage de la version Tauri (842 Mio à 12 s) étaient connus. Les
+valeurs sont en Mio de PSS de l'arbre, hors processus `claude` et serveurs de langage.
+
+| Poste                                                                       | Budget   |
+| --------------------------------------------------------------------------- | -------- |
+| Socle : fenêtre, pilote graphique, binaire, éditeur vide                    | 175      |
+| Éditeur avec un fichier de 10 000 lignes                                    | +20      |
+| Terminal avec historique rempli                                             | +40      |
+| Graphe de 200 nœuds avec 270 vignettes                                      | +45      |
+| **Scénario équivalent du prototype, à 60 s**                                | **260**  |
+| Pic du même scénario                                                        | 300      |
+| Réserve pour le cœur à brancher en J2 (Git, SQLite, LSP, surveillance, MCP) | +60      |
+| **Application complète, même contenu**                                      | **320**  |
+| Face à la version Tauri, même scénario, même campagne                       | 50 % max |
+
+Le budget de 260 Mio vaut pour ce que le prototype contient. Celui de 320 Mio ne sera vérifiable
+qu'avec le cœur branché : d'ici là, la réserve est une hypothèse, pas une mesure. La mémoire
+graphique, absente du PSS, est suivie à part : 120 Mio au plus d'après `nvidia-smi`.
+
+### Mesure et verdict
+
+Campagne du 28/12/2026, machine de J1. Données : `results/budget-j2.json`, attribution dans
+`results/attribution-avant.json` et `results/attribution-apres.json`.
+
+```sh
+python3 -B native/scripts/budget.py --native <binaire natif> --tauri <binaire Tauri de mesure> \
+    --db .ideuh/ideuh.db --out native/results/budget-j2.json
+```
+
+**Un défaut de la campagne** : la session s'est verrouillée et le moniteur éteint pendant la série
+Tauri. Les passes 4 et 5 de Tauri (599 et 603 Mio) sont écartées : la capture de la dernière est
+grise, et une reprise écran verrouillé a confirmé qu'aucune fenêtre n'est alors dessinée et que le
+clic échoue. Il reste **3 passes Tauri valides au lieu de 5** (763 à 772 Mio). Les passes natives,
+faites avant, sont les 5 prévues. La campagne n'a pas été refaite ; `budget.py` s'arrête désormais
+si la fenêtre n'affiche rien. Le clic des passes valides n'a pas de capture : il est attesté par le
+lancement de `rust-analyzer`, qui n'a lieu qu'à l'ouverture du fichier Rust.
+
+| Scénario (PSS de l'arbre, Mio, médiane) | Pic | Stable à 60 s | Étendue   | Mémoire graphique |
+| --------------------------------------- | --- | ------------- | --------- | ----------------- |
+| Natif, repos                            | 160 | 160           | 160 à 160 | 36                |
+| Natif, scénario équivalent (5 passes)   | 247 | 247           | 246 à 249 | 80                |
+| Tauri, scénario équivalent (3 passes)   | (a) | 765           | 763 à 772 | (a)               |
+
+(a) Le JSON ne garde ces valeurs que pour l'ensemble des 5 passes (pic médian 850 Mio) ou pour la
+dernière, invalide : elles ne sont pas retenues.
+
+Détail Tauri, à titre indicatif (médianes du JSON sur les 5 passes) : processus web 560 Mio,
+processus `ideuh` 147, réseau WebKit 17, `rust-analyzer` 35, shell 3. Sans `rust-analyzer`, que le
+budget exclut, Tauri tient environ 730 Mio.
+
+| Poste du budget             | Budget   | Mesuré                           | Verdict         |
+| --------------------------- | -------- | -------------------------------- | --------------- |
+| Socle                       | 175      | 160                              | Tenu            |
+| Éditeur                     | +20      | +14 (attribution, 10 s)          | Tenu            |
+| Terminal avec historique    | +40      | +23 (attribution, 10 s)          | Tenu            |
+| Graphe                      | +45      | +30 (attribution, 10 s)          | Tenu            |
+| Scénario équivalent à 60 s  | 260      | 247                              | Tenu, à 13 Mio  |
+| Pic                         | 300      | 247                              | Tenu            |
+| Face à Tauri, même scénario | 50 % max | 32 % (34 % sans `rust-analyzer`) | Tenu            |
+| Mémoire graphique           | 120      | 80                               | Tenu            |
+| Application complète        | 320      | non mesurable                    | **Non vérifié** |
+
+**Verdict : le budget du prototype est tenu ; celui de l'application complète n'est pas vérifié.**
+La première réserve de J1 est levée pour sa cause principale : les trois volets passent de 426 à
+234 Mio dans la campagne d'attribution, à nombre de vignettes égal. Elle ne l'est pas en entier :
+
+- La marge est de 13 Mio sur 260, et le repos varie à lui seul de 150 à 173 Mio selon les autres
+  programmes ouverts (bibliothèques NVIDIA partagées). Une campagne sur une machine où IDEuh est
+  seul à les charger pourrait dépasser 260.
+- 247 Mio restent **au-dessus du plafond de J1** (198 Mio, la moitié de la version Tauri au repos).
+  Le verdict de J1 « non atteint à contenu chargé » ne change pas ; ce budget est un autre critère,
+  à contenu équivalent des deux côtés.
+- Le rapport à Tauri dépend beaucoup du graphe : la version Tauri passe de 396 Mio (J1, sans graphe
+  ni fichier) à 765 avec un graphe de 151 nœuds. Il ne se transpose pas à un usage sans graphe.
+- Le budget a été écrit en connaissant les relevés d'attribution : les lignes par volet confirment
+  des mesures, elles ne les prédisaient pas.
+- Rien n'est mesuré sous Windows, sous Wayland ni sur un GPU intégré. `malloc_trim` n'agit que sous
+  Linux avec glibc.
+- Les bancs de latence, d'images et de débit de J1 n'ont pas été relancés après les réductions. La
+  peinture n'a pas changé ; l'historique du terminal est plafonné au-delà de 139 colonnes.
+
+**Recommandation** : continuer J2 avec 320 Mio comme plafond de l'application complète, et relancer
+`budget.py` à chaque service branché (Git, SQLite, LSP, surveillance, MCP), la réserve de 60 Mio
+n'étant qu'une hypothèse.
+
+Option ajoutée au binaire pour ces mesures : `--pane=editeur|terminal|graphe` ouvre directement un
+volet.

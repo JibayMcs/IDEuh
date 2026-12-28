@@ -1,0 +1,97 @@
+{
+  "note": "Écran verrouillé pendant les passes 4 et 5 de tauri_equivalent : elles sont invalides. Valides : passes 1 à 3 (voir PROTO.md).",
+  "date": "2026-12-28T22:45:22+0100",
+  "passes": 5,
+  "instant_stable_s": 60,
+  "machine": {
+    "systeme": "Ubuntu 24.04.5 LTS",
+    "noyau": "7.0.0-44-generic",
+    "processeur": "13th Gen Intel(R) Core(TM) i9-13900HX",
+    "coeurs_logiques": 32,
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU, 620.73.04",
+    "session": "x11",
+    "ecran": "2560x1600 à 240.00 Hz",
+    "webkitgtk": "2.52.6-0ubuntu0.24.04.2"
+  },
+  "charge_au_debut": [2.1376953125, 3.24755859375, 5.14111328125],
+  "scenarios": {
+    "natif_repos": {
+      "pic_pss_mio": 160.0,
+      "stable_pss_mio": 160.0,
+      "stable_min_max": [159.6, 160.2],
+      "rss_mio": 217.8,
+      "par_processus_mio": {
+        "ideuh-native-pr": 160.0
+      },
+      "repartition": {
+        "autres_bibliotheques": 1.8,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 86.3,
+        "binaire": 25.3,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 15.6,
+        "piles": 0.2,
+        "polices": 1.5,
+        "tas_et_anonyme": 29.2
+      },
+      "gpu_mio": [36],
+      "passes_pss_mio": [159.8, 160.1, 159.6, 160.0, 160.2]
+    },
+    "natif_equivalent": {
+      "pic_pss_mio": 247.4,
+      "stable_pss_mio": 247.1,
+      "stable_min_max": [246.1, 248.9],
+      "rss_mio": 307.2,
+      "par_processus_mio": {
+        "bash": 3.2,
+        "ideuh-native-pr": 243.9
+      },
+      "repartition": {
+        "autres_bibliotheques": 2.0,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 86.3,
+        "binaire": 28.3,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 15.6,
+        "piles": 0.3,
+        "polices": 1.4,
+        "tas_et_anonyme": 112.9
+      },
+      "gpu_mio": [80],
+      "passes_pss_mio": [246.1, 246.6, 247.1, 248.9, 247.4]
+    },
+    "tauri_equivalent": {
+      "pic_pss_mio": 850.0,
+      "stable_pss_mio": 762.6,
+      "stable_min_max": [599.1, 772.2],
+      "rss_mio": 1019.2,
+      "par_processus_mio": {
+        "WebKitNetworkPr": 17.0,
+        "WebKitWebProces": 559.5,
+        "bash": 3.2,
+        "ideuh": 147.3,
+        "rust-analyzer": 35.4
+      },
+      "repartition": {
+        "autres_bibliotheques": 108.6,
+        "autres_fichiers": 8.0,
+        "bibliotheques_gpu": 72.4,
+        "binaire": 36.1,
+        "memoire_partagee": 7.8,
+        "peripherique_gpu": 50.6,
+        "piles": 0.3,
+        "polices": 3.6,
+        "tas_et_anonyme": 472.6
+      },
+      "gpu_mio": [2, 61],
+      "passes_pss_mio": [765.1, 762.6, 772.2, 599.1, 603.4]
+    }
+  },
+  "graphe_tauri": {
+    "noeuds": 151,
+    "medias": 33,
+    "fichiers_de_medias": 33
+  },
+  "charge_a_la_fin": [5.4228515625, 2.58984375, 2.98681640625],
+  "processus_restants": []
+}
