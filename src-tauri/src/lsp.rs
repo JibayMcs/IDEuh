@@ -14,14 +14,11 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use sha2::Digest;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
 
-use crate::core::WorkspaceId;
+use crate::core::{Core, StreamSink, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::framed::read_message;
 use crate::guard;
-use crate::settings::SettingsState;
 use crate::toolchain::{self, Language};
 
 #[derive(Clone, Serialize)]
@@ -296,19 +293,18 @@ fn system_launch(lang: &Language, root: &Path, configured: &str) -> Result<Launc
     })
 }
 
-#[tauri::command]
-pub async fn lsp_start(
-    root: String,
-    language: String,
-    on_event: Channel<LspEvent>,
-    app: AppHandle,
-    webview: tauri::Webview,
-    state: State<'_, LspManager>,
-    settings: State<'_, SettingsState>,
+/// Lance le serveur d'un langage pour un projet ; ses messages partent dans `on_event`, et il
+/// s'arrête avec la vue `owner`.
+pub async fn start(
+    core: &Core,
+    root: &str,
+    language: &str,
+    on_event: StreamSink<LspEvent>,
+    owner: &WorkspaceId,
 ) -> Result<LspStarted> {
-    let root = guard::check(&app, &root)?;
-    let lang = toolchain::language(&language)?;
-    let conf = settings.get().lsp.get(lang.id).cloned().unwrap_or_default();
+    let root = guard::check(core, root)?;
+    let lang = toolchain::language(language)?;
+    let conf = core.settings.get().lsp.get(lang.id).cloned().unwrap_or_default();
     if lang.id == "csharp" && !conf.use_system {
         prepare_csharp(&root).await;
     }
@@ -337,6 +333,7 @@ pub async fn lsp_start(
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
 
+    let state = &core.lsp;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state
         .servers
@@ -345,6 +342,7 @@ pub async fn lsp_start(
         .insert(id, Arc::new(Mutex::new(Server { stdin, pgid })));
 
     let logs = on_event.clone();
+    let shared = core.clone();
     std::thread::Builder::new()
         .name(format!("lsp-{id}-err"))
         .spawn(move || {
@@ -362,11 +360,11 @@ pub async fn lsp_start(
             }
         }
         let code = child.wait().ok().and_then(|s| s.code());
-        app.state::<LspManager>().servers.lock().unwrap().remove(&id);
+        shared.lsp.servers.lock().unwrap().remove(&id);
         let _ = on_event.send(LspEvent::Exit { code });
     })?;
 
-    state.own(id, &webview.label().into());
+    state.own(id, owner);
     Ok(LspStarted {
         id,
         server: launch.server,
@@ -375,16 +373,16 @@ pub async fn lsp_start(
     })
 }
 
-#[tauri::command]
-pub fn lsp_send(id: u32, message: String, state: State<'_, LspManager>) -> Result<()> {
-    let server = state
+pub fn send(core: &Core, id: u32, message: &str) -> Result<()> {
+    let server = core
+        .lsp
         .servers
         .lock()
         .unwrap()
         .get(&id)
         .cloned()
         .ok_or_else(|| Error::msg(format!("serveur de langage {id} arrêté")))?;
-    trace(id, "->", &message);
+    trace(id, "->", message);
     let mut s = server.lock().unwrap();
     write!(s.stdin, "Content-Length: {}\r\n\r\n", message.len())?;
     s.stdin.write_all(message.as_bytes())?;
@@ -392,11 +390,6 @@ pub fn lsp_send(id: u32, message: String, state: State<'_, LspManager>) -> Resul
     Ok(())
 }
 
-#[tauri::command]
-pub fn lsp_stop(id: u32, state: State<'_, LspManager>) -> Result<()> {
-    let server = state.servers.lock().unwrap().remove(&id);
-    if let Some(s) = server {
-        kill_group(s.lock().unwrap().pgid);
-    }
-    Ok(())
+pub fn stop(core: &Core, id: u32) {
+    core.lsp.kill_one(id);
 }

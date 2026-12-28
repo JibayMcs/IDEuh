@@ -1,6 +1,1 @@
 browser.rs
-dap.rs
-lsp.rs
-plugins.rs
-toolchain.rs
-updater.rs

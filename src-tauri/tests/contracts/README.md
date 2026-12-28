@@ -107,9 +107,9 @@ Fichiers :
   `SHA256SUMS`), la forme de la réponse du serveur (exemple fictif), l'identifiant et la clé
   publique minisign, le mode d'installation Windows.
 - Tests dans `src-tauri/src/updater.rs` :
-  - `contracts_mise_a_jour_*` compare l'instantané et vérifie que le plugin accepte la clé et la
+  - `contracts_mise_a_jour_*` compare l'instantané et vérifie que le cœur accepte la clé et la
     réponse ; `cargo test --lib contracts_mise_a_jour` ;
-  - `signature_minisign_*` vérifie avec `minisign-verify`, comme le plugin, qu'une signature
+  - `signature_minisign_*` vérifie, par la fonction du cœur (`minisign-verify`), qu'une signature
     valide est acceptée et qu'une signature altérée, ou faite avec une autre clé, est refusée ;
     `cargo test --lib signature_minisign`.
 
@@ -127,8 +127,9 @@ Règles figées :
   `signature` est le contenu, encodé en base64, du fichier `.sig` minisign produit par la CI.
 - Clé publique : une clé minisign (`Ed`), encodée en base64 comme `plugins.updater.pubkey`.
 
-Ce que les tests ne couvrent pas : aucune requête HTTP n'est faite. Le test fige la configuration
-et le format que le plugin reçoit, pas le serveur. Le chemin de téléchargement de l'exemple est
+Ce que les tests ne couvrent pas : aucune requête n'est faite au vrai serveur
+(`recherche_et_telechargement_sans_tauri` en simule un). Le contrat fige la configuration et le
+format que l'application reçoit, pas le serveur. Le chemin de téléchargement de l'exemple est
 fictif : il est choisi par le serveur (dépôt ideuh-backend), pas par ce dépôt.
 
 Les clés des tests de signature sont générées à chaque exécution : aucune clé privée n'est
