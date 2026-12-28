@@ -6,9 +6,6 @@ codex_sessions.rs
 conversations.rs
 dap.rs
 fs.rs
-git.rs
-git_cli.rs
-git_rebase.rs
 handoff.rs
 hooks.rs
 index/mod.rs
@@ -23,7 +20,6 @@ orchestrator/store.rs
 plugins.rs
 project.rs
 pty.rs
-repos.rs
 resources.rs
 review.rs
 reviewer.rs

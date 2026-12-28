@@ -11,13 +11,12 @@ use std::time::Duration;
 
 use git2::{BranchType, Repository};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
 use crate::process::{Cancel, Run, child_env};
-use crate::settings::SettingsState;
 
 pub(crate) const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Réseau (push, pull, fetch) : assez long pour un gros dépôt, pas infini.
@@ -175,9 +174,8 @@ fn head_content(workdir: &Path, rel: &str) -> String {
     git(workdir, &["show", &format!("HEAD:{rel}")], LOCAL_TIMEOUT).unwrap_or_default()
 }
 
-#[tauri::command]
-pub async fn git_hunks(root: String, path: String, app: AppHandle) -> Result<Vec<Hunk>> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_hunks(core: &Core, root: &str, path: String) -> Result<Vec<Hunk>> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?.remove(0);
@@ -187,9 +185,8 @@ pub async fn git_hunks(root: String, path: String, app: AppHandle) -> Result<Vec
 }
 
 /// Annule un bloc dans le dossier de travail (les autres modifications restent).
-#[tauri::command]
-pub async fn git_revert_hunk(root: String, path: String, hunk: Hunk, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_revert_hunk(core: &Core, root: &str, path: String, hunk: Hunk) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?.remove(0);
@@ -216,16 +213,15 @@ pub struct PartialFile {
 /// Commit des fichiers cochés, et d'eux seuls (`git commit --only`) : ce qui est déjà
 /// indexé pour d'autres fichiers n'est pas emporté. Sans fichier, `amend` ne change
 /// que le message. `partial` : fichiers dont seuls certains blocs partent.
-#[tauri::command]
 pub async fn git_commit(
-    root: String,
+    core: &Core,
+    root: &str,
     message: String,
     paths: Vec<String>,
     amend: bool,
     partial: Option<Vec<PartialFile>>,
-    app: AppHandle,
 ) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     let partial = partial.unwrap_or_default();
     blocking(move || {
         if partial.is_empty() {
@@ -371,9 +367,8 @@ pub fn commit(root: &Path, message: &str, paths: &[String], amend: bool) -> Resu
 }
 
 /// Message du dernier commit (pour « Amend »).
-#[tauri::command]
-pub async fn git_last_message(root: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_last_message(core: &Core, root: &str) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let repo = Repository::open(&root)?;
         let commit = repo.head()?.peel_to_commit()?;
@@ -384,9 +379,8 @@ pub async fn git_last_message(root: String, app: AppHandle) -> Result<String> {
 
 /// Annule les modifications de fichiers : retour à HEAD pour les fichiers suivis,
 /// corbeille pour les nouveaux fichiers (rien n'est perdu définitivement).
-#[tauri::command]
-pub async fn git_rollback(root: String, paths: Vec<String>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_rollback(core: &Core, root: &str, paths: Vec<String>) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || rollback(&root, &paths)).await
 }
 
@@ -429,9 +423,8 @@ pub fn rollback(root: &Path, paths: &[String]) -> Result<()> {
 
 /// Push de la branche courante ; sans branche suivie, publication sur le dépôt distant
 /// par défaut (`-u`).
-#[tauri::command]
-pub async fn git_push(root: String, force: bool, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_push(core: &Core, root: &str, force: bool) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || push(&root, force)).await
 }
 
@@ -482,9 +475,8 @@ fn default_remote(repo: &Repository, branch: &str) -> Result<String> {
 }
 
 /// Pull selon la configuration de l'utilisateur (`pull.rebase`, `pull.ff`).
-#[tauri::command]
-pub async fn git_pull(root: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_pull(core: &Core, root: &str) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let mut c = git_cmd(&workdir);
@@ -495,17 +487,15 @@ pub async fn git_pull(root: String, app: AppHandle) -> Result<String> {
     .await
 }
 
-#[tauri::command]
-pub async fn git_fetch(root: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_fetch(core: &Core, root: &str) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || git(&workdir(&root)?, &["fetch", "--all", "--prune"], NETWORK_TIMEOUT).map(|_| ())).await
 }
 
 /// Récupération en arrière-plan : sans aucune demande (mot de passe, phrase de passe SSH,
 /// hôte inconnu), délai court. Renvoie false si le dépôt n'a pas de dépôt distant.
-#[tauri::command]
-pub async fn git_fetch_background(root: String, app: AppHandle) -> Result<bool> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_fetch_background(core: &Core, root: &str) -> Result<bool> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         if git(&workdir, &["remote"], LOCAL_TIMEOUT)?.trim().is_empty() {
@@ -528,9 +518,8 @@ pub async fn git_fetch_background(root: String, app: AppHandle) -> Result<bool> 
 
 /// Bascule sur une branche. Branche distante (`origin/feat`) : la branche locale du même
 /// nom si elle existe, sinon une nouvelle branche qui la suit.
-#[tauri::command]
-pub async fn git_checkout(root: String, name: String, remote: bool, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_checkout(core: &Core, root: &str, name: String, remote: bool) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         if remote {
@@ -546,15 +535,14 @@ pub async fn git_checkout(root: String, name: String, remote: bool, app: AppHand
     .await
 }
 
-#[tauri::command]
 pub async fn git_branch_create(
-    root: String,
+    core: &Core,
+    root: &str,
     name: String,
     start: Option<String>,
     checkout: bool,
-    app: AppHandle,
 ) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let name = name.trim().to_string();
@@ -574,16 +562,14 @@ pub async fn git_branch_create(
     .await
 }
 
-#[tauri::command]
-pub async fn git_branch_rename(root: String, old: String, new: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_branch_rename(core: &Core, root: &str, old: String, new: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || git(&workdir(&root)?, &["branch", "-m", &old, new.trim()], LOCAL_TIMEOUT).map(|_| ())).await
 }
 
 /// Supprime une branche locale ; sans `force`, Git refuse si elle n'est pas fusionnée.
-#[tauri::command]
-pub async fn git_branch_delete(root: String, name: String, force: bool, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_branch_delete(core: &Core, root: &str, name: String, force: bool) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         git(
             &workdir(&root)?,
@@ -597,17 +583,15 @@ pub async fn git_branch_delete(root: String, name: String, force: bool, app: App
 
 /// Fusionne une branche dans la branche courante. En cas de conflit, la fusion reste en
 /// cours (fichiers en conflit dans Changes) : à terminer par un commit ou à abandonner.
-#[tauri::command]
-pub async fn git_merge(root: String, name: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_merge(core: &Core, root: &str, name: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     blocking(move || git(&workdir(&root)?, &["merge", "--no-edit", &name], LOCAL_TIMEOUT).map(|s| s.trim().to_string()))
         .await
 }
 
 /// Crée un commit qui annule un commit (`git revert`).
-#[tauri::command]
-pub async fn git_revert(root: String, id: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_revert(core: &Core, root: &str, id: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     check_commit_id(&id)?;
     blocking(move || {
         let workdir = workdir(&root)?;
@@ -626,9 +610,8 @@ fn check_commit_id(id: &str) -> Result<()> {
 
 /// Applique un commit sur la branche courante (`git cherry-pick`). Conflits : opération en
 /// cours (fichiers en conflit dans Changes), à terminer par un commit ou à abandonner.
-#[tauri::command]
-pub async fn git_cherry_pick(root: String, id: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_cherry_pick(core: &Core, root: &str, id: String) -> Result<String> {
+    let root = guard::check(core, root)?;
     check_commit_id(&id)?;
     blocking(move || {
         let workdir = workdir(&root)?;
@@ -654,9 +637,8 @@ fn check_tag_name(workdir: &Path, name: &str) -> Result<()> {
 }
 
 /// Crée un tag annoté sur un commit (signé si la configuration Git le demande).
-#[tauri::command]
-pub async fn git_tag_create(root: String, name: String, id: String, message: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_tag_create(core: &Core, root: &str, name: String, id: String, message: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     check_commit_id(&id)?;
     blocking(move || {
         let workdir = workdir(&root)?;
@@ -674,9 +656,8 @@ pub async fn git_tag_create(root: String, name: String, id: String, message: Str
     .await
 }
 
-#[tauri::command]
-pub async fn git_tag_delete(root: String, name: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_tag_delete(core: &Core, root: &str, name: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         check_tag_name(&workdir, &name)?;
@@ -686,9 +667,8 @@ pub async fn git_tag_delete(root: String, name: String, app: AppHandle) -> Resul
 }
 
 /// Publie un tag sur le dépôt distant de la branche (ou `origin`).
-#[tauri::command]
-pub async fn git_tag_push(root: String, name: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_tag_push(core: &Core, root: &str, name: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         check_tag_name(&workdir, &name)?;
@@ -730,9 +710,8 @@ pub fn conflict_sides(workdir: &Path, rel: &str) -> ConflictSides {
     }
 }
 
-#[tauri::command]
-pub async fn git_conflict_sides(root: String, path: String, app: AppHandle) -> Result<ConflictSides> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_conflict_sides(core: &Core, root: &str, path: String) -> Result<ConflictSides> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?.remove(0);
@@ -742,9 +721,8 @@ pub async fn git_conflict_sides(root: String, path: String, app: AppHandle) -> R
 }
 
 /// Résout un conflit en prenant tout un côté (`ours` ou `theirs`), puis le marque résolu.
-#[tauri::command]
-pub async fn git_take_side(root: String, path: String, side: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_take_side(core: &Core, root: &str, path: String, side: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     let flag = match side.as_str() {
         "ours" => "--ours",
         "theirs" => "--theirs",
@@ -760,9 +738,8 @@ pub async fn git_take_side(root: String, path: String, side: String, app: AppHan
 }
 
 /// Marque un fichier comme résolu (`git add`) : refusé s'il reste des marqueurs de conflit.
-#[tauri::command]
-pub async fn git_mark_resolved(root: String, path: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_mark_resolved(core: &Core, root: &str, path: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?;
@@ -779,9 +756,8 @@ pub async fn git_mark_resolved(root: String, path: String, app: AppHandle) -> Re
 }
 
 /// Abandonne la fusion, le rebase, le cherry-pick ou le revert en cours.
-#[tauri::command]
-pub async fn git_abort(root: String, operation: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_abort(core: &Core, root: &str, operation: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     let op = match operation.as_str() {
         "merge" | "rebase" | "cherry-pick" | "revert" => operation,
         other => return Err(Error::msg(format!("opération inconnue : {other}"))),
@@ -793,9 +769,8 @@ pub async fn git_abort(root: String, operation: String, app: AppHandle) -> Resul
 // Stash
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub async fn git_stash_push(root: String, message: String, include_untracked: bool, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_stash_push(core: &Core, root: &str, message: String, include_untracked: bool) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let mut args = vec!["stash", "push"];
         if include_untracked {
@@ -811,9 +786,8 @@ pub async fn git_stash_push(root: String, message: String, include_untracked: bo
 }
 
 /// `apply` (garde le stash), `pop` (l'applique puis le retire) ou `drop`.
-#[tauri::command]
-pub async fn git_stash_action(root: String, index: usize, action: String, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_stash_action(core: &Core, root: &str, index: usize, action: String) -> Result<()> {
+    let root = guard::check(core, root)?;
     let action = match action.as_str() {
         "apply" | "pop" | "drop" => action,
         other => return Err(Error::msg(format!("action inconnue : {other}"))),
@@ -841,16 +815,9 @@ pub struct Generated {
     pub truncated: bool,
 }
 
-#[tauri::command]
-pub async fn git_generate_message(
-    root: String,
-    paths: Vec<String>,
-    amend: bool,
-    app: AppHandle,
-    settings: State<'_, SettingsState>,
-) -> Result<Generated> {
-    let root = guard::check(&app, &root)?;
-    let settings = settings.get();
+pub async fn git_generate_message(core: &Core, root: &str, paths: Vec<String>, amend: bool) -> Result<Generated> {
+    let root = guard::check(core, root)?;
+    let settings = core.settings.get();
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, &paths)?;
@@ -906,7 +873,6 @@ fn clean_message(text: &str) -> String {
     t.trim().to_string()
 }
 
-#[tauri::command]
 pub fn git_generate_cancel() {
     GENERATION.cancel();
 }

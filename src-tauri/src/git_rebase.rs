@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::git_cli::{LOCAL_TIMEOUT, git, git_cmd, workdir};
 use crate::guard;
@@ -153,21 +153,19 @@ pub fn rebase(workdir: &Path, base: Option<&str>, steps: &[Step]) -> Result<Reba
     Err(Error::msg(format!("rebase impossible : {}", out.stderr.trim())))
 }
 
-#[tauri::command]
 pub async fn git_rebase_interactive(
-    root: String,
+    core: &Core,
+    root: &str,
     base: Option<String>,
     steps: Vec<Step>,
-    app: AppHandle,
 ) -> Result<RebaseOutcome> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     blocking(move || rebase(&workdir(&root)?, base.as_deref(), &steps)).await
 }
 
 /// Reprend l'opération arrêtée (conflits résolus) : rebase, fusion, cherry-pick, revert.
-#[tauri::command]
-pub async fn git_continue(root: String, operation: String, app: AppHandle) -> Result<RebaseOutcome> {
-    let root = guard::check(&app, &root)?;
+pub async fn git_continue(core: &Core, root: &str, operation: String) -> Result<RebaseOutcome> {
+    let root = guard::check(core, root)?;
     blocking(move || continue_operation(&workdir(&root)?, &operation)).await
 }
 
