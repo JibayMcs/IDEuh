@@ -3,24 +3,24 @@
 //! tourner (terminaux, sessions Claude, graphes). Un onglet restauré au lancement ne crée sa
 //! vue qu'à sa première activation. Les événements propres à un projet ne vont qu'aux vues
 //! de ce projet (`emit_project`).
+//!
+//! Ce module tient l'état des onglets ; l'interface qui crée et montre les vues est derrière
+//! `core::Views`, les commandes dans `commands/tabs.rs`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, Emitter, LogicalPosition, Manager, Webview, WebviewUrl};
 
+use crate::core::{AsCore, Core, CoreEvent, ProjectEvent, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
 use crate::platform::Slash;
 
-const WINDOW: &str = "main";
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tab {
-    pub label: String,
+    pub label: WorkspaceId,
     /// Projet ouvert dans l'onglet (aucun : écran d'accueil).
     pub root: Option<String>,
     /// Vue web créée (un onglet restauré n'en a pas avant d'être activé).
@@ -42,7 +42,7 @@ pub struct WebTab {
 #[serde(rename_all = "camelCase")]
 pub struct TabsInfo {
     pub tabs: Vec<Tab>,
-    pub active: String,
+    pub active: WorkspaceId,
     /// Onglets globaux, dans l'ordre de la barre.
     pub web: Vec<WebTab>,
     /// Onglet global affiché par-dessus le projet actif (aucun : le projet).
@@ -52,14 +52,40 @@ pub struct TabsInfo {
 #[derive(Default)]
 struct Inner {
     tabs: Vec<Tab>,
-    active: String,
+    active: WorkspaceId,
     next: u32,
     web: Vec<WebTab>,
     active_web: Option<String>,
 }
 
-#[derive(Default)]
-pub struct TabState(Mutex<Inner>);
+impl Inner {
+    /// Ajoute un onglet, sans créer sa vue.
+    fn add(&mut self, root: Option<String>) -> WorkspaceId {
+        self.next += 1;
+        let label = WorkspaceId::tab(self.next);
+        self.tabs.push(Tab {
+            label: label.clone(),
+            root,
+            loaded: false,
+        });
+        label
+    }
+
+    fn mark_loaded(&mut self, label: &WorkspaceId) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| &t.label == label) {
+            t.loaded = true;
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct TabState(Arc<Mutex<Inner>>);
+
+impl TabState {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap()
+    }
+}
 
 /// Onglets enregistrés : projets ouverts, onglets globaux et onglet actif, rouverts au
 /// lancement suivant.
@@ -103,13 +129,13 @@ fn reordered(web: &[WebTab], ids: &[String]) -> Vec<WebTab> {
     out
 }
 
-fn saved_file(app: &AppHandle) -> Option<PathBuf> {
-    let dir = app.path().app_config_dir().ok()?;
-    std::fs::create_dir_all(&dir).ok()?;
+fn saved_file(core: &Core) -> Option<PathBuf> {
+    let dir = core.paths.config_dir().ok()?;
+    std::fs::create_dir_all(dir).ok()?;
     Some(dir.join("tabs.json"))
 }
 
-fn save(app: &AppHandle, inner: &Inner) {
+fn save(core: &Core, inner: &Inner) {
     let roots: Vec<String> = inner.tabs.iter().filter_map(|t| t.root.clone()).collect();
     let active = inner
         .tabs
@@ -123,7 +149,7 @@ fn save(app: &AppHandle, inner: &Inner) {
         web: inner.web.clone(),
         active_web: inner.active_web.clone(),
     };
-    if let Some(file) = saved_file(app) {
+    if let Some(file) = saved_file(core) {
         let _ = std::fs::write(file, serde_json::to_string_pretty(&saved).unwrap_or_default());
     }
 }
@@ -137,49 +163,15 @@ fn info(inner: &Inner) -> TabsInfo {
     }
 }
 
-fn changed(app: &AppHandle, inner: &Inner) {
-    save(app, inner);
-    let _ = app.emit("tabs:changed", info(inner));
+fn changed(core: &Core, inner: &Inner) {
+    save(core, inner);
+    core.emit(CoreEvent::TabsChanged(info(inner)));
 }
 
-/// Crée la vue web d'un onglet ; le projet lui est transmis avant le chargement de la page.
-fn spawn_webview(app: &AppHandle, label: &str, root: Option<&str>) -> Result<Webview> {
-    let window = app
-        .get_window(WINDOW)
-        .ok_or_else(|| Error::msg("fenêtre principale introuvable"))?;
-    let init = format!(
-        "window.__IDEUH_TAB__ = {};",
-        serde_json::json!({ "label": label, "project": root })
-    );
-    let builder = WebviewBuilder::new(label, WebviewUrl::App("index.html".into()))
-        .initialization_script(&init)
-        .auto_resize();
-    let size = window.inner_size().map_err(|e| Error::msg(e.to_string()))?;
-    let view = window
-        .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
-        .map_err(|e| Error::msg(format!("onglet : {e}")))?;
-    // Sous Linux, sous la couche où les pages web sont posées à position absolue.
-    crate::browser::adopt_tab_view(&view);
-    Ok(view)
-}
-
-/// Démarrage : fenêtre principale (plein écran, au premier plan), onglets enregistrés et
-/// projet passé en argument ; seule la vue de l'onglet actif est créée.
-pub fn create_window(app: &AppHandle) -> Result<()> {
-    let builder = tauri::window::WindowBuilder::new(app, WINDOW)
-        .title("IDEuh")
-        .inner_size(1440.0, 900.0)
-        .min_inner_size(900.0, 560.0)
-        .decorations(false)
-        .maximized(true)
-        .focused(true);
-    // Linux : créée masquée, pour que mutter la découvre déjà sans décorations (voir focus.rs).
-    #[cfg(target_os = "linux")]
-    let builder = builder.visible(false);
-    let window = builder.build().map_err(|e| Error::msg(format!("fenêtre : {e}")))?;
-    #[cfg(target_os = "linux")]
-    let _ = window.show();
-    let saved: Saved = saved_file(app)
+/// Démarrage, la fenêtre principale créée : onglets enregistrés et projet passé en argument ;
+/// seule la vue de l'onglet actif est créée. La fenêtre passe au premier plan.
+pub fn restore(core: &Core) -> Result<()> {
+    let saved: Saved = saved_file(core)
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -192,7 +184,7 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
     let mut active = saved.active.min(roots.len().saturating_sub(1));
     // Premier lancement avec onglets : le dernier projet ouvert (comme avant).
     if roots.is_empty() {
-        roots.extend(crate::project::recents(app).into_iter().take(1));
+        roots.extend(crate::project::recents(core).into_iter().take(1));
     }
     if let Some(arg) = crate::project::startup_project()
         .and_then(|p| PathBuf::from(p).canonical().ok())
@@ -206,158 +198,117 @@ pub fn create_window(app: &AppHandle) -> Result<()> {
             }
         };
     }
-    let state = app.state::<TabState>();
-    let mut inner = state.0.lock().unwrap();
+    let mut inner = core.tabs.lock();
     (inner.web, inner.active_web) = restored_web(saved.web, saved.active_web);
     if roots.is_empty() {
-        inner.tabs.push(Tab {
-            label: "tab-1".into(),
-            root: None,
-            loaded: false,
-        });
-        inner.next = 1;
+        inner.add(None);
     }
     for r in roots {
-        inner.next += 1;
-        let label = format!("tab-{}", inner.next);
-        inner.tabs.push(Tab {
-            label,
-            root: Some(r),
-            loaded: false,
-        });
+        inner.add(Some(r));
     }
     let first = inner.tabs[active.min(inner.tabs.len() - 1)].clone();
-    spawn_webview(app, &first.label, first.root.as_deref())?;
-    if let Some(t) = inner.tabs.iter_mut().find(|t| t.label == first.label) {
-        t.loaded = true;
-    }
+    core.host.open_workspace(&first.label, first.root.as_deref())?;
+    inner.mark_loaded(&first.label);
     inner.active = first.label;
-    save(app, &inner);
-    crate::focus::raise(&window);
+    save(core, &inner);
+    core.host.raise_window();
     Ok(())
 }
 
 /// Projet d'une vue (appelé à l'ouverture d'un projet dans un onglet).
-pub fn set_root(app: &AppHandle, label: &str, root: &Path) {
-    let state = app.state::<TabState>();
-    let mut inner = state.0.lock().unwrap();
-    if let Some(t) = inner.tabs.iter_mut().find(|t| t.label == label) {
+pub fn set_root(app: &impl AsCore, label: &WorkspaceId, root: &Path) {
+    let core = app.core();
+    let mut inner = core.tabs.lock();
+    if let Some(t) = inner.tabs.iter_mut().find(|t| &t.label == label) {
         t.root = Some(root.slash());
     }
-    changed(app, &inner);
+    changed(core, &inner);
 }
 
 /// Projet ouvert dans un onglet.
-pub fn root_of(app: &AppHandle, label: &str) -> Option<PathBuf> {
-    app.state::<TabState>()
-        .0
-        .lock()
-        .unwrap()
-        .tabs
-        .iter()
-        .find(|t| t.label == label)
-        .and_then(|t| t.root.as_ref().map(PathBuf::from))
+pub fn root_of(app: &impl AsCore, label: &WorkspaceId) -> Option<PathBuf> {
+    let inner = app.core().tabs.lock();
+    let tab = inner.tabs.iter().find(|t| &t.label == label)?;
+    tab.root.as_ref().map(PathBuf::from)
 }
 
 /// Projets ouverts dans des onglets.
-pub fn roots(app: &AppHandle) -> Vec<PathBuf> {
-    app.state::<TabState>()
-        .0
-        .lock()
-        .unwrap()
+pub fn roots(app: &impl AsCore) -> Vec<PathBuf> {
+    let inner = app.core().tabs.lock();
+    inner
         .tabs
         .iter()
         .filter_map(|t| t.root.as_ref().map(PathBuf::from))
         .collect()
 }
 
-/// Vues où un projet est ouvert : ses onglets et leurs fenêtres détachées de nœuds
-/// (`node-<onglet>-<graphe>`).
-fn labels_of(app: &AppHandle, root: &Path) -> Vec<String> {
-    let tabs: Vec<String> = app
-        .state::<TabState>()
-        .0
-        .lock()
-        .unwrap()
+/// Onglets chargés où un projet est ouvert (destinataires de ses événements ; l'interface y
+/// ajoute leurs fenêtres détachées).
+pub fn loaded_on(app: &impl AsCore, root: &Path) -> Vec<WorkspaceId> {
+    let inner = app.core().tabs.lock();
+    inner
         .tabs
         .iter()
         .filter(|t| t.loaded && t.root.as_deref().is_some_and(|r| Path::new(r) == root))
         .map(|t| t.label.clone())
-        .collect();
-    let detached = app.webviews().into_keys().filter(|l| {
-        tabs.iter().any(|t| {
-            l.strip_prefix("node-")
-                .is_some_and(|rest| rest.starts_with(&format!("{t}-")))
-        })
-    });
-    detached.chain(tabs.iter().cloned()).collect()
+        .collect()
 }
 
 /// Événement propre à un projet : seulement aux onglets de ce projet (les identifiants de
 /// graphes, chemins, tâches n'ont de sens que là).
-pub fn emit_project<S: Serialize + Clone>(app: &AppHandle, root: &Path, event: &str, payload: S) {
-    for label in labels_of(app, root) {
-        let _ = app.emit_to(tauri::EventTarget::webview(label), event, payload.clone());
-    }
+pub fn emit_project(app: &impl AsCore, root: &Path, event: ProjectEvent) {
+    app.core().emit(CoreEvent::Project {
+        root: root.to_path_buf(),
+        event,
+    });
 }
 
 /// Onglets chargés à masquer : tous sauf l'actif (un seul onglet de projet visible à la fois).
-fn to_hide<'a>(tabs: &'a [Tab], active: &str) -> Vec<&'a str> {
+fn to_hide<'a>(tabs: &'a [Tab], active: &WorkspaceId) -> Vec<&'a WorkspaceId> {
     tabs.iter()
-        .filter(|t| t.loaded && t.label != active)
-        .map(|t| t.label.as_str())
+        .filter(|t| t.loaded && &t.label != active)
+        .map(|t| &t.label)
         .collect()
 }
 
 /// Remet l'affichage d'accord avec l'onglet actif, à appeler après tout ce qui peut réafficher
 /// les vues (`Window::show` sous Linux : `gtk_widget_show_all` sur la fenêtre, donc sur les
 /// vues d'onglets rangées dans la couche GTK, même masquées).
-fn settle(app: &AppHandle) {
-    let state = app.state::<TabState>();
-    let inner = state.0.lock().unwrap();
+fn settle(core: &Core) {
+    let inner = core.tabs.lock();
     for label in to_hide(&inner.tabs, &inner.active) {
-        if let Some(w) = app.get_webview(label) {
-            let _ = w.hide();
-        }
-        crate::browser::hide_for_tab(app, label);
+        core.host.hide_workspace(label);
+        core.host.hide_pages_of(label);
     }
-    crate::browser::hide_global(app, inner.active_web.as_deref());
+    core.host.hide_global_pages(inner.active_web.as_deref());
 }
 
-fn activate(app: &AppHandle, label: &str) -> Result<()> {
-    let state = app.state::<TabState>();
-    let mut inner = state.0.lock().unwrap();
-    let Some(tab) = inner.tabs.iter().find(|t| t.label == label).cloned() else {
+/// Affiche un onglet de projet ; sa vue est créée à sa première activation.
+pub fn activate(core: &Core, label: &WorkspaceId) -> Result<()> {
+    let mut inner = core.tabs.lock();
+    let Some(tab) = inner.tabs.iter().find(|t| &t.label == label).cloned() else {
         return Err(Error::msg("onglet inconnu"));
     };
     if !tab.loaded {
-        spawn_webview(app, &tab.label, tab.root.as_deref())?;
-        if let Some(t) = inner.tabs.iter_mut().find(|t| t.label == label) {
-            t.loaded = true;
-        }
+        core.host.open_workspace(&tab.label, tab.root.as_deref())?;
+        inner.mark_loaded(label);
     }
     for other in to_hide(&inner.tabs, label) {
-        if let Some(w) = app.get_webview(other) {
-            let _ = w.hide();
-        }
-        crate::browser::hide_for_tab(app, other);
+        core.host.hide_workspace(other);
+        core.host.hide_pages_of(other);
     }
-    if let Some(w) = app.get_webview(label) {
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    core.host.show_workspace(label);
     // Le projet reprend toute la zone : plus d'onglet global par-dessus.
     inner.active_web = None;
-    crate::browser::hide_global(app, None);
-    inner.active = label.to_string();
-    changed(app, &inner);
+    core.host.hide_global_pages(None);
+    inner.active = label.clone();
+    changed(core, &inner);
     Ok(())
 }
 
 /// Onglets de projet dont la vue existe (destinataires des changements d'un onglet global).
-pub fn loaded_labels(app: &AppHandle) -> Vec<String> {
-    let state = app.state::<TabState>();
-    let inner = state.0.lock().unwrap();
+pub fn loaded_labels(app: &impl AsCore) -> Vec<WorkspaceId> {
+    let inner = app.core().tabs.lock();
     inner
         .tabs
         .iter()
@@ -368,9 +319,9 @@ pub fn loaded_labels(app: &AppHandle) -> Vec<String> {
 
 /// Adresse ou titre d'un onglet global changé par la navigation : enregistré pour le
 /// lancement suivant (les interfaces le reçoivent par `web:changed`).
-pub fn web_changed(app: &AppHandle, id: &str, url: Option<&str>, title: Option<&str>) {
-    let state = app.state::<TabState>();
-    let mut inner = state.0.lock().unwrap();
+pub fn web_changed(app: &impl AsCore, id: &str, url: Option<&str>, title: Option<&str>) {
+    let core = app.core();
+    let mut inner = core.tabs.lock();
     let Some(tab) = inner.web.iter_mut().find(|w| w.id == id) else {
         return;
     };
@@ -383,17 +334,15 @@ pub fn web_changed(app: &AppHandle, id: &str, url: Option<&str>, title: Option<&
         tab.title = Some(title.to_string()).filter(|t| !t.trim().is_empty());
     }
     if *tab != before {
-        save(app, &inner);
+        save(core, &inner);
     }
 }
 
 /// Ouvre (s'il n'existe pas) et affiche un onglet global, par-dessus le projet actif.
-#[tauri::command]
-pub fn tab_web_open(id: String, url: String, title: Option<String>, app: AppHandle) -> Result<()> {
+pub fn web_open(core: &Core, id: String, url: &str, title: Option<String>) -> Result<()> {
     crate::browser::checked_id(&id)?;
-    let url = crate::browser::parse_url(&url)?.to_string();
-    let state = app.state::<TabState>();
-    let mut inner = state.0.lock().unwrap();
+    let url = crate::browser::parse_url(url)?.to_string();
+    let mut inner = core.tabs.lock();
     if !inner.web.iter().any(|w| w.id == id) {
         inner.web.push(WebTab {
             id: id.clone(),
@@ -401,126 +350,103 @@ pub fn tab_web_open(id: String, url: String, title: Option<String>, app: AppHand
             title: title.filter(|t| !t.trim().is_empty()),
         });
     }
-    crate::browser::hide_global(&app, Some(&id));
+    core.host.hide_global_pages(Some(&id));
     inner.active_web = Some(id);
-    changed(&app, &inner);
+    changed(core, &inner);
     Ok(())
 }
 
 /// Retire un onglet global : sa vue est fermée, sauf `keep` (page déplacée vers un onglet de
 /// l'éditeur ou le panneau, qui garde sa vue et sa session). Le projet reprend la zone.
-#[tauri::command]
-pub fn tab_web_close(id: String, keep: bool, app: AppHandle) -> Result<()> {
-    crate::browser::checked_id(&id)?;
+pub fn web_close(core: &Core, id: &str, keep: bool) -> Result<()> {
+    crate::browser::checked_id(id)?;
     {
-        let state = app.state::<TabState>();
-        let mut inner = state.0.lock().unwrap();
+        let mut inner = core.tabs.lock();
         inner.web.retain(|w| w.id != id);
-        if inner.active_web.as_deref() == Some(id.as_str()) {
+        if inner.active_web.as_deref() == Some(id) {
             inner.active_web = None;
         }
-        changed(&app, &inner);
+        changed(core, &inner);
     }
     if !keep {
-        crate::browser::close(&app, &id);
+        core.host.close_page(id);
     }
     Ok(())
 }
 
 /// Nouvel ordre des onglets globaux (glisser-déposer dans la barre).
-#[tauri::command]
-pub fn tab_web_reorder(ids: Vec<String>, app: AppHandle) {
-    let state = app.state::<TabState>();
-    let mut inner = state.0.lock().unwrap();
-    inner.web = reordered(&inner.web, &ids);
-    changed(&app, &inner);
+pub fn web_reorder(core: &Core, ids: &[String]) {
+    let mut inner = core.tabs.lock();
+    inner.web = reordered(&inner.web, ids);
+    changed(core, &inner);
 }
 
 /// Met au premier plan l'onglet d'un projet (une question de Claude l'attend).
-pub fn focus_root(app: &AppHandle, root: &Path) {
-    let label = app
-        .state::<TabState>()
-        .0
+pub fn focus_root(app: &impl AsCore, root: &Path) {
+    let core = app.core();
+    let label = core
+        .tabs
         .lock()
-        .unwrap()
         .tabs
         .iter()
         .find(|t| t.root.as_deref().is_some_and(|r| Path::new(r) == root))
         .map(|t| t.label.clone());
     if let Some(label) = label {
-        let _ = activate(app, &label);
+        let _ = activate(core, &label);
     }
 }
 
-#[tauri::command]
-pub fn tabs_list(app: AppHandle) -> TabsInfo {
-    info(&app.state::<TabState>().0.lock().unwrap())
-}
-
-/// Nouvel onglet : sur un projet (déjà ouvert : son onglet est activé), ou vide (accueil).
-#[tauri::command]
-pub fn tab_new(path: Option<String>, app: AppHandle) -> Result<String> {
-    open_folder(&app, path.map(PathBuf::from).as_deref())
+pub fn list(core: &Core) -> TabsInfo {
+    info(&core.tabs.lock())
 }
 
 /// Seconde invocation d'`ideuh` : ouvre le dossier demandé (ajouté aux récents) et met la
 /// fenêtre au premier plan, dé-réduite.
-pub fn handle_second_instance(app: &AppHandle, argv: &[String], cwd: &Path) {
+pub fn handle_second_instance(core: &Core, argv: &[String], cwd: &Path) {
     if let Some(dir) = crate::project::folder_from_args(argv, cwd) {
-        match open_folder(app, Some(&dir)) {
+        match open_folder(core, Some(&dir)) {
             Ok(_) => {
                 if let Ok(root) = dir.canonical() {
-                    let _ = crate::project::push_recent(app, &root);
+                    let _ = crate::project::push_recent(core, &root);
                 }
             }
             Err(e) => eprintln!("[ideuh] ouverture de {} : {e}", dir.display()),
         }
     }
-    if let Some(w) = app.get_window(WINDOW) {
-        let _ = w.unminimize();
-        let _ = w.show();
+    if core.host.show_window() {
         // `show` fait un `show_all` GTK (tao) : il réaffiche aussi les vues masquées.
-        settle(app);
+        settle(core);
         // Avec un horodatage que mutter accepte (voir focus.rs).
-        crate::focus::raise(&w);
+        core.host.raise_window();
     }
 }
 
 /// Ouvre un dossier en onglet (activé s'il est déjà ouvert), ou un onglet vide sans dossier.
-/// Partagé entre `tab_new` et l'instance unique.
-pub fn open_folder(app: &AppHandle, path: Option<&Path>) -> Result<String> {
+/// Partagé entre la commande `tab_new` et l'instance unique.
+pub fn open_folder(core: &Core, path: Option<&Path>) -> Result<WorkspaceId> {
     let root = match path {
         Some(p) => Some(p.canonical()?.slash()),
         None => None,
     };
     let label = {
-        let state = app.state::<TabState>();
-        let mut inner = state.0.lock().unwrap();
+        let mut inner = core.tabs.lock();
         if let Some(r) = &root
             && let Some(t) = inner.tabs.iter().find(|t| t.root.as_ref() == Some(r))
         {
             t.label.clone()
         } else {
-            inner.next += 1;
-            let label = format!("tab-{}", inner.next);
-            inner.tabs.push(Tab {
-                label: label.clone(),
-                root,
-                loaded: false,
-            });
-            label
+            inner.add(root)
         }
     };
-    activate(app, &label)?;
+    activate(core, &label)?;
     Ok(label)
 }
 
 /// Ce qui tourne encore dans un onglet (à confirmer avant de le fermer) : graphes,
 /// intégration, commandes des terminaux, sessions Claude.
-#[tauri::command]
-pub fn tab_busy(label: String, app: AppHandle) -> Vec<String> {
+pub fn busy(core: &Core, label: &WorkspaceId) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(root) = root_of(&app, &label) {
+    if let Some(root) = root_of(core, label) {
         for title in crate::scheduler::running_graphs(&root) {
             out.push(format!("graphe « {title} »"));
         }
@@ -528,7 +454,7 @@ pub fn tab_busy(label: String, app: AppHandle) -> Vec<String> {
             out.push("intégration du run".into());
         }
     }
-    for name in app.state::<crate::pty::PtyManager>().busy(&label) {
+    for name in core.pty.busy(label) {
         out.push(if name == "claude" {
             "session Claude".into()
         } else {
@@ -539,11 +465,10 @@ pub fn tab_busy(label: String, app: AppHandle) -> Vec<String> {
 }
 
 /// Icône d'un projet ouvert ou récent (logo du dépôt), en data URL ; `None` sans icône.
-#[tauri::command]
-pub fn project_icon(path: String, app: AppHandle) -> Option<String> {
+pub fn project_icon(core: &Core, path: &str) -> Option<String> {
     use base64::Engine;
-    let root = PathBuf::from(&path);
-    let known = roots(&app).contains(&root) || crate::project::recents(&app).contains(&path);
+    let root = PathBuf::from(path);
+    let known = roots(core).contains(&root) || crate::project::recents(core).iter().any(|r| r == path);
     if !known {
         return None;
     }
@@ -584,48 +509,42 @@ pub fn project_icon(path: String, app: AppHandle) -> Option<String> {
     })
 }
 
-#[tauri::command]
-pub fn tab_activate(label: String, app: AppHandle) -> Result<()> {
-    activate(&app, &label)
-}
-
 /// Ferme un onglet : ses terminaux, sessions, serveurs de langage et débogueurs s'arrêtent
 /// (les graphes de son projet continuent). Le dernier onglet laisse place à l'accueil.
-#[tauri::command]
-pub fn tab_close(label: String, app: AppHandle) -> Result<()> {
+pub fn close(core: &Core, label: &WorkspaceId) -> Result<()> {
     let (tab, next) = {
-        let state = app.state::<TabState>();
-        let mut inner = state.0.lock().unwrap();
-        let Some(i) = inner.tabs.iter().position(|t| t.label == label) else {
+        let mut inner = core.tabs.lock();
+        let Some(i) = inner.tabs.iter().position(|t| &t.label == label) else {
             return Ok(());
         };
         let tab = inner.tabs.remove(i);
         if inner.tabs.is_empty() {
-            inner.next += 1;
-            let label = format!("tab-{}", inner.next);
-            inner.tabs.push(Tab {
-                label,
-                root: None,
-                loaded: false,
-            });
+            inner.add(None);
         }
-        let next = if inner.active == label {
+        let next = if &inner.active == label {
             inner.tabs[i.min(inner.tabs.len() - 1)].label.clone()
         } else {
             inner.active.clone()
         };
-        save(&app, &inner);
+        save(core, &inner);
         (tab, next)
     };
     // Hors du verrou : le ménage consulte les onglets restants.
-    crate::project::closed(&app, &tab.label, tab.root.as_deref().map(Path::new));
-    crate::browser::close_for_tab(&app, &tab.label);
-    if let Some(w) = app.get_webview(&tab.label) {
-        let _ = w.close();
-    }
-    crate::mcp::announce(&app, &roots(&app));
-    crate::lease::release_closed(&roots(&app));
-    activate(&app, &next)
+    crate::project::closed(core, &tab.label, tab.root.as_deref().map(Path::new));
+    core.host.close_pages_of(&tab.label);
+    core.host.close_workspace(&tab.label);
+    crate::mcp::announce(core, &roots(core));
+    crate::lease::release_closed(&roots(core));
+    activate(core, &next)
+}
+
+/// Interface d'une vue rechargée (Ctrl+R, HMR) : elle a perdu ses terminaux, ses sessions et
+/// ses pages web, arrêtés pour ne laisser aucun processus orphelin.
+pub fn reloaded(core: &Core, label: &WorkspaceId) {
+    core.pty.kill_owned(label);
+    core.lsp.kill_owned(label);
+    core.dap.kill_owned(label);
+    core.host.close_pages_of(label);
 }
 
 #[cfg(test)]
@@ -640,8 +559,9 @@ mod tests {
             loaded,
         };
         let tabs = [tab("tab-1", true), tab("tab-2", true), tab("tab-3", false)];
-        assert_eq!(to_hide(&tabs, "tab-2"), vec!["tab-1"]);
-        assert_eq!(to_hide(&tabs, "tab-1"), vec!["tab-2"]);
+        let (first, second) = (WorkspaceId::tab(1), WorkspaceId::tab(2));
+        assert_eq!(to_hide(&tabs, &second), vec![&first]);
+        assert_eq!(to_hide(&tabs, &first), vec![&second]);
     }
 
     fn web(id: &str, url: &str) -> WebTab {
@@ -701,5 +621,43 @@ mod tests {
             ids(reordered(&all, &["x".into(), "b".into(), "b".into()])),
             ["b", "a", "c"]
         );
+    }
+    /// Vie des onglets sans interface réelle : une vue par onglet activé, une seule visible.
+    #[test]
+    fn tabs_live_without_a_real_interface() {
+        let base = std::env::temp_dir().join(format!("ideuh-tabs-{}", uuid::Uuid::new_v4()));
+        let dir = base.join("projet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonical().unwrap();
+        let (core, host) = crate::core::testing::core_in(&base);
+
+        let first = open_folder(&core, None).unwrap();
+        assert_eq!(first, WorkspaceId::tab(1));
+        host.take_calls();
+        let second = open_folder(&core, Some(&dir)).unwrap();
+        assert_eq!(
+            host.take_calls(),
+            [
+                format!("open tab-2 {}", root.slash()),
+                "hide tab-1".into(),
+                "hide-pages tab-1".into(),
+                "show tab-2".into(),
+                "hide-global -".into(),
+            ]
+        );
+        // Dossier déjà ouvert : le même onglet, sans nouvelle vue.
+        assert_eq!(open_folder(&core, Some(&dir)).unwrap(), second);
+        assert!(!host.take_calls().iter().any(|c| c.starts_with("open")));
+        assert_eq!(roots(&core), std::slice::from_ref(&root));
+        assert_eq!(loaded_on(&core, &root), std::slice::from_ref(&second));
+        assert!(host.take_events().iter().all(|e| e.name() == "tabs:changed"));
+
+        close(&core, &second).unwrap();
+        assert_eq!(
+            host.take_calls(),
+            ["close-pages tab-2", "close tab-2", "show tab-1", "hide-global -"]
+        );
+        assert!(roots(&core).is_empty() && list(&core).active == first);
+        crate::test_util::remove_dir(base);
     }
 }

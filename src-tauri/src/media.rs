@@ -16,6 +16,7 @@ use serde_json::Value;
 use sha2::Digest;
 use tauri::AppHandle;
 
+use crate::core::ProjectEvent;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
@@ -505,7 +506,7 @@ fn spawn_thumbs(app: AppHandle, root: PathBuf, graph: i64, missing: Vec<PathBuf>
                 }
             }
             if made > 0 {
-                crate::tabs::emit_project(&app, &root, "graph:media", serde_json::json!({ "graphId": graph }));
+                crate::tabs::emit_project(&app, &root, ProjectEvent::GraphMedia { graph_id: graph });
             }
         }
     });

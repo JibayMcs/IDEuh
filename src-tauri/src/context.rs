@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde::Serialize;
@@ -185,14 +185,14 @@ type Cached<T> = (SystemTime, u64, T);
 
 /// Caches de la jauge : contexte des transcripts, poids sur le disque, et modèles dont un
 /// contexte a dépassé 200k (leurs transcripts sans suffixe sont en 1M).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ContextCache {
-    turns: Mutex<HashMap<PathBuf, Cached<Option<Turn>>>>,
-    weights: Mutex<HashMap<PathBuf, Cached<u64>>>,
-    large: Mutex<HashSet<String>>,
+    turns: Arc<Mutex<HashMap<PathBuf, Cached<Option<Turn>>>>>,
+    weights: Arc<Mutex<HashMap<PathBuf, Cached<u64>>>>,
+    large: Arc<Mutex<HashSet<String>>>,
     /// Fichiers vus au dernier listage de chaque projet : le cache est commun à tous les projets
     /// ouverts.
-    listed: Mutex<HashMap<PathBuf, HashSet<PathBuf>>>,
+    listed: Arc<Mutex<HashMap<PathBuf, HashSet<PathBuf>>>>,
 }
 
 impl ContextCache {

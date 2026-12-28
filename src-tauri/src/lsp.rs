@@ -17,6 +17,7 @@ use sha2::Digest;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use crate::core::WorkspaceId;
 use crate::error::{Error, Result};
 use crate::framed::read_message;
 use crate::guard;
@@ -59,11 +60,11 @@ struct Server {
     pgid: i32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct LspManager {
-    next_id: AtomicU32,
-    servers: Mutex<HashMap<u32, Arc<Mutex<Server>>>>,
-    owners: Mutex<HashMap<u32, String>>,
+    next_id: Arc<AtomicU32>,
+    servers: Arc<Mutex<HashMap<u32, Arc<Mutex<Server>>>>>,
+    owners: Arc<Mutex<HashMap<u32, WorkspaceId>>>,
 }
 
 /// Diagnostic : `IDEUH_TRACE_LSP=1` affiche les messages échangés avec les serveurs.
@@ -83,12 +84,12 @@ fn kill_group(pgid: i32) {
 
 impl LspManager {
     /// Onglet qui a lancé ce processus (fermé ou rechargé : le processus s'arrête).
-    pub fn own(&self, id: u32, label: &str) {
-        self.owners.lock().unwrap().insert(id, label.to_string());
+    pub fn own(&self, id: u32, label: &WorkspaceId) {
+        self.owners.lock().unwrap().insert(id, label.clone());
     }
 
     /// Arrête les processus lancés par un onglet.
-    pub fn kill_owned(&self, label: &str) {
+    pub fn kill_owned(&self, label: &WorkspaceId) {
         let ids: Vec<u32> = {
             let mut owners = self.owners.lock().unwrap();
             let ids: Vec<u32> = owners.iter().filter(|(_, l)| *l == label).map(|(id, _)| *id).collect();
@@ -365,7 +366,7 @@ pub async fn lsp_start(
         let _ = on_event.send(LspEvent::Exit { code });
     })?;
 
-    state.own(id, webview.label());
+    state.own(id, &webview.label().into());
     Ok(LspStarted {
         id,
         server: launch.server,

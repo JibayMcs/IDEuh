@@ -19,12 +19,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
 
+use crate::core::{AsCore, CoreEvent, WebPageChange, WorkspaceId};
 use crate::error::{Error, Result};
 
 const WINDOW: &str = "main";
@@ -36,24 +37,24 @@ const PREFIX: &str = "web-";
 pub const LAYER_ERROR: &str = "web-layer-unavailable";
 
 /// Propriétaire de chaque page ouverte : l'onglet de projet, ou aucun pour un onglet global.
-#[derive(Default)]
-pub struct WebOwners(Mutex<HashMap<String, Option<String>>>);
+#[derive(Default, Clone)]
+pub struct WebOwners(Arc<Mutex<HashMap<String, Option<WorkspaceId>>>>);
 
-fn set_owner(app: &AppHandle, id: &str, owner: Option<String>) {
+fn set_owner(app: &AppHandle, id: &str, owner: Option<WorkspaceId>) {
     app.state::<WebOwners>().0.lock().unwrap().insert(id.to_string(), owner);
 }
 
-fn owner_of(app: &AppHandle, id: &str) -> Option<Option<String>> {
+fn owner_of(app: &AppHandle, id: &str) -> Option<Option<WorkspaceId>> {
     app.state::<WebOwners>().0.lock().unwrap().get(id).cloned()
 }
 
 /// Pages retenues par `keep` (identifiant, propriétaire), retirées de la table si `forget`.
-fn pages_where(app: &AppHandle, keep: impl Fn(&str, Option<&str>) -> bool, forget: bool) -> Vec<String> {
+fn pages_where(app: &AppHandle, keep: impl Fn(&str, Option<&WorkspaceId>) -> bool, forget: bool) -> Vec<String> {
     let state = app.state::<WebOwners>();
     let mut owners = state.0.lock().unwrap();
     let ids: Vec<String> = owners
         .iter()
-        .filter(|(id, owner)| keep(id, owner.as_deref()))
+        .filter(|(id, owner)| keep(id, owner.as_ref()))
         .map(|(id, _)| id.clone())
         .collect();
     if forget {
@@ -78,15 +79,6 @@ pub struct Rect {
 pub struct Viewport {
     pub width: f64,
     pub height: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Changed {
-    id: String,
-    url: Option<String>,
-    title: Option<String>,
-    loading: Option<bool>,
 }
 
 /// Adresse à charger : http ou https, avec un hôte et sans identifiants incorporés.
@@ -166,7 +158,7 @@ pub fn scale_rect(
 
 /// Changement d'une page : à l'onglet qui la possède, ou à tous pour un onglet global (dont
 /// l'adresse et le titre sont aussi enregistrés).
-fn emit(app: &AppHandle, change: Changed) {
+fn emit(app: &AppHandle, change: WebPageChange) {
     let targets = match owner_of(app, &change.id) {
         Some(Some(tab)) => vec![tab],
         Some(None) => {
@@ -175,9 +167,7 @@ fn emit(app: &AppHandle, change: Changed) {
         }
         None => return,
     };
-    for tab in targets {
-        let _ = app.emit_to(EventTarget::webview(tab), "web:changed", change.clone());
-    }
+    app.core().emit(CoreEvent::WebChanged { targets, change });
 }
 
 fn data_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -354,7 +344,7 @@ fn on_gtk<T: Send + 'static>(view: &Webview, f: impl FnOnce(&gtk::Widget) -> T +
     rx.recv_timeout(std::time::Duration::from_secs(5)).ok()
 }
 
-/// Vue d'un onglet de projet tout juste créée (`tabs.rs`) : sous Linux, rangée dans la couche
+/// Vue d'un onglet de projet tout juste créée (`adapter.rs`) : sous Linux, rangée dans la couche
 /// des onglets, sous celle des pages (voir `layer`). En cas d'échec, les pages refuseront de
 /// s'ouvrir (`LAYER_ERROR`). Ailleurs, rien à faire.
 pub fn adopt_tab_view(view: &Webview) {
@@ -410,8 +400,8 @@ fn place(app: &AppHandle, view: &Webview, rect: Rect, viewport: Viewport, visibl
 }
 
 /// Propriétaire demandé par l'appelant : la fenêtre (`global`) ou son onglet de projet.
-fn owner_for(caller: &Webview, global: bool) -> Option<String> {
-    (!global).then(|| caller.label().to_string())
+fn owner_for(caller: &Webview, global: bool) -> Option<WorkspaceId> {
+    (!global).then(|| caller.label().into())
 }
 
 /// Ouvre la page `id` sur le rectangle donné ; déjà ouverte (onglet global affiché par un autre
@@ -453,7 +443,7 @@ pub fn web_open(
             if ok {
                 emit(
                     &nav_app,
-                    Changed {
+                    WebPageChange {
                         id: nav_id.clone(),
                         url: Some(u.to_string()),
                         title: None,
@@ -479,7 +469,7 @@ pub fn web_open(
         .on_page_load(move |_, payload| {
             emit(
                 &load_app,
-                Changed {
+                WebPageChange {
                     id: load_id.clone(),
                     url: Some(payload.url().to_string()),
                     title: None,
@@ -490,7 +480,7 @@ pub fn web_open(
         .on_document_title_changed(move |_, title| {
             emit(
                 &title_app,
-                Changed {
+                WebPageChange {
                     id: title_id.clone(),
                     url: None,
                     title: Some(title),
@@ -585,7 +575,7 @@ pub fn close(app: &AppHandle, id: &str) {
 
 /// Ferme les pages d'un onglet de projet (onglet fermé ou interface rechargée). Les onglets
 /// globaux restent.
-pub fn close_for_tab(app: &AppHandle, tab: &str) {
+pub fn close_for_tab(app: &AppHandle, tab: &WorkspaceId) {
     for id in pages_where(app, |_, owner| owner == Some(tab), true) {
         if let Some(view) = app.get_webview(&label_of(&id)) {
             let _ = view.close();
@@ -595,7 +585,7 @@ pub fn close_for_tab(app: &AppHandle, tab: &str) {
 
 /// Masque les pages d'un onglet qui passe en arrière-plan (celles de l'onglet activé sont
 /// réaffichées par son interface).
-pub fn hide_for_tab(app: &AppHandle, tab: &str) {
+pub fn hide_for_tab(app: &AppHandle, tab: &WorkspaceId) {
     hide(app, pages_where(app, |_, owner| owner == Some(tab), false));
 }
 

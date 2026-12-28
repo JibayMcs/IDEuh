@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component as PathComponent, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -828,8 +828,8 @@ pub enum InstallEvent {
 }
 
 /// Composants en cours d'installation (évite deux installations simultanées du même).
-#[derive(Default)]
-pub struct Installing(Mutex<HashSet<&'static str>>);
+#[derive(Default, Clone)]
+pub struct Installing(Arc<Mutex<HashSet<&'static str>>>);
 
 struct InstallGuard<'a>(&'a Installing, &'static str);
 impl Drop for InstallGuard<'_> {

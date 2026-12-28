@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use super::nodes::node_of;
 use super::*;
+use crate::core::ProjectEvent;
 use crate::orchestrator::{Dismissed, PlannedTask, Risk};
 use crate::reviewer::{Finding, Severity};
 
@@ -310,7 +311,7 @@ pub async fn graph_node_fix(
     let target = root.clone();
     let rungs = settings.get().assistants.correction_rungs;
     let created = blocking(move || fix(&root, id, &node, &request, &rungs)).await?;
-    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(created)
 }
 
@@ -319,7 +320,7 @@ pub async fn graph_node_instruct(root: String, id: i64, node: String, text: Stri
     let root = guard::check(&app, &root)?;
     let target = root.clone();
     blocking(move || instruct(&root, id, &node, &text)).await?;
-    crate::tabs::emit_project(&app, &target, "graph:changed", Changed { graph_id: id });
+    crate::tabs::emit_project(&app, &target, ProjectEvent::GraphChanged { graph_id: id });
     Ok(())
 }
 

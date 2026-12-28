@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
+
+use crate::core::{AsCore, CoreEvent};
 
 pub const SOCKET_ENV: &str = "IDEUH_HOOK_SOCKET";
 /// Motifs de chemins (JSON, relatifs au dossier de la session) qu'un agent de l'orchestrateur
@@ -89,7 +91,7 @@ pub fn start(app: &AppHandle) -> Option<HookSocket> {
                     continue;
                 }
                 if let Ok(event) = serde_json::from_str::<HookEvent>(&line) {
-                    let _ = app.emit("claude:hook", event);
+                    app.core().emit(CoreEvent::ClaudeHook(event));
                 } else if let Ok(McpRequest { mcp }) = serde_json::from_str(&line) {
                     // Appel d'outil du MCP (mcp.rs) : il peut attendre l'utilisateur.
                     let app = app.clone();

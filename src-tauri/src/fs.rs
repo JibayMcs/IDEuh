@@ -207,8 +207,12 @@ pub fn fs_move(from: String, to: String, app: AppHandle) -> Result<String> {
 /// fichier avec ce fichier sélectionné (quand le gestionnaire sait le faire).
 #[tauri::command]
 pub fn reveal_path(path: String, app: AppHandle) -> Result<()> {
-    let path = guard::check(&app, &path)?;
-    let mut cmd = reveal_command(&path);
+    reveal(&guard::check(&app, &path)?)
+}
+
+/// Montre un chemin déjà autorisé dans le gestionnaire de fichiers.
+pub fn reveal(path: &Path) -> Result<()> {
+    let mut cmd = reveal_command(path);
     crate::process::child_env(&mut cmd);
     crate::platform::no_window(&mut cmd);
     cmd.stdin(std::process::Stdio::null())
@@ -262,6 +266,11 @@ fn reveal_command(path: &Path) -> std::process::Command {
 /// `https` et `mailto` sont acceptés : jamais un fichier ou un programme local.
 #[tauri::command]
 pub fn open_url(url: String) -> Result<()> {
+    open_in_browser(&url)
+}
+
+/// Même filtre pour le cœur (`Host::open_url`).
+pub fn open_in_browser(url: &str) -> Result<()> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
         return Err(Error::msg(format!("lien refusé : {url}")));
@@ -269,13 +278,13 @@ pub fn open_url(url: String) -> Result<()> {
     #[cfg(windows)]
     let mut cmd = {
         let mut c = std::process::Command::new("explorer");
-        c.arg(&url);
+        c.arg(url);
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = std::process::Command::new("xdg-open");
-        c.arg(&url);
+        c.arg(url);
         c
     };
     crate::process::child_env(&mut cmd);

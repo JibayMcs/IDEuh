@@ -5,13 +5,14 @@
 //! par clé, pour qu'il reste lisible et documenté.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, State};
 
+use crate::core::{AsCore, CoreEvent};
 use crate::error::{Error, Result};
 use crate::orchestrator::Executor;
 use crate::platform::Slash;
@@ -1035,33 +1036,40 @@ fn write(s: &Settings) -> Result<()> {
 // État partagé
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct SettingsState {
-    current: RwLock<Settings>,
-    _watcher: Mutex<Option<Watcher>>,
+    current: Arc<RwLock<Settings>>,
+    watcher: Arc<Mutex<Option<Watcher>>>,
 }
 
 impl SettingsState {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            current: Arc::new(RwLock::new(settings)),
+            watcher: Default::default(),
+        }
+    }
+
+    /// Charge les réglages. Un fichier invalide n'empêche pas le démarrage : on garde les
+    /// valeurs par défaut.
+    pub fn load() -> Self {
+        let settings = load_or_create().unwrap_or_else(|e| {
+            eprintln!("{e}");
+            Settings::default()
+        });
+        crate::platform::set_memory_max(&settings.tasks.memory_max);
+        Self::new(settings)
+    }
+
     pub fn get(&self) -> Settings {
         self.current.read().unwrap().clone()
     }
 }
 
-/// Charge les réglages et surveille le fichier. Un fichier invalide n'empêche pas
-/// le démarrage : on garde les valeurs par défaut et on signale l'erreur au frontend.
-pub fn init(app: &AppHandle) -> SettingsState {
-    let (settings, error) = match load_or_create() {
-        Ok(s) => (s, None),
-        Err(e) => (Settings::default(), Some(e.to_string())),
-    };
-    if let Some(e) = error {
-        eprintln!("{e}");
-    }
-    crate::platform::set_memory_max(&settings.tasks.memory_max);
+/// Surveille le fichier des réglages, une fois le contexte du cœur en place.
+pub fn start_watch(app: &AppHandle) {
     let watcher = settings_path().ok().and_then(|path| watch(app, path).ok());
-    SettingsState {
-        current: RwLock::new(settings),
-        _watcher: Mutex::new(watcher),
-    }
+    *app.core().settings.watcher.lock().unwrap() = watcher;
 }
 
 fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
@@ -1082,19 +1090,19 @@ fn watch(app: &AppHandle, path: PathBuf) -> Result<Watcher> {
             match parse_checked(&text) {
                 Ok((new, warnings)) => {
                     for w in warnings {
-                        let _ = app.emit("settings:error", w);
+                        app.core().emit(CoreEvent::SettingsError(w));
                     }
-                    let state = app.state::<SettingsState>();
+                    let state = &app.core().settings;
                     let old = state.get();
                     if old != new {
                         crate::platform::set_memory_max(&new.tasks.memory_max);
                         *state.current.write().unwrap() = new.clone();
                         crate::index::settings_changed(&app, &old, &new);
-                        let _ = app.emit("settings:changed", new);
+                        app.core().emit(CoreEvent::SettingsChanged(Box::new(new)));
                     }
                 }
                 Err(e) => {
-                    let _ = app.emit("settings:error", e.to_string());
+                    app.core().emit(CoreEvent::SettingsError(e.to_string()));
                 }
             }
         },
@@ -1150,10 +1158,10 @@ pub fn settings_save(settings: Settings, app: AppHandle, state: State<'_, Settin
     *state.current.write().unwrap() = settings.clone();
     crate::index::settings_changed(&app, &old, &settings);
     // Le watcher verra le même contenu et n'émettra rien : on prévient nous-mêmes.
-    let _ = app.emit("settings:changed", settings);
+    app.core().emit(CoreEvent::SettingsChanged(Box::new(settings)));
     // Valeur ramenée dans ses bornes : on le signale à l'interface.
     for w in warnings {
-        let _ = app.emit("settings:error", w);
+        app.core().emit(CoreEvent::SettingsError(w));
     }
     Ok(())
 }
