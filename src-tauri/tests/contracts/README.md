@@ -1,8 +1,38 @@
-# Contrats de la migration Rust native
+# Contrats figés
 
-Ce dossier fige, par des tests, les protocoles qu'IDEuh doit garder à l'identique pendant la
-réécriture en Rust natif : une version future doit passer les mêmes exemples sans changer
-une ligne de ces fichiers.
+Ce que d'autres programmes voient d'IDEuh (Claude Code, Codex, d'autres sessions, d'autres
+instances). La version Rust native devra les reproduire à l'identique.
+
+Les tests sont dans `src-tauri/src/contracts/mod.rs`, et non dans des fichiers `tests/*.rs`, pour
+être lancés par `cargo test --lib` (gate « tests Rust »). Ce dossier contient les instantanés.
+
+| Contrat | Instantané | Ce qu'il protège |
+| --- | --- | --- |
+| Outils MCP (`tools/list`) | `mcp-tools.json` | Noms, descriptions, schémas complets des paramètres et champs requis : les conversations et les autres sessions appellent ces outils tels quels. |
+| Annonce d'une instance | `instance.json` | Dossier `<runtime_dir>/ideuh/instances`, fichier `<pid>.json` et ses champs : un `ideuh --mcp` lancé à part y trouve l'éditeur ouvert, parfois d'une autre version. |
+| Configuration MCP | `mcp-config.json` | `mcpServers.ideuh` passé à Claude Code (commande, arguments, variables, cas AppImage), sa traduction pour Codex, les arguments de `claude mcp add` et le nom des variables `IDEUH_*`. |
+| Modes de lancement | aucun (assertions) | `--hook`, `--mcp` et `--install` en premier argument ne lancent jamais l'interface : les hooks et les configurations MCP déjà écrites en dépendent. |
+| Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `src-tauri/tests/hooks_contract.rs`, lancé par `cargo test --test hooks_contract`. |
+
+Les descriptions des outils font partie du contrat : le modèle s'en sert pour les appeler. En
+revanche les `instructions` du serveur (réponse à `initialize`) ne sont pas figées.
+
+L'ordre des clés d'un objet JSON n'est pas comparé ; l'ordre des listes (outils, arguments) l'est.
+
+## Mettre à jour volontairement
+
+Un écart fait échouer le test en indiquant le premier chemin différent. Si le changement est
+voulu, depuis `src-tauri` :
+
+```sh
+IDEUH_UPDATE_CONTRACTS=1 cargo test --lib contracts
+```
+
+Les instantanés sont alors réécrits au lieu d'être comparés. Relire leur diff et le committer avec
+le code qui le motive. Ne pas laisser la variable définie : les tests ne vérifieraient plus rien.
+
+Un nouveau contrat : un test de plus dans `contracts/mod.rs` qui appelle `check("nom.json", …)`,
+puis une ligne dans le tableau ci-dessus.
 
 ## Hooks
 
@@ -13,7 +43,7 @@ par le socket Unix dont le chemin est dans `IDEUH_HOOK_SOCKET`.
 Fichiers :
 
 - `hooks/<cas>.json` : un exemple par cas, avec les champs suivants.
-  - `description` : ce que le cas figé.
+  - `description` : ce que le cas fige.
   - `env` (facultatif) : variables d'environnement de la session (`IDEUH_DENY_PATHS`,
     `IDEUH_ALLOW_MCP`). Les autres variables du protocole sont retirées avant chaque cas.
   - `stdin` : l'entrée envoyée par Claude Code au hook.
