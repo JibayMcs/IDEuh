@@ -223,7 +223,7 @@ fn run_planner(
     prompt: &str,
     graph: Option<i64>,
 ) -> Result<Plan> {
-    let mut turn = crate::turns::Turn::claude(model);
+    let mut turn = crate::turns::Turn::of_model(model);
     turn.graph = graph;
     let cancel = Arc::new(Cancel::new());
     PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
@@ -395,7 +395,7 @@ mod tests {
     fn planner_codex_live() {
         let out = crate::codex_cli::oneshot(
             &crate::settings::Settings::default(),
-            AssistantId::CODEX,
+            None,
             "Planner",
             None,
             "",
