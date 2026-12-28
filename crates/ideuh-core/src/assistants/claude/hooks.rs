@@ -97,19 +97,29 @@ pub(crate) fn permission_path(dir: &str) -> String {
 /// Réglages (hooks d'état) à passer à Claude par `--settings`, à compléter au besoin.
 pub fn settings_value() -> Option<serde_json::Value> {
     let exe = std::env::current_exe().ok()?;
-    let mut command = format!("{} --hook", shell_quote(&exe.to_string_lossy()));
     // Dans une AppImage, la session Claude ne reçoit pas les bibliothèques embarquées
-    // (process::child_env) : le binaire du hook les retrouve par ce préfixe.
-    if std::env::var_os("APPDIR").is_some()
-        && let Ok(libs) = std::env::var("LD_LIBRARY_PATH")
-    {
-        command = format!("LD_LIBRARY_PATH={} {command}", shell_quote(&libs));
-    }
+    // (process::child_env) : le relais `ideuh --hook` les retrouve par ce préfixe.
+    let libs = if std::env::var_os("APPDIR").is_some() {
+        std::env::var("LD_LIBRARY_PATH").ok()
+    } else {
+        None
+    };
+    let command = hook_command(&exe.to_string_lossy(), libs.as_deref());
     let hook =
         serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
     let hooks: serde_json::Map<String, serde_json::Value> =
         EVENTS.iter().map(|e| (e.to_string(), hook.clone())).collect();
     Some(serde_json::json!({ "hooks": hooks }))
+}
+
+/// Commande d'un hook : le relais `ideuh --hook`. `libs` (AppImage) est un préfixe
+/// `LD_LIBRARY_PATH=…` appliqué à cette seule commande : il ne vaut que pour le processus du
+/// relais, qui le reçoit, et non pour Claude ni pour les outils qu'il lance.
+fn hook_command(exe: &str, libs: Option<&str>) -> String {
+    match libs {
+        Some(libs) => format!("LD_LIBRARY_PATH={} {} --hook", shell_quote(libs), shell_quote(exe)),
+        None => format!("{} --hook", shell_quote(exe)),
+    }
 }
 
 /// Extrait l'essentiel de l'entrée d'un hook (qui peut être volumineuse : prompt, sortie d'outil…).
@@ -130,22 +140,69 @@ fn parse_input(input: &str) -> Option<HookEvent> {
     })
 }
 
-/// Écriture refusée (verrou d'une autre tâche) : raison à rendre à Claude, sinon `None`.
+/// Chemin sans `.` ni `..`, par simple lecture des composantes (les liens symboliques ne sont
+/// pas suivis). Un `..` au-dessus de la racine ne remonte pas.
+fn normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Refus d'une écriture quand la liste des verrous ne peut pas être lue : sans cela, un seul
+/// motif cassé désactiverait tous les autres. Le motif de la raison est aussi écrit sur stderr
+/// du relais, qui le journalise.
+fn unreadable_locks(why: &str) -> Option<String> {
+    eprintln!("ideuh --hook : écriture refusée, liste des verrous illisible ({why})");
+    Some(format!(
+        "écriture refusée : la liste des fichiers verrouillés par les autres tâches est illisible \
+         ({why}). Ne modifie pas ce fichier et explique-le dans ta réponse finale."
+    ))
+}
+
+/// Écriture refusée (verrou d'une autre tâche) : raison à rendre à Claude, sinon `None`. Échec
+/// fermé : une écriture visant un fichier dont le chemin est inconnu, ou une liste de verrous
+/// illisible ou invalide, est refusée.
 fn denied_write(input: &str, deny: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(input).ok()?;
     if v["hook_event_name"] != "PreToolUse" {
         return None;
     }
     let field = WRITE_TOOLS.iter().find(|(t, _)| v["tool_name"] == *t)?.1;
-    let path = std::path::Path::new(v["tool_input"][field].as_str()?);
-    let cwd = std::path::Path::new(v["cwd"].as_str().unwrap_or(""));
-    let rel = path.strip_prefix(cwd).unwrap_or(path);
-    let patterns: Vec<String> = serde_json::from_str(deny).ok()?;
+    let Some(raw) = v["tool_input"][field].as_str() else {
+        return unreadable_locks(&format!("chemin de {} absent", v["tool_name"]));
+    };
+    let cwd = normalize(std::path::Path::new(v["cwd"].as_str().unwrap_or("")));
+    let path = normalize(std::path::Path::new(raw));
+    let rel = path.strip_prefix(&cwd).unwrap_or(&path);
+    let Ok(patterns) = serde_json::from_str::<Vec<String>>(deny) else {
+        return unreadable_locks("liste de motifs non JSON");
+    };
     let mut builder = globset::GlobSetBuilder::new();
     for p in &patterns {
-        builder.add(globset::Glob::new(p).ok()?);
+        match globset::Glob::new(p) {
+            Ok(glob) => {
+                builder.add(glob);
+            }
+            Err(e) => return unreadable_locks(&format!("motif « {p} » invalide : {e}")),
+        }
     }
-    let set = builder.build().ok()?;
+    let set = match builder.build() {
+        Ok(set) => set,
+        Err(e) => return unreadable_locks(&e.to_string()),
+    };
     let hit = set.matches(rel).first().map(|&i| patterns[i].clone())?;
     Some(format!(
         "« {} » est verrouillé par une autre tâche en cours ({hit}) : ne le modifie pas. Si c'est \
@@ -217,6 +274,65 @@ mod tests {
         assert!(denied_write(&input("Edit", "/wt/src/ui/page.ts"), deny).is_none());
         // Lecture : jamais refusée.
         assert!(denied_write(&input("Read", "/wt/package.json"), deny).is_none());
+    }
+
+    #[test]
+    fn locks_fail_closed_when_unreadable() {
+        let input = |tool: &str, path: &str| {
+            serde_json::json!({
+                "session_id": "s", "cwd": "/wt", "hook_event_name": "PreToolUse",
+                "tool_name": tool, "tool_input": { "file_path": path }
+            })
+            .to_string()
+        };
+        let edit = input("Edit", "/wt/src/ui/page.ts");
+        // Liste illisible, motif invalide (classe non fermée) : écriture refusée, même hors verrou.
+        assert!(denied_write(&edit, "pas du json").is_some());
+        assert!(denied_write(&edit, r#"["src/[", "package.json"]"#).is_some());
+        assert!(
+            denied_write(&edit, r#"["src/[", "package.json"]"#)
+                .unwrap()
+                .contains("src/[")
+        );
+        // Écriture sans chemin : impossible à vérifier, donc refusée.
+        let no_path = serde_json::json!({
+            "session_id": "s", "cwd": "/wt", "hook_event_name": "PreToolUse",
+            "tool_name": "Write", "tool_input": {}
+        })
+        .to_string();
+        assert!(denied_write(&no_path, "[]").is_some());
+        // Liste valide et vide, ou lecture seule : toujours permis.
+        assert!(denied_write(&edit, "[]").is_none());
+        assert!(denied_write(&input("Read", "/wt/package.json"), "pas du json").is_none());
+    }
+
+    #[test]
+    fn locks_see_normalized_paths() {
+        let input = |path: &str| {
+            serde_json::json!({
+                "session_id": "s", "cwd": "/wt", "hook_event_name": "PreToolUse",
+                "tool_name": "Edit", "tool_input": { "file_path": path }
+            })
+            .to_string()
+        };
+        let deny = r#"["src/api/**", "package.json"]"#;
+        // `..` et `.` sont résolus avant comparaison.
+        assert!(denied_write(&input("/wt/src/ui/../api/x.ts"), deny).is_some());
+        assert!(denied_write(&input("/wt/./src/./api/x.ts"), deny).is_some());
+        assert!(denied_write(&input("/wt/src/api/../../package.json"), deny).is_some());
+        // Un `..` qui sort du dossier ne cache pas un chemin verrouillé.
+        assert!(denied_write(&input("/wt/src/ui/../ui/page.ts"), deny).is_none());
+        assert_eq!(normalize(std::path::Path::new("/../x")), std::path::Path::new("/x"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hook_command_carries_libraries_only_for_the_relay() {
+        assert_eq!(hook_command("/opt/ideuh", None), "'/opt/ideuh' --hook");
+        assert_eq!(
+            hook_command("/opt/ideuh", Some("/tmp/.mount/lib:/usr/lib")),
+            "LD_LIBRARY_PATH='/tmp/.mount/lib:/usr/lib' '/opt/ideuh' --hook"
+        );
     }
 
     #[test]

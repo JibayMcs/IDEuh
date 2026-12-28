@@ -51,6 +51,8 @@ pub struct Capabilities {
     pub effort: bool,
     /// Son autonomie « auto » repose sur bubblewrap, à vérifier avant de lancer un graphe.
     pub bubblewrap: bool,
+    /// Donne le coût équivalent API de ses tours dans son flux (sinon, seuls les jetons sont notés).
+    pub reports_cost: bool,
 }
 
 /// Un tour d'agent sans interface, dans le worktree d'une tâche.

@@ -343,6 +343,16 @@ pub fn validate(plan: &Plan, root: &Path, repos: &[String]) -> Vec<String> {
                 ));
             }
         }
+        // Un verrou invalide ferait refuser toutes les écritures des autres tâches (hook) :
+        // refusé dès la création du plan.
+        for l in &t.locks {
+            if let Err(e) = globset::Glob::new(&l.pattern) {
+                errors.push(format!(
+                    "{} : verrou « {} » n'est pas un motif valide ({e})",
+                    t.id, l.pattern
+                ));
+            }
+        }
         for p in &t.read_only_paths {
             if let Err(e) = resolve_read_only(p, root) {
                 errors.push(format!("{} : {e}", t.id));
@@ -815,6 +825,17 @@ pub(super) mod tests {
         bad.kind = NodeKind::Shell;
         let errs = validate(&plan(vec![bad]), project(), &root());
         assert_eq!(errs.len(), 3, "{errs:?}");
+    }
+
+    #[test]
+    fn refuses_locks_that_are_not_patterns() {
+        let mut t = task("t1", &[]);
+        t.locks = vec![Lock {
+            pattern: "src/[".into(),
+            mode: LockMode::Exclusive,
+        }];
+        let errs = validate(&plan(vec![t]), project(), &root());
+        assert!(errs.iter().any(|e| e.contains("verrou « src/[ »")), "{errs:?}");
     }
 
     #[test]
