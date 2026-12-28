@@ -1,0 +1,1001 @@
+{
+  "tools": [
+    {
+      "name": "project_list",
+      "description": "Projets ouverts dans IDEuh (une ou plusieurs fenêtres) : chemin et nom, à passer en `project` aux autres outils.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "graph_list",
+      "description": "Graphes du projet : identifiant, titre, état, avancement, coût.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "graph_get",
+      "description": "Graphe : résumé par défaut (réglages, état, problèmes du plan, et pour chaque nœud : état, message, dépendances, modèle, palier ; ni consigne ni sortie). Les relectures en attente de décision y figurent, points numérotés. `nodeIds` : détail complet (consigne, relecture, sortie) de ces nœuds seulement. `detail: full` : tout, objectif et points écartés compris.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
+            ],
+            "description": "summary par défaut."
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Nœuds dont le détail complet est renvoyé."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "graph_create",
+      "description": "Crée un graphe en brouillon (ouvert dans l'éditeur de l'utilisateur) avec ses nœuds. Renvoie un résumé du graphe (sans consignes ni sorties : graph_get avec `nodeIds` pour les lire) et les problèmes du plan à corriger.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Titre court."
+          },
+          "objective": {
+            "type": "string",
+            "description": "Objectif du graphe, en quelques phrases."
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Nœud du graphe. À la création, `id` et `title` sont obligatoires ; à la modification d'un nœud existant, seuls les champs donnés changent.",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Identifiant court et stable (t1, t2…)."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "goal": {
+                  "type": "string",
+                  "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "agent",
+                    "shell",
+                    "human",
+                    "approval",
+                    "check",
+                    "test",
+                    "review",
+                    "explore",
+                    "notify"
+                  ],
+                  "description": "agent par défaut."
+                },
+                "repo": {
+                  "type": "string",
+                  "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval et notify. paths et locks sont relatifs à ce dépôt."
+                },
+                "command": {
+                  "type": "string",
+                  "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)."
+                },
+                "depends": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Identifiants des nœuds dont celui-ci a besoin."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt du nœud."
+                },
+                "locks": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "pattern": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "exclusive",
+                          "shared"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "pattern",
+                      "mode"
+                    ]
+                  }
+                },
+                "acceptance": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Critères d'acceptation vérifiables."
+                },
+                "checks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                },
+                "risk": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "description": "low par défaut."
+                },
+                "model": {
+                  "type": "string",
+                  "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas."
+                },
+                "effort": {
+                  "type": "string",
+                  "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier."
+                },
+                "executor": {
+                  "type": "string",
+                  "enum": [
+                    "claude",
+                    "codex",
+                    "local"
+                  ],
+                  "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré."
+                },
+                "tier": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur."
+                },
+                "readOnlyPaths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Dossiers absolus (ou ~/…) que l'agent du nœud peut lire mais jamais modifier, en plus de ceux du graphe (config.readOnlyPaths) : code d'un autre projet, documentation. Un dossier absent est refusé."
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "config": {
+            "type": "object",
+            "description": "Réglages d'exécution (seuls les champs donnés changent).",
+            "properties": {
+              "agentModel": {
+                "type": "string",
+                "description": "Modèle des agents : alias (opus, sonnet, haiku) ou identifiant complet (claude-opus-5-5…)."
+              },
+              "parallelism": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8,
+                "description": "Tâches menées de front."
+              },
+              "autonomy": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "edits",
+                  "bypass"
+                ],
+                "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)."
+              },
+              "executor": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "codex",
+                  "local"
+                ],
+                "description": "Assistant des agents (chaque nœud peut en changer)."
+              },
+              "plannerModel": {
+                "type": "string",
+                "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet."
+              },
+              "plannerExecutor": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "codex",
+                  "local"
+                ],
+                "description": "Assistant du Planner (replanification)."
+              },
+              "escalate": {
+                "type": "boolean",
+                "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier."
+              },
+              "pauseAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)."
+              },
+              "readOnlyPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé."
+              }
+            }
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "title",
+          "objective",
+          "nodes"
+        ]
+      }
+    },
+    {
+      "name": "graph_update_nodes",
+      "description": "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, un résumé du graphe (sans consignes ni sorties) et les problèmes du plan.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "upsert": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Nœud du graphe. À la création, `id` et `title` sont obligatoires ; à la modification d'un nœud existant, seuls les champs donnés changent.",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Identifiant court et stable (t1, t2…)."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "goal": {
+                  "type": "string",
+                  "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "agent",
+                    "shell",
+                    "human",
+                    "approval",
+                    "check",
+                    "test",
+                    "review",
+                    "explore",
+                    "notify"
+                  ],
+                  "description": "agent par défaut."
+                },
+                "repo": {
+                  "type": "string",
+                  "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval et notify. paths et locks sont relatifs à ce dépôt."
+                },
+                "command": {
+                  "type": "string",
+                  "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)."
+                },
+                "depends": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Identifiants des nœuds dont celui-ci a besoin."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt du nœud."
+                },
+                "locks": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "pattern": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "exclusive",
+                          "shared"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "pattern",
+                      "mode"
+                    ]
+                  }
+                },
+                "acceptance": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Critères d'acceptation vérifiables."
+                },
+                "checks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                },
+                "risk": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "description": "low par défaut."
+                },
+                "model": {
+                  "type": "string",
+                  "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas."
+                },
+                "effort": {
+                  "type": "string",
+                  "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier."
+                },
+                "executor": {
+                  "type": "string",
+                  "enum": [
+                    "claude",
+                    "codex",
+                    "local"
+                  ],
+                  "description": "Assistant de l'agent de ce nœud (sinon celui du graphe). Ne change pas un nœud déjà démarré."
+                },
+                "tier": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Graphe qui escalade : palier de départ dans l'échelle de l'exécuteur (0 = le plus économique, voir project_config_get > assistants.ladders). Jamais le dernier palier, qui attend l'accord de l'utilisateur."
+                },
+                "readOnlyPaths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Dossiers absolus (ou ~/…) que l'agent du nœud peut lire mais jamais modifier, en plus de ceux du graphe (config.readOnlyPaths) : code d'un autre projet, documentation. Un dossier absent est refusé."
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Nœuds à supprimer (retirés aussi des dépendances des autres)."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "graph_update",
+      "description": "Change le titre, l'objectif ou les réglages d'exécution d'un graphe. Renvoie `warnings` (par exemple agentModel ou executor changé alors que l'escalade est active : sans effet sur les nœuds sans model propre) et un résumé du graphe.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "title": {
+            "type": "string"
+          },
+          "objective": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object",
+            "description": "Réglages d'exécution (seuls les champs donnés changent).",
+            "properties": {
+              "agentModel": {
+                "type": "string",
+                "description": "Modèle des agents : alias (opus, sonnet, haiku) ou identifiant complet (claude-opus-5-5…)."
+              },
+              "parallelism": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8,
+                "description": "Tâches menées de front."
+              },
+              "autonomy": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "edits",
+                  "bypass"
+                ],
+                "description": "Permissions des agents : auto (mode auto de Claude Code, fichiers limités au worktree ; par défaut), edits (modifications acceptées, commandes soumises à accord), bypass (aucune restriction)."
+              },
+              "executor": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "codex",
+                  "local"
+                ],
+                "description": "Assistant des agents (chaque nœud peut en changer)."
+              },
+              "plannerModel": {
+                "type": "string",
+                "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet."
+              },
+              "plannerExecutor": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "codex",
+                  "local"
+                ],
+                "description": "Assistant du Planner (replanification)."
+              },
+              "escalate": {
+                "type": "boolean",
+                "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier."
+              },
+              "pauseAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)."
+              },
+              "readOnlyPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé."
+              }
+            }
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "graph_run",
+      "description": "Lance (ou relance après une pause) un graphe sans problème de plan. L'utilisateur confirme dans IDEuh, sauf bypass des permissions actif : le graphe part alors sans confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "graph_pause",
+      "description": "Met un graphe en pause tout de suite : agents et vérifications en cours arrêtés, sauf l'intégration en cours d'une tâche du graphe, qui se termine (la réponse le dit, et dit si la sortie des vérifications est confirmée), ils reprendront là où ils en étaient (graph_run). À préférer à graph_cancel, qui termine le graphe définitivement.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "graph_wait",
+      "description": "Attend qu'un nœud ait besoin d'une décision (blocked, failed), que le graphe s'arrête (terminé, en pause, annulé) ou que le délai passe, puis renvoie l'état des nœuds, les décisions en attente (`decisions`, avec leur relecture numérotée) et `cursor`. Sans `since`, rend la main tout de suite si un nœud attend déjà une décision ou si le graphe ne tourne plus. Avec `since` (le `cursor` de l'appel précédent), ne rend la main que pour une décision née depuis (`new: true`) ou un arrêt (pause, fin, annulation) survenu depuis : une décision déjà vue ne le réveille plus, elle reste listée avec `new: false`.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 900,
+            "description": "Délai maximal (300 par défaut)."
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "`cursor` de l'appel précédent (0 ou absent : toutes les décisions sont nouvelles)."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "node_log",
+      "description": "Journal de l'agent d'un nœud : outils appelés, messages, fins de tour (les dernières étapes).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Identifiant du nœud."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "description": "Étapes (60 par défaut)."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId",
+          "nodeId"
+        ]
+      }
+    },
+    {
+      "name": "node_fix",
+      "description": "Nœud arrêté (relecture, vérification, commande, validation…) : un nœud de correction part avec les points choisis et la consigne, puis le nœud se relance. Les points écartés ne seront plus relevés par les relectures suivantes. Les points se désignent par leur numéro dans la relecture (`number`, à partir de 1) ; un numéro hors limites, 0 compris, est refusé. La réponse nomme chaque point traité.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Identifiant du nœud."
+          },
+          "fix": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Numéros (à partir de 1) des points de relecture à corriger."
+          },
+          "dismiss": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "number": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Numéro (à partir de 1) du point."
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "number",
+                "reason"
+              ]
+            },
+            "description": "Points écartés, avec leur raison."
+          },
+          "instruction": {
+            "type": "string",
+            "description": "Consigne libre pour la correction."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId",
+          "nodeId"
+        ]
+      }
+    },
+    {
+      "name": "node_instruct",
+      "description": "Agent d'un nœud arrêté : il reprend sa session avec cette consigne.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Identifiant du nœud."
+          },
+          "text": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId",
+          "nodeId",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "node_action",
+      "description": "Action sur un nœud : stop (arrête tout de suite l'agent en cours ; le nœud attend ensuite une décision), et sur un nœud arrêté : retry (nouvelle série de tentatives, l'agent reprend sa session), reset (repartir de zéro : worktree recréé depuis l'état intégré, tentatives remises à 0), done (fait ou validé à la main : le travail d'un nœud agent part aussitôt à l'intégration dans le run, graphe en pause ou non), skip (ignoré, ses dépendants partent), reject (refusé, ses dépendants restent bloqués), cancel_climb (sur un relais « montée à valider » : le retire sans relancer, le nœud précédent reste arrêté en attente de décision). retry et reset sur un nœud retirent aussi ses relais pas encore démarrés (dépendants rebranchés sur lui) ; un relais déjà démarré fait refuser l'action.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Identifiant du nœud."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "stop",
+              "retry",
+              "reset",
+              "done",
+              "skip",
+              "reject",
+              "cancel_climb"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId",
+          "nodeId",
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "graph_cancel",
+      "description": "Annule un graphe définitivement (il ne pourra plus être relancé ; pour arrêter puis reprendre, graph_pause) : les agents en cours sont arrêtés. cleanup : supprime aussi les worktrees et branches agent/* de ses nœuds (travail non intégré perdu).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "cleanup": {
+            "type": "boolean",
+            "description": "false par défaut."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "graph_delete",
+      "description": "Supprime un graphe (pas en cours d'exécution). cleanup : avec les worktrees et branches agent/* de ses nœuds.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "cleanup": {
+            "type": "boolean",
+            "description": "false par défaut."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId"
+        ]
+      }
+    },
+    {
+      "name": "run_abandon",
+      "description": "Abandonne le run d'intégration ouvert d'un dépôt : sa branche ideuh/run-* et son worktree sont supprimés (les tâches restent). Le prochain graphe repartira de la branche courante.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "project_config_get",
+      "description": "Configuration du projet pour les graphes : dépôts (champ repo des nœuds), gates retenues (déclarées dans .ideuh/gates.toml, sinon détectées, avec resources et machine_exclusive) et ressources déclarées, préparation des worktrees (.ideuh/worktree.toml), configurations d'exécution (.ideuh/run.toml), et assistants des préférences avec les échelles d'escalade (lecture seule).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "project_config_set",
+      "description": "Écrit la configuration du projet : gates et resources (remplacent ceux de .ideuh/gates.toml) et/ou worktree (remplace .ideuh/worktree.toml). Renvoie la configuration obtenue.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "gates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string",
+                  "description": "Lancée par sh -c ; variables {worktree}, {slug}, {task_id}, {root}."
+                },
+                "dir": {
+                  "type": "string",
+                  "description": "Sous-dossier du projet (vide = racine)."
+                },
+                "timeout": {
+                  "type": "integer",
+                  "description": "Secondes (900 par défaut)."
+                },
+                "idle_timeout": {
+                  "type": "integer",
+                  "description": "Secondes sans aucune sortie avant arrêt (facultatif)."
+                },
+                "kill_grace": {
+                  "type": "integer",
+                  "description": "Secondes entre SIGTERM et SIGKILL à l'arrêt (10 par défaut)."
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "baseline": {
+                  "type": "boolean",
+                  "description": "Échecs déjà présents sur la base du run tolérés."
+                },
+                "junit": {
+                  "type": "string",
+                  "description": "Rapport JUnit écrit par la commande (relatif à dir)."
+                },
+                "resources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Ressources de la machine prises pendant la gate (ex. gpu)."
+                },
+                "machine_exclusive": {
+                  "type": "boolean",
+                  "description": "Aucune autre gate sur la machine pendant celle-ci."
+                }
+              },
+              "required": [
+                "name",
+                "command"
+              ]
+            }
+          },
+          "resources": {
+            "type": "object",
+            "description": "Ressources déclarées, par nom (remplace les tables [resources.*] ; absent : conservées).",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "capacity": {
+                  "type": "integer",
+                  "description": "Gates simultanées sur la machine (1 par défaut)."
+                }
+              }
+            }
+          },
+          "worktree": {
+            "type": "object",
+            "properties": {
+              "setup": {
+                "type": "string"
+              },
+              "copy": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hardlink": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "timeout": {
+                "type": "integer"
+              }
+            }
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "run_status",
+      "description": "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine."
+          },
+          "full": {
+            "type": "boolean",
+            "description": "Toute la sortie de toutes les vérifications (false par défaut)."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "run_merge",
+      "description": "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cleanup": {
+            "type": "boolean",
+            "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut."
+          },
+          "repo": {
+            "type": "string",
+            "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

@@ -379,9 +379,30 @@ pub fn folder_from_args(args: &[String], cwd: &Path) -> Option<PathBuf> {
         .filter(|p| p.is_dir())
 }
 
+/// Ce que demande une ligne de commande : un mode sans fenêtre, ou l'interface.
+#[derive(Debug, PartialEq)]
+pub enum Launch {
+    Hook,
+    Mcp,
+    /// Langage à installer (vide s'il manque).
+    Install(String),
+    Interface,
+}
+
+/// Mode désigné par `args` (le premier est l'exécutable). Seul le premier argument compte, et
+/// les suivants ne sont lus que si le mode en a besoin.
+pub fn launch_of(mut args: impl Iterator<Item = String>) -> Launch {
+    match args.nth(1).as_deref() {
+        Some("--hook") => Launch::Hook,
+        Some("--mcp") => Launch::Mcp,
+        Some("--install") => Launch::Install(args.next().unwrap_or_default()),
+        _ => Launch::Interface,
+    }
+}
+
 /// Lancement en mode sous-processus (`--hook`, `--mcp`, `--install`).
 pub fn is_cli_mode(args: &[String]) -> bool {
-    matches!(args.get(1).map(String::as_str), Some("--hook" | "--mcp" | "--install"))
+    launch_of(args.iter().cloned()) != Launch::Interface
 }
 
 /// Onglet fermé : ses watchers et ses processus (terminaux, sessions, serveurs de langage,

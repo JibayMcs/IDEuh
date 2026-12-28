@@ -1,0 +1,64 @@
+{
+  "claude": {
+    "mcpServers": {
+      "ideuh": {
+        "type": "stdio",
+        "command": "/opt/ideuh",
+        "args": [
+          "--mcp"
+        ],
+        "env": {
+          "IDEUH_PROJECT": "/projets/demo",
+          "IDEUH_HOOK_SOCKET": "/run/user/1000/ideuh-4242.sock"
+        }
+      }
+    }
+  },
+  "claudeAppImage": {
+    "mcpServers": {
+      "ideuh": {
+        "type": "stdio",
+        "command": "/opt/ideuh",
+        "args": [
+          "--mcp"
+        ],
+        "env": {
+          "IDEUH_PROJECT": "/projets/demo",
+          "IDEUH_HOOK_SOCKET": "/run/user/1000/ideuh-4242.sock",
+          "LD_LIBRARY_PATH": "/tmp/.mount_ideuh/usr/lib"
+        }
+      }
+    }
+  },
+  "codex": [
+    "-c",
+    "mcp_servers.ideuh.command=\"/opt/ideuh\"",
+    "-c",
+    "mcp_servers.ideuh.args=[\"--mcp\"]",
+    "-c",
+    "mcp_servers.ideuh.env={ IDEUH_HOOK_SOCKET = \"/run/user/1000/ideuh-4242.sock\", IDEUH_PROJECT = \"/projets/demo\" }"
+  ],
+  "claudeMcpRemove": [
+    "mcp",
+    "remove",
+    "--scope",
+    "user",
+    "ideuh"
+  ],
+  "claudeMcpAdd": [
+    "mcp",
+    "add",
+    "--scope",
+    "user",
+    "ideuh",
+    "--",
+    "/usr/local/bin/ideuh",
+    "--mcp"
+  ],
+  "environment": [
+    "IDEUH_PROJECT",
+    "IDEUH_HOOK_SOCKET",
+    "IDEUH_DENY_PATHS",
+    "IDEUH_ALLOW_MCP"
+  ]
+}
