@@ -53,13 +53,10 @@ pub fn init(app: &AppHandle) -> Core {
     });
     app.manage(core.settings.clone());
     app.manage(core.projects.clone());
-    app.manage(core.pty.clone());
     app.manage(core.lsp.clone());
     app.manage(core.dap.clone());
     app.manage(core.index.clone());
     app.manage(core.installing.clone());
-    app.manage(core.titles.clone());
-    app.manage(core.contexts.clone());
     app.manage(core.web_pages.clone());
     app.manage(core.clone());
     core

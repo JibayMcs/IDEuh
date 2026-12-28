@@ -52,7 +52,7 @@ const GATE_LINES: usize = 60;
 
 /// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
 /// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
-pub fn config_json(app: &AppHandle, root: &Path) -> Option<String> {
+pub fn config_json(app: &impl AsCore, root: &Path) -> Option<String> {
     let socket = app.core().hook_socket()?;
     let exe = std::env::current_exe().ok()?;
     let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
@@ -76,7 +76,7 @@ pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<Str
 }
 
 /// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
-pub fn codex_config_args(app: &AppHandle, root: &Path) -> Vec<String> {
+pub fn codex_config_args(app: &impl AsCore, root: &Path) -> Vec<String> {
     config_json(app, root).map(|c| codex_args_of(&c)).unwrap_or_default()
 }
 

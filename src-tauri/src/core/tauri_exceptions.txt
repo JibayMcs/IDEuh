@@ -1,17 +1,9 @@
 browser.rs
-claude_cli.rs
-clipboard.rs
-codex_cli.rs
-codex_sessions.rs
-conversations.rs
 dap.rs
 fs.rs
-handoff.rs
-hooks.rs
 index/mod.rs
 integration.rs
 lease.rs
-local_store.rs
 lsp.rs
 mcp.rs
 media.rs
@@ -19,7 +11,6 @@ orchestrator/planner.rs
 orchestrator/store.rs
 plugins.rs
 project.rs
-pty.rs
 resources.rs
 review.rs
 reviewer.rs
@@ -35,5 +26,4 @@ tasks/verify.rs
 tasks/worktree.rs
 templates.rs
 toolchain.rs
-turns.rs
 updater.rs

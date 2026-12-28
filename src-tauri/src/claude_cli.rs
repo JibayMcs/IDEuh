@@ -7,8 +7,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Canonicalize;
@@ -233,14 +233,9 @@ pub fn reply_structured<T: serde::de::DeserializeOwned>(stdout: &str, what: &str
 }
 
 /// État des serveurs MCP vus par Claude depuis le projet (≈ 4 s : chaque serveur est lancé).
-#[tauri::command]
-pub async fn mcp_list(
-    root: String,
-    app: AppHandle,
-    settings: State<'_, crate::settings::SettingsState>,
-) -> Result<Vec<McpServer>> {
-    let root = guard::check(&app, &root)?;
-    let binary = settings.get().claude.binary;
+pub async fn mcp_list(core: &Core, root: &str) -> Result<Vec<McpServer>> {
+    let root = guard::check(core, root)?;
+    let binary = core.settings.get().claude.binary;
     blocking(move || {
         let mut cmd = claude_command(&binary, &root);
         cmd.args(["mcp", "list"]);
@@ -309,9 +304,8 @@ pub fn parse_usage(text: &str) -> Usage {
 
 /// Quota de l'abonnement, comme `/usage` dans Claude : `claude -p "/usage"` exécute la
 /// commande localement (aucune requête au modèle, aucun coût) en ≈ 1 s, sans transcript.
-#[tauri::command]
-pub async fn claude_usage(settings: State<'_, crate::settings::SettingsState>) -> Result<Usage> {
-    let binary = settings.get().claude.binary;
+pub async fn usage(core: &Core) -> Result<Usage> {
+    let binary = core.settings.get().claude.binary;
     blocking(move || read_usage(&binary)).await
 }
 
@@ -578,20 +572,17 @@ pub fn custom_commands(root: &Path, claude_dir: Option<&Path>, builtin: Option<&
     by_name.into_values().collect()
 }
 
-#[tauri::command]
-pub async fn claude_custom_commands(
-    root: String,
-    app: AppHandle,
-    settings: State<'_, crate::settings::SettingsState>,
-) -> Result<Vec<CustomCommand>> {
-    let root = guard::check(&app, &root)?;
+/// Commandes proposées à l'autocomplétion dans le projet `root`, plugin intégré compris.
+pub async fn project_commands(core: &Core, root: &str) -> Result<Vec<CustomCommand>> {
+    let root = guard::check(core, root)?;
     let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
     // Plugin désactivé : rien n'est généré, et ses commandes disparaissent de l'autocomplétion.
-    let plugin_enabled = settings.get().plugins.claude_enabled;
+    let plugin_enabled = core.settings.get().plugins.claude_enabled;
+    let core = core.clone();
     // Lecture et écriture disque du plugin : dans le bloc bloquant, pas dans le runtime async.
     blocking(move || {
         let builtin = if plugin_enabled {
-            crate::handoff::ensure_plugin(&app, &root).ok()
+            crate::handoff::ensure_plugin(&core, &root).ok()
         } else {
             None
         };
