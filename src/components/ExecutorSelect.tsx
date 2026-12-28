@@ -20,11 +20,13 @@ export default function ExecutorSelect(props: {
   value: Executor;
   onChange: (value: Executor) => void;
   disabled?: boolean;
-  /** Sessions interactives : ni modèle local ni assistant déclaré (pas encore pris en charge). */
+  /** Sessions interactives : sans modèle local ni assistant qui n'en ouvre pas. */
   noLocal?: boolean;
 }) {
   const options = () =>
-    executorIds(props.value).filter((x) => !props.noLocal || x === "claude" || x === "codex" || x === props.value);
+    executorIds(props.value).filter(
+      (x) => !props.noLocal || x === props.value || (x !== "local" && (assistantOf(x)?.interactive ?? false)),
+    );
   return (
     <select disabled={props.disabled} onChange={(e) => props.onChange(e.currentTarget.value)}>
       <For each={options()}>

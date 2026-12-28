@@ -1,15 +1,19 @@
 //! Codex CLI : `codex exec --json`. Le modèle local (local.rs) passe par le même outil et
 //! reprend ce qui est commun ici.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
 use super::{
-    Assistant, AssistantId, Capabilities, HeadlessTurn, LogEntry, TurnEvent, TurnReader, claude, first_line, some_model,
+    Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, StoredSession,
+    TaskSession, TurnEvent, TurnReader, claude, first_line, some_model,
 };
 use crate::claude_cli::Oneshot;
+use crate::context;
+use crate::conversations::TailMessage;
+use crate::core::Core;
 use crate::error::Result;
 use crate::platform::Slash;
 use crate::settings::{Assistants, Rung, Settings};
@@ -42,7 +46,7 @@ impl Assistant for Codex {
     }
 
     fn turn_command(&self, turn: &HeadlessTurn) -> Result<Command> {
-        exec_turn(self, turn)
+        exec_turn(self, None, turn)
     }
 
     fn reader(&self) -> Box<dyn TurnReader> {
@@ -66,17 +70,6 @@ impl Assistant for Codex {
         oneshot_model(model, default)
     }
 
-    fn oneshot_exec(
-        &self,
-        call: &Oneshot,
-        settings: &Settings,
-        cwd: &Path,
-        prompt: &str,
-        model: Option<&str>,
-    ) -> Result<String> {
-        exec_oneshot(self.id(), call, settings, cwd, prompt, model)
-    }
-
     fn ladder<'a>(&'a self, settings: &'a Assistants) -> &'a [Rung] {
         &settings.codex_ladder
     }
@@ -93,6 +86,199 @@ impl Assistant for Codex {
     fn quota(&self, _settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
         Some(crate::codex_sessions::usage())
     }
+
+    fn run_oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        oneshot(self, None, call, settings, cwd, prompt)
+    }
+
+    fn interactive_command(&self, core: &Core, session: &ConversationSession) -> Result<SessionCommand> {
+        conversation(self, core, session)
+    }
+
+    fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
+        task(session)
+    }
+
+    fn follow_session(&self, core: &Core, id: &str, cwd: &Path, known: Option<String>, bind: Box<dyn Fn(&str) + Send>) {
+        crate::codex_sessions::follow(core, id, cwd, known, bind);
+    }
+
+    /// Codex choisit l'identifiant : seul celui rattaché à la conversation compte.
+    fn tool_session<'a>(&self, _id: &'a str, recorded: Option<&'a str>) -> Option<&'a str> {
+        recorded
+    }
+
+    fn claim_session(&self, id: &str) {
+        crate::codex_sessions::claim(id);
+    }
+
+    fn stored_sessions(&self, root: &Path) -> Vec<StoredSession> {
+        crate::codex_sessions::sessions_in(root)
+            .into_iter()
+            .map(|s| StoredSession {
+                id: s.id,
+                path: s.path,
+                started: Some(s.started),
+            })
+            .collect()
+    }
+
+    fn session_journal(&self, _root: &Path, id: &str) -> Option<PathBuf> {
+        crate::codex_sessions::journal_of(id)
+    }
+
+    fn session_title(&self, path: &Path) -> Option<String> {
+        crate::codex_sessions::title(path)
+    }
+
+    fn session_messages(&self, path: &Path, limit: usize) -> Vec<TailMessage> {
+        crate::codex_sessions::tail_messages(path, limit)
+    }
+
+    fn session_context(&self, path: &Path) -> Option<context::Turn> {
+        crate::codex_sessions::context_of(path)
+    }
+
+    fn mcp_args(&self, core: &Core, root: &Path) -> Result<Vec<String>> {
+        Ok(crate::mcp::conversation_server(core, root)
+            .map(|server| mcp_options(&server))
+            .unwrap_or_default())
+    }
+}
+
+/// Appel ponctuel par `codex exec`, pour `assistant` (Codex ou modèle local).
+pub(super) fn oneshot(
+    assistant: &dyn Assistant,
+    provider: Option<&str>,
+    call: &Oneshot,
+    settings: &Settings,
+    cwd: &Path,
+    prompt: &str,
+) -> Result<String> {
+    let model = assistant.oneshot_model(call.model, &settings.assistants.codex_model);
+    crate::codex_cli::oneshot(
+        settings,
+        provider,
+        call.what,
+        model.as_deref(),
+        call.effort,
+        call.schema,
+        call.timeout,
+        call.cancel,
+        cwd,
+        prompt,
+    )
+}
+
+/// Conversation : `codex resume <id>` une fois la session connue, sinon `codex`.
+pub(super) fn conversation(
+    assistant: &dyn Assistant,
+    core: &Core,
+    session: &ConversationSession,
+) -> Result<SessionCommand> {
+    let settings = session.settings;
+    crate::codex_cli::ensure_trusted(session.root, settings);
+    let mut args = Vec::new();
+    if let Some(codex_id) = session.resume {
+        args.extend(["resume".to_string(), codex_id.to_string()]);
+    }
+    let model = settings.assistants.codex_model.trim();
+    if !model.is_empty() {
+        args.extend(["-m".to_string(), model.to_string()]);
+    }
+    if session.bypass {
+        args.push("--dangerously-bypass-approvals-and-sandbox".into());
+    }
+    // Serveur MCP d'IDEuh : orchestrateur pilotable depuis la conversation.
+    args.extend(assistant.mcp_args(core, session.root)?);
+    Ok(SessionCommand {
+        program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
+        args,
+        env: Vec::new(),
+        plugin: false,
+    })
+}
+
+/// Session interactive pour la tâche : reprise de son fil s'il existe (agent de graphe
+/// compris), sinon nouvelle session avec la consigne. L'autonomie devient le bac à sable et les
+/// approbations de Codex.
+pub(super) fn task(session: &TaskSession) -> Result<SessionCommand> {
+    let (row, task, settings) = (session.row, session.task, session.settings);
+    crate::codex_cli::ensure_trusted(Path::new(&task.worktree), settings);
+    let mut args = Vec::new();
+    if let Some(thread) = &row.executor_session {
+        args.extend(["resume".to_string(), thread.clone()]);
+    }
+    let model = row
+        .model
+        .as_deref()
+        .filter(|m| oneshot_model(m, "").as_deref() == Some(*m));
+    if let Some(m) = model
+        .or(Some(settings.assistants.codex_model.as_str()))
+        .filter(|m| !m.trim().is_empty())
+    {
+        args.extend(["-m".to_string(), m.trim().to_string()]);
+    }
+    match row.autonomy {
+        Autonomy::Bypass => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
+        // Écritures dans le worktree, réseau permis (gestionnaires de paquets), questions
+        // seulement quand Codex sort du bac à sable.
+        Autonomy::Auto => args.extend(
+            [
+                "-s",
+                "workspace-write",
+                "-a",
+                "on-request",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+            ]
+            .map(String::from),
+        ),
+        // Sans réseau : une installation de paquets passe par une question.
+        Autonomy::Edits => args.extend(["-s", "workspace-write", "-a", "on-request"].map(String::from)),
+    }
+    let shared = crate::tasks::storage::shared_target_for(session.root, &settings.tasks);
+    if let Some(dir) = &shared
+        && row.autonomy != Autonomy::Bypass
+    {
+        let roots = serde_json::to_string(&[dir])?;
+        args.extend(["-c".into(), format!("sandbox_workspace_write.writable_roots={roots}")]);
+    }
+    // Première ouverture : consigne de la tâche (et règles du worktree) en premier message.
+    if row.executor_session.is_none() && !row.prompt.is_empty() {
+        let system = crate::tasks::agent_system_prompt(row, task, shared.as_deref(), "", session.read_only);
+        args.push(format!("{system}\n\n---\n\n{}", row.prompt));
+    }
+    Ok(SessionCommand {
+        program: crate::codex_cli::program(&settings.tasks.codex_binary)?.slash(),
+        args,
+        env: Vec::new(),
+        plugin: false,
+    })
+}
+
+/// Le serveur `ideuh` pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
+pub(crate) fn mcp_options(server: &Value) -> Vec<String> {
+    let toml_of = |v: &Value| -> Option<String> {
+        let t: toml::Value = serde_json::from_value(v.clone()).ok()?;
+        Some(match t {
+            toml::Value::Table(table) => {
+                let fields: Vec<String> = table.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                format!("{{ {} }}", fields.join(", "))
+            }
+            other => other.to_string(),
+        })
+    };
+    ["command", "args", "env"]
+        .iter()
+        .filter_map(|k| {
+            Some([
+                "-c".to_string(),
+                format!("mcp_servers.ideuh.{k}={}", toml_of(&server[*k])?),
+            ])
+        })
+        .flatten()
+        .collect()
 }
 
 /// Un alias de Claude ne veut rien dire pour Codex : modèle par défaut de l'outil.
@@ -130,36 +316,12 @@ pub(super) fn sandbox_args(autonomy: Autonomy, shared: Option<&Path>) -> Result<
     Ok(args)
 }
 
-/// Appel ponctuel par `codex exec`, pour Codex ou le modèle local.
-pub(super) fn exec_oneshot(
-    engine: AssistantId,
-    call: &Oneshot,
-    settings: &Settings,
-    cwd: &Path,
-    prompt: &str,
-    model: Option<&str>,
-) -> Result<String> {
-    crate::codex_cli::oneshot(
-        settings,
-        engine,
-        call.what,
-        model,
-        call.effort,
-        call.schema,
-        call.timeout,
-        call.cancel,
-        cwd,
-        prompt,
-    )
-}
-
-/// Tour de `codex exec` pour `assistant` (Codex ou modèle local).
-pub(super) fn exec_turn(assistant: &dyn Assistant, turn: &HeadlessTurn) -> Result<Command> {
+/// Tour de `codex exec` pour `assistant` (Codex ou modèle local, servi par `provider`).
+pub(super) fn exec_turn(assistant: &dyn Assistant, provider: Option<&str>, turn: &HeadlessTurn) -> Result<Command> {
     let row = turn.row;
     let shared = crate::tasks::storage::shared_target_for(turn.root, &turn.settings.tasks);
     let model = row.model.as_deref().unwrap_or(&turn.settings.assistants.codex_model);
-    let mut cmd =
-        crate::codex_cli::exec_command(turn.settings, assistant.id(), Path::new(&turn.task.cwd), Some(model))?;
+    let mut cmd = crate::codex_cli::exec_command(turn.settings, provider, Path::new(&turn.task.cwd), Some(model))?;
     if let Some(session) = &row.executor_session {
         cmd.args(["resume", session]);
     }
@@ -346,6 +508,23 @@ mod tests {
             ]
         );
         assert_eq!(sandbox_args(Autonomy::Edits, None).unwrap(), auto[..4]);
+    }
+
+    #[test]
+    fn mcp_server_for_codex() {
+        let server =
+            json!({"type": "stdio", "command": "/opt/ideuh", "args": ["--mcp"], "env": {"IDEUH_PROJECT": "/p"}});
+        assert_eq!(
+            mcp_options(&server),
+            [
+                "-c",
+                "mcp_servers.ideuh.command=\"/opt/ideuh\"",
+                "-c",
+                "mcp_servers.ideuh.args=[\"--mcp\"]",
+                "-c",
+                "mcp_servers.ideuh.env={ IDEUH_PROJECT = \"/p\" }"
+            ]
+        );
     }
 
     #[test]

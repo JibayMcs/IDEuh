@@ -55,7 +55,7 @@ pub(super) fn command(
     let mcp = assistant
         .capabilities()
         .mcp
-        .then(|| crate::mcp::config_json(&ctx.core, &ctx.root))
+        .then(|| crate::assistants::mcp_config(&ctx.core, &ctx.root))
         .flatten();
     assistant.headless_command(&HeadlessTurn {
         settings: &ctx.settings,

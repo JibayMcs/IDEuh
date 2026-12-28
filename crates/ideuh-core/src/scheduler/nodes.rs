@@ -256,7 +256,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         .unwrap_or_default();
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = format!("graphe-{}-{}", ctx.graph, node.id);
-    let turn = crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id));
+    let turn = crate::turns::Turn::of_model(&model).graph(ctx.graph, Some(&node.id));
     let mut review = crate::reviewer::run_reviewer(
         cwd,
         &input,
@@ -460,7 +460,7 @@ complet, pas de spéculation.
         record: Some((
             &ctx.root,
             crate::turns::TurnKind::Explore,
-            crate::turns::Turn::claude(&model).graph(ctx.graph, Some(&node.id)),
+            crate::turns::Turn::of_model(&model).graph(ctx.graph, Some(&node.id)),
         )),
     };
     let out = ctx

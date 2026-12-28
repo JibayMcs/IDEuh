@@ -34,7 +34,7 @@ use crate::reviewer::{Finding, Review};
 use crate::scheduler::{FixRequest, NodeAction};
 use crate::tasks::{open_db, sql};
 
-/// Projet de la conversation, passé au serveur par `--mcp-config`.
+/// Projet de la conversation, passé au serveur par la configuration MCP.
 const PROJECT_ENV: &str = "IDEUH_PROJECT";
 /// Réponse de l'utilisateur à une confirmation, ou fusion menée par l'interface.
 const ASK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -46,21 +46,22 @@ const OUTPUT_CHARS: usize = 6_000;
 const GATE_LINES: usize = 60;
 
 // ---------------------------------------------------------------------------
-// Configuration passée à Claude
+// Configuration passée aux conversations
 // ---------------------------------------------------------------------------
 
-/// `--mcp-config` d'une conversation : le serveur `ideuh`, sur le projet et le socket de
-/// cette instance. Dans une AppImage, ses bibliothèques lui sont rendues (process::child_env).
-pub fn config_json(core: &Core, root: &Path) -> Option<String> {
+/// Serveur `ideuh` à brancher sur une conversation du projet, sur le socket de cette instance ;
+/// chaque assistant l'écrit à sa façon ([`crate::assistants::Assistant::mcp_args`]). Dans une
+/// AppImage, ses bibliothèques lui sont rendues : ce serveur est le binaire d'IDEuh.
+pub(crate) fn conversation_server(core: &Core, root: &Path) -> Option<Value> {
     let socket = core.hook_socket()?;
     let exe = std::env::current_exe().ok()?;
     let libs = std::env::var_os("APPDIR").and_then(|_| std::env::var("LD_LIBRARY_PATH").ok());
-    Some(config_of(&exe, root, &socket.0, libs))
+    Some(server_of(&exe, root, &socket.0, libs))
 }
 
-/// Contenu de `--mcp-config`, sans l'application ni l'environnement (figé par contracts).
+/// Description du serveur, sans l'application ni l'environnement (figée par contracts).
 /// `libs` : `LD_LIBRARY_PATH` à rendre au serveur (AppImage).
-pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<String>) -> String {
+pub(crate) fn server_of(exe: &Path, root: &Path, socket: &Path, libs: Option<String>) -> Value {
     let mut env = json!({
         PROJECT_ENV: root.slash(),
         crate::hooks::SOCKET_ENV: socket.to_string_lossy(),
@@ -68,42 +69,7 @@ pub(crate) fn config_of(exe: &Path, root: &Path, socket: &Path, libs: Option<Str
     if let Some(libs) = libs {
         env["LD_LIBRARY_PATH"] = json!(libs);
     }
-    let config = json!({
-        "mcpServers": { "ideuh": { "type": "stdio", "command": exe, "args": ["--mcp"], "env": env } }
-    });
-    config.to_string()
-}
-
-/// Même serveur pour Codex : options `-c mcp_servers.ideuh.*` (valeurs TOML).
-pub fn codex_config_args(core: &Core, root: &Path) -> Vec<String> {
-    config_json(core, root).map(|c| codex_args_of(&c)).unwrap_or_default()
-}
-
-pub(crate) fn codex_args_of(config: &str) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<Value>(config) else {
-        return vec![];
-    };
-    let server = &v["mcpServers"]["ideuh"];
-    let toml_of = |v: &Value| -> Option<String> {
-        let t: toml::Value = serde_json::from_value(v.clone()).ok()?;
-        Some(match t {
-            toml::Value::Table(table) => {
-                let fields: Vec<String> = table.iter().map(|(k, v)| format!("{k} = {v}")).collect();
-                format!("{{ {} }}", fields.join(", "))
-            }
-            other => other.to_string(),
-        })
-    };
-    ["command", "args", "env"]
-        .iter()
-        .filter_map(|k| {
-            Some([
-                "-c".to_string(),
-                format!("mcp_servers.ideuh.{k}={}", toml_of(&server[*k])?),
-            ])
-        })
-        .flatten()
-        .collect()
+    json!({ "type": "stdio", "command": exe, "args": ["--mcp"], "env": env })
 }
 
 // ---------------------------------------------------------------------------
@@ -735,7 +701,7 @@ pub async fn mcp_install(core: &Core) -> Result<String> {
     let settings = core.settings.get();
     blocking(move || {
         let program = launcher();
-        let claude = crate::conversations::resolve_claude(&settings.claude.binary);
+        let claude = crate::assistants::claude::sessions::resolve_claude(&settings.claude.binary);
         let run = |args: &[&str]| {
             let mut cmd = std::process::Command::new(&claude);
             cmd.args(args);
@@ -1787,22 +1753,6 @@ mod tests {
         drop(ensure_may_call("project_config_set", &root).unwrap());
         crate::lease::tests::forget(&root);
         crate::test_util::remove_dir(root);
-    }
-
-    #[test]
-    fn mcp_server_for_codex() {
-        let config = r#"{"mcpServers":{"ideuh":{"type":"stdio","command":"/opt/ideuh","args":["--mcp"],"env":{"IDEUH_PROJECT":"/p"}}}}"#;
-        assert_eq!(
-            codex_args_of(config),
-            [
-                "-c",
-                "mcp_servers.ideuh.command=\"/opt/ideuh\"",
-                "-c",
-                "mcp_servers.ideuh.args=[\"--mcp\"]",
-                "-c",
-                "mcp_servers.ideuh.env={ IDEUH_PROJECT = \"/p\" }"
-            ]
-        );
     }
 
     #[test]

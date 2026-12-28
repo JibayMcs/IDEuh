@@ -326,7 +326,7 @@ fn update_database(root: &Path, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
 /// Si la destination existe déjà, les fichiers de session absents de celle-ci y sont ajoutés
 /// (la reprise `--resume` les retrouve) et le reste est signalé.
 fn keep_claude_session(from: &Path, to: &Path) -> Option<String> {
-    use crate::conversations::claude_sessions_dir;
+    use crate::assistants::claude::sessions::claude_sessions_dir;
     let (a, b) = (claude_sessions_dir(from)?, claude_sessions_dir(to)?);
     if !a.is_dir() {
         return None;

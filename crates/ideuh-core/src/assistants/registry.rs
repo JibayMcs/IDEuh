@@ -139,7 +139,7 @@ impl Assistant for Missing {
         false
     }
 
-    fn oneshot_exec(&self, _: &Oneshot, _: &Settings, _: &Path, _: &str, _: Option<&str>) -> Result<String> {
+    fn run_oneshot(&self, _: &Oneshot, _: &Settings, _: &Path, _: &str) -> Result<String> {
         self.error()
     }
 }

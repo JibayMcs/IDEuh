@@ -321,7 +321,7 @@ pub fn review(
     let cwd = Path::new(&task.cwd);
     let input = prompt(&task, &diff, truncated, &gates, &rules(cwd));
     let model = settings.tasks.review_model.trim().to_string();
-    let turn = crate::turns::Turn::claude(&model).task(id);
+    let turn = crate::turns::Turn::of_model(&model).task(id);
     let review = run_reviewer(
         cwd,
         &input,

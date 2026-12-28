@@ -6,13 +6,19 @@ relecteur ne connaissent qu'un `AssistantId` : aucun `match` sur un assistant pr
 
 | Fichier       | Contenu                                                                      |
 | ------------- | ---------------------------------------------------------------------------- |
-| `mod.rs`      | le trait, le tour (`HeadlessTurn`), les événements (`TurnEvent`)             |
+| `mod.rs`      | le trait, le tour (`HeadlessTurn`), les sessions, les événements             |
 | `id.rs`       | `AssistantId` : sérialisation, SQLite, refus des noms inconnus               |
 | `registry.rs` | `AssistantRegistry` : `core.assistants`                                      |
-| `claude.rs`   | Claude Code (`claude -p`, flux `stream-json`)                                |
-| `codex.rs`    | Codex CLI (`codex exec --json`)                                              |
+| `claude/`     | Claude Code : tours (`mod.rs`), terminal (`launch.rs`), transcripts (`sessions.rs`), hooks (`hooks.rs`) |
+| `codex.rs`    | Codex CLI (`codex exec --json`, sessions, options MCP)                       |
 | `local.rs`    | modèle local servi par Ollama, piloté par Codex CLI                          |
 | `declared.rs` | assistants déclarés par les réglages (`[[assistants.custom]]`)               |
+
+Propres à un assistant aussi, hors du dossier : `claude_cli.rs` (commandes `claude`, qui porte
+encore l'appel ponctuel commun `Oneshot` et le format de ses réponses), `codex_cli.rs`,
+`codex_sessions.rs` et `handoff.rs` (plugin de passation de Claude Code). La conversation détaillée
+d'un nœud (`scheduler::node_chat`) et les fichiers modifiés par une conversation (`review.rs`)
+lisent encore le format de Claude.
 
 ## Identifiant et registre
 
@@ -44,29 +50,40 @@ Sans implémentation par défaut (assez pour faire tourner les nœuds d'un graph
 | `reader`          | lecteur neuf du flux d'un tour : lignes JSON vers `TurnEvent`                     |
 | `log_entries`     | étapes lisibles d'une ligne de journal ; vide si la ligne n'est pas à lui         |
 | `session_started` | la tâche a déjà une session à reprendre                                           |
-| `oneshot_exec`    | exécution d'un appel ponctuel en lecture seule (appelée par `Oneshot::run`)       |
+
+`run_oneshot` n'a pas non plus d'implémentation par défaut : l'appel ponctuel (Planner,
+relecture, exploration), rendu au format de `claude -p`.
 
 Avec une implémentation par défaut :
 
-| Méthode               | Rôle                                                 | Par défaut                       |
-| --------------------- | ---------------------------------------------------- | -------------------------------- |
-| `headless_command`    | commande complète, appelée par l'ordonnanceur        | `turn_command`, tubes, `env`     |
-| `oneshot`             | Planner, relecture, exploration, en lecture seule    | `claude_cli::Oneshot::run`       |
-| `agent_model`         | modèle d'un agent (`None` : celui de l'outil)        | le modèle demandé                |
-| `oneshot_model`       | modèle d'un appel ponctuel                           | demandé, sinon celui des réglages |
-| `ladder`, `has_ladder` | échelle d'escalade, et faut-il la montrer vide      | aucune                           |
-| `models`              | modèles proposés                                     | ceux de l'échelle                |
-| `quota`               | quota de l'abonnement (bloquant)                     | aucun                            |
+| Méthode               | Rôle                                                  | Par défaut                        |
+| --------------------- | ----------------------------------------------------- | --------------------------------- |
+| `headless_command`    | commande complète, appelée par l'ordonnanceur         | `turn_command`, tubes, `env`      |
+| `oneshot`             | appel ponctuel, noté dans l'historique                | `Oneshot::run` (`run_oneshot`)    |
+| `recorded_model`      | modèle noté pour un appel ponctuel                    | celui demandé à l'outil           |
+| `agent_model`         | modèle d'un agent (`None` : celui de l'outil)         | le modèle demandé                 |
+| `oneshot_model`       | modèle d'un appel ponctuel                            | demandé, sinon celui des réglages |
+| `ladder`, `has_ladder` | échelle d'escalade, et faut-il la montrer vide       | aucune                            |
+| `models`              | modèles proposés                                      | ceux de l'échelle                 |
+| `quota`               | quota de l'abonnement (bloquant)                      | aucun                             |
 | `declared`, `problem` | déclaré par les réglages ; pourquoi on ne peut pas le choisir | intégré, aucun problème |
-| `interactive_command` | session dans un terminal, neuve ou reprise           | erreur « pas de session »        |
-| `install_hooks`       | installation des hooks                               | rien                             |
-| `mcp_args`            | serveur MCP d'IDEuh branché sur une conversation     | aucune option                    |
+| `interactive`         | ouvre des sessions dans un terminal                   | oui                               |
+| `conversation_engine` | assistant qui mène ses conversations                  | lui-même (local : Codex)          |
+| `interactive_command` | conversation dans un terminal, neuve ou reprise       | erreur « pas de session »         |
+| `task_command`        | session d'une tâche dans un terminal                  | erreur « pas de session »         |
+| `follow_session`      | rattache et suit la session d'un outil sans hooks     | rien                              |
+| `tool_session`        | identifiant de la session chez l'outil                | celui d'IDEuh                     |
+| `claim_session`       | session déjà rattachée                                | rien                              |
+| `stored_sessions`     | sessions enregistrées pour un projet                  | aucune                            |
+| `sessions_dir`        | dossier de sessions à surveiller                      | aucun                             |
+| `session_journal`, `session_title`, `session_messages`, `session_context`, `session_companion` | lecture d'un transcript ou journal | rien |
+| `install_hooks`       | options qui installent les hooks d'une session        | aucune option                     |
+| `hook`                | entrée du relais `ideuh --hook` : décision, événement | rien                              |
+| `mcp_args`            | serveur MCP d'IDEuh branché sur une conversation      | aucune option                     |
 
-`install_hooks` et `mcp_args` ne sont encore ni implémentées ni appelées, et
-`interactive_command` n'est implémentée que par les assistants déclarés, sans être encore appelée :
-`conversations.rs`, `tasks/session.rs` et `hooks.rs` font toujours ce travail (et traitent tout
-assistant autre que Claude comme Codex). L'interface lit la liste par `assistants::list`
-(commande `assistants_list`) et les quotas par `assistants::usage` (`assistant_usage`).
+`conversations.rs`, `tasks/session.rs`, `hooks.rs` et `mcp.rs` ne testent aucun assistant : ils
+appellent ces méthodes. L'interface lit la liste par `assistants::list` (commande
+`assistants_list`) et les quotas par `assistants::usage` (`assistant_usage`).
 
 ## Flux d'un tour
 
@@ -103,6 +120,8 @@ schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux 
 - Sans `resume`, chaque tour repart de zéro : la consigne du système et celle de la tâche sont
   répétées.
 - En texte brut, ni reprise de session ni consommation (jetons, coût).
+- Dans un terminal : une conversation est toujours neuve (`{session}` : identifiant d'IDEuh), sans
+  titre ni aperçu ; la session d'une tâche reprend celle de son agent quand il en a annoncé une.
 
 ## Ajouter un assistant intégré
 
@@ -111,7 +130,7 @@ Essayez d'abord une déclaration (ci-dessus). Sinon :
 1. Un module `assistants/<nom>.rs` avec une structure qui implémente `Assistant`, et une constante
    dans `id.rs` (ajoutée aussi à `AssistantId::stored`).
 2. L'ajouter à `BUILTINS` dans `registry.rs` : l'ordre est celui de l'affichage.
-3. `oneshot_exec` rend le format de `claude -p` (`result`, `structured_output`, `usage`).
+3. `run_oneshot` rend le format de `claude -p` (`result`, `structured_output`, `usage`).
 4. Déclarer ses capacités sans en promettre : `quotas` fait appeler `quota` pour la pause
    automatique, `bubblewrap` fait vérifier le bac à sable avant le lancement.
 5. Des tests du lecteur avec de vraies lignes du flux, dans le même module.

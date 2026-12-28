@@ -15,6 +15,8 @@ export interface AssistantInfo {
   declared: boolean;
   quotas: boolean;
   effort: boolean;
+  /** Ouvre des sessions dans un terminal. */
+  interactive: boolean;
   /** Modèles proposés (le champ accepte aussi tout autre nom). */
   models: string[];
   ladder: Rung[];
@@ -29,6 +31,7 @@ const builtin = (id: string, name: string, quotas: boolean, models: string[] = [
   declared: false,
   quotas,
   effort: true,
+  interactive: true,
   models,
   ladder: [],
 });

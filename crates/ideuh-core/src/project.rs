@@ -6,6 +6,7 @@ use std::time::Duration;
 use notify::RecursiveMode;
 use serde::Serialize;
 
+use crate::assistants::AssistantRegistry;
 use crate::conversations;
 use crate::core::{Core, ProjectEvent, WorkspaceId};
 use crate::error::{Error, Result};
@@ -92,7 +93,7 @@ pub async fn project_open(core: &Core, path: &str, owner: WorkspaceId) -> Result
     let r = root.clone();
     crate::error::blocking(move || prepare(&r)).await?;
     // Sans surveillance, le projet s'ouvre quand même (rafraîchissements manuels).
-    let watchers = [watch_project(core, &root), watch_claude_sessions(core, &root)]
+    let watchers = [watch_project(core, &root), watch_sessions(core, &root)]
         .into_iter()
         .filter_map(|w| w.inspect_err(|e| eprintln!("[ideuh] {e}")).ok())
         .collect();
@@ -318,18 +319,23 @@ fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + S
     }
 }
 
-/// Surveille les transcripts de Claude pour ce projet : les titres (ai-title) arrivent
-/// après le premier prompt, et des sessions peuvent être créées hors de l'IDE.
-fn watch_claude_sessions(core: &Core, root: &Path) -> Result<Watcher> {
-    let dir = conversations::claude_sessions_dir(root).ok_or_else(|| Error::msg("HOME introuvable"))?;
-    // Créer le dossier nous-mêmes est sans risque : Claude le créerait de toute façon.
+/// Surveille les transcripts du projet : les titres arrivent après le premier prompt, et des
+/// sessions peuvent être créées hors de l'IDE.
+fn watch_sessions(core: &Core, root: &Path) -> Result<Watcher> {
+    let dir = sessions_dir(root).ok_or_else(|| Error::msg("HOME introuvable"))?;
+    // Créer le dossier nous-mêmes est sans risque : l'outil le créerait de toute façon.
     std::fs::create_dir_all(&dir)?;
     let core = core.clone();
     let root = root.to_path_buf();
-    // Délai long : pendant qu'il répond, Claude écrit en continu dans le transcript.
+    // Délai long : pendant qu'il répond, l'assistant écrit en continu dans le transcript.
     watch::watch(&dir, RecursiveMode::NonRecursive, Duration::from_secs(2), move |_| {
         crate::tabs::emit_project(&core, &root, ProjectEvent::ConversationsChanged);
     })
+}
+
+/// Dossier de sessions à surveiller : un seul assistant en a un.
+fn sessions_dir(root: &Path) -> Option<PathBuf> {
+    AssistantRegistry::shared().iter().find_map(|a| a.sessions_dir(root))
 }
 
 fn recents_file(core: &Core) -> Result<PathBuf> {
@@ -491,7 +497,7 @@ mod tests {
         closed(&core, &tab, Some(&root));
         assert!(!core.projects.watchers.lock().unwrap().contains_key(&tab));
         // Le dossier des transcripts créé pour la surveillance est celui de l'utilisateur.
-        if let Some(dir) = conversations::claude_sessions_dir(&root) {
+        if let Some(dir) = sessions_dir(&root) {
             let _ = std::fs::remove_dir(dir);
         }
         crate::test_util::remove_dir(base);

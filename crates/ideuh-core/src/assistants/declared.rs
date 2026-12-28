@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Assistant, AssistantId, Capabilities, HeadlessTurn, InteractiveSession, LogEntry, SessionCommand, TurnEvent,
-    TurnReader, claude, codex, first_line, some_model,
+    Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, TaskSession,
+    TurnEvent, TurnReader, claude, codex, first_line, some_model,
 };
 use crate::claude_cli::Oneshot;
 use crate::core::Core;
@@ -343,6 +343,29 @@ impl Declared {
         Ok(file.to_string_lossy().into_owned())
     }
 
+    /// Gabarit d'une session dans un terminal ; sans gabarit de reprise, celui d'une session neuve.
+    fn terminal_template(&self, resume: bool) -> Result<&[String]> {
+        let d = &self.declaration;
+        let template = if resume && !d.interactive_resume_command.is_empty() {
+            &d.interactive_resume_command
+        } else {
+            &d.interactive_command
+        };
+        if template.is_empty() {
+            return Err(Error::msg(format!("{} : pas de session interactive", self.name)));
+        }
+        Ok(template)
+    }
+
+    fn session_command(&self, template: &[String], autonomy: &[String], values: &Values) -> Result<SessionCommand> {
+        Ok(SessionCommand {
+            program: self.program()?.to_string_lossy().into_owned(),
+            args: values.expand(template, autonomy),
+            env: self.env(values),
+            plugin: false,
+        })
+    }
+
     /// Modèle connu de la déclaration (un alias de Claude n'est gardé que dans ce cas).
     fn knows(&self, model: &str) -> bool {
         let d = &self.declaration;
@@ -434,6 +457,10 @@ impl Assistant for Declared {
         Ok(cmd)
     }
 
+    fn interactive(&self) -> bool {
+        !self.declaration.interactive_command.is_empty()
+    }
+
     fn reader(&self) -> Box<dyn TurnReader> {
         match self.declaration.stream.as_str() {
             "claude" => Box::new(ClaudeStream {
@@ -457,15 +484,9 @@ impl Assistant for Declared {
         self.capabilities().resume && own.is_some()
     }
 
-    fn oneshot_exec(
-        &self,
-        call: &Oneshot,
-        _settings: &Settings,
-        cwd: &Path,
-        prompt: &str,
-        model: Option<&str>,
-    ) -> Result<String> {
+    fn run_oneshot(&self, call: &Oneshot, settings: &Settings, cwd: &Path, prompt: &str) -> Result<String> {
         self.check()?;
+        let model = self.oneshot_model(call.model, &settings.assistants.codex_model);
         let template = &self.declaration.oneshot_command;
         if template.is_empty() {
             return Err(Error::msg(format!(
@@ -481,7 +502,7 @@ impl Assistant for Declared {
         };
         let values = Values {
             prompt: &prompt,
-            model: model.unwrap_or(""),
+            model: model.as_deref().unwrap_or(""),
             effort: if self.capabilities().effort {
                 call.effort.trim()
             } else {
@@ -546,37 +567,67 @@ impl Assistant for Declared {
         }
     }
 
-    fn interactive_command(&self, core: &Core, session: &InteractiveSession) -> Result<SessionCommand> {
+    /// Toujours une session neuve : l'outil n'annonce pas ses sessions de terminal, IDEuh ne sait
+    /// donc pas s'il y en a une à reprendre ([`Assistant::tool_session`]).
+    fn interactive_command(&self, core: &Core, session: &ConversationSession) -> Result<SessionCommand> {
         self.check()?;
         let d = &self.declaration;
-        let template = match session.resume {
-            Some(_) if !d.interactive_resume_command.is_empty() => &d.interactive_resume_command,
-            _ => &d.interactive_command,
-        };
-        if template.is_empty() {
-            return Err(Error::msg(format!("{} : pas de session interactive", self.name)));
-        }
+        let template = self.terminal_template(session.resume.is_some())?;
         let config = self
             .capabilities()
             .mcp
-            .then(|| crate::mcp::config_json(core, session.cwd))
+            .then(|| mcp_config(core, session.root))
             .flatten();
-        let mcp_config = self.mcp_file(template, config.as_deref(), session.id)?;
+        let mcp_file = self.mcp_file(template, config.as_deref(), session.id)?;
         let values = Values {
-            prompt: session.prompt.unwrap_or(""),
-            model: session.model.unwrap_or(&d.model),
-            effort: "",
+            model: d.model.trim(),
             session: session.resume.unwrap_or(session.id),
-            cwd: &session.cwd.to_string_lossy(),
-            mcp_config: &mcp_config,
+            cwd: &session.root.to_string_lossy(),
+            mcp_config: &mcp_file,
+            ..Default::default()
         };
         let autonomy: &[String] = if session.bypass { &d.bypass_args } else { &[] };
-        Ok(SessionCommand {
-            program: self.program()?.to_string_lossy().into_owned(),
-            args: values.expand(template, autonomy),
-            env: self.env(&values),
-        })
+        self.session_command(template, autonomy, &values)
     }
+
+    fn tool_session<'a>(&self, _id: &'a str, recorded: Option<&'a str>) -> Option<&'a str> {
+        recorded
+    }
+
+    /// Session d'une tâche : reprise de celle de son agent s'il en a annoncé une, sinon neuve
+    /// avec la consigne.
+    fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
+        self.check()?;
+        let (row, task, settings) = (session.row, session.task, session.settings);
+        let resumed = row.executor_session.as_deref().filter(|_| self.capabilities().resume);
+        let template = self.terminal_template(resumed.is_some())?;
+        let shared = crate::tasks::storage::shared_target_for(session.root, &settings.tasks);
+        let prompt = if resumed.is_none() && !row.prompt.is_empty() {
+            let system = crate::tasks::agent_system_prompt(row, task, shared.as_deref(), "", session.read_only);
+            format!("{system}\n\n---\n\n{}", row.prompt)
+        } else {
+            String::new()
+        };
+        let model = row
+            .model
+            .as_deref()
+            .and_then(|m| self.agent_model(m))
+            .unwrap_or_else(|| self.declaration.model.trim().to_string());
+        let values = Values {
+            prompt: &prompt,
+            model: &model,
+            session: resumed.unwrap_or(&row.session_id),
+            cwd: &task.cwd,
+            ..Default::default()
+        };
+        let autonomy = self.autonomy_args(settings, row.autonomy, shared.as_deref())?;
+        self.session_command(template, &autonomy, &values)
+    }
+}
+
+/// Contenu de la variable `{mcp_config}` : le serveur d'IDEuh, au format `mcpServers`.
+pub(crate) fn mcp_config(core: &Core, root: &Path) -> Option<String> {
+    crate::mcp::conversation_server(core, root).map(|server| claude::mcp_config(&server))
 }
 
 /// Premier objet JSON d'un texte (réponse entourée de prose ou d'un bloc de code).
@@ -753,6 +804,33 @@ mod tests {
         assert!(err.starts_with("assistant « agent » : déclaration invalide"), "{err}");
     }
 
+    #[test]
+    fn opens_a_conversation() {
+        let base = std::env::temp_dir().join(format!("ideuh-declared-conv-{}", uuid::Uuid::new_v4()));
+        let (core, _) = crate::core::testing::core_in(&base);
+        let settings = Settings::default();
+        let session = ConversationSession {
+            settings: &settings,
+            root: &base,
+            id: "s-1",
+            resume: None,
+            bypass: true,
+        };
+        let mut d = valid();
+        d.binary = "/opt/agent".into();
+        let declared = Declared::new(AssistantId::stored("agent").unwrap(), d.clone());
+        assert!(!declared.interactive());
+        assert!(declared.interactive_command(&core, &session).is_err());
+        d.interactive_command = strings(&["chat", "--session", "{session}", "--model", "{model}", "{autonomy}"]);
+        d.bypass_args = strings(&["--yes"]);
+        d.command.push("{autonomy}".into());
+        let declared = Declared::new(declared.id(), d);
+        let command = declared.interactive_command(&core, &session).unwrap();
+        assert_eq!(command.program, "/opt/agent");
+        assert_eq!(command.args, ["chat", "--session", "s-1", "--yes"]);
+        crate::test_util::remove_dir(base);
+    }
+
     /// Lance `script` comme le ferait un tour, et lit sa sortie par le lecteur de l'assistant.
     #[cfg(unix)]
     fn turn(declaration: Declaration, script: &str) -> (Vec<TurnEvent>, Option<String>) {
@@ -826,20 +904,14 @@ mod tests {
             record: None,
         };
         let out = declared
-            .oneshot_exec(
-                &call(Some("{}")),
-                &Settings::default(),
-                &std::env::temp_dir(),
-                "?",
-                None,
-            )
+            .run_oneshot(&call(Some("{}")), &Settings::default(), &std::env::temp_dir(), "?")
             .unwrap();
         let reply: Value = crate::claude_cli::reply_structured(&out, "relecture").unwrap();
         assert_eq!(reply["ok"], true);
         d.oneshot_command = vec![];
         let declared = Declared::new(declared.id(), d);
         let err = declared
-            .oneshot_exec(&call(None), &Settings::default(), &std::env::temp_dir(), "?", None)
+            .run_oneshot(&call(None), &Settings::default(), &std::env::temp_dir(), "?")
             .unwrap_err()
             .to_string();
         assert!(err.contains("oneshot_command"), "{err}");

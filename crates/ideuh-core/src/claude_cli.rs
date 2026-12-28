@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::assistants::claude::sessions as claude;
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
@@ -82,7 +83,7 @@ pub fn parse_mcp_list(output: &str) -> Vec<McpServer> {
 
 /// `claude` lancé hors session (variables d'une session Claude parente retirées).
 pub fn claude_command(binary: &str, root: &Path) -> Command {
-    let mut cmd = Command::new(crate::conversations::resolve_claude(binary));
+    let mut cmd = Command::new(claude::resolve_claude(binary));
     cmd.current_dir(root).env("NO_COLOR", "1");
     child_env(&mut cmd);
     cmd
@@ -102,8 +103,8 @@ pub enum Tools {
 }
 
 /// Appel `claude -p` sans session, sans MCP ni réglages utilisateur : consigne sur stdin,
-/// réponse sur stdout (texte brut, ou JSON avec `schema` pour une sortie structurée). Avec un
-/// autre assistant (`engine`), `codex exec` répond au même format (codex_cli.rs).
+/// réponse sur stdout (texte brut, ou JSON avec `schema` pour une sortie structurée). Les autres
+/// assistants (`engine`) répondent au même format ([`crate::assistants::Assistant::run_oneshot`]).
 pub struct Oneshot<'a> {
     /// Nom de l'appel dans les messages d'erreur (« Planner », « relecture »…).
     pub what: &'a str,
@@ -121,29 +122,27 @@ pub struct Oneshot<'a> {
 }
 
 impl Oneshot<'_> {
-    /// Lance l'appel dans `cwd` et rend la sortie standard.
+    /// Lance l'appel dans `cwd` avec son assistant, le note dans l'historique et rend la sortie
+    /// standard.
     pub fn run(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
-        use crate::assistants::AssistantId;
-        let model = crate::orchestrator::model_for(self.engine, self.model, &settings.assistants.codex_model);
+        let assistant = self.engine.assistant();
+        let model = assistant.oneshot_model(self.model, &settings.assistants.codex_model);
         let started = crate::turns::now_ms();
-        let out = self
-            .engine
-            .assistant()
-            .oneshot_exec(self, settings, cwd, prompt, model.as_deref());
+        let out = assistant.run_oneshot(self, settings, cwd, prompt);
         if let Some((root, kind, turn)) = &self.record {
             use crate::turns::{Outcome, Usage};
             let (outcome, usage) = match &out {
                 Ok(stdout) => {
                     let failed = self.schema.is_some() && json_reply(stdout, self.what).is_err();
                     let outcome = if failed { Outcome::Error } else { Outcome::Done };
-                    (outcome, Usage::from_claude_reply(stdout))
+                    (outcome, Usage::from_reply_text(stdout))
                 }
                 Err(e) if e.to_string() == "annulé" => (Outcome::Cancelled, Usage::default()),
                 Err(_) => (Outcome::Error, Usage::default()),
             };
             let turn = crate::turns::Turn {
                 executor: self.engine.as_str().into(),
-                model: model.or_else(|| turn.model.clone().filter(|_| self.engine == AssistantId::CLAUDE)),
+                model: assistant.recorded_model(model, turn.model.clone()),
                 ..turn.clone()
             };
             crate::turns::record(root, *kind, &turn, started, outcome, &usage);
@@ -151,8 +150,9 @@ impl Oneshot<'_> {
         out
     }
 
-    pub(crate) fn run_claude(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
-        crate::conversations::claude_program(&settings.claude.binary)?;
+    /// `claude -p`, pour [`crate::assistants::Claude`].
+    pub(crate) fn run_print(&self, settings: &crate::settings::Settings, cwd: &Path, prompt: &str) -> Result<String> {
+        claude::claude_program(&settings.claude.binary)?;
         let mut cmd = claude_command(&settings.claude.binary, cwd);
         cmd.args(["-p", "--model", self.model]);
         if !self.effort.trim().is_empty() {

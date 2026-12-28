@@ -668,12 +668,12 @@ fn check_assistants(a: &Assistants) -> Vec<String> {
         if builtin.contains(&id) {
             continue;
         }
-        if !a.custom.iter().any(|d| d.id == id.as_str()) {
-            warnings.push(format!("assistants.{role} : « {id} » n'est pas déclaré"));
-        } else if role == "conversations" || role == "tasks" {
-            warnings.push(format!(
-                "assistants.{role} : les sessions interactives ne prennent pas encore en charge « {id} »"
-            ));
+        match a.custom.iter().find(|d| d.id == id.as_str()) {
+            None => warnings.push(format!("assistants.{role} : « {id} » n'est pas déclaré")),
+            Some(d) if (role == "conversations" || role == "tasks") && d.interactive_command.is_empty() => {
+                warnings.push(format!("assistants.{role} : « {id} » n'a pas d'interactive_command"));
+            }
+            Some(_) => {}
         }
     }
     warnings

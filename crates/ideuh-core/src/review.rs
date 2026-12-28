@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::conversations::{claude_home, transcript_path};
+use crate::assistants::claude::sessions::{claude_home, transcript_path};
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
