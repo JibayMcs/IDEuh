@@ -23,6 +23,7 @@ mod handoff;
 mod hooks;
 mod index;
 mod integration;
+mod lease;
 mod lsp;
 mod mcp;
 mod media;
@@ -120,6 +121,8 @@ pub fn run() {
             // Fenêtre principale et onglets de projets (plein écran, au premier plan).
             tabs::create_window(app.handle())?;
             updater::spawn_checks(app.handle());
+            // Bail des projets : reprise d'un bail libéré par une autre instance (lease.rs).
+            lease::watch(app.handle().clone());
             Ok(())
         })
         // Un rechargement de la page (Ctrl+R, HMR) fait perdre au frontend ses PTY :
@@ -136,6 +139,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             project::project_open,
+            lease::project_lease,
             repos::repo_list,
             updater::update_status,
             resources::orphan_holds,

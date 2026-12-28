@@ -263,6 +263,7 @@ pub struct PlanRequest {
 }
 
 pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings) -> Result<Planned> {
+    crate::lease::ensure(root)?;
     let objective = req.objective.trim();
     if objective.is_empty() {
         return Err(Error::msg("objectifs vides"));
@@ -318,6 +319,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
 
 /// Nouvelle planification d'un brouillon, à partir du plan actuel et des remarques.
 pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::Settings) -> Result<Planned> {
+    crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     if graph.status != GraphStatus::Draft {

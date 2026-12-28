@@ -17,6 +17,7 @@ import FileIcon from "./FileIcon";
 import { Close } from "./Icon";
 import { Check, CircleX, Clock, Refresh, ScanEye, Warning, type IconProps } from "./Icon";
 import { Dynamic } from "solid-js/web";
+import { readOnly } from "../lib/lease";
 
 const KIND_LETTER = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "C" } as const;
 
@@ -164,13 +165,13 @@ function RunReviewDialog(props: { repo: string }) {
         <footer class="modal-footer">
           <button
             class="danger-btn"
-            disabled={busy()}
+            disabled={busy() || readOnly()}
             onClick={() => void abandonRun(props.repo).then(() => setOpen(!!runOf(props.repo)))}
           >
             {t("tasks.run.abandon")}
           </button>
           <button
-            disabled={busy() || run().processing}
+            disabled={busy() || run().processing || readOnly()}
             title={t("tasks.run.markMergedHint", { target: run().target })}
             onClick={() => void markRunMerged(props.repo).then(() => setOpen(!!runOf(props.repo)))}
           >
@@ -187,7 +188,7 @@ function RunReviewDialog(props: { repo: string }) {
           <button onClick={() => setOpen(false)}>{t("common.actions.close")}</button>
           <button
             class="success"
-            disabled={busy() || run().processing || !integrated().length || !onTarget() || !!blocker()}
+            disabled={busy() || run().processing || !integrated().length || !onTarget() || !!blocker() || readOnly()}
             title={blocker() ?? undefined}
             onClick={() => void merge()}
           >

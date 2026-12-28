@@ -7,6 +7,11 @@
   flex-direction: column;
 }
 
+/* Orchestrateur en lecture seule : les champs sont désactivés d'un bloc, sans changer la mise en page. */
+fieldset.ro-fieldset {
+  display: contents;
+}
+
 .workbench-main {
   flex: 1;
   display: flex;

@@ -333,6 +333,22 @@ Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un gra
 
 - **Confiance des dossiers** : Claude Code demande « Do you trust this folder? » à la première session dans un dossier qu'il ne connaît pas, et la réponse vaut pour ses sous-dossiers. IDEuh note le projet ouvert comme dossier de confiance dans `~/.claude.json` avant d'y lancer une session (réglage `[claude] trust_projects`, actif par défaut) : la question ne bloque plus les conversations ni les tâches (leurs worktrees sont dans le projet). Jamais pour `/` ni le dossier personnel, dont la confiance couvrirait tout. Les agents sans interface de l'orchestrateur (`claude -p`) ne posent jamais la question.
 
+### Bail par projet
+
+Une seule instance pilote l'orchestrateur d'un projet. À l'ouverture, IDEuh prend un verrou
+exclusif du noyau (`flock` sous Linux, `LockFileEx` sous Windows) sur `.ideuh/lease.lock`, et le
+garde tant que le projet est ouvert ou qu'un de ses graphes y tourne. Le noyau le libère si
+l'instance plante. Le fichier contient le PID et le nom de l'application qui le tient
+(`{"pid":1234,"app":"IDEuh"}`) ; il peut rester après la libération : seul le verrou fait foi.
+Ne le supprimez pas pendant qu'une instance est ouverte.
+
+Une seconde instance (autre application, instance de test) ouvre le projet normalement (éditeur,
+terminaux, Git, conversations), avec l'orchestrateur en **lecture seule** : un bandeau le signale,
+les graphes restent visibles, mais aucune reprise, aucun lancement, pause, annulation,
+modification, décision ni fusion n'est possible, par l'interface comme par le MCP. Elle reprend le
+bail dès qu'il se libère (vérification toutes les 2 secondes, ou à la prochaine action). Le MCP
+`ideuh` vise l'instance qui tient le bail quand plusieurs annoncent le projet.
+
 ## Alertes de bureau
 
 Notifications du système (Préférences > Notifications, `[notifications]`) : graphe terminé, échec (vérifications, agent, commande, tentatives épuisées), action attendue (validation, décision, relecture à trancher, quota en pause, nœud de notification), et pour les sessions Claude interactives : Claude attend votre réponse, Claude a terminé son tour. Par défaut seulement quand IDEuh n'a pas le focus ; la fenêtre est aussi signalée dans la barre des tâches.

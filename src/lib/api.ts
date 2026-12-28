@@ -12,6 +12,12 @@ export interface TabsInfo {
   activeWeb?: string | null;
 }
 
+/** Détenteur du bail d'un projet, quand ce n'est pas cette instance. */
+export interface LeaseHolder {
+  pid: number;
+  app: string;
+}
+
 export interface ProjectInfo {
   root: string;
   name: string;
@@ -794,6 +800,7 @@ export const api = {
     channel.onmessage = onProgress;
     return invoke<void>("update_install", { onProgress: channel });
   },
+  projectLease: (root: string) => invoke<LeaseHolder | null>("project_lease", { root }),
   projectOpen: (path: string) => invoke<ProjectInfo>("project_open", { path }),
   recentProjects: () => invoke<string[]>("recent_projects"),
   tabsList: () => invoke<TabsInfo>("tabs_list"),

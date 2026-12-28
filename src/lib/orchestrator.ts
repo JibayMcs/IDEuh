@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { editable, readOnlyRefusal, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
+import { readOnly } from "./lease";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
 import { focusTask, mergeRunResult, openTaskSession, scheduleTasksRefresh } from "./tasks";
@@ -135,6 +136,7 @@ export function setGraphConfig(id: number, config: GraphConfig) {
   clearTimeout(configTimer);
   // Dossier en lecture seule refusé : l'erreur est déjà sous le champ, rien n'est enregistré.
   if ((config.readOnlyPaths ?? []).some((p) => readOnlyRefusal(p, root))) return;
+  if (readOnly()) return;
   configTimer = window.setTimeout(() => root && void api.graphSetConfig(root, id, config).catch(reportError), 400);
 }
 
@@ -279,6 +281,13 @@ listen<{ graphId: number }>("graph:changed", ({ payload }) => {
   );
 });
 
+// Bail repris ou perdu : graphes et run relus (la reprise a pu en mettre en pause).
+listen("lease:changed", () => {
+  for (const id of Object.keys(graphs)) void loadGraph(Number(id));
+  void refreshGraphs();
+  scheduleTasksRefresh(200);
+});
+
 /** Appel au backend puis rechargement du graphe ; false si l'appel a échoué (erreur affichée). */
 async function graphCall(run: (root: string) => Promise<unknown>, id: number): Promise<boolean> {
   const root = state.project?.root;
@@ -414,7 +423,7 @@ const saveTimers = new Map<number, number>();
  */
 export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[]) {
   const data = graphs[id];
-  if (!data) return;
+  if (!data || readOnly()) return;
   const next = change(editable(data.graph.nodes));
   const byId = new Map(data.graph.nodes.map((n) => [n.id, n]));
   setGraphs(
@@ -468,7 +477,7 @@ export function moveNode(id: number, node: string, x: number, y: number) {
   if (index < 0) return;
   setGraphs(id, "graph", "nodes", index, { x, y });
   const root = state.project?.root;
-  if (root) void api.graphPositions(root, id, [[node, x, y]]).catch(reportError);
+  if (root && !readOnly()) void api.graphPositions(root, id, [[node, x, y]]).catch(reportError);
 }
 
 /** Nouvelles positions de plusieurs nœuds (déplacement groupé), enregistrées en un seul appel. */
@@ -480,7 +489,7 @@ export function moveNodes(id: number, moves: [string, number, number][]) {
     if (index >= 0) setGraphs(id, "graph", "nodes", index, { x, y });
   }
   const root = state.project?.root;
-  if (root) void api.graphPositions(root, id, moves).catch(reportError);
+  if (root && !readOnly()) void api.graphPositions(root, id, moves).catch(reportError);
 }
 
 /** « Réorganiser » : toutes les positions reviennent à la disposition automatique. */
@@ -490,6 +499,7 @@ export function resetLayout(id: number) {
   if (!data || !root) return;
   setGraphs(id, "graph", "nodes", {}, { x: null, y: null });
   setGraphViewState(id, { endpoints: undefined });
+  if (readOnly()) return;
   void api
     .graphPositions(
       root,

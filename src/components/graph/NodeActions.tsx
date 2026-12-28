@@ -6,6 +6,7 @@ import { decisionActions, hasReport, type NodeActionId } from "../../lib/nodeAct
 import { defaultChoice, fixMode, fixRequest, type FindingChoice } from "../../lib/nodeFix";
 import { fixNode, instructNode, nodeAction, resetNode } from "../../lib/orchestrator";
 import { runOf } from "../../lib/tasks";
+import { readOnly } from "../../lib/lease";
 import { openRunReview } from "../RunReview";
 
 const SEVERITY = { blocker: "BLOQUANT", major: "MAJEUR", minor: "mineur" } as const;
@@ -118,102 +119,112 @@ export default function NodeActions(props: { graph: number; node: GraphNode }) {
 
   return (
     <Show when={blocked() || failed()}>
-      <div class="node-help">
-        <div class="node-help-title">{t("orchestrator.help.title")}</div>
-        <div>{help()}</div>
-      </div>
-      <Show when={blocked() && kind() === "review" && n().review?.findings.length}>
-        <Findings
-          node={n()}
-          choices={store.choices}
-          reasons={store.reasons}
-          setChoice={(i, c) => setStore("choices", i, c)}
-          setReason={(i, r) => setStore("reasons", i, r)}
-        />
-      </Show>
-      <Show when={has("fix") || has("instruct")}>
-        <textarea
-          class="node-instruction"
-          rows={3}
-          placeholder={
-            kind() === "agent"
-              ? t("orchestrator.fix.agentPlaceholder")
-              : kind() === "review"
-                ? t("orchestrator.fix.extraPlaceholder")
-                : t("orchestrator.fix.instructionPlaceholder")
-          }
-          value={instruction()}
-          onInput={(e) => setInstruction(e.currentTarget.value)}
-        />
-      </Show>
-      <div class="verify-actions">
-        <Show when={has("fix")}>
-          <button
-            class="primary"
-            disabled={busy() || mode() === "none"}
-            title={t("orchestrator.fix.fixHint")}
-            onClick={fix}
-          >
-            {mode() === "rerun"
-              ? t(kind() === "review" ? "orchestrator.fix.validate" : "orchestrator.fix.rerun")
-              : kind() === "review"
-                ? t("orchestrator.fix.fixCount", { count: request().findings.length })
-                : t("orchestrator.fix.fix")}
-          </button>
+      <fieldset class="ro-fieldset" disabled={readOnly()}>
+        <div class="node-help">
+          <div class="node-help-title">{t("orchestrator.help.title")}</div>
+          <div>{help()}</div>
+        </div>
+        <Show when={blocked() && kind() === "review" && n().review?.findings.length}>
+          <Findings
+            node={n()}
+            choices={store.choices}
+            reasons={store.reasons}
+            setChoice={(i, c) => setStore("choices", i, c)}
+            setReason={(i, r) => setStore("reasons", i, r)}
+          />
         </Show>
-        <Show when={has("instruct")}>
-          <button
-            class="primary"
-            disabled={busy() || !instruction().trim()}
-            title={t("orchestrator.fix.sendHint")}
-            onClick={instruct}
-          >
-            {t("orchestrator.fix.send")}
-          </button>
+        <Show when={has("fix") || has("instruct")}>
+          <textarea
+            class="node-instruction"
+            rows={3}
+            placeholder={
+              kind() === "agent"
+                ? t("orchestrator.fix.agentPlaceholder")
+                : kind() === "review"
+                  ? t("orchestrator.fix.extraPlaceholder")
+                  : t("orchestrator.fix.instructionPlaceholder")
+            }
+            value={instruction()}
+            onInput={(e) => setInstruction(e.currentTarget.value)}
+          />
         </Show>
-        <Show when={has("done")}>
-          <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
-            {t("orchestrator.node.done")}
-          </button>
-        </Show>
-        <Show when={has("approve")}>
-          <button onClick={() => void nodeAction(props.graph, n().id, "done")}>{t("orchestrator.node.approve")}</button>
-        </Show>
-        <Show when={has("seeChanges")}>
-          <button onClick={() => openRunReview(n().repo ?? "")}>{t("orchestrator.node.seeChanges")}</button>
-        </Show>
-        <Show when={has("retry")}>
-          <button
-            onClick={() => void nodeAction(props.graph, n().id, "retry")}
-            title={kind() === "agent" ? t("orchestrator.node.recheckHint") : t("orchestrator.node.retryHint")}
-          >
-            {kind() === "agent" ? t("orchestrator.node.recheck") : t("orchestrator.node.retry")}
-          </button>
-        </Show>
-        <Show when={has("reset")}>
-          <button onClick={() => void resetNode(props.graph, n().id)} title={t("orchestrator.node.resetHint")}>
-            {t("orchestrator.node.reset")}
-          </button>
-        </Show>
-        <Show when={has("markDone")}>
-          <button onClick={() => void nodeAction(props.graph, n().id, "done")} title={t("orchestrator.node.doneHint")}>
-            {t("orchestrator.node.markDone")}
-          </button>
-        </Show>
-        <Show when={has("cancelClimb")}>
-          <button
-            onClick={() => void nodeAction(props.graph, n().id, "cancel_climb")}
-            title={t("orchestrator.node.cancelClimbHint")}
-          >
-            {t("orchestrator.node.cancelClimb")}
-          </button>
-        </Show>
-        <Show when={has("skip")}>
-          <button onClick={() => void nodeAction(props.graph, n().id, "skip")} title={t("orchestrator.node.skipHint")}>
-            {t("orchestrator.node.skip")}
-          </button>
-        </Show>
-      </div>
+        <div class="verify-actions">
+          <Show when={has("fix")}>
+            <button
+              class="primary"
+              disabled={busy() || mode() === "none"}
+              title={t("orchestrator.fix.fixHint")}
+              onClick={fix}
+            >
+              {mode() === "rerun"
+                ? t(kind() === "review" ? "orchestrator.fix.validate" : "orchestrator.fix.rerun")
+                : kind() === "review"
+                  ? t("orchestrator.fix.fixCount", { count: request().findings.length })
+                  : t("orchestrator.fix.fix")}
+            </button>
+          </Show>
+          <Show when={has("instruct")}>
+            <button
+              class="primary"
+              disabled={busy() || !instruction().trim()}
+              title={t("orchestrator.fix.sendHint")}
+              onClick={instruct}
+            >
+              {t("orchestrator.fix.send")}
+            </button>
+          </Show>
+          <Show when={has("done")}>
+            <button class="primary" onClick={() => void nodeAction(props.graph, n().id, "done")}>
+              {t("orchestrator.node.done")}
+            </button>
+          </Show>
+          <Show when={has("approve")}>
+            <button onClick={() => void nodeAction(props.graph, n().id, "done")}>
+              {t("orchestrator.node.approve")}
+            </button>
+          </Show>
+          <Show when={has("seeChanges")}>
+            <button onClick={() => openRunReview(n().repo ?? "")}>{t("orchestrator.node.seeChanges")}</button>
+          </Show>
+          <Show when={has("retry")}>
+            <button
+              onClick={() => void nodeAction(props.graph, n().id, "retry")}
+              title={kind() === "agent" ? t("orchestrator.node.recheckHint") : t("orchestrator.node.retryHint")}
+            >
+              {kind() === "agent" ? t("orchestrator.node.recheck") : t("orchestrator.node.retry")}
+            </button>
+          </Show>
+          <Show when={has("reset")}>
+            <button onClick={() => void resetNode(props.graph, n().id)} title={t("orchestrator.node.resetHint")}>
+              {t("orchestrator.node.reset")}
+            </button>
+          </Show>
+          <Show when={has("markDone")}>
+            <button
+              onClick={() => void nodeAction(props.graph, n().id, "done")}
+              title={t("orchestrator.node.doneHint")}
+            >
+              {t("orchestrator.node.markDone")}
+            </button>
+          </Show>
+          <Show when={has("cancelClimb")}>
+            <button
+              onClick={() => void nodeAction(props.graph, n().id, "cancel_climb")}
+              title={t("orchestrator.node.cancelClimbHint")}
+            >
+              {t("orchestrator.node.cancelClimb")}
+            </button>
+          </Show>
+          <Show when={has("skip")}>
+            <button
+              onClick={() => void nodeAction(props.graph, n().id, "skip")}
+              title={t("orchestrator.node.skipHint")}
+            >
+              {t("orchestrator.node.skip")}
+            </button>
+          </Show>
+        </div>
+      </fieldset>
     </Show>
   );
 }

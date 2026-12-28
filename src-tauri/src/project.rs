@@ -64,10 +64,15 @@ pub async fn project_open(
     if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
         eprintln!("[ideuh] aperçu des médias indisponible : {e}");
     }
+    // Bail du projet : tenu par une autre instance, le projet s'ouvre quand même et
+    // l'orchestrateur reste en lecture seule (lease.rs). Celui d'un projet remplacé est rendu.
+    crate::lease::release_closed(&crate::tabs::roots(&app));
+    let owner = crate::lease::hold(&root);
     // Anciens `.conversations/` et `.agent-worktrees/` : déplacés dans `.ideuh/` élément par
     // élément. Ce qui ne peut pas bouger (graphe actif, processus dedans, destination déjà
-    // présente…) reste à l'ancien emplacement, où le code le retrouve, et sera retenté.
-    {
+    // présente…) reste à l'ancien emplacement, où le code le retrouve, et sera retenté. Sans le
+    // bail, l'instance qui le tient s'en charge : ses graphes en pause ne sont pas déplacés.
+    if owner {
         let root = root.clone();
         match crate::error::blocking(move || crate::tasks::migrate::migrate(&root)).await {
             Ok(report) => {

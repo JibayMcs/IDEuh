@@ -646,30 +646,51 @@ fn instances() -> Vec<Instance> {
 }
 
 /// Projet visé par un appel : celui demandé (chemin ou nom), sinon celui de la conversation
-/// lancée par IDEuh, sinon celui qui contient le dossier courant.
+/// lancée par IDEuh, sinon celui qui contient le dossier courant. Quand plusieurs instances
+/// l'annoncent, celle qui tient son bail.
 fn target(wanted: Option<&str>) -> std::result::Result<(String, String), String> {
-    let all = instances();
+    let conversation = match (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) {
+        (Some(socket), Ok(root)) => Some((socket.slash(), root)),
+        _ => None,
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    target_in(&instances(), wanted, conversation, &cwd)
+}
+
+/// [`target`] sur une liste d'instances, un environnement et un dossier courant donnés.
+fn target_in(
+    all: &[Instance],
+    wanted: Option<&str>,
+    conversation: Option<(String, String)>,
+    cwd: &Path,
+) -> std::result::Result<(String, String), String> {
     let pairs: Vec<(String, String)> = all
         .iter()
         .flat_map(|i| i.roots.iter().map(|r| (i.socket.clone(), r.clone())))
         .collect();
+    // Instance qui tient le bail du projet, parmi celles qui l'annoncent ; sinon celle proposée.
+    let leader = |socket: &str, root: &str| -> (String, String) {
+        let socket = crate::lease::holder_written(Path::new(root))
+            .and_then(|h| all.iter().find(|i| i.pid == h.pid && i.roots.iter().any(|r| r == root)))
+            .map_or_else(|| socket.to_string(), |i| i.socket.clone());
+        (socket, root.to_string())
+    };
     if let Some(w) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
         let w = w.trim_end_matches('/');
         return pairs
             .iter()
             .find(|(_, r)| r == w || Path::new(r).file_name().is_some_and(|n| n.to_string_lossy() == w))
-            .cloned()
+            .map(|(socket, r)| leader(socket, r))
             .ok_or_else(|| no_project(&pairs, &format!("aucun IDEuh ouvert sur « {w} »")));
     }
-    if let (Some(socket), Ok(root)) = (std::env::var_os(crate::hooks::SOCKET_ENV), std::env::var(PROJECT_ENV)) {
-        return Ok((socket.slash(), root));
+    if let Some((socket, root)) = conversation {
+        return Ok(leader(&socket, &root));
     }
-    let cwd = std::env::current_dir().unwrap_or_default();
     pairs
         .iter()
         .filter(|(_, r)| cwd.starts_with(r))
         .max_by_key(|(_, r)| r.len())
-        .cloned()
+        .map(|(socket, r)| leader(socket, r))
         .ok_or_else(|| {
             no_project(
                 &pairs,
@@ -760,11 +781,36 @@ pub fn answer(app: &AppHandle, call: Call, mut stream: UnixStream) {
     let _ = writeln!(stream, "{reply}");
 }
 
+/// Outils qui pilotent l'orchestrateur : refusés quand une autre instance tient le bail.
+const ORCHESTRATION_TOOLS: [&str; 12] = [
+    "graph_create",
+    "graph_update",
+    "graph_update_nodes",
+    "graph_run",
+    "graph_pause",
+    "graph_cancel",
+    "graph_delete",
+    "node_fix",
+    "node_instruct",
+    "node_action",
+    "run_abandon",
+    "run_merge",
+];
+
+fn ensure_may_call(tool: &str, root: &Path) -> Result<()> {
+    if ORCHESTRATION_TOOLS.contains(&tool) {
+        crate::lease::ensure(root)?;
+    }
+    Ok(())
+}
+
 fn call_tool(app: &AppHandle, call: &Call) -> Result<Value> {
     let root = crate::guard::check(app, &call.root)?;
     let root = root.as_path();
     let a = &call.args;
     check_tool_args(&call.tool, a)?;
+    // Refusé avant tout : ni confirmation demandée à l'utilisateur, ni effet partiel.
+    ensure_may_call(&call.tool, root)?;
     let graph = || a["graphId"].as_i64().ok_or_else(|| Error::msg("graphId manquant"));
     let node = || {
         a["nodeId"]
@@ -1679,6 +1725,39 @@ pub fn mcp_reply(id: u64, ok: bool, message: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deux instances annoncent le même projet : celle qui tient le bail est visée, et les
+    /// outils d'orchestration sont refusés par l'autre.
+    #[test]
+    fn target_is_the_lease_holder() {
+        let root = std::env::temp_dir().join(format!("ideuh-target-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let slash = root.slash();
+        let me = std::process::id();
+        let instance = |pid, socket: &str| Instance::new(pid, Path::new(socket), std::slice::from_ref(&root));
+        let lease = crate::lease::tests::other_instance(&root);
+        for all in [
+            [instance(me + 1, "/autre"), instance(me, "/bail")],
+            [instance(me, "/bail"), instance(me + 1, "/autre")],
+        ] {
+            let expected = ("/bail".to_string(), slash.clone());
+            assert_eq!(target_in(&all, Some(&slash), None, &root).unwrap(), expected);
+            assert_eq!(target_in(&all, None, None, &root.join("src")).unwrap(), expected);
+            // Conversation ouverte par l'instance en lecture seule.
+            let conversation = Some(("/autre".to_string(), slash.clone()));
+            assert_eq!(target_in(&all, None, conversation, &root).unwrap(), expected);
+        }
+        for tool in ORCHESTRATION_TOOLS {
+            assert!(tools().as_array().unwrap().iter().any(|t| t["name"] == tool), "{tool}");
+        }
+        let e = ensure_may_call("graph_run", &root).unwrap_err().to_string();
+        assert!(e.contains("autre instance"), "{e}");
+        ensure_may_call("graph_get", &root).unwrap();
+        drop(lease);
+        ensure_may_call("graph_run", &root).unwrap();
+        crate::lease::tests::forget(&root);
+        crate::test_util::remove_dir(root);
+    }
 
     #[test]
     fn mcp_server_for_codex() {
