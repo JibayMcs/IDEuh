@@ -20,14 +20,27 @@ fn main() -> ExitCode {
     // Origine de la mesure de démarrage : à prendre avant tout le reste.
     let started = Instant::now();
 
+    let usage = || {
+        eprintln!(
+            "usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}] {}",
+            terminal::USAGE
+        );
+        ExitCode::from(2)
+    };
+    let args = match terminal::take_options(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return usage();
+        }
+    };
     let mut exit_after_first_frame = false;
-    for arg in std::env::args().skip(1) {
+    for arg in args {
         if arg == EXIT_AFTER_FIRST_FRAME {
             exit_after_first_frame = true;
         } else {
             eprintln!("option inconnue : {arg}");
-            eprintln!("usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}]");
-            return ExitCode::from(2);
+            return usage();
         }
     }
 
