@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Manager};
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 
 pub const FILE: &str = "local-storage.json";
@@ -23,12 +23,8 @@ const PREFIX: &str = "ideuh.";
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[tauri::command]
-pub async fn local_store_save(app: AppHandle, entries: BTreeMap<String, String>) -> Result<()> {
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| Error::msg(format!("dossier de données introuvable : {e}")))?;
+pub async fn save(core: &Core, entries: BTreeMap<String, String>) -> Result<()> {
+    let base = core.paths.data_dir()?.to_path_buf();
     blocking(move || write(&base.join(FILE), entries)).await
 }
 

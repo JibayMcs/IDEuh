@@ -86,7 +86,11 @@ note les appels à `Host` et `Views` et les événements émis.
   `Core` et reste confié à Tauri. Seuls `UpdateInfo` et `UpdateProgress` sont au cœur ; la mise à
   jour est à déplacer du côté de l'adaptateur.
 - `browser.rs` manipule des vues web : c'est une implémentation de `Views`, dont le cœur ne voit que
-  les méthodes sur les pages. Seuls ses propriétaires (`core.web_pages`) sont dans `Core`.
+  les méthodes sur les pages. Seuls ses propriétaires (`core.web_pages`) sont dans `Core`. Il reste
+  une exception de `tauri_exceptions.txt`, avec ses commandes : la fonction « Page web » est
+  abandonnée dans la version native.
+- Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : le regroupement et le décodage
+  UTF-8 pour la page sont dans `commands/pty.rs`.
 - `tabs.rs` appelle `Views` en tenant le verrou des onglets : une implémentation ne doit pas revenir
   vers `tabs` pendant l'appel.
 - Le presse-papiers passe par `arboard` (`clipboard.rs`), sans Tauri : `Host` n'en a pas.

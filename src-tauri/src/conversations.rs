@@ -16,9 +16,9 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
 
 use crate::context::{self, ContextCache, Turn};
+use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::guard;
 use crate::orchestrator::Executor;
@@ -368,9 +368,8 @@ pub fn tail_messages(path: &Path, limit: usize) -> Vec<TailMessage> {
 }
 
 /// Aperçu d'une session Claude : ses derniers messages.
-#[tauri::command]
-pub async fn conversation_tail(root: String, id: String, app: AppHandle) -> Result<Vec<TailMessage>> {
-    let root = crate::guard::check(&app, &root)?;
+pub async fn tail(core: &Core, root: &str, id: String) -> Result<Vec<TailMessage>> {
+    let root = guard::check(core, root)?;
     crate::error::blocking(move || {
         let entry = load_index(&root)?.sessions.into_iter().find(|s| s.id == id);
         Ok(match entry {
@@ -632,36 +631,22 @@ fn list_in(
 }
 
 // ---------------------------------------------------------------------------
-// Commandes
+// Actions de l'interface
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub async fn conversations_list(
-    root: String,
-    app: AppHandle,
-    cache: State<'_, TitleCache>,
-    ctx: State<'_, ContextCache>,
-    settings: State<'_, crate::settings::SettingsState>,
-) -> Result<Vec<Conversation>> {
-    let pref = settings.get().claude.context_window;
-    list(&guard::check(&app, &root)?, &cache, &ctx, pref)
+pub async fn conversations(core: &Core, root: &str) -> Result<Vec<Conversation>> {
+    let pref = core.settings.get().claude.context_window;
+    list(&guard::check(core, root)?, &core.titles, &core.contexts, pref)
 }
 
-#[tauri::command]
-pub async fn conversation_create(
-    root: String,
-    title: Option<String>,
-    engine: Option<Executor>,
-    app: AppHandle,
-    settings: State<'_, crate::settings::SettingsState>,
-) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Option<Executor>) -> Result<String> {
+    let root = guard::check(core, root)?;
     let id = uuid::Uuid::new_v4().to_string();
     let entry = IndexEntry {
         title: title.filter(|t| !t.trim().is_empty()),
         branch: crate::git::status(&root).ok().and_then(|s| s.branch),
         // Pas encore de modèle local en interactif : Codex prend alors son modèle par défaut.
-        engine: match engine.unwrap_or(settings.get().assistants.conversations) {
+        engine: match engine.unwrap_or(core.settings.get().assistants.conversations) {
             Executor::Claude => Executor::Claude,
             _ => Executor::Codex,
         },
@@ -677,14 +662,8 @@ pub async fn conversation_create(
 /// Prépare la commande d'une conversation et note son ouverture. Claude : `--resume` s'il a
 /// déjà un transcript, sinon `--session-id` pour démarrer une session neuve avec l'identifiant
 /// qu'on a choisi. Codex : `codex resume <id>` une fois sa session connue, sinon `codex`.
-#[tauri::command]
-pub async fn conversation_launch(
-    root: String,
-    id: String,
-    app: AppHandle,
-    settings: State<'_, crate::settings::SettingsState>,
-) -> Result<LaunchSpec> {
-    let root = guard::check(&app, &root)?;
+pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
+    let root = guard::check(core, root)?;
     uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
     // Session de Codex lancée hors de l'IDE, ouverte depuis la liste : adoptée comme telle.
     let external_codex = crate::codex_sessions::sessions_in(&root).iter().any(|s| s.id == id);
@@ -710,10 +689,10 @@ pub async fn conversation_launch(
         Ok(())
     })?;
 
-    let settings = settings.get();
+    let settings = core.settings.get();
     let bypass = settings.security.bypass_permissions;
     if entry.engine != Executor::Claude {
-        return codex_launch(&app, &root, &entry, &settings, bypass);
+        return codex_launch(core, &root, &entry, &settings, bypass);
     }
     let has_transcript = transcript_path(&root, &id).is_some_and(|p| p.exists());
     crate::claude_cli::ensure_trusted(&root, &settings);
@@ -722,14 +701,14 @@ pub async fn conversation_launch(
     args.extend(settings.claude.launch_args(bypass)?);
     // Orchestrateur pilotable depuis la conversation (outils mcp__ideuh__*), en plus des
     // serveurs MCP de l'utilisateur.
-    if let Some(mcp) = crate::mcp::config_json(&app, &root) {
+    if let Some(mcp) = crate::mcp::config_json(core, &root) {
         args.extend(["--mcp-config".to_string(), mcp]);
     }
     // Plugin intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise), sans rien installer.
     let plugin_args = {
-        let (app, root, enabled) = (app.clone(), root.clone(), settings.plugins.claude_enabled);
+        let (core, root, enabled) = (core.clone(), root.clone(), settings.plugins.claude_enabled);
         // Génération du plugin (écriture, verrou) hors du fil asynchrone.
-        crate::error::blocking(move || Ok(crate::handoff::launch_args(&app, &root, enabled))).await?
+        crate::error::blocking(move || Ok(crate::handoff::launch_args(&core, &root, enabled))).await?
     };
     let plugin = !plugin_args.is_empty();
     args.extend(plugin_args);
@@ -747,7 +726,7 @@ pub async fn conversation_launch(
 
 /// Commande d'une conversation Codex, et suivi de sa session (rattachement, état).
 fn codex_launch(
-    app: &AppHandle,
+    core: &Core,
     root: &Path,
     entry: &IndexEntry,
     settings: &crate::settings::Settings,
@@ -758,9 +737,9 @@ fn codex_launch(
     if let Some(codex_id) = &entry.codex_id {
         args.extend(["resume".to_string(), codex_id.clone()]);
     }
-    args.extend(crate::codex_cli::interactive_args(app, root, settings, None, bypass));
+    args.extend(crate::codex_cli::interactive_args(core, root, settings, None, bypass));
     let (r, id) = (root.to_path_buf(), entry.id.clone());
-    crate::codex_sessions::follow(app, &entry.id, root, entry.codex_id.clone(), move |codex_id| {
+    crate::codex_sessions::follow(core, &entry.id, root, entry.codex_id.clone(), move |codex_id| {
         crate::codex_sessions::claim(codex_id);
         let _ = update_index(&r, |idx| {
             if let Some(s) = idx.sessions.iter_mut().find(|s| s.id == id) {
@@ -777,10 +756,9 @@ fn codex_launch(
     })
 }
 
-#[tauri::command]
-pub async fn conversation_rename(root: String, id: String, title: String, app: AppHandle) -> Result<()> {
+pub async fn rename(core: &Core, root: &str, id: String, title: String) -> Result<()> {
     let title = title.trim().to_string();
-    update_index(&guard::check(&app, &root)?, |idx| {
+    update_index(&guard::check(core, root)?, |idx| {
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => s.title = (!title.is_empty()).then_some(title),
             None => idx.sessions.push(IndexEntry {
@@ -793,9 +771,8 @@ pub async fn conversation_rename(root: String, id: String, title: String, app: A
 }
 
 /// Masque une conversation de la liste. Le transcript n'est pas supprimé.
-#[tauri::command]
-pub async fn conversation_hide(root: String, id: String, app: AppHandle) -> Result<()> {
-    update_index(&guard::check(&app, &root)?, |idx| {
+pub async fn hide(core: &Core, root: &str, id: String) -> Result<()> {
+    update_index(&guard::check(core, root)?, |idx| {
         match idx.sessions.iter_mut().find(|s| s.id == id) {
             Some(s) => s.hidden = true,
             None => idx.sessions.push(IndexEntry {

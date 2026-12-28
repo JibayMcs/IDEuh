@@ -4,25 +4,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use serde::{Deserialize, Serialize};
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use serde::Deserialize;
 
-use crate::core::{AsCore, WorkspaceId};
+use crate::core::{Core, StreamSink, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::guard;
-use crate::settings::SettingsState;
 
-/// Fenêtre de regroupement de la sortie d'un PTY (latence ajoutée à l'écho, imperceptible).
-const PTY_BATCH: std::time::Duration = std::time::Duration::from_millis(6);
-/// Au-delà, le lot part sans attendre la fin de la fenêtre (gros débit : `cat`, compilation).
-const PTY_BATCH_MAX: usize = 256 * 1024;
-
-/// Message poussé vers le frontend pour un PTY donné.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+/// Message du flux d'un PTY. La sortie est brute : une interface qui veut du texte la décode
+/// elle-même (`commands/pty.rs` pour la version Tauri).
+#[derive(Debug, Clone, PartialEq)]
 pub enum PtyEvent {
-    Output(String),
+    Output(Vec<u8>),
     Exit { code: Option<u32> },
 }
 
@@ -113,12 +105,40 @@ impl PtyManager {
             ids
         };
         for id in ids {
-            self.kill_one(id);
+            self.kill(id);
         }
     }
 
-    fn kill_one(&self, id: u32) {
-        if let Some(s) = self.sessions.lock().unwrap().remove(&id) {
+    /// Envoie des frappes au processus d'un terminal.
+    pub fn write(&self, id: u32, data: String) -> Result<()> {
+        // Diagnostic : `IDEUH_TRACE_PTY=1` affiche tout ce que le frontend envoie aux process.
+        if std::env::var_os("IDEUH_TRACE_PTY").is_some() {
+            eprintln!("[pty {id}] <- {data:?}");
+        }
+        self.with_session(id, |s| {
+            s.input
+                .send(data.into_bytes())
+                .map_err(|_| Error::msg(format!("PTY {id} fermé")))
+        })
+    }
+
+    pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<()> {
+        self.with_session(id, |s| {
+            s.master
+                .resize(PtySize {
+                    rows: rows.max(1),
+                    cols: cols.max(1),
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| Error::msg(e.to_string()))
+        })
+    }
+
+    /// Arrête le processus d'un terminal (sans effet s'il est déjà terminé).
+    pub fn kill(&self, id: u32) {
+        let session = self.sessions.lock().unwrap().remove(&id);
+        if let Some(s) = session {
             let _ = s.lock().unwrap().killer.kill();
         }
     }
@@ -149,15 +169,9 @@ fn default_shell(configured: &str) -> String {
     crate::platform::default_shell()
 }
 
-#[tauri::command]
-pub fn pty_spawn(
-    req: SpawnRequest,
-    on_event: Channel<PtyEvent>,
-    app: AppHandle,
-    webview: tauri::Webview,
-    state: State<'_, PtyManager>,
-    settings: State<'_, SettingsState>,
-) -> Result<u32> {
+/// Lance un processus dans un terminal pour la vue `owner`. Sa sortie puis sa fin arrivent sur
+/// `on_event`, dans cet ordre.
+pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, owner: &WorkspaceId) -> Result<u32> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: req.rows.max(1),
@@ -167,7 +181,7 @@ pub fn pty_spawn(
         })
         .map_err(|e| Error::msg(e.to_string()))?;
 
-    let shell = settings.get().terminal.shell;
+    let shell = core.settings.get().terminal.shell;
     let mut cmd = match &req.shell_command {
         Some(line) => {
             let shell = default_shell(&shell);
@@ -181,7 +195,7 @@ pub fn pty_spawn(
             cmd
         }
     };
-    cmd.cwd(guard::check(&app, &req.cwd)?);
+    cmd.cwd(guard::check(core, &req.cwd)?);
     for (var, value) in crate::process::child_env_fixes() {
         match value {
             Some(v) => cmd.env(var, v),
@@ -194,7 +208,7 @@ pub fn pty_spawn(
     for (key, value) in &req.env {
         cmd.env(key, value);
     }
-    if let Some(socket) = app.core().hook_socket() {
+    if let Some(socket) = core.hook_socket() {
         cmd.env(crate::hooks::SOCKET_ENV, &socket.0);
     }
 
@@ -218,6 +232,7 @@ pub fn pty_spawn(
     let killer = child.clone_killer();
     let pid = child.process_id();
 
+    let state = &core.pty;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     state.sessions.lock().unwrap().insert(
         id,
@@ -229,149 +244,101 @@ pub fn pty_spawn(
         })),
     );
 
-    // Lecture et envoi séparés : chaque message vers la page est un script que WebKit doit
-    // compiler, et l'interface de Claude Code redessine son état par petits morceaux, en
-    // continu. Les lectures arrivées pendant `PTY_BATCH` partent en un seul message.
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // Un seul fil : lecture, puis fin du processus. `send` ne doit pas bloquer longtemps, sans
+    // quoi la sortie du processus attend.
+    let sessions = state.sessions.clone();
     std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || {
         let mut buf = [0u8; 64 * 1024];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if tx.send(buf[..n].to_vec()).is_err() {
+                    if on_event.send(PtyEvent::Output(buf[..n].to_vec())).is_err() {
                         break;
                     }
                 }
             }
         }
+        let code = child.wait().ok().map(|s| s.exit_code());
+        sessions.lock().unwrap().remove(&id);
+        let _ = on_event.send(PtyEvent::Exit { code });
     })?;
-    std::thread::Builder::new()
-        .name(format!("pty-{id}-out"))
-        .spawn(move || {
-            let mut decoder = Utf8Stream::default();
-            let mut open = true;
-            while open {
-                let Ok(first) = rx.recv() else { break };
-                let mut bytes = first;
-                let deadline = std::time::Instant::now() + PTY_BATCH;
-                while bytes.len() < PTY_BATCH_MAX {
-                    match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                        Ok(more) => bytes.extend_from_slice(&more),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            open = false;
-                            break;
-                        }
-                    }
-                }
-                let text = decoder.push(&bytes);
-                if !text.is_empty() && on_event.send(PtyEvent::Output(text)).is_err() {
-                    break;
-                }
-            }
-            let code = child.wait().ok().map(|s| s.exit_code());
-            app.state::<PtyManager>().sessions.lock().unwrap().remove(&id);
-            let _ = on_event.send(PtyEvent::Exit { code });
-        })?;
-    state.own(id, &webview.label().into());
+    state.own(id, owner);
     Ok(id)
-}
-
-#[tauri::command]
-pub fn pty_write(id: u32, data: String, state: State<'_, PtyManager>) -> Result<()> {
-    // Diagnostic : `IDEUH_TRACE_PTY=1` affiche tout ce que le frontend envoie aux process.
-    if std::env::var_os("IDEUH_TRACE_PTY").is_some() {
-        eprintln!("[pty {id}] <- {data:?}");
-    }
-    state.with_session(id, |s| {
-        s.input
-            .send(data.into_bytes())
-            .map_err(|_| Error::msg(format!("PTY {id} fermé")))
-    })
-}
-
-#[tauri::command]
-pub fn pty_resize(id: u32, cols: u16, rows: u16, state: State<'_, PtyManager>) -> Result<()> {
-    state.with_session(id, |s| {
-        s.master
-            .resize(PtySize {
-                rows: rows.max(1),
-                cols: cols.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| Error::msg(e.to_string()))
-    })
-}
-
-#[tauri::command]
-pub fn pty_kill(id: u32, state: State<'_, PtyManager>) -> Result<()> {
-    let session = state.sessions.lock().unwrap().remove(&id);
-    if let Some(s) = session {
-        let _ = s.lock().unwrap().killer.kill();
-    }
-    Ok(())
-}
-
-/// Décodeur UTF-8 en flux : une lecture peut couper un caractère multi-octets en deux,
-/// on garde la fin incomplète pour la lecture suivante.
-#[derive(Default)]
-struct Utf8Stream {
-    pending: Vec<u8>,
-}
-
-impl Utf8Stream {
-    fn push(&mut self, bytes: &[u8]) -> String {
-        self.pending.extend_from_slice(bytes);
-        let mut out = String::with_capacity(self.pending.len());
-        let mut rest: &[u8] = &self.pending;
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(s) => {
-                    out.push_str(s);
-                    rest = &[];
-                    break;
-                }
-                Err(e) => {
-                    let valid = e.valid_up_to();
-                    out.push_str(std::str::from_utf8(&rest[..valid]).unwrap());
-                    match e.error_len() {
-                        // Séquence invalide : on la remplace et on continue.
-                        Some(len) => {
-                            out.push(char::REPLACEMENT_CHARACTER);
-                            rest = &rest[valid + len..];
-                        }
-                        // Séquence tronquée en fin de buffer : on attend la suite.
-                        None => {
-                            rest = &rest[valid..];
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        self.pending = rest.to_vec();
-        out
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Utf8Stream;
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
-    #[test]
-    fn keeps_split_multibyte_chars() {
-        let mut d = Utf8Stream::default();
-        let bytes = "é€".as_bytes();
-        assert_eq!(d.push(&bytes[..1]), "");
-        assert_eq!(d.push(&bytes[1..3]), "é");
-        assert_eq!(d.push(&bytes[3..]), "€");
-    }
+    use super::*;
+    use crate::core::testing::core_in;
+    use crate::core::{AppPaths, CoreParts};
+    use crate::settings::{Settings, SettingsState};
 
+    /// Aucun `AppHandle` : le cœur seul lance le processus et reçoit sa sortie brute.
     #[test]
-    fn replaces_invalid_bytes() {
-        let mut d = Utf8Stream::default();
-        assert_eq!(d.push(&[b'a', 0xff, b'b']), "a\u{fffd}b");
+    fn spawns_without_app_handle_and_streams_output() {
+        let dir = std::env::temp_dir().join(format!("ideuh-pty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Sans projet ouvert, seul le bypass autorise ce dossier.
+        let (_, interface) = core_in(&dir);
+        let mut settings = Settings::default();
+        settings.security.bypass_permissions = true;
+        let core = Core::new(CoreParts {
+            paths: AppPaths::under(&dir),
+            host: interface.clone(),
+            events: interface,
+            settings: SettingsState::new(settings),
+        });
+
+        #[cfg(unix)]
+        let (program, args) = ("/bin/sh", ["-c", "echo sortie-du-pty"]);
+        #[cfg(windows)]
+        let (program, args) = ("cmd", ["/C", "echo sortie-du-pty"]);
+        let req = SpawnRequest {
+            program: Some(program.into()),
+            args: args.map(String::from).to_vec(),
+            cwd: dir.to_string_lossy().into_owned(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            shell_command: None,
+        };
+        let (tx, rx) = mpsc::channel();
+        let id = spawn(&core, req, Arc::new(tx), &WorkspaceId::tab(1)).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let next = || rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let mut output = Vec::new();
+        let has = |haystack: &[u8], needle: &[u8]| haystack.windows(needle.len()).any(|w| w == needle);
+        while !has(&output, b"sortie-du-pty") {
+            match next().expect("sortie attendue du PTY") {
+                PtyEvent::Output(bytes) => {
+                    // ConPTY demande la position du curseur et attend la réponse.
+                    if has(&bytes, b"\x1b[6n") {
+                        core.pty.write(id, "\x1b[1;1R".into()).unwrap();
+                    }
+                    output.extend(bytes);
+                }
+                PtyEvent::Exit { code } => panic!("fin ({code:?}) avant la sortie"),
+            }
+        }
+        // ConPTY ne ferme son flux qu'avec le terminal.
+        if cfg!(windows) {
+            core.pty.kill(id);
+        }
+        let code = loop {
+            if let PtyEvent::Exit { code } = next().expect("fin attendue du PTY") {
+                break code;
+            }
+        };
+        if cfg!(unix) {
+            assert_eq!(code, Some(0));
+        }
+        assert!(core.pty.write(id, "x".into()).is_err(), "session retirée");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

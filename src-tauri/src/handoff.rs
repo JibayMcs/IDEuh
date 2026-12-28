@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 
@@ -285,12 +285,8 @@ pub fn ensure_plugin_in(base: &Path, root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub fn ensure_plugin(app: &AppHandle, root: &Path) -> Result<PathBuf> {
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| Error::msg(format!("dossier de données introuvable : {e}")))?;
-    ensure_plugin_in(&base, root)
+pub fn ensure_plugin(core: &Core, root: &Path) -> Result<PathBuf> {
+    ensure_plugin_in(core.paths.data_dir()?, root)
 }
 
 /// Arguments `--plugin-dir` d'une session de conversation ; vide si le plugin est désactivé
@@ -308,9 +304,9 @@ pub fn launch_args_in(base: &Path, root: &Path, enabled: bool) -> Vec<String> {
     }
 }
 
-pub fn launch_args(app: &AppHandle, root: &Path, enabled: bool) -> Vec<String> {
-    match app.path().app_data_dir() {
-        Ok(base) => launch_args_in(&base, root, enabled),
+pub fn launch_args(core: &Core, root: &Path, enabled: bool) -> Vec<String> {
+    match core.paths.data_dir() {
+        Ok(base) => launch_args_in(base, root, enabled),
         Err(_) => vec![],
     }
 }
@@ -361,33 +357,20 @@ pub fn info_in(base: &Path, root: &Path, enabled: bool) -> Result<ClaudePluginIn
     })
 }
 
-#[tauri::command]
-pub async fn claude_plugin_info(
-    root: String,
-    app: AppHandle,
-    settings: tauri::State<'_, crate::settings::SettingsState>,
-) -> Result<ClaudePluginInfo> {
-    let root = guard::check(&app, &root)?;
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| Error::msg(format!("dossier de données introuvable : {e}")))?;
-    let enabled = settings.get().plugins.claude_enabled;
+pub async fn plugin_info(core: &Core, root: &str) -> Result<ClaudePluginInfo> {
+    let root = guard::check(core, root)?;
+    let base = core.paths.data_dir()?.to_path_buf();
+    let enabled = core.settings.get().plugins.claude_enabled;
     blocking(move || info_in(&base, &root, enabled)).await
 }
 
 /// Ouvre le dossier du plugin dans le gestionnaire de fichiers du système.
-#[tauri::command]
-pub fn claude_plugin_reveal(
-    root: String,
-    app: AppHandle,
-    settings: tauri::State<'_, crate::settings::SettingsState>,
-) -> Result<()> {
-    let root = guard::check(&app, &root)?;
-    if !settings.get().plugins.claude_enabled {
+pub fn plugin_reveal(core: &Core, root: &str) -> Result<()> {
+    let root = guard::check(core, root)?;
+    if !core.settings.get().plugins.claude_enabled {
         return Err(Error::msg("plugin Claude désactivé : rien à ouvrir"));
     }
-    let dir = ensure_plugin(&app, &root)?;
+    let dir = ensure_plugin(core, &root)?;
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -409,9 +392,8 @@ pub fn claude_plugin_reveal(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn handoff_paths_save(root: String, paths: HandoffPaths, app: AppHandle) -> Result<HandoffPaths> {
-    let root = guard::check(&app, &root)?;
+pub async fn paths_save(core: &Core, root: &str, paths: HandoffPaths) -> Result<HandoffPaths> {
+    let root = guard::check(core, root)?;
     blocking(move || save(&root, &paths)).await
 }
 

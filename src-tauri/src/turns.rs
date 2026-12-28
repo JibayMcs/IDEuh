@@ -7,8 +7,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Result, blocking};
 use crate::guard;
 use crate::orchestrator::NodeState;
@@ -351,9 +351,9 @@ pub fn graph_costs(db: &Connection) -> Result<HashMap<i64, f64>> {
         .map_err(sql)
 }
 
-#[tauri::command]
-pub async fn graph_stats_get(root: String, id: i64, app: AppHandle) -> Result<GraphStats> {
-    let root = guard::check(&app, &root)?;
+/// [`graph_stats`] pour l'interface : racine vérifiée, hors du fil asynchrone.
+pub async fn stats_of(core: &Core, root: &str, id: i64) -> Result<GraphStats> {
+    let root = guard::check(core, root)?;
     blocking(move || graph_stats(&root, id)).await
 }
 
