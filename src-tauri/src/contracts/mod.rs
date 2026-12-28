@@ -59,7 +59,7 @@ fn snapshot(name: &str, actual: &str) -> Option<String> {
 }
 
 /// Compare `actual` à l'instantané `tests/contracts/<name>`.
-fn check(name: &str, actual: &Value) {
+pub(crate) fn check(name: &str, actual: &Value) {
     let Some(text) = snapshot(name, &(serde_json::to_string_pretty(actual).unwrap() + "\n")) else {
         return;
     };

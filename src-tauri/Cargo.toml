@@ -82,6 +82,12 @@ windows-sys = { version = "0.61", features = [
 
 # Linux : couche GTK où les pages web natives sont posées à position absolue (browser.rs) ;
 # même version que celle de Tauri (tauri-runtime-wry, wry).
+[dev-dependencies]
+# Tests du contrat des mises à jour (updater.rs) : vérification minisign comme le plugin, et clé
+# de test (signature de test). Versions déjà dans Cargo.lock.
+minisign-verify = "0.3"
+ring = "0.17"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 # Activation de la fenêtre sous X11 avec l'heure du serveur (focus.rs).
