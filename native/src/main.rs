@@ -1,0 +1,96 @@
+//! Prototype natif d'IDEuh : une fenêtre gpui à trois volets. Voir `PROTO.md`.
+
+mod editor;
+mod graph;
+mod shell;
+mod terminal;
+
+use std::io::Write;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use gpui::{
+    App, AppContext, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size,
+};
+use gpui_component::{Root, Theme, ThemeMode};
+
+const EXIT_AFTER_FIRST_FRAME: &str = "--exit-after-first-frame";
+
+fn main() -> ExitCode {
+    // Origine de la mesure de démarrage : à prendre avant tout le reste.
+    let started = Instant::now();
+
+    let mut exit_after_first_frame = false;
+    for arg in std::env::args().skip(1) {
+        if arg == EXIT_AFTER_FIRST_FRAME {
+            exit_after_first_frame = true;
+        } else {
+            eprintln!("option inconnue : {arg}");
+            eprintln!("usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}]");
+            return ExitCode::from(2);
+        }
+    }
+
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1280.), px(800.)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("IDEuh (prototype natif)".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("fr.jibaymcs.ideuh.native-proto".into()),
+                ..Default::default()
+            };
+            let opening = cx.open_window(options, move |window, cx| {
+                if exit_after_first_frame {
+                    report_first_frame(started, window);
+                }
+                let shell = cx.new(|cx| shell::Shell::new(window, cx));
+                cx.new(|cx| Root::new(shell, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                match opening.await {
+                    Ok(_) => cx.update(|cx| cx.activate(true)),
+                    Err(error) => {
+                        // Sans fenêtre il n'y a rien à faire : on sort avec un code d'erreur.
+                        eprintln!("ouverture de la fenêtre impossible : {error:#}");
+                        std::process::exit(1);
+                    }
+                }
+            })
+            .detach();
+        });
+    ExitCode::SUCCESS
+}
+
+/// Imprime le temps écoulé entre le lancement et la première image, puis quitte.
+///
+/// gpui exécute les rappels « image suivante » au début d'une demande d'image, avant de dessiner.
+/// Le premier rappel précède donc la première présentation ; seul le second la suit à coup sûr.
+/// La valeur majore ainsi le temps réel d'au plus un intervalle de rafraîchissement.
+fn report_first_frame(started: Instant, window: &mut Window) {
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, cx| {
+            let elapsed = started.elapsed().as_secs_f64() * 1000.;
+            let mut stdout = std::io::stdout();
+            let _ = writeln!(stdout, "first_frame_ms={elapsed:.1}");
+            let _ = stdout.flush();
+            cx.quit();
+        });
+    });
+}

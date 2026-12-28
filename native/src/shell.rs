@@ -1,0 +1,74 @@
+//! Coquille : la barre d'onglets et le volet affiché.
+//!
+//! Contrat avec les volets (`editor`, `terminal`, `graph`) : chacun expose
+//! `build(window, cx) -> Pane`. Ce qu'il y a derrière (vues, entités, sous-modules) lui
+//! appartient, la coquille n'a pas à changer.
+
+use gpui::{
+    AnyView, App, Context, FocusHandle, IntoElement, ParentElement, Render, Styled, Window, div,
+};
+use gpui_component::ActiveTheme;
+use gpui_component::tab::{Tab, TabBar};
+
+use crate::{editor, graph, terminal};
+
+/// Un volet prêt à afficher.
+pub struct Pane {
+    /// Vue racine du volet : elle occupe toute la place sous les onglets.
+    pub view: AnyView,
+    /// Reçoit le focus clavier quand le volet devient actif. La vue doit le suivre
+    /// (`track_focus`) pour recevoir les touches.
+    pub focus: FocusHandle,
+}
+
+pub struct Shell {
+    panes: [(&'static str, Pane); 3],
+    active: usize,
+}
+
+impl Shell {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        let panes = [
+            ("Éditeur", editor::build(window, cx)),
+            ("Terminal", terminal::build(window, cx)),
+            ("Graphe", graph::build(window, cx)),
+        ];
+        panes[0].1.focus.focus(window, cx);
+        Self { panes, active: 0 }
+    }
+
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, pane)) = self.panes.get(index) else {
+            return;
+        };
+        pane.focus.focus(window, cx);
+        self.active = index;
+        cx.notify();
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = TabBar::new("volets")
+            .selected_index(self.active)
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                this.select(*index, window, cx);
+            }))
+            .children(self.panes.iter().map(|(label, _)| Tab::new().label(*label)));
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.panes[self.active].1.view.clone()),
+            )
+    }
+}
