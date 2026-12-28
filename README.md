@@ -335,19 +335,28 @@ Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un gra
 
 ### Bail par projet
 
-Une seule instance pilote l'orchestrateur d'un projet. À l'ouverture, IDEuh prend un verrou
-exclusif du noyau (`flock` sous Linux, `LockFileEx` sous Windows) sur `.ideuh/lease.lock`, et le
-garde tant que le projet est ouvert ou qu'un de ses graphes y tourne. Le noyau le libère si
-l'instance plante. Le fichier contient le PID et le nom de l'application qui le tient
-(`{"pid":1234,"app":"IDEuh"}`) ; il peut rester après la libération : seul le verrou fait foi.
-Ne le supprimez pas pendant qu'une instance est ouverte.
+Une seule instance pilote l'orchestrateur d'un projet, grâce à un verrou exclusif du noyau
+(`flock` sous Linux, `LockFileEx` sous Windows) sur `.ideuh/lease.lock`. **Ouvrir un projet n'y
+crée rien** : si `.ideuh/` existe, le bail est pris à l'ouverture ; sinon il est pris, et le
+dossier créé, au premier acte d'orchestration (créer ou lancer un graphe, écrire la configuration
+du projet, mettre une tâche en file…). Deux premiers actes simultanés sont départagés par le
+verrou. Le fichier reste dans le projet, et non dans le dossier de données de l'application, qui
+dépend de l'utilisateur et de l'environnement : deux instances pourraient sinon verrouiller deux
+fichiers différents. La future version native utilise le même fichier.
+
+Le bail est gardé tant que le projet est ouvert, qu'un de ses graphes ou sa file d'intégration y
+tourne, ou qu'une action d'orchestration est en cours : la libération et le démarrage d'une action
+s'excluent. Le noyau le libère si l'instance plante. Le fichier contient le PID et le nom de
+l'application qui le tient (`{"pid":1234,"app":"IDEuh"}`) ; il peut rester après la libération :
+seul le verrou fait foi. Ne le supprimez pas pendant qu'une instance est ouverte.
 
 Une seconde instance (autre application, instance de test) ouvre le projet normalement (éditeur,
 terminaux, Git, conversations), avec l'orchestrateur en **lecture seule** : un bandeau le signale,
 les graphes restent visibles, mais aucune reprise, aucun lancement, pause, annulation,
-modification, décision ni fusion n'est possible, par l'interface comme par le MCP. Elle reprend le
-bail dès qu'il se libère (vérification toutes les 2 secondes, ou à la prochaine action). Le MCP
-`ideuh` vise l'instance qui tient le bail quand plusieurs annoncent le projet.
+modification, décision, fusion ni écriture de la configuration (`gates.toml`, `worktree.toml`,
+`project_config_set`) n'est possible, par l'interface comme par le MCP. Elle reprend le bail dès
+qu'il se libère (vérification toutes les 2 secondes, ou à la prochaine action). Le MCP `ideuh`
+vise l'instance qui tient le bail quand plusieurs annoncent le projet.
 
 ## Alertes de bureau
 

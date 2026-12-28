@@ -227,7 +227,7 @@ fn correctable(root: &Path, graph: &Graph, node: &GraphNode) -> Result<()> {
 /// Corrige un nœud arrêté. Renvoie l'identifiant du nœud de correction (`None` : seulement
 /// des points écartés, le nœud est relancé tel quel).
 pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]) -> Result<Option<String>> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
@@ -273,7 +273,7 @@ pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]
 
 /// Consigne pour l'agent d'un nœud arrêté : transmise dans sa session au prochain lancement.
 pub fn instruct(root: &Path, id: i64, node: &str, text: &str) -> Result<()> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let text = text.trim();
     if text.is_empty() {
         return Err(Error::msg("consigne vide"));

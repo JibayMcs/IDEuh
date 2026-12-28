@@ -39,6 +39,33 @@ pub struct FsChanged {
     pub tasks: bool,
 }
 
+/// Ce que l'ouverture fait dans le dossier du projet. Un projet sans état d'IDEuh reste intact.
+fn prepare(root: &Path) -> Result<()> {
+    // Anciens `.conversations/` et `.agent-worktrees/` : déplacés dans `.ideuh/` élément par
+    // élément. Ce qui ne peut pas bouger (graphe actif, processus dedans, destination déjà
+    // présente…) reste à l'ancien emplacement, où le code le retrouve, et sera retenté. Sans le
+    // bail, l'instance qui le tient s'en charge : ses graphes en pause ne sont pas déplacés.
+    // La migration d'anciens dossiers écrit dans `.ideuh/` : elle prend le bail comme un acte
+    // d'orchestration.
+    let lease = if crate::tasks::migrate::pending(root) {
+        crate::lease::ensure(root).ok()
+    } else {
+        crate::lease::pin(root)
+    };
+    if lease.is_some() {
+        match crate::tasks::migrate::migrate(root) {
+            Ok(report) => {
+                report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
+                if let Some(w) = report.warning() {
+                    eprintln!("[ideuh] {w}");
+                }
+            }
+            Err(e) => eprintln!("[ideuh] {e}"),
+        }
+    }
+    conversations::init(root)
+}
+
 #[tauri::command]
 pub async fn project_open(
     path: String,
@@ -66,25 +93,10 @@ pub async fn project_open(
     }
     // Bail du projet : tenu par une autre instance, le projet s'ouvre quand même et
     // l'orchestrateur reste en lecture seule (lease.rs). Celui d'un projet remplacé est rendu.
+    // Sans `.ideuh/`, il n'est pris qu'au premier acte d'orchestration.
     crate::lease::release_closed(&crate::tabs::roots(&app));
-    let owner = crate::lease::hold(&root);
-    // Anciens `.conversations/` et `.agent-worktrees/` : déplacés dans `.ideuh/` élément par
-    // élément. Ce qui ne peut pas bouger (graphe actif, processus dedans, destination déjà
-    // présente…) reste à l'ancien emplacement, où le code le retrouve, et sera retenté. Sans le
-    // bail, l'instance qui le tient s'en charge : ses graphes en pause ne sont pas déplacés.
-    if owner {
-        let root = root.clone();
-        match crate::error::blocking(move || crate::tasks::migrate::migrate(&root)).await {
-            Ok(report) => {
-                report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
-                if let Some(w) = report.warning() {
-                    eprintln!("[ideuh] {w}");
-                }
-            }
-            Err(e) => eprintln!("[ideuh] {e}"),
-        }
-    }
-    conversations::init(&root)?;
+    let r = root.clone();
+    crate::error::blocking(move || prepare(&r)).await?;
     // Sans surveillance, le projet s'ouvre quand même (rafraîchissements manuels).
     let watchers = [watch_project(&app, &root), watch_claude_sessions(&app, &root)]
         .into_iter()
@@ -425,6 +437,23 @@ pub fn closed(app: &AppHandle, label: &str, root: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ouverture et lectures de l'interface : rien n'est créé dans un projet neuf.
+    #[test]
+    fn opening_a_project_creates_nothing() {
+        let root = std::env::temp_dir().join(format!("ideuh-open-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonical().unwrap();
+        prepare(&root).unwrap();
+        assert_eq!(crate::lease::other(&root), None);
+        crate::scheduler::recover(&root).unwrap();
+        assert!(crate::orchestrator::store::list_graphs(&root).unwrap().is_empty());
+        assert!(crate::tasks::list(&root).unwrap().is_empty());
+        assert!(crate::integration::run_infos(&root).unwrap().is_empty());
+        crate::gates::load(&root).unwrap();
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        crate::test_util::remove_dir(root);
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

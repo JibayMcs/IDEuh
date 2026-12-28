@@ -260,6 +260,9 @@ fn load_index(root: &Path) -> Result<Index> {
 fn save_index(root: &Path, index: &Index) -> Result<()> {
     let path = index_path(root);
     let dir = path.parent().unwrap_or(root);
+    if path.starts_with(root.join(crate::tasks::STATE_DIR)) {
+        crate::tasks::ensure_state_dir(root)?;
+    }
     std::fs::create_dir_all(dir)?;
     // Écriture atomique : un crash pendant la sauvegarde ne doit pas corrompre l'index.
     let tmp = dir.join(".index.json.tmp");
@@ -279,19 +282,12 @@ fn update_index(root: &Path, f: impl FnOnce(&mut Index) -> Result<()>) -> Result
     save_index(root, &index)
 }
 
-/// Prépare `.ideuh/conversations/` à l'ouverture d'un projet (Git l'ignore via `.ideuh/.gitignore`).
-/// Un ancien index pas encore migré reste en place : aucun index vide ne le masque.
+/// À l'ouverture d'un projet : complète le `.gitignore` d'un `.ideuh/` existant. Rien n'est créé
+/// dans un projet sans `.ideuh/` : l'index naît à sa première écriture.
 pub fn init(root: &Path) -> Result<()> {
-    if !index_path(root).exists() {
-        save_index(
-            root,
-            &Index {
-                version: 1,
-                sessions: vec![],
-            },
-        )?;
+    if root.join(crate::tasks::STATE_DIR).is_dir() {
+        crate::tasks::ensure_state_dir(root)?;
     }
-    crate::tasks::ensure_state_dir(root)?;
     Ok(())
 }
 
@@ -882,6 +878,9 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         git2::Repository::init(&tmp).unwrap();
         init(&tmp).unwrap();
+        assert!(!tmp.join(".ideuh").exists(), "ouvrir ne crée rien");
+        // La première écriture de l'index crée le dossier et son `.gitignore`.
+        update_index(&tmp, |_| Ok(())).unwrap();
         init(&tmp).unwrap();
         let exclude = std::fs::read_to_string(tmp.join(".git/info/exclude")).unwrap_or_default();
         assert!(!exclude.contains("conversations"));

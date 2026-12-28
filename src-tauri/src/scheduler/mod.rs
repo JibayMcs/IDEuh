@@ -581,7 +581,7 @@ fn worst_quota(settings: &Settings, graph: &Graph) -> Option<(&'static str, u32)
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
 pub fn start(app: Option<AppHandle>, root: &Path, id: i64, settings: &Settings) -> Result<()> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
     // avant que des agents n'y travaillent.
     // Le verrou de migration est tenu jusqu'à l'enregistrement de l'exécution : pas de
@@ -870,7 +870,7 @@ const STOPPED: &str = "Agent arrêté à votre demande. Son travail reste dans s
 /// Arrête tout de suite l'agent d'un nœud (le nœud attend ensuite une décision). Sans tour en
 /// cours : rien.
 pub(crate) fn stop_node(root: &Path, id: i64, node: &str) -> Result<bool> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let Some(runner) = existing_runner(root, id) else {
         return Ok(false);
     };
@@ -894,7 +894,7 @@ pub async fn graph_node_stop(root: String, id: i64, node: String, app: AppHandle
 /// Supprime les worktrees et branches `agent/*` des nœuds d'un graphe (travail non intégré
 /// perdu) ; renvoie leur nombre.
 pub(crate) fn cleanup_graph(root: &Path, id: i64) -> Result<usize> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let mut removed = 0;
@@ -921,7 +921,7 @@ fermée, le nœud reprend : vérifications puis intégration du travail.";
 /// Prendre la main sur l'agent d'un nœud : son tour en cours est arrêté (le nœud attend
 /// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien.
 pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let Some(runner) = existing_runner(root, id) else {
         return Ok(false);
     };
@@ -1099,9 +1099,12 @@ fn kill_orphans(root: &Path, db: &Connection, graph: i64) -> Result<()> {
 ///
 /// Sans le bail du projet, rien n'est touché : ces graphes sont ceux d'une autre instance.
 pub fn recover(root: &Path) -> Result<()> {
-    if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() || !crate::lease::hold(root) {
+    if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return Ok(());
     }
+    let Some(_lease) = crate::lease::pin(root) else {
+        return Ok(());
+    };
     recover_held(root)
 }
 
@@ -1168,7 +1171,7 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
 
 /// [`pause`] avec un délai d'attente de l'arrêt explicite (les tests le fixent).
 fn pause_waiting(root: &Path, id: i64, wait: Duration) -> Result<bool> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let paused = paused_message(root, id).to_string();
     set_status(&db, id, GraphStatus::Paused, Some(&paused))?;
@@ -1197,7 +1200,9 @@ const SETTLE_WAIT: Duration = Duration::from_secs(600);
 /// `integration` : les gates d'intégration du graphe sont arrêtées aussi (annulation).
 fn settle_stop(root: &Path, id: i64, status: GraphStatus, integration: bool, unconfirmed: String, confirmed: String) {
     let root = root.to_path_buf();
+    let lease = crate::lease::pin(&root);
     std::thread::spawn(move || {
+        let _lease = lease;
         #[cfg(test)]
         let _settled = Settled(root.clone(), id);
         let Ok(db) = open_db(&root) else { return };
@@ -1309,7 +1314,10 @@ fn stop_runner(root: &Path, db: &Connection, id: i64, runner: &Arc<Runner>, wait
     let stopped = stop_verifications(root, db, id, false, wait);
     // Une fois les fils des nœuds sortis : leurs nœuds redeviennent prêts (à reprendre).
     let (root, runner) = (root.to_path_buf(), runner.clone());
+    let lease = crate::lease::pin(&root);
     std::thread::spawn(move || {
+        // Bail retenu tant que ce fil écrit ; aucun : une autre instance pilote le projet.
+        let Some(_lease) = lease else { return };
         let t0 = Instant::now();
         while !runner.active.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(200));
@@ -1373,7 +1381,7 @@ pub(crate) fn cancel(root: &Path, id: i64, cleanup: bool) -> Result<bool> {
 
 /// [`cancel`] avec un délai d'attente de l'arrêt explicite (les tests le fixent).
 fn cancel_waiting(root: &Path, id: i64, cleanup: bool, wait: Duration) -> Result<bool> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     if let Some(runner) = existing_runner(root, id) {
         runner.stop.store(true, Ordering::SeqCst);
         runner.cancelled.store(true, Ordering::SeqCst);
@@ -1446,7 +1454,7 @@ crate::sql_enum::sql_enum! {
 /// travail validé à la main part à l'intégration : l'appelant lance alors la file et le suivi
 /// du nœud (`start_integration`), graphe en pause ou non.
 pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<bool> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     if existing_runner(root, id).is_some_and(|run| run.active.lock().unwrap().contains(node)) {
         return Err(Error::msg("ce nœud est en cours d'exécution"));
     }
@@ -1618,6 +1626,10 @@ fn follow_integration(app: AppHandle, root: PathBuf, id: i64, node: String) {
         let end = |state: NodeState, message: Option<String>| end_integration(&root, id, &node, state, message);
         let run = || -> Result<()> {
             loop {
+                // Aucune écriture sans le bail : repris par une autre instance, elle suit le nœud.
+                let Some(_lease) = crate::lease::pin(&root) else {
+                    return Ok(());
+                };
                 let db = open_db(&root)?;
                 let graph = load_graph(&db, id)?;
                 let n = node_of(&graph, &node)?;

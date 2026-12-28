@@ -286,7 +286,7 @@ pub async fn graph_get(root: String, id: i64, app: AppHandle) -> Result<Planned>
 }
 
 pub(crate) fn set_config(root: &Path, id: i64, config: &GraphConfig) -> Result<()> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     // Dossiers en lecture seule : refusés d'emblée s'ils n'existent pas.
     read_only_dirs(root, &config.read_only_paths, &[])?;
     open_db(root)?
@@ -313,7 +313,7 @@ pub async fn graph_delete(root: String, id: i64, cleanup: Option<bool>, app: App
 
 /// Supprime un graphe (masqué) ; `cleanup` : avec les worktrees et branches de ses nœuds.
 pub(crate) fn delete(root: &Path, id: i64, cleanup: bool) -> Result<()> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let root = root.to_path_buf();
     {
         let db = open_db(&root)?;
@@ -362,7 +362,7 @@ pub struct NodeEdit {
 /// model, effort et tier aussi tant qu'ils ne tournent pas) ; ce qui est ignoré est signalé
 /// par nœud dans `warnings`. Renvoie le graphe et les problèmes du plan (validation en direct).
 pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let mut db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     if !graph.status.is_editable() {
@@ -529,7 +529,7 @@ pub(crate) fn plan_of(graph: &Graph) -> Plan {
 
 /// Graphe vide, construit à la main dans l'éditeur.
 pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedTask]) -> Result<Planned> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let repos = crate::repos::require(root)?;
     let mut nodes = nodes.to_vec();
     super::default_repo(&mut nodes, &repos);
@@ -588,7 +588,7 @@ pub async fn graph_positions(
 ) -> Result<()> {
     let root = guard::check(&app, &root)?;
     blocking(move || {
-        crate::lease::ensure(&root)?;
+        let _lease = crate::lease::ensure(&root)?;
         let db = open_db(&root)?;
         for (node, x, y) in positions {
             db.execute(
@@ -604,7 +604,7 @@ pub async fn graph_positions(
 
 /// Titre et objectifs d'un graphe en brouillon ou en pause.
 pub(crate) fn rename_graph(root: &Path, id: i64, title: &str, objective: &str) -> Result<()> {
-    crate::lease::ensure(root)?;
+    let _lease = crate::lease::ensure(root)?;
     let title = title.trim();
     if title.is_empty() {
         return Err(Error::msg("titre vide"));

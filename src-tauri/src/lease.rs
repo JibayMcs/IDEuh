@@ -2,14 +2,27 @@
 //! version native) pilote l'orchestrateur d'un projet.
 //!
 //! Le bail est un verrou exclusif du noyau (`flock`, `LockFileEx` sous Windows) sur
-//! `.ideuh/lease.lock`, pris à l'ouverture du projet et tenu tant que l'instance l'a ouvert (ou
-//! qu'elle y mène encore un graphe). Le noyau le libère si l'instance plante. Le fichier contient
+//! `.ideuh/lease.lock`, tenu tant que l'instance a le projet ouvert (ou qu'elle y mène encore un
+//! graphe).
+//!
+//! **Ouvrir un projet n'y crée rien.** Le bail n'est pris à l'ouverture (et par la surveillance)
+//! que si `.ideuh/` existe déjà ; sinon il est pris, et le dossier créé, au premier acte
+//! d'orchestration ([`ensure`]). Aucun double pilotage possible : toute action passe par
+//! `ensure`, et le verrou du noyau départage deux premiers actes simultanés. Le verrou reste
+//! dans le projet plutôt que dans le dossier de données de l'application : celui-ci dépend de
+//! l'utilisateur et de l'environnement (`XDG_DATA_HOME`, bac à sable), deux instances pourraient
+//! alors verrouiller deux fichiers différents. La version native prend le même fichier.
+//!
+//! **Pas de libération sous les pieds d'une action.** [`ensure`] et [`pin`] rendent un [`Pin`] :
+//! tant qu'il vit, le bail n'est pas rendu. La libération ([`release_closed`]) vérifie les
+//! `Pin` et l'activité (graphes, file d'intégration) puis libère sous un même verrou du
+//! registre. Une action démarre donc son fil et l'enregistre avant de lâcher son `Pin`. Le noyau le libère si l'instance plante. Le fichier contient
 //! `{"pid":…,"app":"…"}` pour afficher qui le tient : ce contenu peut dater d'un ancien détenteur,
 //! seul le verrou fait foi. Le fichier n'est jamais supprimé (deux instances pourraient alors
 //! verrouiller deux fichiers différents).
 //!
 //! Une instance sans le bail ouvre le projet normalement, mais son orchestrateur est en lecture
-//! seule : voir [`ensure`] et [`hold`]. Elle reprend le bail dès qu'il se libère, à la prochaine
+//! seule : voir [`ensure`] et [`pin`]. Elle reprend le bail dès qu'il se libère, à la prochaine
 //! action d'orchestration ou par la surveillance périodique ([`watch`]).
 
 use std::collections::{HashMap, HashSet};
@@ -196,6 +209,8 @@ fn unlock(file: &File) -> io::Result<()> {
 #[derive(Default)]
 struct Registry {
     held: HashMap<PathBuf, Lease>,
+    /// Actions en cours par projet (nombre de [`Pin`] vivants) : leur bail n'est pas rendu.
+    pins: HashMap<PathBuf, usize>,
     /// Projets dont le bail a été refusé : le prendre ensuite est une reprise.
     refused: HashSet<PathBuf>,
 }
@@ -210,23 +225,55 @@ fn key(root: &Path) -> PathBuf {
     root.canonical().unwrap_or_else(|_| root.to_path_buf())
 }
 
-/// Tient ou prend le bail du projet. `Err` : une autre instance le tient.
+/// Retient le bail d'un projet le temps d'une action : il n'est pas rendu tant que ce garde vit.
+#[derive(Debug)]
+#[must_use = "le bail n'est retenu que tant que le garde vit : `let _lease = …`"]
+pub struct Pin(Option<PathBuf>);
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        let Some(key) = self.0.take() else { return };
+        let mut reg = registry();
+        if let Some(n) = reg.pins.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                reg.pins.remove(&key);
+            }
+        }
+    }
+}
+
+impl Registry {
+    fn pin(&mut self, key: PathBuf) -> Pin {
+        *self.pins.entry(key.clone()).or_default() += 1;
+        Pin(Some(key))
+    }
+}
+
+/// Retient et, au besoin, prend le bail du projet. `Err` : une autre instance le tient.
+///
+/// `create` : acte d'orchestration, `.ideuh/` est créé s'il manque. Sinon (ouverture,
+/// surveillance, lecture), un projet sans `.ideuh/` reste intact : personne ne peut y tenir de
+/// bail, il n'y a rien à disputer.
 ///
 /// À la reprise d'un bail d'abord refusé, les graphes laissés « en cours » par l'ancien
 /// détenteur sont remis en pause avant que quiconque n'agisse (le verrou du registre est tenu).
-fn take(root: &Path) -> std::result::Result<(), Holder> {
+fn take(root: &Path, create: bool) -> std::result::Result<Pin, Holder> {
     // Projet disparu : rien à protéger, et le dossier ne doit pas être recréé.
     if !root.is_dir() {
-        return Ok(());
+        return Ok(Pin(None));
     }
     let key = key(root);
     let mut reg = registry();
     if reg.held.contains_key(&key) {
         // Le dossier `.ideuh` a pu être supprimé puis recréé : l'ancien verrou ne protège plus.
         if lease_file(&key).exists() {
-            return Ok(());
+            return Ok(reg.pin(key));
         }
         reg.held.remove(&key);
+    }
+    if !create && !key.join(crate::tasks::STATE_DIR).is_dir() {
+        return Ok(reg.pin(key));
     }
     match Lease::try_acquire(&key, APP_NAME) {
         Ok(Acquired::Mine(lease)) => {
@@ -236,7 +283,7 @@ fn take(root: &Path) -> std::result::Result<(), Holder> {
             {
                 eprintln!("[ideuh] reprise de {} : {e}", root.display());
             }
-            Ok(())
+            Ok(reg.pin(key))
         }
         Ok(Acquired::Held(holder)) => {
             reg.refused.insert(key);
@@ -246,48 +293,54 @@ fn take(root: &Path) -> std::result::Result<(), Holder> {
         // autre instance, le projet reste pilotable comme avant le bail.
         Err(e) => {
             eprintln!("[ideuh] bail de {} indisponible : {e}", root.display());
-            Ok(())
+            Ok(reg.pin(key))
         }
     }
 }
 
-/// Cette instance pilote-t-elle le projet ? Prend le bail s'il est libre.
-pub fn hold(root: &Path) -> bool {
-    take(root).is_ok()
+/// Retient le bail sans rien créer dans le projet (ménage, reprise, lectures qui écrivent).
+/// `None` : une autre instance pilote le projet.
+pub fn pin(root: &Path) -> Option<Pin> {
+    take(root, false).ok()
 }
 
-/// Détenteur d'un projet que cette instance ne pilote pas (`None` : elle le pilote).
+/// Détenteur d'un projet que cette instance ne pilote pas (`None` : elle le pilote, ou personne).
+/// Prend le bail s'il est libre et que `.ideuh/` existe.
 pub fn other(root: &Path) -> Option<Holder> {
-    take(root).err()
+    take(root, false).err()
 }
 
-/// Refuse une action d'orchestration sur un projet piloté par une autre instance.
-pub fn ensure(root: &Path) -> Result<()> {
-    take(root).map_err(|h| Error::msg(h.refusal()))
-}
-
-fn release(key: &Path) {
-    let mut reg = registry();
-    reg.held.remove(key);
-    reg.refused.remove(key);
+/// Acte d'orchestration : refusé sur un projet piloté par une autre instance, sinon le bail est
+/// pris et retenu tant que le [`Pin`] vit.
+pub fn ensure(root: &Path) -> Result<Pin> {
+    take(root, true).map_err(|h| Error::msg(h.refusal()))
 }
 
 /// Rend les baux des projets qui ne sont plus ouverts et où plus rien ne tourne.
 pub fn release_closed(open: &[PathBuf]) {
+    release_idle(open, |root| {
+        crate::scheduler::has_activity(root) || crate::integration::is_processing(root)
+    });
+}
+
+/// [`release_closed`] avec le contrôle d'activité donné (les tests s'y intercalent). Contrôle et
+/// libération se font sous le verrou du registre : aucune prise de bail entre les deux. `busy` ne
+/// doit donc pas rappeler ce module.
+fn release_idle(open: &[PathBuf], busy: impl Fn(&Path) -> bool) {
     let open: HashSet<PathBuf> = open.iter().map(|r| key(r)).collect();
-    let closed: Vec<PathBuf> = {
-        let reg = registry();
-        reg.held
-            .keys()
-            .chain(reg.refused.iter())
-            .filter(|k| !open.contains(*k))
-            .cloned()
-            .collect()
-    };
+    let mut reg = registry();
+    let closed: Vec<PathBuf> = reg
+        .held
+        .keys()
+        .chain(reg.refused.iter())
+        .filter(|k| !open.contains(*k))
+        .cloned()
+        .collect();
     for root in closed {
         // Onglet fermé : ses graphes continuent, le bail reste tant qu'ils travaillent.
-        if !crate::scheduler::has_activity(&root) && !crate::integration::is_processing(&root) {
-            release(&root);
+        if !reg.pins.contains_key(&root) && !busy(&root) {
+            reg.held.remove(&root);
+            reg.refused.remove(&root);
         }
     }
 }
@@ -332,7 +385,20 @@ pub(crate) mod tests {
 
     /// Rend le bail que cette instance a pris pour préparer un test.
     pub(crate) fn forget(root: &Path) {
-        release(&key(root));
+        let key = key(root);
+        let mut reg = registry();
+        reg.held.remove(&key);
+        reg.refused.remove(&key);
+    }
+
+    /// Libère `root` seul comme s'il était fermé : les autres tests gardent leurs baux.
+    fn close(root: &Path, busy: impl Fn() -> bool) {
+        let root = key(root);
+        release_idle(&[], |r| r != root || busy());
+    }
+
+    fn held_by_me(root: &Path) -> bool {
+        matches!(Lease::try_acquire(root, "ideuh-native").unwrap(), Acquired::Held(_))
     }
 
     /// Une autre « instance » : un second descripteur verrouillé, comme un autre processus.
@@ -352,7 +418,7 @@ pub(crate) mod tests {
         };
         assert_eq!(holder.pid, std::process::id());
         assert_eq!(holder.app, "ideuh-native");
-        assert!(!hold(&root));
+        assert!(pin(&root).is_none());
         let message = ensure(&root).unwrap_err().to_string();
         assert!(
             message.contains("autre instance") && message.contains("PID"),
@@ -360,7 +426,7 @@ pub(crate) mod tests {
         );
         // Fermeture ou plantage : le noyau libère le verrou, le contenu du fichier reste.
         drop(first);
-        assert!(hold(&root));
+        assert!(pin(&root).is_some());
         assert_eq!(other(&root), None);
         assert_eq!(holder_written(&root).unwrap().app, APP_NAME);
         assert!(matches!(
@@ -376,8 +442,86 @@ pub(crate) mod tests {
     #[test]
     fn missing_project_is_not_recreated() {
         let root = temp().join("disparu");
-        assert!(hold(&root));
+        assert!(pin(&root).is_some());
+        let _lease = ensure(&root).unwrap();
         assert!(!root.exists());
         crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Un projet sans `.ideuh` reste intact tant que rien n'est orchestré ; le premier acte crée
+    /// le dossier et le bail, qui exclut alors l'autre instance.
+    #[test]
+    fn lease_is_created_by_the_first_orchestration_only() {
+        let root = temp();
+        assert!(pin(&root).is_some());
+        assert_eq!(other(&root), None);
+        assert!(!root.join(".ideuh").exists());
+        let lease = ensure(&root).unwrap();
+        assert!(held_by_me(&root));
+        drop(lease);
+        forget(&root);
+        // Premier acte de l'autre instance : vu sans avoir rien créé ici.
+        std::fs::remove_dir_all(root.join(".ideuh")).unwrap();
+        assert_eq!(other(&root), None);
+        let theirs = other_instance(&root);
+        assert_eq!(other(&root).unwrap().app, "ideuh-native");
+        assert!(ensure(&root).is_err());
+        drop(theirs);
+        forget(&root);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Fenêtre entre la prise du bail et le démarrage du graphe : le projet est fermé avant que
+    /// l'activité soit enregistrée. Le `Pin` retient le bail.
+    #[test]
+    fn pinned_lease_is_not_released() {
+        let root = temp();
+        let lease = ensure(&root).unwrap();
+        close(&root, || false);
+        assert!(held_by_me(&root), "bail rendu pendant une action");
+        drop(lease);
+        close(&root, || false);
+        drop(other_instance(&root));
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Un graphe démarre entre le contrôle d'activité et la libération : il attend la fin de la
+    /// libération puis reprend le bail, il ne tourne jamais sans.
+    #[test]
+    fn graph_starting_during_release_keeps_the_lease() {
+        use std::sync::mpsc;
+        let root = key(&temp());
+        drop(ensure(&root).unwrap());
+        let (started, has_started) = mpsc::channel();
+        let graph = std::cell::RefCell::new(None);
+        close(&root, || {
+            let (r, started) = (root.clone(), started.clone());
+            let (hold_tx, hold_rx) = mpsc::channel::<()>();
+            *graph.borrow_mut() = Some((
+                std::thread::spawn(move || {
+                    let lease = ensure(&r).unwrap();
+                    let running = crate::scheduler::test_running(&r);
+                    drop(lease);
+                    started.send(()).unwrap();
+                    let _ = hold_rx.recv();
+                    drop(running);
+                }),
+                hold_tx,
+            ));
+            // Le graphe ne peut pas démarrer tant que la libération n'est pas finie.
+            assert!(has_started.recv_timeout(Duration::from_millis(200)).is_err());
+            false
+        });
+        has_started.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(crate::scheduler::has_activity(&root));
+        assert!(held_by_me(&root), "graphe en cours sans bail");
+        // Projet toujours fermé : le graphe en cours garde le bail.
+        close(&root, || crate::scheduler::has_activity(&root));
+        assert!(held_by_me(&root));
+        let (thread, hold_tx) = graph.into_inner().unwrap();
+        drop(hold_tx);
+        thread.join().unwrap();
+        forget(&root);
+        crate::test_util::remove_dir(root);
     }
 }
