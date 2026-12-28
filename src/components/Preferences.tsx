@@ -12,6 +12,7 @@ import {
 } from "../lib/settings";
 import { api, CLAUDE_MODELS } from "../lib/api";
 import { refusedAssistants } from "../lib/assistants";
+import { isWindows } from "../lib/platform";
 import {
   DEFAULT_HANDOFF_TIMEOUT_MIN,
   HANDOFF_TIMEOUT_MAX,
@@ -959,8 +960,14 @@ function PreferencesDialog() {
                 <input
                   type="checkbox"
                   checked={draft.tasks.sharedBuildDir}
+                  disabled={isWindows}
                   onChange={(e) => setDraft("tasks", "sharedBuildDir", e.currentTarget.checked)}
                 />
+                <Show when={draft.tasks.sharedBuildDir}>
+                  <span class="pref-hint keys-clash">
+                    {t(isWindows ? "prefs.tasks.sharedBuildDirWindows" : "prefs.tasks.sharedBuildDirWarning")}
+                  </span>
+                </Show>
               </Row>
               <Row label={t("prefs.tasks.buildDirMaxGb")} hint={t("prefs.tasks.buildDirMaxGbHint")}>
                 <input
@@ -970,6 +977,31 @@ function PreferencesDialog() {
                   value={draft.tasks.buildDirMaxGb}
                   disabled={!draft.tasks.sharedBuildDir}
                   onInput={(e) => setDraft("tasks", "buildDirMaxGb", num(e.currentTarget.value, 20))}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.slimRustProfile")} hint={t("prefs.tasks.slimRustProfileHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.slimRustProfile}
+                  onChange={(e) => setDraft("tasks", "slimRustProfile", e.currentTarget.checked)}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.cargoBuildJobs")} hint={t("prefs.tasks.cargoBuildJobsHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  max="256"
+                  value={draft.tasks.cargoBuildJobs}
+                  onInput={(e) => setDraft("tasks", "cargoBuildJobs", num(e.currentTarget.value, 0))}
+                />
+              </Row>
+              <Row label={t("prefs.tasks.rustBuilds")} hint={t("prefs.tasks.rustBuildsHint")}>
+                <input
+                  type="number"
+                  min="0"
+                  max="64"
+                  value={draft.tasks.rustBuilds}
+                  onInput={(e) => setDraft("tasks", "rustBuilds", num(e.currentTarget.value, 2))}
                 />
               </Row>
               <Row label={t("prefs.tasks.loopThreshold")} hint={t("prefs.tasks.loopThresholdHint")}>
@@ -986,12 +1018,19 @@ function PreferencesDialog() {
                   type="text"
                   class="mono"
                   value={draft.tasks.memoryMax}
-                  placeholder={t("prefs.tasks.memoryMaxNone")}
+                  placeholder={t("prefs.tasks.memoryMaxAuto")}
                   onInput={(e) => setDraft("tasks", "memoryMax", e.currentTarget.value.trim())}
                 />
                 <Show when={!validMemoryMax(draft.tasks.memoryMax)}>
                   <span class="pref-hint keys-clash">{t("prefs.tasks.memoryMaxInvalid")}</span>
                 </Show>
+              </Row>
+              <Row label={t("prefs.tasks.memorySwap")} hint={t("prefs.tasks.memorySwapHint")}>
+                <input
+                  type="checkbox"
+                  checked={draft.tasks.memorySwap}
+                  onChange={(e) => setDraft("tasks", "memorySwap", e.currentTarget.checked)}
+                />
               </Row>
               <Show when={state.project}>
                 <div class="pref-block">

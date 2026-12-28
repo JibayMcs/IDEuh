@@ -10,6 +10,7 @@ use super::stall::{self, Stall};
 use super::*;
 use crate::assistants::{AssistantRegistry, Chat, ChatEntry, LogEntry, TurnEvent};
 use crate::gates::Gate;
+use crate::platform::Oom;
 use crate::platform::Slash;
 use crate::settings::ReviewMode;
 use crate::tasks::{NewTask, TaskInfo, find, info, repo_paths};
@@ -464,6 +465,16 @@ fn sandbox_transient(line: &str) -> bool {
     line.contains("Can't get type of source") || line.contains("No such file or directory")
 }
 
+/// Le tour a-t-il échoué faute de mémoire ? Un tour réussi malgré tout ne compte pas ; un seul
+/// processus tué (l'agent a pu continuer) n'explique que l'absence de résultat.
+fn out_of_memory(oom: Oom, result: &Option<(bool, String)>, exited_ok: bool) -> bool {
+    match oom {
+        Oom::No => false,
+        Oom::Process => result.is_none(),
+        Oom::Scope => !(exited_ok && matches!(result, Some((false, _)))),
+    }
+}
+
 fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: TurnKind) -> Result<String> {
     ctx.wait_running()?;
     let graph = ctx.graph()?;
@@ -477,17 +488,23 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         prompt,
         &system_extra(&graph, &ctx.settings.tasks),
     )?;
-    // Groupe propre (setsid) : il sera tué d'un coup. Le scope mémoire enveloppe la commande,
-    // et le groupe s'applique à systemd-run comme à la commande.
+    // Groupe propre (setsid) : il sera tué d'un coup. Le scope enveloppe la commande, et le groupe
+    // s'applique à systemd-run comme à la commande.
     crate::platform::new_group(&mut cmd);
-    let (mut child, limit_warning) = crate::platform::spawn_limited(&mut cmd, &ctx.settings.tasks.memory_max, |c| {
+    let limit = crate::platform::AgentLimit::of(&ctx.settings.tasks);
+    let crate::platform::AgentChild {
+        mut child,
+        scope,
+        warning: limit_warning,
+    } = crate::platform::spawn_agent(crate::platform::SYSTEMD_RUN, &mut cmd, &limit, &row.title, |c| {
         // Mêmes tubes que ceux posés par `Assistant::headless_command`.
         c.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
     })
     .map_err(|e| Error::msg(format!("{} : lancement impossible ({e})", row.executor)))?;
-    // Repli sans limite mémoire : signalé au premier tour du nœud seulement, pas à chaque tour.
+    let scope = scope.map(Arc::new);
+    // Repli sans scope ni limite mémoire : signalé au premier tour du nœud seulement, pas à chaque tour.
     if let Some(warning) = limit_warning
         && ctx.runner.limit_warned.lock().unwrap().insert(node.to_string())
     {
@@ -524,11 +541,11 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     .task(task_id);
     let turn_id = crate::turns::begin(&db, kind, &turn)?;
 
-    // Veille : annulation du graphe ou délai dépassé.
+    // Veille : annulation du graphe, délai dépassé, processus tués faute de mémoire.
     let done = Arc::new(AtomicBool::new(false));
     let killed = Arc::new(AtomicU32::new(0));
     {
-        let (done, killed, runner) = (done.clone(), killed.clone(), ctx.runner.clone());
+        let (done, killed, runner, scope) = (done.clone(), killed.clone(), ctx.runner.clone(), scope.clone());
         std::thread::spawn(move || {
             let start = Instant::now();
             while !done.load(Ordering::SeqCst) {
@@ -536,7 +553,14 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
                 if runner.cancelled.load(Ordering::SeqCst) || timeout {
                     killed.store(if timeout { 2 } else { 1 }, Ordering::SeqCst);
                     crate::platform::terminate(pid);
+                    // Un processus détaché garderait la sortie de l'agent ouverte.
+                    if let Some(scope) = &scope {
+                        scope.stop(crate::platform::DEFAULT_KILL_GRACE);
+                    }
                     return;
+                }
+                if let Some(scope) = &scope {
+                    scope.watch(pid);
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
@@ -606,6 +630,11 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     // ne survit pas à son tour.
     crate::platform::kill(pid);
     done.store(true, Ordering::SeqCst);
+    // Verdict lu avant l'arrêt du scope, qui l'efface.
+    let oom = scope.as_ref().map_or(Oom::No, |s| s.oom());
+    if let Some(scope) = scope {
+        scope.stop(crate::platform::DEFAULT_KILL_GRACE);
+    }
     // Annulation ou fermeture d'IDEuh qui a tué l'agent avant que la veille ne le note : le
     // tour est interrompu, pas en erreur (sinon le nœud resterait bloqué à la reprise).
     if ctx.runner.cancelled.load(Ordering::SeqCst) {
@@ -631,6 +660,9 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
         1 => return Err(Error::msg("annulé")),
         2 => return Err(Error::msg("tour de l'agent trop long : arrêté")),
         _ => {}
+    }
+    if out_of_memory(oom, &result, status.success()) {
+        return Err(Error::msg(format!("Agent {}", limit.killed_message())));
     }
     if let Some(line) = sandbox_error.as_deref().filter(|l| sandbox_transient(l)) {
         return Err(Error::msg(format!("{SANDBOX_TRANSIENT}{line}")));
@@ -787,6 +819,18 @@ mod tests {
         assert!(!sandbox_transient(
             "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
         ));
+    }
+
+    #[test]
+    fn only_a_failed_turn_is_out_of_memory() {
+        let (ok, failed) = (Some((false, "fini".to_string())), Some((true, "API".to_string())));
+        assert!(out_of_memory(Oom::Scope, &None, false));
+        assert!(out_of_memory(Oom::Scope, &ok, false));
+        assert!(out_of_memory(Oom::Scope, &failed, true));
+        assert!(!out_of_memory(Oom::Scope, &ok, true));
+        assert!(out_of_memory(Oom::Process, &None, false));
+        assert!(!out_of_memory(Oom::Process, &failed, false));
+        assert!(!out_of_memory(Oom::No, &None, false));
     }
 
     #[test]

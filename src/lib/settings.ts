@@ -96,7 +96,15 @@ export interface Settings {
     buildDirMaxGb: number;
     /** Chemin de Codex CLI (agents sous Codex ou modèle local) ; vide = détection. */
     codexBinary: string;
+    /** Projets Cargo : compilations sans débogage ni incrémental, pour les agents et les gates. */
+    slimRustProfile: boolean;
+    /** `CARGO_BUILD_JOBS` des agents et des gates (0 = automatique). */
+    cargoBuildJobs: number;
+    /** Gates Rust qui compilent en même temps sur la machine (0 = sans limite). */
+    rustBuilds: number;
+    /** Limite par nœud ; vide = automatique pour les agents, « none » = aucune. */
     memoryMax: string;
+    memorySwap: boolean;
     /** Tours sans changement du worktree et à réponse identique avant de bloquer le nœud (0 = jamais). */
     loopThreshold: number;
   };
@@ -124,12 +132,13 @@ export const claudeOptions = (bypass = settings.security.bypassPermissions) => [
 ];
 
 /**
- * Limite de mémoire au format de systemd (miroir de `platform::memory_max_valid`) : vide, un
- * nombre suivi de K, M, G ou T, ou un pourcentage de la mémoire (au plus 100 %).
+ * Limite de mémoire au format de systemd (miroir de `platform::memory_max_valid`) : vide
+ * (automatique), « none » (aucune), un nombre suivi de K, M, G ou T, ou un pourcentage de la
+ * mémoire (au plus 100 %).
  */
 export function validMemoryMax(value: string): boolean {
   const v = value.trim();
-  if (v === "") return true;
+  if (v === "" || v === "none") return true;
   const percent = /^(\d+(?:\.\d+)?)%$/.exec(v);
   if (percent) return parseFloat(percent[1]) <= 100;
   return /^\d+(?:\.\d+)?[KMGT]$/.test(v);
@@ -200,10 +209,14 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     autonomy: "auto",
     review: "advisory",
     reviewModel: "sonnet",
-    sharedBuildDir: true,
+    sharedBuildDir: false,
     buildDirMaxGb: 20,
     codexBinary: "",
+    slimRustProfile: true,
+    cargoBuildJobs: 0,
+    rustBuilds: 2,
     memoryMax: "",
+    memorySwap: false,
     loopThreshold: 3,
   },
   notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
