@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Canonicalize;
@@ -442,9 +442,8 @@ pub struct RunConfigs {
     pub error: Option<String>,
 }
 
-#[tauri::command]
-pub async fn run_configs(root: String, app: AppHandle) -> Result<RunConfigs> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_configs(core: &Core, root: &str) -> Result<RunConfigs> {
+    let root = guard::check(core, root)?;
     blocking(move || {
         let (saved, error) = match saved(&root) {
             Ok(s) => (s, None),
@@ -459,9 +458,8 @@ pub async fn run_configs(root: String, app: AppHandle) -> Result<RunConfigs> {
     .await
 }
 
-#[tauri::command]
-pub async fn run_configs_save(root: String, configs: Vec<RunConfig>, app: AppHandle) -> Result<()> {
-    let root = guard::check(&app, &root)?;
+pub async fn run_configs_save(core: &Core, root: &str, configs: Vec<RunConfig>) -> Result<()> {
+    let root = guard::check(core, root)?;
     blocking(move || save(&root, &configs)).await
 }
 

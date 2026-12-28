@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use ignore::{WalkBuilder, WalkState};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
@@ -76,9 +76,8 @@ pub struct SearchResult {
 /// Chaque nouvelle recherche invalide la précédente (frappe au clavier).
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[tauri::command]
-pub async fn search_text(root: String, query: SearchQuery, app: AppHandle) -> Result<SearchResult> {
-    let root = guard::check(&app, &root)?;
+pub async fn search_text(core: &Core, root: &str, query: SearchQuery) -> Result<SearchResult> {
+    let root = guard::check(core, root)?;
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     blocking(move || search(&root, &query, generation)).await
 }
@@ -330,16 +329,15 @@ pub fn replace(root: &Path, q: &SearchQuery, files: &[ReplaceFile]) -> Result<Re
     Ok(outcome)
 }
 
-#[tauri::command]
 pub async fn replace_text(
-    root: String,
+    core: &Core,
+    root: &str,
     query: SearchQuery,
     files: Vec<ReplaceFile>,
-    app: AppHandle,
 ) -> Result<ReplaceOutcome> {
-    let root = guard::check(&app, &root)?;
+    let root = guard::check(core, root)?;
     for f in &files {
-        guard::check(&app, &f.path)?;
+        guard::check(core, &f.path)?;
     }
     blocking(move || replace(&root, &query, &files)).await
 }
