@@ -17,10 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
 
-use crate::core::WorkspaceId;
+use crate::core::{Core, StreamSink, WorkspaceId};
 use crate::error::{Error, Result, blocking};
 use crate::framed::read_message;
 use crate::guard;
@@ -119,9 +117,9 @@ impl DapManager {
 /// Relaie les messages lus vers l'interface, puis signale la fin.
 fn pump(
     id: u32,
-    app: AppHandle,
+    core: Core,
     reader: impl Read + Send + 'static,
-    on_event: Channel<DapEvent>,
+    on_event: StreamSink<DapEvent>,
     child: Option<std::process::Child>,
 ) -> Result<()> {
     std::thread::Builder::new().name(format!("dap-{id}")).spawn(move || {
@@ -132,13 +130,13 @@ fn pump(
             }
         }
         let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-        app.state::<DapManager>().sessions.lock().unwrap().remove(&id);
+        core.dap.sessions.lock().unwrap().remove(&id);
         let _ = on_event.send(DapEvent::Exit { code });
     })?;
     Ok(())
 }
 
-fn forward_logs(reader: impl Read + Send + 'static, on_event: Channel<DapEvent>) -> Result<()> {
+fn forward_logs(reader: impl Read + Send + 'static, on_event: StreamSink<DapEvent>) -> Result<()> {
     std::thread::Builder::new().name("dap-log".into()).spawn(move || {
         for line in BufReader::new(reader).lines().map_while(std::result::Result::ok) {
             let _ = on_event.send(DapEvent::Log(line));
@@ -162,37 +160,29 @@ fn connect(port: u16, timeout: Duration) -> Result<TcpStream> {
     }
 }
 
-/// Lance l'adaptateur d'un débogueur et ouvre une session.
-#[tauri::command]
-pub fn dap_start(
-    root: String,
-    adapter: String,
-    on_event: Channel<DapEvent>,
-    app: AppHandle,
-    webview: tauri::Webview,
-    state: State<'_, DapManager>,
+/// Lance l'adaptateur d'un débogueur et ouvre une session, arrêtée avec la vue `owner`.
+pub fn start(
+    core: &Core,
+    root: &str,
+    adapter: &str,
+    on_event: StreamSink<DapEvent>,
+    owner: &WorkspaceId,
 ) -> Result<u32> {
-    let id = start(root, adapter, on_event, app, state.clone())?;
-    state.own(id, &webview.label().into());
+    let id = launch(core, root, adapter, on_event)?;
+    core.dap.own(id, owner);
     Ok(id)
 }
 
-fn start(
-    root: String,
-    adapter: String,
-    on_event: Channel<DapEvent>,
-    app: AppHandle,
-    state: State<'_, DapManager>,
-) -> Result<u32> {
-    let root = guard::check(&app, &root)?;
-    match adapter.as_str() {
+fn launch(core: &Core, root: &str, adapter: &str, on_event: StreamSink<DapEvent>) -> Result<u32> {
+    let root = guard::check(core, root)?;
+    match adapter {
         "codelldb" => {
             let program = toolchain::installed_path("codelldb", toolchain::bin::CODELLDB)?;
             let liblldb = toolchain::installed_path("codelldb", toolchain::bin::LIBLLDB)?;
             let mut cmd = Command::new(program);
             cmd.arg("--liblldb").arg(liblldb);
             crate::process::child_env(&mut cmd);
-            spawn_stdio(cmd, "CodeLLDB", &root, on_event, app, &state)
+            spawn_stdio(cmd, "CodeLLDB", &root, on_event, core)
         }
         "netcoredbg" => {
             let mut cmd = Command::new(toolchain::installed_path("netcoredbg", toolchain::bin::NETCOREDBG)?);
@@ -200,7 +190,7 @@ fn start(
             cmd.arg("--interpreter=vscode")
                 .env("PATH", toolchain::server_path_env(&[]));
             crate::process::child_env(&mut cmd);
-            spawn_stdio(cmd, "netcoredbg", &root, on_event, app, &state)
+            spawn_stdio(cmd, "netcoredbg", &root, on_event, core)
         }
         "js-debug" => {
             let node = toolchain::installed_path("node", toolchain::bin::NODE)?;
@@ -228,13 +218,13 @@ fn start(
                     return Err(e);
                 }
             };
-            let id = state.insert(Session {
+            let id = core.dap.insert(Session {
                 writer: Box::new(stream.try_clone()?),
                 pgid: Some(pgid),
                 port: Some(port),
                 stream: Some(stream.try_clone()?),
             });
-            pump(id, app, stream, on_event, Some(child))?;
+            pump(id, core.clone(), stream, on_event, Some(child))?;
             Ok(id)
         }
         other => Err(Error::msg(format!("débogueur inconnu : {other}"))),
@@ -243,14 +233,7 @@ fn start(
 
 /// Adaptateur dialoguant sur stdin / stdout, dans son propre groupe de processus (le
 /// programme débogué, son enfant, s'arrête avec lui).
-fn spawn_stdio(
-    mut cmd: Command,
-    name: &str,
-    root: &Path,
-    on_event: Channel<DapEvent>,
-    app: AppHandle,
-    state: &DapManager,
-) -> Result<u32> {
+fn spawn_stdio(mut cmd: Command, name: &str, root: &Path, on_event: StreamSink<DapEvent>, core: &Core) -> Result<u32> {
     cmd.current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -261,46 +244,39 @@ fn spawn_stdio(
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     forward_logs(child.stderr.take().unwrap(), on_event.clone())?;
-    let id = state.insert(Session {
+    let id = core.dap.insert(Session {
         writer: Box::new(stdin),
         pgid: Some(child.id() as i32),
         port: None,
         stream: None,
     });
-    pump(id, app, stdout, on_event, Some(child))?;
+    pump(id, core.clone(), stdout, on_event, Some(child))?;
     Ok(id)
 }
 
 /// Session enfant (js-debug `startDebugging`) : nouvelle connexion au serveur du parent.
-#[tauri::command]
-pub fn dap_connect(
-    parent: u32,
-    on_event: Channel<DapEvent>,
-    app: AppHandle,
-    webview: tauri::Webview,
-    state: State<'_, DapManager>,
-) -> Result<u32> {
-    let port = state
+pub fn connect_child(core: &Core, parent: u32, on_event: StreamSink<DapEvent>, owner: &WorkspaceId) -> Result<u32> {
+    let port = core
+        .dap
         .get(parent)?
         .lock()
         .unwrap()
         .port
         .ok_or_else(|| Error::msg("cet adaptateur n'accepte pas de session enfant"))?;
     let stream = connect(port, Duration::from_secs(5))?;
-    let id = state.insert(Session {
+    let id = core.dap.insert(Session {
         writer: Box::new(stream.try_clone()?),
         pgid: None,
         port: Some(port),
         stream: Some(stream.try_clone()?),
     });
-    pump(id, app, stream, on_event, None)?;
-    state.own(id, &webview.label().into());
+    pump(id, core.clone(), stream, on_event, None)?;
+    core.dap.own(id, owner);
     Ok(id)
 }
 
-#[tauri::command]
-pub fn dap_send(id: u32, message: String, state: State<'_, DapManager>) -> Result<()> {
-    let session = state.get(id)?;
+pub fn send(core: &Core, id: u32, message: &str) -> Result<()> {
+    let session = core.dap.get(id)?;
     let mut s = session.lock().unwrap();
     write!(s.writer, "Content-Length: {}\r\n\r\n", message.len())?;
     s.writer.write_all(message.as_bytes())?;
@@ -308,9 +284,8 @@ pub fn dap_send(id: u32, message: String, state: State<'_, DapManager>) -> Resul
     Ok(())
 }
 
-#[tauri::command]
-pub fn dap_stop(id: u32, state: State<'_, DapManager>) -> Result<()> {
-    if let Some(s) = state.sessions.lock().unwrap().remove(&id) {
+pub fn stop(core: &Core, id: u32) {
+    if let Some(s) = core.dap.sessions.lock().unwrap().remove(&id) {
         let s = s.lock().unwrap();
         if let Some(stream) = &s.stream {
             let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -319,7 +294,6 @@ pub fn dap_stop(id: u32, state: State<'_, DapManager>) -> Result<()> {
             kill_group(pgid);
         }
     }
-    Ok(())
 }
 
 /// Node géré par IDEuh, pour les programmes JavaScript débogués : son dossier `bin`, et
@@ -331,7 +305,6 @@ pub struct NodeEnv {
     pub path: String,
 }
 
-#[tauri::command]
 pub fn debug_node_env() -> Result<NodeEnv> {
     let bin = toolchain::installed_path("node", toolchain::bin::NODE_DIR)?;
     let path = toolchain::server_path_env(std::slice::from_ref(&bin));
@@ -357,10 +330,9 @@ fn cargo_executables(output: &str) -> Vec<PathBuf> {
 }
 
 /// Compile pour le débogage et renvoie l'exécutable (le dernier produit).
-#[tauri::command]
-pub async fn debug_cargo_build(root: String, cwd: String, args: Vec<String>, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
-    let cwd = guard::check(&app, root.join(&cwd))?;
+pub async fn debug_cargo_build(core: &Core, root: &str, cwd: &str, args: Vec<String>) -> Result<String> {
+    let root = guard::check(core, root)?;
+    let cwd = guard::check(core, root.join(cwd))?;
     if args.first().is_some_and(|a| a.starts_with('-')) {
         return Err(Error::msg("commande cargo invalide"));
     }
@@ -409,15 +381,9 @@ pub struct DotnetOutput {
 }
 
 /// Compile avec `dotnet build <args>` avant le débogage ; renvoie les assemblages produits.
-#[tauri::command]
-pub async fn debug_dotnet_build(
-    root: String,
-    cwd: String,
-    args: Vec<String>,
-    app: AppHandle,
-) -> Result<Vec<DotnetOutput>> {
-    let root = guard::check(&app, &root)?;
-    let cwd = guard::check(&app, root.join(&cwd))?;
+pub async fn debug_dotnet_build(core: &Core, root: &str, cwd: &str, args: Vec<String>) -> Result<Vec<DotnetOutput>> {
+    let root = guard::check(core, root)?;
+    let cwd = guard::check(core, root.join(cwd))?;
     if args.first().map(String::as_str) != Some("build") {
         return Err(Error::msg("commande dotnet invalide"));
     }
@@ -450,15 +416,14 @@ pub async fn debug_dotnet_build(
 /// Chemin absolu d'un programme à lancer sous le débogueur (`godot`…) : relatif au dossier
 /// de la configuration, ou cherché dans le PATH et les dossiers d'outils de l'utilisateur
 /// (un alias du shell n'existe pas hors du terminal).
-#[tauri::command]
-pub fn debug_find_program(root: String, cwd: String, name: String, app: AppHandle) -> Result<String> {
-    let root = guard::check(&app, &root)?;
+pub fn debug_find_program(core: &Core, root: &str, cwd: &str, name: &str) -> Result<String> {
+    let root = guard::check(core, root)?;
     let found = if name.contains('/') {
-        guard::check(&app, root.join(&cwd).join(&name))
+        guard::check(core, root.join(cwd).join(name))
             .ok()
             .filter(|p| p.is_file())
     } else {
-        toolchain::find_system(&name)
+        toolchain::find_system(name)
     };
     found
         .map(|p| p.slash())
@@ -467,7 +432,6 @@ pub fn debug_find_program(root: String, cwd: String, name: String, app: AppHandl
 
 /// Fichiers sources de la pile d'appels présents sur le disque (ceux d'une bibliothèque
 /// compilée ailleurs, comme le glue C# de Godot, n'y sont pas).
-#[tauri::command]
 pub fn debug_paths_exist(paths: Vec<String>) -> Vec<bool> {
     paths.iter().map(|p| Path::new(p).is_file()).collect()
 }

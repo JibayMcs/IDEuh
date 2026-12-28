@@ -6,12 +6,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
 
 use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
 use crate::platform::Slash;
-use crate::settings::SettingsState;
 
 const MANIFEST: &str = "plugin.json";
 /// Taille maximale du script d'une extension.
@@ -170,21 +168,6 @@ pub fn code(dir: &Path, id: &str) -> Result<String> {
     Ok(std::fs::read_to_string(main)?)
 }
 
-#[tauri::command]
-pub fn plugins_list(settings: State<'_, SettingsState>) -> Result<Vec<PluginInfo>> {
-    Ok(list(&plugins_dir()?, &settings.get().plugins.disabled))
-}
-
-#[tauri::command]
-pub fn plugin_code(id: String) -> Result<String> {
-    code(&plugins_dir()?, &id)
-}
-
-#[tauri::command]
-pub fn plugins_location() -> Result<String> {
-    Ok(plugins_dir()?.slash())
-}
-
 const SAMPLE_MANIFEST: &str = r#"{
   "name": "Exemple",
   "version": "1.0.0",
@@ -223,8 +206,7 @@ ideuh.events.on("fileSaved", (path) => {
 "#;
 
 /// Crée l'extension d'exemple (si elle n'existe pas) et renvoie son identifiant.
-#[tauri::command]
-pub fn plugin_create_sample() -> Result<String> {
+pub fn create_sample() -> Result<String> {
     let dir = plugins_dir()?.join("exemple");
     if !dir.exists() {
         std::fs::create_dir_all(&dir)?;

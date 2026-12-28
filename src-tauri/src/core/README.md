@@ -82,9 +82,9 @@ note les appels à `Host` et `Views` et les événements émis.
 
 ## Particularités
 
-- `updater::UpdateState` garde un objet du plugin de mise à jour de Tauri : il ne peut pas être dans
-  `Core` et reste confié à Tauri. Seuls `UpdateInfo` et `UpdateProgress` sont au cœur ; la mise à
-  jour est à déplacer du côté de l'adaptateur.
+- Mises à jour : `updater.rs` cherche, télécharge et vérifie la signature sans Tauri. Son état
+  (`UpdateState`) reste hors de `Core`, confié à Tauri ; l'installation est faite par le plugin
+  dans `commands/updater.rs`.
 - `browser.rs` manipule des vues web : c'est une implémentation de `Views`, dont le cœur ne voit que
   les méthodes sur les pages. Seuls ses propriétaires (`core.web_pages`) sont dans `Core`. Il reste
   une exception de `tauri_exceptions.txt`, avec ses commandes : la fonction « Page web » est

@@ -18,9 +18,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sha2::Digest;
-use tauri::State;
-use tauri::ipc::Channel;
 
+use crate::core::{Core, StreamSink};
 use crate::error::{Error, Result, blocking};
 use crate::platform::Slash;
 
@@ -466,7 +465,6 @@ pub struct DebuggerStatus {
     pub download: u64,
 }
 
-#[tauri::command]
 pub fn debugger_status() -> Vec<DebuggerStatus> {
     DEBUGGERS
         .iter()
@@ -494,13 +492,8 @@ pub fn debugger_status() -> Vec<DebuggerStatus> {
 }
 
 /// Installe les composants manquants d'un débogueur.
-#[tauri::command]
-pub async fn debugger_install(
-    id: String,
-    on_event: Channel<InstallEvent>,
-    installing: State<'_, Installing>,
-) -> Result<()> {
-    install_components(debugger(&id)?.components, on_event, &installing).await
+pub async fn debugger_install(core: &Core, id: &str, on_event: StreamSink<InstallEvent>) -> Result<()> {
+    install_components(debugger(id)?.components, on_event, &core.installing).await
 }
 
 fn component(id: &str) -> Result<&'static Component> {
@@ -786,25 +779,19 @@ pub fn language_status(l: &Language, use_system: bool) -> LanguageStatus {
     }
 }
 
-#[tauri::command]
-pub fn toolchain_status(settings: State<'_, crate::settings::SettingsState>) -> Result<Vec<LanguageStatus>> {
-    let s = settings.get();
-    Ok(LANGUAGES
+pub fn toolchain_status(core: &Core) -> Vec<LanguageStatus> {
+    let s = core.settings.get();
+    LANGUAGES
         .iter()
         .map(|l| language_status(l, s.lsp.get(l.id).is_some_and(|c| c.use_system)))
-        .collect())
-}
-
-#[tauri::command]
-pub fn toolchain_location() -> Result<String> {
-    Ok(toolchain_dir()?.slash())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
 // Installation
 // ---------------------------------------------------------------------------
 
-/// Réception des événements d'installation (canal Tauri, ou sortie console pour `--install`).
+/// Réception des événements d'installation (flux vers l'interface, ou sortie console pour `--install`).
 type Emit = std::sync::Arc<dyn Fn(InstallEvent) + Send + Sync>;
 
 #[derive(Clone, Serialize)]
@@ -838,19 +825,14 @@ impl Drop for InstallGuard<'_> {
     }
 }
 
-#[tauri::command]
-pub async fn toolchain_install(
-    language: String,
-    on_event: Channel<InstallEvent>,
-    installing: State<'_, Installing>,
-) -> Result<()> {
-    install_components(language_lookup(&language)?.components, on_event, &installing).await
+pub async fn toolchain_install(core: &Core, language: &str, on_event: StreamSink<InstallEvent>) -> Result<()> {
+    install_components(language_lookup(language)?.components, on_event, &core.installing).await
 }
 
 /// Installe, dans l'ordre, ceux des composants qui manquent.
 async fn install_components(
     components: &'static [&'static str],
-    on_event: Channel<InstallEvent>,
+    on_event: StreamSink<InstallEvent>,
     installing: &Installing,
 ) -> Result<()> {
     for id in components {
@@ -1215,9 +1197,8 @@ pub fn install_cli(language: &str) -> i32 {
 }
 
 /// Désinstalle un langage : son serveur, et les runtimes qu'aucun autre langage installé n'utilise.
-#[tauri::command]
-pub fn toolchain_uninstall(language: String) -> Result<()> {
-    let lang = language_lookup(&language)?;
+pub fn toolchain_uninstall(language: &str) -> Result<()> {
+    let lang = language_lookup(language)?;
     let still_needed: HashSet<&str> = LANGUAGES
         .iter()
         .filter(|l| l.id != lang.id)
