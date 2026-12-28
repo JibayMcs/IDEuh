@@ -1,0 +1,170 @@
+{
+  "date": "2026-12-28T20:33:03+0100",
+  "passes": 5,
+  "instant_stable_s": 10,
+  "scenarios": {
+    "repos": {
+      "pic_pss_mio": 173.3,
+      "stable_pss_mio": 173.2,
+      "stable_min_max": [171.2, 173.6],
+      "repartition": {
+        "autres_bibliotheques": 1.9,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 100.6,
+        "binaire": 25.8,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 14.4,
+        "piles": 0.2,
+        "polices": 1.5,
+        "tas_et_anonyme": 28.9
+      },
+      "gpu_mio": [36],
+      "processus": ["proto-diag"]
+    },
+    "editeur": {
+      "pic_pss_mio": 188.8,
+      "stable_pss_mio": 185.5,
+      "stable_min_max": [183.3, 189.9],
+      "repartition": {
+        "autres_bibliotheques": 1.8,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 100.7,
+        "binaire": 23.6,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 14.4,
+        "piles": 0.2,
+        "polices": 1.5,
+        "tas_et_anonyme": 43.4
+      },
+      "gpu_mio": [36],
+      "processus": ["proto-diag"]
+    },
+    "terminal_vide": {
+      "pic_pss_mio": 173.1,
+      "stable_pss_mio": 172.9,
+      "stable_min_max": [170.7, 173.3],
+      "repartition": {
+        "autres_bibliotheques": 2.1,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 101.2,
+        "binaire": 22.6,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.3,
+        "polices": 1.5,
+        "tas_et_anonyme": 30.9
+      },
+      "gpu_mio": [36],
+      "processus": ["proto-diag", "bash"]
+    },
+    "terminal_rempli": {
+      "pic_pss_mio": 212.0,
+      "stable_pss_mio": 187.8,
+      "stable_min_max": [184.0, 212.0],
+      "repartition": {
+        "autres_bibliotheques": 1.5,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 78.0,
+        "binaire": 22.4,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.3,
+        "polices": 1.2,
+        "tas_et_anonyme": 70.1
+      },
+      "gpu_mio": [36],
+      "processus": ["proto-diag", "bash"]
+    },
+    "graphe": {
+      "pic_pss_mio": 399.8,
+      "stable_pss_mio": 394.6,
+      "stable_min_max": [375.6, 401.2],
+      "repartition": {
+        "autres_bibliotheques": 2.0,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 101.4,
+        "binaire": 22.3,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.2,
+        "polices": 1.5,
+        "tas_et_anonyme": 258.5
+      },
+      "gpu_mio": [116],
+      "processus": ["proto-diag"]
+    },
+    "trois_volets": {
+      "pic_pss_mio": 427.1,
+      "stable_pss_mio": 426.2,
+      "stable_min_max": [425.6, 427.7],
+      "repartition": {
+        "autres_bibliotheques": 2.1,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 101.6,
+        "binaire": 25.9,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.3,
+        "polices": 1.5,
+        "tas_et_anonyme": 281.0
+      },
+      "gpu_mio": [96],
+      "processus": ["proto-diag", "bash"]
+    },
+    "graphe_sans_vignettes": {
+      "pic_pss_mio": 171.8,
+      "stable_pss_mio": 171.8,
+      "stable_min_max": [171.6, 172.3],
+      "repartition": {
+        "autres_bibliotheques": 2.1,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 101.3,
+        "binaire": 22.1,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.2,
+        "polices": 1.4,
+        "tas_et_anonyme": 30.8
+      },
+      "gpu_mio": [34],
+      "processus": ["proto-diag"]
+    },
+    "graphe_vignettes_sans_gpu": {
+      "pic_pss_mio": 372.1,
+      "stable_pss_mio": 372.0,
+      "stable_min_max": [371.9, 372.7],
+      "repartition": {
+        "autres_bibliotheques": 2.1,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 101.4,
+        "binaire": 22.4,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.2,
+        "polices": 1.4,
+        "tas_et_anonyme": 230.4
+      },
+      "gpu_mio": [36],
+      "processus": ["proto-diag"]
+    },
+    "graphe_2_arenes": {
+      "pic_pss_mio": 335.0,
+      "stable_pss_mio": 325.8,
+      "stable_min_max": [300.0, 332.4],
+      "repartition": {
+        "autres_bibliotheques": 2.0,
+        "autres_fichiers": 0.0,
+        "bibliotheques_gpu": 101.4,
+        "binaire": 22.5,
+        "memoire_partagee": 0.0,
+        "peripherique_gpu": 13.9,
+        "piles": 0.2,
+        "polices": 1.4,
+        "tas_et_anonyme": 184.4
+      },
+      "gpu_mio": [124],
+      "processus": ["proto-diag"]
+    }
+  },
+  "processus_restants": []
+}

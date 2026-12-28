@@ -22,8 +22,10 @@ fn main() -> ExitCode {
 
     let usage = || {
         eprintln!(
-            "usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}] [{}] [{}] {}",
+            "usage : ideuh-native-proto [{EXIT_AFTER_FIRST_FRAME}] [{}] [{}editeur|terminal|graphe] \
+             [{}] {}",
             shell::LOAD_ALL_PANES,
+            shell::PANE_OPTION,
             graph::BENCH_OPTION,
             terminal::USAGE
         );
@@ -43,7 +45,13 @@ fn main() -> ExitCode {
             exit_after_first_frame = true;
         } else if arg == shell::LOAD_ALL_PANES {
             load_all_panes = true;
-        } else if arg != graph::BENCH_OPTION && !editor::owns_arg(&arg) {
+        } else if arg != graph::BENCH_OPTION
+            && !editor::owns_arg(&arg)
+            && arg
+                .strip_prefix(shell::PANE_OPTION)
+                .and_then(shell::pane_index)
+                .is_none()
+        {
             // Les volets Graphe et Éditeur lisent eux-mêmes leurs options.
             eprintln!("option inconnue : {arg}");
             return usage();

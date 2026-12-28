@@ -12,6 +12,7 @@ mod thumbs;
 
 use std::io::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -135,18 +136,33 @@ impl GraphView {
         self.loading = Loading::Running;
         let started = Instant::now();
         let directory = thumbs::directory();
-        let tasks: Vec<_> = (0..self.thumbs.len())
-            .map(|index| {
-                let directory = directory.clone();
-                cx.background_executor()
-                    .spawn(async move { thumbs::load(&directory, index) })
+        let count = self.thumbs.len();
+        let next = Arc::new(AtomicUsize::new(0));
+        let (sender, results) = smol::channel::unbounded();
+        let workers: Vec<_> = (0..thumbs::WORKERS)
+            .map(|_| {
+                let (directory, next, sender) = (directory.clone(), next.clone(), sender.clone());
+                cx.background_executor().spawn(async move {
+                    let mut loader = thumbs::Loader::default();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        // La réception fermée signifie que la vue a disparu.
+                        if index >= count
+                            || sender
+                                .try_send((index, loader.load(&directory, index)))
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
             })
             .collect();
+        drop(sender);
         cx.spawn(async move |this, cx| {
             let mut refreshed = Instant::now();
             let mut failed = 0;
-            for (index, task) in tasks.into_iter().enumerate() {
-                let result = task.await;
+            while let Ok((index, result)) = results.recv().await {
                 let alive = this.update(cx, |view, cx| {
                     match result {
                         Ok(thumb) => view.thumbs[index] = Some(thumb),
@@ -164,6 +180,13 @@ impl GraphView {
                     return;
                 }
             }
+            // Les tampons des fils sont libérés avant de rendre la mémoire.
+            for worker in workers {
+                worker.await;
+            }
+            cx.background_executor()
+                .spawn(async { thumbs::release_memory() })
+                .await;
             // La vue peut avoir disparu : il n'y a alors plus rien à faire.
             let _ = this.update(cx, |view, cx| {
                 view.loading = Loading::Done;
