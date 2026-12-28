@@ -5,10 +5,9 @@ use std::time::Duration;
 
 use notify::RecursiveMode;
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
 
 use crate::conversations;
-use crate::core::{AsCore, ProjectEvent, WorkspaceId};
+use crate::core::{AsCore, Core, ProjectEvent, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
 use crate::platform::Slash;
@@ -67,49 +66,43 @@ fn prepare(root: &Path) -> Result<()> {
     conversations::init(root)
 }
 
-#[tauri::command]
-pub async fn project_open(
-    path: String,
-    app: AppHandle,
-    webview: tauri::Webview,
-    state: State<'_, ProjectState>,
-) -> Result<ProjectInfo> {
-    let root = PathBuf::from(&path).canonical()?;
+/// Ouvre le projet `path` dans l'onglet `owner`.
+pub async fn project_open(core: &Core, path: &str, owner: WorkspaceId) -> Result<ProjectInfo> {
+    let root = PathBuf::from(path).canonical()?;
     if !root.is_dir() {
         return Err(Error::msg(format!("{} n'est pas un dossier", root.display())));
     }
-    let label = WorkspaceId::new(webview.label());
-    let previous = crate::tabs::root_of(&app, &label);
-    crate::tabs::set_root(&app, &label, &root);
+    let previous = crate::tabs::root_of(core, &owner);
+    crate::tabs::set_root(core, &owner, &root);
     // Projet remplacé dans cet onglet : son index s'arrête s'il n'est ouvert nulle part ailleurs.
     if let Some(old) = previous.filter(|o| o != &root) {
-        crate::index::release(&app, &old);
+        crate::index::release(core, &old);
     }
     // Annoncé aux serveurs MCP lancés à part (Claude dans un autre terminal).
-    crate::mcp::announce(&app, &crate::tabs::roots(&app));
+    crate::mcp::announce(core, &crate::tabs::roots(core));
     // Images, vidéos et sons du projet lus par l'aperçu (protocole asset, lectures partielles
     // pour se déplacer dans une vidéo).
-    if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
+    if let Err(e) = core.host.allow_media(&root) {
         eprintln!("[ideuh] aperçu des médias indisponible : {e}");
     }
     // Bail du projet : tenu par une autre instance, le projet s'ouvre quand même et
     // l'orchestrateur reste en lecture seule (lease.rs). Celui d'un projet remplacé est rendu.
     // Sans `.ideuh/`, il n'est pris qu'au premier acte d'orchestration.
-    crate::lease::release_closed(&crate::tabs::roots(&app));
+    crate::lease::release_closed(&crate::tabs::roots(core));
     let r = root.clone();
     crate::error::blocking(move || prepare(&r)).await?;
     // Sans surveillance, le projet s'ouvre quand même (rafraîchissements manuels).
-    let watchers = [watch_project(&app, &root), watch_claude_sessions(&app, &root)]
+    let watchers = [watch_project(core, &root), watch_claude_sessions(core, &root)]
         .into_iter()
         .filter_map(|w| w.inspect_err(|e| eprintln!("[ideuh] {e}")).ok())
         .collect();
-    state.watchers.lock().unwrap().insert(label, watchers);
+    core.projects.watchers.lock().unwrap().insert(owner, watchers);
     crate::tasks::storage::watching(&root);
-    crate::index::open(&app, &root);
+    crate::index::open(core, &root);
     // Ménage (journaux des agents, dossier de build partagé), sans retarder l'ouverture.
-    let (r, settings) = (root.clone(), app.state::<crate::settings::SettingsState>().get());
+    let (r, settings) = (root.clone(), core.settings.get());
     std::thread::spawn(move || crate::tasks::storage::maintenance(&r, &settings));
-    push_recent(&app, &root)?;
+    push_recent(core, &root)?;
 
     Ok(ProjectInfo {
         name: root.file_name().map(|n| n.slash()).unwrap_or_else(|| root.slash()),
@@ -192,12 +185,12 @@ impl WatchRepos {
     }
 }
 
-fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
-    let app = app.clone();
+fn watch_project(core: &Core, root: &Path) -> Result<Watcher> {
+    let core = core.clone();
     let repo_root = root.to_path_buf();
     let mut repos: Option<WatchRepos> = None;
 
-    let excludes = app.state::<crate::settings::SettingsState>().get().files.watch_exclude;
+    let excludes = core.settings.get().files.watch_exclude;
     watch::watch_tree(
         root,
         Duration::from_millis(250),
@@ -205,7 +198,7 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
         move |changed| {
             let repos = repos.get_or_insert_with(|| WatchRepos::open(&repo_root));
             // Hors dépôt Git, pas de .gitignore : on se rabat sur la liste des réglages.
-            let excludes = app.state::<crate::settings::SettingsState>().get().files.watch_exclude;
+            let excludes = core.settings.get().files.watch_exclude;
 
             let mut git = false;
             let mut tasks = false;
@@ -275,10 +268,10 @@ fn watch_project(app: &AppHandle, root: &Path) -> Result<Watcher> {
                 }
                 paths.push(p.slash());
             }
-            crate::index::files_changed(&app, &repo_root, &paths);
+            crate::index::files_changed(&core, &repo_root, &paths);
             if git || tasks || !paths.is_empty() {
                 crate::tabs::emit_project(
-                    &app,
+                    &core,
                     &repo_root,
                     ProjectEvent::FsChanged(FsChanged { paths, git, tasks }),
                 );
@@ -327,15 +320,15 @@ fn skip_dir(root: &Path, excludes: Vec<String>) -> impl FnMut(&Path) -> bool + S
 
 /// Surveille les transcripts de Claude pour ce projet : les titres (ai-title) arrivent
 /// après le premier prompt, et des sessions peuvent être créées hors de l'IDE.
-fn watch_claude_sessions(app: &AppHandle, root: &Path) -> Result<Watcher> {
+fn watch_claude_sessions(core: &Core, root: &Path) -> Result<Watcher> {
     let dir = conversations::claude_sessions_dir(root).ok_or_else(|| Error::msg("HOME introuvable"))?;
     // Créer le dossier nous-mêmes est sans risque : Claude le créerait de toute façon.
     std::fs::create_dir_all(&dir)?;
-    let app = app.clone();
+    let core = core.clone();
     let root = root.to_path_buf();
     // Délai long : pendant qu'il répond, Claude écrit en continu dans le transcript.
     watch::watch(&dir, RecursiveMode::NonRecursive, Duration::from_secs(2), move |_| {
-        crate::tabs::emit_project(&app, &root, ProjectEvent::ConversationsChanged);
+        crate::tabs::emit_project(&core, &root, ProjectEvent::ConversationsChanged);
     })
 }
 
@@ -371,16 +364,15 @@ pub fn recents(app: &impl AsCore) -> Vec<String> {
         .collect()
 }
 
-#[tauri::command]
-pub fn recent_projects(app: AppHandle) -> Result<Vec<String>> {
-    Ok(load_recents(&app)?
+/// Comme [`recents`], mais une liste illisible est signalée à l'interface.
+pub fn recent_projects(core: &Core) -> Result<Vec<String>> {
+    Ok(load_recents(core)?
         .into_iter()
         .filter(|p| Path::new(p).is_dir())
         .collect())
 }
 
 /// Dossier passé en argument (`ideuh ~/mon-projet`), s'il existe.
-#[tauri::command]
 pub fn startup_project() -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     let cwd = std::env::current_dir().ok()?;
@@ -459,6 +451,51 @@ mod tests {
         crate::gates::load(&root).unwrap();
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
         crate::test_util::remove_dir(root);
+    }
+
+    /// Ouverture complète par le cœur seul, sans interface Tauri.
+    #[test]
+    fn opens_a_project_without_tauri() {
+        use crate::core::{CoreEvent, CoreParts, testing};
+        use crate::settings::{Settings, SettingsState};
+
+        let base = std::env::temp_dir().join(format!("ideuh-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("projet")).unwrap();
+        let (_, recorder) = testing::core_in(&base);
+        // Sans index : il écrirait son instantané dans le cache de l'utilisateur.
+        let mut settings = Settings::default();
+        settings.analysis.index = false;
+        let core = Core::new(CoreParts {
+            paths: crate::core::AppPaths::under(&base),
+            host: recorder.clone(),
+            events: recorder.clone(),
+            settings: SettingsState::new(settings),
+        });
+        let tab = crate::tabs::open_folder(&core, None).unwrap();
+        recorder.take_events();
+
+        let path = base.join("projet").slash();
+        let info = crate::core::executor::block_on(project_open(&core, &path, tab.clone())).unwrap();
+        let root = base.join("projet").canonical().unwrap();
+        assert_eq!(
+            (info.name.as_str(), info.root.as_str()),
+            ("projet", root.slash().as_str())
+        );
+        assert_eq!(crate::tabs::root_of(&core, &tab), Some(root.clone()));
+        assert_eq!(recent_projects(&core).unwrap(), [root.slash()]);
+        assert!(core.projects.watchers.lock().unwrap().contains_key(&tab));
+        assert!(recorder.take_events().iter().any(|e| matches!(
+            e,
+            CoreEvent::Project { event: ProjectEvent::IndexStatus(s), .. } if s.disabled
+        )));
+
+        closed(&core, &tab, Some(&root));
+        assert!(!core.projects.watchers.lock().unwrap().contains_key(&tab));
+        // Le dossier des transcripts créé pour la surveillance est celui de l'utilisateur.
+        if let Some(dir) = conversations::claude_sessions_dir(&root) {
+            let _ = std::fs::remove_dir(dir);
+        }
+        crate::test_util::remove_dir(base);
     }
 
     fn argv(a: &[&str]) -> Vec<String> {

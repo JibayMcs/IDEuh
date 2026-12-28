@@ -7,7 +7,7 @@
 //! réouverture immédiate : seuls les fichiers dont la date ou la taille ont changé sont
 //! réanalysés. Le watcher du projet le tient à jour ensuite.
 
-use crate::core::{AsCore, ProjectEvent};
+use crate::core::{AsCore, Core, ProjectEvent};
 use crate::platform::Slash;
 
 mod languages;
@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
 use tree_sitter_tags::TagsContext;
 
 use crate::error::{Error, Result, blocking};
@@ -241,9 +240,9 @@ impl ProjectIndex {
     }
 
     /// Indexation complète : instantané, puis réanalyse de ce qui a changé depuis.
-    fn build(&self, app: &AppHandle) {
+    fn build(&self, core: &Core) {
         self.indexing.store(true, Ordering::Relaxed);
-        emit_status(app, self);
+        emit_status(core, self);
         let mut known = load_snapshot(&self.root);
         let mut stale = Vec::new();
         let mut present = HashMap::new();
@@ -269,7 +268,7 @@ impl ProjectIndex {
         *self.files.write().unwrap() = present;
         self.total.store(stale.len(), Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
-        emit_status(app, self);
+        emit_status(core, self);
 
         // Par lots, pour que la progression et les résultats arrivent au fil de l'eau.
         let mut last_emit = Instant::now();
@@ -280,7 +279,7 @@ impl ProjectIndex {
             let entries = self.analyse(chunk.to_vec());
             self.files.write().unwrap().extend(entries);
             if last_emit.elapsed() > Duration::from_millis(300) {
-                emit_status(app, self);
+                emit_status(core, self);
                 last_emit = Instant::now();
             }
         }
@@ -288,11 +287,11 @@ impl ProjectIndex {
         if changed {
             self.save();
         }
-        emit_status(app, self);
+        emit_status(core, self);
     }
 
     /// Fichiers modifiés, créés ou supprimés (watcher).
-    fn update(&self, app: &AppHandle, paths: &[PathBuf]) {
+    fn update(&self, core: &Core, paths: &[PathBuf]) {
         let mut stale = Vec::new();
         let mut removed = Vec::new();
         for path in paths {
@@ -335,12 +334,12 @@ impl ProjectIndex {
         if !self.indexing.load(Ordering::Relaxed) && self.last_save.lock().unwrap().elapsed() > SAVE_EVERY {
             self.save();
         }
-        emit_status(app, self);
+        emit_status(core, self);
     }
 }
 
-fn emit_status(app: &AppHandle, index: &ProjectIndex) {
-    crate::tabs::emit_project(app, &index.root, ProjectEvent::IndexStatus(index.status()));
+fn emit_status(core: &Core, index: &ProjectIndex) {
+    crate::tabs::emit_project(core, &index.root, ProjectEvent::IndexStatus(index.status()));
 }
 
 fn disabled_status() -> IndexStatus {
@@ -358,8 +357,8 @@ fn disabled_status() -> IndexStatus {
 
 /// Ouverture d'un projet (ou changement des réglages) : son index remplace le précédent et
 /// se construit en arrière-plan ; rien si l'index est désactivé.
-pub fn open(app: &AppHandle, root: &Path) {
-    let analysis = app.state::<crate::settings::SettingsState>().get().analysis;
+pub fn open(core: &Core, root: &Path) {
+    let analysis = core.settings.get().analysis;
     let index = analysis.index.then(|| {
         Arc::new(ProjectIndex {
             root: root.to_path_buf(),
@@ -374,8 +373,7 @@ pub fn open(app: &AppHandle, root: &Path) {
         })
     });
     let previous = {
-        let state = app.state::<IndexState>();
-        let mut map = state.0.lock().unwrap();
+        let mut map = core.index.0.lock().unwrap();
         match &index {
             Some(i) => map.insert(root.to_path_buf(), i.clone()),
             None => map.remove(root),
@@ -385,13 +383,13 @@ pub fn open(app: &AppHandle, root: &Path) {
         stop(previous);
     }
     let Some(index) = index else {
-        crate::tabs::emit_project(app, root, ProjectEvent::IndexStatus(disabled_status()));
+        crate::tabs::emit_project(core, root, ProjectEvent::IndexStatus(disabled_status()));
         return;
     };
-    let app = app.clone();
+    let core = core.clone();
     let _ = std::thread::Builder::new()
         .name("index".into())
-        .spawn(move || index.build(&app));
+        .spawn(move || index.build(&core));
 }
 
 fn stop(index: Arc<ProjectIndex>) {
@@ -414,18 +412,18 @@ pub fn release(app: &impl AsCore, root: &Path) {
 }
 
 /// Réglages modifiés : les index sont relancés, ou arrêtés, s'il le faut.
-pub fn settings_changed(app: &AppHandle, old: &crate::settings::Settings, new: &crate::settings::Settings) {
+pub fn settings_changed(core: &Core, old: &crate::settings::Settings, new: &crate::settings::Settings) {
     let (a, b) = (&old.analysis, &new.analysis);
     if (a.index, a.index_max_files) != (b.index, b.index_max_files) {
-        for root in crate::tabs::roots(app) {
-            open(app, &root);
+        for root in crate::tabs::roots(core) {
+            open(core, &root);
         }
     }
 }
 
 /// Fichiers changés selon le watcher du projet (hors .git, worktrees et fichiers ignorés).
-pub fn files_changed(app: &AppHandle, root: &Path, paths: &[String]) {
-    let Ok(index) = app.state::<IndexState>().current(root) else {
+pub fn files_changed(core: &Core, root: &Path, paths: &[String]) {
+    let Ok(index) = core.index.current(root) else {
         return;
     };
     let paths: Vec<PathBuf> = paths
@@ -436,8 +434,8 @@ pub fn files_changed(app: &AppHandle, root: &Path, paths: &[String]) {
     if paths.is_empty() {
         return;
     }
-    let app = app.clone();
-    std::thread::spawn(move || index.update(&app, &paths));
+    let core = core.clone();
+    std::thread::spawn(move || index.update(&core, &paths));
 }
 
 /// Instantané à jour en quittant.
@@ -452,7 +450,7 @@ pub fn shutdown(app: &impl AsCore) {
 }
 
 // ---------------------------------------------------------------------------
-// Commandes
+// Demandes de l'interface
 // ---------------------------------------------------------------------------
 
 /// Symbole trouvé, avec son fichier.
@@ -465,26 +463,18 @@ pub struct SymbolHit {
     pub language: String,
 }
 
-#[tauri::command]
-pub fn index_status(root: String, app: AppHandle, state: State<'_, IndexState>) -> Result<IndexStatus> {
-    let root = guard::check(&app, &root)?;
-    if !app.state::<crate::settings::SettingsState>().get().analysis.index {
+pub fn index_status(core: &Core, root: &str) -> Result<IndexStatus> {
+    let root = guard::check(core, root)?;
+    if !core.settings.get().analysis.index {
         return Ok(disabled_status());
     }
-    Ok(state.current(&root)?.status())
+    Ok(core.index.current(&root)?.status())
 }
 
 /// Recherche approximative par nom (`Classe.méthode` filtre aussi le conteneur).
-#[tauri::command]
-pub async fn index_search(
-    root: String,
-    query: String,
-    limit: Option<usize>,
-    app: AppHandle,
-    state: State<'_, IndexState>,
-) -> Result<Vec<SymbolHit>> {
-    let root = guard::check(&app, &root)?;
-    let index = state.current(&root)?;
+pub async fn index_search(core: &Core, root: &str, query: String, limit: Option<usize>) -> Result<Vec<SymbolHit>> {
+    let root = guard::check(core, root)?;
+    let index = core.index.current(&root)?;
     blocking(move || {
         let files = index.files.read().unwrap();
         Ok(search::search(&index.root, &files, &query, limit.unwrap_or(200)))
@@ -493,16 +483,14 @@ pub async fn index_search(
 }
 
 /// Définitions portant exactement ce nom ; celles du langage donné d'abord.
-#[tauri::command]
 pub async fn index_definitions(
-    root: String,
+    core: &Core,
+    root: &str,
     name: String,
     language: Option<String>,
-    app: AppHandle,
-    state: State<'_, IndexState>,
 ) -> Result<Vec<SymbolHit>> {
-    let root = guard::check(&app, &root)?;
-    let index = state.current(&root)?;
+    let root = guard::check(core, root)?;
+    let index = core.index.current(&root)?;
     blocking(move || {
         let files = index.files.read().unwrap();
         Ok(search::definitions(&index.root, &files, &name, language.as_deref()))
@@ -511,7 +499,6 @@ pub async fn index_definitions(
 }
 
 /// Plan d'un texte (onglet ouvert, éventuellement non enregistré), d'après son extension.
-#[tauri::command]
 pub async fn index_outline(path: String, text: String) -> Result<Vec<Symbol>> {
     blocking(move || {
         let Some(lang) = languages::for_path(Path::new(&path)) else {

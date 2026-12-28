@@ -97,7 +97,7 @@ pub fn run() {
         .manage(updater::UpdateState::default())
         .setup(|app| {
             let core = adapter::init(app.handle());
-            settings::start_watch(app.handle());
+            settings::start_watch(&core);
             if let Some(socket) = hooks::start(app.handle()) {
                 core.set_hook_socket(socket);
             }
@@ -173,20 +173,20 @@ pub fn run() {
             dap::debug_dotnet_build,
             dap::debug_find_program,
             dap::debug_paths_exist,
-            // fs
-            fs::read_dir,
-            fs::read_file,
-            fs::write_file,
-            fs::write_file_bytes,
-            fs::export_png,
-            fs::paths_exist,
-            fs::fs_create,
-            fs::fs_rename,
-            fs::fs_move,
-            fs::reveal_path,
-            fs::open_url,
-            fs::fs_trash,
-            fs::list_files,
+            // commands::fs
+            commands::fs::read_dir,
+            commands::fs::read_file,
+            commands::fs::write_file,
+            commands::fs::write_file_bytes,
+            commands::fs::export_png,
+            commands::fs::paths_exist,
+            commands::fs::fs_create,
+            commands::fs::fs_rename,
+            commands::fs::fs_move,
+            commands::fs::reveal_path,
+            commands::fs::open_url,
+            commands::fs::fs_trash,
+            commands::fs::list_files,
             // git
             commands::git::git_status,
             commands::git::git_ignore_path,
@@ -232,11 +232,11 @@ pub fn run() {
             handoff::claude_plugin_info,
             handoff::claude_plugin_reveal,
             handoff::handoff_paths_save,
-            // index
-            index::index_status,
-            index::index_search,
-            index::index_definitions,
-            index::index_outline,
+            // commands::index
+            commands::index::index_status,
+            commands::index::index_search,
+            commands::index::index_definitions,
+            commands::index::index_outline,
             // integration
             integration::task_enqueue,
             integration::task_dequeue,
@@ -285,10 +285,10 @@ pub fn run() {
             plugins::plugin_code,
             plugins::plugins_location,
             plugins::plugin_create_sample,
-            // project
-            project::project_open,
-            project::recent_projects,
-            project::startup_project,
+            // commands::project
+            commands::project::project_open,
+            commands::project::recent_projects,
+            commands::project::startup_project,
             // pty
             pty::pty_spawn,
             pty::pty_write,
@@ -298,17 +298,17 @@ pub fn run() {
             commands::git::repo_list,
             // resources
             resources::orphan_holds,
-            // review
-            review::conversation_files,
-            review::conversation_baseline,
+            // commands::review
+            commands::review::conversation_files,
+            commands::review::conversation_baseline,
             // reviewer
             reviewer::task_review,
             reviewer::task_review_cancel,
             reviewer::task_review_details,
             reviewer::task_review_message,
-            // run
-            run::run_configs,
-            run::run_configs_save,
+            // commands::run
+            commands::run::run_configs,
+            commands::run::run_configs_save,
             // scheduler
             scheduler::graph_run,
             scheduler::graph_pause,
@@ -322,15 +322,15 @@ pub fn run() {
             // scheduler::interact
             scheduler::interact::graph_node_fix,
             scheduler::interact::graph_node_instruct,
-            // search
-            search::search_text,
-            search::replace_text,
-            // settings
-            settings::settings_get,
-            settings::monospace_fonts,
-            settings::settings_save,
-            settings::layout_load,
-            settings::layout_save,
+            // commands::search
+            commands::search::search_text,
+            commands::search::replace_text,
+            // commands::settings
+            commands::settings::settings_get,
+            commands::settings::monospace_fonts,
+            commands::settings::settings_save,
+            commands::settings::layout_load,
+            commands::settings::layout_save,
             // sysmon
             sysmon::system_stats,
             sysmon::perf_dump,
@@ -348,11 +348,11 @@ pub fn run() {
             tasks::task_retry,
             tasks::gates_config,
             tasks::gates_edit,
-            // templates
-            templates::template_list,
-            templates::template_save,
-            templates::template_delete,
-            templates::graph_from_template,
+            // commands::templates
+            commands::templates::template_list,
+            commands::templates::template_save,
+            commands::templates::template_delete,
+            commands::templates::graph_from_template,
             // toolchain
             toolchain::debugger_status,
             toolchain::debugger_install,
