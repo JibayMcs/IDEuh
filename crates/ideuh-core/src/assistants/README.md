@@ -17,9 +17,19 @@ relecteur ne connaissent qu'un `AssistantId` : aucun `match` sur un assistant pr
 
 Propres à un assistant aussi, hors du dossier : `claude_cli.rs` (commandes `claude`, qui porte
 encore l'appel ponctuel commun `Oneshot` et le format de ses réponses), `codex_cli.rs`,
-`codex_sessions.rs` et `handoff.rs` (plugin de passation de Claude Code). Les fichiers modifiés par
-une conversation (`review.rs`) et les médias produits par un agent (`media.rs`) lisent encore le
-format de Claude.
+`codex_sessions.rs` et `handoff.rs` (plugin de passation de Claude Code).
+
+Exceptions : ces modules communs appellent encore `assistants::claude` sans passer par le trait.
+
+| Où                                                             | Ce qui est propre à Claude                                     |
+| -------------------------------------------------------------- | -------------------------------------------------------------- |
+| `mcp.rs`, `mcp_install`                                        | installe le serveur par `claude mcp add` (`resolve_claude`)    |
+| `review.rs`                                                    | fichiers modifiés par une conversation, lus de son transcript  |
+| `media.rs`                                                     | médias produits par un agent, lus de la sortie de ses outils   |
+| `tasks/migrate.rs`, `keep_claude_session`                      | sessions qui suivent un worktree déplacé                       |
+| `conversations.rs`, test de la liste                           | transcripts de test au format de Claude (`sessions_from`)      |
+| `scheduler/mod.rs`, `stopped_node_model_reaches_the_agent` et `read_only_dirs_reach_the_agent_as_read_only` | tests des options de `claude` (`agent_options`, `permission_path`) |
+| `contracts/mod.rs`                                             | contrat des configurations MCP de Claude et de Codex           |
 
 ## Identifiant et registre
 
@@ -83,9 +93,8 @@ Avec une implémentation par défaut :
 | `hook`                | entrée du relais `ideuh --hook` : décision, événement | rien                              |
 | `mcp_args`            | serveur MCP d'IDEuh branché sur une conversation      | aucune option                     |
 
-`conversations.rs`, `tasks/session.rs`, `hooks.rs` et `mcp.rs` ne distinguent aucun assistant : ils
-appellent ces méthodes. (Le test unitaire de la liste des conversations, dans `conversations.rs`,
-écrit des transcripts au format de Claude pour données.) L'interface lit la liste par
+`conversations.rs`, `tasks/session.rs`, `hooks.rs` et `mcp.rs` ne distinguent aucun assistant, hors
+des exceptions listées plus haut : ils appellent ces méthodes. L'interface lit la liste par
 `assistants::list` (commande `assistants_list`) et les quotas par `assistants::usage`
 (`assistant_usage`).
 
@@ -144,8 +153,10 @@ capacités (`resume`, `mcp`, `effort`). Les variables et deux exemples commenté
 fichier des réglages (`settings::render`). Le registre les recharge avec les réglages ; les
 schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux des contrats).
 
-- Une déclaration refusée (`Declaration::validate`) est signalée, gardée dans le fichier, et ne
-  peut ni être choisie ni être lancée.
+- Une déclaration refusée (`Declaration::validate`, identifiant intégré ou en double) est signalée
+  au journal et dans la liste des assistants (`AssistantInfo::problem`, affiché dans les
+  préférences), gardée dans le fichier, et ne peut ni être choisie ni être lancée. De deux
+  déclarations du même identifiant, la première le garde.
 - IDEuh n'impose à ces commandes ni bac à sable, ni verrous de fichiers, ni lecture seule : ce
   sont leurs options (`auto_args`, `oneshot_command`…) qui les limitent. `IDEUH_DENY_PATHS` leur
   est passé, à elles de le respecter.
@@ -158,7 +169,8 @@ schémas MCP listent alors leurs identifiants (sans déclaration, ils sont ceux 
 - En texte brut, ni reprise de session ni consommation (jetons, coût).
 - Dans un terminal : une conversation est toujours neuve (`{session}` : identifiant d'IDEuh), sans
   titre ni aperçu ; la session d'une tâche reprend celle de son agent quand il en a annoncé une
-  (`interactive_resume_command`, exigé avec la capacité `resume`).
+  (`interactive_resume_command`, exigé avec la capacité `resume`). Si une session est connue mais que
+  la capacité manque, une session neuve est ouverte et le journal en avertit.
 
 ## Ajouter un assistant intégré
 

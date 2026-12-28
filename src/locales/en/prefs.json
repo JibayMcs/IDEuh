@@ -225,6 +225,7 @@
     "codexModel": "Codex model",
     "codexModelHint": "For everything that goes through Codex (gpt-5.5…). Empty: the one from ~/.codex/config.toml.",
     "codexModelDefault": "the one from ~/.codex/config.toml",
+    "refused": "{name}: declaration refused ({error}).",
     "escalation": "Agent escalation",
     "escalationHint": "In new graphs, an agent that gets stuck (checks, review or integration still failing) hands over to a grafted node on the next rung: same task, same session, stronger model.",
     "repairsPerRung": "Repairs per rung",

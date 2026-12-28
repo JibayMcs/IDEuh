@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantId, Capabilities, Chat, Claude, Codex, Declaration, Declared, HeadlessTurn, Local, LogEntry,
-    TEXT_LINE, TurnReader, claude,
+    TEXT_LINE, TurnReader, claude, declared::refusals, some_model,
 };
 use crate::claude_cli::Oneshot;
 use crate::error::{Error, Result};
@@ -24,7 +24,17 @@ pub struct AssistantRegistry;
 static BUILTINS: LazyLock<[Arc<dyn Assistant>; 3]> =
     LazyLock::new(|| [Arc::new(Claude), Arc::new(Codex), Arc::new(Local)]);
 static DECLARED: RwLock<Vec<Arc<dyn Assistant>>> = RwLock::new(Vec::new());
+static REFUSED: RwLock<Vec<Refused>> = RwLock::new(Vec::new());
 static SHARED: AssistantRegistry = AssistantRegistry;
+
+/// Déclaration sans place au registre (identifiant intégré, en double ou mal formé) : gardée pour
+/// être montrée avec sa raison.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub id: String,
+    pub name: String,
+    pub problem: String,
+}
 
 impl AssistantRegistry {
     /// Le registre du processus. serde et SQLite valident les identifiants sans contexte : il n'y
@@ -34,18 +44,30 @@ impl AssistantRegistry {
     }
 
     /// Remplace les assistants déclarés par ceux des réglages. Une déclaration invalide dont
-    /// l'identifiant est utilisable reste au registre, et refuse de tourner.
+    /// l'identifiant est utilisable reste au registre, et refuse de tourner ; les autres sont
+    /// gardées à part ([`AssistantRegistry::refused`]).
     pub fn declare(&self, declarations: &[Declaration]) {
         let mut seen = HashSet::new();
-        let list: Vec<Arc<dyn Assistant>> = declarations
-            .iter()
-            .filter_map(|d| {
-                let id = AssistantId::stored(&d.id)?;
-                let builtin = BUILTINS.iter().any(|a| a.id() == id);
-                (!builtin && seen.insert(id)).then(|| Arc::new(Declared::new(id, d.clone())) as Arc<dyn Assistant>)
-            })
-            .collect();
+        let mut list: Vec<Arc<dyn Assistant>> = Vec::new();
+        let mut refused = Vec::new();
+        for (d, problem) in declarations.iter().zip(refusals(declarations)) {
+            let free = |id: &AssistantId| BUILTINS.iter().all(|a| a.id() != *id);
+            match AssistantId::stored(&d.id).filter(free).filter(|id| seen.insert(*id)) {
+                Some(id) => list.push(Arc::new(Declared::new(id, d.clone()))),
+                None => refused.push(Refused {
+                    id: d.id.clone(),
+                    name: some_model(&d.name).unwrap_or_else(|| d.id.clone()),
+                    problem: problem.unwrap_or_default(),
+                }),
+            }
+        }
         *DECLARED.write().unwrap_or_else(|e| e.into_inner()) = list;
+        *REFUSED.write().unwrap_or_else(|e| e.into_inner()) = refused;
+    }
+
+    /// Déclarations sans place au registre, dans l'ordre des réglages.
+    pub fn refused(&self) -> Vec<Refused> {
+        REFUSED.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Assistant nommé `id`.
@@ -235,7 +257,39 @@ mod tests {
         // Invalide : connu, mais pas proposé.
         assert_eq!(AssistantId::parse("casse"), None);
         assert!(registry.get("casse").unwrap().problem().unwrap().contains("xml"));
+        // Identifiant intégré, en double ou mal formé : gardé à part, avec sa raison.
+        let refused = registry.refused();
+        let expected = [
+            ("codex", "réservé à un assistant intégré"),
+            ("mon-agent", "déjà déclaré"),
+            ("Pas un nom", "invalide"),
+        ];
+        assert_eq!(refused.len(), expected.len(), "{refused:?}");
+        for (r, (id, problem)) in refused.iter().zip(expected) {
+            assert_eq!((r.id.as_str(), r.name.as_str()), (id, "Mon agent"));
+            assert!(r.problem.contains(problem), "{r:?}");
+        }
+        // La liste de l'interface les montre toutes avec leur erreur.
+        let listed: Vec<_> = crate::assistants::list_with(registry, &Default::default())
+            .into_iter()
+            .map(|a| (a.id, a.problem.is_some()))
+            .collect();
+        let listed: Vec<_> = listed.iter().map(|(id, refused)| (id.as_str(), *refused)).collect();
+        assert_eq!(
+            listed,
+            [
+                ("claude", false),
+                ("codex", false),
+                ("local", false),
+                ("mon-agent", false),
+                ("casse", true),
+                ("codex", true),
+                ("mon-agent", true),
+                ("Pas un nom", true),
+            ]
+        );
         registry.declare(&[]);
+        assert!(registry.refused().is_empty());
         assert_eq!(ids(), ["claude", "codex", "local"]);
         assert_eq!(registry.of(id).id(), id);
     }

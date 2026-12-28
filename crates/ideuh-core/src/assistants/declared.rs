@@ -2,6 +2,7 @@
 //! décrite par un gabarit, et un format de flux parmi ceux que le cœur sait lire.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -193,6 +194,22 @@ impl Declaration {
     }
 }
 
+/// Raison du refus de chaque déclaration, dans l'ordre ; `None` : acceptée. La première qui prend
+/// un identifiant le garde, même invalide.
+pub(crate) fn refusals(declarations: &[Declaration]) -> Vec<Option<String>> {
+    let mut seen = HashSet::new();
+    declarations
+        .iter()
+        .map(|d| {
+            let first = seen.insert(d.id.as_str());
+            match d.validate() {
+                Err(e) => Some(e),
+                Ok(()) => (!first).then(|| format!("identifiant « {} » déjà déclaré", d.id)),
+            }
+        })
+        .collect()
+}
+
 /// Valeurs des variables d'un gabarit ; vide : l'argument qui la porte est retiré.
 #[derive(Default)]
 struct Values<'a> {
@@ -355,10 +372,32 @@ impl Declared {
         Ok(file.to_string_lossy().into_owned())
     }
 
-    /// Gabarit d'une session dans un terminal ; sans gabarit de reprise, celui d'une session neuve.
+    /// Avertissement d'une reprise de `known` que la déclaration ne permet pas.
+    fn resume_warning(&self, known: Option<&str>) -> Option<String> {
+        let known = known.filter(|_| !self.capabilities().resume)?;
+        Some(format!(
+            "assistant « {} » : reprise de la session {known} impossible (capacité « resume » non déclarée), \
+             session neuve",
+            self.id
+        ))
+    }
+
+    /// Session à reprendre dans un terminal ; sans la capacité `resume`, aucune : une session neuve
+    /// est ouverte, et le journal le dit.
+    fn resumable<'a>(&self, known: Option<&'a str>) -> Option<&'a str> {
+        match self.resume_warning(known) {
+            Some(warning) => {
+                eprintln!("[ideuh] {warning}");
+                None
+            }
+            None => known,
+        }
+    }
+
+    /// Gabarit d'une session dans un terminal, reprise ou neuve.
     fn terminal_template(&self, resume: bool) -> Result<&[String]> {
         let d = &self.declaration;
-        let template = if resume && !d.interactive_resume_command.is_empty() {
+        let template = if resume {
             &d.interactive_resume_command
         } else {
             &d.interactive_command
@@ -598,13 +637,14 @@ impl Assistant for Declared {
     }
 
     /// Session de terminal : une session neuve, ou la reprise de `session.resume` quand IDEuh la
-    /// connaît (gabarit `interactive_resume_command`, sinon celui d'une session neuve). L'outil
-    /// n'annonce pas ses sessions de terminal : IDEuh ne sait donc pas en reprendre une seule
+    /// connaît (gabarit `interactive_resume_command`, capacité `resume` ; sans elle, session neuve
+    /// et avertissement au journal). L'outil n'annonce pas ses sessions de terminal : IDEuh ne sait donc pas en reprendre une seule
     /// de lui-même ([`Assistant::tool_session`]).
     fn interactive_command(&self, core: &Core, session: &ConversationSession) -> Result<SessionCommand> {
         self.check()?;
         let d = &self.declaration;
-        let template = self.terminal_template(session.resume.is_some())?;
+        let resumed = self.resumable(session.resume);
+        let template = self.terminal_template(resumed.is_some())?;
         let config = self
             .capabilities()
             .mcp
@@ -613,7 +653,7 @@ impl Assistant for Declared {
         let mcp_file = self.mcp_file(template, config.as_deref(), session.id)?;
         let values = Values {
             model: d.model.trim(),
-            session: session.resume.unwrap_or(session.id),
+            session: resumed.unwrap_or(session.id),
             cwd: &session.root.to_string_lossy(),
             mcp_config: &mcp_file,
             ..Default::default()
@@ -632,8 +672,7 @@ impl Assistant for Declared {
         self.check()?;
         let (row, task, settings) = (session.row, session.task, session.settings);
         // Sans reprise possible : session neuve, avec la consigne.
-        let can_resume = self.capabilities().resume && !self.declaration.interactive_resume_command.is_empty();
-        let resumed = row.executor_session.as_deref().filter(|_| can_resume);
+        let resumed = self.resumable(row.executor_session.as_deref());
         let template = self.terminal_template(resumed.is_some())?;
         let shared = crate::tasks::storage::shared_target_for(session.root, &settings.tasks);
         let prompt = if resumed.is_none() && !row.prompt.is_empty() {
@@ -908,6 +947,9 @@ mod tests {
         let declared = Declared::new(id, d);
         let command = declared.task_command(&fixture.session()).unwrap();
         assert_eq!(command.args[3], "neuf");
+        let session = command.env.iter().find(|(k, _)| k == "S").map(|(_, v)| v.as_str());
+        assert_eq!(session, Some("s-1"));
+        assert!(declared.resume_warning(Some("th-1")).is_some());
         assert!(command.args[4].ends_with(HOSTILE), "{:?}", command.args);
     }
 
@@ -983,6 +1025,26 @@ mod tests {
         let command = declared.interactive_command(&core, &session).unwrap();
         assert_eq!(command.program, "/opt/agent");
         assert_eq!(command.args, ["chat", "--session", "s-1", "--yes"]);
+        assert_eq!(declared.resume_warning(None), None);
+
+        // Reprise demandée sans la capacité « resume » : session neuve, sous l'identifiant d'IDEuh.
+        let known = ConversationSession {
+            resume: Some("th-1"),
+            ..session
+        };
+        let command = declared.interactive_command(&core, &known).unwrap();
+        assert_eq!(command.args, ["chat", "--session", "s-1", "--yes"]);
+        let warning = declared.resume_warning(known.resume).unwrap();
+        assert!(
+            warning.contains("th-1") && warning.contains("session neuve"),
+            "{warning}"
+        );
+
+        // Avec la capacité : reprise, sans avertissement.
+        let declared = Declared::new(declared.id(), hostile_declaration());
+        let command = declared.interactive_command(&core, &known).unwrap();
+        assert_eq!(command.args, ["chat", "th-1"]);
+        assert_eq!(declared.resume_warning(known.resume), None);
         crate::test_util::remove_dir(base);
     }
 

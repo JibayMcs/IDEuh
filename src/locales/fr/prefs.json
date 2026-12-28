@@ -225,6 +225,7 @@
     "codexModel": "Modèle de Codex",
     "codexModelHint": "Pour tout ce qui passe par Codex (gpt-5.5…). Vide : celui de ~/.codex/config.toml.",
     "codexModelDefault": "celui de ~/.codex/config.toml",
+    "refused": "{name} : déclaration refusée ({error}).",
     "escalation": "Escalade des agents",
     "escalationHint": "Dans les nouveaux graphes, un agent qui bute (vérifications, relecture ou intégration toujours en échec) passe le relais à un nœud greffé, sur le palier suivant : même tâche, même session, modèle plus fort.",
     "repairsPerRung": "Réparations par palier",

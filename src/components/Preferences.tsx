@@ -11,6 +11,7 @@ import {
   validMemoryMax,
 } from "../lib/settings";
 import { api, CLAUDE_MODELS } from "../lib/api";
+import { refusedAssistants } from "../lib/assistants";
 import {
   DEFAULT_HANDOFF_TIMEOUT_MIN,
   HANDOFF_TIMEOUT_MAX,
@@ -551,6 +552,15 @@ function PreferencesDialog() {
                       onChange={(v) => setDraft("assistants", role, v)}
                     />
                   </Row>
+                )}
+              </For>
+              <For each={refusedAssistants()}>
+                {(a) => (
+                  <div class="pref-block">
+                    <span class="pref-hint keys-clash">
+                      {t("prefs.assistants.refused", { name: a.name, error: a.problem ?? "" })}
+                    </span>
+                  </div>
                 )}
               </For>
               <Row label={t("prefs.assistants.escalation")} hint={t("prefs.assistants.escalationHint")}>
