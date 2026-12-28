@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, TaskSession,
-    TurnEvent, TurnReader, claude, codex, first_line, some_model,
+    Assistant, AssistantId, Capabilities, Chat, ConversationSession, HeadlessTurn, LogEntry, SessionCommand,
+    TaskSession, TurnEvent, TurnReader, claude, codex, first_line, some_model,
 };
 use crate::claude_cli::Oneshot;
 use crate::core::Core;
@@ -500,6 +500,13 @@ impl Assistant for Declared {
             "claude" => claude::Claude.log_entries(line),
             "codex" => codex::log_entries(line),
             _ => vec![],
+        }
+    }
+
+    fn read_chat(&self, line: &Value, chat: &mut Chat) -> bool {
+        match self.declaration.stream.as_str() {
+            "claude" => claude::Claude.read_chat(line, chat),
+            _ => chat.push_steps(self.log_entries(line)),
         }
     }
 

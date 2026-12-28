@@ -3,6 +3,7 @@
 //! actifs : Claude fusionne les sources de réglages.
 
 use serde::Deserialize;
+use sha2::Digest;
 
 use crate::hooks::{HookEvent, HookOutcome};
 use crate::platform::Slash;
@@ -63,6 +64,17 @@ pub fn settings_arg(name: &str, value: &serde_json::Value) -> String {
         Ok(()) => file.slash(),
         Err(_) => text,
     }
+}
+
+/// Nom du fichier de réglages des hooks d'une conversation, propre à l'exécutable d'IDEuh : deux
+/// instances (AppImage, build de développement) ne s'écrasent pas le chemin de leur relais.
+pub fn settings_name() -> String {
+    settings_name_of(&std::env::current_exe().unwrap_or_default())
+}
+
+fn settings_name_of(exe: &std::path::Path) -> String {
+    let hash = hex::encode(sha2::Sha256::digest(exe.to_string_lossy().as_bytes()));
+    format!("hooks-{}", &hash[..12])
 }
 
 /// Règles `permissions.deny` qui interdisent à Claude d'écrire dans les dossiers en lecture seule
@@ -423,6 +435,14 @@ mod tests {
         assert_ne!(settings_arg(&format!("{name}-b"), &v), path);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.replace(".json", "-b.json"));
+    }
+
+    #[test]
+    fn hooks_file_is_per_executable() {
+        let name = |exe: &str| settings_name_of(std::path::Path::new(exe));
+        assert_eq!(name("/opt/ideuh"), name("/opt/ideuh"));
+        assert_ne!(name("/opt/ideuh"), name("/src/target/debug/ideuh"));
+        assert_eq!(name("/opt/ideuh").len(), "hooks-".len() + 12);
     }
 
     #[test]

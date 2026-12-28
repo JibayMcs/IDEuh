@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 use serde_json::Value;
 
 use super::{
-    Assistant, AssistantId, Capabilities, Claude, Codex, Declaration, Declared, HeadlessTurn, Local, LogEntry,
+    Assistant, AssistantId, Capabilities, Chat, Claude, Codex, Declaration, Declared, HeadlessTurn, Local, LogEntry,
     TEXT_LINE, TurnReader, claude,
 };
 use crate::claude_cli::Oneshot;
@@ -85,6 +85,16 @@ impl AssistantRegistry {
             .map(|a| a.log_entries(line))
             .find(|e| !e.is_empty())
             .unwrap_or_default()
+    }
+
+    /// Range une ligne de journal dans la conversation d'un nœud, par le premier assistant qui la
+    /// reconnaît.
+    pub fn read_chat(&self, line: &Value, chat: &mut Chat) {
+        if line["type"] == TEXT_LINE {
+            chat.push_steps(self.log_entries(line));
+        } else {
+            let _ = self.iter().any(|a| a.read_chat(line, chat));
+        }
     }
 }
 
@@ -243,5 +253,32 @@ mod tests {
             "lu"
         );
         assert!(registry.log_entries(&json!({"type": "autre"})).is_empty());
+        // Conversation : mêmes lignes, chacune lue une seule fois.
+        let mut chat = Chat::default();
+        for line in [
+            &claude,
+            &codex,
+            &json!({"type": TEXT_LINE, "text": "lu"}),
+            &json!({"type": "autre"}),
+        ] {
+            registry.read_chat(line, &mut chat);
+        }
+        let chat: Vec<_> = chat
+            .select(10, 0)
+            .into_iter()
+            .map(|e| (e.seq, e.kind, e.text))
+            .collect();
+        let said = |seq, text: &str| (seq, "assistant".to_string(), text.to_string());
+        assert_eq!(chat, [said(0, "Fait."), said(1, "Corrigé"), said(2, "lu")]);
+    }
+
+    /// Seul Claude applique les verrous des autres tâches (hooks d'IDEuh).
+    #[test]
+    fn only_claude_enforces_write_locks() {
+        let locks = |id: AssistantId| AssistantRegistry::shared().of(id).capabilities().write_locks;
+        assert!(locks(AssistantId::CLAUDE));
+        assert!(!locks(AssistantId::CODEX) && !locks(AssistantId::LOCAL));
+        let id = AssistantId::stored("mon-agent").unwrap();
+        assert!(!Declared::new(id, Declaration::default()).capabilities().write_locks);
     }
 }

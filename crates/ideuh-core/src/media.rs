@@ -193,7 +193,7 @@ impl Collector {
                     }
                     // Produit par la commande : cité dans la commande ou sa sortie, et modifié
                     // pendant l'appel (pas une image ancienne simplement mentionnée).
-                    let output = crate::scheduler::tool_output_text(&item["content"]);
+                    let output = crate::assistants::claude::tool_output(&item["content"]);
                     let mut paths = p.cited.clone();
                     paths.extend(media_paths(&output).iter().map(|x| resolve(&self.cwd, x)));
                     let mut seen = std::collections::HashSet::new();

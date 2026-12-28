@@ -15,9 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
-use serde::Serialize;
 
 use crate::alerts::AlertKind;
+use crate::assistants::Assistant;
 use crate::core::{Core, ProjectEvent};
 use crate::error::{Error, Result, blocking};
 use crate::guard;
@@ -53,6 +53,8 @@ pub struct Runner {
     stopped: Mutex<HashSet<String>>,
     /// Nœuds dont le journal signale déjà le repli de la limite mémoire (une fois par nœud).
     limit_warned: Mutex<HashSet<String>>,
+    /// Nœuds déjà signalés comme n'appliquant pas les verrous des autres (une fois par nœud).
+    locks_warned: Mutex<HashSet<String>>,
     /// Échecs d'environnement vus ce coup-ci (signature de l'échec) et nœuds touchés.
     env_failures: Mutex<HashMap<String, std::collections::BTreeSet<String>>>,
 }
@@ -516,6 +518,20 @@ fn denied_paths(graph: &Graph, node: &str) -> Vec<String> {
         .collect()
 }
 
+/// Avertissement au départ de l'agent de `node` : son assistant n'applique pas les verrous
+/// d'écriture, alors que d'autres tâches en tiennent.
+fn unenforced_locks(graph: &Graph, node: &str, assistant: &dyn Assistant) -> Option<String> {
+    let denied = denied_paths(graph, node);
+    if denied.is_empty() || assistant.capabilities().write_locks {
+        return None;
+    }
+    Some(format!(
+        "{node} : {} n'applique pas les verrous des autres tâches, rien ne l'empêche d'écrire dans {}",
+        assistant.name(),
+        denied.join(", ")
+    ))
+}
+
 mod agent;
 mod escalate;
 mod executors;
@@ -526,10 +542,9 @@ mod stall;
 
 use nodes::{node_of, run_node};
 
-pub use crate::assistants::LogEntry;
-pub use agent::cleanup_logs;
-pub use agent::{ChatEntry, node_log};
-pub(crate) use agent::{logs_dir as logs_path, tool_output as tool_output_text};
+pub use crate::assistants::{ChatEntry, LogEntry};
+pub(crate) use agent::logs_dir as logs_path;
+pub use agent::{cleanup_logs, node_log};
 pub use interact::{FixRequest, fix, instruct};
 
 // ---------------------------------------------------------------------------
@@ -984,7 +999,7 @@ pub async fn graph_node_chat(
     id: i64,
     node: String,
     since: Option<usize>,
-) -> Result<Vec<agent::ChatEntry>> {
+) -> Result<Vec<ChatEntry>> {
     let root = guard::check(core, root)?;
     blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
 }
@@ -1907,6 +1922,14 @@ mod tests {
         assert_eq!(denied_paths(&graph([Running, Pending, Running]), "t1"), ["README.md"]);
         // t3 intégré : plus de verrou.
         assert!(denied_paths(&graph([Running, Pending, Merged]), "t1").is_empty());
+        // Assistant qui n'applique pas les verrous : signalé, seulement s'il y en a.
+        let warn = |states, id: AssistantId| unenforced_locks(&graph(states), "t1", &*id.assistant());
+        let locked = [Running, Pending, Running];
+        let text = warn(locked, AssistantId::CODEX).unwrap();
+        assert!(text.contains("Codex") && text.contains("README.md"), "{text}");
+        assert!(warn(locked, AssistantId::LOCAL).is_some());
+        assert_eq!(warn(locked, AssistantId::CLAUDE), None);
+        assert_eq!(warn([Running, Pending, Merged], AssistantId::CODEX), None);
     }
 
     #[test]

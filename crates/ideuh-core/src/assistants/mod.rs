@@ -19,6 +19,7 @@ use crate::hooks::HookOutcome;
 use crate::settings::{Assistants, Rung, Settings};
 use crate::tasks::{Autonomy, TaskInfo, TaskRow};
 
+mod chat;
 pub(crate) mod claude;
 pub(crate) mod codex;
 mod declared;
@@ -26,6 +27,7 @@ mod id;
 mod local;
 mod registry;
 
+pub use chat::{Chat, ChatEntry};
 pub use claude::Claude;
 pub use codex::Codex;
 pub(crate) use declared::mcp_config;
@@ -53,6 +55,9 @@ pub struct Capabilities {
     pub bubblewrap: bool,
     /// Donne le coût équivalent API de ses tours dans son flux (sinon, seuls les jetons sont notés).
     pub reports_cost: bool,
+    /// Applique les verrous d'écriture des autres tâches ([`HeadlessTurn::denied`]). Limites :
+    /// `README.md`, « Verrous des autres tâches ».
+    pub write_locks: bool,
 }
 
 /// Un tour d'agent sans interface, dans le worktree d'une tâche.
@@ -71,7 +76,8 @@ pub struct HeadlessTurn<'a> {
     pub system_extra: &'a str,
     /// Dossiers ouverts en lecture seule.
     pub read_only: &'a [String],
-    /// Fichiers interdits en écriture (verrous des autres tâches).
+    /// Fichiers interdits en écriture (verrous des autres tâches) ; sans effet pour un assistant
+    /// qui n'a pas la capacité [`Capabilities::write_locks`].
     pub denied: &'a [String],
     /// Socket d'IDEuh, pour les hooks de l'agent.
     pub hook_socket: Option<&'a Path>,
@@ -233,6 +239,12 @@ pub trait Assistant: Send + Sync {
 
     /// Étapes lisibles d'une ligne du journal d'un tour (vide si elle n'est pas à lui).
     fn log_entries(&self, line: &Value) -> Vec<LogEntry>;
+
+    /// Range une ligne du journal d'un tour dans la conversation détaillée du nœud ; `false` si
+    /// elle n'est pas à lui. Par défaut, les étapes résumées de [`Assistant::log_entries`].
+    fn read_chat(&self, line: &Value, chat: &mut Chat) -> bool {
+        chat.push_steps(self.log_entries(line))
+    }
 
     /// La tâche a déjà une session à reprendre. `session` : identifiant choisi par IDEuh ;
     /// `own` : identifiant annoncé par l'outil ([`TurnEvent::Session`]).
@@ -407,7 +419,7 @@ fn ladder_models(ladder: &[Rung]) -> Vec<String> {
 }
 
 /// Type d'une ligne de journal venue d'une sortie en texte brut.
-const TEXT_LINE: &str = "ideuh.text";
+pub(crate) const TEXT_LINE: &str = "ideuh.text";
 
 /// Un assistant tel que l'interface le liste.
 #[derive(Debug, Serialize)]
