@@ -57,6 +57,12 @@ fn version(text: &str) -> Option<Version> {
     Version::parse(text.trim_start_matches('v')).ok()
 }
 
+/// Vrai si deux versions annoncées désignent la même version (`0.4.38` et `v0.4.38`, par
+/// exemple). Une version illisible n'est jamais la même qu'une autre.
+pub fn same_version(a: &str, b: &str) -> bool {
+    matches!((version(a), version(b)), (Some(a), Some(b)) if a == b)
+}
+
 fn configured() -> Result<Source> {
     let invalid = || Error::msg("mises à jour : configuration invalide");
     let conf: serde_json::Value = serde_json::from_str(CONFIG).map_err(|_| invalid())?;

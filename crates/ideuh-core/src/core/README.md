@@ -77,8 +77,10 @@ note les appels à `Host` et `Views` et les événements émis.
 - Les pages web natives sont des vues de Tauri (`src-tauri/src/browser.rs`) : le cœur n'en voit que
   les méthodes de `Views` et les règles d'adresse (`web_page.rs`). La fonction « Page web » est
   abandonnée dans la version native.
-- Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : le regroupement et le décodage
-  UTF-8 pour la page sont dans `src-tauri/src/commands/pty.rs`.
+- Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : `pty::forward` les regroupe et
+  les décode en UTF-8 pour l'interface (`pty::PtyMessage`), pour toutes les interfaces.
+- Une commande de lancement de tâche Codex n'a rien à suivre elle-même : `tasks::task_launch` lance
+  le suivi de la session (`codex_sessions::follow`) avant de rendre la commande.
 - `tabs.rs` appelle `Views` en tenant le verrou des onglets : une implémentation ne doit pas revenir
   vers `tabs` pendant l'appel.
 - Le presse-papiers passe par `arboard` (`clipboard.rs`), sans Tauri : `Host` n'en a pas.

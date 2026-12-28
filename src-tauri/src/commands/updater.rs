@@ -61,6 +61,14 @@ async fn install(app: &AppHandle, release: &Release, progress: StreamSink<Update
         .await
         .map_err(failed)?
         .ok_or_else(|| Error::msg("cette mise à jour n'est plus proposée"))?;
+    // Les octets téléchargés sont ceux de `release` : le plugin ne doit pas installer une autre
+    // version que celle que le cœur a vérifiée.
+    if !updater::same_version(&installer.version, &release.info.version) {
+        return Err(Error::msg(format!(
+            "la recherche du plugin donne la version {} au lieu de {} : installation annulée",
+            installer.version, release.info.version
+        )));
+    }
     let bytes = updater::download(release, &progress).await?;
     installer.install(bytes).map_err(failed)
 }

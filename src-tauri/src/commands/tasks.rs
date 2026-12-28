@@ -1,10 +1,7 @@
 //! Tâches : liste, cycle de vie, session et vérifications.
 
-use std::path::Path;
-
 use tauri::State;
 
-use ideuh_core::codex_sessions;
 use ideuh_core::core::Core;
 use ideuh_core::error::Result;
 use ideuh_core::gates::GatesConfig;
@@ -40,14 +37,7 @@ pub async fn task_remove(root: String, id: String, force: bool, core: State<'_, 
 
 #[tauri::command]
 pub async fn task_launch(root: String, id: String, core: State<'_, Core>) -> Result<TaskLaunch> {
-    let (spec, codex) = tasks::task_launch(&core, &root, id).await?;
-    if let Some(session) = codex {
-        let (id, known) = (session.session_id.clone(), session.known.clone());
-        codex_sessions::follow(&core, &id, Path::new(&spec.cwd), known, move |codex_id| {
-            session.bind(codex_id)
-        });
-    }
-    Ok(spec)
+    tasks::task_launch(&core, &root, id).await
 }
 
 #[tauri::command]
