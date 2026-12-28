@@ -1,39 +1,34 @@
 //! Volet Éditeur : édition de code avec coloration tree-sitter.
+//!
+//! L'édition (saisie, annulation, sélection, presse-papier, numéros de ligne, recherche) vient du
+//! composant `Editor` de gpui-component. Ce module y ajoute les fichiers et la mesure.
+//! Résultats et limites : `results/editor.md`.
 
-use gpui::{
-    App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Window, div,
-};
-use gpui_component::ActiveTheme;
+mod bench;
+mod file;
+mod options;
+mod view;
+
+use gpui::{App, AppContext, Focusable, Window};
 
 use crate::shell::Pane;
+pub use options::owns_arg;
 
 /// Construit le volet. Signature stable : la coquille n'appelle que cette fonction.
-pub fn build(_window: &mut Window, cx: &mut App) -> Pane {
-    let focus = cx.focus_handle();
-    let view = cx.new(|_| EditorView {
-        focus: focus.clone(),
-    });
+pub fn build(window: &mut Window, cx: &mut App) -> Pane {
+    view::bind_keys(cx);
+    let options = options::Options::from_env();
+    let view = cx.new(|cx| view::EditorView::new(window, cx));
+    let focus = view.read(cx).state().focus_handle(cx);
+
+    if options.bench {
+        bench::start(view.clone(), options.open, window, cx);
+    } else if let Some(path) = options.open {
+        view.update(cx, |view, cx| view.open(&path, window, cx));
+    }
+
     Pane {
         view: view.into(),
         focus,
-    }
-}
-
-/// Texte de remplacement.
-struct EditorView {
-    focus: FocusHandle,
-}
-
-impl Render for EditorView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(cx.theme().muted_foreground)
-            .child("Éditeur : à venir")
     }
 }

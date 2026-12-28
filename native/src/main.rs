@@ -39,8 +39,8 @@ fn main() -> ExitCode {
     for arg in args {
         if arg == EXIT_AFTER_FIRST_FRAME {
             exit_after_first_frame = true;
-        } else if arg != graph::BENCH_OPTION {
-            // `--bench-graph` est lu par le volet Graphe lui-même.
+        } else if arg != graph::BENCH_OPTION && !editor::owns_arg(&arg) {
+            // Les volets Graphe et Éditeur lisent eux-mêmes leurs options.
             eprintln!("option inconnue : {arg}");
             return usage();
         }
