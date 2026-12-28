@@ -126,6 +126,40 @@ describe("miroir du localStorage", () => {
     finish();
   });
 
+  it("flushLocalStore n'envoie pas en parallèle d'un envoi en vol", async () => {
+    const finishes: (() => void)[] = [];
+    const backend = mockBackend({
+      local_store_save: () => new Promise<void>((done) => finishes.push(done)),
+    });
+    await install();
+    localStorage.setItem("ideuh.a", "1");
+    const done = mirror.flushLocalStore();
+    // Le premier envoi (l'état de départ) est encore en vol : rien de nouveau ne part.
+    expect(entries(backend)).toHaveLength(1);
+
+    finishes[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(entries(backend)).toHaveLength(2);
+    expect(entries(backend)[1]).toEqual({ "ideuh.a": "1" });
+
+    finishes[1]();
+    await done;
+    await vi.advanceTimersByTimeAsync(DELAY);
+    expect(entries(backend)).toHaveLength(2);
+  });
+
+  it("flushLocalStore n'envoie rien de plus si l'envoi en vol couvre déjà l'écriture", async () => {
+    const finishes: (() => void)[] = [];
+    const backend = mockBackend({
+      local_store_save: () => new Promise<void>((done) => finishes.push(done)),
+    });
+    await install();
+    const done = mirror.flushLocalStore();
+    finishes[0]();
+    await done;
+    expect(entries(backend)).toHaveLength(1);
+  });
+
   it("flushLocalStore envoie immédiatement, sans second envoi ensuite", async () => {
     const backend = save();
     await install();

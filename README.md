@@ -348,7 +348,16 @@ Le bail est gardé tant que le projet est ouvert, qu'un de ses graphes ou sa fil
 tourne, ou qu'une action d'orchestration est en cours : la libération et le démarrage d'une action
 s'excluent. Le noyau le libère si l'instance plante. Le fichier contient le PID et le nom de
 l'application qui le tient (`{"pid":1234,"app":"IDEuh"}`) ; il peut rester après la libération :
-seul le verrou fait foi. Ne le supprimez pas pendant qu'une instance est ouverte.
+seul le verrou fait foi. Ne le supprimez pas pendant qu'une instance est ouverte. Si le dossier
+`.ideuh/` est tout de même supprimé puis recréé, l'instance qui le tenait vérifie à chaque acte
+que le fichier est toujours celui qu'elle a verrouillé ; sinon elle rend le bail et le reprend, ou
+passe en lecture seule si une autre instance le tient.
+
+Si la prise du bail échoue pour une autre raison qu'un bail déjà pris (système de fichiers sans
+verrous, montage réseau, dossier en lecture seule…), le projet reste pilotable comme avant le bail,
+mais rien ne protège alors contre une seconde instance sur le même projet. Le bandeau de
+l'interface le signale tant que la prise échoue ; une prise réussie l'efface. Sur un montage réseau,
+ne laissez ouvrir le projet que dans une seule instance.
 
 Une seconde instance (autre application, instance de test) ouvre le projet normalement (éditeur,
 terminaux, Git, conversations), avec l'orchestrateur en **lecture seule** : un bandeau le signale,

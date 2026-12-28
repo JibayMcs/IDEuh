@@ -12,7 +12,8 @@
   },
   "lease": {
     "banner": "Project driven by another {app} instance, PID {pid}: orchestrator is read-only.",
-    "bannerUnknown": "Project driven by another {app} instance: orchestrator is read-only."
+    "bannerUnknown": "Project driven by another {app} instance: orchestrator is read-only.",
+    "warning": "Project lease not taken ({detail}): this instance drives the project without preventing another instance from driving it too."
   },
   "title": "Orchestrator",
   "createdAgo": "created {ago}",

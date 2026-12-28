@@ -9,6 +9,9 @@ import { state } from "./store";
 
 const [leaseHolder, setLeaseHolder] = createSignal<LeaseHolder | null>(null);
 export { leaseHolder };
+/** Raison pour laquelle le bail n'a pas pu être pris (erreur autre que « déjà pris »), sinon null. */
+const [leaseWarning, setLeaseWarning] = createSignal<string | null>(null);
+export { leaseWarning };
 
 /** Le projet est-il piloté par une autre instance ? */
 export const readOnly = () => leaseHolder() !== null;
@@ -21,6 +24,11 @@ export function leaseMessage(holder: LeaseHolder) {
     : t("orchestrator.lease.bannerUnknown", { app });
 }
 
+/** Texte de l'avertissement : le projet n'est protégé contre aucune autre instance. */
+export function leaseWarningMessage(detail: string) {
+  return t("orchestrator.lease.warning", { detail });
+}
+
 async function refreshLease(root: string) {
   try {
     const holder = await api.projectLease(root);
@@ -30,16 +38,30 @@ async function refreshLease(root: string) {
   }
 }
 
+async function refreshWarning(root: string) {
+  try {
+    const warning = await api.projectLeaseWarning(root);
+    if (state.project?.root === root) setLeaseWarning(warning);
+  } catch {
+    // Projet pas encore connu du cœur : le prochain `lease:warning` renseignera.
+  }
+}
+
 createRoot(() =>
   createEffect(
     on(
       () => state.project?.root,
       (root) => {
         setLeaseHolder(null);
-        if (root) void refreshLease(root);
+        setLeaseWarning(null);
+        if (root) {
+          void refreshLease(root);
+          void refreshWarning(root);
+        }
       },
     ),
   ),
 );
 
 listen<LeaseHolder | null>("lease:changed", ({ payload }) => setLeaseHolder(payload));
+listen<string | null>("lease:warning", ({ payload }) => setLeaseWarning(payload));

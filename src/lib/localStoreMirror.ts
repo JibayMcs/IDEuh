@@ -50,11 +50,19 @@ function schedule() {
   }, DELAY);
 }
 
+/**
+ * Envoie ce qui n'est pas encore copié, une fois l'envoi en cours terminé : jamais deux envois en
+ * parallèle, sinon l'ancien snapshot pourrait être écrit après le nouveau.
+ */
+function sendWhenIdle(): Promise<void> {
+  if (pending) return pending.then(sendWhenIdle);
+  if (dirty) send();
+  return pending ?? Promise.resolve();
+}
+
 /** Envoie sans attendre ce qui n'est pas encore copié (fermeture de la fenêtre). */
 export function flushLocalStore(): Promise<void> {
-  if (dirty) send();
-  if (!pending) return Promise.resolve();
-  return Promise.race([pending, new Promise<void>((done) => window.setTimeout(done, CLOSE_TIMEOUT))]);
+  return Promise.race([sendWhenIdle(), new Promise<void>((done) => window.setTimeout(done, CLOSE_TIMEOUT))]);
 }
 
 /** Observe les écritures du localStorage et copie l'état de départ. */

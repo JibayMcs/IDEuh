@@ -7,11 +7,13 @@ import LeaseBanner from "./LeaseBanner";
 let root: HTMLDivElement;
 let dispose: () => void;
 const banner = () => root.querySelector(".lease-banner");
+const warning = () => root.querySelector(".lease-warning");
 
 beforeEach(() => {
   vi.clearAllMocks();
   setState({ project: null });
   emit("lease:changed", null);
+  emit("lease:warning", null);
   root = document.createElement("div");
   dispose = render(() => <LeaseBanner />, root);
 });
@@ -38,5 +40,19 @@ describe("bandeau du bail", () => {
 
     emit("lease:changed", null);
     expect(banner()).toBeNull();
+  });
+
+  it("avertit quand le bail n'a pas pu être pris pour une autre raison, jusqu'à la prise suivante", async () => {
+    mockBackend({
+      project_lease: () => null,
+      project_lease_warning: () => "Permission refusée (os error 13)",
+    });
+    setState({ project: { root: "/p", name: "p" } });
+    await vi.waitFor(() => expect(warning()?.textContent).toContain("Permission refusée"));
+    expect(banner()).toBeNull();
+    expect(warning()?.getAttribute("role")).toBe("status");
+
+    emit("lease:warning", null);
+    expect(warning()).toBeNull();
   });
 });
