@@ -47,22 +47,28 @@ impl CodexSession {
 }
 
 /// Commande de la session Claude de la tâche, dans son worktree : reprise si Claude a déjà
-/// un transcript, sinon nouvelle session lancée avec la consigne. Pour Codex, rend aussi la
-/// session à suivre.
-pub async fn task_launch(core: &Core, root: &str, id: String) -> Result<(TaskLaunch, Option<CodexSession>)> {
+/// un transcript, sinon nouvelle session lancée avec la consigne. Pour Codex, suit aussi sa
+/// session jusqu'à ce qu'elle soit rattachée à la tâche.
+pub async fn task_launch(core: &Core, root: &str, id: String) -> Result<TaskLaunch> {
     let root = guard::check(core, root)?;
     let settings = core.settings.get();
     let r = root.clone();
     let i = id.clone();
     let spec = blocking(move || launch(&r, &i, &settings)).await?;
     let row = find(&open_db(&root)?, &id)?;
-    let codex = (row.executor != Executor::Claude).then_some(CodexSession {
-        root,
-        task: id,
-        session_id: row.session_id,
-        known: row.executor_session,
-    });
-    Ok((spec, codex))
+    if row.executor != Executor::Claude {
+        let (session_id, known) = (row.session_id, row.executor_session);
+        let session = CodexSession {
+            root,
+            task: id,
+            session_id: session_id.clone(),
+            known: known.clone(),
+        };
+        crate::codex_sessions::follow(core, &session_id, Path::new(&spec.cwd), known, move |codex_id| {
+            session.bind(codex_id)
+        });
+    }
+    Ok(spec)
 }
 
 pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Result<TaskLaunch> {
