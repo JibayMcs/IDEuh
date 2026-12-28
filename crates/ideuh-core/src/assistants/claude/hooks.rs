@@ -140,6 +140,21 @@ fn parse_input(input: &str) -> Option<HookEvent> {
     })
 }
 
+/// Chemin réel (liens symboliques suivis) si le fichier ou son dossier existe, sinon
+/// [`normalize`].
+fn resolve(path: &std::path::Path) -> std::path::PathBuf {
+    use crate::platform::Canonicalize;
+    if let Ok(real) = path.canonical() {
+        return real;
+    }
+    if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(real) = dir.canonical()
+    {
+        return real.join(name);
+    }
+    normalize(path)
+}
+
 /// Chemin sans `.` ni `..`, par simple lecture des composantes (les liens symboliques ne sont
 /// pas suivis). Un `..` au-dessus de la racine ne remonte pas.
 fn normalize(path: &std::path::Path) -> std::path::PathBuf {
@@ -184,9 +199,14 @@ fn denied_write(input: &str, deny: &str) -> Option<String> {
     let Some(raw) = v["tool_input"][field].as_str() else {
         return unreadable_locks(&format!("chemin de {} absent", v["tool_name"]));
     };
-    let cwd = normalize(std::path::Path::new(v["cwd"].as_str().unwrap_or("")));
-    let path = normalize(std::path::Path::new(raw));
-    let rel = path.strip_prefix(&cwd).unwrap_or(&path);
+    let cwd = std::path::Path::new(v["cwd"].as_str().unwrap_or(""));
+    let raw = std::path::Path::new(raw);
+    let relative = |path: std::path::PathBuf, base: std::path::PathBuf| {
+        path.strip_prefix(&base).map(|p| p.to_path_buf()).unwrap_or(path)
+    };
+    // Le chemin tel qu'écrit et le fichier réellement visé : un verrou sur l'un des deux suffit.
+    let written = relative(normalize(raw), normalize(cwd));
+    let real = relative(resolve(&cwd.join(raw)), resolve(cwd));
     let Ok(patterns) = serde_json::from_str::<Vec<String>>(deny) else {
         return unreadable_locks("liste de motifs non JSON");
     };
@@ -203,7 +223,9 @@ fn denied_write(input: &str, deny: &str) -> Option<String> {
         Ok(set) => set,
         Err(e) => return unreadable_locks(&e.to_string()),
     };
-    let hit = set.matches(rel).first().map(|&i| patterns[i].clone())?;
+    let (rel, hit) = [written, real]
+        .into_iter()
+        .find_map(|rel| set.matches(&rel).first().map(|&i| (rel, patterns[i].clone())))?;
     Some(format!(
         "« {} » est verrouillé par une autre tâche en cours ({hit}) : ne le modifie pas. Si c'est \
          indispensable, termine ton travail sans ce fichier et explique-le dans ta réponse finale.",
@@ -323,6 +345,36 @@ mod tests {
         // Un `..` qui sort du dossier ne cache pas un chemin verrouillé.
         assert!(denied_write(&input("/wt/src/ui/../ui/page.ts"), deny).is_none());
         assert_eq!(normalize(std::path::Path::new("/../x")), std::path::Path::new("/x"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn locks_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("ideuh-locks-{}", uuid::Uuid::new_v4()));
+        let wt = base.join("wt");
+        std::fs::create_dir_all(wt.join("src/api")).unwrap();
+        std::fs::create_dir_all(wt.join("src/ui")).unwrap();
+        std::fs::write(wt.join("src/api/user.ts"), "").unwrap();
+        symlink("../api/user.ts", wt.join("src/ui/file.ts")).unwrap();
+        symlink("../api", wt.join("src/ui/dir")).unwrap();
+        // Dossier de travail lui-même atteint par un lien.
+        symlink(&wt, base.join("link")).unwrap();
+        let denied = |cwd: &std::path::Path, path: &str| {
+            let input = serde_json::json!({
+                "session_id": "s", "cwd": cwd, "hook_event_name": "PreToolUse",
+                "tool_name": "Write", "tool_input": { "file_path": cwd.join(path) }
+            });
+            denied_write(&input.to_string(), r#"["src/api/**"]"#).is_some()
+        };
+        for cwd in [wt.clone(), base.join("link")] {
+            assert!(denied(&cwd, "src/ui/file.ts"), "lien vers un fichier verrouillé");
+            assert!(denied(&cwd, "src/ui/dir/user.ts"), "lien vers un dossier verrouillé");
+            assert!(denied(&cwd, "src/ui/dir/new.ts"), "fichier à créer");
+            assert!(denied(&cwd, "src/api/sub/new.ts"), "dossier à créer");
+            assert!(!denied(&cwd, "src/ui/page.ts"));
+        }
+        crate::test_util::remove_dir(base);
     }
 
     #[test]

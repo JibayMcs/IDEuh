@@ -294,6 +294,12 @@ pub trait Assistant: Send + Sync {
         true
     }
 
+    /// Nom du processus de ses sessions de terminal, pour les reconnaître ; `None` : elles sont
+    /// désignées comme une commande quelconque.
+    fn process_name(&self) -> Option<String> {
+        None
+    }
+
     /// Assistant qui mène les conversations demandées à celui-ci.
     fn conversation_engine(&self) -> AssistantId {
         self.id()
@@ -457,4 +463,81 @@ fn some_model(model: &str) -> Option<String> {
 /// Première ligne d'un texte, limitée à `max` caractères.
 fn first_line(text: &str, max: usize) -> String {
     text.trim().lines().next().unwrap_or("").chars().take(max).collect()
+}
+
+/// Tâche factice, pour les commandes des sessions et des tours.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub(crate) struct TaskFixture {
+        pub settings: Settings,
+        pub row: TaskRow,
+        pub task: TaskInfo,
+    }
+
+    impl TaskFixture {
+        pub fn new(prompt: &str) -> Self {
+            let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+            let row = TaskRow {
+                id: "t".into(),
+                slug: "t".into(),
+                title: "Tâche".into(),
+                prompt: prompt.into(),
+                base_branch: None,
+                base_sha: String::new(),
+                model: None,
+                autonomy: Autonomy::Edits,
+                session_id: "s-1".into(),
+                created_at: 0,
+                attempts: 0,
+                needs_human: false,
+                executor: AssistantId::LOCAL,
+                executor_session: None,
+                repo: String::new(),
+            };
+            let task = TaskInfo {
+                id: row.id.clone(),
+                repo: String::new(),
+                slug: row.slug.clone(),
+                title: row.title.clone(),
+                prompt: row.prompt.clone(),
+                branch: "agent/t".into(),
+                cwd: cwd.clone(),
+                worktree: cwd,
+                base_branch: None,
+                base_sha: String::new(),
+                model: None,
+                autonomy: row.autonomy,
+                session_id: row.session_id.clone(),
+                created_at: 0,
+                exists: true,
+                uncommitted: 0,
+                ahead: 0,
+                merged: false,
+                started: false,
+                attempts: 0,
+                needs_human: false,
+                verification: None,
+                review: None,
+                graph: None,
+                executor: row.executor,
+            };
+            Self {
+                settings: Settings::default(),
+                row,
+                task,
+            }
+        }
+
+        pub fn session(&self) -> TaskSession<'_> {
+            TaskSession {
+                settings: &self.settings,
+                root: Path::new(&self.task.worktree),
+                row: &self.row,
+                task: &self.task,
+                read_only: &[],
+            }
+        }
+    }
 }

@@ -85,8 +85,10 @@ impl Assistant for Local {
         codex::conversation(self, core, session)
     }
 
+    /// Comme les tours sans interface : erreur claire si Ollama ne répond pas.
     fn task_command(&self, session: &TaskSession) -> Result<SessionCommand> {
-        codex::task(session)
+        ollama_ready()?;
+        codex::task(session, Some(PROVIDER))
     }
 
     fn follow_session(&self, core: &Core, id: &str, cwd: &Path, known: Option<String>, bind: Box<dyn Fn(&str) + Send>) {
@@ -110,6 +112,23 @@ mod tests {
             .reader()
             .feed(&json!({"type": "thread.started", "thread_id": "th-1"}));
         assert_eq!(events, [TurnEvent::Session("th-1".into())]);
+    }
+
+    #[test]
+    fn task_session_uses_ollama() {
+        let mut fixture = super::super::testing::TaskFixture::new("Corrige le test");
+        fixture.settings.tasks.codex_binary = "/opt/codex".into();
+        // Sans écrire dans la configuration de Codex de la machine.
+        fixture.settings.claude.trust_projects = false;
+        let provider = |args: &[String]| args.windows(2).any(|w| w == ["-c", r#"model_provider="ollama""#]);
+        // Session neuve puis reprise.
+        for thread in [None, Some("th-1".to_string())] {
+            fixture.row.executor_session = thread;
+            let command = codex::task(&fixture.session(), Some(PROVIDER)).unwrap();
+            assert!(provider(&command.args), "{:?}", command.args);
+            let cloud = codex::task(&fixture.session(), None).unwrap();
+            assert!(!provider(&cloud.args), "{:?}", cloud.args);
+        }
     }
 
     #[test]

@@ -452,11 +452,8 @@ pub fn busy(core: &Core, label: &WorkspaceId) -> Vec<String> {
         }
     }
     for name in core.pty.busy(label) {
-        out.push(if name == "claude" {
-            "session Claude".into()
-        } else {
-            format!("terminal : {name}")
-        });
+        let session = core.assistants.session_label(&name);
+        out.push(session.unwrap_or_else(|| format!("terminal : {name}")));
     }
     out
 }
