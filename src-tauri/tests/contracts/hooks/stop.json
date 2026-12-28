@@ -1,0 +1,16 @@
+{
+  "description": "Stop : Claude a fini sa réponse ; le relais le signale à IDEuh (passage « au repos »), rien sur stdout.",
+  "stdin": {
+    "session_id": "sess-stop",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-stop.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "Stop",
+    "stop_hook_active": false
+  },
+  "socket": {
+    "sessionId": "sess-stop",
+    "event": "Stop"
+  },
+  "stdout": null,
+  "exit_code": 0
+}

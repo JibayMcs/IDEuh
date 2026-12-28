@@ -1,0 +1,30 @@
+{
+  "description": "PreToolUse sur une écriture dans un fichier verrouillé par une autre tâche (IDEUH_DENY_PATHS) : décision deny écrite sur stdout, et l'événement part quand même vers IDEuh.",
+  "env": {
+    "IDEUH_DENY_PATHS": "[\"src/api/**\", \"package.json\"]"
+  },
+  "stdin": {
+    "session_id": "sess-verrou",
+    "transcript_path": "/home/u/.claude/projects/projet/sess-verrou.jsonl",
+    "cwd": "/work/projet",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "/work/projet/src/api/user.ts",
+      "old_string": "a",
+      "new_string": "b"
+    }
+  },
+  "socket": {
+    "sessionId": "sess-verrou",
+    "event": "PreToolUse"
+  },
+  "stdout": {
+    "hookSpecificOutput": {
+      "hookEventName": "PreToolUse",
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "« src/api/user.ts » est verrouillé par une autre tâche en cours (src/api/**) : ne le modifie pas. Si c'est indispensable, termine ton travail sans ce fichier et explique-le dans ta réponse finale."
+    }
+  },
+  "exit_code": 0
+}

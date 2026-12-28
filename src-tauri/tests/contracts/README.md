@@ -12,6 +12,7 @@ Les tests sont dans `src-tauri/src/contracts/mod.rs`, et non dans des fichiers `
 | Annonce d'une instance | `instance.json` | Dossier `<runtime_dir>/ideuh/instances`, fichier `<pid>.json` et ses champs : un `ideuh --mcp` lancé à part y trouve l'éditeur ouvert, parfois d'une autre version. |
 | Configuration MCP | `mcp-config.json` | `mcpServers.ideuh` passé à Claude Code (commande, arguments, variables, cas AppImage), sa traduction pour Codex, les arguments de `claude mcp add` et le nom des variables `IDEUH_*`. |
 | Modes de lancement | aucun (assertions) | `--hook`, `--mcp` et `--install` en premier argument ne lancent jamais l'interface : les hooks et les configurations MCP déjà écrites en dépendent. |
+| Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `src-tauri/tests/hooks_contract.rs`, lancé par `cargo test --test hooks_contract`. |
 
 Les descriptions des outils font partie du contrat : le modèle s'en sert pour les appeler. En
 revanche les `instructions` du serveur (réponse à `initialize`) ne sont pas figées.
@@ -32,3 +33,41 @@ le code qui le motive. Ne pas laisser la variable définie : les tests ne vérif
 
 Un nouveau contrat : un test de plus dans `contracts/mod.rs` qui appelle `check("nom.json", …)`,
 puis une ligne dans le tableau ci-dessus.
+
+## Hooks
+
+Claude Code appelle `ideuh --hook` à chaque événement de hook. Le relais lit l'événement sur
+stdin, décide d'une éventuelle permission (stdout), et transmet l'événement à l'instance d'IDEuh
+par le socket Unix dont le chemin est dans `IDEUH_HOOK_SOCKET`.
+
+Fichiers :
+
+- `hooks/<cas>.json` : un exemple par cas, avec les champs suivants.
+  - `description` : ce que le cas fige.
+  - `env` (facultatif) : variables d'environnement de la session (`IDEUH_DENY_PATHS`,
+    `IDEUH_ALLOW_MCP`). Les autres variables du protocole sont retirées avant chaque cas.
+  - `stdin` : l'entrée envoyée par Claude Code au hook.
+  - `socket` : la ligne JSON attendue sur le socket, ou `null` si rien ne doit être envoyé.
+  - `stdout` : la ligne JSON attendue sur stdout (décision de permission), ou `null` si stdout
+    doit rester vide.
+  - `exit_code` : le code de retour attendu, toujours `0` (un hook ne bloque jamais Claude).
+- `../hooks_contract.rs` : le test qui lance le binaire `ideuh --hook` pour chaque exemple et
+  compare le socket, stdout et le code de retour. Il lance aussi les cas de socket absent et de
+  socket muet.
+
+Règles figées :
+
+- Chaque événement suivi (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`,
+  `Stop`, `SessionEnd`) a au moins un exemple. Le test échoue si l'un manque.
+- Le message du socket est une ligne JSON, terminée par un saut de ligne, avec les clés
+  `sessionId`, `event`, et `message` et `notificationType` seulement quand Claude les fournit.
+- La décision sur stdout est une ligne JSON `hookSpecificOutput` (`permissionDecision` `deny`
+  pour une écriture dans un fichier verrouillé, `allow` pour un outil MCP en agent de tâche).
+  Sans décision, stdout est vide : Claude l'ajouterait au contexte pour certains événements.
+- Une écriture verrouillée envoie quand même son événement `PreToolUse` à IDEuh.
+- Socket absent, socket écouté mais muet, ou message plus gros que les tampons du noyau :
+  le relais sort en succès en moins de dix secondes (son délai d'écriture est d'une seconde).
+  Il ne doit jamais bloquer Claude Code.
+
+Ajouter un cas : créer un fichier `hooks/<cas>.json` ; si la sortie change, c'est un changement
+de protocole, à faire en connaissance de cause et à reporter dans les deux implémentations.
