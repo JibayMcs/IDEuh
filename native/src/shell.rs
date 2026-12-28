@@ -33,8 +33,10 @@ impl Shell {
             ("Terminal", terminal::build(window, cx)),
             ("Graphe", graph::build(window, cx)),
         ];
-        panes[0].1.focus.focus(window, cx);
-        Self { panes, active: 0 }
+        // `--term-cmd` et `--bench-terminal` ouvrent directement le terminal.
+        let active = usize::from(terminal::requested());
+        panes[active].1.focus.focus(window, cx);
+        Self { panes, active }
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
