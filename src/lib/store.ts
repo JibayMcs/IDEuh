@@ -175,9 +175,13 @@ export function notify(
   toastTimer = window.setTimeout(() => setState("toast", null), action ? 10000 : 5000);
 }
 
+/** Extrait du refus d'une base au schéma plus récent (`schema_version`, src-tauri/src/tasks). */
+const NEWER_DATABASE = "version plus récente d'IDEuh";
+
 export function reportError(e: unknown) {
   console.error(e);
-  notify(String(e));
+  const message = String(e);
+  notify(message.includes(NEWER_DATABASE) ? t("app.newerDatabase") : message);
 }
 
 const KEY_NAMES: Record<string, string> = { ctrl: "ctrl", shift: "shift", alt: "alt", enter: "enter" };

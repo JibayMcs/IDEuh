@@ -34,24 +34,76 @@ fn difference(expected: &Value, actual: &Value, at: &str) -> Option<String> {
     }
 }
 
-/// Compare `actual` à l'instantané `tests/contracts/<name>`.
-fn check(name: &str, actual: &Value) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts").join(name);
-    let help = format!(
+fn snapshot_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts").join(name)
+}
+
+fn update_help() -> String {
+    format!(
         "Si le changement est voulu, mettez l'instantané à jour puis relisez le diff :\n  \
          {UPDATE_ENV}=1 cargo test --lib contracts\n(voir src-tauri/tests/contracts/README.md)"
-    );
+    )
+}
+
+/// Contenu de l'instantané, ou `None` s'il vient d'être réécrit avec `actual` (mise à jour).
+fn snapshot(name: &str, actual: &str) -> Option<String> {
+    let path = snapshot_path(name);
     if std::env::var(UPDATE_ENV).is_ok_and(|v| v == "1") {
-        let text = serde_json::to_string_pretty(actual).unwrap() + "\n";
-        std::fs::write(&path, text).unwrap();
-        return;
+        std::fs::write(&path, actual).unwrap();
+        return None;
     }
     let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("instantané illisible {} : {e}\n{help}", path.display()));
+        .unwrap_or_else(|e| panic!("instantané illisible {} : {e}\n{}", path.display(), update_help()));
+    // Git peut convertir les fins de ligne à l'extraction (Windows).
+    Some(text.replace("\r\n", "\n"))
+}
+
+/// Compare `actual` à l'instantané `tests/contracts/<name>`.
+fn check(name: &str, actual: &Value) {
+    let Some(text) = snapshot(name, &(serde_json::to_string_pretty(actual).unwrap() + "\n")) else {
+        return;
+    };
+    let path = snapshot_path(name);
+    let help = update_help();
     let expected: Value =
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("instantané invalide {} : {e}\n{help}", path.display()));
     if let Some(diff) = difference(&expected, actual, "$") {
         panic!("contrat rompu ({name}) en {diff}\n{help}");
+    }
+}
+
+/// Schéma obtenu après toutes les migrations, tel que SQLite le décrit.
+#[test]
+fn sqlite_schema() {
+    let root = std::env::temp_dir().join(format!("ideuh-contract-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let db = crate::tasks::open_db(&root).unwrap();
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    let objects: Vec<String> = db
+        .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    drop(db);
+    crate::test_util::remove_dir(root);
+    let mut actual = format!("-- Schéma de .ideuh/ideuh.db, user_version = {version}\n");
+    for object in objects {
+        actual += &format!("\n{object};\n");
+    }
+    let Some(expected) = snapshot("schema.sql", &actual) else {
+        return;
+    };
+    if expected != actual {
+        let line = expected.lines().zip(actual.lines()).take_while(|(e, a)| e == a).count();
+        panic!(
+            "contrat rompu (schema.sql) à la ligne {}\n  instantané : {}\n  obtenu : {}\n{}",
+            line + 1,
+            expected.lines().nth(line).unwrap_or("(absent)"),
+            actual.lines().nth(line).unwrap_or("(absent)"),
+            update_help()
+        );
     }
 }
 
