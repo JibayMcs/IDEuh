@@ -30,13 +30,13 @@ mod registry;
 pub use chat::{Chat, ChatEntry};
 pub use claude::Claude;
 pub use codex::Codex;
-pub(crate) use declared::mcp_config;
 pub use declared::{CAPABILITIES, Declaration, Declared, STREAMS};
+pub(crate) use declared::{mcp_config, refusals};
 pub use id::{AssistantId, stored_id};
 pub use local::Local;
-pub use registry::AssistantRegistry;
 #[cfg(test)]
 pub(crate) use registry::test_lock as registry_lock;
+pub use registry::{AssistantRegistry, Refused};
 
 /// Ce qu'un assistant sait faire.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -425,7 +425,8 @@ pub(crate) const TEXT_LINE: &str = "ideuh.text";
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantInfo {
-    pub id: AssistantId,
+    /// Celui de la déclaration, même refusé (en double, mal formé).
+    pub id: String,
     pub name: String,
     pub declared: bool,
     pub quotas: bool,
@@ -434,24 +435,42 @@ pub struct AssistantInfo {
     pub interactive: bool,
     pub models: Vec<String>,
     pub ladder: Vec<Rung>,
+    /// Pourquoi sa déclaration est refusée : montré, mais pas proposé.
+    pub problem: Option<String>,
 }
 
-/// Assistants qu'on peut choisir, dans l'ordre d'affichage.
+/// Assistants dans l'ordre d'affichage, puis déclarations sans place au registre. Ceux qui ont un
+/// `problem` ne peuvent pas être choisis.
 pub fn list(core: &Core) -> Vec<AssistantInfo> {
-    let settings = core.settings.get().assistants;
-    core.assistants
+    list_with(&core.assistants, &core.settings.get().assistants)
+}
+
+fn list_with(registry: &AssistantRegistry, settings: &Assistants) -> Vec<AssistantInfo> {
+    let refused = registry.refused().into_iter().map(|r| AssistantInfo {
+        id: r.id,
+        name: r.name,
+        declared: true,
+        quotas: false,
+        effort: false,
+        interactive: false,
+        models: vec![],
+        ladder: vec![],
+        problem: Some(r.problem),
+    });
+    registry
         .iter()
-        .filter(|a| a.problem().is_none())
         .map(|a| AssistantInfo {
-            id: a.id(),
+            id: a.id().to_string(),
             name: a.name().to_string(),
             declared: a.declared(),
             quotas: a.capabilities().quotas,
             effort: a.capabilities().effort,
             interactive: a.interactive(),
-            models: a.models(&settings),
-            ladder: a.ladder(&settings).to_vec(),
+            models: a.models(settings),
+            ladder: a.ladder(settings).to_vec(),
+            problem: a.problem().map(String::from),
         })
+        .chain(refused)
         .collect()
 }
 

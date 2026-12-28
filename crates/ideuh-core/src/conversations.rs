@@ -199,7 +199,7 @@ pub fn init(root: &Path) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Lecture des transcripts Claude
+// Titres, aperçus et contexte, lus par l'assistant de chaque conversation
 // ---------------------------------------------------------------------------
 
 /// Message d'une conversation, pour l'aperçu d'une session pas encore relancée.

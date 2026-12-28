@@ -645,12 +645,7 @@ fn checked(mut settings: Settings) -> (Settings, Vec<String>) {
 /// Déclarations refusées et rôles sans assistant : signalés, jamais effacés.
 fn check_assistants(a: &Assistants) -> Vec<String> {
     let mut warnings = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (i, d) in a.custom.iter().enumerate() {
-        let refused = match d.validate() {
-            Err(e) => Some(e),
-            Ok(()) => (!seen.insert(d.id.as_str())).then(|| format!("identifiant « {} » déjà déclaré", d.id)),
-        };
+    for (i, refused) in crate::assistants::refusals(&a.custom).into_iter().enumerate() {
         if let Some(e) = refused {
             warnings.push(format!("assistants.custom n° {} refusé : {e}", i + 1));
         }
@@ -1421,6 +1416,21 @@ mod tests {
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].contains("n° 1 refusé : stream « xml »"), "{warnings:?}");
         assert!(warnings[1].contains("absent"), "{warnings:?}");
+        // Identifiant intégré ou en double : signalé aussi.
+        let mut s = Settings::default();
+        s.assistants.custom = parse(CUSTOM_EXAMPLES).unwrap().assistants.custom;
+        s.assistants.custom[0].id = "codex".into();
+        s.assistants.custom.push(s.assistants.custom[1].clone());
+        let (_, warnings) = parse_checked(&render(&s)).unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].contains("n° 1 refusé") && warnings[0].contains("réservé"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].contains("n° 3 refusé") && warnings[1].contains("déjà déclaré"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

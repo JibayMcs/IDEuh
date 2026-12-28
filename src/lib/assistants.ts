@@ -20,6 +20,8 @@ export interface AssistantInfo {
   /** Modèles proposés (le champ accepte aussi tout autre nom). */
   models: string[];
   ladder: Rung[];
+  /** Raison du refus de sa déclaration : montré, mais pas proposé. */
+  problem?: string | null;
 }
 
 /** Modèles Claude proposés (le champ accepte aussi un identifiant complet). */
@@ -37,17 +39,28 @@ const builtin = (id: string, name: string, quotas: boolean, models: string[] = [
 });
 
 /** En attendant la réponse du cœur : les assistants intégrés. */
-const [store, setStore] = createStore<{ list: AssistantInfo[] }>({
+const [store, setStore] = createStore<{ list: AssistantInfo[]; refused: AssistantInfo[] }>({
   list: [
     builtin("claude", "Claude", true, CLAUDE_MODELS),
     builtin("codex", "Codex", true),
     builtin("local", "Modèle local", false),
   ],
+  refused: [],
 });
 
+/** Assistants qu'on peut choisir. */
 export const assistants = () => store.list;
+/** Déclarations refusées, avec leur raison (`problem`) ; un identifiant peut y être en double. */
+export const refusedAssistants = () => store.refused;
 export const assistantOf = (id: string) => store.list.find((a) => a.id === id);
-export const setAssistants = (list: AssistantInfo[]) => setStore("list", reconcile(list, { key: "id" }));
+export function setAssistants(all: AssistantInfo[]) {
+  const usable = all.filter((a) => !a.problem);
+  setStore("list", reconcile(usable, { key: "id" }));
+  setStore(
+    "refused",
+    all.filter((a) => a.problem),
+  );
+}
 export const modelSuggestions = (id: string) => [...(assistantOf(id)?.models ?? [])];
 
 /** Modèle que l'assistant d'un agent peut recevoir : un alias de Claude ne veut rien dire pour

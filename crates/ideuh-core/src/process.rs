@@ -55,10 +55,9 @@ const APPIMAGE_OVERRIDES: [&str; 7] = [
     "GTK_IM_MODULE_FILE",
 ];
 /// Listes de chemins (ou chemin seul) : on n'en retire que ce qui est dans l'AppImage. Les
-/// variables `PYTHON*` et `PERL*` sont traitées de même.
-const APPIMAGE_PATHS: [&str; 10] = [
+/// variables `PYTHON*` et `PERL*` sont traitées de même ; `LD_LIBRARY_PATH` : [`library_path_fix`].
+const APPIMAGE_PATHS: [&str; 9] = [
     "PATH",
-    "LD_LIBRARY_PATH",
     "XDG_DATA_DIRS",
     "QT_PLUGIN_PATH",
     "GI_TYPELIB_PATH",
@@ -75,14 +74,34 @@ const SAVED_LIBRARY_PATH: [&str; 3] = [
     "LD_LIBRARY_PATH_ORIG",
 ];
 
+/// Chemin dans le montage d'une AppImage (`/tmp/.mount_<nom>`, ou sous `TMPDIR`).
+fn in_appimage_mount(path: &str) -> bool {
+    path.split('/').any(|part| part.starts_with(".mount_"))
+}
+
+/// `LD_LIBRARY_PATH` sans les entrées pour lesquelles `inside` est vrai ; `None` : rien à changer.
+fn library_path_fix(value: &str, inside: impl Fn(&str) -> bool) -> Option<Option<String>> {
+    if !value.split(':').any(&inside) {
+        return None;
+    }
+    let kept: Vec<&str> = value.split(':').filter(|e| !e.is_empty() && !inside(e)).collect();
+    Some((!kept.is_empty()).then(|| kept.join(":")))
+}
+
 /// Environnement des enfants d'une AppImage : (variable, nouvelle valeur ou retrait).
-/// Vide hors AppImage (`APPDIR` absent).
+/// Sans `APPDIR`, seul `LD_LIBRARY_PATH` est nettoyé : `ideuh --mcp` reçoit les bibliothèques de
+/// l'AppImage (voir `mcp::conversation_server`), que ses enfants ne doivent pas hériter.
 fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
     let Some(appdir) = get("APPDIR").map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) else {
-        return Vec::new();
+        return get("LD_LIBRARY_PATH")
+            .and_then(|v| library_path_fix(v, in_appimage_mount))
+            .map(|v| ("LD_LIBRARY_PATH".to_string(), v))
+            .into_iter()
+            .collect();
     };
     let inside = |e: &str| e == appdir || e.starts_with(&format!("{appdir}/"));
+    let library_inside = |e: &str| inside(e) || in_appimage_mount(e);
     let mut fixes: Vec<(String, Option<String>)> = APPIMAGE_ONLY.iter().map(|v| (v.to_string(), None)).collect();
     let saved = SAVED_LIBRARY_PATH.iter().find_map(|v| get(v));
     for (var, value) in env {
@@ -90,7 +109,9 @@ fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
         if APPIMAGE_ONLY.contains(&var) || (var == "LD_LIBRARY_PATH" && saved.is_some()) {
             continue;
         }
-        if APPIMAGE_OVERRIDES.contains(&var) || var == "GST_PLUGIN_SCANNER_1_0" {
+        if var == "LD_LIBRARY_PATH" {
+            fixes.extend(library_path_fix(value, library_inside).map(|v| (var.to_string(), v)));
+        } else if APPIMAGE_OVERRIDES.contains(&var) || var == "GST_PLUGIN_SCANNER_1_0" {
             if value.split(':').any(inside) {
                 fixes.push((var.to_string(), None));
             }
@@ -104,7 +125,8 @@ fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
         }
     }
     if let Some(saved) = saved {
-        let saved = (!saved.is_empty()).then(|| saved.to_string());
+        let saved =
+            library_path_fix(saved, library_inside).unwrap_or_else(|| (!saved.is_empty()).then(|| saved.to_string()));
         fixes.push(("LD_LIBRARY_PATH".into(), saved));
         fixes.extend(SAVED_LIBRARY_PATH.iter().map(|v| (v.to_string(), None)));
     }
@@ -840,10 +862,32 @@ mod tests {
         assert_eq!(get("XDG_DATA_DIRS"), Some(Some("/usr/share:/usr/local/share".into())));
         assert_eq!(get("PYTHONPATH"), Some(Some("/home/u/py".into())));
         assert_eq!(get("PYTHONSTARTUP"), None, "celle de l'utilisateur");
-        assert!(
-            appimage_fixes(&env[1..]).is_empty(),
-            "hors AppImage : environnement intact"
+        assert_eq!(
+            appimage_fixes(&env[1..]),
+            [("LD_LIBRARY_PATH".to_string(), Some("/opt/cuda/lib64".to_string()))],
+            "sans APPDIR : seules les bibliothèques de l'AppImage sont retirées"
         );
+    }
+
+    /// Serveur `ideuh --mcp` : `LD_LIBRARY_PATH` de l'AppImage, sans `APPDIR`.
+    #[test]
+    fn appimage_libraries_are_removed_without_appdir() {
+        let fixed = |value: &str| appimage_fixes(&vars(&[("LD_LIBRARY_PATH", value)]));
+        let set = |value: Option<&str>| vec![("LD_LIBRARY_PATH".to_string(), value.map(String::from))];
+        assert_eq!(
+            fixed("APP/usr/lib/:/opt/lib:APP:/usr/lib"),
+            set(Some("/opt/lib:/usr/lib"))
+        );
+        assert_eq!(fixed("APP/usr/lib"), set(None));
+        assert_eq!(fixed("APP/usr/lib/:"), set(None), "variable vide : retirée");
+        assert_eq!(fixed("/var/tmp/.mount_autreY/usr/lib"), set(None), "autre TMPDIR");
+        assert_eq!(fixed("/opt/lib:/home/u/mount_x/lib"), [], "celle de l'utilisateur");
+        // APPDIR connu, hors d'un montage (AppImage extraite) : son dossier et les montages.
+        let fixes = appimage_fixes(&vars(&[
+            ("APPDIR", "/opt/ideuh/"),
+            ("LD_LIBRARY_PATH", "/opt/ideuh/usr/lib:APP/usr/lib:/opt/ideuh-libs"),
+        ]));
+        assert!(fixes.contains(&("LD_LIBRARY_PATH".to_string(), Some("/opt/ideuh-libs".to_string()))));
     }
 
     #[test]
@@ -864,6 +908,7 @@ mod tests {
         };
         assert_eq!(fixed("/opt/lib"), [Some("/opt/lib".to_string())]);
         assert_eq!(fixed(""), [None]);
+        assert_eq!(fixed("/tmp/.mount_autreY/lib:/opt/lib"), [Some("/opt/lib".to_string())]);
     }
 
     #[test]
