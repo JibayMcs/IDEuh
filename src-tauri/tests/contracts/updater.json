@@ -1,0 +1,43 @@
+{
+  "requete": {
+    "methode": "GET",
+    "points_d_acces": [
+      "https://ideuh.jibaymcs.fr/update/{{target}}/{{arch}}/{{current_version}}"
+    ],
+    "variables": [
+      "{{target}}",
+      "{{arch}}",
+      "{{current_version}}"
+    ],
+    "en_tete": {
+      "nom": "Authorization",
+      "valeur": "Bearer <IDEUH_UPDATE_KEY>"
+    }
+  },
+  "fichiers": {
+    "linux": {
+      "telechargement": "IDEuh-{version}-x86_64.AppImage",
+      "signature": "IDEuh-{version}-x86_64.AppImage.sig"
+    },
+    "windows": {
+      "telechargement": "IDEuh-{version}-x64-setup.exe",
+      "signature": "IDEuh-{version}-x64-setup.exe.sig"
+    },
+    "sommes": "SHA256SUMS"
+  },
+  "reponse": {
+    "sans_mise_a_jour": 204,
+    "exemple": {
+      "version": "0.4.38",
+      "notes": "Notes de la version.",
+      "pub_date": "2026-12-28T00:00:00Z",
+      "url": "https://ideuh.jibaymcs.fr/telechargement/IDEuh-0.4.38-x86_64.AppImage",
+      "signature": "<contenu du fichier .sig, en base64>"
+    }
+  },
+  "cle_publique": {
+    "identifiant": "0C4E2490666A09C4",
+    "base64": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDNEUyNDkwNjY2QTA5QzQKUldURUNXcG1rQ1JPREEyRTdNQ3dweWlWMjRrN1pITzNxV0owSDdNTndna1VDSE0rV2xhMGRISUEK"
+  },
+  "installation_windows": "passive"
+}

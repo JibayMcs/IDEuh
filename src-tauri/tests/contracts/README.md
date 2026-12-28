@@ -14,6 +14,7 @@ Les tests sont dans `src-tauri/src/contracts/mod.rs`, et non dans des fichiers `
 | Schéma SQLite | `schema.sql` | Tables et index de `.ideuh/ideuh.db` après toutes les migrations (voir « Base SQLite »). |
 | Modes de lancement | aucun (assertions) | `--hook`, `--mcp` et `--install` en premier argument ne lancent jamais l'interface : les hooks et les configurations MCP déjà écrites en dépendent. |
 | Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `src-tauri/tests/hooks_contract.rs`, lancé par `cargo test --test hooks_contract`. |
+| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `src-tauri/src/updater.rs`. |
 
 Les descriptions des outils font partie du contrat : le modèle s'en sert pour les appeler. En
 revanche les `instructions` du serveur (réponse à `initialize`) ne sont pas figées.
@@ -92,3 +93,51 @@ Règles figées :
 
 Ajouter un cas : créer un fichier `hooks/<cas>.json` ; si la sortie change, c'est un changement
 de protocole, à faire en connaissance de cause et à reporter dans les deux implémentations.
+
+## Mises à jour
+
+Ce que le mécanisme de mise à jour attend du serveur (ideuh.jibaymcs.fr) et de la CI
+(`.github/workflows/release.yml`). La version Rust native doit accepter les installations
+existantes et les remplacer : elle reproduit donc ce contrat à l'identique.
+
+Fichiers :
+
+- `updater.json` : la configuration lue par le plugin (`plugins.updater` de `tauri.conf.json`),
+  les noms des fichiers publiés par plateforme (AppImage, installateur NSIS, signatures,
+  `SHA256SUMS`), la forme de la réponse du serveur (exemple fictif), l'identifiant et la clé
+  publique minisign, le mode d'installation Windows.
+- Tests dans `src-tauri/src/updater.rs` :
+  - `contracts_mise_a_jour_*` compare l'instantané et vérifie que le plugin accepte la clé et la
+    réponse ; `cargo test --lib contracts_mise_a_jour` ;
+  - `signature_minisign_*` vérifie avec `minisign-verify`, comme le plugin, qu'une signature
+    valide est acceptée et qu'une signature altérée, ou faite avec une autre clé, est refusée ;
+    `cargo test --lib signature_minisign`.
+
+Règles figées :
+
+- La clé d'accès (secret `IDEUH_UPDATE_KEY`, injecté par la CI à la compilation) n'est jamais
+  dans le dépôt ni dans l'instantané. Seuls le nom de l'en-tête (`Authorization`) et son format
+  (`Bearer <clé>`) sont figés.
+- Requête `GET` vers les points d'accès de `tauri.conf.json`, avec les variables du plugin
+  (`{{current_version}}`, `{{target}}`, `{{arch}}`, `{{bundle_type}}`).
+- Les noms publiés sont ceux que `release.yml` écrit : le test échoue si la CI les renomme.
+  Le fichier de signature porte le nom du fichier suivi de `.sig`.
+- Réponse : `204 No Content` signifie qu'il n'y a pas de mise à jour. Sinon, un JSON au format
+  dynamique (`version`, `notes`, `pub_date` en RFC 3339, `url`, `signature`). Le champ
+  `signature` est le contenu, encodé en base64, du fichier `.sig` minisign produit par la CI.
+- Clé publique : une clé minisign (`Ed`), encodée en base64 comme `plugins.updater.pubkey`.
+
+Ce que les tests ne couvrent pas : aucune requête HTTP n'est faite. Le test fige la configuration
+et le format que le plugin reçoit, pas le serveur. Le chemin de téléchargement de l'exemple est
+fictif : il est choisi par le serveur (dépôt ideuh-backend), pas par ce dépôt.
+
+Les clés des tests de signature sont générées à chaque exécution : aucune clé privée n'est
+versionnée.
+
+Mise à jour volontaire de l'instantané, depuis `src-tauri` :
+
+```sh
+IDEUH_UPDATE_CONTRACTS=1 cargo test --lib contracts_mise_a_jour
+```
+
+Relire le diff de `updater.json` avant de le committer, et ne pas laisser la variable définie.
