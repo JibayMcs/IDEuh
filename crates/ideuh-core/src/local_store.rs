@@ -126,6 +126,23 @@ pub fn save_selected_run(core: &Core, root: &str, id: &str) -> Result<()> {
     })
 }
 
+/// Présentation des fichiers Markdown ; `None` si elle n'a jamais été choisie.
+pub fn markdown_mode(core: &Core) -> Result<Option<MarkdownMode>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|store| store.markdown_mode))
+}
+
+/// Enregistre la présentation des fichiers Markdown (`ideuh.markdownMode`), sans toucher aux autres
+/// clés.
+pub fn save_markdown_mode(core: &Core, mode: MarkdownMode) -> Result<()> {
+    let value = serde_json::to_value(mode)?;
+    let word = value.as_str().unwrap_or_default().to_string();
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}markdownMode"), word);
+        Ok(())
+    })
+}
+
 /// Nombre de terminaux de la session d'un projet ; `None` si elle n'a jamais été enregistrée.
 pub fn terminals(core: &Core, root: &str) -> Result<Option<u32>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;
@@ -648,6 +665,23 @@ mod tests {
     }
 
     /// Seul le nombre de terminaux change : le reste de la session et les autres clés restent.
+    #[test]
+    fn the_markdown_mode_is_kept_as_the_interface_writes_it() {
+        let base = temp_dir();
+        let (core, _) = crate::core::testing::core_in(&base);
+        assert_eq!(markdown_mode(&core).unwrap(), None);
+        save_active_repo(&core, "/p", "sous").unwrap();
+        save_markdown_mode(&core, MarkdownMode::Split).unwrap();
+        let file = core.paths.data_dir().unwrap().join(FILE);
+        let text = std::fs::read_to_string(file).unwrap();
+        let found = markdown_mode(&core).unwrap();
+        let repo = active_repo(&core, "/p").unwrap();
+        crate::test_util::remove_dir(&base);
+        assert!(text.contains(r#""ideuh.markdownMode": "split""#), "{text}");
+        assert_eq!(found, Some(MarkdownMode::Split));
+        assert_eq!(repo.as_deref(), Some("sous"));
+    }
+
     #[test]
     fn terminals_are_saved_inside_the_session_of_the_project() {
         let dir = temp_dir();

@@ -44,6 +44,9 @@ actions!(
         StepOut,
         ToggleBreakpoint,
         FormatDocument,
+        MarkdownSource,
+        MarkdownSplit,
+        MarkdownPreview,
         // Pas encore portées : sans écouteur, leur raccourci reste libre.
         Orchestrate,
         OpenWebPage,

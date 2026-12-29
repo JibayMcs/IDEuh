@@ -267,5 +267,10 @@
     "format": "Format document",
     "noFormatter": "No language server is ready to format this file.",
     "stale": "The text changed in the meantime: nothing was modified."
+  },
+  "markdown": {
+    "source": "Markdown: source",
+    "split": "Markdown: source and preview side by side",
+    "preview": "Markdown: preview only"
   }
 }

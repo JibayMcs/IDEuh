@@ -846,3 +846,107 @@ fn images_and_other_files_have_their_view(cx: &mut TestAppContext) {
     bench.loaded("a.txt", cx);
     assert!(media(cx).is_none());
 }
+
+/// Un fichier Markdown : les trois modes par les commandes, le mode retenu, le défilement suivi, la
+/// frappe et les liens.
+#[gpui::test]
+fn markdown_files_have_a_preview(cx: &mut TestAppContext) {
+    use crate::ui::commands::{FindInFile, MarkdownPreview, MarkdownSource, MarkdownSplit};
+    use crate::ui::markdown::{Mode, Preview};
+
+    let text: String = (0..300).map(|i| format!("Paragraphe {i}\n\n")).collect();
+    let files = [
+        ("doc.md", text.as_str()),
+        ("sous/b.md", "# B\n"),
+        ("a.rs", ""),
+    ];
+    let (bench, cx) = open(&files, &[], None, cx);
+    let mode = |cx: &mut VisualTestContext| bench.editor.read_with(cx, |e, cx| e.markdown_mode(cx));
+    let available = |action: &dyn gpui::Action, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.is_action_available(action, cx))
+    };
+    let preview = |cx: &mut VisualTestContext| -> Entity<Preview> {
+        let preview = bench.editor.read_with(cx, |e, _| e.preview().cloned());
+        preview.expect("aperçu créé")
+    };
+    let saved = |wanted: Mode, cx: &mut VisualTestContext| {
+        wait(cx, "mode retenu", |_| {
+            (local_store::markdown_mode(&bench.core).unwrap() == Some(wanted)).then_some(())
+        });
+    };
+
+    bench.show("a.rs", None, cx);
+    assert!(!available(&MarkdownSplit, cx));
+    bench.show("doc.md", None, cx);
+    assert_eq!(mode(cx), Mode::Source);
+    assert!(available(&MarkdownSplit, cx));
+
+    // Côte à côte : la frappe arrive dans l'aperçu.
+    cx.dispatch_action(MarkdownSplit);
+    saved(Mode::Split, cx);
+    assert_eq!(mode(cx), Mode::Split);
+    cx.simulate_input("# Titre ");
+    wait(cx, "aperçu à jour", |cx| {
+        let preview = preview(cx);
+        let first: Option<String> = preview.read_with(cx, |p, _| {
+            p.document().blocks.first()?.source.to_string().into()
+        });
+        (first == Some("# Titre Paragraphe 0".to_string())).then_some(())
+    });
+
+    // L'aperçu suit la source, puis la source suit l'aperçu.
+    let height = bench.editor.read_with(cx, |e, _| e.options.line_height);
+    let state = bench
+        .editor
+        .read_with(cx, |e, _| e.active_state().unwrap().clone());
+    state.update(cx, |s, cx| {
+        s.set_scroll_y_f64(-f64::from(height) * 200., cx)
+    });
+    let shown = preview(cx);
+    wait(cx, "l'aperçu suit", |cx| {
+        cx.update(|window, _| window.refresh());
+        let line = shown.read_with(cx, |p, _| p.top_line())?;
+        ((line - 200.).abs() < 1.).then_some(())
+    });
+    bench
+        .editor
+        .update(cx, |e, cx| e.lead(super::markdown::Leader::Preview, cx));
+    shown.update(cx, |p, cx| p.scroll_to_line(100., cx));
+    wait(cx, "la source suit", |cx| {
+        cx.update(|window, _| window.refresh());
+        let y = state.read_with(cx, |s, _| s.scroll_y_f64());
+        ((y / f64::from(height) + 100.).abs() < 1.).then_some(())
+    });
+
+    // Aperçu seul : l'éditeur n'est plus dessiné, enregistrer reste possible.
+    cx.dispatch_action(MarkdownPreview);
+    saved(Mode::Preview, cx);
+    assert!(!available(&FindInFile, cx));
+    cx.simulate_keystrokes("ctrl-s");
+    wait(cx, "enregistré", |cx| {
+        (!bench.tabs(cx).contains('*')).then_some(())
+    });
+    bench.show("doc.md", Some((401, 1).into()), cx);
+    wait(cx, "ligne montrée", |cx| {
+        cx.update(|window, _| window.refresh());
+        let line = shown.read_with(cx, |p, _| p.top_line())?;
+        ((line - 400.).abs() < 1.).then_some(())
+    });
+
+    // Un lien relatif ouvre un onglet ; hors du projet, rien.
+    shown.update(cx, |p, cx| p.follow("../dehors.md", cx));
+    cx.run_until_parked();
+    assert_eq!(bench.tabs(cx), "a.rs [doc.md]");
+    shown.update(cx, |p, cx| p.follow("sous/b.md#b", cx));
+    wait(cx, "lien ouvert", |cx| {
+        (bench.tabs(cx) == "a.rs doc.md [b.md]").then_some(())
+    });
+    bench.loaded("sous/b.md", cx);
+
+    // Retour à la source : la frappe y revient.
+    cx.dispatch_action(MarkdownSource);
+    saved(Mode::Source, cx);
+    cx.simulate_input("x");
+    assert_eq!(bench.text("sous/b.md", cx), "x# B\n");
+}

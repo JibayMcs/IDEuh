@@ -205,6 +205,24 @@ Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une li
 viennent de la dernière couche qui en a. Les marques valent aussi pour un fichier fermé et suivent
 leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregistrer.
 
+#### Markdown
+
+Un fichier `.md`, `.markdown` ou `.mdx` a trois présentations : source, côte à côte, aperçu seul (trois
+boutons au bout des onglets, commandes `markdown.*` de la palette). Le mode vaut pour tous les projets
+et se retient dans `ideuh.markdownMode`, comme dans la version Tauri.
+
+- `ui/markdown/blocks.rs` découpe le texte en blocs avec pulldown-cmark, hors du fil principal, et au
+  plus une fois toutes les 120 ms pendant la frappe. `preview.rs` les montre dans une liste : seuls
+  ceux à l'écran sont dessinés (`TextView` de gpui-component), et une frappe ne redessine que les
+  siens. Un seul bloc de code ou tableau de plusieurs milliers de lignes reste dessiné d'un tenant.
+- Chaque bloc connaît sa ligne : le côté que l'on fait défiler mène, l'autre suit
+  (`editor/markdown.rs`).
+- `links.rs` : le web s'ouvre par `Host::open_url`, un chemin relatif dans un onglet s'il est dans le
+  projet (`guard::check`, `#L12` va à la ligne), `#titre` défile ; rien d'autre ne s'ouvre. Les images
+  relatives sont lues sur le disque ; celles du web ne sont pas téléchargées.
+- Le HTML brut s'affiche comme du texte ; ses commentaires sont ignorés.
+- `ui::markdown::message` met en forme les messages d'agent du panneau de nœud.
+
 #### Gros fichiers
 
 gpui-component calcule les plis par une fonction récursive, un appel par niveau de l'arbre
@@ -538,7 +556,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   prototype lit et écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus
   refusé).
   Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
-  l'arborescence » depuis un onglet, aperçu Markdown. Avec un graphe ou une page ouverts,
+  l'arborescence » depuis un onglet. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
 - Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
   encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
@@ -563,8 +581,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   repli et redimensionnement des cartes.
 - Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
 - Panneau de nœud : suivi en direct de l'agent, anciens messages de la conversation,
-  panneau détachable, ancré ou redimensionnable, rendu Markdown du
-  journal, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
+  panneau détachable, ancré ou redimensionnable, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.

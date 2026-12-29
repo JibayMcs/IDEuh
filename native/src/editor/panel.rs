@@ -21,6 +21,7 @@ use ideuh_core::platform::Slash;
 
 use super::area::{EditorEvent, EditorView};
 use super::gutter::GutterArea;
+use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
 use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
@@ -178,6 +179,7 @@ impl EditorView {
             .max_width(px(TAB_WIDTH))
             .track_scroll(&self.bar_scroll)
             .menu(true)
+            .when_some(self.mode_buttons(cx), |bar, modes| bar.suffix(modes))
             .children(items)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 if let Some(id) = this.tabs.at(*index).map(|tab| tab.id) {
@@ -334,7 +336,9 @@ impl EditorView {
             return media.element();
         }
         let message = match self.docs.status(&tab.path.slash()) {
-            Some(DocStatus::Ready) => return self.text(&tab.data.state, window, cx),
+            Some(DocStatus::Ready) => {
+                return self.with_preview(|cx| self.text(&tab.data.state, window, cx), cx);
+            }
             Some(DocStatus::Binary) => t("editor.binary"),
             Some(DocStatus::TooLarge { size }) => too_large(size),
             Some(DocStatus::Error { message }) => message.to_string().into(),
@@ -379,7 +383,10 @@ impl EditorView {
                 this.interacted(cx);
                 this.gutter_clicked(event, cx);
             }))
-            .capture_key_down(cx.listener(|this, _, _, cx| this.interacted(cx)))
+            .capture_key_down(cx.listener(|this, _, _, cx| {
+                this.lead(Leader::Source, cx);
+                this.interacted(cx);
+            }))
             .child(editor)
             .when(width > px(0.), |body| {
                 // Après l'éditeur : les lignes sont alors à leur place de cette image.
@@ -506,6 +513,10 @@ impl EditorView {
 
     /// Une position demandée avant le premier dessin est montrée juste après.
     fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawn_state(cx).is_none() {
+            self.reveal_in_preview(cx);
+            return;
+        }
         let Some(state) = self.active_state().cloned() else {
             return;
         };
@@ -729,9 +740,11 @@ fn tab_menu(
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.feed_preview(window, cx);
         self.reveal(window, cx);
         let ready = self.active_state().is_some();
-        v_flex()
+        let drawn = self.drawn_state(cx).is_some();
+        self.mode_actions(v_flex(), cx)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .size_full()
@@ -743,10 +756,15 @@ impl Render for EditorView {
                 .on_action(cx.listener(|this, _: &commands::GoToLine, window, cx| {
                     this.ask_line(window, cx);
                 }))
-                .on_action(cx.listener(|this, _: &FormatDocument, window, cx| {
-                    this.format(window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
+                .on_action(cx.listener(
+                    |this, _: &FormatDocument, window, cx| {
+                        this.format(window, cx);
+                    },
+                ))
+            })
+            // La recherche a lieu dans le texte de l'éditeur : sans objet devant l'aperçu seul.
+            .when(drawn, |view| {
+                view.on_action(cx.listener(|this, _: &FindInFile, window, cx| {
                     this.find(false, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &ReplaceInFile, window, cx| {
