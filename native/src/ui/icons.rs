@@ -1,0 +1,52 @@
+//! Icônes de l'application : des SVG de Lucide, embarqués un par un dans le binaire. Jamais
+//! d'emoji ni de symbole Unicode en guise d'icône.
+//!
+//! Le catalogue complet est dans `gpui-kit-assets` : ajouter le nom de l'icône à la liste
+//! ci-dessous (`folder-open.svg` devient `FolderOpen`), puis l'utiliser par
+//! `IconName::FolderOpen`.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+pub use gpui_kit_assets::IconName;
+
+gpui_kit_assets::icon_assets!(AppIcons, [LockKeyhole, X]);
+
+/// Icônes de l'application, puis celles dont les composants de gpui-component ont besoin.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match AppIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut names = AppIcons.list(path)?;
+        names.extend(gpui_kit_assets::Assets.list(path)?);
+        Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une icône absente du binaire laisserait un vide à l'écran, sans erreur.
+    #[test]
+    fn icons_used_by_the_views_are_embedded() {
+        for icon in [
+            IconName::Folder,
+            IconName::FolderOpen,
+            IconName::LockKeyhole,
+            IconName::Plus,
+            IconName::TriangleAlert,
+            IconName::X,
+        ] {
+            let path = icon.path();
+            assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+        }
+    }
+}

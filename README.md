@@ -169,7 +169,7 @@ Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.con
 
 ## Architecture
 
-Le code Rust est un espace de travail Cargo (`Cargo.toml`, `Cargo.lock` et `target/` à la racine) de deux crates ; `native/` (prototype gpui) garde le sien.
+Le code Rust est un espace de travail Cargo (`Cargo.toml`, `Cargo.lock` et `target/` à la racine) de deux crates ; `native/` (version native en cours d'écriture, gpui, sur le même cœur : voir `native/README.md`) garde le sien.
 
 - **`src-tauri/`** (Rust, Tauri 2) : l'application. `commands/` (commandes appelées par l'interface, sans logique), `adapter.rs` (fenêtre, dialogues, événements : ce que le cœur attend de Tauri), `browser.rs` (pages web natives), `focus.rs` (activation de la fenêtre sous X11).
 - **`crates/ideuh-core/`** (Rust, sans Tauri, vérifié par un test) : toute la logique et tout ce qui touche au système.
@@ -366,7 +366,7 @@ dossier créé, au premier acte d'orchestration (créer ou lancer un graphe, éc
 du projet, mettre une tâche en file…). Deux premiers actes simultanés sont départagés par le
 verrou. Le fichier reste dans le projet, et non dans le dossier de données de l'application, qui
 dépend de l'utilisateur et de l'environnement : deux instances pourraient sinon verrouiller deux
-fichiers différents. La future version native utilise le même fichier.
+fichiers différents. La version native utilise le même fichier.
 
 Le bail est gardé tant que le projet est ouvert, qu'un de ses graphes ou sa file d'intégration y
 tourne, ou qu'une action d'orchestration est en cours : la libération et le démarrage d'une action

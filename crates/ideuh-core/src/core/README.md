@@ -2,8 +2,8 @@
 
 Ce dossier est la fondation d'`ideuh-core` : ce que la logique voit de l'application qui l'héberge.
 La crate ne dépend pas de `tauri` (le test `boundary.rs` le vérifie dans le graphe de Cargo).
-L'implémentation pour Tauri est dans `src-tauri/src/adapter.rs` ; celle de la version native (gpui)
-viendra à côté, avec les mêmes traits.
+L'implémentation pour Tauri est dans `src-tauri/src/adapter.rs` ; celle de la version native
+(gpui), avec les mêmes traits, dans `native/src/app/host.rs` (voir `native/README.md`).
 
 | Élément                               | Remplace                                                                      |
 | ------------------------------------- | ----------------------------------------------------------------------------- |
@@ -11,7 +11,7 @@ viendra à côté, avec les mêmes traits.
 | `CoreEvent`, `ProjectEvent`           | `app.emit(...)`, `emit_to(...)`                                               |
 | `Sink<T>`, `StreamSink<T>`            | `tauri::ipc::Channel<T>`                                                      |
 | `Host`, `Views`                       | dialogues, notifications, fenêtre, vues web, `asset_protocol_scope`           |
-| `AppPaths` (`core.paths`)             | `app.path()`                                                                  |
+| `AppPaths` (`core.paths`)             | `app.path()` ; `AppPaths::system()` donne les mêmes dossiers sans Tauri       |
 | `WorkspaceId`                         | le label de la vue web, propriétaire d'onglets, de terminaux et de sessions   |
 | `executor`, `error::blocking`         | `tauri::async_runtime`                                                        |
 

@@ -7,8 +7,8 @@ Windows ni sous Wayland.
 
 ```sh
 cd native
-cargo run --release                     # onglet Graphe
-cargo run --release -- --bench-graph    # mesure (environ 16 s) puis quitte
+cargo run --release --bin ideuh-native-proto   # onglet Graphe
+cargo run --release --bin ideuh-native-proto -- --bench-graph    # mesure (environ 16 s) puis quitte
 ```
 
 | Action                       | Geste                     |

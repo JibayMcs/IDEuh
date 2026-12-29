@@ -1,4 +1,4 @@
-//! Coquille : la barre d'onglets et le volet affiché.
+//! Coquille du prototype : la barre d'onglets et le volet affiché.
 //!
 //! Contrat avec les volets (`editor`, `terminal`, `graph`) : chacun expose
 //! `build(window, cx) -> Pane`. Ce qu'il y a derrière (vues, entités, sous-modules) lui
