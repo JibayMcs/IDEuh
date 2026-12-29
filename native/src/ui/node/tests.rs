@@ -83,17 +83,23 @@ mod window {
     use gpui_component::Root;
     use ideuh_core::assistants::AssistantRegistry;
     use ideuh_core::core::{AppPaths, ProjectEvent};
-    use ideuh_core::orchestrator::store::graph_get;
-    use ideuh_core::orchestrator::{NodeState, Planned};
+    use ideuh_core::graph_model::edit::blank_node;
+    use ideuh_core::orchestrator::store::{create_graph, graph_get, test_set_node};
+    use ideuh_core::orchestrator::{NodeKind, NodeState, Planned};
     use ideuh_core::platform::{Canonicalize, Slash};
+    use ideuh_core::reviewer::{Finding, Review, Severity};
     use ideuh_core::scheduler::NodeAction;
     use ideuh_core::settings::{Settings, SettingsState};
+    use ideuh_core::tasks::{self, Autonomy, NewTask};
     use ideuh_core::{core::executor, scheduler, tabs};
 
     use super::super::actions::NodeActionId;
+    use super::super::fix::FindingChoice;
     use super::super::{NodePanel, PanelTab};
-    use crate::app::{self, AppState};
+    use crate::app::terminals::TerminalRequest;
+    use crate::app::{self, AppState, Status};
     use crate::ui;
+    use crate::ui::graph::GraphView;
     use crate::ui::graph::state_tests::planned;
     use crate::ui::main_window::MainWindow;
 
@@ -115,6 +121,167 @@ mod window {
                 "attente : {what}"
             );
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Un graphe seul dans sa fenêtre : ce que le panneau demande aux terminaux n'ouvre rien.
+    #[gpui::test]
+    fn taking_over_and_sending_a_correction(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("projet");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonical().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&root)
+                .status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-qm", "base", "--allow-empty"]);
+        let nodes = [("agent", NodeKind::Agent), ("rev", NodeKind::Review)].map(|(id, kind)| {
+            let mut task = blank_node(kind, id, id, None, "").task;
+            task.goal = format!("Faire {id}");
+            task
+        });
+        let id = create_graph(&root, "Essai", "Un objectif", &nodes)
+            .unwrap()
+            .graph
+            .id;
+        let task = NewTask {
+            title: "Agent".into(),
+            prompt: String::new(),
+            base: None,
+            model: None,
+            autonomy: Autonomy::Auto,
+            executor: None,
+            repo: None,
+            paths: vec![],
+        };
+        let task = tasks::create(&root, task).unwrap().task;
+        let finding = |title: &str| Finding {
+            severity: Severity::Major,
+            file: "a.rs".into(),
+            line: Some(1),
+            title: title.into(),
+            detail: "détail".into(),
+        };
+        let review = Review {
+            verdict: "changes".into(),
+            summary: "s".into(),
+            findings: vec![finding("Panique"), finding("Faux positif")],
+        };
+        let blocked = NodeState::Blocked;
+        test_set_node(&root, id, "agent", blocked, Some(&task.id), None).unwrap();
+        test_set_node(&root, id, "rev", blocked, None, Some(&review)).unwrap();
+
+        let paths = AppPaths::under(base.path());
+        let (core, requests) = app::core(paths, SettingsState::new(Settings::default()));
+        let state = cx.update(|cx| {
+            gpui_component::init(cx);
+            let state = AppState::start(core.clone(), requests, cx);
+            ui::init(&state, cx);
+            state
+        });
+        let tab = tabs::open_folder(&core, Some(&root)).unwrap();
+        let start = Instant::now();
+        let workspace = loop {
+            cx.run_until_parked();
+            let found = state.read_with(cx, |s, _| s.workspace(&tab).cloned());
+            if let Some(found) = found
+                && found.read_with(cx, |w, _| *w.status() == Status::Ready)
+            {
+                break found;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "projet prêt");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let slot = Rc::new(RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let (slot, workspace) = (slot.clone(), workspace.clone());
+            move |window, cx| {
+                let view = cx.new(|cx| GraphView::new(workspace, id, window, cx));
+                *slot.borrow_mut() = Some(view.clone());
+                Root::new(view, window, cx)
+            }
+        });
+        let graph: Entity<GraphView> = slot.borrow_mut().take().unwrap();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&workspace, move |_, request: &TerminalRequest, _| {
+                asked.borrow_mut().push(match request {
+                    TerminalRequest::Task { session, .. } => ("ouvrir", session.clone()),
+                    TerminalRequest::Close { session } => ("fermer", session.clone()),
+                    _ => ("autre", String::new()),
+                });
+            })
+            .detach();
+        });
+        wait(cx, "graphe lu", |cx| {
+            graph.read_with(cx, |v, _| v.board().map(|_| ()))
+        });
+        let open = |cx: &mut VisualTestContext, node: &str| {
+            graph.update(cx, |view, cx| view.select(vec![node.to_string()], cx));
+            wait(cx, "panneau", |cx| {
+                let panel = graph.read_with(cx, |v, _| v.panel().cloned())?;
+                (panel.read_with(cx, |p, _| p.node_id() == node)).then_some(panel)
+            })
+        };
+        let taken =
+            |cx: &mut VisualTestContext| graph.read_with(cx, |v, _| v.node_data("agent")?.taken);
+
+        // Prendre la main ouvre la session de la tâche ; la rendre la ferme.
+        let panel = open(cx, "agent");
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| p.take_over(task.id.clone(), window, cx));
+        });
+        let session = wait(cx, "main prise", taken);
+        assert_eq!(session, task.session_id);
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.give_back(session.clone(), cx)));
+        cx.run_until_parked();
+        assert_eq!(taken(cx), None);
+        assert_eq!(
+            *asked.borrow(),
+            [("ouvrir", session.clone()), ("fermer", session)]
+        );
+
+        // Correction : le point 1 coché, le point 2 écarté avec sa raison.
+        let panel = open(cx, "rev");
+        wait(cx, "points de relecture", |cx| {
+            let request = panel.read_with(cx, |p, cx| p.request(cx));
+            (request.findings == [0, 1]).then_some(())
+        });
+        cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                p.choose(1, FindingChoice::Dismiss, cx);
+                p.choices.reasons[1]
+                    .update(cx, |input, cx| input.set_value("déjà géré", window, cx));
+                p.act(NodeActionId::Fix, window, cx);
+            });
+        });
+        let stored = wait(cx, "correction", |_| {
+            let (core, root) = (core.clone(), root.slash());
+            let planned = executor::block_on(async move { graph_get(&core, &root, id).await });
+            let graph = planned.unwrap().graph;
+            let found = graph.nodes.iter().any(|n| n.id == "rev-correction-1");
+            found.then_some(graph)
+        });
+        let fix = stored.nodes.iter().find(|n| n.id == "rev-correction-1");
+        let goal = &fix.unwrap().goal;
+        assert!(goal.contains("Panique") && !goal.contains("Faux positif"));
+        assert_eq!(stored.dismissed.len(), 1);
+        assert_eq!(stored.dismissed[0].title, "Faux positif");
+        assert_eq!(stored.dismissed[0].reason, "déjà géré");
+
+        for assistant in AssistantRegistry::shared().iter() {
+            if let Some(dir) = assistant.sessions_dir(&root) {
+                let _ = std::fs::remove_dir(dir);
+            }
         }
     }
 

@@ -198,6 +198,14 @@ fn unstarted(node: &GraphNode) -> bool {
     }
 }
 
+impl GraphNode {
+    /// Montée proposée, qui attend votre accord : le relais est arrêté et n'a pas démarré (on peut
+    /// encore « Annuler la montée »). Évite à l'interface de lire le texte du message.
+    pub fn climb_pending(&self) -> bool {
+        self.state == NodeState::Blocked && self.climb.is_some() && unstarted(self)
+    }
+}
+
 /// Relais greffés après `from_id` (chaîne des paliers suivants), dans l'ordre. Refuse si l'un
 /// d'eux a déjà démarré : on ne défait pas un travail commencé.
 pub(super) fn relays_after<'a>(graph: &'a Graph, from_id: &str) -> Result<Vec<&'a GraphNode>> {
@@ -381,6 +389,7 @@ mod tests {
         let graph = load_graph(&db, id).unwrap();
         let p2 = node_of(&graph, &second).unwrap();
         assert_eq!((second.as_str(), p2.state), ("a-p2", NodeState::Blocked));
+        assert!(p2.climb_pending() && !p1.climb_pending() && !a.climb_pending());
         assert_eq!(node_of(&graph, "b").unwrap().depends, ["a-p2"]);
         assert!(graft(&db, &graph, &p2, &assistants, "x", "y").unwrap().is_none());
         // Sous Windows, la base ouverte empêche de supprimer le dossier.

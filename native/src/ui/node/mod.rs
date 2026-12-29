@@ -45,7 +45,7 @@ use self::actions::{ActionNode, NodeActionId, can_pause_after, run_actions};
 use self::fix::{FindingChoice, default_choice, fix_request};
 use self::live::{LivePhase, parse_live};
 use super::graph::{GraphView, flatten, kind_icon, kind_key, state_label, tone, tone_color};
-use super::i18n::t;
+use super::i18n::{t, t_with};
 use super::run;
 use super::tasks::confirm;
 use crate::app::terminals::TerminalRequest;
@@ -298,8 +298,14 @@ impl NodePanel {
             let result = flatten(reading.await);
             let _ = this.update(cx, |this, cx| {
                 let again = this.chat_reading.take() == Some(true);
-                // Journal illisible : ce qui est affiché reste.
-                let Ok(list) = result else { return };
+                // Journal illisible : ce qui est affiché reste. La relecture demandée pendant
+                // celle-ci est refaite, après un délai.
+                let Ok(list) = result else {
+                    if again {
+                        this.schedule_chat(cx);
+                    }
+                    return;
+                };
                 // Journal raccourci entre-temps (rangs décalés) : relu en entier.
                 if since > 0 && list.first().is_none_or(|e| e.seq != since) {
                     return this.load_chat(true, cx);
@@ -529,8 +535,10 @@ impl NodePanel {
         };
         let (graph, node) = (self.graph, self.node.clone());
         let work = async move {
+            // La tâche d'abord : introuvable, l'agent n'est pas arrêté pour rien.
+            let task = find_task(&core, &root, &task).await?;
             let session = graph_node_takeover(&core, &root, graph, node).await?;
-            Ok((session, find_task(&core, &root, &task).await?))
+            Ok((session, task))
         };
         self.work(work, window, cx, |this, (session, task), _, cx| {
             let node = this.node.clone();
@@ -692,8 +700,8 @@ impl NodePanel {
             facts.push(t(&format!("orchestrator.risk.{risk}")).to_string());
         }
         if node.attempts > 1 {
-            let attempts = t("orchestrator.card.attempts");
-            facts.push(format!("{attempts} : {}", node.attempts));
+            let count = node.attempts.to_string();
+            facts.push(t_with("native.node.attempts", &[("count", &count)]).to_string());
         }
         h_flex()
             .items_start()

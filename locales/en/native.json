@@ -148,14 +148,18 @@
     "noDiff": "No changes.",
     "truncated": "Diff too long: the rest is not shown.",
     "sessionMissing": "The task of this node no longer exists.",
-    "point": "Point {number}",
     "severity": {
       "blocker": "BLOCKER",
       "major": "MAJOR",
       "minor": "minor"
-    }
+    },
+    "attempts": "Attempts: {count}",
+    "dismissed": "{title} ({file})",
+    "dismissedReason": "{title} ({file}): {reason}"
   },
   "run": {
-    "gatesFailed": "Failed checks: {gates}"
+    "gatesFailed": "Failed checks: {gates}",
+    "processing": "The integration queue is running: merging will be possible once it is done.",
+    "readOnly": "Project opened read-only (driven by another instance): merge from that one."
   }
 }

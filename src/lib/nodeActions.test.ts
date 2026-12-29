@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import parity from "./nodeActions.parity.json";
 import type { NodeKind, NodeState } from "./api";
 import { canFix, decisionActions, nodeActions, runActions, talkMode } from "./nodeActions";
 
@@ -73,5 +74,33 @@ describe("message « Parler »", () => {
     expect(talkMode(n("explore", "running"))).toBe("busy");
     expect(talkMode(n("agent", "merged"))).toBe("none");
     expect(talkMode(n("human", "blocked"))).toBe("none");
+  });
+});
+
+// Table partagée avec la version native (native/src/ui/node/actions.rs), qui recopie ces règles.
+describe("mêmes règles que la version native", () => {
+  type Case = { kind: string; state: string; decisions?: string[]; canFix?: boolean; talk?: string };
+  const cases: Case[] = parity.cases;
+  const check = (c: Case, taskId: string | null, climbPending: boolean, run: boolean) => {
+    const node = {
+      ...n(c.kind as NodeKind, c.state as NodeState, taskId),
+      climb: climbPending ? {} : undefined,
+      message: climbPending ? "Montée vers opus à valider" : null,
+    };
+    const got = { decisions: decisionActions(node, { run }), canFix: canFix(node), talk: talkMode(node) };
+    const expected = { decisions: c.decisions ?? [], canFix: c.canFix ?? false, talk: c.talk ?? "none" };
+    expect(got, `${c.kind} ${c.state}`).toEqual(expected);
+  };
+
+  it("chaque type de nœud dans chaque état", () => {
+    for (const kind of parity.kinds) {
+      for (const state of parity.states) {
+        check(cases.find((c) => c.kind === kind && c.state === state) ?? { kind, state }, "t1", false, true);
+      }
+    }
+  });
+
+  it("sans tâche, sans run, ou montée à valider", () => {
+    for (const v of parity.variants) check(v, v.task ? "t1" : null, v.climbPending, v.run);
   });
 });

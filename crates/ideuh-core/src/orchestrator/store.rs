@@ -835,6 +835,26 @@ pub async fn graph_create(core: &Core, root: &str, title: String, objective: Str
     blocking(move || create_graph(&root, &title, &objective, &[])).await
 }
 
+/// Test : met un nœud dans un état, avec sa tâche et sa relecture, sans lancer le graphe.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_set_node(
+    root: &Path,
+    id: i64,
+    node: &str,
+    state: NodeState,
+    task: Option<&str>,
+    review: Option<&crate::reviewer::Review>,
+) -> Result<()> {
+    let review = review.map(serde_json::to_string).transpose()?;
+    crate::tasks::open_db(root)?
+        .execute(
+            "UPDATE graph_nodes SET state = ?1, task_id = ?2, review = ?3 WHERE graph_id = ?4 AND node_id = ?5",
+            rusqlite::params![state, task, review, id, node],
+        )
+        .map_err(crate::tasks::sql)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{plan, task};
