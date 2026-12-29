@@ -18,6 +18,7 @@ pub mod tabs;
 mod view_tests;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -30,10 +31,10 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::assistants::{self, AssistantInfo};
 use ideuh_core::core::{Core, CoreEvent, ProjectEvent};
-use ideuh_core::graph_model::edit::LinkRefusal;
+use ideuh_core::graph_model::edit::{EditNode, LinkRefusal};
 use ideuh_core::graph_model::layout::{MERGE, OBJECTIVE};
 use ideuh_core::integration::MergeStep;
-use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState};
+use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState, read_only_dirs};
 use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
@@ -43,6 +44,7 @@ use self::state::{Board, Change, Refusal};
 use self::sync::Sync;
 pub(super) use self::sync::flatten;
 use super::i18n::{t, t_with};
+use super::node::form::to_lines;
 use super::node::{NodeData, NodePanel};
 use crate::app::{Status, Workspace};
 
@@ -65,8 +67,13 @@ pub struct GraphView {
     /// L'objectif est affiché en entier.
     unfolded: bool,
     assistants: Vec<AssistantInfo>,
+    /// Dépôts du projet.
+    repos: Vec<String>,
     /// Dépôt donné aux nouveaux nœuds.
     repo: String,
+    /// Dossiers en lecture seule du graphe, et pourquoi le cœur les refuse.
+    read_only_dirs: Entity<TextareaState>,
+    read_only_error: Option<SharedString>,
     window: AnyWindowHandle,
     /// Place du canevas dans la fenêtre, au dernier dessin.
     area: Bounds<Pixels>,
@@ -77,7 +84,7 @@ pub struct GraphView {
     panel: Option<Entity<NodePanel>>,
     /// Sessions reprises en main, par nœud : « Rendre la main » les ferme.
     taken: HashMap<String, String>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl GraphView {
@@ -90,7 +97,15 @@ impl GraphView {
         let title = cx.new(|cx| InputState::new(window, cx));
         let objective =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(t("orchestrator.placeholder")));
+        let read_only_dirs = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("~/Programming/Rust/autre-projet")
+        });
         let subscriptions = [
+            cx.subscribe(&read_only_dirs, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Blur) {
+                    this.commit_read_only(cx);
+                }
+            }),
             cx.observe(&workspace, |this, _, cx| this.follow_lease(cx)),
             // Seulement les événements de ce projet : la portée est déjà respectée.
             cx.subscribe(&workspace, |this, _, event: &CoreEvent, cx| {
@@ -125,7 +140,10 @@ impl GraphView {
             names_stale: false,
             unfolded: false,
             assistants,
+            repos: Vec::new(),
             repo: String::new(),
+            read_only_dirs,
+            read_only_error: None,
             window: window.window_handle(),
             area: Bounds::default(),
             hovered: None,
@@ -147,6 +165,20 @@ impl GraphView {
     /// État du graphe ; `None` tant qu'il n'est pas lu.
     pub fn board(&self) -> Option<&Board> {
         self.board.as_ref()
+    }
+
+    pub(in crate::ui) fn repos(&self) -> &[String] {
+        &self.repos
+    }
+
+    pub(in crate::ui) fn assistants(&self) -> &[AssistantInfo] {
+        &self.assistants
+    }
+
+    /// Racine du projet.
+    pub(in crate::ui) fn root(&self, cx: &App) -> Option<PathBuf> {
+        let workspace = self.workspace.read(cx);
+        workspace.root().map(Path::to_path_buf)
     }
 
     /// Cœur et racine du projet ; `None` tant qu'il n'est pas prêt.
@@ -239,6 +271,8 @@ impl GraphView {
         let graph = board.graph();
         let node = board.node(id)?.clone();
         Some(NodeData {
+            applied: board.known(id),
+            editable: board.editing() && board.node_editable(id),
             status: graph.status,
             config: graph.config.clone(),
             dismissed: graph.dismissed.clone(),
@@ -392,6 +426,7 @@ impl GraphView {
 
     pub fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
         self.commit_names(cx);
+        self.commit_read_only(cx);
         if let Some(board) = &mut self.board {
             // « Terminer » applique d'abord ce qui attend ; refusé, l'édition reste ouverte.
             if !editing && board.editing() && board.unapplied() {
@@ -401,13 +436,15 @@ impl GraphView {
             }
             board.set_editing(editing);
         }
+        self.read_only_error = None;
         self.names_stale = true;
         cx.notify();
     }
 
     /// « Appliquer » : enregistre d'un coup les modifications d'un graphe en cours.
     pub fn apply_edits(&mut self, cx: &mut Context<Self>) {
-        let ready = |board: &Board| board.unapplied() && !board.read_only();
+        // Graphe terminé entre-temps : le cœur refuserait.
+        let ready = |board: &Board| board.unapplied() && board.can_edit();
         if self.board.as_ref().is_some_and(ready) {
             self.sync.apply();
             self.save(cx);
@@ -429,6 +466,7 @@ impl GraphView {
     /// restent non enregistrées (projet pas prêt) : la vue va être détruite avec elles.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         self.commit_names(cx);
+        self.commit_read_only(cx);
         self.save(cx);
         // Une écriture en cours garde la vue, et reprend le reste à sa fin.
         self.sync.writing() || !self.sync.unsaved()
@@ -440,13 +478,23 @@ impl GraphView {
         self.change(|board| Ok(board.add(kind, &title, &repo)), cx);
     }
 
-    fn duplicate(&mut self, cx: &mut Context<Self>) {
+    /// Une saisie dans le formulaire d'un nœud.
+    pub(in crate::ui) fn update_node(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut EditNode),
+        cx: &mut Context<Self>,
+    ) {
+        self.change(|board| board.update_node(id, change), cx);
+    }
+
+    pub(in crate::ui) fn duplicate(&mut self, cx: &mut Context<Self>) {
         let suffix = t("orchestrator.form.copySuffix");
         self.change(|board| Ok(board.duplicate(&suffix)), cx);
     }
 
     /// Suppr : le lien sélectionné tout de suite, les nœuds après confirmation.
-    fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = self.board.as_ref().filter(|board| board.editing()) else {
             return;
         };
@@ -497,6 +545,35 @@ impl GraphView {
         }
     }
 
+    /// Reprend les dossiers en lecture seule du graphe (brouillon seulement), avec la validation
+    /// du cœur : un dossier refusé n'est pas enregistré.
+    fn commit_read_only(&mut self, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        let Some(board) = self.board.as_mut().filter(|board| board.editing()) else {
+            return;
+        };
+        if board.graph().status != GraphStatus::Draft {
+            return;
+        }
+        let paths = to_lines(&self.read_only_dirs.read(cx).value());
+        if paths == board.graph().config.read_only_paths {
+            self.read_only_error = None;
+            cx.notify();
+            return;
+        }
+        let refused = root.and_then(|root| read_only_dirs(&root, &paths, &[]).err());
+        if let Some(error) = refused {
+            let error = error.to_string();
+            self.read_only_error = Some(error.clone().into());
+            self.show(Notification::warning(error), cx);
+        } else if board.configure(|config| config.read_only_paths = paths) {
+            self.read_only_error = None;
+            self.sync.configure();
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
     /// Recopie le titre et l'objectif dans leurs champs, sauf pendant qu'on y écrit.
     fn fill_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = self.board.as_ref().filter(|_| self.names_stale) else {
@@ -504,6 +581,14 @@ impl GraphView {
         };
         let title: SharedString = board.graph().title.clone().into();
         let objective: SharedString = board.graph().objective.clone().into();
+        let paths = board.graph().config.read_only_paths.join("\n");
+        // Un texte refusé reste à l'écran, à corriger.
+        if self.read_only_error.is_none()
+            && !self.read_only_dirs.focus_handle(cx).is_focused(window)
+        {
+            self.read_only_dirs
+                .update(cx, |input, cx| input.set_value(paths, window, cx));
+        }
         if !self.title.focus_handle(cx).is_focused(window) {
             self.title
                 .update(cx, |input, cx| input.set_value(title, window, cx));

@@ -459,3 +459,24 @@ fn the_selected_cards_are_drawn_last_and_nodes_are_found_by_id() {
     assert_eq!(board.node("b").map(|n| n.id.as_str()), Some("b"));
     assert!(board.node("absent").is_none());
 }
+
+#[test]
+fn a_node_is_changed_by_the_form_and_an_unsaved_one_is_not_counted() {
+    let mut board = board();
+    let rename = |board: &mut Board, title: &str| {
+        let title = title.to_string();
+        board.update_node("a", |node| node.task.title = title)
+    };
+    // Hors de l'édition, rien ne change.
+    assert_eq!(rename(&mut board, "Autre"), Ok(None));
+    board.set_editing(true);
+    assert_eq!(rename(&mut board, "a"), Ok(None));
+    let place = corner(&board, "a");
+    assert_eq!(rename(&mut board, "Autre"), Ok(Some(Change::Structure)));
+    assert_eq!(board.node("a").unwrap().title, "Autre");
+    assert_eq!(corner(&board, "a"), place);
+
+    board.add(NodeKind::Check, "Nouveau", "").unwrap();
+    assert!(board.node("n1").is_some() && !board.known("n1") && board.known("a"));
+    assert_eq!(board.progress().total, 4);
+}

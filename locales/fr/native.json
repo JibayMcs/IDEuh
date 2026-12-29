@@ -45,7 +45,9 @@
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "graph": {
-    "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée."
+    "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée.",
+    "unappliedClosed": "Le graphe est terminé : ces modifications ne peuvent plus être appliquées.",
+    "unappliedPaused": "Le graphe est en pause : vos modifications ne sont pas encore appliquées."
   },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",

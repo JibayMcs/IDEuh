@@ -17,7 +17,7 @@ use ideuh_core::graph_model::edit::{blank_node, editable};
 use ideuh_core::orchestrator::store::{
     create_graph, graph_get, save_graph, test_set_node, test_set_status,
 };
-use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState, Planned};
+use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState, Planned, Risk};
 use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::scheduler::pause_point;
 use ideuh_core::settings::{Settings, SettingsState};
@@ -28,6 +28,7 @@ use super::state_tests::planned;
 use crate::app::{self, AppState};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
+use crate::ui::node::form::Pick;
 
 /// Fait tourner gpui jusqu'à ce que `check` réponde.
 fn wait<T>(
@@ -387,6 +388,49 @@ fn a_running_graph_is_edited_through_the_banner(cx: &mut TestAppContext) {
     assert!(camera(cx).zoom < before.zoom);
     cx.simulate_keystrokes("f");
     assert!((camera(cx).zoom - before.zoom).abs() < 0.2);
+
+    // Formulaire : le nœud sélectionné en édition le montre, et son choix attend « Appliquer ».
+    graph.update(cx, |view, cx| {
+        view.set_editing(true, cx);
+        view.select(vec!["d".into()], cx);
+    });
+    let form = wait(cx, "formulaire", |cx| {
+        let panel = graph.read_with(cx, |v, _| v.panel().cloned())?;
+        panel.read_with(cx, |p, _| {
+            (p.node_id() == "d").then(|| p.form().cloned())?
+        })
+    });
+    form.update(cx, |form, cx| form.pick(Pick::Risk(Risk::High), cx));
+    cx.run_until_parked();
+    assert!(unapplied(cx));
+    let risk = |nodes: &[ideuh_core::orchestrator::GraphNode]| {
+        nodes.iter().find(|n| n.id == "d").map(|n| n.risk)
+    };
+    assert_eq!(risk(&stored().graph.nodes), Some(Risk::Low));
+
+    // Un nœud pas encore appliqué : hors du compteur, et sans point de pause.
+    let total = stored().graph.nodes.len();
+    graph.update(cx, |view, cx| view.add(NodeKind::Check, cx));
+    cx.run_until_parked();
+    graph.read_with(cx, |v, _| {
+        let board = v.board().unwrap();
+        assert_eq!(board.progress().total, total);
+        assert!(!v.node_data("n2").unwrap().applied);
+    });
+
+    // Terminé pendant que des modifications attendent : plus rien à appliquer.
+    test_set_status(&root, id, GraphStatus::Done).unwrap();
+    changed();
+    wait(cx, "terminé", |cx| {
+        graph.read_with(cx, |v, _| {
+            (v.board()?.graph().status == GraphStatus::Done).then_some(())
+        })
+    });
+    graph.update(cx, |view, cx| view.apply_edits(cx));
+    cx.run_until_parked();
+    assert!(unapplied(cx) && shows(cx, "n2") && !has("n2"));
+    graph.update(cx, |view, cx| view.discard_edits(cx));
+    assert!(!unapplied(cx) && !shows(cx, "n2"));
 
     for assistant in AssistantRegistry::shared().iter() {
         if let Some(dir) = assistant.sessions_dir(&root) {
