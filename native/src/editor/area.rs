@@ -29,6 +29,7 @@ use ideuh_core::settings::Settings;
 
 use super::gutter::{Annotation, Edit, FileMarks, GutterArea, Layer, LineMark, Provider};
 use super::lsp::Problems;
+use super::markdown::{Leader, Pane};
 use super::panel::{self, GoToLine};
 use super::providers::{self, SharedPath};
 use super::tabs::{Side, Tabs, renamed};
@@ -37,6 +38,7 @@ use crate::app::{self, Workspace};
 use crate::ui::git::changes::ChangesView;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::lsp::LspProject;
+use crate::ui::markdown::{self, ModeState};
 
 /// Lignes gardées visibles autour du curseur.
 const SURROUNDING_LINES: usize = 3;
@@ -187,6 +189,8 @@ pub(super) struct File {
     /// Chemin de l'onglet, pour les fournisseurs de l'éditeur.
     path: SharedPath,
     pub problems: Problems,
+    /// Aperçu d'un fichier Markdown.
+    pub markdown: Option<Pane>,
     _events: [Subscription; 3],
 }
 
@@ -242,12 +246,12 @@ pub struct EditorView {
     pub(super) saving: Option<Task<()>>,
     /// Panneau des modifications, qui sait lesquelles ont un diff à montrer.
     changes: Option<WeakEntity<ChangesView>>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl Focusable for EditorView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match self.active_state() {
+        match self.drawn_state(cx) {
             Some(state) => state.focus_handle(cx),
             None => self.focus.clone(),
         }
@@ -261,6 +265,9 @@ impl EditorView {
         let lsp = cx.new(|cx| LspProject::new(workspace.clone(), cx));
         let this = cx.entity();
         let subscriptions = [
+            cx.observe_global_in::<ModeState>(window, |this, window, cx| {
+                this.markdown_mode_changed(window, cx);
+            }),
             cx.subscribe_in(&lsp, window, |this, _, update, window, cx| {
                 this.lsp_updated(update, window, cx);
             }),
@@ -294,6 +301,7 @@ impl EditorView {
                 },
             ),
         ];
+        markdown::load_mode(&core, cx);
         let options = Options::new(&core.settings.get());
         let mut this = Self {
             workspace,
@@ -437,7 +445,7 @@ impl EditorView {
     }
 
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_state().cloned() {
+        match self.drawn_state(cx).cloned() {
             Some(state) => state.update(cx, |state, cx| state.focus(window, cx)),
             None => self.focus.focus(window, cx),
         }
@@ -509,6 +517,7 @@ impl EditorView {
             asked: false,
             path: shared,
             problems: Problems::default(),
+            markdown: None,
             _events: events,
         }
     }
@@ -575,6 +584,9 @@ impl EditorView {
             return;
         };
         let file = &mut tab.data;
+        if let Some(pane) = &mut file.markdown {
+            pane.restart(Leader::Source);
+        }
         file.reveal = Some(file.state.update(cx, |state, cx| {
             let at = |(line, column)| text::offset(state.text(), line, column, target.unit);
             let start = at(target.start);
@@ -676,6 +688,9 @@ impl EditorView {
             state.set_value(content, window, cx);
         });
         self.show_strips(&key, cx);
+        if let Some(pane) = self.tabs.get_mut(id).and_then(|t| t.data.markdown.as_mut()) {
+            pane.stale = true;
+        }
         self.go_to_target(id, cx);
         // Le focus attendait le texte.
         let shown = self.tabs.active().is_some_and(|tab| tab.id == id);
@@ -890,6 +905,9 @@ impl EditorView {
             return;
         };
         tab.data.reveal = None;
+        if let Some(pane) = &mut tab.data.markdown {
+            pane.stale = true;
+        }
         let path = tab.path.clone();
         if !tab.data.large && large::is_large_rope(state.read(cx).text()) {
             tab.data.large = true;

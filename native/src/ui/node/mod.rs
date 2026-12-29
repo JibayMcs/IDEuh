@@ -14,7 +14,7 @@ mod records;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -48,6 +48,7 @@ use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
 use super::graph::{GraphView, flatten, kind_icon, kind_key, state_label, tone, tone_color};
 use super::i18n::{t, t_with};
+use super::markdown::blocks::hard_breaks;
 use super::run;
 use super::tasks::confirm;
 use crate::app::terminals::TerminalRequest;
@@ -120,6 +121,8 @@ pub struct NodePanel {
     busy: bool,
     goal_open: bool,
     chat: Vec<ChatEntry>,
+    /// Messages mis en forme, par rang.
+    texts: HashMap<usize, SharedString>,
     /// Outils du journal dépliés.
     unfolded: HashSet<usize>,
     /// Gates (début et nom) dont la sortie a été dépliée ou repliée à la main.
@@ -208,6 +211,7 @@ impl NodePanel {
             busy: false,
             goal_open: false,
             chat: Vec::new(),
+            texts: HashMap::new(),
             unfolded: HashSet::new(),
             toggled: HashSet::new(),
             live: Vec::new(),
@@ -325,6 +329,11 @@ impl NodePanel {
                 }
                 let follow = this.at_bottom();
                 this.chat.retain(|e| since > 0 && e.seq < since);
+                this.texts.retain(|seq, _| since > 0 && *seq < since);
+                for entry in list.iter().filter(|e| e.kind != "tool") {
+                    let text = hard_breaks(&entry.text).into();
+                    this.texts.insert(entry.seq, text);
+                }
                 this.chat.extend(list);
                 let extra = this.chat.len().saturating_sub(CHAT_LIMIT);
                 this.chat.drain(..extra);
