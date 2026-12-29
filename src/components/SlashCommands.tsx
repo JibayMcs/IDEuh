@@ -3,7 +3,7 @@ import { Portal } from "solid-js/web";
 import { api } from "../lib/api";
 import { sendToClaude } from "../lib/claude";
 import { t } from "../lib/i18n";
-import { slashCommands, type SlashCommand } from "../lib/slashCommands";
+import { SLASH_SOURCE, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { conversationTitle } from "../lib/conversations";
 import { state } from "../lib/store";
 import { dismissOnOutside } from "../lib/popover";
@@ -151,9 +151,7 @@ function CheatSheet(props: { anchor: DOMRect; onClose: () => void }) {
           )}
         </For>
       </div>
-      <div class="slash-foot tree-dim">
-        {t("slash.ui.footer", { version: "2.1.289", url: "code.claude.com/docs/en/commands" })}
-      </div>
+      <div class="slash-foot tree-dim">{t("slash.ui.footer", SLASH_SOURCE)}</div>
     </div>
   );
 }

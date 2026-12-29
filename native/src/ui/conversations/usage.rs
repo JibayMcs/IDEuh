@@ -18,6 +18,7 @@ use ideuh_core::core::{Core, CoreEvent, executor};
 use ideuh_core::quota::{self, Level};
 
 use crate::app;
+use crate::app::alerts::QuotaWatch;
 use crate::ui::i18n::{lang, t_with};
 
 const PERIOD: Duration = Duration::from_secs(5 * 60);
@@ -40,6 +41,7 @@ pub struct Meters {
     meters: Vec<Meter>,
     /// Assistant dont le détail est déplié.
     detailed: Option<AssistantId>,
+    alerts: QuotaWatch,
     _hooks: Subscription,
 }
 
@@ -102,6 +104,7 @@ impl Meters {
             core,
             meters,
             detailed: None,
+            alerts: QuotaWatch::default(),
             _hooks: hooks,
         }
     }
@@ -138,6 +141,7 @@ impl Meters {
         meter.checked = Some(Instant::now());
         match result {
             Ok(usage) => {
+                self.alerts.check(&self.core, id, &meter.name, &usage);
                 meter.usage = Some(usage);
                 meter.error = None;
             }

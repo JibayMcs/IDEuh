@@ -53,6 +53,7 @@ pub mod run;
 pub mod scheduler;
 pub mod search;
 pub mod settings;
+pub mod slash;
 pub mod sql_enum;
 pub mod sysmon;
 pub mod tabs;
