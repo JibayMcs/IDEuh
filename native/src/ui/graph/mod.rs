@@ -11,7 +11,7 @@ mod media;
 mod paint;
 pub mod state;
 #[cfg(test)]
-mod state_tests;
+pub(super) mod state_tests;
 mod sync;
 pub mod tabs;
 #[cfg(test)]
@@ -19,6 +19,7 @@ mod view_tests;
 
 use std::collections::HashMap;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable,
     IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
@@ -37,11 +38,12 @@ use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
 use self::paint::CardText;
-pub use self::paint::{Tone, tone_color};
+pub use self::paint::{Tone, kind_icon, tone, tone_color};
 use self::state::{Board, Change, Refusal};
 use self::sync::Sync;
 pub(super) use self::sync::flatten;
 use super::i18n::{t, t_with};
+use super::node::{NodeData, NodePanel};
 use crate::app::{Status, Workspace};
 
 pub struct GraphView {
@@ -71,6 +73,10 @@ pub struct GraphView {
     /// Pointeur montré au-dessus du canevas.
     hovered: Option<CursorStyle>,
     focus: FocusHandle,
+    /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
+    panel: Option<Entity<NodePanel>>,
+    /// Sessions reprises en main, par nœud : « Rendre la main » les ferme.
+    taken: HashMap<String, String>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -124,6 +130,8 @@ impl GraphView {
             area: Bounds::default(),
             hovered: None,
             focus: cx.focus_handle(),
+            panel: None,
+            taken: HashMap::new(),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -157,6 +165,12 @@ impl GraphView {
             // Run fusionné ou abandonné : ce qu'il reste à relire a changé.
             ProjectEvent::RunMerge(MergeStep::Merged { .. } | MergeStep::Conflicts { .. })
             | ProjectEvent::TasksQueue => self.schedule_reload(cx),
+            ProjectEvent::GraphTakenBack {
+                graph_id, node_id, ..
+            } if *graph_id == self.id => {
+                self.taken.remove(node_id);
+                self.schedule_reload(cx);
+            }
             ProjectEvent::GraphMedia { graph_id } if *graph_id == self.id => {
                 self.schedule_media(cx);
             }
@@ -188,6 +202,78 @@ impl GraphView {
         if self.board.is_none() && self.error.is_none() {
             self.reload(cx);
         }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::ui) fn select(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if let Some(board) = &mut self.board {
+            board.select(ids);
+            cx.notify();
+        }
+    }
+
+    /// Panneau du nœud sélectionné.
+    pub fn panel(&self) -> Option<&Entity<NodePanel>> {
+        self.panel.as_ref()
+    }
+
+    /// Ce que le panneau montre d'un nœud ; `None` s'il n'existe plus.
+    pub(in crate::ui) fn node_data(&self, id: &str) -> Option<NodeData> {
+        let board = self.board.as_ref()?;
+        let graph = board.graph();
+        let node = board.node(id)?.clone();
+        Some(NodeData {
+            status: graph.status,
+            config: graph.config.clone(),
+            dismissed: graph.dismissed.clone(),
+            read_only: board.read_only(),
+            run_open: board.open_landings().any(|l| l.repo == node.repo),
+            activity: self.activity.get(id).cloned(),
+            taken: self.taken.get(id).cloned(),
+            node,
+        })
+    }
+
+    pub(in crate::ui) fn taken_over(
+        &mut self,
+        node: String,
+        session: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match session {
+            Some(session) => self.taken.insert(node, session),
+            None => self.taken.remove(&node),
+        };
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn deselect(&mut self, cx: &mut Context<Self>) {
+        if let Some(board) = &mut self.board {
+            board.select(Vec::new());
+            cx.notify();
+        }
+    }
+
+    /// Ouvre, change ou retire le panneau selon la sélection. Pas pendant un geste : le canevas
+    /// changerait de taille sous le pointeur.
+    fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = &self.board else { return };
+        if board.gesture().is_some() {
+            return;
+        }
+        let selected = board.selected_nodes();
+        let wanted = match &selected[..] {
+            [id] => board.node(id).map(|node| (id.clone(), node.kind)),
+            _ => None,
+        };
+        let shown = self.panel.as_ref().map(|panel| panel.read(cx).node_id());
+        if shown == wanted.as_ref().map(|(id, _)| id.as_str()) {
+            return;
+        }
+        let (workspace, graph, view) = (self.workspace.clone(), self.id, cx.entity());
+        self.panel = wanted.map(|(id, kind)| {
+            cx.new(|cx| NodePanel::new(workspace, &view, graph, id, kind, window, cx))
+        });
     }
 
     /// Prépare les textes des cartes après un changement du graphe.
@@ -405,7 +491,7 @@ pub fn state_label(state: NodeState) -> SharedString {
 }
 
 /// Nom d'un type de nœud dans les clés de traduction.
-fn kind_key(kind: NodeKind) -> &'static str {
+pub(super) fn kind_key(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Agent => "agent",
         NodeKind::Shell => "shell",
@@ -457,7 +543,14 @@ impl Render for GraphView {
                         .child(t("editor.loading")),
                 });
         }
-        body.children(self.header(cx))
-            .child(div().flex_1().min_h_0().child(self.canvas(cx)))
+        self.follow_selection(window, cx);
+        body.children(self.header(cx)).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(div().flex_1().min_w_0().child(self.canvas(cx)))
+                .when_some(self.panel.clone(), |row, panel| row.child(panel)),
+        )
     }
 }

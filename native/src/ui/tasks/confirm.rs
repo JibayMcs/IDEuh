@@ -9,18 +9,17 @@ use gpui_component::dialog::DialogButtonProps;
 
 use crate::ui::i18n::t;
 
-/// Demande `question` ; `done` est appelé sur `view` si l'utilisateur choisit `accept`.
-pub fn confirm<T: 'static>(
+/// Demande `question` ; `done` est appelé si l'utilisateur choisit `accept`.
+pub fn confirm_then(
     question: SharedString,
     accept: SharedString,
-    view: WeakEntity<T>,
     window: &mut Window,
     cx: &mut App,
-    done: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    done: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let done = Rc::new(done);
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let (view, done) = (view.clone(), done.clone());
+        let done = done.clone();
         alert
             .title(t("orchestrator.title"))
             .description(question.clone())
@@ -32,8 +31,22 @@ pub fn confirm<T: 'static>(
             )
             .confirm()
             .on_ok(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| done(this, window, cx));
+                done(window, cx);
                 true
             })
+    });
+}
+
+/// Comme [`confirm_then`], `done` étant appelé sur `view`.
+pub fn confirm<T: 'static>(
+    question: SharedString,
+    accept: SharedString,
+    view: WeakEntity<T>,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    confirm_then(question, accept, window, cx, move |window, cx| {
+        let _ = view.update(cx, |this, cx| done(this, window, cx));
     });
 }

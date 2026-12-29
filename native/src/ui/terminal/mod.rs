@@ -288,14 +288,27 @@ impl TerminalsPanel {
 
     /// Session d'une tâche ou d'un nœud de graphe, dans son worktree (`tasks::task_launch`).
     pub fn open_task(&mut self, task: &TaskInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let title = task.title.clone().into();
+        let session = task.session_id.clone();
+        self.open_task_session(&task.id, &task.cwd, title, session, window, cx);
+    }
+
+    fn open_task_session(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        title: SharedString,
+        session: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(root) = self.root(cx) {
             let launch = Launch::Task {
                 root,
-                id: task.id.clone(),
-                cwd: task.cwd.clone(),
+                id: id.to_string(),
+                cwd: cwd.to_string(),
             };
-            let title = task.title.clone().into();
-            self.open_session(launch, title, Some(task.session_id.clone()), window, cx);
+            self.open_session(launch, title, Some(session), window, cx);
         }
     }
 
@@ -322,6 +335,15 @@ impl TerminalsPanel {
                 };
                 self.open_session(launch, title, session, window, cx);
             }
+            TerminalRequest::Task {
+                id,
+                cwd,
+                title,
+                session,
+            } => {
+                self.open_task_session(&id, &cwd, title, session, window, cx);
+            }
+            TerminalRequest::Close { session } => self.close_session(&session, window, cx),
             TerminalRequest::Show { session } => {
                 if let Some(index) = self.of_session(&session) {
                     self.show(index, window, cx);

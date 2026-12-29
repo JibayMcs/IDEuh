@@ -7,7 +7,6 @@
 mod actions;
 mod confirm;
 mod form;
-pub mod merge;
 mod rows;
 pub mod state;
 
@@ -27,7 +26,7 @@ use ideuh_core::orchestrator::store::graph_list;
 use ideuh_core::platform::Slash;
 use ideuh_core::tasks::{Step, TaskStep, task_list};
 
-pub use self::confirm::confirm;
+pub use self::confirm::{confirm, confirm_then};
 use self::form::Form;
 use self::state::Lists;
 use super::graph::flatten;
@@ -142,8 +141,16 @@ impl TasksView {
         match event {
             ProjectEvent::GraphChanged { .. }
             | ProjectEvent::GraphOpen { .. }
-            | ProjectEvent::GraphTakenBack { .. }
             | ProjectEvent::TasksQueue => self.schedule_reload(cx),
+            // Session reprise en main puis fermée : le nœud reprend, ou pourquoi il ne peut pas.
+            ProjectEvent::GraphTakenBack { error, .. } => {
+                let note = match error {
+                    Some(error) => Notification::error(error.clone()),
+                    None => Notification::info(t("orchestrator.node.takenBack")),
+                };
+                window.push_notification(note, cx);
+                self.schedule_reload(cx);
+            }
             ProjectEvent::FsChanged(change) if change.tasks || change.git => {
                 self.schedule_reload(cx);
             }

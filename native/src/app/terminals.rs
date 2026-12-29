@@ -13,6 +13,15 @@ pub enum TerminalRequest {
     Run(TerminalCommand),
     /// Montre l'onglet de cette session, déjà ouverte, et lui donne le focus.
     Show { session: String },
+    /// Ouvre (ou montre) la session d'une tâche, dans son worktree (`tasks::task_launch`).
+    Task {
+        id: String,
+        cwd: String,
+        title: SharedString,
+        session: String,
+    },
+    /// Ferme l'onglet d'une session : l'utilisateur rend la main à l'agent.
+    Close { session: String },
 }
 
 /// Commande à lancer dans un nouvel onglet, préparée par le cœur.

@@ -129,5 +129,33 @@
   "notifications": {
     "sound": "Alert sound",
     "sound_hint": "Plays the system sound with each desktop alert."
+  },
+  "ask": {
+    "remaining": "Without an answer, the request is dropped in {time}."
+  },
+  "gates": {
+    "orphanHeld": "Orphan check ({unit}): its resources stay reserved while it runs.",
+    "orphanReleased": "Orphan check ({unit}) is over: its resources are released."
+  },
+  "node": {
+    "files": "Files",
+    "reject": "Reject",
+    "rejectHint": "Reject this node: its dependents stay blocked",
+    "giveBack": "Give back",
+    "giveBackHint": "Close the session: the node resumes (checks then integration)",
+    "busy": "The agent is working: stop it or take over before writing to it.",
+    "noWorktree": "The task worktree no longer exists.",
+    "noDiff": "No changes.",
+    "truncated": "Diff too long: the rest is not shown.",
+    "sessionMissing": "The task of this node no longer exists.",
+    "point": "Point {number}",
+    "severity": {
+      "blocker": "BLOCKER",
+      "major": "MAJOR",
+      "minor": "minor"
+    }
+  },
+  "run": {
+    "gatesFailed": "Failed checks: {gates}"
   }
 }

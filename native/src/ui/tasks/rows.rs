@@ -16,10 +16,11 @@ use ideuh_core::settings::ReviewMode;
 use ideuh_core::tasks::TaskInfo;
 
 use super::state::{Badge, Lists, cost, counts};
-use super::{Section, TasksView, merge};
+use super::{Section, TasksView};
 use crate::ui::graph::{tab_icon, tone_color};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::run;
 
 fn number(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
@@ -162,9 +163,8 @@ impl TasksView {
                             .primary()
                             .icon(IconName::GitMerge)
                             .label(t("tasks.run.review"))
-                            .disabled(integrated == 0)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                merge::review(&this.workspace, repo.clone(), window, cx);
+                                run::review(&this.workspace, repo.clone(), window, cx);
                             })),
                     ),
             )

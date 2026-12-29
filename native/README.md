@@ -35,6 +35,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/commands/`         | registre des commandes, raccourcis, recherche floue                       |
 | `src/app/alerts/`           | alerte de quota proche, son des alertes                                   |
 | `src/app/terminals.rs`      | demandes adressées au volet terminal (`TerminalRequest`)                  |
+| `src/app/asks.rs`           | questions du cœur en attente (confirmations MCP)                          |
 | `src/app/home.rs`           | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`          | tests de l'application sans affichage                                     |
 | `src/ui/mod.rs`             | initialisation des vues, ouverture de la fenêtre principale               |
@@ -50,7 +51,10 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`           | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`          | volet Terminal : onglets, recherche, cloche, persistance                  |
-| `src/ui/tasks/`             | panneau Tâches : graphes, tâches manuelles, run, relecture et fusion      |
+| `src/ui/tasks/`             | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
+| `src/ui/node/`              | panneau du nœud sélectionné ; règles des actions, de la correction        |
+| `src/ui/run/`               | vue d'un run : tâches, vérifications, fusion, abandon                     |
+| `src/ui/ask/`               | boîte des questions du cœur                                               |
 | `src/ui/graph/`             | onglets de graphes, en-tête et canevas ; `state` : état sans affichage    |
 | `src/terminal/`             | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
 | `src/ui/settings/`          | panneau des réglages (`settings.toml`, par le cœur)                       |
@@ -157,6 +161,25 @@ d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché
 - **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
   pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 
+Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas :
+
+- **Détail** : décision attendue (points de relecture numérotés à corriger, écarter avec une raison
+  ou laisser, consigne libre, actions), consigne, critères, résultat et verrous ;
+- **Conversation** : le journal de l'agent, relu à chaque action ;
+- **Vérifications** : la sortie des gates, relue chaque seconde tant que le nœud est en cours ;
+- **Fichiers** : le diff du worktree de la tâche depuis sa base (`reviewer::task_diff`).
+
+Le pied porte la session (ouvrir, prendre la main, rendre la main, arrêter) et le point de pause en
+fin de nœud, montré aussi par une icône sur la carte. Prendre la main arrête le tour de l'agent et
+ouvre sa session ; « Rendre la main » ferme le terminal, et le nœud reprend quand la session annonce
+sa fin (`SessionEnd`). Sinon, « Revérifier » le relance.
+
+### Une question du cœur
+
+`ProjectEvent::McpAsk` est pris par `AppState` avant le routage (onglet ouvert ou non) et affiché
+par `ui/ask/`, par-dessus la fenêtre. Le cœur décide du bypass et du délai : la boîte se referme sur
+`mcp:expired`, et `mcp:auto` (accepté sans demander) n'est qu'une notification.
+
 ### Un terminal
 
 Les processus sont ceux du cœur (`ideuh_core::pty`), au nom du `Workspace` : ils s'arrêtent avec son
@@ -250,14 +273,11 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.
-- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt dans
-  `AppState::distribute`, onglet ouvert ou non, au lieu de laisser l'agent attendre. À remplacer par un
-  dialogue (J6).
-- Événements du cœur reçus mais ignorés (ni vue, ni dialogue) :
-  - questions : `mcp:expired` (à refermer), `mcp:auto` (à signaler) ;
-  - divers : `update:available`, `web:changed`, `index:status`, `gates:orphan`.
-- Graphes : panneau de nœud (consigne, relecture, journal), vue du run, modèles de graphe, Planner,
-  statistiques, options d'apparence et export en image.
+- Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée),
+  `web:changed` (pas de pages web ici) et `index:status` (aucune vue d'avancement de l'index).
+- Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image.
+- Panneau de nœud : médias du nœud, panneau détachable, ancré ou redimensionnable, rendu Markdown du
+  journal, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.
@@ -265,10 +285,11 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - X11 : gpui demande l'activation de la fenêtre sans horodatage ; GNOME peut la signaler au lieu de la
   mettre au premier plan.
 
-Seuls `tabs:changed`, `settings:changed`, `settings:error`, `fs:changed` (explorateur),
-`lease:changed`, `lease:warning`, `mcp:ask`, `conversations:changed`, `handoff:changed`,
-`handoff:resume`, `handoff:failed` et `claude:hook` (conversations), `graph:changed`, `graph:media`,
-`graph:activity`, `graph:open`, `graph:takenBack`, `tasks:queue`, `tasks:gate`, `tasks:step` et
+Seuls `tabs:changed`, `settings:changed`, `settings:error`, `gates:orphan`, `fs:changed`
+(explorateur), `lease:changed`, `lease:warning`, `mcp:ask`, `mcp:expired`, `mcp:auto`,
+`conversations:changed`, `handoff:changed`, `handoff:resume`, `handoff:failed` et `claude:hook`
+(conversations), `graph:changed`, `graph:media`, `graph:activity`, `graph:pauseAfter` (par la
+relecture du graphe), `graph:open`, `graph:takenBack`, `tasks:queue`, `tasks:gate`, `tasks:step` et
 `run:merge` (graphes et tâches) sont traités.
 
 ## Vérifications

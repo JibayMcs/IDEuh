@@ -746,38 +746,39 @@ fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
     assert_eq!(refused(&bench, cx).projects[0].root, busy);
 }
 
-/// Question MCP sur un projet sans onglet : l'application la reçoit sans panne et continue de
-/// distribuer les événements (la réponse refusée part avant le routage, sans Workspace).
+/// Question MCP sur un projet sans onglet : elle attend l'utilisateur, puis se referme à
+/// l'expiration ou à sa réponse.
 #[gpui::test]
-fn an_mcp_question_without_a_tab_is_answered(cx: &mut TestAppContext) {
+fn an_mcp_question_waits_for_the_user(cx: &mut TestAppContext) {
     let bench = Bench::new(cx);
     let root = bench.base.path().join("sans-onglet");
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonical().unwrap();
-    assert!(
-        tabs::list(&bench.core)
-            .tabs
-            .iter()
-            .all(|t| t.root.is_none())
-    );
 
-    let ask = question::Ask {
-        id: 4242,
+    let ask = |id| question::Ask {
+        id,
         question: question::Question::LocalChanges {
             files: vec!["a.txt".into()],
         },
         timeout: 900,
     };
-    tabs::emit_project(&bench.core, &root, ProjectEvent::McpAsk(ask));
+    for id in [4242, 4243] {
+        tabs::emit_project(&bench.core, &root, ProjectEvent::McpAsk(ask(id)));
+    }
     cx.run_until_parked();
+    let ids = |cx: &mut TestAppContext| -> Vec<u64> {
+        let state = bench.state.clone();
+        state.read_with(cx, |s, _| s.asks().iter().map(|a| a.ask.id).collect())
+    };
+    assert_eq!(ids(cx), [4242, 4243]);
 
-    // Aucun onglet ne s'est ouvert, et l'état distribue toujours les événements suivants.
-    assert!(
-        tabs::list(&bench.core)
-            .tabs
-            .iter()
-            .all(|t| t.root.is_none())
-    );
-    tabs::emit_project(&bench.core, &root, ProjectEvent::LeaseChanged(None));
+    let expired = ProjectEvent::McpExpired { id: 4242 };
+    tabs::emit_project(&bench.core, &root, expired);
     cx.run_until_parked();
+    assert_eq!(ids(cx), [4243]);
+
+    bench
+        .state
+        .update(cx, |state, cx| state.answer_ask(4243, false, cx));
+    assert!(ids(cx).is_empty());
 }

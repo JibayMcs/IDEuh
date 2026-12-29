@@ -435,7 +435,10 @@ fn paint_card(
         };
         let (font, bold) = (&brush.font, &brush.bold);
         line(&text.state, 30., 8., 110., 11., font, color, false);
-        line(&text.model, 142., 8., 84., 11., font, colors.dim, true);
+        // Le point de pause prend le bout de la ligne.
+        let paused = node.is_some_and(|node| node.pause_after);
+        let model = if paused { 68. } else { 84. };
+        line(&text.model, 142., 8., model, 11., font, colors.dim, true);
         line(&text.title, 12., 26., 214., 13., bold, colors.text, false);
         // Un nœud au travail montre ce qu'il fait plutôt que sa consigne.
         let activity = node
@@ -444,6 +447,11 @@ fn paint_card(
         let detail = activity.unwrap_or(&text.detail);
         line(detail, 12., 46., 214., 11., font, colors.dim, false);
         line(&text.foot, 12., 65., 214., 10., font, colors.dim, false);
+    }
+    if node.is_some_and(|node| node.pause_after) {
+        let mut drawing = Drawing { window, app: cx };
+        let (x, y) = (card.x + 214., card.y + 8.);
+        brush.icon(IconName::Pause, x, y, 13., colors.wait, &mut drawing);
     }
     thumbs(scene, card, brush, missing, window, cx);
     if board.editing() && !end {
