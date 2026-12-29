@@ -1,4 +1,4 @@
-//! Volets du dock d'un projet : l'explorateur, les tâches, l'éditeur, les conversations et les terminaux.
+//! Volets du dock d'un projet : l'explorateur, les modifications Git, les tâches, l'éditeur, les conversations et les terminaux.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -11,6 +11,7 @@ use gpui_component::dock::{
 
 use super::super::conversations::ConversationsView;
 use super::super::explorer::ExplorerView;
+use super::super::git::changes::ChangesView;
 use super::super::graph::tabs::CenterTabs;
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
@@ -141,6 +142,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
+    let changes = cx.new(|cx| ChangesView::new(workspace.clone(), editor.clone(), window, cx));
     let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
     reveal_requested(&area, &terminals, window, cx);
@@ -160,6 +162,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let center = DockLayout::tabs().panel_view(panel_handle(center), cx);
     let files = DockLayout::tabs()
         .panel_view(panel_handle(explorer), cx)
+        .panel_view(panel_handle(changes), cx)
         .panel_view(panel_handle(tasks.clone()), cx);
     let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
     let bottom = DockLayout::tabs().panel_view(panel_handle(terminals.clone()), cx);

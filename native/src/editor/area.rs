@@ -507,26 +507,32 @@ impl EditorView {
                 }
             };
             if let DiskChange::Reloaded(new) = change {
-                let state = tab.data.state.clone();
-                state.update(cx, |state, cx| {
-                    let (old, new) = (state.text().to_string(), new.to_string());
-                    let (range, with) = text::difference(&old, &new);
-                    // Le remplacement emmène le curseur : la sélection et le défilement reviennent.
-                    let selection = state.selected_range();
-                    let scroll = state.scroll_offset();
-                    let kept = |at| text::moved(at, &range, with.len());
-                    let selection = kept(selection.start)..kept(selection.end);
-                    state.replace_ranges([(range.clone(), with)], window, cx);
-                    state.set_selected_range(selection, cx);
-                    state.set_scroll_offset(scroll, cx);
-                });
+                replace(&tab.data.state.clone(), &new.to_string(), window, cx);
             }
             this.update_dirty(id, cx);
         });
     }
 
+    /// Remplace le texte d'un fichier ouvert et lu, comme une saisie : annulable, à enregistrer.
+    /// `false` s'il n'est pas dans l'éditeur.
+    pub fn replace_text(
+        &mut self,
+        path: &Path,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.state(path).cloned() else {
+            return false;
+        };
+        replace(&state, text, window, cx);
+        // Sans attendre l'événement : un renommage peut suivre aussitôt.
+        self.edited(&state, cx);
+        true
+    }
+
     /// Des fichiers ont changé sur le disque : ceux qui sont ouverts sont relus.
-    fn disk_changed(&mut self, paths: &[String], window: &mut Window, cx: &mut Context<Self>) {
+    pub fn disk_changed(&mut self, paths: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = Vec::new();
         for tab in self.tabs.iter() {
             let touched = paths.iter().any(|path| tab.path.starts_with(path));
@@ -962,4 +968,20 @@ impl EditorView {
             self.drop_tab(id, window, cx);
         }
     }
+}
+
+/// Remplace le texte d'un éditeur sans toucher à ce qui ne change pas. Le remplacement emmène le
+/// curseur : la sélection et le défilement reviennent.
+fn replace(state: &Entity<EditorState>, new: &str, window: &mut Window, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        let old = state.text().to_string();
+        let (range, with) = text::difference(&old, new);
+        let selection = state.selected_range();
+        let scroll = state.scroll_offset();
+        let kept = |at| text::moved(at, &range, with.len());
+        let selection = kept(selection.start)..kept(selection.end);
+        state.replace_ranges([(range.clone(), with)], window, cx);
+        state.set_selected_range(selection, cx);
+        state.set_scroll_offset(scroll, cx);
+    });
 }

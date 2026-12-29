@@ -6,6 +6,7 @@ pub mod close;
 pub mod commands;
 pub mod conversations;
 pub mod explorer;
+pub mod git;
 pub mod graph;
 pub mod handoff;
 pub mod home;
@@ -13,9 +14,11 @@ pub mod icons;
 pub mod main_window;
 pub mod node;
 pub mod palette;
+pub mod refactor;
 pub mod run;
 pub mod search;
 pub mod settings;
+pub mod symbols;
 pub mod tabs;
 pub mod tasks;
 pub mod terminal;
@@ -47,6 +50,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     })
     .detach();
     commands::init(cx);
+    refactor::init(cx);
     explorer::init(cx);
     terminal::init(cx);
 }

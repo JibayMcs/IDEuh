@@ -18,6 +18,7 @@ use crate::app::commands::OpenFile;
 use crate::app::{self, AppState, Status};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
+use crate::ui::search::tests::restart_cancelled;
 
 /// Dessine et fait tourner gpui jusqu'à ce que `check` réponde.
 fn wait<T>(
@@ -151,6 +152,7 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
         .expect("panneau de recherche");
     cx.simulate_input("aiguille");
     wait(cx, "résultats", |cx| {
+        restart_cancelled(&search, cx);
         search.read_with(cx, |s, _| {
             s.result().is_some_and(|r| r.total == 1).then_some(())
         })

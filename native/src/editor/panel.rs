@@ -128,7 +128,7 @@ impl EditorView {
         for tab in self.tabs.iter() {
             let id = tab.id;
             let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
-            let icon = img(file_icon(&name, false, false, dark)).size(px(14.));
+            let icon = img(file_icon(&name, dark)).size(px(14.));
             // Pastille d'un fichier modifié ; en couleur d'alerte s'il l'est aussi sur le disque.
             let mark = tab.data.dirty.then(|| match self.has_conflict(&tab.path) {
                 true => conflict,

@@ -44,6 +44,10 @@
     "usage_unavailable": "{name} quota unavailable: {error}",
     "handoff_no_session": "Open a conversation to hand it off"
   },
+  "git": {
+    "renamedFrom": "Renamed from {path}",
+    "stashMoved": "The stash list changed in the meantime: nothing was done."
+  },
   "graph": {
     "notReady": "The project is not ready: the action was not started.",
     "unappliedClosed": "The graph is over: these changes can no longer be applied.",
@@ -170,5 +174,12 @@
     "gatesFailed": "Failed checks: {gates}",
     "processing": "The integration queue is running: merging will be possible once it is done.",
     "readOnly": "Project opened read-only (driven by another instance): merge from that one."
+  },
+  "symbols": {
+    "outlinePlaceholder": "Go to a symbol in this file…",
+    "parsing": "Analyzing the file…"
+  },
+  "refactor": {
+    "stale": "Files changed since the preview: nothing was modified."
   }
 }

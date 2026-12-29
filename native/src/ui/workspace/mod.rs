@@ -7,7 +7,8 @@
 mod panels;
 
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    div,
 };
 use gpui_component::dock::DockArea;
 use gpui_component::{ActiveTheme, Icon};
@@ -17,6 +18,7 @@ use super::conversations::ConversationsView;
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
+use super::refactor::RefactorView;
 use super::tasks::TasksView;
 use super::terminal::TerminalsPanel;
 use crate::app::Workspace;
@@ -30,6 +32,8 @@ pub struct WorkspaceView {
     tasks: Entity<TasksView>,
     terminals: Entity<TerminalsPanel>,
     conversations: Entity<ConversationsView>,
+    /// Aperçu des refactorisations, par-dessus le dock.
+    refactor: Entity<RefactorView>,
 }
 
 impl WorkspaceView {
@@ -43,7 +47,11 @@ impl WorkspaceView {
             conversations,
             terminals,
         } = panels::dock(&workspace, window, cx);
+        let refactor =
+            cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
+        cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
         Self {
+            refactor,
             workspace,
             dock,
             editor,
@@ -52,6 +60,10 @@ impl WorkspaceView {
             terminals,
             conversations,
         }
+    }
+
+    pub fn refactor(&self) -> &Entity<RefactorView> {
+        &self.refactor
     }
 
     pub fn dock(&self) -> &Entity<DockArea> {
@@ -109,6 +121,7 @@ impl Render for WorkspaceView {
         let workspace = self.workspace.read(cx);
         let theme = cx.theme();
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -125,6 +138,7 @@ impl Render for WorkspaceView {
                     .child(text)
             }))
             .child(div().flex_1().min_h_0().child(self.dock.clone()))
+            .child(self.refactor.clone())
     }
 }
 
