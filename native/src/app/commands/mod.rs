@@ -79,6 +79,8 @@ pub static COMMANDS: &[Command] = commands![
     "search.files", "prefs.keys.cmd.search.files", File, SearchFiles, true, ["Ctrl+Shift+F"];
     "palette", "prefs.keys.cmd.palette", View, ShowPalette, true, ["Ctrl+Shift+P"];
     "terminal.new", "prefs.keys.cmd.terminal.new", Terminal, NewTerminal, true, ["Ctrl+Shift+T"];
+    // Propre au natif : la version Tauri ne cherche pas dans ses terminaux.
+    "terminal.search", "native.terminal.search", Terminal, SearchTerminal, true, ["Ctrl+Alt+F"];
     "file.save", "prefs.keys.cmd.file.save", File, SaveFile, false, ["Ctrl+S"];
     "tab.close", "prefs.keys.cmd.tab.close", File, CloseTab, false, ["Ctrl+W"];
     "project.open", "prefs.keys.cmd.project.open", File, OpenFolder, false, ["Ctrl+O"];

@@ -1,5 +1,5 @@
-//! Volets du dock d'un projet : l'explorateur et l'éditeur. Les conversations et les terminaux ne
-//! sont encore que des emplacements.
+//! Volets du dock d'un projet : l'explorateur, l'éditeur et les terminaux. Les conversations ne
+//! sont encore qu'un emplacement.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -14,6 +14,7 @@ use super::super::explorer::ExplorerView;
 use super::super::i18n::{t, t_with};
 use super::super::icons::IconName;
 use super::super::main_window::project_name;
+use super::super::terminal::{Reveal, TerminalsPanel};
 use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
@@ -22,7 +23,6 @@ use crate::editor::EditorView;
 enum Kind {
     Editor,
     Claude,
-    Terminal,
 }
 
 impl Kind {
@@ -31,7 +31,6 @@ impl Kind {
         match self {
             Self::Editor => "ideuh.editor",
             Self::Claude => "ideuh.claude",
-            Self::Terminal => "ideuh.terminal",
         }
     }
 
@@ -39,7 +38,6 @@ impl Kind {
         match self {
             Self::Editor => "native.dock.editor",
             Self::Claude => "native.dock.claude",
-            Self::Terminal => "native.dock.terminal",
         }
     }
 
@@ -47,7 +45,6 @@ impl Kind {
         match self {
             Self::Editor => IconName::Folder,
             Self::Claude => IconName::Bot,
-            Self::Terminal => IconName::SquareTerminal,
         }
     }
 }
@@ -147,18 +144,41 @@ fn open_requested(
         .detach();
 }
 
-/// Le dock d'un projet : l'éditeur au centre, et ses trois volets. Rend aussi l'éditeur.
+/// Déplie le volet du bas quand un terminal demande à être vu.
+fn reveal_requested(
+    area: &Entity<DockArea>,
+    terminals: &Entity<TerminalsPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let area = area.downgrade();
+    window
+        .subscribe(terminals, cx, move |_, _: &Reveal, window, cx| {
+            let _ = area.update(cx, |area, cx| {
+                if !area.is_dock_open(DockPlacement::Bottom) {
+                    area.toggle_dock(DockPlacement::Bottom, window, cx);
+                }
+            });
+        })
+        .detach();
+}
+
+/// Le dock d'un projet : l'éditeur au centre, et ses trois volets. Rend aussi l'éditeur et les
+/// terminaux.
 pub fn dock(
     workspace: &Entity<Workspace>,
     window: &mut Window,
     cx: &mut App,
-) -> (Entity<DockArea>, Entity<EditorView>) {
+) -> (Entity<DockArea>, Entity<EditorView>, Entity<TerminalsPanel>) {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
     let editor = cx.new(|cx| EditorView::embedded(window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
     let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
+    let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
+    reveal_requested(&area, &terminals, window, cx);
+    let bottom = DockLayout::tabs().panel_view(panel_handle(terminals.clone()), cx);
     let layout = |kind: Kind, cx: &mut App| {
         let panel = cx.new(|cx: &mut Context<Placeholder>| {
             cx.observe(workspace, |_, _, cx| cx.notify()).detach();
@@ -175,7 +195,7 @@ pub fn dock(
     let docks = [
         (DockPlacement::Left, files, 260.),
         (DockPlacement::Right, layout(Kind::Claude, cx), 360.),
-        (DockPlacement::Bottom, layout(Kind::Terminal, cx), 220.),
+        (DockPlacement::Bottom, bottom, 220.),
     ];
     area.update(cx, |area, cx| {
         area.set_center(DockLayout::h_split().child(center, None), window, cx);
@@ -184,5 +204,5 @@ pub fn dock(
             area.set_dock_size(placement, px(size), window, cx);
         }
     });
-    (area, editor)
+    (area, editor, terminals)
 }

@@ -11,6 +11,7 @@ pub mod palette;
 pub mod search;
 pub mod settings;
 pub mod tabs;
+pub mod terminal;
 pub mod workspace;
 
 use gpui::{
@@ -38,6 +39,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     .detach();
     commands::init(cx);
     explorer::init(cx);
+    terminal::init(cx);
 }
 
 /// Fenêtre principale agrandie, comme celle de la version Tauri.

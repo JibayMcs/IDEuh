@@ -12,8 +12,8 @@ use gpui_component::dock::DockPlacement;
 use ideuh_core::core::WorkspaceId;
 
 use super::super::commands::{
-    CloseTab, QuickOpen, SearchFiles, SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles,
-    ToggleTerminal, keymap,
+    CloseTab, NewTerminal, QuickOpen, SearchFiles, SearchSymbols, ShowPalette, ToggleClaude,
+    ToggleFiles, ToggleTerminal, keymap,
 };
 use super::super::search::{SearchEvent, SearchView};
 use super::super::workspace::WorkspaceView;
@@ -280,6 +280,7 @@ pub fn listen<E: InteractiveElement>(
         toggle(DockPlacement::Bottom),
     );
     let editor = project.clone();
+    let (toggled, terminals) = (project.clone(), project.clone());
     element
         // Ctrl+W ferme d'abord le fichier ouvert, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.
@@ -302,7 +303,19 @@ pub fn listen<E: InteractiveElement>(
         })
         .on_action(move |_: &ToggleFiles, window, cx| left(window, cx))
         .on_action(move |_: &ToggleClaude, window, cx| right(window, cx))
-        .on_action(move |_: &ToggleTerminal, window, cx| bottom(window, cx))
+        .on_action(move |_: &ToggleTerminal, window, cx| {
+            bottom(window, cx);
+            // Déplié, le volet reçoit aussitôt la saisie.
+            let project = toggled.read(cx);
+            if project.dock().read(cx).is_dock_open(DockPlacement::Bottom) {
+                let terminals = project.terminals().clone();
+                terminals.update(cx, |terminals, cx| terminals.focus_active(window, cx));
+            }
+        })
+        .on_action(move |_: &NewTerminal, window, cx| {
+            let terminals = terminals.read(cx).terminals().clone();
+            terminals.update(cx, |terminals, cx| terminals.new_shell(window, cx));
+        })
 }
 
 /// La palette, par-dessus la fenêtre.

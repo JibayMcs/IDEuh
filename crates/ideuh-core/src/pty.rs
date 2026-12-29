@@ -162,11 +162,21 @@ impl PtyManager {
         if std::env::var_os("IDEUH_TRACE_PTY").is_some() {
             eprintln!("[pty {id}] <- {data:?}");
         }
+        self.write_bytes(id, data.into_bytes())
+    }
+
+    /// Envoie des octets bruts : les anciens rapports de souris ne sont pas de l'UTF-8.
+    pub fn write_bytes(&self, id: u32, data: Vec<u8>) -> Result<()> {
         self.with_session(id, |s| {
-            s.input
-                .send(data.into_bytes())
-                .map_err(|_| Error::msg(format!("PTY {id} fermé")))
+            s.input.send(data).map_err(|_| Error::msg(format!("PTY {id} fermé")))
         })
+    }
+
+    /// Dossier courant du programme d'un terminal (un shell suit ses `cd`) ; `None` si le système
+    /// ne le dit pas (hors Linux).
+    pub fn cwd(&self, id: u32) -> Option<PathBuf> {
+        let pid = self.with_session(id, |s| Ok(s.pid)).ok()??;
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<()> {

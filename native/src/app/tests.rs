@@ -46,6 +46,10 @@ impl Bench {
         // Sans index : il écrirait son instantané dans le cache de l'utilisateur.
         let mut settings = Settings::default();
         settings.analysis.index = false;
+        // Pas le shell de l'utilisateur, ni ses fichiers de démarrage.
+        if cfg!(unix) {
+            settings.terminal.shell = "/bin/sh".into();
+        }
         let paths = AppPaths::under(base.path());
         let (core, requests) = super::core(paths, SettingsState::new(settings));
         let state = cx.update(|cx| AppState::start(core.clone(), requests, cx));
@@ -84,6 +88,7 @@ impl Bench {
 impl Drop for Bench {
     /// L'ouverture crée le dossier des transcripts de chaque projet, chez l'utilisateur.
     fn drop(&mut self) {
+        self.core.pty.kill_all();
         for root in &self.projects {
             let dirs = AssistantRegistry::shared().iter();
             for dir in dirs.filter_map(|a| a.sessions_dir(root)) {
