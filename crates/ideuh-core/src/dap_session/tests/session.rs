@@ -1,5 +1,6 @@
 //! Sessions complètes sur l'adaptateur factice.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -102,6 +103,9 @@ fn debugs_a_rust_program_from_launch_to_stop() {
     }));
     block_on(session.toggle_breakpoint(&path, 12));
     assert_eq!(adapter.args("setBreakpoints")[2]["lines"], json!([20]));
+    // Le miroir lu par l'interface reçoit la liste complète après chaque changement.
+    let saved = system.saved.lock().unwrap().last().cloned();
+    assert_eq!(saved, Some(BTreeMap::from([(path.clone(), vec![20])])));
 
     // Arrêt : fils, pile, portées, variables.
     adapter.event("output", json!({ "category": "stderr", "output": "attention\n" }));

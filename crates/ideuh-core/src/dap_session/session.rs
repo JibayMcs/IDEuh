@@ -199,6 +199,8 @@ pub trait Backend: Send + Sync {
     ) -> BoxFuture<Result<Arc<dyn Transport>>>;
     /// Points d'arrêt mémorisés du projet : fichier -> lignes.
     fn breakpoints(&self, root: &str) -> BTreeMap<String, Vec<u32>>;
+    /// Réécrit les points d'arrêt du projet après chaque changement (fichier -> lignes).
+    fn save_breakpoints(&self, root: &str, lines: BTreeMap<String, Vec<u32>>);
 }
 
 struct Link {
@@ -955,6 +957,13 @@ impl DebugSession {
     }
 
     async fn breakpoints_changed(&self, path: &str) {
+        let lines: BTreeMap<String, Vec<u32>> = self
+            .data()
+            .breakpoints
+            .iter()
+            .map(|(file, list)| (file.clone(), list.iter().map(|b| b.line).collect()))
+            .collect();
+        self.0.backend.save_breakpoints(&self.0.root, lines);
         self.emit(DebugEvent::BreakpointsChanged { path: path.to_string() });
         let connections: Vec<Connection> = {
             let data = self.data();
