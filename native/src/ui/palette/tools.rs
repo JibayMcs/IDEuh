@@ -12,8 +12,9 @@ use gpui_component::dock::DockPlacement;
 use ideuh_core::core::WorkspaceId;
 
 use super::super::commands::{
-    CloseTab, FileSymbols, NewConversation, NewTerminal, QuickOpen, RenameSymbol, SearchFiles,
-    SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles, ToggleTerminal, UndoRefactor, keymap,
+    CloseTab, FileSymbols, NewConversation, NewTerminal, Orchestrate, QuickOpen, RenameSymbol,
+    SearchFiles, SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles, ToggleTerminal,
+    UndoRefactor, keymap,
 };
 use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
@@ -319,6 +320,7 @@ pub fn listen<E: InteractiveElement>(
     let (outline, searched) = (project.clone(), project.clone());
     let (renaming, undoing) = (project.clone(), project.clone());
     let outlined = tools.clone();
+    let orchestrated = project.clone();
     element
         // Ctrl+W ferme d'abord le graphe affiché, puis le fichier affiché, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.
@@ -351,6 +353,10 @@ pub fn listen<E: InteractiveElement>(
         .on_action(move |_: &FileSymbols, window, cx| {
             let editor = outline.read(cx).editor().clone();
             outlined.update(cx, |tools, cx| tools.file_symbols(&editor, window, cx));
+        })
+        .on_action(move |_: &Orchestrate, window, cx| {
+            let dialog = orchestrated.read(cx).orchestrate().clone();
+            dialog.update(cx, |view, cx| view.open(window, cx));
         })
         .on_action(move |_: &RenameSymbol, window, cx| {
             let refactor = renaming.read(cx).refactor().clone();

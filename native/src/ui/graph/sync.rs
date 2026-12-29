@@ -297,7 +297,10 @@ impl GraphView {
             Some(board) => board.apply(planned),
             None => {
                 let mut board = Board::new(planned);
-                board.set_read_only(self.workspace.read(cx).driven_elsewhere().is_some());
+                board.set_read_only(self.locked(cx));
+                if std::mem::take(&mut self.edit_wanted) {
+                    board.set_editing(true);
+                }
                 self.board = Some(board);
                 // Arrivés avant le graphe, les médias n'avaient pas où se poser.
                 self.reload_media(cx);
@@ -305,6 +308,7 @@ impl GraphView {
         }
         self.error = None;
         self.names_stale = true;
+        self.stats.stale = true;
         self.rewrite();
         cx.notify();
     }
@@ -427,6 +431,7 @@ impl GraphView {
                     Err(error) => {
                         this.show(Notification::error(error), cx);
                         this.sync.close_editing = false;
+                        this.revision.after_save = None;
                         // L'affichage revient à ce qui est vraiment enregistré ; les modifications
                         // d'un graphe en cours restent, à corriger ou à abandonner.
                         this.sync.stale = true;
@@ -435,6 +440,7 @@ impl GraphView {
                 if !this.sync.pending.is_empty() || this.sync.action.is_some() {
                     this.save(cx);
                 }
+                this.saved(cx);
                 this.catch_up(cx);
                 cx.notify();
             });

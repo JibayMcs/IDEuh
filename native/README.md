@@ -59,6 +59,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
 | `src/ui/media/`         | visionneuse d'images, fiche des autres fichiers, visionneuse d'un nœud    |
 | `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
+| `src/ui/orchestrate/`   | boîte « Orchestrer » (Planner, modèles de graphe) ; `planner` : son état  |
 | `src/ui/ask/`           | boîte des questions du cœur                                               |
 | `src/ui/graph/`         | onglets du centre (graphes, pages), canevas ; `state` : sans affichage    |
 | `src/terminal/`         | un terminal : session, grille, souris, liens (aussi pour le prototype)    |

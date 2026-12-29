@@ -70,8 +70,10 @@ impl TasksView {
             return;
         };
         let work = async move { graph_create(&core, &root, String::new(), String::new()).await };
-        self.run(None, work, window, cx, |this, planned, _, cx| {
-            this.open_graph(planned.graph.id, cx);
+        self.run(None, work, window, cx, |this, planned, window, cx| {
+            this.center.update(cx, |center, cx| {
+                center.open_editing(planned.graph.id, window, cx);
+            });
         });
     }
 

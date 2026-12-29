@@ -8,15 +8,19 @@
 mod canvas;
 mod header;
 mod media;
+mod models;
 pub mod pages;
 mod paint;
+mod revision;
 pub mod state;
 #[cfg(test)]
 pub(super) mod state_tests;
+mod stats;
 mod sync;
 pub mod tabs;
 #[cfg(test)]
 mod view_tests;
+mod waiting;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,15 +43,20 @@ use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState, read
 use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
+pub(super) use self::models::model_menu;
 use self::paint::CardText;
 pub use self::paint::{Tone, kind_icon, tone, tone_color};
+use self::revision::Revision;
 use self::state::{Board, Change, Refusal};
+use self::stats::Stats;
 use self::sync::Sync;
 pub(super) use self::sync::flatten;
+pub(super) use self::waiting::translate_wait;
 use super::i18n::{t, t_with};
 use super::media::lightbox::{self, Lightbox};
 use super::node::form::to_lines;
 use super::node::{NodeData, NodePanel};
+use super::orchestrate::planner::Planner;
 use crate::app::{Status, Workspace};
 
 pub struct GraphView {
@@ -90,12 +99,19 @@ pub struct GraphView {
     panel: Option<Entity<NodePanel>>,
     /// Sessions reprises en main, par nœud : « Rendre la main » les ferme.
     taken: HashMap<String, String>,
-    _subscriptions: [Subscription; 6],
+    planner: Entity<Planner>,
+    /// Replanification et enregistrement comme modèle.
+    revision: Revision,
+    stats: Stats,
+    /// Passer en édition dès que le graphe est lu.
+    edit_wanted: bool,
+    _subscriptions: [Subscription; 8],
 }
 
 impl GraphView {
     pub fn new(
         workspace: Entity<Workspace>,
+        planner: Entity<Planner>,
         id: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -130,6 +146,8 @@ impl GraphView {
                 }
             }),
             cx.on_release(|this, cx| this.thumbs.clear(cx)),
+            cx.observe(&planner, |this, _, cx| this.follow_lock(cx)),
+            cx.subscribe_in(&planner, window, Self::replanned),
         ];
         let assistants = assistants::list(workspace.read(cx).core());
         let mut this = Self {
@@ -158,6 +176,10 @@ impl GraphView {
             focus: cx.focus_handle(),
             panel: None,
             taken: HashMap::new(),
+            planner,
+            revision: Revision::new(window, cx),
+            stats: Stats::default(),
+            edit_wanted: false,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -233,15 +255,27 @@ impl GraphView {
         }
     }
 
-    /// Une autre instance pilote le projet, ou l'a rendu.
-    fn follow_lease(&mut self, cx: &mut Context<Self>) {
-        let read_only = self.workspace.read(cx).driven_elsewhere().is_some();
+    /// Rien ne se modifie : une autre instance pilote le projet, ou le Planner revoit ce graphe (ses
+    /// nœuds vont être remplacés).
+    fn locked(&self, cx: &App) -> bool {
+        self.workspace.read(cx).driven_elsewhere().is_some()
+            || self.planner.read(cx).replanning(self.id)
+    }
+
+    fn follow_lock(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.locked(cx);
         if let Some(board) = &mut self.board
             && board.read_only() != read_only
         {
             board.set_read_only(read_only);
-            cx.notify();
+            self.names_stale = true;
         }
+        cx.notify();
+    }
+
+    /// Une autre instance pilote le projet, ou l'a rendu.
+    fn follow_lease(&mut self, cx: &mut Context<Self>) {
+        self.follow_lock(cx);
         // Projet ouvert après cette vue.
         if self.board.is_none() && self.error.is_none() {
             self.reload(cx);
@@ -276,7 +310,10 @@ impl GraphView {
     pub(in crate::ui) fn node_data(&self, id: &str) -> Option<NodeData> {
         let board = self.board.as_ref()?;
         let graph = board.graph();
-        let node = board.node(id)?.clone();
+        let mut node = board.node(id)?.clone();
+        node.message = node
+            .message
+            .map(|message| translate_wait(&message.into()).to_string());
         Some(NodeData {
             applied: board.known(id),
             editable: board.editing() && board.node_editable(id),
@@ -285,7 +322,7 @@ impl GraphView {
             dismissed: graph.dismissed.clone(),
             read_only: board.read_only(),
             run_open: board.open_landings().any(|l| l.repo == node.repo),
-            activity: self.activity.get(id).cloned(),
+            activity: self.activity.get(id).map(translate_wait),
             taken: self.taken.get(id).cloned(),
             media: board.media(id).len(),
             fresh_media: board.media(id).iter().filter(|item| !item.seen).count(),
@@ -381,7 +418,9 @@ impl GraphView {
             _ => String::new(),
         };
         let text = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
-        let detail = text(&node.message)
+        let message = text(&node.message);
+        let detail = message
+            .map(|message| translate_wait(&message.into()).to_string())
             .or_else(|| text(&node.command))
             .unwrap_or_else(|| node.goal.clone());
         let mut foot = format!(
@@ -448,6 +487,15 @@ impl GraphView {
         self.read_only_error = None;
         self.names_stale = true;
         cx.notify();
+    }
+
+    /// Graphe tout juste créé : il s'ouvre en édition.
+    pub fn edit_once_read(&mut self, cx: &mut Context<Self>) {
+        if self.board.is_some() {
+            self.set_editing(true, cx);
+        } else {
+            self.edit_wanted = true;
+        }
     }
 
     /// « Appliquer » : enregistre d'un coup les modifications d'un graphe en cours.
@@ -688,6 +736,7 @@ impl Render for GraphView {
                 });
         }
         self.follow_selection(window, cx);
+        self.follow_stats(cx);
         body.children(self.header(cx))
             .child(
                 h_flex()

@@ -17,6 +17,7 @@ pub mod main_window;
 pub mod markdown;
 pub mod media;
 pub mod node;
+pub mod orchestrate;
 pub mod palette;
 pub mod problems;
 pub mod refactor;
@@ -57,6 +58,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     .detach();
     commands::init(cx);
     refactor::init(cx);
+    orchestrate::init(cx);
     explorer::init(cx);
     terminal::init(cx);
     git::init(cx);

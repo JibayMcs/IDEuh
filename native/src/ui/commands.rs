@@ -48,8 +48,8 @@ actions!(
         MarkdownSource,
         MarkdownSplit,
         MarkdownPreview,
-        // Pas encore portées : sans écouteur, leur raccourci reste libre.
         Orchestrate,
+        // Pas encore portées : sans écouteur, leur raccourci reste libre.
         OpenWebPage,
         ToggleWebPage,
     ]

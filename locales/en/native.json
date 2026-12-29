@@ -281,5 +281,8 @@
     "source": "Markdown: source",
     "split": "Markdown: source and preview side by side",
     "preview": "Markdown: preview only"
+  },
+  "orchestrate": {
+    "readOnly": "Project open read-only (driven by another instance): orchestrate from that one."
   }
 }

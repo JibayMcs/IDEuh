@@ -20,6 +20,7 @@ use super::explorer::ExplorerView;
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
+use super::orchestrate::OrchestrateView;
 use super::refactor::RefactorView;
 use super::status::mcp::McpView;
 use super::tasks::TasksView;
@@ -39,6 +40,8 @@ pub struct WorkspaceView {
     debug: Entity<DebugView>,
     /// Aperçu des refactorisations, par-dessus le dock.
     refactor: Entity<RefactorView>,
+    /// Boîte « Orchestrer », par-dessus le dock.
+    orchestrate: Entity<OrchestrateView>,
     /// Serveurs MCP du projet, affichés dans la barre des onglets.
     mcp: Entity<McpView>,
 }
@@ -62,10 +65,13 @@ impl WorkspaceView {
         let refactor =
             cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
         cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
+        let orchestrate =
+            cx.new(|cx| OrchestrateView::new(workspace.clone(), center.clone(), window, cx));
         let mcp = cx.new(|cx| McpView::new(workspace.clone(), conversations.clone(), cx));
         Self {
             mcp,
             refactor,
+            orchestrate,
             workspace,
             dock,
             explorer,
@@ -84,6 +90,10 @@ impl WorkspaceView {
 
     pub fn refactor(&self) -> &Entity<RefactorView> {
         &self.refactor
+    }
+
+    pub fn orchestrate(&self) -> &Entity<OrchestrateView> {
+        &self.orchestrate
     }
 
     pub fn dock(&self) -> &Entity<DockArea> {
@@ -172,6 +182,7 @@ impl Render for WorkspaceView {
             }))
             .child(div().flex_1().min_h_0().child(self.dock.clone()))
             .child(self.refactor.clone())
+            .child(self.orchestrate.clone())
     }
 }
 
