@@ -69,7 +69,6 @@ impl Kept {
 pub struct Views {
     /// Relue, à reprendre au premier affichage.
     pub read: Option<SavedView>,
-    file: Option<PathBuf>,
     saver: Option<Saver<SavedView>>,
     /// Dernière révision de la vue déjà prise en compte.
     seen: u64,
@@ -92,11 +91,10 @@ impl GraphView {
     /// Reprend ce qui a été relu avec le graphe.
     pub(super) fn keep(&mut self, read: Read, cx: &mut Context<Self>) {
         PanelState::start(read.panel_file, read.panel, cx);
-        let file = read.file.clone();
+        let file = read.file;
         self.views.saver = Some(Saver::new("affichage du graphe", move |saved| {
             view::write(&file, &saved)
         }));
-        self.views.file = Some(read.file);
         self.views.read = read.view;
     }
 
@@ -122,17 +120,14 @@ impl GraphView {
 
     /// La vue disparaît, ou l'application se ferme : ce qui attend est écrit avant.
     pub(super) fn save_view_now(&mut self, _: &App) {
-        let Some(board) = &self.board else { return };
-        let revision = board.view_revision();
-        if self.views.timer.take().is_none() && revision == self.views.seen {
+        let (Some(board), Some(saver)) = (&self.board, &self.views.saver) else {
             return;
-        }
+        };
+        let revision = board.view_revision();
+        let changed = self.views.timer.take().is_some() || revision != self.views.seen;
         self.views.seen = revision;
-        if let Some(file) = &self.views.file
-            && let Err(error) = view::write(file, &board.saved_view())
-        {
-            eprintln!("[ideuh] affichage du graphe non enregistré : {error}");
-        }
+        // Même sans changement, l'écriture en arrière-plan se termine avant la fermeture.
+        saver.finish(changed.then(|| board.saved_view()));
     }
 
     // -----------------------------------------------------------------------

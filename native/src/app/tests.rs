@@ -633,6 +633,7 @@ fn closing_is_refused_only_while_a_project_works() {
         verifications: Vec::new(),
         integration,
         merge: false,
+        planning: false,
     };
     let target = CloseTarget::Application;
     // Des terminaux seuls ne retiennent pas la fermeture ici.

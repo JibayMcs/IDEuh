@@ -26,6 +26,7 @@ fn lines(project: &ProjectActivity) -> Vec<SharedString> {
     let run = [
         (project.integration, "native.close.integration"),
         (project.merge, "native.close.merge"),
+        (project.planning, "native.close.planning"),
     ];
     graphs
         .chain(checks)

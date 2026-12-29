@@ -29,8 +29,8 @@ use super::view::Look;
 use crate::app::{self, AppState};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
-use crate::ui::node::Place;
 use crate::ui::node::form::Pick;
+use crate::ui::node::{NodePanel, PanelTab, Place};
 
 /// Fait tourner gpui jusqu'à ce que `check` réponde.
 fn wait<T>(
@@ -555,10 +555,23 @@ fn a_graph_keeps_its_look_and_is_exported(cx: &mut TestAppContext) {
     let shown = panel(cx).unwrap();
     assert_eq!(shown.read_with(cx, |p, _| p.place()), Place::Floating);
     let count = cx.update(|_, cx| cx.windows().len());
+    cx.update(|window, cx| {
+        shown.update(cx, |panel, cx| {
+            panel.show_tab(PanelTab::Journal, cx);
+            let instruction = panel.instruction().clone();
+            instruction.update(cx, |input, cx| input.set_value("À garder", window, cx));
+        });
+    });
+    let typed = |cx: &mut VisualTestContext, panel: &Entity<NodePanel>| {
+        panel.read_with(cx, |p, cx| {
+            (p.tab(), p.instruction().read(cx).value().to_string())
+        })
+    };
+    let kept = (PanelTab::Journal, "À garder".to_string());
 
     // Détaché : il quitte le graphe et suit la sélection, sauf si on lui demande de rester.
     graph.update(cx, |view, cx| view.detach("a".into(), cx));
-    let (window, content) = wait(cx, "fenêtre du nœud", |cx| {
+    let (_, content) = wait(cx, "fenêtre du nœud", |cx| {
         graph.read_with(cx, |v, _| v.node_window())
     });
     let shows = |cx: &mut VisualTestContext| {
@@ -572,6 +585,36 @@ fn a_graph_keeps_its_look_and_is_exported(cx: &mut TestAppContext) {
     };
     assert_eq!(shows(cx).as_deref(), Some("a"));
     assert!(panel(cx).is_none());
+    // La saisie suit le panneau : détaché, remis dans le graphe, puis fenêtre fermée à la main.
+    let inside = content.read_with(cx, |w, _| w.panel().cloned()).unwrap();
+    assert_eq!(typed(cx, &inside), kept);
+    drop((content, inside));
+    graph.update(cx, |view, cx| view.attach("a".into(), cx));
+    wait(cx, "fenêtre fermée", |cx| {
+        (cx.update(|_, cx| cx.windows().len()) == count).then_some(())
+    });
+    let shown = panel(cx).unwrap();
+    assert_eq!(typed(cx, &shown), kept);
+    graph.update(cx, |view, cx| view.detach("a".into(), cx));
+    let window = wait(cx, "fenêtre du nœud", |cx| {
+        graph.read_with(cx, |v, _| v.node_window()).map(|(w, _)| w)
+    });
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let shown = wait(cx, "panneau revenu", &panel);
+    assert_eq!(typed(cx, &shown), kept);
+
+    graph.update(cx, |view, cx| view.detach("a".into(), cx));
+    let (window, content) = wait(cx, "fenêtre du nœud", |cx| {
+        graph.read_with(cx, |v, _| v.node_window())
+    });
+    let shows = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        content.read_with(cx, |w, cx| {
+            w.panel().map(|p| p.read(cx).node_id().to_string())
+        })
+    };
     select(cx, "b");
     assert_eq!(shows(cx).as_deref(), Some("b"));
     window

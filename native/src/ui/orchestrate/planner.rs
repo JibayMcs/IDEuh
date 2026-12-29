@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 use gpui::{AnyWindowHandle, App, Context, Entity, EventEmitter, Task};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
-use ideuh_core::core::{Core, ProjectEvent, executor};
+use ideuh_core::core::{Core, ProjectEvent, WorkspaceId, executor};
 use ideuh_core::error::Result;
 use ideuh_core::orchestrator::Planned as Graph;
-use ideuh_core::orchestrator::planner::{PlanRequest, graph_plan, graph_plan_cancel, graph_replan};
+use ideuh_core::orchestrator::planner::{
+    PlanRequest, cancel_planning, graph_plan, graph_replan, stop_planning,
+};
 use ideuh_core::platform::Slash;
 use ideuh_core::tabs;
 
@@ -18,6 +20,8 @@ use crate::app::{Status, Workspace};
 use crate::ui::i18n::t;
 
 const TICK: Duration = Duration::from_secs(1);
+/// Attente au plus de la fin du Planner quand son onglet ou l'application se ferme.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Le Planner a rendu ce graphe.
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +33,34 @@ pub struct Planned {
 
 impl EventEmitter<Planned> for Planner {}
 
+/// Arrête le Planner avant la fermeture de son onglet ou de l'application ; retiré avec lui.
+struct StopOnClose {
+    core: Core,
+    hook: u64,
+}
+
+impl StopOnClose {
+    fn new(core: Core, owner: WorkspaceId, root: String) -> Self {
+        // L'onglet a déjà quitté la liste quand son crochet tourne : l'arrêt ne passe pas par le
+        // contrôle d'accès du cœur.
+        let hook = core.projects.before_close(owner, move || {
+            if !stop_planning(Path::new(&root), STOP_TIMEOUT) {
+                eprintln!("[ideuh] le Planner ne s'est pas arrêté à temps");
+            }
+        });
+        Self { core, hook }
+    }
+}
+
+impl Drop for StopOnClose {
+    fn drop(&mut self) {
+        self.core.projects.forget_before_close(self.hook);
+    }
+}
+
 struct Running {
+    /// Projet pour lequel il travaille.
+    root: String,
     /// Brouillon à revoir ; `None` pour un nouveau graphe.
     graph: Option<i64>,
     since: Instant,
@@ -89,15 +120,13 @@ impl Planner {
 
     /// Planifie un nouveau graphe.
     pub fn plan(&mut self, request: PlanRequest, cx: &mut Context<Self>) {
-        self.start(None, cx, async move |core, root| {
-            graph_plan(&core, &root, request).await
-        });
+        self.start(None, cx, move |core, root| graph_plan(core, root, request));
     }
 
     /// Fait revoir un brouillon d'après des remarques.
     pub fn replan(&mut self, graph: i64, feedback: String, cx: &mut Context<Self>) {
-        self.start(Some(graph), cx, async move |core, root| {
-            graph_replan(&core, &root, graph, feedback).await
+        self.start(Some(graph), cx, move |core, root| {
+            graph_replan(core, root, graph, feedback)
         });
     }
 
@@ -105,7 +134,7 @@ impl Planner {
         &mut self,
         graph: Option<i64>,
         cx: &mut Context<Self>,
-        work: impl FnOnce(Core, String) -> F,
+        work: impl FnOnce(&Core, &str) -> F,
     ) {
         if self.busy() {
             return;
@@ -120,7 +149,7 @@ impl Planner {
                 let ticked = this.update(cx, |this, cx| {
                     // Demandée avant que l'assistant ne soit lancé, l'annulation n'a rien arrêté.
                     if this.cancelling() {
-                        this.stop(cx);
+                        this.stop();
                     }
                     cx.notify();
                 });
@@ -130,13 +159,22 @@ impl Planner {
             }
         });
         self.running = Some(Running {
+            root: root.clone(),
             graph,
             since: Instant::now(),
             cancelling: false,
             _tick: tick,
         });
         cx.notify();
-        let planning = executor::spawn(work(core.clone(), root.clone()));
+        // Appelé d'ici : le travail compte dès maintenant pour qui voudrait fermer.
+        let work = work(&core, &root);
+        let owner = self.workspace.read(cx).id().clone();
+        let stop = StopOnClose::new(core.clone(), owner, root.clone());
+        let planning = executor::spawn(async move {
+            // Gardé jusqu'à la fin du travail, même si cette vue disparaît avant.
+            let _stop = stop;
+            work.await
+        });
         cx.spawn(async move |this, cx| {
             let result = planning.await;
             let _ = this.update(cx, |this, cx| {
@@ -163,20 +201,15 @@ impl Planner {
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = &mut self.running {
             running.cancelling = true;
-            self.stop(cx);
+            self.stop();
             cx.notify();
         }
     }
 
-    fn stop(&self, cx: &mut Context<Self>) {
-        let Some((core, root)) = project(&self.workspace, cx) else {
-            return;
-        };
-        executor::spawn_blocking(move || {
-            if let Err(error) = graph_plan_cancel(&core, &root) {
-                eprintln!("[ideuh] annulation du Planner : {error}");
-            }
-        });
+    fn stop(&self) {
+        if let Some(running) = &self.running {
+            cancel_planning(Path::new(&running.root));
+        }
     }
 
     fn show(&self, note: Notification, cx: &mut Context<Self>) {

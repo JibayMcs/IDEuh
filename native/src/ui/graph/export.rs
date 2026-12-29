@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{AssetSource, Context, Hsla, Rgba, SharedString, Window, px};
+use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 use ideuh_core::core::{Core, SaveFile, executor};
 use ideuh_core::error::{Error, Result};
+use ideuh_core::fs::write_atomic;
 use ideuh_core::platform::Slash;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{self, ImageHrefResolver, ImageKind, Tree};
@@ -92,7 +94,10 @@ impl Picture {
 
     /// Dessine l'image et la rend en PNG. Bloquant.
     pub fn png(&self) -> Result<Vec<u8>> {
-        let failed = |what: &str| Error::msg(format!("image du graphe : {what}"));
+        let failed = |reason: &str| {
+            let reason = t_with("native.graph.exportDraw", &[("reason", reason)]);
+            Error::msg(reason.to_string())
+        };
         let mut images = HashMap::new();
         let svg = self.svg(&mut images);
         let mut fonts = usvg::fontdb::Database::new();
@@ -113,8 +118,8 @@ impl Picture {
         };
         let tree = Tree::from_str(&svg, &options).map_err(|e| failed(&e.to_string()))?;
         let size = tree.size().to_int_size();
-        let mut pixels =
-            Pixmap::new(size.width(), size.height()).ok_or_else(|| failed("taille impossible"))?;
+        let mut pixels = Pixmap::new(size.width(), size.height())
+            .ok_or_else(|| Error::msg(t("native.graph.exportSize").to_string()))?;
         resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
         pixels.encode_png().map_err(|e| failed(&e.to_string()))
     }
@@ -429,8 +434,14 @@ fn save(core: &Core, name: String, picture: &Picture) -> Result<Option<String>> 
         return Ok(None);
     };
     let path = target(chosen)?;
-    std::fs::write(&path, picture.png()?)?;
-    Ok(Some(path.slash()))
+    let png = picture.png()?;
+    let name = path.slash();
+    // D'un coup : un export interrompu n'abîme pas l'image qu'il remplace.
+    write_atomic(&path, &png).map_err(|error| {
+        let values = [("path", name.as_str()), ("reason", &error.to_string())];
+        Error::msg(t_with("native.graph.exportWrite", &values).to_string())
+    })?;
+    Ok(Some(name))
 }
 
 impl GraphView {
@@ -470,24 +481,26 @@ impl GraphView {
         self.exporting = true;
         cx.notify();
         let saving = executor::spawn_blocking(move || save(&core, name, &picture));
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let result = flatten(saving.await);
             let _ = this.update(cx, |this, cx| {
                 this.exporting = false;
                 cx.notify();
-                let note = match result {
-                    Ok(None) => return,
-                    Ok(Some(path)) => Notification::success(t_with(
-                        "orchestrator.look.exportDone",
-                        &[("path", &path)],
-                    )),
-                    Err(reason) => Notification::error(t_with(
-                        "orchestrator.look.exportFailed",
-                        &[("reason", &reason)],
-                    )),
-                };
-                this.show(note, cx);
             });
+            let note = match result {
+                Ok(None) => return,
+                Ok(Some(path)) => Notification::success(t_with(
+                    "orchestrator.look.exportDone",
+                    &[("path", &path)],
+                )),
+                Err(reason) => Notification::error(t_with(
+                    "orchestrator.look.exportFailed",
+                    &[("reason", &reason)],
+                )),
+            };
+            // Annoncé même si l'onglet du graphe a été fermé entre-temps.
+            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
         })
         .detach();
     }

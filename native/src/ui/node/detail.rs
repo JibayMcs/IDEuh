@@ -328,7 +328,7 @@ impl NodePanel {
             let button = Button::new(id)
                 .small()
                 .label(label)
-                .disabled(self.busy || empty || (data.read_only && action != A::SeeChanges))
+                .disabled(data.busy || empty || (data.read_only && action != A::SeeChanges))
                 .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)));
             let button = match hint {
                 Some(hint) => button.tooltip(t(hint)),

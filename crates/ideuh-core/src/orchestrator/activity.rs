@@ -1,5 +1,5 @@
 //! Ce qui travaille encore dans les projets, pour refuser une fermeture : graphes en cours,
-//! vérifications, file d'intégration et fusion d'un run. Les terminaux n'en sont pas : ils
+//! vérifications, file d'intégration, fusion d'un run et planification. Les terminaux n'en sont pas : ils
 //! appartiennent aux onglets (`tabs::busy`).
 //!
 //! Fonctions bloquantes (verrous et bases des projets) : jamais sur le fil principal.
@@ -11,7 +11,7 @@ use rusqlite::OptionalExtension;
 
 use crate::core::Core;
 use crate::error::Result;
-use crate::orchestrator::GraphStatus;
+use crate::orchestrator::{GraphStatus, planner};
 use crate::tasks::{open_db, sql};
 use crate::{integration, scheduler};
 
@@ -33,11 +33,13 @@ pub struct ProjectActivity {
     pub integration: bool,
     /// Un run est en cours de fusion.
     pub merge: bool,
+    /// Le Planner prépare ou revoit un graphe.
+    pub planning: bool,
 }
 
 impl ProjectActivity {
     pub fn is_idle(&self) -> bool {
-        self.graphs.is_empty() && self.verifications.is_empty() && !self.integration && !self.merge
+        self.graphs.is_empty() && self.verifications.is_empty() && !self.integration && !self.merge && !self.planning
     }
 }
 
@@ -74,11 +76,13 @@ pub fn of_project(root: &Path) -> ProjectActivity {
         verifications: verifications(root),
         integration: integration::is_processing(root),
         merge: integration::merging_roots().iter().any(|r| r == root),
+        planning: planner::is_planning(root),
     }
 }
 
 /// Les projets où quelque chose tourne : ceux des onglets, quel que soit l'onglet actif, puis
-/// ceux qui travaillent encore sans onglet (onglet fermé de force).
+/// ceux qui travaillent encore sans onglet (onglet fermé de force). Le Planner n'y est jamais : il
+/// s'arrête avec son onglet.
 pub fn running(core: &Core) -> Vec<ProjectActivity> {
     let mut roots = crate::tabs::roots(core);
     let background = [
@@ -100,7 +104,8 @@ pub fn running(core: &Core) -> Vec<ProjectActivity> {
 
 /// Met en pause les graphes de `projects` qui ne sont pas encore dans `asked`. La pause est
 /// effective quand ces graphes ne sont plus cités par [`of_project`] : l'appelant le vérifie.
-/// L'intégration et la fusion ne se mettent pas en pause, elles se terminent d'elles-mêmes.
+/// L'intégration, la fusion et la planification ne se mettent pas en pause, elles se terminent
+/// d'elles-mêmes.
 ///
 /// Un échec n'empêche pas de demander la pause des autres graphes ; le premier est rendu.
 pub fn pause_graphs(core: &Core, projects: &[ProjectActivity], asked: &mut HashSet<(PathBuf, i64)>) -> Result<()> {
