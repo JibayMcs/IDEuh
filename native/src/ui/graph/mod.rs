@@ -248,7 +248,6 @@ impl GraphView {
         }
     }
 
-    #[cfg(all(test, unix))]
     pub(in crate::ui) fn select(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         if let Some(board) = &mut self.board {
             board.select(ids);

@@ -21,6 +21,7 @@ use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
 use super::refactor::RefactorView;
+use super::status::mcp::McpView;
 use super::tasks::TasksView;
 use super::terminal::TerminalsPanel;
 use crate::app::Workspace;
@@ -38,6 +39,8 @@ pub struct WorkspaceView {
     debug: Entity<DebugView>,
     /// Aperçu des refactorisations, par-dessus le dock.
     refactor: Entity<RefactorView>,
+    /// Serveurs MCP du projet, affichés dans la barre des onglets.
+    mcp: Entity<McpView>,
 }
 
 impl WorkspaceView {
@@ -59,7 +62,9 @@ impl WorkspaceView {
         let refactor =
             cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
         cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
+        let mcp = cx.new(|cx| McpView::new(workspace.clone(), conversations.clone(), cx));
         Self {
+            mcp,
             refactor,
             workspace,
             dock,
@@ -71,6 +76,10 @@ impl WorkspaceView {
             conversations,
             debug,
         }
+    }
+
+    pub fn mcp(&self) -> &Entity<McpView> {
+        &self.mcp
     }
 
     pub fn refactor(&self) -> &Entity<RefactorView> {

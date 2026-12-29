@@ -23,6 +23,7 @@ pub mod refactor;
 pub mod run;
 pub mod search;
 pub mod settings;
+pub mod status;
 pub mod symbols;
 pub mod tabs;
 pub mod tasks;

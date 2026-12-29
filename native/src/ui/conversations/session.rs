@@ -31,6 +31,13 @@ impl ConversationsView {
         ids.next().is_none().then(|| only.to_string())
     }
 
+    /// Session ouverte qui accepte les commandes slash, pour les vues hors du panneau.
+    pub(in crate::ui) fn command_session(&self) -> Option<String> {
+        let id = self.target()?;
+        let without = |c: &Conversation| c.id == id && !c.slash_commands;
+        (!self.list.iter().any(without)).then_some(id)
+    }
+
     /// Pourquoi la passation de `id` est impossible maintenant ; `None` : elle peut démarrer.
     pub(super) fn handoff_blocked(&self, id: &str) -> Option<SharedString> {
         self.handoffs.blocked(id)
@@ -94,7 +101,8 @@ impl ConversationsView {
         cx.notify();
     }
 
-    fn insert_command(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
+    /// Écrit `text` dans le terminal de la session, sans le valider, et le montre.
+    pub(in crate::ui) fn insert_command(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
         if handoff::insert(self.workspace.read(cx).core(), id, text) {
             self.request(
                 TerminalRequest::Show {

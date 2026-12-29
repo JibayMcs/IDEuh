@@ -9,8 +9,9 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, WindowExt};
+use gpui_component::{ActiveTheme, WindowExt, h_flex};
 use ideuh_core::core::{CoreEvent, WorkspaceId};
+use ideuh_core::sysmon::NodeUsage;
 
 use super::ask::{self, AskView};
 use super::close;
@@ -19,6 +20,7 @@ use super::home::HomeView;
 use super::i18n::t_with;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
+use super::status::system::{ShowNode, SystemView};
 use super::tabs::{ProjectIcons, tab_bar};
 use super::workspace::WorkspaceView;
 use crate::app::{AppState, AutoAccepted, CommandFailed, Status, host};
@@ -39,6 +41,8 @@ pub struct MainWindow {
     /// Panneau des réglages, le temps qu'il est affiché.
     settings: Option<Entity<SettingsView>>,
     focus: FocusHandle,
+    /// Badge des ressources de la machine, tant que le réglage le demande.
+    system: Option<(Entity<SystemView>, Subscription)>,
     _subscriptions: [Subscription; 7],
 }
 
@@ -119,6 +123,7 @@ impl MainWindow {
             tools,
             state,
             projects: HashMap::new(),
+            system: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -151,6 +156,53 @@ impl MainWindow {
             settings.update(cx, |settings, cx| settings.commit_all(window, cx));
             self.focus.focus(window, cx);
         }
+    }
+
+    /// Crée ou retire le badge système (`appearance.showSystem`) ; retiré, il ne mesure plus.
+    fn sync_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.state.read(cx).core().settings.get();
+        if !settings.appearance.show_system {
+            self.system = None;
+        } else if self.system.is_none() {
+            let state = self.state.clone();
+            let system = cx.new(|cx| SystemView::new(state, cx));
+            let shown = cx.subscribe_in(&system, window, |this, _, node: &ShowNode, window, cx| {
+                this.show_node(&node.0, window, cx)
+            });
+            self.system = Some((system, shown));
+        }
+    }
+
+    /// Montre le nœud choisi dans le badge : son graphe, ou l'onglet de son projet s'il est autre.
+    fn show_node(&mut self, node: &NodeUsage, window: &mut Window, cx: &mut Context<Self>) {
+        let root = Path::new(&node.root);
+        let state = self.state.read(cx);
+        let here = state
+            .active()
+            .and_then(|workspace| workspace.read(cx).root());
+        if here != Some(root) {
+            let tab = state.tabs().tabs.iter().find(|tab| {
+                let tab = tab.root.as_deref();
+                tab.is_some_and(|tab| Path::new(tab) == root)
+            });
+            if let Some(id) = tab.map(|tab| tab.label.clone()) {
+                self.state.update(cx, |state, cx| state.activate(id, cx));
+            }
+            return;
+        }
+        let Some(project) = self.projects.get(&state.tabs().active) else {
+            return;
+        };
+        let center = project.read(cx).center().clone();
+        self.state
+            .update(cx, |state, cx| state.show_settings(false, cx));
+        center.update(cx, |center, cx| {
+            center.open(node.graph_id, window, cx);
+            if let Some(graph) = center.active() {
+                let id = node.node_id.clone();
+                graph.update(cx, |graph, cx| graph.select(vec![id], cx));
+            }
+        });
     }
 
     /// Les réglages, sinon la vue de l'onglet actif, créée à son premier affichage.
@@ -194,6 +246,7 @@ pub(super) fn project_name(root: &Path) -> SharedString {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content(window, cx);
+        self.sync_system(window, cx);
         // Réglages affichés : le projet est caché, ses commandes et sa recherche avec lui.
         let settings_shown = self.settings.is_some();
         let project = (!self.home_shown && !settings_shown)
@@ -214,7 +267,29 @@ impl Render for MainWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(tab_bar(&self.state, &self.icons, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .bg(cx.theme().tab_bar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tab_bar(&self.state, &self.icons, cx)),
+                    )
+                    // Widgets d'état : ressources de la machine, puis serveurs MCP du projet.
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .self_stretch()
+                            .gap_1()
+                            .px_1()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .children(self.system.as_ref().map(|(system, _)| system.clone()))
+                            .children(project.map(|project| project.read(cx).mcp().clone())),
+                    ),
+            )
             .child(
                 div()
                     .flex_1()
