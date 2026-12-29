@@ -1,0 +1,8 @@
+{
+  "nodes": [
+    { "id": "a" },
+    { "id": "b", "depends": ["a"], "x": 400, "y": 500, "h": 150 },
+    { "id": "c", "depends": ["a"] }
+  ],
+  "options": { "dir": "tb" }
+}

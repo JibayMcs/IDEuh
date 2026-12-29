@@ -1,0 +1,15 @@
+{
+  "nodes": [
+    { "id": "x1" },
+    { "id": "x2" },
+    { "id": "x3" },
+    { "id": "y1", "depends": ["x3"], "w": 260 },
+    { "id": "y2", "depends": ["x2", "x3"], "h": 120 },
+    { "id": "y3", "depends": ["x1"] },
+    { "id": "z1", "depends": ["y3", "x3"] },
+    { "id": "z2", "depends": ["y1"] },
+    { "id": "z3", "depends": ["y2"] },
+    { "id": "seul" }
+  ],
+  "options": { "spacing": "wide" }
+}

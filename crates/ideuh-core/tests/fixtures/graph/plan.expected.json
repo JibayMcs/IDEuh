@@ -1,0 +1,1660 @@
+{
+ "layout": {
+  "nodes": {
+   "__objective": {
+    "id": "__objective",
+    "layer": 0,
+    "x": 0,
+    "y": 55
+   },
+   "t10": {
+    "id": "t10",
+    "layer": 1,
+    "x": 308,
+    "y": 0
+   },
+   "t1": {
+    "id": "t1",
+    "layer": 1,
+    "x": 308,
+    "y": 110
+   },
+   "t2": {
+    "id": "t2",
+    "layer": 2,
+    "x": 616,
+    "y": 0
+   },
+   "t3": {
+    "id": "t3",
+    "layer": 2,
+    "x": 616,
+    "y": 110
+   },
+   "t4": {
+    "id": "t4",
+    "layer": 3,
+    "x": 924,
+    "y": 55
+   },
+   "s1": {
+    "id": "s1",
+    "layer": 4,
+    "x": 1232,
+    "y": 55
+   },
+   "__merge": {
+    "id": "__merge",
+    "layer": 5,
+    "x": 1540,
+    "y": 55
+   }
+  },
+  "edges": [
+   {
+    "from": "__objective",
+    "to": "t1"
+   },
+   {
+    "from": "t1",
+    "to": "t2"
+   },
+   {
+    "from": "t1",
+    "to": "t3"
+   },
+   {
+    "from": "t2",
+    "to": "t4"
+   },
+   {
+    "from": "t3",
+    "to": "t4"
+   },
+   {
+    "from": "__objective",
+    "to": "t10"
+   },
+   {
+    "from": "t4",
+    "to": "s1"
+   },
+   {
+    "from": "t10",
+    "to": "s1"
+   },
+   {
+    "from": "s1",
+    "to": "__merge"
+   }
+  ],
+  "minX": 0,
+  "minY": 0,
+  "width": 1776,
+  "height": 198
+ },
+ "paths": [
+  {
+   "ends": {
+    "x1": 236,
+    "y1": 84.33333333333333,
+    "x2": 308,
+    "y2": 154
+   },
+   "curve": "M 236 84.33333333333333 C 272 84.33333333333333, 272 154, 308 154",
+   "step": "M 236 84.33333333333333 H 249.60000000000002 Q 257.6 84.33333333333333, 257.6 92.33333333333333 V 146 Q 257.6 154, 265.6 154 H 308",
+   "simple": "M 236 99 C 272 99, 272 154, 308 154"
+  },
+  {
+   "ends": {
+    "x1": 544,
+    "y1": 139.33333333333334,
+    "x2": 616,
+    "y2": 44
+   },
+   "curve": "M 544 139.33333333333334 C 580 139.33333333333334, 580 44, 616 44",
+   "step": "M 544 139.33333333333334 H 564.8 Q 572.8 139.33333333333334, 572.8 131.33333333333334 V 52 Q 572.8 44, 580.8 44 H 616",
+   "simple": "M 544 154 C 580 154, 580 44, 616 44"
+  },
+  {
+   "ends": {
+    "x1": 544,
+    "y1": 168.66666666666666,
+    "x2": 616,
+    "y2": 154
+   },
+   "curve": "M 544 168.66666666666666 C 580 168.66666666666666, 580 154, 616 154",
+   "step": "M 544 168.66666666666666 H 572.6666666666666 Q 580 168.66666666666666, 580 161.33333333333331 V 161.33333333333331 Q 580 154, 587.3333333333334 154 H 616",
+   "simple": "M 544 154 C 580 154, 580 154, 616 154"
+  },
+  {
+   "ends": {
+    "x1": 852,
+    "y1": 44,
+    "x2": 924,
+    "y2": 84.33333333333333
+   },
+   "curve": "M 852 44 C 888 44, 888 84.33333333333333, 924 84.33333333333333",
+   "step": "M 852 44 H 887.2 Q 895.2 44, 895.2 52 V 76.33333333333333 Q 895.2 84.33333333333333, 903.2 84.33333333333333 H 924",
+   "simple": "M 852 44 C 888 44, 888 99, 924 99"
+  },
+  {
+   "ends": {
+    "x1": 852,
+    "y1": 154,
+    "x2": 924,
+    "y2": 113.66666666666666
+   },
+   "curve": "M 852 154 C 888 154, 888 113.66666666666666, 924 113.66666666666666",
+   "step": "M 852 154 H 894.4 Q 902.4 154, 902.4 146 V 121.66666666666666 Q 902.4 113.66666666666666, 910.4 113.66666666666666 H 924",
+   "simple": "M 852 154 C 888 154, 888 99, 924 99"
+  },
+  {
+   "ends": {
+    "x1": 236,
+    "y1": 113.66666666666666,
+    "x2": 308,
+    "y2": 44
+   },
+   "curve": "M 236 113.66666666666666 C 272 113.66666666666666, 272 44, 308 44",
+   "step": "M 236 113.66666666666666 H 249.60000000000002 Q 257.6 113.66666666666666, 257.6 105.66666666666666 V 52 Q 257.6 44, 265.6 44 H 308",
+   "simple": "M 236 99 C 272 99, 272 44, 308 44"
+  },
+  {
+   "ends": {
+    "x1": 1160,
+    "y1": 99,
+    "x2": 1232,
+    "y2": 84.33333333333333
+   },
+   "curve": "M 1160 99 C 1196 99, 1196 84.33333333333333, 1232 84.33333333333333",
+   "step": "M 1160 99 H 1181.4666666666667 Q 1188.8 99, 1188.8 91.66666666666666 V 91.66666666666666 Q 1188.8 84.33333333333333, 1196.1333333333332 84.33333333333333 H 1232",
+   "simple": "M 1160 99 C 1196 99, 1196 99, 1232 99"
+  },
+  {
+   "ends": {
+    "x1": 544,
+    "y1": 44,
+    "x2": 1232,
+    "y2": 113.66666666666666
+   },
+   "curve": "M 544 44 C 888 44, 888 113.66666666666666, 1232 113.66666666666666",
+   "step": "M 544 44 H 880 Q 888 44, 888 52 V 105.66666666666666 Q 888 113.66666666666666, 896 113.66666666666666 H 1232",
+   "simple": "M 544 44 C 888 44, 888 99, 1232 99"
+  },
+  {
+   "ends": {
+    "x1": 1468,
+    "y1": 99,
+    "x2": 1540,
+    "y2": 99
+   },
+   "curve": "M 1468 99 C 1504 99, 1504 99, 1540 99",
+   "step": "M 1468 99 H 1511.2 V 99 H 1540",
+   "simple": "M 1468 99 C 1504 99, 1504 99, 1540 99"
+  }
+ ],
+ "refusals": [
+  {
+   "from": "t1",
+   "to": "t1",
+   "refusal": "self"
+  },
+  {
+   "from": "t1",
+   "to": "t2",
+   "refusal": "exists"
+  },
+  {
+   "from": "t1",
+   "to": "t3",
+   "refusal": "exists"
+  },
+  {
+   "from": "t1",
+   "to": "t4",
+   "refusal": null
+  },
+  {
+   "from": "t1",
+   "to": "t10",
+   "refusal": null
+  },
+  {
+   "from": "t1",
+   "to": "s1",
+   "refusal": null
+  },
+  {
+   "from": "t1",
+   "to": "absent",
+   "refusal": null
+  },
+  {
+   "from": "t2",
+   "to": "t1",
+   "refusal": "cycle"
+  },
+  {
+   "from": "t2",
+   "to": "t2",
+   "refusal": "self"
+  },
+  {
+   "from": "t2",
+   "to": "t3",
+   "refusal": null
+  },
+  {
+   "from": "t2",
+   "to": "t4",
+   "refusal": "exists"
+  },
+  {
+   "from": "t2",
+   "to": "t10",
+   "refusal": null
+  },
+  {
+   "from": "t2",
+   "to": "s1",
+   "refusal": null
+  },
+  {
+   "from": "t2",
+   "to": "absent",
+   "refusal": null
+  },
+  {
+   "from": "t3",
+   "to": "t1",
+   "refusal": "cycle"
+  },
+  {
+   "from": "t3",
+   "to": "t2",
+   "refusal": null
+  },
+  {
+   "from": "t3",
+   "to": "t3",
+   "refusal": "self"
+  },
+  {
+   "from": "t3",
+   "to": "t4",
+   "refusal": "exists"
+  },
+  {
+   "from": "t3",
+   "to": "t10",
+   "refusal": null
+  },
+  {
+   "from": "t3",
+   "to": "s1",
+   "refusal": null
+  },
+  {
+   "from": "t3",
+   "to": "absent",
+   "refusal": null
+  },
+  {
+   "from": "t4",
+   "to": "t1",
+   "refusal": "cycle"
+  },
+  {
+   "from": "t4",
+   "to": "t2",
+   "refusal": "cycle"
+  },
+  {
+   "from": "t4",
+   "to": "t3",
+   "refusal": "cycle"
+  },
+  {
+   "from": "t4",
+   "to": "t4",
+   "refusal": "self"
+  },
+  {
+   "from": "t4",
+   "to": "t10",
+   "refusal": null
+  },
+  {
+   "from": "t4",
+   "to": "s1",
+   "refusal": "exists"
+  },
+  {
+   "from": "t4",
+   "to": "absent",
+   "refusal": null
+  },
+  {
+   "from": "t10",
+   "to": "t1",
+   "refusal": null
+  },
+  {
+   "from": "t10",
+   "to": "t2",
+   "refusal": null
+  },
+  {
+   "from": "t10",
+   "to": "t3",
+   "refusal": null
+  },
+  {
+   "from": "t10",
+   "to": "t4",
+   "refusal": null
+  },
+  {
+   "from": "t10",
+   "to": "t10",
+   "refusal": "self"
+  },
+  {
+   "from": "t10",
+   "to": "s1",
+   "refusal": "exists"
+  },
+  {
+   "from": "t10",
+   "to": "absent",
+   "refusal": null
+  },
+  {
+   "from": "s1",
+   "to": "t1",
+   "refusal": "cycle"
+  },
+  {
+   "from": "s1",
+   "to": "t2",
+   "refusal": "cycle"
+  },
+  {
+   "from": "s1",
+   "to": "t3",
+   "refusal": "cycle"
+  },
+  {
+   "from": "s1",
+   "to": "t4",
+   "refusal": "cycle"
+  },
+  {
+   "from": "s1",
+   "to": "t10",
+   "refusal": "cycle"
+  },
+  {
+   "from": "s1",
+   "to": "s1",
+   "refusal": "self"
+  },
+  {
+   "from": "s1",
+   "to": "absent",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "t1",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "t2",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "t3",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "t4",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "t10",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "s1",
+   "refusal": null
+  },
+  {
+   "from": "absent",
+   "to": "absent",
+   "refusal": "self"
+  }
+ ],
+ "edits": [
+  {
+   "nodes": [
+    {
+     "id": "t1",
+     "title": "t1",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t2",
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10",
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n1"
+  },
+  {
+   "nodes": [
+    {
+     "id": "t1",
+     "title": "t1",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t2",
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10",
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n1"
+  },
+  {
+   "nodes": [
+    {
+     "id": "t1",
+     "title": "t1",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t2",
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10",
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n1"
+  },
+  {
+   "nodes": [
+    {
+     "id": "t1",
+     "title": "t1",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10",
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n1"
+  },
+  {
+   "nodes": [
+    {
+     "id": "t1",
+     "title": "t1",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10",
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "n1",
+     "title": "t3 (copie)",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n2"
+  },
+  {
+   "nodes": [
+    {
+     "id": "t1",
+     "title": "t1",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10",
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "n1",
+     "title": "t3 (copie)",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t1"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n2"
+  },
+  {
+   "nodes": [
+    {
+     "id": "t2",
+     "title": "t2",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t3",
+     "title": "t3",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t4",
+     "title": "t4",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "t3"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": " ",
+     "executor": "local",
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "t10",
+     "title": "t10",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [
+      "fantome",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "  haiku ",
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "s1",
+     "title": "s1",
+     "goal": "",
+     "kind": "shell",
+     "repo": "",
+     "command": "",
+     "depends": [
+      "t4",
+      "t10"
+     ],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": null,
+     "executor": null,
+     "x": null,
+     "y": null
+    },
+    {
+     "id": "n1",
+     "title": "t3 (copie)",
+     "goal": "",
+     "kind": "agent",
+     "repo": "",
+     "command": null,
+     "depends": [],
+     "paths": [],
+     "locks": [],
+     "acceptance": [],
+     "checks": [],
+     "readOnlyPaths": [],
+     "risk": "low",
+     "model": "gpt-5-codex",
+     "executor": "codex",
+     "x": null,
+     "y": null
+    }
+   ],
+   "nextId": "n2"
+  }
+ ],
+ "invalid": [
+  "s1",
+  "t1",
+  "t10",
+  "t2",
+  "t4"
+ ],
+ "locks": [
+  {
+   "locks": [
+    {
+     "pattern": "src/api/**",
+     "mode": "exclusive"
+    },
+    {
+     "pattern": "package.json",
+     "mode": "shared"
+    }
+   ],
+   "text": "src/api/**\npackage.json (partagé)"
+  },
+  {
+   "locks": [
+    {
+     "pattern": "",
+     "mode": "shared"
+    },
+    {
+     "pattern": "a",
+     "mode": "shared"
+    },
+    {
+     "pattern": "b (partagé)",
+     "mode": "exclusive"
+    }
+   ],
+   "text": " (shared)\na (shared)\nb (partagé)"
+  }
+ ],
+ "folders": [
+  "pattern",
+  "pattern",
+  "project",
+  "project",
+  "project",
+  "project",
+  null,
+  null,
+  "project",
+  null,
+  null,
+  null
+ ],
+ "agents": [
+  {
+   "executor": "claude",
+   "model": "sonnet"
+  },
+  {
+   "executor": "codex",
+   "model": null
+  },
+  {
+   "executor": "codex",
+   "model": "gpt-5-codex"
+  },
+  {
+   "executor": "local",
+   "model": null
+  },
+  {
+   "executor": "claude",
+   "model": "haiku"
+  },
+  {
+   "executor": "claude",
+   "model": "sonnet"
+  }
+ ],
+ "selection": [
+  {
+   "rect": {
+    "x1": 300,
+    "y1": 0,
+    "x2": 700,
+    "y2": 120
+   },
+   "ids": [
+    "t10",
+    "t1",
+    "t2",
+    "t3"
+   ]
+  },
+  {
+   "rect": {
+    "x1": 300,
+    "y1": 0,
+    "x2": 700,
+    "y2": 120
+   },
+   "ids": [
+    "t10",
+    "t1",
+    "t2",
+    "t3"
+   ]
+  },
+  {
+   "rect": {
+    "x1": -50,
+    "y1": -50,
+    "x2": -10,
+    "y2": -10
+   },
+   "ids": []
+  }
+ ],
+ "drags": [
+  {
+   "offset": {
+    "dx": 16,
+    "dy": 8
+   },
+   "moved": [
+    [
+     "__objective",
+     16,
+     63
+    ],
+    [
+     "t10",
+     324,
+     8
+    ],
+    [
+     "t1",
+     324,
+     118
+    ],
+    [
+     "t2",
+     632,
+     8
+    ],
+    [
+     "t3",
+     632,
+     118
+    ],
+    [
+     "t4",
+     940,
+     63
+    ],
+    [
+     "s1",
+     1248,
+     63
+    ],
+    [
+     "__merge",
+     1556,
+     63
+    ]
+   ]
+  },
+  {
+   "offset": {
+    "dx": -20,
+    "dy": -15
+   },
+   "moved": [
+    [
+     "__objective",
+     -20,
+     40
+    ],
+    [
+     "t10",
+     288,
+     -15
+    ],
+    [
+     "t1",
+     288,
+     95
+    ],
+    [
+     "t2",
+     596,
+     -15
+    ],
+    [
+     "t3",
+     596,
+     95
+    ],
+    [
+     "t4",
+     904,
+     40
+    ],
+    [
+     "s1",
+     1212,
+     40
+    ],
+    [
+     "__merge",
+     1520,
+     40
+    ]
+   ]
+  }
+ ],
+ "toggled": [
+  [
+   "t1"
+  ],
+  [
+   "t1",
+   "t2"
+  ],
+  [
+   "t2"
+  ],
+  [
+   "t2",
+   "t3"
+  ],
+  [
+   "t2",
+   "t3",
+   "t1"
+  ]
+ ],
+ "tabs": [
+  "none",
+  "none",
+  "running",
+  "decision",
+  "paused",
+  "decision",
+  "cancelled",
+  "done",
+  "running",
+  "running",
+  "running"
+ ]
+}

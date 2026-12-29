@@ -1,0 +1,19 @@
+{
+  "nodes": [
+    { "id": "a", "h": 130 },
+    { "id": "b", "w": 300 },
+    { "id": "c" },
+    { "id": "d", "depends": ["c"] },
+    { "id": "e", "depends": ["b"], "w": 180, "h": 61 },
+    { "id": "f", "depends": ["a"] },
+    { "id": "g", "depends": ["d", "f"] },
+    { "id": "h", "depends": ["e"] },
+    { "id": "i", "depends": ["a", "h"] }
+  ],
+  "options": {
+    "dir": "tb",
+    "spacing": "wide",
+    "endpoints": { "__objective": { "w": 320, "h": 70 }, "__merge": { "w": 150, "h": 44 } }
+  },
+  "rects": [{ "x1": 0, "y1": 200, "x2": 500, "y2": 600 }]
+}

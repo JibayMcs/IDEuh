@@ -338,7 +338,7 @@ pub(crate) fn delete(root: &Path, id: i64, cleanup: bool) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Nœud tel qu'édité dans l'interface.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeEdit {
     #[serde(flatten)]
