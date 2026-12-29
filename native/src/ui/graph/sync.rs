@@ -462,7 +462,7 @@ impl GraphView {
     }
 
     /// Les médias de ce nœud ont été regardés.
-    pub(super) fn seen(&mut self, node: String, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn seen(&mut self, node: String, cx: &mut Context<Self>) {
         let fresh = |board: &Board| board.media(&node).iter().any(|item| !item.seen);
         let read_only = self
             .board

@@ -14,6 +14,7 @@ pub mod home;
 pub mod icons;
 pub mod lsp;
 pub mod main_window;
+pub mod media;
 pub mod node;
 pub mod palette;
 pub mod problems;

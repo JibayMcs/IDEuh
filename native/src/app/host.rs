@@ -166,6 +166,10 @@ impl Host for GpuiHost {
         ideuh_core::fs::reveal(path)
     }
 
+    fn open_path(&self, path: &Path) -> Result<()> {
+        ideuh_core::open::open_path(path)
+    }
+
     /// Les vues natives lisent les fichiers elles-mêmes : rien à autoriser.
     fn allow_media(&self, _root: &Path) -> Result<()> {
         Ok(())

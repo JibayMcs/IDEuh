@@ -10,6 +10,7 @@ mod detail;
 pub mod fix;
 pub mod form;
 pub mod live;
+mod media;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -47,7 +48,7 @@ use self::fix::{FindingChoice, default_choice, fix_request};
 use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
 use super::graph::{GraphView, flatten, kind_icon, kind_key, state_label, tone, tone_color};
-use super::i18n::{t, t_with};
+use super::i18n::{t, t_count, t_with};
 use super::run;
 use super::tasks::confirm;
 use crate::app::terminals::TerminalRequest;
@@ -77,6 +78,9 @@ pub struct NodeData {
     pub applied: bool,
     /// En édition, et ce nœud peut encore changer : le formulaire remplace le panneau.
     pub editable: bool,
+    /// Médias de l'agent, et ceux qui n'ont pas encore été regardés.
+    pub media: usize,
+    pub fresh_media: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +89,7 @@ pub enum PanelTab {
     Journal,
     Checks,
     Files,
+    Media,
 }
 
 /// Diff des fichiers de la tâche du nœud.
@@ -272,6 +277,10 @@ impl NodePanel {
                 self.scroll.scroll_to_bottom();
             }
             self.refresh(cx);
+            if tab == PanelTab::Media {
+                let node = self.node.clone();
+                let _ = self.view.update(cx, |view, cx| view.seen(node, cx));
+            }
             cx.notify();
         }
     }
@@ -283,6 +292,8 @@ impl NodePanel {
             PanelTab::Journal => self.load_chat(false, cx),
             PanelTab::Checks => self.load_live(cx),
             PanelTab::Files => self.load_files(cx),
+            // Tenus à jour par le graphe.
+            PanelTab::Media => {}
         }
     }
 
@@ -777,18 +788,38 @@ impl NodePanel {
         if node.task_id.is_some() {
             tabs.push(PanelTab::Files);
         }
+        // Vide aussi pour un agent : c'est de là que ses journaux se relisent.
+        if data.media > 0 || matches!(node.kind, NodeKind::Agent | NodeKind::Explore) {
+            tabs.push(PanelTab::Media);
+        }
         tabs
     }
 
-    fn tab_bar(&self, tabs: Vec<PanelTab>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tab_bar(
+        &self,
+        tabs: Vec<PanelTab>,
+        data: &NodeData,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut fresh = (data.fresh_media > 0).then(|| {
+            let dot = div().mr_2().size(px(6.)).flex_none();
+            dot.rounded_full().bg(cx.theme().primary)
+        });
         let selected = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
         let labels = tabs.iter().map(|tab| {
-            Tab::new().label(t(match tab {
+            let key = match tab {
                 PanelTab::Detail => "orchestrator.panel.details",
                 PanelTab::Journal => "orchestrator.panel.chat",
                 PanelTab::Checks => "orchestrator.panel.checks",
                 PanelTab::Files => "native.node.files",
-            }))
+                PanelTab::Media => {
+                    let count = i64::try_from(data.media).unwrap_or(i64::MAX);
+                    let label = Tab::new().label(t_count("orchestrator.panel.media", count, &[]));
+                    // Des médias pas encore regardés.
+                    return label.when_some(fresh.take(), Tab::suffix);
+                }
+            };
+            Tab::new().label(t(key))
         });
         let labels: Vec<Tab> = labels.collect();
         TabBar::new("onglets-noeud")
@@ -907,6 +938,7 @@ impl Render for NodePanel {
             PanelTab::Journal => self.journal(&data, cx),
             PanelTab::Checks => self.checks(&data, cx),
             PanelTab::Files => self.changes(cx),
+            PanelTab::Media => self.media(&data, cx),
         };
         let theme = cx.theme();
         let activity = data
@@ -938,7 +970,7 @@ impl Render for NodePanel {
             .child(self.head(&data, cx))
             .children(activity)
             .children(message)
-            .child(self.tab_bar(tabs, cx))
+            .child(self.tab_bar(tabs, &data, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.foot(&data, cx))
     }

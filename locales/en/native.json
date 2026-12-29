@@ -177,6 +177,26 @@
     "replace": "Replace in file",
     "unsavedFiles": "Close without saving these files? Their changes will be lost."
   },
+  "media": {
+    "open": "Open with the default app",
+    "reveal": "Show in the file manager",
+    "unreadable": "This image can't be read.",
+    "showSource": "Show source",
+    "showPreview": "Show preview",
+    "next": "Next (right arrow)",
+    "previous": "Previous (left arrow)",
+    "deleteConfirm": "Delete “{name}”? The file copied to .ideuh/media is erased.",
+    "kind": {
+      "image": "Image",
+      "video": "Video",
+      "audio": "Audio",
+      "pdf": "PDF document",
+      "document": "Document",
+      "archive": "Archive",
+      "font": "Font",
+      "unknown": "Binary file"
+    }
+  },
   "debug": {
     "show": "Show debugger",
     "start": "Debug or continue",

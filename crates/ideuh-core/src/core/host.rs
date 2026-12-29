@@ -65,6 +65,11 @@ pub trait Host: Views {
     /// Montre un fichier ou un dossier dans le gestionnaire de fichiers du système.
     fn reveal(&self, path: &Path) -> Result<()>;
 
+    /// Ouvre un fichier avec l'application par défaut du système. Bloquant : hors du fil principal.
+    fn open_path(&self, path: &Path) -> Result<()> {
+        crate::open::open_path(path)
+    }
+
     /// Autorise l'interface à lire les médias (images, vidéos, sons) sous `root`.
     fn allow_media(&self, root: &Path) -> Result<()>;
 }

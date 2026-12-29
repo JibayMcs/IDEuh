@@ -39,6 +39,7 @@ pub mod lsp;
 pub mod lsp_client;
 pub mod mcp;
 pub mod media;
+pub mod open;
 pub mod orchestrator;
 pub mod platform;
 pub mod plugins;
