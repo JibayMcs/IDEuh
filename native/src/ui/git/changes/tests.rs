@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt};
 use ideuh_core::core::{AppPaths, Core};
+use ideuh_core::git_cli::Hunk;
 use ideuh_core::git_model::draft::Draft;
 use ideuh_core::git_model::messages::GitOp;
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -21,14 +22,13 @@ use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{local_store, tabs};
 
 use super::ChangesView;
-use super::diff::{DiffView, Row};
 use crate::app::{self, AppState, Status};
 use crate::editor::EditorView;
 use crate::ui;
 use crate::ui::git::GitProject;
 
 /// Lance `git` et rend sa sortie, sans la configuration de l'utilisateur.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(in crate::ui::git) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -54,7 +54,7 @@ fn identity(dir: &Path) {
 }
 
 /// Dépôt avec un commit : `a.txt`, dix lignes.
-fn repository(dir: &Path) {
+pub(in crate::ui::git) fn repository(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
     identity(dir);
@@ -64,7 +64,7 @@ fn repository(dir: &Path) {
 }
 
 /// Lignes 1 à 10, certaines remplacées.
-fn lines(changed: &[(usize, &str)]) -> String {
+pub(in crate::ui::git) fn lines(changed: &[(usize, &str)]) -> String {
     let line = |n| match changed.iter().find(|(number, _)| *number == n) {
         Some((_, text)) => format!("{text}\n"),
         None => format!("{n}\n"),
@@ -72,16 +72,16 @@ fn lines(changed: &[(usize, &str)]) -> String {
     (1..=10).map(line).collect()
 }
 
-struct Opened {
-    view: Entity<ChangesView>,
-    git: Entity<GitProject>,
-    core: Core,
+pub(in crate::ui::git) struct Opened {
+    pub view: Entity<ChangesView>,
+    pub git: Entity<GitProject>,
+    pub core: Core,
     _base: tempfile::TempDir,
 }
 
 /// Ouvre un projet que `prepare` remplit, et son panneau. `assistant` : script lancé à la place de
 /// Claude.
-fn open<'a>(
+pub(in crate::ui::git) fn open<'a>(
     cx: &'a mut TestAppContext,
     assistant: &str,
     prepare: impl FnOnce(&Path),
@@ -149,7 +149,11 @@ fn open<'a>(
 }
 
 /// Fait tourner gpui, délais compris, jusqu'à ce que `check` soit vrai.
-fn wait(cx: &mut VisualTestContext, what: &str, check: impl Fn(&mut VisualTestContext) -> bool) {
+pub(in crate::ui::git) fn wait(
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
@@ -166,13 +170,13 @@ fn wait(cx: &mut VisualTestContext, what: &str, check: impl Fn(&mut VisualTestCo
 }
 
 /// Fin de l'opération en cours, état relu compris.
-fn idle(cx: &mut VisualTestContext, git: &Entity<GitProject>, before: u64) {
+pub(in crate::ui::git) fn idle(cx: &mut VisualTestContext, git: &Entity<GitProject>, before: u64) {
     wait(cx, "opération", |cx| {
         git.read_with(cx, |g, _| g.busy().is_none() && g.revision() > before)
     });
 }
 
-fn press(cx: &mut VisualTestContext, key: &'static str) {
+pub(in crate::ui::git) fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -183,13 +187,13 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     frame(cx);
 }
 
-fn frame(cx: &mut VisualTestContext) {
+pub(in crate::ui::git) fn frame(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }
 
 /// Répond oui à la question affichée : le premier bouton, choisi par Entrée, annule.
-fn accept(cx: &mut VisualTestContext) {
+pub(in crate::ui::git) fn accept(cx: &mut VisualTestContext) {
     frame(cx);
     frame(cx);
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
@@ -198,7 +202,11 @@ fn accept(cx: &mut VisualTestContext) {
 }
 
 impl Opened {
-    fn revision(&self, cx: &mut VisualTestContext) -> u64 {
+    pub fn editor(&self, cx: &mut VisualTestContext) -> Entity<EditorView> {
+        self.view.read_with(cx, |v, _| v.editor.clone())
+    }
+
+    pub fn revision(&self, cx: &mut VisualTestContext) -> u64 {
         self.git.read_with(cx, |g, _| g.revision())
     }
 
@@ -258,33 +266,14 @@ fn commits_what_is_checked_and_amends(cx: &mut TestAppContext) {
         saved.message == "deuxième" && !saved.is_checked(&b)
     });
 
-    // Un clic montre le diff dans une boîte, qu'Échap referme.
-    view.update_in(cx, |v, window, cx| v.show(&a, window, cx));
-    for _ in 0..20 {
-        frame(cx);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
-    press(cx, "escape");
-    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
-    opened.write_message(cx, "");
-
     // Un bloc écarté reste dans le dossier de travail.
-    let diff = view.update_in(cx, |_, window, cx| {
-        let panel = cx.weak_entity();
-        let (git, path) = (project.clone(), a.clone());
-        cx.new(|cx| DiffView::new(panel, git, path, window, cx))
-    });
-    wait(cx, "diff", |cx| {
-        diff.read_with(cx, |d, _| d.content.is_some())
-    });
-    let hunks = diff.read_with(cx, |d, _| {
-        let content = d.content.as_ref().unwrap();
-        assert_eq!(content.rows.len(), 6);
-        assert_eq!(content.rows[3], Row::Hunk(1));
-        content.hunks.clone()
-    });
-    view.update(cx, |v, cx| v.toggle_hunk(&a, hunks[1], cx));
+    let hunk = Hunk {
+        old_start: 8,
+        old_lines: 1,
+        new_start: 8,
+        new_lines: 1,
+    };
+    view.update(cx, |v, cx| v.toggle_hunk(&a, hunk, cx));
     let before = opened.revision(cx);
     cx.simulate_keystrokes("ctrl-enter");
     idle(cx, project, before);
@@ -325,7 +314,7 @@ fn follows_the_disk_and_undoes_changes(cx: &mut TestAppContext) {
     wait(cx, "modification vue", |cx| opened.changes(cx) == ["a.txt"]);
 
     // Un seul bloc annulé, après confirmation.
-    let hunk = ideuh_core::git_cli::Hunk {
+    let hunk = Hunk {
         old_start: 8,
         old_lines: 1,
         new_start: 8,

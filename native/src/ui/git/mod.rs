@@ -1,10 +1,14 @@
 //! Git d'un projet. [`GitProject`] est l'état commun aux vues : dépôts, dépôt affiché, statut relu
 //! au fil de la surveillance du cœur, une opération à la fois, récupération en arrière-plan. Le
-//! panneau des modifications est dans [`changes`].
+//! panneau des modifications est dans [`changes`], la vue diff dans [`diff`], la résolution des
+//! conflits et la reprise d'une opération dans [`conflicts`], le rebase interactif dans [`rebase`].
 //!
 //! Toute écriture passe par `ideuh_core::git_cli` (le `git` du système), par [`GitProject::run`].
 
 pub mod changes;
+pub mod conflicts;
+pub mod diff;
+pub mod rebase;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -29,6 +33,10 @@ use ideuh_core::repos::{self, RepoRef};
 use super::graph::flatten;
 use super::i18n::{lang, t};
 use crate::app::{Status, Workspace};
+
+pub fn init(cx: &mut App) {
+    diff::init(cx);
+}
 
 /// Attente avant de relire : la surveillance parle souvent plusieurs fois de suite.
 const REFRESH_DELAY: Duration = Duration::from_millis(150);
@@ -164,6 +172,13 @@ impl GitProject {
         self.active.as_deref()
     }
 
+    /// Dépôt qui contient ce fichier : le plus profond, si l'un est dans l'autre.
+    pub fn repo_of(&self, path: &Path) -> Option<&RepoRef> {
+        let holds = |repo: &&RepoRef| path.starts_with(&repo.dir);
+        let repos = self.repos.iter().filter(holds);
+        repos.max_by_key(|repo| repo.dir.len())
+    }
+
     /// Dossier du dépôt affiché, `root` des fonctions du cœur ; `None` tant qu'il n'est pas lu.
     pub fn dir(&self) -> Option<&str> {
         self.dir.as_deref()
@@ -200,6 +215,10 @@ impl GitProject {
 
     pub fn last_fetch(&self) -> Option<&LastFetch> {
         self.last_fetch.as_ref()
+    }
+
+    pub fn workspace(&self) -> &Entity<Workspace> {
+        &self.workspace
     }
 
     pub fn core(&self, cx: &App) -> Core {

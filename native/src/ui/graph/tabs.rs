@@ -1,7 +1,7 @@
-//! Onglets des graphes ouverts, à côté de l'éditeur dans le volet central.
+//! Onglets des graphes et des pages ouverts, à côté de l'éditeur dans le volet central.
 //!
 //! Un graphe s'ouvre par [`OpenGraph`], émis sur le [`Workspace`] du projet (le panneau Tâches), ou
-//! à la demande du cœur (`GraphOpen` : un graphe créé par le MCP).
+//! à la demande du cœur (`GraphOpen` : un graphe créé par le MCP) ; une page, par [`OpenPage`].
 
 use gpui::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
@@ -16,6 +16,7 @@ use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
 use super::header::tab_icon;
+use super::pages::{OpenPage, Page};
 use super::paint::tone_color;
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
@@ -34,7 +35,34 @@ struct Opened {
     _changes: Subscription,
 }
 
-/// Contenu du volet central : l'éditeur, et un onglet par graphe ouvert.
+/// Onglet affiché, par sa place parmi ceux de son genre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Editor,
+    Graph(usize),
+    Page(usize),
+}
+
+impl Shown {
+    /// Ce qui est affiché une fois `closed` fermé : son voisin de gauche s'il l'était.
+    fn after_closing(self, closed: Self, graphs: usize) -> Self {
+        let left = |index: usize| index.checked_sub(1);
+        match (self, closed) {
+            (Self::Graph(shown), Self::Graph(gone)) if shown > gone => Self::Graph(shown - 1),
+            (Self::Page(shown), Self::Page(gone)) if shown > gone => Self::Page(shown - 1),
+            (Self::Graph(shown), Self::Graph(gone)) if shown == gone => {
+                left(shown).map_or(Self::Editor, Self::Graph)
+            }
+            (Self::Page(shown), Self::Page(gone)) if shown == gone => left(shown)
+                .map(Self::Page)
+                .or(left(graphs).map(Self::Graph))
+                .unwrap_or(Self::Editor),
+            (shown, _) => shown,
+        }
+    }
+}
+
+/// Contenu du volet central : l'éditeur, puis un onglet par graphe et par page ouverts.
 pub struct CenterTabs {
     workspace: Entity<Workspace>,
     editor: Entity<EditorView>,
@@ -42,9 +70,9 @@ pub struct CenterTabs {
     /// Onglets fermés avec des modifications non appliquées : rouvrir le graphe les retrouve, comme
     /// dans la version Tauri.
     kept: Vec<Opened>,
-    /// Graphe affiché ; `None` : l'éditeur.
-    active: Option<usize>,
-    _subscriptions: [Subscription; 3],
+    pages: Vec<Page>,
+    shown: Shown,
+    _subscriptions: [Subscription; 4],
 }
 
 impl CenterTabs {
@@ -75,9 +103,14 @@ impl CenterTabs {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, page: &OpenPage, window, cx| this.open_page(page, window, cx),
+            ),
             // Un fichier demandé, même déjà ouvert, ramène à l'éditeur.
             cx.subscribe(&editor, |this, _, _: &Requested, cx| {
-                this.active = None;
+                this.shown = Shown::Editor;
                 cx.notify();
             }),
         ];
@@ -86,14 +119,46 @@ impl CenterTabs {
             editor,
             graphs: Vec::new(),
             kept: Vec::new(),
-            active: None,
+            pages: Vec::new(),
+            shown: Shown::Editor,
             _subscriptions: subscriptions,
         }
     }
 
-    /// Graphe affiché ; `None` quand c'est l'éditeur.
+    /// Graphe affiché ; `None` quand c'est l'éditeur ou une page.
     pub fn active(&self) -> Option<&Entity<GraphView>> {
-        self.graphs.get(self.active?).map(|graph| &graph.view)
+        match self.shown {
+            Shown::Graph(index) => self.graphs.get(index).map(|graph| &graph.view),
+            _ => None,
+        }
+    }
+
+    /// Clé de la page affichée ; `None` quand c'est l'éditeur ou un graphe.
+    pub fn active_page(&self) -> Option<&str> {
+        self.page().map(|page| page.key.as_str())
+    }
+
+    fn page(&self) -> Option<&Page> {
+        match self.shown {
+            Shown::Page(index) => self.pages.get(index),
+            _ => None,
+        }
+    }
+
+    /// Affiche une page, dans son onglet si elle est déjà ouverte.
+    fn open_page(&mut self, request: &OpenPage, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.pages.iter().position(|page| page.key == request.key);
+        let index = match open {
+            Some(index) => {
+                (request.again)(&self.pages[index].view, window, cx);
+                index
+            }
+            None => {
+                self.pages.push(Page::build(request, window, cx));
+                self.pages.len() - 1
+            }
+        };
+        self.show(Shown::Page(index), window, cx);
     }
 
     /// Affiche un graphe, dans son onglet s'il est déjà ouvert.
@@ -118,16 +183,35 @@ impl CenterTabs {
                 self.graphs.len() - 1
             }
         };
-        self.show(Some(index), window, cx);
+        self.show(Shown::Graph(index), window, cx);
     }
 
-    /// Ferme l'onglet du graphe affiché ; faux quand c'est l'éditeur.
+    /// Ferme l'onglet du graphe ou de la page affichés ; faux quand c'est l'éditeur.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.active else {
-            return false;
-        };
-        self.close(index, window, cx);
+        match self.shown {
+            Shown::Editor => return false,
+            Shown::Graph(index) => self.close(index, window, cx),
+            Shown::Page(index) => self.close_page(index, window, cx),
+        }
         true
+    }
+
+    fn close_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.pages.len() {
+            self.pages.remove(index);
+            self.closed(Shown::Page(index), window, cx);
+        }
+    }
+
+    /// Montre ce qui prend la place d'un onglet fermé ; le focus ne bouge que s'il était affiché.
+    fn closed(&mut self, closed: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.shown.after_closing(closed, self.graphs.len());
+        if self.shown == closed {
+            self.show(next, window, cx);
+        } else {
+            self.shown = next;
+            cx.notify();
+        }
     }
 
     /// Ferme l'onglet d'un graphe supprimé.
@@ -157,20 +241,15 @@ impl CenterTabs {
             let note = Notification::warning(t("orchestrator.unsavedOnClose"));
             window.push_notification(note, cx);
         }
-        let next = match self.active {
-            Some(active) if active > index => Some(active - 1),
-            // Le voisin de gauche, puis l'éditeur.
-            Some(active) if active == index => active.checked_sub(1),
-            active => active,
-        };
-        self.show(next, window, cx);
+        self.closed(Shown::Graph(index), window, cx);
     }
 
-    fn show(&mut self, active: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = active;
-        let focus = match self.active() {
-            Some(view) => view.focus_handle(cx),
-            None => self.editor.focus_handle(cx),
+    fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = shown;
+        let focus = match (self.active(), self.page()) {
+            (Some(graph), _) => graph.focus_handle(cx),
+            (_, Some(page)) => page.focus.clone(),
+            _ => self.editor.focus_handle(cx),
         };
         focus.focus(window, cx);
         cx.notify();
@@ -211,25 +290,59 @@ impl CenterTabs {
                     ),
                 )
         });
-        let tabs: Vec<Tab> = std::iter::once(editor).chain(tabs).collect();
+        let pages = self.pages.iter().enumerate().map(|(index, page)| {
+            Tab::new()
+                .prefix(h_flex().pl_2().child(Icon::new(page.icon).small()))
+                .label(page.title.clone())
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close_page(index, window, cx)),
+                )
+                .suffix(
+                    h_flex().pr_1().child(
+                        Button::new(("fermer-page", index))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip(t("native.tab.close"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_page(index, window, cx);
+                            })),
+                    ),
+                )
+        });
+        let tabs: Vec<Tab> = std::iter::once(editor).chain(tabs).chain(pages).collect();
+        let graphs = self.graphs.len();
+        let selected = match self.shown {
+            Shown::Editor => 0,
+            Shown::Graph(index) => index + 1,
+            Shown::Page(index) => graphs + index + 1,
+        };
         TabBar::new("onglets-graphes")
-            .selected_index(self.active.map_or(0, |index| index + 1))
+            .selected_index(selected)
             .children(tabs)
-            .on_click(cx.listener(|this, index: &usize, window, cx| {
-                this.show(index.checked_sub(1), window, cx);
+            .on_click(cx.listener(move |this, index: &usize, window, cx| {
+                let shown = match index.checked_sub(1) {
+                    None => Shown::Editor,
+                    Some(index) if index < graphs => Shown::Graph(index),
+                    Some(index) => Shown::Page(index - graphs),
+                };
+                this.show(shown, window, cx);
             }))
     }
 }
 
 impl Render for CenterTabs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyView = match self.active() {
-            Some(view) => view.clone().into(),
-            None => self.editor.clone().into(),
+        let content: AnyView = match (self.active(), self.page()) {
+            (Some(graph), _) => graph.clone().into(),
+            (_, Some(page)) => page.view.clone(),
+            _ => self.editor.clone().into(),
         };
         let body = v_flex().size_full();
-        // Sans graphe ouvert, l'éditeur garde toute la place.
-        let body = if self.graphs.is_empty() {
+        // Sans graphe ni page, l'éditeur garde toute la place.
+        let body = if self.graphs.is_empty() && self.pages.is_empty() {
             body
         } else {
             body.child(self.bar(cx))
@@ -241,4 +354,25 @@ impl Render for CenterTabs {
 /// Demande d'ouvrir un graphe, depuis une autre vue du projet.
 pub fn open_graph(workspace: &Entity<Workspace>, id: i64, cx: &mut App) {
     workspace.update(cx, |_, cx| cx.emit(OpenGraph(id)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_tab_shows_its_left_neighbour() {
+        use Shown::{Editor, Graph, Page};
+        // Deux graphes restent.
+        let after = |shown: Shown, closed| shown.after_closing(closed, 2);
+        assert_eq!(after(Page(1), Page(1)), Page(0));
+        assert_eq!(after(Page(0), Page(0)), Graph(1));
+        assert_eq!(Page(0).after_closing(Page(0), 0), Editor);
+        assert_eq!(after(Graph(0), Graph(0)), Editor);
+        // Un autre onglet se ferme : le même reste affiché.
+        assert_eq!(after(Page(2), Page(0)), Page(1));
+        assert_eq!(after(Graph(1), Page(0)), Graph(1));
+        assert_eq!(after(Page(1), Graph(0)), Page(1));
+        assert_eq!(after(Editor, Graph(0)), Editor);
+    }
 }

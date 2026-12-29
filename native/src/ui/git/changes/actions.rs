@@ -16,10 +16,10 @@ use ideuh_core::git_model::draft::Draft;
 use ideuh_core::git_model::messages::{self, GitOp, Refusal};
 
 use super::ChangesView;
-use super::diff::DiffView;
 use super::stash::StashView;
 use crate::app::commands::OpenFile;
-use crate::ui::git::Question;
+use crate::ui::git::diff::{self, Source};
+use crate::ui::git::{Question, conflicts, rebase};
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{lang, t, t_count, t_with};
 
@@ -268,21 +268,27 @@ impl ChangesView {
         self.workspace.update(cx, |_, cx| cx.emit(file));
     }
 
-    /// Clic sur un fichier : son diff ; en conflit, le fichier, dont les marqueurs sont à résoudre.
-    pub(super) fn show(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Clic sur un fichier : son diff ; en conflit, la page qui le résout.
+    pub(in crate::ui::git) fn show(&mut self, path: &str, cx: &mut Context<Self>) {
         let kind = self.git.read(cx).change(path).map(|c| c.kind);
         if kind == Some(ChangeKind::Conflicted) {
-            self.open_file(path, cx);
+            conflicts::open(&self.git, &self.editor, Some(path.to_string()), cx);
         } else {
-            self.show_diff(path, window, cx);
+            self.show_diff(path, cx);
         }
     }
 
-    pub(super) fn show_diff(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (panel, git) = (cx.weak_entity(), self.git.clone());
-        let path = path.to_string();
-        let view = cx.new(|cx| DiffView::new(panel, git, path, window, cx));
-        DiffView::open(view, window, cx);
+    pub(super) fn show_diff(&mut self, path: &str, cx: &mut Context<Self>) {
+        let git = self.git.read(cx);
+        let (Some(change), Some(dir)) = (git.change(path), git.dir()) else {
+            return;
+        };
+        let source = Source::working(dir.into(), path.into(), change.old_path.clone());
+        diff::open(&self.git, Some(cx.weak_entity()), source, cx);
+    }
+
+    pub(super) fn rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        rebase::open(&self.git, None, window, cx);
     }
 
     pub(super) fn copy(&self, text: String, cx: &mut Context<Self>) {
@@ -328,17 +334,27 @@ impl ChangesView {
         self.editor.read(cx).is_dirty(Path::new(path))
     }
 
-    pub(super) fn excluded_hunks(&self, path: &str) -> &[Hunk] {
+    pub(in crate::ui::git) fn excluded_hunks(&self, path: &str) -> &[Hunk] {
         self.draft.as_ref().map_or(&[], |d| d.excluded_hunks(path))
     }
 
     /// Inclut ou écarte un bloc du prochain commit.
-    pub(super) fn toggle_hunk(&mut self, path: &str, hunk: Hunk, cx: &mut Context<Self>) {
+    pub(in crate::ui::git) fn toggle_hunk(
+        &mut self,
+        path: &str,
+        hunk: Hunk,
+        cx: &mut Context<Self>,
+    ) {
         self.edit(|draft| draft.toggle_hunk(path, hunk), cx);
     }
 
     /// Blocs relus d'un fichier : ceux écartés qui n'existent plus sont oubliés.
-    pub(super) fn hunks_read(&mut self, path: &str, current: &[Hunk], cx: &mut Context<Self>) {
+    pub(in crate::ui::git) fn hunks_read(
+        &mut self,
+        path: &str,
+        current: &[Hunk],
+        cx: &mut Context<Self>,
+    ) {
         let known = |hunk: &Hunk| current.contains(hunk);
         if !self.excluded_hunks(path).iter().all(known) {
             self.edit(|draft| draft.retain_hunks(path, current), cx);
@@ -346,7 +362,7 @@ impl ChangesView {
     }
 
     /// Annule un bloc dans le fichier, après confirmation ; le reste de ses modifications est gardé.
-    pub(super) fn revert_hunk(
+    pub(in crate::ui::git) fn revert_hunk(
         &mut self,
         path: &str,
         hunk: Hunk,

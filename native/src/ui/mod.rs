@@ -53,6 +53,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     refactor::init(cx);
     explorer::init(cx);
     terminal::init(cx);
+    git::init(cx);
 }
 
 /// Fenêtre principale agrandie, comme celle de la version Tauri.

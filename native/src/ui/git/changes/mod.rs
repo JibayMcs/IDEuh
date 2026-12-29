@@ -7,11 +7,10 @@
 //! principal ; les règles du commit sont celles du brouillon du cœur (`git_model::draft`).
 
 mod actions;
-mod diff;
 mod render;
 mod stash;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::time::Duration;
 
@@ -27,6 +26,7 @@ use ideuh_core::git_model::draft::Draft;
 
 use self::stash::StashView;
 use super::GitProject;
+use super::diff::margins::Margins;
 use crate::app::{self, Workspace};
 use crate::editor::EditorView;
 use crate::ui::i18n::t;
@@ -51,6 +51,7 @@ pub struct ChangesView {
     generations: u64,
     /// Mises de côté, quand elles sont affichées.
     stash: Option<Entity<StashView>>,
+    _margins: Entity<Margins>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _subscriptions: [Subscription; 5],
@@ -66,6 +67,7 @@ impl ChangesView {
         let git = cx.new(|cx| GitProject::new(workspace.clone(), cx));
         let message =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(t("git.commit.placeholder")));
+        let margins = cx.new(|cx| Margins::new(git.clone(), editor.clone(), window, cx));
         let state = app::state(cx);
         let subscriptions = [
             cx.observe_in(&git, window, |this, _, window, cx| {
@@ -99,6 +101,7 @@ impl ChangesView {
             generating: None,
             generations: 0,
             stash: None,
+            _margins: margins,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,

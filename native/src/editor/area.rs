@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    Subscription, Task, Window,
+    SharedString, Subscription, Task, Window, px,
 };
 use gpui_component::WindowExt;
 use gpui_component::input::{
@@ -89,6 +89,36 @@ impl From<(u32, u32)> for Target {
     }
 }
 
+/// Ce que lance le bouton d'une [`Notice`].
+pub type NoticeAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Bandeau posé au-dessus d'un fichier par une autre fonction, avec son bouton.
+#[derive(Clone)]
+pub struct Notice {
+    pub text: SharedString,
+    pub button: SharedString,
+    pub action: NoticeAction,
+}
+
+/// Texte en lecture seule affiché hors des onglets, à dessiner par [`EditorView::surface`].
+pub struct SideText {
+    pub state: Entity<EditorState>,
+    marks: Rc<RefCell<FileMarks>>,
+}
+
+impl SideText {
+    /// Remplace les marques d'une couche.
+    pub fn set_marks(&self, layer: Layer, marks: Vec<LineMark>, cx: &mut App) {
+        self.marks.borrow_mut().set(layer, marks);
+        self.state.update(cx, |_, cx| cx.notify());
+    }
+
+    #[cfg(test)]
+    pub fn marks(&self, layer: Layer) -> Vec<LineMark> {
+        self.marks.borrow().get(layer).to_vec()
+    }
+}
+
 /// Un fichier ouvert dans un onglet.
 pub(super) struct File {
     pub state: Entity<EditorState>,
@@ -139,6 +169,8 @@ pub struct EditorView {
     pub(super) docs: Documents<Rope>,
     /// Marques par chemin, onglet ouvert ou non.
     marks: HashMap<String, Rc<RefCell<FileMarks>>>,
+    /// Bandeaux par chemin.
+    notices: HashMap<String, Notice>,
     pub(super) options: Options,
     pub(super) bar_scroll: ScrollHandle,
     pub(super) going: Option<GoToLine>,
@@ -202,6 +234,7 @@ impl EditorView {
             tabs: Tabs::default(),
             docs: Documents::default(),
             marks: HashMap::new(),
+            notices: HashMap::new(),
             options,
             bar_scroll: ScrollHandle::new(),
             going: None,
@@ -294,6 +327,16 @@ impl EditorView {
         cx.emit(Requested);
     }
 
+    /// Ouvre un fichier dans un onglet sans l'afficher ni prendre le focus, et le lit.
+    pub fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state(&path).is_some() {
+            return;
+        }
+        let id = self.tab_for(path, window, cx);
+        self.refresh(id, window, cx);
+        self.changed(cx);
+    }
+
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_state().cloned() {
             Some(state) => state.update(cx, |state, cx| state.focus(window, cx)),
@@ -358,6 +401,48 @@ impl EditorView {
             strips: strips.expect("créée avec l'éditeur"),
             _events: events,
         }
+    }
+
+    /// Prépare l'affichage d'un autre texte que celui d'un onglet (une version d'un fichier),
+    /// coloré comme `path`.
+    pub fn side_text(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SideText {
+        let language = languages::of(path);
+        let marks = Rc::<RefCell<FileMarks>>::default();
+        let state = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language(language)
+                .line_number(true)
+                .soft_wrap(self.options.word_wrap)
+                .cursor_surrounding_lines(Some(SURROUNDING_LINES));
+            if lines::handles(language) {
+                state.set_highlighter_factory(lines::factory(), cx);
+            }
+            state.create_line_decorations_collection(Rc::new(Provider(marks.clone())), cx);
+            state
+        });
+        SideText { state, marks }
+    }
+
+    /// Montre une ligne (à partir de 1) d'un texte dessiné, près du haut. Le curseur est posé juste
+    /// au-dessus : le fond de sa ligne cacherait celui d'une marque.
+    pub fn show_line(&self, state: &Entity<EditorState>, line: u32, cx: &mut App) {
+        let Options {
+            line_height,
+            word_wrap,
+            ..
+        } = self.options;
+        state.update(cx, |state, cx| {
+            let offset = text::offset(state.text(), line.saturating_sub(1), 1);
+            state.set_selected_range(offset..offset, cx);
+            // Avec le retour à la ligne, la hauteur du texte au-dessus n'est pas connue : montrer le
+            // curseur suffit.
+            if !word_wrap {
+                let above = (line as usize).saturating_sub(1 + SURROUNDING_LINES);
+                let mut scroll = state.scroll_offset();
+                scroll.y = -px(line_height * above as f32);
+                state.set_scroll_offset(scroll, cx);
+            }
+        });
     }
 
     /// Montre un onglet, et relit son fichier s'il a changé sur le disque.
@@ -568,6 +653,13 @@ impl EditorView {
         }
     }
 
+    /// Enregistre un fichier ouvert, affiché ou non.
+    pub fn save_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.find(path).map(|tab| tab.id) {
+            self.save_tab(id, window, cx);
+        }
+    }
+
     fn save_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
@@ -754,6 +846,22 @@ impl EditorView {
         entry.borrow_mut().annotations = annotations;
         self.forget_unused_marks();
         cx.notify();
+    }
+
+    /// Pose ou retire le bandeau d'un fichier.
+    pub fn set_notice(&mut self, path: &Path, notice: Option<Notice>, cx: &mut Context<Self>) {
+        let key = path.slash();
+        let had = match notice {
+            Some(notice) => self.notices.insert(key, notice).is_some(),
+            None => self.notices.remove(&key).is_some(),
+        };
+        if had || self.path() == Some(path) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn notice(&self) -> Option<&Notice> {
+        self.notices.get(&self.path()?.slash())
     }
 
     pub(super) fn file_marks(&self, path: &Path) -> Option<Rc<RefCell<FileMarks>>> {

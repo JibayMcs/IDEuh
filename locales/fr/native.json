@@ -45,6 +45,33 @@
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "git": {
+    "conflicts": {
+      "deletedSide": "Fichier supprimé dans cette version",
+      "edit": "Éditer",
+      "files_one": "{count} fichier en conflit",
+      "files_other": "{count} fichiers en conflit",
+      "next": "Conflit suivant",
+      "none": "Aucun fichier en conflit.",
+      "notOpen": "Ce fichier n'est pas ouvert dans l'éditeur.",
+      "position": "Conflit {index} sur {count}",
+      "previous": "Conflit précédent"
+    },
+    "diff": {
+      "disk": "Disque",
+      "from": "Version de départ",
+      "inCommit": "Dans le prochain commit",
+      "nextBlock": "Bloc suivant (F7)",
+      "previousBlock": "Bloc précédent (Maj+F7)",
+      "split": "Deux colonnes",
+      "to": "Version d'arrivée",
+      "unified": "En ligne",
+      "versus": "vers",
+      "wholeFile": "Fichier entier"
+    },
+    "rebase": {
+      "older": "Inclure le commit précédent",
+      "open": "Rebase interactif"
+    },
     "renamedFrom": "Renommé depuis {path}",
     "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait."
   },

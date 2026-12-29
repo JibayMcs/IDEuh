@@ -233,6 +233,29 @@ impl EditorView {
         )
     }
 
+    /// Bandeau posé par une autre fonction ([`super::Notice`]).
+    fn notice_banner(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let notice = self.notice()?.clone();
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .bg(theme.muted)
+                .child(Icon::new(IconName::TriangleAlert).text_color(theme.warning))
+                .child(div().flex_1().min_w_0().child(notice.text))
+                .child(
+                    Button::new("action-du-bandeau")
+                        .small()
+                        .label(notice.button)
+                        .on_click(move |_, window, cx| (notice.action)(window, cx)),
+                ),
+        )
+    }
+
     fn line_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let going = self.going.as_ref()?;
         let danger = cx.theme().danger;
@@ -283,20 +306,24 @@ impl EditorView {
             .into_any_element()
     }
 
+    /// Texte d'un éditeur, avec la police réglée : pour le montrer ailleurs que dans cette vue.
+    pub fn surface(&self, state: &Entity<EditorState>) -> Editor {
+        Editor::new(state)
+            .h_full()
+            .appearance(false)
+            .bordered(false)
+            .text_size(px(self.options.font_size))
+            .line_height(px(self.options.line_height))
+    }
+
     fn text(
         &self,
         state: &Entity<EditorState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let options = self.options;
         let width = self.annotations_width(window, cx);
-        let editor = Editor::new(state)
-            .h_full()
-            .appearance(false)
-            .bordered(false)
-            .text_size(px(options.font_size))
-            .line_height(px(options.line_height));
+        let editor = self.surface(state);
         div()
             .relative()
             .size_full()
@@ -603,6 +630,7 @@ impl Render for EditorView {
                 view.child(self.tab_bar(cx))
             })
             .children(self.conflict_banner(cx))
+            .children(self.notice_banner(cx))
             .children(self.line_bar(cx))
             .child(div().flex_1().min_h_0().child(self.body(window, cx)))
             .when(self.tabs.iter().len() > 0, |view| {

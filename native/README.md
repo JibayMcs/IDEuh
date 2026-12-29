@@ -50,7 +50,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/symbols/`       | état de l'index, icônes par genre, filtre du plan du fichier              |
 | `src/ui/refactor/`      | aperçu, application et annulation des refactorisations ; renommage        |
 | `src/ui/explorer/`      | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/git/`           | état Git du projet ; `changes/` : panneau Modifications                   |
+| `src/ui/git/`           | état Git ; `changes/`, `diff/`, `conflicts/`, `rebase/` : ses vues        |
 | `src/ui/conversations/` | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`       | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`      | volet Terminal : onglets, recherche, cloche, persistance                  |
@@ -58,7 +58,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
 | `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
 | `src/ui/ask/`           | boîte des questions du cœur                                               |
-| `src/ui/graph/`         | onglets de graphes, en-tête et canevas ; `state` : état sans affichage    |
+| `src/ui/graph/`         | onglets du centre (graphes, pages), canevas ; `state` : sans affichage    |
 | `src/terminal/`         | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
 | `src/ui/settings/`      | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`             | langue courante ; textes dans `../locales/`                               |
@@ -182,6 +182,9 @@ Pour les fonctions qui s'ajoutent à l'éditeur (serveurs de langage, blame, mar
 | suivre les fichiers       | `EditorEvent::{Loaded, Edited, Saved, Renamed, Closed}`                              |
 | marges et fonds de lignes | `set_marks(path, Layer, Vec<LineMark>)`, `marks(path, Layer)` : icône, bande, fond   |
 | texte à gauche des lignes | `set_annotations(path, Vec<Annotation>)`                                             |
+| bandeau d'un fichier      | `set_notice(path, Some(Notice))` : un texte et un bouton                             |
+| lire, enregistrer à côté  | `load(path, …)`, `save_path(path, …)` : sans changer le fichier affiché              |
+| montrer un texte ailleurs | `side_text(path, …)` : une autre version ; `surface(&state)` : avec la police réglée |
 | clic dans la marge        | `EditorEvent::GutterClicked { path, line, area }`                                    |
 
 Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une ligne, l'icône et le fond
@@ -231,15 +234,28 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
   l'assistant (annulable), fetch, pull, push (« Forcer » si les branches ont divergé), annulation d'un
   fichier, ignorer, stash. Les règles du commit et le message gardé par dépôt sont ceux du cœur
   (`git_model::draft`).
-- **Diff** (`changes/diff.rs`) : boîte simple et en lecture seule, les blocs modifiés sans contexte ni
-  coloration. Chaque bloc d'un fichier modifié peut être écarté du commit, ou annulé. Un fichier
-  nouveau ou renommé y est montré en entier.
+- **Diff** (`diff/`) : un onglet du centre par fichier (`diff::open`, `Source::working` ou
+  `Source::commit`), avec le composant `Diff` de gpui-component : deux colonnes ou une seule, contexte
+  ou fichier entier, F7 et Maj+F7 d'un bloc à l'autre, et les deux versions au choix (disque, HEAD,
+  commits du fichier). Sous chaque bloc d'un fichier modifié : l'écarter du commit, ou l'annuler. Les
+  blocs et le patch affiché viennent du cœur (`git_model::file_diff`).
+- **Marges** (`diff/margins.rs`) : lignes ajoutées, modifiées et supprimées depuis HEAD, d'après le
+  texte de l'éditeur, enregistré ou non.
+- **Conflits** (`conflicts/`) : un onglet pour le projet (`conflicts::open`). Fichiers en conflit,
+  version actuelle, résultat et version entrante. Le résultat est l'éditeur du fichier lui-même :
+  garder l'une, l'autre ou les deux s'annule par Ctrl+Z, et « Marquer comme résolu » l'enregistre
+  d'abord. Le bandeau de l'opération en cours (`conflicts::banner`), commun au panneau, porte
+  « Continuer » et « Abandonner ».
+- **Rebase interactif** (`rebase/`) : boîte ouverte depuis le panneau (`rebase::open`, jusqu'à un
+  commit au choix ou sur les commits à pousser) : garder, reformuler, fusionner, supprimer, déplacer.
+  Il s'arrête à la première fusion rencontrée dans l'historique.
 
 ### Un graphe
 
 `ui::graph::tabs::open_graph` (ou l'événement `OpenGraph` sur le `Workspace`) ouvre un graphe dans un
 onglet du centre, à côté de l'éditeur (`CenterTabs`) ; `graph:open` du cœur fait de même. Ctrl+W ferme
-d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché, et
+d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en émettant
+`ui::graph::pages::OpenPage` sur le `Workspace`. `CenterTabs::active()` donne le `GraphView` affiché, et
 `GraphView::board()` son état : `selected()` pour les nœuds choisis.
 
 - **État** (`state.rs`, `Board`) : caméra, sélection, gestes et édition, sans affichage. Les règles
@@ -379,11 +395,10 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 ## Pas encore là
 
 - Éditeur : minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
-  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ouvert, les onglets de
-  fichiers restent sous ceux des graphes au lieu de partager leur barre.
-- Git : une vraie vue de diff (contexte, deux colonnes, lignes longues), la résolution des conflits et
-  les boutons « Continuer » et « Abandonner » (le bandeau dit seulement qu'une opération est en
-  cours ; un fichier en conflit s'ouvre dans l'éditeur). Panneau Modifications : filtre sur la
+  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts, les onglets
+  de fichiers restent sous les leurs au lieu de partager leur barre.
+- Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
+  encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
   conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction.
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
