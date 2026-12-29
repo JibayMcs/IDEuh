@@ -29,5 +29,11 @@
     "go": "Go",
     "python": "Python",
     "script": "Shell scripts"
-  }
+  },
+  "command": {
+    "start": "Run without debugging",
+    "stop": "Stop the run without debugging"
+  },
+  "incomplete": "Every configuration needs a name and a command: {name}",
+  "badEnv": "{name}: variable without “=”: {line}"
 }

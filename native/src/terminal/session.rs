@@ -309,6 +309,11 @@ impl Session {
         self.shared.light.store(light, Ordering::Relaxed);
     }
 
+    /// Arrête le programme ; sa fin arrive par les messages de la session.
+    pub fn kill(&self) {
+        self.pty.kill();
+    }
+
     pub fn set_scrollback(&self, lines: usize) {
         if self.scrollback.replace(lines) != lines {
             let mut emulator = self.emulator.lock();

@@ -3,6 +3,8 @@
 
 #[cfg(unix)]
 mod closing;
+#[cfg(unix)]
+mod running;
 
 use std::cell::RefCell;
 use std::path::PathBuf;

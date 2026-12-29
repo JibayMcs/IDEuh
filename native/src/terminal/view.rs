@@ -172,6 +172,22 @@ impl TerminalView {
         self.error.is_some() || self.exited.is_some()
     }
 
+    /// Arrête le programme, ou l'empêche de démarrer s'il n'est pas encore lancé. L'affichage
+    /// reste, et Entrée relance.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.is_stopped() {
+            return;
+        }
+        match &self.session {
+            Some(session) => session.kill(),
+            None => {
+                self.exited = Some(None);
+                cx.emit(TerminalEvent::Stopped);
+                cx.notify();
+            }
+        }
+    }
+
     pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
         if self.style != style {
             if let Some(session) = &self.session {
@@ -197,7 +213,8 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session.is_some() || self.error.is_some() {
+        // Arrêté avant d'avoir été lancé : il attend une relance.
+        if self.session.is_some() || self.is_stopped() {
             return;
         }
         let setup = Setup {

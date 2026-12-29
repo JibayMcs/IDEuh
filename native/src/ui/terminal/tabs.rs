@@ -83,6 +83,19 @@ impl TerminalsPanel {
             }
             items.push(item);
         }
+        // Onglet affiché d'une configuration qui tourne : de quoi l'arrêter.
+        let running = self.tabs.get(self.active).and_then(|tab| {
+            let run = tab.run.clone()?;
+            (!tab.view.read(cx).is_stopped()).then_some(run)
+        });
+        let stop = running.map(|run| {
+            Button::new("arreter-execution")
+                .ghost()
+                .xsmall()
+                .icon(IconName::CircleStop)
+                .tooltip(t("run.stop"))
+                .on_click(cx.listener(move |this, _, _, cx| this.stop_run(&run, cx)))
+        });
         let (clicked, moved, menu) = (this.clone(), this.clone(), this);
         TabBar::new("terminaux")
             .selected_index(self.active)
@@ -110,6 +123,7 @@ impl TerminalsPanel {
             .suffix(
                 h_flex()
                     .px_1()
+                    .children(stop)
                     .child(
                         Button::new("chercher-terminal")
                             .ghost()

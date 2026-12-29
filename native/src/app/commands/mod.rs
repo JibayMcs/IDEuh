@@ -135,6 +135,10 @@ pub static COMMANDS: &[Command] = commands![
     "debug.stepIn", "debug.actions.stepIn", Debug, StepIn, false, ["F11"];
     "debug.stepOut", "debug.actions.stepOut", Debug, StepOut, false, ["Shift+F11"];
     "debug.toggleBreakpoint", "native.debug.toggleBreakpoint", Debug, ToggleBreakpoint, false, ["F9"];
+    // Configurations d'exécution : des boutons de la barre de titre dans la version Tauri.
+    "run.start", "run.command.start", Debug, RunWithoutDebugging, false, [];
+    "run.stop", "run.command.stop", Debug, StopRun, false, [];
+    "run.edit", "run.edit", Debug, EditRunConfigs, false, [];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
     // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.

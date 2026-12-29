@@ -8,6 +8,7 @@
 mod breakpoints;
 mod configs;
 mod console;
+mod editor;
 mod host;
 mod render;
 #[cfg(test)]
@@ -37,12 +38,13 @@ use smol::channel::{self, Receiver, Sender};
 use crate::app::{Status, Workspace};
 use crate::editor::{EditorEvent, EditorView, GutterArea, Layer, LineMark};
 use crate::ui::commands::{
-    PauseDebug, RestartDebug, ShowDebug, StartDebug, StepIn, StepOut, StepOver, StopDebug,
-    ToggleBreakpoint,
+    EditRunConfigs, PauseDebug, RestartDebug, RunWithoutDebugging, ShowDebug, StartDebug, StepIn,
+    StepOut, StepOver, StopDebug, StopRun, ToggleBreakpoint,
 };
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{lang, t};
 use crate::ui::icons::IconName;
+use crate::ui::terminal::TerminalsPanel;
 use breakpoints::Breakpoints;
 use configs::Configs;
 use console::Console;
@@ -56,7 +58,8 @@ const CURRENT_LINE: f32 = 0.22;
 /// Le panneau demande à être affiché.
 pub struct ShowPanel;
 
-/// La session a commencé, s'est arrêtée, repart ou se termine.
+/// La session, ou l'exécution sans débogage de la configuration choisie, a commencé, s'est
+/// arrêtée, repart ou se termine.
 pub struct StatusChanged;
 
 /// Dernière partie d'un chemin.
@@ -145,6 +148,13 @@ pub struct DebugView {
     /// Points d'arrêt posés avant la lecture du projet : ajoutés à l'ouverture.
     pending: Vec<(String, u32)>,
     configs: Configs,
+    /// Où les configurations lancées sans débogueur tournent.
+    terminals: Entity<TerminalsPanel>,
+    /// La configuration choisie tourne sans débogueur.
+    running: bool,
+    /// Dernier éditeur de `run.toml` ouvert.
+    #[cfg(all(test, unix))]
+    editor_dialog: Option<Entity<editor::RunEditor>>,
     /// Copie de l'état de la session, sans sa console.
     state: DebugState,
     rows: Vec<Row>,
@@ -157,13 +167,14 @@ pub struct DebugView {
     /// Le panneau est affiché.
     active: bool,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl DebugView {
     pub fn new(
         workspace: Entity<Workspace>,
         editor: Entity<EditorView>,
+        terminals: Entity<TerminalsPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,6 +186,7 @@ impl DebugView {
                 this.open(window, cx)
             }),
             cx.subscribe(&editor, Self::editor_event),
+            cx.observe(&terminals, |this, _, cx| this.sync_run(cx)),
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.evaluate(window, cx);
@@ -198,6 +210,10 @@ impl DebugView {
             breakpoints: Breakpoints::default(),
             pending: Vec::new(),
             configs: Configs::default(),
+            terminals,
+            running: false,
+            #[cfg(all(test, unix))]
+            editor_dialog: None,
             state: DebugState::default(),
             rows: Vec::new(),
             console: Console::new(),
@@ -267,6 +283,25 @@ impl DebugView {
                 cx.notify();
             });
         }));
+    }
+
+    /// Relit dans le volet des terminaux si la configuration choisie tourne.
+    fn sync_run(&mut self, cx: &mut Context<Self>) {
+        let selected = self.configs.selected();
+        let running = selected.is_some_and(|c| self.terminals.read(cx).is_run_active(&c.id, cx));
+        if running != self.running {
+            self.running = running;
+            cx.emit(StatusChanged);
+            cx.notify();
+        }
+    }
+
+    /// Arrête la configuration choisie, lancée sans débogueur.
+    fn stop_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.configs.selected().map(|c| c.id.clone()) {
+            self.terminals
+                .update(cx, |terminals, cx| terminals.stop_run(&id, cx));
+        }
     }
 
     fn listen(
@@ -631,9 +666,17 @@ pub fn listen<E: InteractiveElement>(mut element: E, view: &Entity<DebugView>, c
     };
     let show = on(|_, _, cx| cx.emit(ShowPanel));
     let toggle = on(|view, _, cx| view.toggle_at_cursor(cx));
+    let run = on(DebugView::run);
+    let edit = on(DebugView::edit_configs);
     element = element
         .on_action(move |_: &ShowDebug, window, cx| show(window, cx))
-        .on_action(move |_: &ToggleBreakpoint, window, cx| toggle(window, cx));
+        .on_action(move |_: &ToggleBreakpoint, window, cx| toggle(window, cx))
+        .on_action(move |_: &RunWithoutDebugging, window, cx| run(window, cx))
+        .on_action(move |_: &EditRunConfigs, window, cx| edit(window, cx));
+    if view.read(cx).running {
+        let stop = on(|view, _, cx| view.stop_run(cx));
+        element = element.on_action(move |_: &StopRun, window, cx| stop(window, cx));
+    }
     let status = view.read(cx).state.status;
     if matches!(status, DebugStatus::Idle | DebugStatus::Stopped) {
         let start = on(DebugView::start_or_continue);

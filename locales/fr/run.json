@@ -29,5 +29,11 @@
     "go": "Go",
     "python": "Python",
     "script": "Scripts shell"
-  }
+  },
+  "command": {
+    "start": "Lancer sans déboguer",
+    "stop": "Arrêter l'exécution sans débogage"
+  },
+  "incomplete": "Chaque configuration doit avoir un nom et une commande : {name}",
+  "badEnv": "{name} : variable sans « = » : {line}"
 }
