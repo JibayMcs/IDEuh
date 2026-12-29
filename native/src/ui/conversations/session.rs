@@ -9,7 +9,6 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Selectable, Sizable, WindowExt};
-use ideuh_core::assistants::AssistantId;
 use ideuh_core::conversations::Conversation;
 use ideuh_core::handoff::{self, HandoffFailure};
 
@@ -74,10 +73,10 @@ impl ConversationsView {
         let Some((core, root)) = self.project(cx) else {
             return;
         };
-        // Les commandes sont celles de Claude : les autres assistants n'en reçoivent pas.
+        // Le cœur dit quelles conversations ont des commandes slash (capacité de leur assistant).
         let target = self.target().filter(|id| {
-            let other = |c: &Conversation| c.id == *id && c.engine != AssistantId::CLAUDE;
-            !self.list.iter().any(other)
+            let without = |c: &Conversation| c.id == *id && !c.slash_commands;
+            !self.list.iter().any(without)
         });
         let title = target.as_deref().map(|id| self.title_of(id));
         let sheet = cx.new(|cx| SlashSheet::new(core, root, title, window, cx));

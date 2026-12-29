@@ -126,6 +126,8 @@ pub struct Conversation {
     pub empty: bool,
     /// Assistant de la conversation.
     pub engine: AssistantId,
+    /// Commandes slash de l'assistant qui la mène ([`Capabilities::slash_commands`]).
+    pub slash_commands: bool,
     /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
     pub context: Option<context::ContextUsage>,
     /// Poids sur le disque : transcript (ou journal) plus son dossier compagnon, en octets.
@@ -291,6 +293,16 @@ fn with_metadata(sessions: Vec<StoredSession>) -> Vec<(StoredSession, std::fs::M
         .collect()
 }
 
+/// Vrai si l'assistant qui mène une conversation de `engine` a des commandes slash.
+fn slash_commands(engine: AssistantId) -> bool {
+    engine
+        .assistant()
+        .conversation_engine()
+        .assistant()
+        .capabilities()
+        .slash_commands
+}
+
 fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache, pref: ContextWindow) -> Result<Vec<Conversation>> {
     list_in(root, &stored_sessions(root), cache, ctx, pref)
 }
@@ -354,6 +366,7 @@ fn list_in(
             tracked: true,
             empty: transcript.is_none() && entry.title.is_none(),
             engine: entry.engine,
+            slash_commands: slash_commands(entry.engine),
             context: None,
             disk_bytes,
         });
@@ -387,6 +400,7 @@ fn list_in(
                 tracked: false,
                 empty: false,
                 engine: *engine,
+                slash_commands: slash_commands(*engine),
                 context: None,
                 disk_bytes,
             });
@@ -636,18 +650,21 @@ fn delete_one(
     let entry = known.unwrap_or_else(|| IndexEntry::adopt(root, id.to_string()));
     // Le terminal d'une conversation porte son identifiant ; un autre programme, celui de l'outil.
     let names = [Some(id), entry.session()];
-    let open = crate::handoff::open_sessions(core);
-    if names.iter().flatten().any(|name| open.contains_key(*name)) {
-        return Err(Error::msg(
-            "la conversation est ouverte dans un terminal : fermez-le d'abord",
-        ));
-    }
-    if let Some(pid) = names.iter().flatten().find_map(|name| used_by(name)) {
-        return Err(Error::msg(format!(
-            "la conversation est ouverte dans un autre programme (PID {pid}) : fermez-le d'abord"
-        )));
-    }
-    remove(entry.assistant().as_ref(), entry.session())?;
+    // Vérifiée puis supprimée sous le verrou des sessions de l'instance : une session ne peut pas
+    // s'ouvrir entre les deux. Le verrou couvre la mise à la corbeille (le temps de la copie).
+    crate::handoff::with_open_sessions(core, |is_open| {
+        if names.iter().flatten().any(|name| is_open(name)) {
+            return Err(Error::msg(
+                "la conversation est ouverte dans un terminal : fermez-le d'abord",
+            ));
+        }
+        if let Some(pid) = names.iter().flatten().find_map(|name| used_by(name)) {
+            return Err(Error::msg(format!(
+                "la conversation est ouverte dans un autre programme (PID {pid}) : fermez-le d'abord"
+            )));
+        }
+        remove(entry.assistant().as_ref(), entry.session())
+    })?;
     if tracked {
         update_index(root, |idx| {
             idx.sessions.retain(|s| s.id != id);
@@ -660,6 +677,10 @@ fn delete_one(
 /// Programme lancé avec cette session en argument (`claude --resume <id>`), dans un terminal du
 /// système ou une autre instance d'IDEuh. Linux seulement : ailleurs, seuls les terminaux de cette
 /// instance sont connus.
+///
+/// Limite : ne voit qu'un identifiant passé sur la ligne de commande. Une session lancée autrement
+/// (`claude` puis `/resume`, par exemple) n'est pas vue : seul son terminal, s'il est dans cette
+/// instance, la protège.
 fn used_by(session: &str) -> Option<u32> {
     // Un identifiant court se retrouverait dans n'importe quelle commande.
     uuid::Uuid::parse_str(session).ok()?;
@@ -738,6 +759,14 @@ mod tests {
     }
 
     const OPEN: &str = "11111111-1111-4111-8111-111111111111";
+
+    #[test]
+    fn slash_commands_follow_the_assistant_of_the_conversation() {
+        assert!(slash_commands(AssistantId::CLAUDE));
+        // Un assistant sans commandes slash, et le modèle local que mène Codex : rien n'est proposé.
+        assert!(!slash_commands(AssistantId::CODEX));
+        assert!(!slash_commands(AssistantId::LOCAL));
+    }
 
     #[test]
     fn deletes_closed_conversations_only() {

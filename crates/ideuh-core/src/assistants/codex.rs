@@ -8,13 +8,13 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, StoredSession,
-    TaskSession, Trash, TurnEvent, TurnReader, claude, first_line, some_model,
+    TaskSession, Trash, TurnEvent, TurnReader, claude, first_line, some_model, valid_session,
 };
 use crate::claude_cli::Oneshot;
 use crate::context;
 use crate::conversations::TailMessage;
 use crate::core::Core;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::platform::Slash;
 use crate::settings::{Assistants, Rung, Settings};
 use crate::tasks::Autonomy;
@@ -140,8 +140,15 @@ impl Assistant for Codex {
     }
 
     fn delete_session(&self, _root: &Path, id: Option<&str>, trash: &Trash) -> Result<()> {
-        match id.zip(crate::codex_sessions::codex_home()) {
-            Some((id, home)) => crate::codex_sessions::delete_from(&home, id, trash),
+        let Some(id) = id else {
+            return Ok(());
+        };
+        // Même règle que pour Claude : un identifiant vide ou malformé n'atteint jamais la recherche.
+        if !valid_session(id) {
+            return Err(Error::msg(format!("identifiant de session invalide : « {id} »")));
+        }
+        match crate::codex_sessions::codex_home() {
+            Some(home) => crate::codex_sessions::delete_from(&home, id, trash),
             None => Ok(()),
         }
     }
@@ -472,6 +479,23 @@ pub(super) fn log_entries(v: &Value) -> Vec<LogEntry> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn refuses_a_malformed_session_id_before_searching() {
+        let trashed = std::cell::Cell::new(false);
+        let trash = |_: &Path| {
+            trashed.set(true);
+            Ok(())
+        };
+        for id in ["", "../x", "a b"] {
+            assert!(
+                Codex.delete_session(Path::new("/p"), Some(id), &trash).is_err(),
+                "{id:?}"
+            );
+        }
+        assert!(!trashed.get());
+        assert!(Codex.delete_session(Path::new("/p"), None, &trash).is_ok());
+    }
 
     #[test]
     fn reads_codex_stream() {

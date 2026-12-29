@@ -61,6 +61,7 @@ impl Assistant for Claude {
             bubblewrap: true,
             reports_cost: true,
             write_locks: true,
+            slash_commands: true,
         }
     }
 
