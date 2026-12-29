@@ -465,6 +465,7 @@ impl EditorView {
                 if !tab.data.source {
                     media.reload(text, cx);
                 }
+                cx.notify();
                 return;
             }
             None => Some(MediaView::new(&self.core, &path, text, cx)),

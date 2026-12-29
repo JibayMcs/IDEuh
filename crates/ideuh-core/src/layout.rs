@@ -33,10 +33,23 @@ pub fn load(path: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// Remplace tout le fichier.
+/// Remplace la disposition de la version Tauri. La clé [`NATIVE`] du fichier, qui appartient à la
+/// version native, est reprise telle quelle : une sauvegarde Tauri ne doit pas l'effacer.
 pub fn save(path: &Path, layout: &Value) -> Result<()> {
     let _alone = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    write(path, layout)
+    let native = match load(path)? {
+        Some(Value::Object(mut fields)) => fields.remove(NATIVE),
+        _ => None,
+    };
+    let Some(native) = native else {
+        return write(path, layout);
+    };
+    let mut fields = match layout {
+        Value::Object(fields) => fields.clone(),
+        _ => Map::new(),
+    };
+    fields.insert(NATIVE.into(), native);
+    write(path, &Value::Object(fields))
 }
 
 /// Enregistre la disposition native sans toucher à celle de la version Tauri.
@@ -90,6 +103,26 @@ mod tests {
         );
         // Rien ne traîne à côté du fichier.
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        crate::test_util::remove_dir(&dir);
+    }
+
+    #[test]
+    fn tauri_save_keeps_the_native_layout() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        save_native(&path, json!({ "version": 3 })).unwrap();
+        // Sauvegarde Tauri après une sauvegarde native : la clé `native` reste.
+        save(&path, &json!({ "left": 200, "zones": {} })).unwrap();
+        assert_eq!(
+            load(&path).unwrap(),
+            Some(json!({ "left": 200, "zones": {}, "native": { "version": 3 } }))
+        );
+        // La disposition Tauri envoyée remplace l'ancienne, mais pas la clé native.
+        save(&path, &json!({ "left": 250 })).unwrap();
+        assert_eq!(
+            load(&path).unwrap(),
+            Some(json!({ "left": 250, "native": { "version": 3 } }))
+        );
         crate::test_util::remove_dir(&dir);
     }
 
