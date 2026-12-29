@@ -8,6 +8,8 @@ use gpui_component::{Theme, ThemeConfig, ThemeMode};
 use ideuh_core::settings::{Appearance, Theme as ThemeSetting};
 use serde_json::json;
 
+use crate::fonts;
+
 /// Couleurs d'un thème, sous les noms des variables CSS (`--bg-panel` devient `bg_panel`).
 macro_rules! palette {
     ($($name:ident),+ $(,)?) => {
@@ -213,13 +215,18 @@ fn config(mode: ThemeMode) -> ThemeConfig {
         .expect("thème d'IDEuh")
 }
 
-/// Applique le thème et la taille du texte des réglages à toutes les fenêtres.
+/// Applique le thème et la taille du texte des réglages à toutes les fenêtres, avec la police à
+/// chasse fixe réglée (éditeur, code).
 pub fn apply(appearance: &Appearance, system: WindowAppearance, cx: &mut App) {
     let config = Rc::new(config(mode(appearance.theme, system)));
     let font_size = px(appearance.ui_font_size.clamp(10, 20) as f32);
+    let mono = fonts::theme_family(cx);
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
         theme.font_size = font_size;
+        if let Some(mono) = mono {
+            theme.mono_font_family = mono;
+        }
     });
 }
 

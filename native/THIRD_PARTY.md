@@ -9,6 +9,14 @@ chaque `Cargo.toml`, à la date du 29/12/2026. Le projet lui-même est sous MIT.
 Les icônes de fichiers et de dossiers (`assets/icons/files/`) viennent de JetBrains
 (intellij-community), sous licence Apache 2.0 : voir `assets/icons/files/NOTICE.md`.
 
+## Polices
+
+JetBrains Mono 2.304 (`assets/fonts/jetbrains-mono/`, graisses Regular, Bold, Italic et Bold
+Italic, non modifiées) est embarquée dans le binaire. Copyright 2020 The JetBrains Mono Project
+Authors (https://github.com/JetBrains/JetBrainsMono), sous SIL Open Font License 1.1 : voir
+`assets/fonts/jetbrains-mono/OFL.txt`. La licence demande que ce texte et la mention de droits
+accompagnent toute redistribution.
+
 ## Synthèse
 
 - Aucun paquet sans licence déclarée.
