@@ -15,7 +15,8 @@ mod tests;
 mod variables;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -65,11 +66,44 @@ fn file_name(path: &str) -> &str {
 
 /// Session d'un projet ouvert.
 struct Project {
+    /// Clé dans [`OPEN`].
+    id: u64,
     root: String,
     session: DebugSession,
     /// Lignes voulues par fichier, à transmettre dans l'ordre.
     lines: Sender<(String, Vec<u32>)>,
     _events: Task<()>,
+}
+
+/// Sessions des projets ouverts, pour les arrêter avant que l'application ne tue les adaptateurs.
+static OPEN: Mutex<Vec<(u64, DebugSession)>> = Mutex::new(Vec::new());
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+fn open_sessions() -> MutexGuard<'static, Vec<(u64, DebugSession)>> {
+    OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        open_sessions().retain(|(id, _)| *id != self.id);
+        // Projet fermé pendant une session : le programme s'arrête, comme à la fermeture de
+        // l'application (`disconnect` avec terminateDebuggee).
+        let session = self.session.clone();
+        executor::spawn(async move { session.stop().await });
+    }
+}
+
+/// Arrête toutes les sessions avant la fermeture de l'application, puis les adaptateurs.
+pub fn stop_all() {
+    let sessions: Vec<DebugSession> = open_sessions().drain(..).map(|(_, s)| s).collect();
+    if sessions.is_empty() {
+        return;
+    }
+    executor::block_on(async {
+        for session in &sessions {
+            session.stop().await;
+        }
+    });
 }
 
 pub struct DebugView {
@@ -78,6 +112,8 @@ pub struct DebugView {
     project: Option<Project>,
     opening: Option<Task<()>>,
     breakpoints: Breakpoints,
+    /// Bascules faites avant la lecture du projet : appliquées à l'ouverture.
+    pending: Vec<(String, u32)>,
     configs: Configs,
     /// Copie de l'état de la session, sans sa console.
     state: DebugState,
@@ -130,6 +166,7 @@ impl DebugView {
             project: None,
             opening: None,
             breakpoints: Breakpoints::default(),
+            pending: Vec::new(),
             configs: Configs::default(),
             state: DebugState::default(),
             rows: Vec::new(),
@@ -185,13 +222,20 @@ impl DebugView {
                 this.configs.select(selected);
                 let (sender, wanted) = channel::unbounded();
                 executor::spawn(transmit(session.clone(), wanted));
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                open_sessions().push((id, session.clone()));
                 this.project = Some(Project {
+                    id,
                     root,
                     session,
                     lines: sender,
                     _events: Self::listen(received, window, cx),
                 });
                 this.mark_all(cx);
+                // Les bascules faites avant la lecture s'appliquent maintenant, sur les lignes lues.
+                for (path, line) in std::mem::take(&mut this.pending) {
+                    this.toggle_breakpoint(&path, line, cx);
+                }
                 if this.active {
                     this.load_configs(window, cx);
                 }
@@ -380,19 +424,26 @@ impl DebugView {
 
     /// Transmet les points d'arrêt d'un fichier à la session, qui les enregistre.
     fn commit(&mut self, path: &str) {
-        let Some(project) = &self.project else { return };
-        if let Some(lines) = self.breakpoints.commit(path) {
+        let lines = self.breakpoints.commit(path);
+        self.transmit_lines(path, lines);
+    }
+
+    fn transmit_lines(&self, path: &str, lines: Option<Vec<u32>>) {
+        if let (Some(project), Some(lines)) = (&self.project, lines) {
             let _ = project.lines.try_send((path.to_string(), lines));
         }
     }
 
     pub fn toggle_breakpoint(&mut self, path: &str, line: u32, cx: &mut Context<Self>) {
-        // Pas encore lus : ceux du disque seraient perdus.
+        // Pas encore lus : ceux du disque seraient perdus. La bascule attend la lecture.
         if self.project.is_none() {
+            self.pending.push((path.to_string(), line));
             return;
         }
-        self.breakpoints.toggle(path, line);
-        self.commit(path);
+        // Sur un tampon modifié, les lignes ne sont transmises qu'à l'enregistrement.
+        let dirty = self.editor.read(cx).is_dirty(Path::new(path));
+        let lines = self.breakpoints.toggle_sent(path, line, dirty);
+        self.transmit_lines(path, lines);
         self.mark_file(path, cx);
         cx.notify();
     }

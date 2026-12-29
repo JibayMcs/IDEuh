@@ -6,7 +6,9 @@ use ideuh_core::git_rebase::Action;
 use ideuh_core::platform::Slash;
 
 use super::RebaseView;
-use crate::ui::git::changes::tests::{Opened, accept, frame, git, lines, open, repository, wait};
+use crate::ui::git::changes::tests::{
+    Opened, accept, frame, git, lines, open, press, repository, wait,
+};
 use crate::ui::git::conflicts::ask_abort;
 
 fn shown(opened: &Opened, root: &Path, cx: &mut VisualTestContext) -> Entity<RebaseView> {
@@ -90,6 +92,8 @@ fn commits_are_reordered_merged_reworded_and_dropped(cx: &mut TestAppContext) {
     );
     let before = git(&root, &["rev-parse", "HEAD"]);
     view.update_in(cx, |v, window, cx| v.start(window, cx));
+    // « un » est supprimé et « quatre » fondu : confirmation avant de réécrire.
+    accept(cx);
     wait(cx, "rebase terminé", |cx| {
         opened.git.read_with(cx, |g, _| g.busy().is_none())
             && git(&root, &["rev-parse", "HEAD"]) != before
@@ -101,6 +105,42 @@ fn commits_are_reordered_merged_reworded_and_dropped(cx: &mut TestAppContext) {
     assert!(!root.join("un").exists() && root.join("quatre").exists());
     frame(cx);
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+}
+
+#[gpui::test]
+fn dropping_a_commit_asks_before_rewriting(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        for name in ["un", "deux", "trois"] {
+            std::fs::write(root.join(name), name).unwrap();
+            git(root, &["add", "."]);
+            git(root, &["commit", "-q", "-m", name]);
+        }
+    });
+    let view = shown(&opened, &root, cx);
+    choose(&view, "deux", Action::Drop, cx);
+    let before = git(&root, &["rev-parse", "HEAD"]);
+
+    // La question est posée, avec le commit supprimé ; rien n'est encore réécrit.
+    view.update_in(cx, |v, window, cx| v.start(window, cx));
+    frame(cx);
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
+
+    // Refuser ne lance rien.
+    press(cx, "enter");
+    frame(cx);
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
+    assert!(opened.git.read_with(cx, |g, _| g.busy().is_none()));
+
+    // Accepter lance le rebase, qui supprime « deux ».
+    view.update_in(cx, |v, window, cx| v.start(window, cx));
+    accept(cx);
+    wait(cx, "rebase terminé", |cx| {
+        opened.git.read_with(cx, |g, _| g.busy().is_none())
+            && git(&root, &["rev-parse", "HEAD"]) != before
+    });
+    assert_eq!(git(&root, &["log", "--format=%s"]), "trois\nun\ndépart");
 }
 
 #[gpui::test]

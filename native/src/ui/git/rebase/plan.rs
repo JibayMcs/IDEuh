@@ -74,9 +74,45 @@ pub(super) fn is_valid<'a>(steps: impl IntoIterator<Item = (Action, Option<&'a s
     first.is_some_and(|action| !matches!(action, Action::Squash | Action::Fixup))
 }
 
+/// Ce qu'un rebase de la liste efface ou réécrit, à confirmer avant de le lancer : les lignes
+/// retirées (supprimées, ou fondues dans le commit précédent par squash ou fixup), puis celles dont
+/// le commit est déjà poussé. `rows` : action, commit pas encore poussé, libellé.
+pub(super) fn at_risk<'a>(
+    rows: impl IntoIterator<Item = (Action, bool, &'a str)>,
+    tracked: bool,
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (mut removed, mut pushed) = (Vec::new(), Vec::new());
+    for (action, unpushed, label) in rows {
+        if matches!(action, Action::Drop | Action::Squash | Action::Fixup) {
+            removed.push(label);
+        }
+        // Sans branche distante suivie, rien n'est « poussé ».
+        if tracked && !unpushed {
+            pushed.push(label);
+        }
+    }
+    (removed, pushed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_squashes_and_pushed_commits_need_a_confirmation() {
+        let rows = [
+            (Action::Pick, true, "a"),
+            (Action::Fixup, true, "b"),
+            (Action::Drop, false, "c"),
+            (Action::Reword, false, "d"),
+        ];
+        assert_eq!(at_risk(rows, true), (vec!["b", "c"], vec!["c", "d"]));
+        // Sans branche distante, les commits ne sont jamais « poussés ».
+        assert_eq!(at_risk(rows, false), (vec!["b", "c"], vec![]));
+        // Rien à confirmer : des commits pas encore poussés, gardés ou reformulés.
+        let safe = [(Action::Pick, true, "a"), (Action::Reword, true, "b")];
+        assert_eq!(at_risk(safe, true), (vec![], vec![]));
+    }
 
     fn commit(id: &str, parents: &[&str], unpushed: bool) -> CommitInfo {
         CommitInfo {

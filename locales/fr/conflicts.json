@@ -21,5 +21,9 @@
   "takeAllConfirm": {
     "ours": "Remplacer {name} par la version actuelle (HEAD) et marquer le conflit résolu ?",
     "theirs": "Remplacer {name} par la version entrante et marquer le conflit résolu ?"
+  },
+  "takeAllDelete": {
+    "ours": "La version actuelle (HEAD) a supprimé {name}. Le fichier sera retiré du disque et le conflit marqué résolu ?",
+    "theirs": "La version entrante a supprimé {name}. Le fichier sera retiré du disque et le conflit marqué résolu ?"
   }
 }

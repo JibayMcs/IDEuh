@@ -2,13 +2,17 @@
 //! branches. Celles qui créent un commit ou perdent quelque chose sont confirmées.
 
 use gpui::{Context, Window};
+use gpui_component::WindowExt;
+use gpui_component::notification::Notification;
+use ideuh_core::core::executor;
 use ideuh_core::git_cli::{
-    git_branch_create, git_branch_delete, git_branch_rename, git_checkout, git_cherry_pick,
-    git_merge, git_revert, git_tag_create, git_tag_delete, git_tag_push,
+    git_branch_create, git_branch_delete, git_branch_rename, git_branch_unmerged, git_checkout,
+    git_cherry_pick, git_merge, git_revert, git_tag_create, git_tag_delete, git_tag_push,
 };
 use ideuh_core::git_model::messages::GitOp;
 
 use super::{GitProject, Question};
+use crate::ui::graph::flatten;
 use crate::ui::i18n::{t, t_with};
 
 /// Ce que [`GitProject::perform`] attend d'une commande qui n'écrit rien.
@@ -87,29 +91,45 @@ impl GitProject {
             git_branch_delete(&core, &dir, branch, false).await
         };
         let deleting = self.attempt(op.clone(), work, window, cx);
+        let (core, dir) = (self.core(cx), self.dir.clone().unwrap_or_default());
         cx.spawn_in(window, async move |this, cx| {
             let Some(result) = deleting.await else {
                 return;
             };
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => this.finished(&op, Some(""), window, cx),
-                Err(error) => {
-                    let git = cx.entity();
-                    let text = format!("{error}\n\n{}", t("git.branch.unmergedWarning"));
-                    Question::new(
-                        t("git.branch.unmergedTitle"),
-                        text.into(),
-                        t("git.branch.deleteAnyway"),
-                    )
-                    .ask(window, cx, move |window, cx| {
-                        let name = name.clone();
-                        let work = move |core, dir: String| async move {
-                            git_branch_delete(&core, &dir, name, true).await?;
-                            Ok(SILENT)
-                        };
-                        git.update(cx, |git, cx| git.perform(op.clone(), work, window, cx));
+            let error = match result {
+                Ok(()) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.finished(&op, Some(""), window, cx);
                     });
+                    return;
                 }
+                Err(error) => error,
+            };
+            // Forcer n'est proposé que si Git refuse parce que des commits ne sont pas fusionnés.
+            let check = name.clone();
+            let unmerged =
+                executor::spawn(async move { git_branch_unmerged(&core, &dir, check).await });
+            let unmerged = flatten(unmerged.await).unwrap_or(false);
+            let _ = this.update_in(cx, |_, window, cx| {
+                if !unmerged {
+                    window.push_notification(Notification::error(error), cx);
+                    return;
+                }
+                let git = cx.entity();
+                let text = format!("{error}\n\n{}", t("git.branch.unmergedWarning"));
+                Question::new(
+                    t("git.branch.unmergedTitle"),
+                    text.into(),
+                    t("git.branch.deleteAnyway"),
+                )
+                .ask(window, cx, move |window, cx| {
+                    let name = name.clone();
+                    let work = move |core, dir: String| async move {
+                        git_branch_delete(&core, &dir, name, true).await?;
+                        Ok(SILENT)
+                    };
+                    git.update(cx, |git, cx| git.perform(op.clone(), work, window, cx));
+                });
             });
         })
         .detach();

@@ -71,7 +71,13 @@
     },
     "rebase": {
       "older": "Inclure le commit précédent",
-      "open": "Rebase interactif"
+      "open": "Rebase interactif",
+      "confirm": {
+        "title": "Lancer le rebase ?",
+        "removed": "Ces commits seront supprimés ou fondus dans le commit précédent :",
+        "pushed": "Ces commits sont déjà poussés : le rebase les réécrit, et leur publication demandera un push forcé.",
+        "ok": "Lancer le rebase"
+      }
     },
     "renamedFrom": "Renommé depuis {path}",
     "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait."
@@ -165,7 +171,8 @@
     "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
     "copyConsole": "Copier la console",
     "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
-    "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9."
+    "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9.",
+    "notReady": "Le projet n'est pas encore prêt : réessayez dans un instant."
   },
   "terminal": {
     "newer": "Occurrence plus récente (Maj+Entrée)",

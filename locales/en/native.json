@@ -71,7 +71,13 @@
     },
     "rebase": {
       "older": "Include the previous commit",
-      "open": "Interactive rebase"
+      "open": "Interactive rebase",
+      "confirm": {
+        "title": "Start the rebase?",
+        "removed": "These commits will be deleted or squashed into the previous commit:",
+        "pushed": "These commits are already pushed: the rebase rewrites them, and publishing them will need a forced push.",
+        "ok": "Start the rebase"
+      }
     },
     "renamedFrom": "Renamed from {path}",
     "stashMoved": "The stash list changed in the meantime: nothing was done."
@@ -165,7 +171,8 @@
     "conditionIgnored": "{file}:{line}: condition not supported by this debugger, it always stops",
     "copyConsole": "Copy console",
     "idleHint": "Pick a configuration, then \"Debug\" (F5).",
-    "noBreakpoints": "Click in the editor margin, next to the line numbers, or press F9."
+    "noBreakpoints": "Click in the editor margin, next to the line numbers, or press F9.",
+    "notReady": "The project is not ready yet: try again in a moment."
   },
   "terminal": {
     "newer": "Newer match (Shift+Enter)",

@@ -92,6 +92,8 @@ fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
     }
     let on_quit = core.clone();
     cx.on_app_quit(move |_| {
+        // Avant `shutdown`, qui tue les adaptateurs : le programme débogué reçoit d'abord son arrêt.
+        ui::debug::stop_all();
         shutdown(&on_quit);
         // Verrou et socket de l'instance unique rendus à la sortie, pas avant.
         let _ = &instance;
