@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{ImageSource, SharedUri};
 use percent_encoding::percent_decode_str;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +12,15 @@ pub enum Link {
     Anchor(String),
     /// Fichier, et ligne à partir de 1 (`#L12`).
     File(PathBuf, Option<u32>),
+}
+
+/// Image à lire, voir `images.rs`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Picture {
+    /// Fichier, pas encore vérifié : il peut être hors du projet.
+    File(PathBuf),
+    /// Adresse `data:`, qui porte l'image.
+    Data(String),
 }
 
 /// Où se trouve un document : ses chemins relatifs partent de son dossier, ceux qui commencent
@@ -98,18 +106,13 @@ impl Place {
             .map(|path| Link::File(path, line_of(url)))
     }
 
-    /// Source d'une image : le disque pour un chemin. Une adresse reste telle quelle, dont les
-    /// images `data:`.
-    pub fn image(&self, uri: &SharedUri) -> ImageSource {
-        let url: &str = uri.as_ref();
-        let path = match scheme(url) {
+    /// Image désignée par une adresse ; `None` pour celles du web.
+    pub fn image(&self, url: &str) -> Option<Picture> {
+        match scheme(url) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("data") => Some(Picture::Data(url.into())),
             Some(scheme) if !(cfg!(windows) && scheme.len() == 1) => None,
             _ if url.starts_with("//") => None,
-            _ => self.path(url),
-        };
-        match path {
-            Some(path) => path.into(),
-            None => uri.clone().into(),
+            _ => self.path(url).map(Picture::File),
         }
     }
 }

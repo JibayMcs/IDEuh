@@ -4,6 +4,7 @@
 //! comme du texte. Une adresse web ne s'ouvre que par l'hôte, dans le navigateur du système.
 
 pub mod blocks;
+pub mod images;
 pub mod links;
 mod mode;
 pub mod preview;
@@ -13,7 +14,7 @@ mod tests;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use gpui::{App, ElementId, Entity, SharedString, Window};
+use gpui::{App, ElementId, Entity, IntoElement, RenderOnce, SharedString, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 use gpui_component::text::{MarkdownExtensions, TextView};
@@ -45,29 +46,49 @@ fn text_view(id: impl Into<ElementId>, text: SharedString) -> TextView {
 }
 
 /// Message d'un agent, préparé par [`blocks::hard_breaks`]. Ses liens relatifs partent de la racine
-/// du projet ; ses images ne sont cherchées nulle part ailleurs que sur le disque.
+/// du projet ; ses images ne sont cherchées nulle part ailleurs que sur le disque, dans le projet.
 pub fn message(
     id: impl Into<ElementId>,
     text: SharedString,
     workspace: &Entity<Workspace>,
     cx: &App,
-) -> TextView {
+) -> Message {
     let root = workspace.read(cx).root().map(Path::to_path_buf);
-    let place = Place {
-        dir: root.clone().unwrap_or_default(),
-        root,
-    };
-    let (images, workspace) = (place.clone(), workspace.downgrade());
-    text_view(id, text)
-        .image_source(move |uri| images.image(uri))
-        .on_link_click(move |url: &SharedString, event, window, cx| {
-            if event.is_right_click() {
-                return;
-            }
-            if let (Some(link), Some(workspace)) = (place.link(url), workspace.upgrade()) {
-                open(&link, &workspace, window, cx);
-            }
-        })
+    Message {
+        id: id.into(),
+        text,
+        place: Place {
+            dir: root.clone().unwrap_or_default(),
+            root,
+        },
+        workspace: workspace.clone(),
+    }
+}
+
+/// Voir [`message`].
+#[derive(IntoElement)]
+pub struct Message {
+    id: ElementId,
+    text: SharedString,
+    place: Place,
+    workspace: Entity<Workspace>,
+}
+
+impl RenderOnce for Message {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let images = images::shared(self.id.clone(), &self.workspace, window, cx);
+        let (place, workspace) = (self.place.clone(), self.workspace.downgrade());
+        text_view(self.id, self.text)
+            .image_source(move |uri| images::source(&images, &self.place, uri))
+            .on_link_click(move |url: &SharedString, event, window, cx| {
+                if event.is_right_click() {
+                    return;
+                }
+                if let (Some(link), Some(workspace)) = (place.link(url), workspace.upgrade()) {
+                    open(&link, &workspace, window, cx);
+                }
+            })
+    }
 }
 
 /// Ouvre un lien : le web dans le navigateur du système, un fichier du projet dans un onglet.

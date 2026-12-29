@@ -200,6 +200,8 @@
     "open": "Open with the default app",
     "reveal": "Show in the file manager",
     "unreadable": "This image can't be read.",
+    "tooHeavy": "Image too large: decoding it would take more than {size} MB of memory or exceed the allowed size.",
+    "emptySvg": "This SVG is empty.",
     "showSource": "Show source",
     "showPreview": "Show preview",
     "next": "Next (right arrow)",

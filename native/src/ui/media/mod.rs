@@ -3,7 +3,7 @@
 //! ([`file_card`]). L'éditeur les affiche à la place du texte, la visionneuse des médias du graphe
 //! ([`lightbox`]) en plein écran.
 
-mod decode;
+pub mod decode;
 mod file_card;
 mod image_view;
 pub mod lightbox;

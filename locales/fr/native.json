@@ -200,6 +200,8 @@
     "open": "Ouvrir avec l'application par défaut",
     "reveal": "Afficher dans le gestionnaire de fichiers",
     "unreadable": "Cette image ne peut pas être lue.",
+    "tooHeavy": "Image trop grande : la décoder demanderait plus de {size} Mo de mémoire ou dépasserait la taille admise.",
+    "emptySvg": "Ce SVG est vide.",
     "showSource": "Afficher la source",
     "showPreview": "Afficher l'aperçu",
     "next": "Suivant (flèche droite)",

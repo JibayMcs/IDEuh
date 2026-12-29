@@ -18,10 +18,11 @@ use ideuh_core::clipboard;
 use ideuh_core::core::Core;
 use ideuh_core::disk::human;
 use ideuh_core::error::Error;
+use ideuh_core::open;
 
 use super::decode::{self, Picture, Source};
 use super::viewport::{STEP, Viewport};
-use super::{Stamp, open_button, stamp};
+use super::{Stamp, open_button, reveal_button, stamp};
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
 
@@ -363,7 +364,11 @@ impl ImageView {
             .text_color(cx.theme().muted_foreground)
             .child(t("native.media.unreadable"))
             .child(div().text_sm().child(error.clone()))
-            .child(open_button(&self.core, path))
+            // Le cœur refuse d'ouvrir un SVG : il s'exécuterait dans un navigateur.
+            .child(match open::is_openable(path) {
+                true => open_button(&self.core, path),
+                false => reveal_button(&self.core, path),
+            })
     }
 }
 

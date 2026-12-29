@@ -2,13 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AppContext, Entity, ImageSource, Resource, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use gpui_component::input::Rope;
+use ideuh_core::core::{AppPaths, Core};
+use ideuh_core::platform::{Canonicalize, Slash};
+use ideuh_core::settings::{Settings, SettingsState};
 
 use super::blocks::{Document, Kind, hard_breaks, parse};
-use super::links::{Link, Place};
+use super::images::{Images, data};
+use super::links::{Link, Picture, Place};
 use super::{Preview, is_markdown};
+use crate::app;
 
 const SAMPLE: &str = "\
 ---
@@ -182,8 +187,8 @@ fn links_open_the_web_a_heading_or_a_file() {
 fn images_come_from_the_disk_next_to_the_document() {
     let root = PathBuf::from(if cfg!(windows) { "C:\\p" } else { "/p" });
     let place = Place::of(&root.join("docs").join("lisez.md"), Some(&root));
-    let path = |url: &str| match place.image(&url.to_string().into()) {
-        ImageSource::Resource(Resource::Path(path)) => Some(path.to_path_buf()),
+    let path = |url: &str| match place.image(url) {
+        Some(Picture::File(path)) => Some(path),
         _ => None,
     };
     let image = root.join("img").join("vue 1.png");
@@ -192,6 +197,18 @@ fn images_come_from_the_disk_next_to_the_document() {
     for url in ["https://a.fr/x.png", "data:image/png;base64,AAAA"] {
         assert_eq!(path(url), None, "{url}");
     }
+    assert_eq!(place.image("https://a.fr/x.png"), None);
+    assert_eq!(place.image("//a.fr/x.png"), None);
+}
+
+#[test]
+fn data_urls_carry_their_content() {
+    let text = |url: &str| data(url).map(|bytes| String::from_utf8(bytes).unwrap());
+    assert_eq!(text("data:a/b;base64,YWJjZA=="), Some("abcd".into()));
+    assert_eq!(text("data:a/b;BASE64,YWJj%0AZGU"), Some("abcde".into()));
+    assert_eq!(text("data:image/svg+xml,%3Csvg/%3E"), Some("<svg/>".into()));
+    assert_eq!(data("data:a/b;base64,*"), None);
+    assert_eq!(data("data:a/b"), None);
 }
 
 #[test]
@@ -203,12 +220,40 @@ fn markdown_files_are_known_by_their_extension() {
     assert!(!is_markdown(Path::new("a.rs")));
 }
 
+/// Un projet ouvert, et un document à sa racine.
+fn project() -> (tempfile::TempDir, PathBuf, Core) {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonical().unwrap();
+    let settings = SettingsState::new(Settings::default());
+    let (core, _) = app::core(AppPaths::under(base.path()), settings);
+    ideuh_core::tabs::open_folder(&core, Some(&root)).unwrap();
+    (base, root, core)
+}
+
+fn picture(path: &Path, width: u32) {
+    image::RgbaImage::new(width, 4).save(path).unwrap();
+}
+
 fn show<'a>(
     text: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Preview>, &'a mut VisualTestContext) {
+    let (_base, root, core) = project();
+    show_in(&root, core, text, cx)
+}
+
+fn show_in<'a>(
+    root: &Path,
+    core: Core,
+    text: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Preview>, &'a mut VisualTestContext) {
     cx.update(gpui_component::init);
-    let preview = cx.new(|_| Preview::new(Place::default()));
+    let place = Place::of(&root.join("doc.md"), Some(root));
+    let images = cx.new(|cx| Images::new(core, cx));
+    let preview = cx.new(|_| Preview::new(place, images));
     let (_, cx) = cx.add_window_view({
         let preview = preview.clone();
         |window, cx| Root::new(preview, window, cx)
@@ -267,4 +312,105 @@ fn the_preview_goes_to_lines_and_headings(cx: &mut TestAppContext) {
     preview.update(cx, |p, cx| p.set_text(Rope::from(text.as_str()), cx));
     settle(cx);
     assert!((top(cx) - 602.).abs() < 0.1, "{}", top(cx));
+}
+
+#[gpui::test]
+fn images_are_read_again_when_the_disk_changes(cx: &mut TestAppContext) {
+    let (_base, root, core) = project();
+    let (a, b) = (root.join("a.png"), root.join("img").join("b.png"));
+    picture(&a, 10);
+    let (preview, cx) = show_in(&root, core, "![a](a.png)\n\n![b](img/b.png)", cx);
+    let images = preview.read_with(cx, |p, _| p.images().clone());
+    let width = |path: &Path, cx: &mut VisualTestContext| {
+        let width = images.read_with(cx, |i, _| i.width(path));
+        width.expect("image lue").ok()
+    };
+    let changed = |path: &Path, cx: &mut VisualTestContext| {
+        images.update(cx, |i, cx| i.disk_changed(&[path.slash()], cx));
+        settle(cx);
+    };
+    assert_eq!((width(&a, cx), width(&b, cx)), (Some(10), None));
+
+    // Modifiée, puis créée (le dossier est annoncé), puis supprimée.
+    picture(&a, 20);
+    settle(cx);
+    assert_eq!(width(&a, cx), Some(10), "rien n'est annoncé");
+    changed(&a, cx);
+    assert_eq!(width(&a, cx), Some(20));
+    std::fs::create_dir(root.join("img")).unwrap();
+    picture(&b, 30);
+    changed(&root.join("img"), cx);
+    assert_eq!(width(&b, cx), Some(30));
+    std::fs::remove_file(&a).unwrap();
+    changed(&a, cx);
+    assert_eq!((width(&a, cx), width(&b, cx)), (None, Some(30)));
+}
+
+#[gpui::test]
+fn images_outside_the_project_are_not_read(cx: &mut TestAppContext) {
+    let (base, root, core) = project();
+    picture(&base.path().join("dehors.png"), 10);
+    picture(&root.join("dedans.png"), 10);
+    let text = "![a](../dehors.png) ![b](dedans.png)";
+    let (preview, cx) = show_in(&root, core, text, cx);
+    let images = preview.read_with(cx, |p, _| p.images().clone());
+    let outside = root.parent().unwrap().join("dehors.png");
+    images.read_with(cx, |images, _| {
+        assert!(images.width(&outside).unwrap().is_err());
+        assert_eq!(images.width(&root.join("dedans.png")), Some(Ok(10)));
+    });
+}
+
+#[gpui::test]
+fn images_are_bounded_and_leave_with_the_preview(cx: &mut TestAppContext) {
+    let (_base, root, core) = project();
+    let place = Place::of(&root.join("doc.md"), Some(&root));
+    let mut text = String::new();
+    for i in 0..3 {
+        picture(&root.join(format!("{i}.png")), 10);
+        text.push_str(&format!("![{i}]({i}.png)\n\n"));
+    }
+    cx.update(gpui_component::init);
+    // Deux images de 10 x 4 pixels y tiennent.
+    let images = cx.new(|cx| {
+        let mut images = Images::new(core, cx);
+        images.set_budget(2 * 10 * 4 * 4);
+        images
+    });
+    let preview = cx.new(|_| Preview::new(place, images.clone()));
+    let shown = cx.new(|_| Holder(Some(preview.clone())));
+    let (_, cx) = cx.add_window_view({
+        let shown = shown.clone();
+        |window, cx| Root::new(shown, window, cx)
+    });
+    preview.update(cx, |p, cx| p.set_text(Rope::from(text.as_str()), cx));
+    settle(cx);
+    let held = images.read_with(cx, |i, _| i.pictures());
+    assert_eq!(held.len(), 2);
+    let kept: Vec<_> = held.iter().map(std::sync::Arc::downgrade).collect();
+    drop(held);
+
+    let weak = images.downgrade();
+    drop((preview, images));
+    shown.update(cx, |shown, cx| {
+        shown.0 = None;
+        cx.notify();
+    });
+    settle(cx);
+    assert!(weak.upgrade().is_none());
+    assert!(kept.iter().all(|image| image.upgrade().is_none()));
+}
+
+/// Montre un aperçu, tant qu'il en a un.
+struct Holder(Option<Entity<Preview>>);
+
+impl gpui::Render for Holder {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement, Styled};
+        gpui::div().size_full().children(self.0.clone())
+    }
 }

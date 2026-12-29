@@ -7,9 +7,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, Context, EventEmitter, InteractiveElement, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Pixels, Render, SharedString, Styled, Task, Window,
-    canvas, div, list, px,
+    AnyElement, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, SharedString, Styled,
+    Task, Window, canvas, div, list, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::Rope;
@@ -17,6 +17,7 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 
 use super::blocks::{self, Document, Kind};
+use super::images::{self, Images};
 use super::links::{Link, Place};
 use super::text_view;
 
@@ -33,6 +34,8 @@ impl EventEmitter<Followed> for Preview {}
 
 pub struct Preview {
     place: Place,
+    /// Libérées avec l'aperçu.
+    images: Entity<Images>,
     document: Document,
     /// Identité de chaque bloc à l'écran : elle suit le bloc quand d'autres s'insèrent avant lui.
     ids: Vec<u64>,
@@ -43,17 +46,22 @@ pub struct Preview {
     width: Pixels,
     /// Ligne à montrer en haut dès que la hauteur de son bloc est connue.
     wanted: Option<f32>,
+    /// Ligne à retrouver dans le texte en cours de découpage.
+    carried: Option<f32>,
     /// Texte à découper, pas encore pris par `updating`.
     next: Option<Rope>,
     updating: Option<Task<()>>,
+    /// Un texte est en cours de découpage.
+    parsing: bool,
     /// Change avec le document.
     revision: usize,
 }
 
 impl Preview {
-    pub fn new(place: Place) -> Self {
+    pub fn new(place: Place, images: Entity<Images>) -> Self {
         Self {
             place,
+            images,
             document: Document::default(),
             ids: Vec::new(),
             next_id: 0,
@@ -61,8 +69,10 @@ impl Preview {
             heights: HashMap::new(),
             width: px(0.),
             wanted: None,
+            carried: None,
             next: None,
             updating: None,
+            parsing: false,
             revision: 0,
         }
     }
@@ -92,6 +102,7 @@ impl Preview {
                 wait = true;
                 let next = this.update(cx, |this, _| {
                     let next = this.next.take();
+                    this.parsing = next.is_some();
                     if next.is_none() {
                         this.updating = None;
                     }
@@ -128,11 +139,20 @@ impl Preview {
         }
         self.document = document;
         self.revision += 1;
+        self.parsing = false;
+        if let Some(line) = self.carried.take_if(|_| self.next.is_none()) {
+            self.restore_line(line, cx);
+        }
         cx.notify();
     }
 
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    #[cfg(test)]
+    pub fn images(&self) -> &Entity<Images> {
+        &self.images
     }
 
     /// Nombre de blocs dessinés jusqu'ici.
@@ -158,8 +178,17 @@ impl Preview {
             .line_at(top.item_ix, top.offset_in_item / height)
     }
 
+    /// Reprend la lecture à une ligne de la source : comme [`Self::scroll_to_line`], mais tient
+    /// aussi compte du texte pas encore découpé et d'une largeur qui change.
+    pub fn restore_line(&mut self, line: f32, cx: &mut Context<Self>) {
+        self.scroll_to_line(line, cx);
+        self.wanted = Some(line);
+        self.carried = (self.parsing || self.next.is_some()).then_some(line);
+    }
+
     /// Montre une ligne de la source en haut de l'aperçu.
     pub fn scroll_to_line(&mut self, line: f32, cx: &mut Context<Self>) {
+        self.carried = None;
         let Some((index, part)) = self.document.at_line(line) else {
             // Pas encore découpé.
             self.wanted = Some(line);
@@ -181,6 +210,7 @@ impl Preview {
             Some(Link::Anchor(anchor)) => {
                 if let Some(index) = self.document.anchor(&anchor.to_lowercase()) {
                     self.wanted = None;
+                    self.carried = None;
                     self.list.scroll_to(ListOffset {
                         item_ix: index,
                         offset_in_item: px(0.),
@@ -207,7 +237,9 @@ impl Preview {
             self.heights.insert(self.ids[index], bounds.size.height);
         }
         if let Some(line) = self.wanted.take_if(|_| !self.ids.is_empty()) {
+            let carried = self.carried;
             self.scroll_to_line(line, cx);
+            self.carried = carried;
             // Un bloc déjà dessiné sans hauteur n'en aura pas : ne pas insister.
             self.wanted = None;
         }
@@ -228,8 +260,9 @@ impl Preview {
             false => px(12.),
         };
         let (this, place) = (cx.weak_entity(), self.place.clone());
+        let images = self.images.downgrade();
         let text: TextView = text_view(("bloc-markdown", *id), block.source.clone())
-            .image_source(move |uri| place.image(uri))
+            .image_source(move |uri| images::source(&images, &place, uri))
             .on_link_click(move |url: &SharedString, event, _, cx| {
                 if !event.is_right_click() {
                     let _ = this.update(cx, |this, cx| this.follow(url, cx));
