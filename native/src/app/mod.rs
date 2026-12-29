@@ -8,6 +8,8 @@
 //! - [`instance`] : instance unique ;
 //! - [`home`] : projets récents, leur poids et leur nettoyage ;
 //! - [`host`] : ce que le cœur demande à l'interface, et le canal vers le fil principal ;
+//! - [`layout`] : disposition des panneaux enregistrée ;
+//! - [`saver`] : écritures hors du fil principal, la plus récente en dernier ;
 //! - [`state`] : projets ouverts, onglet actif, distribution des événements du cœur.
 
 pub mod alerts;
@@ -17,6 +19,8 @@ pub mod commands;
 pub mod home;
 pub mod host;
 pub mod instance;
+pub mod layout;
+pub mod saver;
 pub mod state;
 pub mod terminals;
 #[cfg(test)]

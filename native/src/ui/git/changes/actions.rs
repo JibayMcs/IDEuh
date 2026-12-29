@@ -516,6 +516,27 @@ impl ChangesView {
         }
     }
 
+    /// Met de côté toutes les modifications, fichiers non suivis compris, et montre la liste.
+    pub fn stash_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stash.is_none() {
+            self.toggle_stash(window, cx);
+        }
+        if let Some(stash) = self.stash.clone() {
+            stash.update(cx, |stash, cx| stash.push(window, cx));
+        }
+    }
+
+    /// Place le curseur dans le message du commit.
+    pub fn focus_message(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message
+            .update(cx, |message, cx| message.focus(window, cx));
+    }
+
+    pub fn open_branches(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branches
+            .update(cx, |branches, cx| branches.toggle(true, window, cx));
+    }
+
     pub fn toggle_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stash = match self.stash.take() {
             Some(_) => None,

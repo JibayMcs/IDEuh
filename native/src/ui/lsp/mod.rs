@@ -498,7 +498,8 @@ impl LspProject {
         self.logs.get(language).map_or(0, |log| log.version)
     }
 
-    fn start_now(&self, language: &Language) {
+    /// Démarre le serveur d'un langage, à la demande de l'utilisateur.
+    pub fn start_now(&self, language: &Language) {
         if let (Some(servers), Some(name)) = (&self.servers, language.monaco.first()) {
             servers.activate(name, StartReason::Menu);
         }
@@ -508,6 +509,27 @@ impl LspProject {
         if let Some(servers) = self.servers.clone() {
             executor::spawn(async move { servers.sleep(id).await });
         }
+    }
+
+    /// Met en veille tous les serveurs démarrés.
+    pub fn sleep_all(&self) {
+        let Some(servers) = &self.servers else {
+            return;
+        };
+        for (id, _) in self.statuses.iter().filter(|(_, status)| running(status)) {
+            let (servers, id) = (servers.clone(), id.clone());
+            executor::spawn(async move { servers.sleep(&id).await });
+        }
+    }
+
+    /// Langage de `path` dont le serveur est installé mais ne tourne pas.
+    pub fn startable(&self, path: &Path) -> Option<&'static Language> {
+        let language = language_of(path)?;
+        let installed = self
+            .language_status(language.id)
+            .is_some_and(|l| l.installed);
+        let idle = !self.status(language.id).is_some_and(running);
+        (installed && idle).then_some(language)
     }
 
     fn restart(&self, id: &'static str) {

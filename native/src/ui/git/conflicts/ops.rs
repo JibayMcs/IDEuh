@@ -50,7 +50,7 @@ impl GitProject {
     }
 
     /// Opération en cours que l'on peut reprendre ou abandonner.
-    fn resumable(&self) -> Option<&str> {
+    pub fn resumable(&self) -> Option<&str> {
         let operation = self.status().operation.as_deref();
         operation.filter(|operation| is_resumable(operation))
     }

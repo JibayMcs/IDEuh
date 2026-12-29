@@ -17,11 +17,11 @@ use gpui::{App, ElementId, Entity, SharedString, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 use gpui_component::text::{MarkdownExtensions, TextView};
-use ideuh_core::core::{Core, executor};
 use ideuh_core::guard;
 
 use crate::app::Workspace;
 use crate::app::commands::OpenFile;
+use crate::ui::web;
 use links::{Link, Place};
 pub use mode::{Mode, ModeState, load_mode, mode, set_mode};
 pub use preview::{Followed, Preview};
@@ -74,7 +74,7 @@ pub fn message(
 pub fn open(link: &Link, workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     let core = workspace.read(cx).core().clone();
     match link {
-        Link::Web(url) => open_web(core, url.clone(), window, cx),
+        Link::Web(url) => web::open(core, url.clone(), window, cx),
         // Un document ne fait pas sortir du projet : le cœur en juge.
         Link::File(path, line) => match guard::check(&core, path) {
             Ok(_) => {
@@ -88,17 +88,4 @@ pub fn open(link: &Link, workspace: &Entity<Workspace>, window: &mut Window, cx:
         },
         Link::Anchor(_) => {}
     }
-}
-
-fn open_web(core: Core, url: String, window: &mut Window, cx: &mut App) {
-    let opening = executor::spawn_blocking(move || core.host.open_url(&url));
-    window
-        .spawn(cx, async move |cx| {
-            if let Ok(Err(e)) = opening.await {
-                let _ = cx.update(|window, cx| {
-                    window.push_notification(Notification::error(e.to_string()), cx);
-                });
-            }
-        })
-        .detach();
 }
