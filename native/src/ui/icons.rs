@@ -14,14 +14,20 @@ gpui_kit_assets::icon_assets!(
     AppIcons,
     [
         Bot,
+        CaseSensitive,
+        ChevronDown,
+        ChevronRight,
         Clock,
+        File,
         Files,
         HardDrive,
         LockKeyhole,
         RefreshCw,
+        Regex,
         Settings,
         SquareTerminal,
         Trash,
+        WholeWord,
         X
     ]
 );
@@ -31,6 +37,10 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // Icônes de fichiers de l'explorateur, en couleurs.
+        if let Some(icon) = super::explorer::load_icon(path) {
+            return Ok(Some(Cow::Borrowed(icon)));
+        }
         match AppIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => gpui_kit_assets::Assets.load(path),
@@ -53,6 +63,12 @@ mod tests {
     fn icons_used_by_the_views_are_embedded() {
         for icon in [
             IconName::Bot,
+            IconName::CaseSensitive,
+            IconName::ChevronDown,
+            IconName::ChevronRight,
+            IconName::File,
+            IconName::Regex,
+            IconName::WholeWord,
             IconName::Clock,
             IconName::Files,
             IconName::Folder,

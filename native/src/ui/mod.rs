@@ -3,9 +3,12 @@
 
 pub mod close;
 pub mod commands;
+pub mod explorer;
 pub mod home;
 pub mod icons;
 pub mod main_window;
+pub mod palette;
+pub mod search;
 pub mod settings;
 pub mod tabs;
 pub mod workspace;
@@ -34,6 +37,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     })
     .detach();
     commands::init(cx);
+    explorer::init(cx);
 }
 
 /// Fenêtre principale agrandie, comme celle de la version Tauri.

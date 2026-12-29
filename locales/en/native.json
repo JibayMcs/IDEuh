@@ -44,6 +44,7 @@
     "title": "Clean up {name}"
   },
   "close": {
+    "quit": "Quit IDEuh",
     "back": "Back",
     "confirm_force": "Force close",
     "force": "Force...",
@@ -75,5 +76,12 @@
     "editor": "Editor",
     "files": "Files",
     "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "No file open",
+    "modified": "modified",
+    "position": "line {line}, column {column}",
+    "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
+    "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
   }
 }

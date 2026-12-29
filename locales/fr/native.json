@@ -44,6 +44,7 @@
     "title": "Nettoyer {name}"
   },
   "close": {
+    "quit": "Quitter IDEuh",
     "back": "Retour",
     "confirm_force": "Forcer la fermeture",
     "force": "Forcer...",
@@ -75,5 +76,12 @@
     "editor": "Éditeur",
     "files": "Fichiers",
     "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "Aucun fichier ouvert",
+    "modified": "modifié",
+    "position": "ligne {line}, colonne {column}",
+    "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
+    "unsavedClose": "Modifications non enregistrées : Ctrl+S, ou Ctrl+W à nouveau pour les abandonner"
   }
 }
