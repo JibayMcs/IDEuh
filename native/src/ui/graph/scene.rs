@@ -10,11 +10,12 @@ use ideuh_core::graph_model::selection::CardBox;
 use ideuh_core::orchestrator::{GraphNode, NodeState};
 
 use super::links::{Step, Writer, arrow};
-use super::paint::{Colors, kind_icon, tone};
+use super::paint::{Colors, kind_icon};
 use super::state::{
     At, Board, FOLD, GRIP, HANDLE_R, LABEL_H, Link, MIN_THUMB_ZOOM, THUMB_H, THUMB_W, is_end,
 };
 use crate::ui::icons::IconName;
+use crate::ui::state_style;
 
 /// Titre et texte des cartes : corps, et hauteur d'une ligne.
 pub const TITLE: (f64, f64) = (13., 17.);
@@ -443,7 +444,9 @@ impl Scene<'_> {
         const RADIUS: f64 = 6.;
         let (board, colors) = (self.board, self.colors);
         let node = board.node(&card.id);
-        let color = node.map_or(colors.accent, |node| colors.tone(tone(node.state)));
+        let color = node.map_or(colors.accent, |node| {
+            colors.tone(state_style::node(node.state).tone)
+        });
         let selected = !self.still() && board.selected().contains(&card.id);
         let area = Area::of(card);
 

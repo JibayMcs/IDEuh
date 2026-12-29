@@ -6,12 +6,13 @@ Version native d'IDEuh : une interface [gpui](https://crates.io/crates/gpui) et
 que l'interface et son branchement.
 
 `native/` est un projet Cargo indépendant (son espace de travail, son `Cargo.lock`, sa version de
-Rust). Deux binaires :
+Rust). Trois binaires, dont seul le premier est le produit :
 
 | Binaire              | Rôle                                                                   |
 | -------------------- | ---------------------------------------------------------------------- |
 | `ideuh-native`       | l'application : `ideuh-native [dossier]`                               |
 | `ideuh-native-proto` | le prototype de J1 et ses bancs de mesure, inchangés (voir `PROTO.md`) |
+| `ideuh-native-demo`  | prépare un projet de démonstration isolé (voir plus bas)               |
 
 ```sh
 cd native        # rustup y lit rust-toolchain.toml : depuis la racine, une autre version de Rust serait prise
@@ -69,7 +70,9 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/terminal/`         | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
 | `src/ui/settings/`      | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`             | langue courante ; textes dans `../locales/`                               |
-| `src/theme/`            | thèmes clair et sombre                                                    |
+| `src/theme/`            | thèmes clair et sombre ; `roles` : surfaces, sélection, focus, tons       |
+| `src/ui/state_style.rs` | mot, icône et ton de chaque état (nœud, tâche, graphe, run)               |
+| `src/ui/style/`         | espacements, rayons, dimensions initiales du cadre                        |
 | `src/ui/icons.rs`       | icônes Lucide embarquées                                                  |
 | `src/editor/`           | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
 | `src/ui/lsp/`           | serveurs de langage : état, pastille, journal, installation               |
@@ -105,6 +108,51 @@ vérifications, intégration, fusion), quel que soit l'onglet actif, projets enc
 compris. Si quelque chose tourne, rien ne se ferme : aller à l'onglet, mettre en pause puis fermer
 (la fermeture attend que plus rien ne tourne), ou forcer après confirmation. Une nouvelle façon de
 quitter doit passer par `request_close`, jamais par `cx.quit()`.
+
+## Projet de démonstration
+
+`ideuh-native-demo` prépare, dans un dossier neuf, de quoi revoir l'interface et refaire les mêmes
+captures. Il n'appelle aucun fournisseur externe : seulement `git` en local et des fichiers. Il refuse
+un dossier qui n'est pas vide.
+
+```sh
+cargo run --bin ideuh-native-demo -- /tmp/ideuh-demo           # --etats avant le dossier : un graphe de plus
+```
+
+Il affiche ensuite la commande qui ouvre le projet dans une instance à part, avec ses propres
+dossiers de configuration, de cache et de données. Ces variables (`XDG_*`) ne valent que sous Linux :
+ailleurs, l'application garderait les réglages de l'utilisateur. Thème, taille du texte et langue se
+changent dans `config/ideuh/settings.toml` du dossier préparé.
+
+| Graphe                          | Ce qu'il couvre                                                          |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| Démo : graphe vide              | aucun nœud                                                               |
+| Démo : ajout d'une API          | brouillon de cinq nœuds, celui des captures d'origine                    |
+| Démo : recherche instantanée    | large, en pause : validation hors champ à droite, vérification en échec, |
+|                                 | titre long, consigne d'un caractère et consigne plus haute que le volet  |
+| Démo : 200 nœuds                | affichage et fluidité, une décision au milieu                            |
+| Démo : tous les états `--etats` | un nœud par état ; terminé, donc jamais remis en pause à l'ouverture     |
+
+`README.md` y est modifié et pas commité. Une modification **non enregistrée** ne survit pas à la
+fermeture de l'éditeur, elle ne peut donc pas être préparée : `src/main.rs` s'ouvre au lancement, y
+taper un caractère suffit.
+
+Pour un projet en lecture seule, tenir son bail avant de l'ouvrir :
+
+```sh
+cargo run --bin ideuh-native-demo -- --lecture-seule /tmp/ideuh-demo/projet-demo
+```
+
+Ne pas exécuter ces graphes depuis l'application : « Exécuter » et « Reprendre » lancent de vrais agents.
+
+## Couleurs, états et rythme
+
+- **Surfaces** : `cx.theme()`, rempli par `theme::roles` ; `theme::roles(cx)` pour un rôle que
+  gpui-component ne nomme pas. `theme::palette(cx)` reste réservée aux couleurs partagées avec la
+  version Tauri (états Git, Claude, avertissements), qu'un test compare.
+- **États** : `ui::state_style` donne `label()`, `icon(cx)` et `color(cx)`. Une vue ne choisit jamais
+  elle-même la couleur d'un état, et ne la montre jamais sans son mot ou son icône.
+- **Rythme** : `ui::style`. `Frame::of(taille)` donne des dimensions de départ, pas des tailles figées.
 
 ## Ajouter
 

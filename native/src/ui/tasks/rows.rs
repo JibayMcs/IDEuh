@@ -15,13 +15,14 @@ use ideuh_core::orchestrator::{GraphStatus, GraphSummary};
 use ideuh_core::settings::ReviewMode;
 use ideuh_core::tasks::TaskInfo;
 
-use super::state::{Action, Badge, Detail, cost, counts};
+use super::state::{Action, Badge, Detail, Shown, cost, counts};
 use super::{Section, TasksView};
 use crate::ui::commands::Orchestrate;
-use crate::ui::graph::{Tone, tab_icon, tone_color, translate_wait};
+use crate::ui::graph::translate_wait;
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::run;
+use crate::ui::state_style::{self, TaskMark, Tone};
 
 fn number(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
@@ -194,13 +195,13 @@ impl TasksView {
         let id = graph.id;
         let section = Section::Graph(id);
         let has_tasks = self.lists.tasks_of(id).next().is_some();
-        let icon = match tab_icon(self.lists.graph_state(graph)) {
-            Some((icon, tone, _)) => Icon::new(icon).text_color(tone_color(tone, cx)),
+        let icon = match state_style::graph_tab(self.lists.graph_state(graph)) {
+            Some(state) => state.icon(cx),
             None => Icon::new(IconName::Workflow).text_color(theme.muted_foreground),
         };
         let mut facts = format!(
             "#{id} · {} · {}/{}",
-            t(&format!("orchestrator.status.{}", graph.status.as_str())),
+            state_style::graph(graph.status).label(),
             graph.merged,
             graph.nodes
         );
@@ -256,7 +257,7 @@ impl TasksView {
                             div()
                                 .h_full()
                                 .w(gpui::relative(done.min(1.)))
-                                .bg(tone_color(Tone::Ok, cx)),
+                                .bg(Tone::Ok.color(cx)),
                         ),
                     ),
             )
@@ -285,7 +286,7 @@ impl TasksView {
             div()
                 .text_xs()
                 .line_clamp(3)
-                .text_color(tone_color(tone, cx))
+                .text_color(tone.color(cx))
                 .child(text)
         });
         let mut facts = vec![task.branch.clone()];
@@ -401,41 +402,43 @@ impl TasksView {
 
     /// Pastilles d'une tâche ; celles d'une vérification ou d'une relecture ouvrent son détail.
     fn badges(&self, task: &TaskInfo, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let badge = |(rank, (badge, tone)): (usize, (Badge, Tone))| {
-            let detail = badge.detail();
-            let hint = match (&badge, detail, tone) {
-                (Badge::Key("tasks.verify.human"), ..) => Some("tasks.verify.needsHumanTitle"),
-                (_, Some(Detail::Checks), Tone::Run) => Some("tasks.verify.runningTitle"),
-                (_, Some(Detail::Checks), Tone::Idle) => Some("tasks.verify.staleTitle"),
-                (_, Some(Detail::Checks), _) => Some("tasks.verify.detailsTitle"),
-                (_, Some(Detail::Review), Tone::Idle) => Some("tasks.review.staleTitle"),
-                (_, Some(Detail::Review), _) => Some("tasks.review.detailsTitle"),
+        let badge = |(rank, shown): (usize, Shown)| {
+            let style = shown.style();
+            let detail = shown.badge.detail();
+            let hint = match (&shown.badge, detail) {
+                (Badge::Mark(TaskMark::NeedsHuman), _) => Some("tasks.verify.needsHumanTitle"),
+                (Badge::Gate(TaskMark::Verifying, _) | Badge::Mark(TaskMark::VerifyWaiting), _) => {
+                    Some("tasks.verify.runningTitle")
+                }
+                (_, Some(Detail::Checks)) if shown.outdated => Some("tasks.verify.staleTitle"),
+                (_, Some(Detail::Checks)) => Some("tasks.verify.detailsTitle"),
+                (_, Some(Detail::Review)) if shown.outdated => Some("tasks.review.staleTitle"),
+                (_, Some(Detail::Review)) => Some("tasks.review.detailsTitle"),
                 _ => None,
             };
-            let text = match badge {
-                // Vérification annoncée, pas encore commencée.
-                Badge::Gate(gate) if gate == "…" => t("tasks.verify.waiting"),
+            let text = match shown.badge {
                 // En échec, avec les réparations déjà tentées.
-                Badge::Gate(gates) if tone != Tone::Run && task.attempts > 0 => {
+                Badge::Gate(TaskMark::VerifyFailed, gates) if task.attempts > 0 => {
                     let max = self.workspace.read(cx).core().settings.get();
                     let max = max.tasks.max_attempts;
                     format!("{gates} ({}/{max})", task.attempts).into()
                 }
-                Badge::Gate(gate) => gate.into(),
-                Badge::Key(key) => t(key),
+                Badge::Gate(_, gates) => gates.into(),
                 Badge::Points(count) => {
                     t_with("tasks.review.points", &[("count", &count.to_string())])
                 }
+                Badge::Mark(_) | Badge::Item(_) => style.label(),
             };
             let id = task.id.clone();
-            div()
+            h_flex()
                 .id(SharedString::from(format!("pastille-{id}-{rank}")))
                 .flex_none()
                 .max_w_32()
-                .truncate()
+                .gap_1()
                 .text_xs()
-                .text_color(tone_color(tone, cx))
-                .child(text)
+                .text_color(style.color(cx))
+                .child(style.icon(cx).xsmall())
+                .child(div().min_w_0().truncate().child(text))
                 .when_some(hint, |badge, hint| {
                     badge.tooltip(move |window, cx| Tooltip::new(t(hint)).build(window, cx))
                 })

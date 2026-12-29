@@ -1,5 +1,10 @@
-//! Thèmes clair et sombre : les couleurs de la version Tauri (`src/styles/00-theme.css`, un test
-//! compare les deux), posées sur le thème de gpui-component.
+//! Thèmes clair et sombre. Deux jeux de couleurs, posés ensemble sur le thème de gpui-component :
+//!
+//! - [`Palette`] : les couleurs partagées avec la version Tauri (`src/styles/00-theme.css`, un test
+//!   compare les deux), pour ce qui a un sens précis (états Git, Claude, avertissements) ;
+//! - [`Roles`] : les surfaces, séparateurs, sélection, focus et tons d'état de l'interface native.
+
+pub mod roles;
 
 use std::rc::Rc;
 
@@ -9,6 +14,8 @@ use ideuh_core::settings::{Appearance, Theme as ThemeSetting};
 use serde_json::json;
 
 use crate::fonts;
+use crate::ui::style;
+pub use roles::{Roles, color, roles};
 
 /// Couleurs d'un thème, sous les noms des variables CSS (`--bg-panel` devient `bg_panel`).
 macro_rules! palette {
@@ -134,39 +141,43 @@ pub fn palette(cx: &App) -> &'static Palette {
 }
 
 fn config(mode: ThemeMode) -> ThemeConfig {
-    let p = if mode.is_dark() { &DARK } else { &LIGHT };
+    let (p, r) = if mode.is_dark() {
+        (&DARK, &roles::DARK)
+    } else {
+        (&LIGHT, &roles::LIGHT)
+    };
     let white = "#ffffff";
     let clear = "#00000000";
     let colors: serde_json::Map<String, serde_json::Value> = [
-        ("background", p.bg),
-        ("foreground", p.text),
-        ("border", p.border_soft),
-        ("window.border", p.border_soft),
-        ("muted.background", p.bg_panel),
-        ("muted.foreground", p.text_dim),
-        ("accent.background", p.bg_hover),
-        ("accent.foreground", p.text),
-        ("primary.background", p.accent),
+        ("background", r.base),
+        ("foreground", r.text),
+        ("border", r.separator),
+        ("window.border", r.separator),
+        ("muted.background", r.panel),
+        ("muted.foreground", r.text_dim),
+        ("accent.background", r.hover),
+        ("accent.foreground", r.text),
+        ("primary.background", r.action),
         ("primary.foreground", white),
         ("primary.hover.background", p.accent_hover),
         ("primary.active.background", p.accent_hover),
-        ("button.background", p.bg_hover),
-        ("button.foreground", p.text),
-        ("button.hover.background", p.button_hover),
-        ("button.active.background", p.button_hover),
-        ("button.primary.background", p.accent),
+        ("button.background", r.raised),
+        ("button.foreground", r.text),
+        ("button.hover.background", r.hover),
+        ("button.active.background", r.hover),
+        ("button.primary.background", r.action),
         ("button.primary.foreground", white),
         ("button.primary.hover.background", p.accent_hover),
         ("button.primary.active.background", p.accent_hover),
-        ("secondary.background", p.bg_hover),
-        ("secondary.foreground", p.text),
-        ("secondary.hover.background", p.button_hover),
-        ("secondary.active.background", p.button_hover),
-        ("input.border", p.border_soft),
-        ("ring", p.accent),
-        ("link", p.accent),
-        ("caret", p.text),
-        ("selection.background", p.bg_active),
+        ("secondary.background", r.raised),
+        ("secondary.foreground", r.text),
+        ("secondary.hover.background", r.hover),
+        ("secondary.active.background", r.hover),
+        ("input.border", r.outline),
+        ("ring", r.focus),
+        ("link", r.focus),
+        ("caret", r.text),
+        ("selection.background", r.selection),
         ("danger.background", p.danger),
         ("danger.foreground", white),
         ("success.background", p.git_added),
@@ -174,28 +185,30 @@ fn config(mode: ThemeMode) -> ThemeConfig {
         ("warning.background", p.warning),
         ("info.background", p.accent),
         ("info.foreground", white),
-        ("popover.background", p.bg_panel),
-        ("popover.foreground", p.text),
-        ("list.background", p.bg_panel),
-        ("list.hover.background", p.bg_hover),
-        ("list.active.background", p.bg_active),
-        ("list.active.border", p.accent),
-        ("tab_bar.background", p.bg_panel),
+        ("popover.background", r.raised),
+        ("popover.foreground", r.text),
+        ("list.background", r.panel),
+        ("list.hover.background", r.hover),
+        ("list.active.background", r.selection),
+        ("list.active.border", r.focus),
+        ("tab_bar.background", r.bar),
         ("tab.background", clear),
-        ("tab.foreground", p.text_dim),
-        ("tab.active.background", p.bg),
-        ("tab.active.foreground", p.text),
-        ("title_bar.background", p.bg_panel),
-        ("title_bar.border", p.border),
-        ("sidebar.background", p.bg_panel),
-        ("sidebar.foreground", p.text),
-        ("sidebar.border", p.border),
-        ("sidebar.accent.background", p.bg_hover),
-        ("sidebar.accent.foreground", p.text),
-        ("group_box.background", p.bg_panel),
-        ("scrollbar.thumb.background", p.bg_hover),
-        ("scrollbar.thumb.hover.background", p.close_hover),
-        ("switch.background", p.close_hover),
+        ("tab.foreground", r.text_dim),
+        ("tab.active.background", r.base),
+        ("tab.active.foreground", r.text),
+        ("title_bar.background", r.bar),
+        ("title_bar.border", r.separator),
+        ("status_bar.background", r.bar),
+        ("status_bar.border", r.separator),
+        ("sidebar.background", r.panel),
+        ("sidebar.foreground", r.text),
+        ("sidebar.border", r.separator),
+        ("sidebar.accent.background", r.hover),
+        ("sidebar.accent.foreground", r.text),
+        ("group_box.background", r.panel),
+        ("scrollbar.thumb.background", r.separator),
+        ("scrollbar.thumb.hover.background", r.outline),
+        ("switch.background", r.outline),
         ("switch.thumb.background", white),
         ("overlay", p.shadow),
         ("base.red", p.danger),
@@ -211,8 +224,14 @@ fn config(mode: ThemeMode) -> ThemeConfig {
     } else {
         "IDEuh clair"
     };
-    serde_json::from_value(json!({ "name": name, "mode": mode.name(), "colors": colors }))
-        .expect("thème d'IDEuh")
+    serde_json::from_value(json!({
+        "name": name,
+        "mode": mode.name(),
+        "radius": style::RADIUS_CONTROL,
+        "radius.lg": style::RADIUS_CARD,
+        "colors": colors,
+    }))
+    .expect("thème d'IDEuh")
 }
 
 /// Applique le thème et la taille du texte des réglages à toutes les fenêtres, avec la police à
@@ -279,22 +298,49 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             let mut appearance = Appearance::default();
-            for (setting, system, palette) in [
-                (ThemeSetting::Dark, WindowAppearance::Light, &DARK),
-                (ThemeSetting::Light, WindowAppearance::Dark, &LIGHT),
-                (ThemeSetting::System, WindowAppearance::Dark, &DARK),
-                (ThemeSetting::System, WindowAppearance::VibrantLight, &LIGHT),
+            for (setting, system, palette, roles) in [
+                (
+                    ThemeSetting::Dark,
+                    WindowAppearance::Light,
+                    &DARK,
+                    &roles::DARK,
+                ),
+                (
+                    ThemeSetting::Light,
+                    WindowAppearance::Dark,
+                    &LIGHT,
+                    &roles::LIGHT,
+                ),
+                (
+                    ThemeSetting::System,
+                    WindowAppearance::Dark,
+                    &DARK,
+                    &roles::DARK,
+                ),
+                (
+                    ThemeSetting::System,
+                    WindowAppearance::VibrantLight,
+                    &LIGHT,
+                    &roles::LIGHT,
+                ),
             ] {
                 appearance.theme = setting;
                 apply(&appearance, system, cx);
                 let theme = Theme::global(cx);
                 let color = |hex| try_parse_color(hex).unwrap();
-                assert_eq!(theme.background, color(palette.bg));
-                assert_eq!(theme.foreground, color(palette.text));
-                assert_eq!(theme.primary, color(palette.accent));
-                assert_eq!(theme.tab_bar, color(palette.bg_panel));
+                assert_eq!(theme.background, color(roles.base));
+                assert_eq!(theme.foreground, color(roles.text));
+                assert_eq!(theme.primary, color(roles.action));
+                assert_eq!(theme.tab_bar, color(roles.bar));
+                assert_eq!(theme.border, color(roles.separator));
+                assert_eq!(theme.ring, color(roles.focus));
+                assert_eq!(theme.selection, color(roles.selection));
+                assert_eq!(theme.success, color(palette.git_added));
+                assert_eq!(theme.radius, px(5.));
+                assert_eq!(theme.radius_lg, px(8.));
                 assert_eq!(theme.font_size, px(13.));
                 assert_eq!(super::palette(cx).bg, palette.bg);
+                assert_eq!(super::roles(cx).base, roles.base);
             }
         });
     }

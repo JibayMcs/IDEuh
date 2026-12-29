@@ -107,6 +107,8 @@ anyhow = "1"
 # Découpage en blocs de l'aperçu Markdown, et chemins encodés de ses liens (déjà dans le binaire).
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
+# Base du projet de démonstration (`ideuh-native-demo`) : la version du cœur, déjà dans le binaire.
+rusqlite = "0.37"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smol = "2"
