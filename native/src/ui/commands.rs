@@ -3,6 +3,7 @@
 //! registre (`app::commands`), que `[keys]` de `settings.toml` permet de personnaliser.
 
 use gpui::{App, KeyBinding, KeystrokeEvent, Window, actions};
+use gpui_component::input::{GoToDefinition, ShowCompletions, ShowSignatureHelp};
 
 use crate::app::commands::keymap::{Keymap, Layout, combo_of};
 use crate::app::{self, CloseTarget};
@@ -33,6 +34,7 @@ actions!(
         GoToLine,
         FindInFile,
         ReplaceInFile,
+        FormatDocument,
         // Pas encore portées : sans écouteur, leur raccourci reste libre.
         Orchestrate,
         OpenWebPage,
@@ -49,6 +51,14 @@ pub fn init(cx: &mut App) {
     cx.intercept_keystrokes(intercept).detach();
     // Propre au panneau des réglages, hors registre : la version Tauri ne le personnalise pas.
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
+    // Actions du composant d'édition, qui ne leur donne pas de raccourci ; Ctrl+. (correctifs) en a
+    // un. Dans la version Tauri, elles appartiennent à Monaco.
+    let editor = Some("IdeuhFiles > Input");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-space", ShowCompletions, editor),
+        KeyBinding::new("f12", GoToDefinition, editor),
+        KeyBinding::new("ctrl-shift-space", ShowSignatureHelp, editor),
+    ]);
     // Sortie de l'application : la même règle que la croix de la fenêtre.
     cx.on_action(|_: &Quit, cx| {
         app::state(cx).update(cx, |state, cx| {

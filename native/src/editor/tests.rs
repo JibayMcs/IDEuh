@@ -383,6 +383,7 @@ fn text_is_found_replaced_and_reached(cx: &mut TestAppContext) {
     let target = Target {
         start: (1, 9),
         end: Some((1, 13)),
+        ..(1, 9).into()
     };
     bench.show("a.txt", Some(target), cx);
     let selected = state.read_with(cx, |s, _| s.selected_text().to_string());

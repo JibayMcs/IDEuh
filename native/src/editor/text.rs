@@ -3,22 +3,15 @@
 use std::ops::Range;
 
 use gpui_component::input::{Rope, RopeExt, TabSize};
+use ideuh_core::lsp_client::Encoding;
 
-/// Position en octets d'une ligne et d'une colonne à partir de 1 ; la colonne est en unités
-/// UTF-16, comme les donnent la recherche, l'index et les serveurs de langage. Au-delà de la fin,
-/// la dernière position possible.
-pub fn offset(text: &Rope, line: u32, column: u32) -> usize {
+/// Position en octets d'une ligne et d'une colonne à partir de 1, la colonne comptée dans `unit`.
+/// Au-delà de la fin, la dernière position possible.
+pub fn offset(text: &Rope, line: u32, column: u32, unit: Encoding) -> usize {
     let row = (line.saturating_sub(1) as usize).min(text.lines_len().saturating_sub(1));
-    let mut units = 0;
-    let before: usize = text
-        .slice_line(row)
-        .chars()
-        .take_while(|c| {
-            units += c.len_utf16() as u32;
-            units < column && !matches!(c, '\n' | '\r')
-        })
-        .map(char::len_utf8)
-        .sum();
+    let line = text.slice_line(row).to_string();
+    let line = line.trim_end_matches(['\n', '\r']);
+    let before = unit.byte(line, column.saturating_sub(1) as usize);
     text.line_start_offset(row) + before
 }
 
@@ -116,13 +109,13 @@ mod tests {
     #[test]
     fn positions_count_utf16_units() {
         let text = Rope::from("un\ndé😀x\nfin");
-        assert_eq!(offset(&text, 1, 1), 0);
-        assert_eq!(offset(&text, 2, 3), 3 + 3);
+        assert_eq!(offset(&text, 1, 1, Encoding::Utf16), 0);
+        assert_eq!(offset(&text, 2, 3, Encoding::Utf16), 3 + 3);
         // L'émoji compte pour deux unités, et quatre octets.
-        assert_eq!(offset(&text, 2, 5), 3 + 7);
-        assert_eq!(offset(&text, 1, 99), 2);
-        assert_eq!(offset(&text, 99, 99), text.len());
-        assert_eq!(offset(&Rope::from(""), 4, 2), 0);
+        assert_eq!(offset(&text, 2, 5, Encoding::Utf16), 3 + 7);
+        assert_eq!(offset(&text, 1, 99, Encoding::Utf16), 2);
+        assert_eq!(offset(&text, 99, 99, Encoding::Utf16), text.len());
+        assert_eq!(offset(&Rope::from(""), 4, 2, Encoding::Utf16), 0);
     }
 
     #[test]

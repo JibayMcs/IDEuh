@@ -58,6 +58,10 @@ impl<T> Tabs<T> {
         self.items.iter().find(|tab| tab.path == path)
     }
 
+    pub fn find_mut(&mut self, path: &Path) -> Option<&mut Tab<T>> {
+        self.items.iter_mut().find(|tab| tab.path == path)
+    }
+
     pub fn active(&self) -> Option<&Tab<T>> {
         self.get(self.active?)
     }

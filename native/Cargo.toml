@@ -60,6 +60,8 @@ gpui-component = { version = "=1.2.0", features = [
     "tree-sitter-zig",
 ] }
 gpui-kit-assets = "=1.2.0"
+# Types des points d'extension de l'éditeur : la version de gpui-component.
+lsp-types = "=0.97.0"
 
 # Terminal
 portable-pty = "=0.9.0"

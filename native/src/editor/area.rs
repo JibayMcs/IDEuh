@@ -21,15 +21,19 @@ use ideuh_core::core::{Confirm, Core, CoreEvent, ProjectEvent, executor};
 use ideuh_core::documents::{DiskChange, Documents, Status as DocStatus};
 use ideuh_core::fs;
 use ideuh_core::local_store::EditorTabs;
+use ideuh_core::lsp_client::{self, Encoding};
 use ideuh_core::platform::Slash;
 use ideuh_core::settings::Settings;
 
 use super::gutter::{Annotation, Edit, FileMarks, GutterArea, Layer, LineMark, Provider};
+use super::lsp::Problem;
 use super::panel::GoToLine;
+use super::providers::{self, SharedPath};
 use super::tabs::{Side, Tabs, renamed};
 use super::{languages, lines, text};
 use crate::app::{self, Workspace};
 use crate::ui::i18n::{t, t_with};
+use crate::ui::lsp::LspProject;
 
 /// Lignes gardées visibles autour du curseur.
 const SURROUNDING_LINES: usize = 3;
@@ -75,17 +79,36 @@ pub enum EditorEvent {
 impl EventEmitter<Requested> for EditorView {}
 impl EventEmitter<EditorEvent> for EditorView {}
 
-/// Endroit d'un fichier : ligne et colonne à partir de 1, colonne en unités UTF-16.
+/// Endroit d'un fichier : ligne et colonne à partir de 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     pub start: (u32, u32),
     /// Fin de la sélection ; `None` : le curseur seul.
     pub end: Option<(u32, u32)>,
+    /// Unité des colonnes : UTF-16 pour la recherche et l'index, octets pour les serveurs de
+    /// langage.
+    pub unit: Encoding,
+}
+
+impl Target {
+    /// Plage donnée par un serveur de langage : sélectionnée, ou le curseur seul si elle est vide.
+    pub fn from_lsp(range: lsp_client::Range) -> Self {
+        let at = |p: lsp_client::Position| (p.line + 1, p.column.saturating_add(1));
+        Self {
+            start: at(range.start),
+            end: (range.end != range.start).then(|| at(range.end)),
+            unit: Encoding::Utf8,
+        }
+    }
 }
 
 impl From<(u32, u32)> for Target {
     fn from(start: (u32, u32)) -> Self {
-        Self { start, end: None }
+        Self {
+            start,
+            end: None,
+            unit: Encoding::Utf16,
+        }
     }
 }
 
@@ -105,6 +128,11 @@ pub(super) struct File {
     /// Sélection à montrer une fois l'éditeur dessiné : avant, il ne sait pas défiler.
     pub reveal: Option<Range<usize>>,
     strips: GutterDecorationCollection,
+    /// Ouvert par un geste, et non par la session : l'analyse de son langage peut démarrer.
+    pub asked: bool,
+    /// Chemin de l'onglet, pour les fournisseurs de l'éditeur.
+    path: SharedPath,
+    pub problems: Vec<Problem>,
     _events: [Subscription; 3],
 }
 
@@ -118,6 +146,10 @@ pub(super) struct Options {
 }
 
 impl Options {
+    pub fn tab_size(&self) -> usize {
+        self.tab_size
+    }
+
     fn new(settings: &Settings) -> Self {
         let editor = &settings.editor;
         let font_size = (editor.font_size as f32).clamp(8., 32.);
@@ -133,6 +165,7 @@ impl Options {
 pub struct EditorView {
     pub(super) workspace: Entity<Workspace>,
     pub(super) core: Core,
+    pub(super) lsp: Entity<LspProject>,
     /// Reçoit le focus quand aucun texte n'est affiché.
     pub(super) focus: FocusHandle,
     pub(super) tabs: Tabs<File>,
@@ -151,7 +184,7 @@ pub struct EditorView {
     pub(super) restored: bool,
     pub(super) saved: EditorTabs,
     pub(super) saving: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Focusable for EditorView {
@@ -167,7 +200,16 @@ impl EditorView {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         languages::init(cx);
         let core = workspace.read(cx).core().clone();
+        let lsp = cx.new(|cx| LspProject::new(workspace.clone(), cx));
+        let this = cx.entity();
         let subscriptions = [
+            cx.subscribe_in(&lsp, window, |this, _, update, window, cx| {
+                this.lsp_updated(update, window, cx);
+            }),
+            // Ses propres événements, comme les autres fonctions qui suivent les fichiers.
+            cx.subscribe(&this, |this, _, event: &EditorEvent, cx| {
+                this.tell_lsp(event, cx);
+            }),
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.restore(window, cx)
             }),
@@ -198,6 +240,7 @@ impl EditorView {
         let mut this = Self {
             workspace,
             core,
+            lsp,
             focus: cx.focus_handle(),
             tabs: Tabs::default(),
             docs: Documents::default(),
@@ -287,11 +330,20 @@ impl EditorView {
         {
             tab.data.target = target;
         }
+        self.asked(id, cx);
         self.going = None;
         self.activate(id, window, cx);
         self.go_to_target(id, cx);
         self.focus_active(window, cx);
         cx.emit(Requested);
+    }
+
+    /// L'utilisateur a demandé ce fichier : son serveur de langage peut démarrer.
+    pub(super) fn asked(&mut self, id: u64, cx: &App) {
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.data.asked = true;
+            self.lsp.read(cx).interacted(&tab.path);
+        }
     }
 
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,6 +373,8 @@ impl EditorView {
         let options = self.options;
         let marks = self.marks.entry(path.slash()).or_default().clone();
         let mut strips = None;
+        let shared = SharedPath::new(RefCell::new(path.to_path_buf()));
+        let (lsp, view) = (self.lsp.downgrade(), cx.weak_entity());
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language(language)
@@ -331,6 +385,7 @@ impl EditorView {
                 state.set_highlighter_factory(lines::factory(), cx);
             }
             state.create_line_decorations_collection(Rc::new(Provider(marks)), cx);
+            providers::install(&mut state, shared.clone(), lsp, view);
             strips = Some(state.create_gutter_decorations_collection(Vec::new(), cx));
             state
         });
@@ -356,6 +411,9 @@ impl EditorView {
             target: None,
             reveal: None,
             strips: strips.expect("créée avec l'éditeur"),
+            asked: false,
+            path: shared,
+            problems: Vec::new(),
             _events: events,
         }
     }
@@ -383,7 +441,7 @@ impl EditorView {
         };
         let file = &mut tab.data;
         file.reveal = Some(file.state.update(cx, |state, cx| {
-            let at = |(line, column)| text::offset(state.text(), line, column);
+            let at = |(line, column)| text::offset(state.text(), line, column, target.unit);
             let start = at(target.start);
             let range = start..target.end.map_or(start, at).max(start);
             state.set_selected_range(range, cx);
@@ -635,7 +693,7 @@ impl EditorView {
         tabs.find(|tab| tab.data.state == *state).map(|tab| tab.id)
     }
 
-    fn edited(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+    pub(super) fn edited(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
         let Some(id) = self.id_of(state) else { return };
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
@@ -679,6 +737,7 @@ impl EditorView {
             return;
         };
         let path = tab.path.clone();
+        self.follow_lsp(&path, event, cx);
         let Some(marks) = self.marks.get(&path.slash()) else {
             return;
         };
@@ -900,6 +959,7 @@ impl EditorView {
             }
             if let Some(tab) = self.tabs.get_mut(id) {
                 tab.path = to.clone();
+                tab.data.path.replace(to.clone());
             }
             self.follow_language(id, window, cx);
             // Lecture partie avec l'ancien nom : à refaire.
@@ -957,6 +1017,7 @@ impl EditorView {
             file.writing = tab.data.writing;
             file.write_again = tab.data.write_again;
             file.target = tab.data.target;
+            file.asked = tab.data.asked;
             tab.data = file;
         }
         self.show_strips(&path.slash(), cx);
