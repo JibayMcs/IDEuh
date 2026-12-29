@@ -148,8 +148,10 @@ impl CenterTabs {
         // Ce qui attendait d'être enregistré part maintenant. Sans projet prêt, ça ne peut pas
         // partir : c'est dit, plutôt que de le perdre en silence.
         let saved = closed.view.update(cx, |view, cx| view.flush(cx));
-        let board = closed.view.read(cx).board();
-        if board.is_some_and(|board| board.unapplied()) {
+        let view = closed.view.read(cx);
+        // Gardée aussi quand le cœur peut encore retenir ce qui part (graphe repris entre-temps).
+        let held = saved && view.sync.may_hold();
+        if held || view.board().is_some_and(|board| board.unapplied()) {
             self.kept.push(closed);
         } else if !saved {
             let note = Notification::warning(t("orchestrator.unsavedOnClose"));

@@ -539,7 +539,7 @@ fn prune_backups(path: &Path, current: usize) -> Result<()> {
 }
 
 pub(crate) fn sql(e: rusqlite::Error) -> Error {
-    Error::msg(format!("base des tâches : {e}"))
+    Error::Db(e)
 }
 
 fn read_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {

@@ -480,7 +480,7 @@ mod tests {
     }
 
     /// Dépendance ajoutée à chaud vers un nœud relayé : posée sur son relais, sinon elle serait
-    /// satisfaite tout de suite. Sans relais, l'enregistrement est refusé.
+    /// satisfaite tout de suite. Sans relais, l'enregistrement est refusé. En pause comme en cours.
     #[test]
     fn a_dependency_added_on_an_escalated_node_follows_its_relay() {
         use crate::orchestrator::{NodeEdit, save_graph};
@@ -495,38 +495,40 @@ mod tests {
             x: None,
             y: None,
         };
-        let (root, id) = climbed(false);
-        set_status(&open_db(&root).unwrap(), id, GraphStatus::Paused, None).unwrap();
-        let mut nodes = edits(&root, id);
-        // Nouveau nœud, et nœud existant à qui le lien s'ajoute (déjà lié au relais).
-        nodes.push(added("c", &["a"]));
-        nodes
-            .iter_mut()
-            .find(|e| e.task.id == "b")
-            .unwrap()
-            .task
-            .depends
-            .push("a".into());
-        let out = save_graph(&root, id, &nodes).unwrap();
-        assert!(out.errors.is_empty(), "{:?}", out.errors);
-        for node in ["b", "c"] {
-            assert_eq!(node_of(&out.graph, node).unwrap().depends, ["a-p1"]);
-        }
-        assert_eq!(
-            node_of(&out.graph, "a-p1").unwrap().depends,
-            ["a"],
-            "le relais garde son lien"
-        );
-        assert!(out.warnings.iter().any(|w| w.node == "c" && w.reason.contains("a-p1")));
+        for status in [GraphStatus::Paused, GraphStatus::Running] {
+            let (root, id) = climbed(false);
+            set_status(&open_db(&root).unwrap(), id, status, None).unwrap();
+            let mut nodes = edits(&root, id);
+            // Nouveau nœud, et nœud existant à qui le lien s'ajoute (déjà lié au relais).
+            nodes.push(added("c", &["a"]));
+            nodes
+                .iter_mut()
+                .find(|e| e.task.id == "b")
+                .unwrap()
+                .task
+                .depends
+                .push("a".into());
+            let out = save_graph(&root, id, &nodes).unwrap();
+            assert!(out.errors.is_empty(), "{:?}", out.errors);
+            for node in ["b", "c"] {
+                assert_eq!(node_of(&out.graph, node).unwrap().depends, ["a-p1"]);
+            }
+            assert_eq!(
+                node_of(&out.graph, "a-p1").unwrap().depends,
+                ["a"],
+                "le relais garde son lien"
+            );
+            assert!(out.warnings.iter().any(|w| w.node == "c" && w.reason.contains("a-p1")));
 
-        // Relais supprimé dans le même enregistrement : refusé, rien ne change.
-        let mut nodes = edits(&root, id);
-        nodes.retain(|e| e.task.id == "a");
-        nodes.push(added("d", &["a"]));
-        let err = save_graph(&root, id, &nodes).unwrap_err().to_string();
-        assert!(err.contains("n'a plus de relais"), "{err}");
-        assert_eq!(edits(&root, id).len(), 4);
-        crate::test_util::remove_dir(root);
+            // Relais supprimé dans le même enregistrement : refusé, rien ne change.
+            let mut nodes = edits(&root, id);
+            nodes.retain(|e| e.task.id == "a");
+            nodes.push(added("d", &["a"]));
+            let err = save_graph(&root, id, &nodes).unwrap_err().to_string();
+            assert!(err.contains("n'a plus de relais"), "{err}");
+            assert_eq!(edits(&root, id).len(), 4);
+            crate::test_util::remove_dir(root);
+        }
     }
 
     #[test]

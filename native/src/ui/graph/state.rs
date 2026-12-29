@@ -306,6 +306,12 @@ impl Board {
         self.unapplied
     }
 
+    /// Le cœur a retenu un enregistrement automatique, le graphe étant en cours : ces modifications
+    /// attendent « Appliquer ».
+    pub fn hold(&mut self) {
+        self.unapplied = true;
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

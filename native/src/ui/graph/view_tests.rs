@@ -255,7 +255,35 @@ fn a_running_graph_is_edited_through_the_banner(cx: &mut TestAppContext) {
         graph.read_with(cx, |v, _| v.board().unwrap().node(node).is_some())
     };
 
+    let duplicate = |cx: &mut VisualTestContext| {
+        graph.update(cx, |view, cx| {
+            view.set_editing(true, cx);
+            view.select(vec!["d".into()], cx);
+            view.duplicate(cx);
+        });
+    };
+
+    // Graphe repris sans que la vue le sache encore : le cœur retient l'enregistrement automatique,
+    // même parti à la fermeture de l'onglet, et la modification attend « Appliquer ».
     test_set_status(&root, id, GraphStatus::Running).unwrap();
+    duplicate(cx);
+    assert!(!unapplied(cx));
+    cx.update(|window, cx| {
+        center.update(cx, |center, cx| assert!(center.close_active(window, cx)));
+    });
+    wait(cx, "enregistrement retenu", |cx| {
+        graph.read_with(cx, |v, _| {
+            (v.sync.idle() && v.board()?.unapplied()).then_some(())
+        })
+    });
+    assert!(shows(cx, "n1") && !has("n1"));
+    tabs::emit_project(&core, &root, ProjectEvent::GraphOpen { graph_id: id });
+    wait(cx, "retrouvé", |cx| {
+        center.read_with(cx, |c, _| (c.active() == Some(&graph)).then_some(()))
+    });
+    graph.update(cx, |view, cx| view.discard_edits(cx));
+    assert!(!unapplied(cx) && !shows(cx, "n1"));
+
     changed();
     wait(cx, "graphe en cours", |cx| {
         graph.read_with(cx, |v, _| {
@@ -274,13 +302,6 @@ fn a_running_graph_is_edited_through_the_banner(cx: &mut TestAppContext) {
     });
 
     // Une modification attend, sans être enregistrée.
-    let duplicate = |cx: &mut VisualTestContext| {
-        graph.update(cx, |view, cx| {
-            view.set_editing(true, cx);
-            view.select(vec!["d".into()], cx);
-            view.duplicate(cx);
-        });
-    };
     duplicate(cx);
     wait(cx, "en attente", |cx| {
         graph.read_with(cx, |v, _| v.sync.idle()).then_some(())

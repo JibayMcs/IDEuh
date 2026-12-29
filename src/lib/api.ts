@@ -1004,7 +1004,9 @@ export const api = {
     nodes: (PlannedTask & { model: string | null; x: number | null; y: number | null })[],
     /** Nœuds tels qu'ils ont été lus avant modification : seules les différences sont reportées. */
     base: (PlannedTask & { model: string | null; x: number | null; y: number | null })[] | null = null,
-  ) => invoke<Planned>("graph_save", { root, id, nodes, base }),
+    /** Enregistrement automatique : graphe en cours, rien n'est écrit et le résultat est `null`. */
+    unlessRunning = false,
+  ) => invoke<Planned | null>("graph_save", { root, id, nodes, base, unlessRunning }),
   mcpInstall: () => invoke<string>("mcp_install"),
   mcpReply: (id: number, ok: boolean) => invoke<void>("mcp_reply", { id, ok }),
   graphPositions: (root: string, id: number, positions: [string, number | null, number | null][]) =>

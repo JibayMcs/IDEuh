@@ -42,6 +42,8 @@ pub enum Action {
 #[derive(Default)]
 struct Pending {
     structure: bool,
+    /// « Appliquer » : l'utilisateur a demandé d'enregistrer les nœuds, même graphe en cours.
+    applied: bool,
     positions: HashMap<String, (Option<f64>, Option<f64>)>,
     config: bool,
     names: bool,
@@ -58,6 +60,8 @@ pub struct Sync {
     pending: Pending,
     /// Écriture (ou action) en cours.
     writing: bool,
+    /// L'écriture en cours porte des nœuds que l'utilisateur n'a pas demandé d'enregistrer.
+    auto_nodes: bool,
     action: Option<Action>,
     close_editing: bool,
     /// Lecture en cours ; `true` : à refaire à son arrivée.
@@ -94,12 +98,14 @@ impl Sync {
     /// Graphe en cours : les nœuds modifiés attendent « Appliquer ».
     pub fn hold(&mut self) {
         self.pending.structure = false;
+        self.pending.applied = false;
         self.close_editing = false;
     }
 
     /// « Appliquer » : les nœuds partent à la prochaine écriture.
     pub fn apply(&mut self) {
         self.pending.structure = true;
+        self.pending.applied = true;
     }
 
     /// L'édition se referme une fois les modifications appliquées.
@@ -119,6 +125,11 @@ impl Sync {
     /// Des modifications attendent encore d'être enregistrées.
     pub(super) fn unsaved(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Le cœur peut encore retenir des nœuds modifiés, si le graphe vient d'être repris.
+    pub(super) fn may_hold(&self) -> bool {
+        self.auto_nodes || self.pending.structure
     }
 
     /// Une écriture part : les lectures lancées jusque-là sont périmées.
@@ -144,8 +155,18 @@ struct Write {
     config: Option<GraphConfig>,
     /// Nœuds affichés, et ceux d'où partent leurs modifications.
     nodes: Option<(Vec<NodeEdit>, Vec<NodeEdit>)>,
+    /// Nœuds enregistrés sans que l'utilisateur l'ait demandé : retenus si le graphe est en cours.
+    auto: bool,
     positions: Positions,
     action: Option<Action>,
+}
+
+/// Ce que le cœur a fait d'une écriture.
+struct Sent {
+    /// Le graphe tel qu'enregistré, si ses nœuds l'ont été.
+    saved: Option<Planned>,
+    /// Nœuds retenus : le graphe est en cours, ils attendent « Appliquer ».
+    held: bool,
 }
 
 impl Write {
@@ -159,10 +180,9 @@ impl Write {
             nodes: pending
                 .structure
                 .then(|| (edit::editable(&graph.nodes), board.saved().to_vec())),
-            // Le graphe entier contient déjà les positions.
-            positions: if pending.structure {
-                Vec::new()
-            } else {
+            // Exécuter ou reprendre emporte ce qui est affiché, comme « Appliquer ».
+            auto: !pending.applied && action != Some(Action::Run),
+            positions: {
                 let positions = pending.positions.into_iter();
                 positions.map(|(id, (x, y))| (id, x, y)).collect()
             },
@@ -170,19 +190,23 @@ impl Write {
         }
     }
 
-    /// Le graphe tel qu'enregistré, si ses nœuds l'ont été.
-    async fn send(self, core: &Core, root: &str, id: i64) -> Result<Option<Planned>> {
+    async fn send(self, core: &Core, root: &str, id: i64) -> Result<Sent> {
         if let Some((title, objective)) = self.names {
             graph_rename(core, root, id, title, objective).await?;
         }
         if let Some(config) = self.config {
             graph_set_config(core, root, id, config).await?;
         }
-        let saved = match self.nodes {
-            Some((nodes, base)) => Some(graph_save(core, root, id, nodes, Some(base)).await?),
-            None => None,
+        let (saved, held) = match self.nodes {
+            Some((nodes, base)) => {
+                let saved = graph_save(core, root, id, nodes, Some(base), self.auto).await?;
+                let held = saved.is_none();
+                (saved, held)
+            }
+            None => (None, false),
         };
-        if !self.positions.is_empty() {
+        // Le graphe entier contient déjà les positions.
+        if saved.is_none() && !self.positions.is_empty() {
             graph_positions(core, root, id, self.positions).await?;
         }
         match self.action {
@@ -191,7 +215,7 @@ impl Write {
             Some(Action::Cancel) => scheduler::graph_cancel(core, root, id, None).await?,
             None => {}
         }
-        Ok(saved)
+        Ok(Sent { saved, held })
     }
 }
 
@@ -359,6 +383,7 @@ impl GraphView {
         let sent = write.nodes.as_ref().map(|(nodes, _)| nodes.clone());
         let revision = board.revision();
         self.sync.begin_write();
+        self.sync.auto_nodes = write.nodes.is_some() && write.auto;
         let id = self.id;
         let sending = executor::spawn(async move { write.send(&core, &root, id).await });
         // Onglet fermé entre-temps : la vue vit jusqu'à ce que tout soit enregistré.
@@ -367,11 +392,20 @@ impl GraphView {
             let result = flatten(sending.await);
             view.update(cx, |this, cx| {
                 this.sync.writing = false;
+                this.sync.auto_nodes = false;
                 if action.is_some() {
                     this.sync.action = None;
                 }
                 match result {
-                    Ok(saved) => {
+                    Ok(Sent { held: true, .. }) => {
+                        // Repris sans que l'affichage le sache encore : relu ensuite, sans perdre
+                        // ces modifications.
+                        if let Some(board) = &mut this.board {
+                            board.hold();
+                        }
+                        this.sync.stale = true;
+                    }
+                    Ok(Sent { saved, .. }) => {
                         if let (Some(board), Some(sent)) = (&mut this.board, sent) {
                             // La suite part de ce qui vient d'être écrit.
                             board.rebase(sent);

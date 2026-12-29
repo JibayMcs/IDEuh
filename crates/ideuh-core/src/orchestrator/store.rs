@@ -404,12 +404,38 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
 /// dépendances rebranchées, nœuds ajoutés par Claude.
 pub fn save_changes(root: &Path, id: i64, base: &[NodeEdit], edits: &[NodeEdit]) -> Result<Planned> {
     let _lease = crate::lease::ensure(root)?;
+    with_plan(root, id, || save_changes_held(root, id, base, edits))
+}
+
+/// [`save_changes`], bail puis plan tenus par l'appelant ([`with_plan`]).
+fn save_changes_held(root: &Path, id: i64, base: &[NodeEdit], edits: &[NodeEdit]) -> Result<Planned> {
+    let graph = load_graph(&open_db(root)?, id)?;
+    let (merged, mut lost) = merge_edits(&graph.nodes, base, edits)?;
+    let mut planned = save_held(root, id, &merged)?;
+    planned.warnings.append(&mut lost);
+    Ok(planned)
+}
+
+/// Enregistrement que l'utilisateur n'a pas demandé (différé par l'éditeur) : comme [`save_changes`],
+/// ou [`save_graph`] sans `base`, sauf si le graphe est en cours. Rien n'est alors écrit et `None` est
+/// renvoyé : ces modifications attendent « Appliquer ». Contrôlé sous le plan, que la reprise prend
+/// aussi : le statut affiché par l'éditeur peut dater.
+pub fn save_unless_running(
+    root: &Path,
+    id: i64,
+    base: Option<&[NodeEdit]>,
+    edits: &[NodeEdit],
+) -> Result<Option<Planned>> {
+    let _lease = crate::lease::ensure(root)?;
     with_plan(root, id, || {
-        let graph = load_graph(&open_db(root)?, id)?;
-        let (merged, mut lost) = merge_edits(&graph.nodes, base, edits)?;
-        let mut planned = save_held(root, id, &merged)?;
-        planned.warnings.append(&mut lost);
-        Ok(planned)
+        if load_graph(&open_db(root)?, id)?.status == GraphStatus::Running {
+            return Ok(None);
+        }
+        match base {
+            Some(base) => save_changes_held(root, id, base, edits),
+            None => save_held(root, id, edits),
+        }
+        .map(Some)
     })
 }
 
@@ -790,23 +816,27 @@ pub fn create_graph(root: &Path, title: &str, objective: &str, nodes: &[PlannedT
 }
 
 /// Enregistre les nœuds de l'éditeur ; `base` : tels qu'il les avait lus, pour ne reporter que ses
-/// modifications (voir [`save_changes`]). Sans `base`, `nodes` remplace tout.
+/// modifications (voir [`save_changes`]). Sans `base`, `nodes` remplace tout. `unless_running` :
+/// enregistrement automatique, qui ne touche pas un graphe en cours et renvoie alors `None`
+/// ([`save_unless_running`]).
 pub async fn graph_save(
     core: &Core,
     root: &str,
     id: i64,
     nodes: Vec<NodeEdit>,
     base: Option<Vec<NodeEdit>>,
-) -> Result<Planned> {
+    unless_running: bool,
+) -> Result<Option<Planned>> {
     let root = guard::check(core, root)?;
     let target = root.clone();
     let planned = blocking(move || match base {
-        Some(base) => save_changes(&root, id, &base, &nodes),
-        None => save_graph(&root, id, &nodes),
+        base if unless_running => save_unless_running(&root, id, base.as_deref(), &nodes),
+        Some(base) => save_changes(&root, id, &base, &nodes).map(Some),
+        None => save_graph(&root, id, &nodes).map(Some),
     })
     .await?;
     // Les autres vues du graphe (fenêtre d'un nœud, liste) suivent un graphe qui tourne.
-    if planned.graph.status == GraphStatus::Running {
+    if planned.as_ref().is_some_and(|p| p.graph.status == GraphStatus::Running) {
         crate::scheduler::emit_changed(core, &target, id);
     }
     Ok(planned)
@@ -1018,6 +1048,32 @@ mod tests {
         assert_eq!((lost.len(), lost[0].node.as_str()), (1, "gone"));
         // Identifiant pris entre-temps par un autre nœud : refusé plutôt qu'écrasé.
         assert!(merge_edits(&current, &[], &[edit(task("r", &[]))]).is_err());
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Enregistrement automatique : refusé sans rien écrire sur un graphe en cours, permis sinon.
+    #[test]
+    fn an_automatic_save_never_touches_a_running_graph() {
+        let root = std::env::temp_dir().join(format!("ideuh-auto-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git_cli::git(&root, &["init", "-q"], crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        let graph = create_graph(&root, "g", "", &[task("a", &[])]).unwrap().graph;
+        let base: Vec<NodeEdit> = graph.nodes.iter().map(NodeEdit::of).collect();
+        let mut edits = base.clone();
+        edits[0].task.title = "Changé".into();
+        let title = || {
+            let graph = load_graph(&open_db(&root).unwrap(), graph.id).unwrap();
+            graph.nodes[0].title.clone()
+        };
+        test_set_status(&root, graph.id, GraphStatus::Running).unwrap();
+        for base in [Some(&base[..]), None] {
+            assert!(save_unless_running(&root, graph.id, base, &edits).unwrap().is_none());
+        }
+        assert_eq!(title(), "Tâche a");
+        test_set_status(&root, graph.id, GraphStatus::Paused).unwrap();
+        let saved = save_unless_running(&root, graph.id, Some(&base), &edits).unwrap();
+        assert_eq!(saved.unwrap().graph.nodes[0].title, "Changé");
+        assert_eq!(title(), "Changé");
         crate::test_util::remove_dir(root);
     }
 
