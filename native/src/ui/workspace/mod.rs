@@ -48,11 +48,11 @@ fn who(holder: &Holder) -> String {
 fn banner(workspace: &Workspace) -> Option<(IconName, SharedString)> {
     if let Some(holder) = workspace.driven_elsewhere() {
         let who = who(holder);
-        let text = t_with("lease.driven_elsewhere", &[("who", &who)]);
+        let text = t_with("native.lease.driven_elsewhere", &[("who", &who)]);
         return Some((IconName::LockKeyhole, text));
     }
     let reason = workspace.lease_warning()?;
-    let text = t_with("lease.unavailable", &[("reason", reason)]);
+    let text = t_with("native.lease.unavailable", &[("reason", reason)]);
     Some((IconName::TriangleAlert, text))
 }
 

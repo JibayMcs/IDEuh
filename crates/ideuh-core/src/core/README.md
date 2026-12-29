@@ -83,6 +83,10 @@ note les appels à `Host` et `Views` et les événements émis.
 
 ## Particularités
 
+- Traductions : `i18n/` embarque `locales/` (racine du dépôt, partagé avec `src/`), listé par
+  `build.rs`.
+- Réglages : `settings.toml` est régénéré à chaque écriture ; les clés inconnues sont reprises de
+  l'ancien fichier (`render_keeping`).
 - Mises à jour : `updater.rs` cherche, télécharge et vérifie la signature. Son état (`UpdateState`)
   reste hors de `Core`, confié à Tauri ; l'installation est faite par le plugin dans
   `src-tauri/src/commands/updater.rs`.

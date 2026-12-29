@@ -3,9 +3,9 @@
 
 pub mod commands;
 pub mod home;
-pub mod i18n;
 pub mod icons;
 pub mod main_window;
+pub mod settings;
 pub mod tabs;
 pub mod workspace;
 
@@ -16,15 +16,19 @@ use gpui_component::Root;
 use ideuh_core::core::CoreEvent;
 
 use crate::app::AppState;
+pub use crate::i18n;
+use crate::theme;
 use main_window::MainWindow;
 
-/// À appeler une fois, avant la première fenêtre : langue et commandes.
+/// À appeler une fois, avant la première fenêtre : langue, thème et commandes.
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
-    i18n::set_language(state.read(cx).core().settings.get().appearance.language);
+    let appearance = state.read(cx).core().settings.get().appearance;
+    i18n::set_language(appearance.language);
+    theme::apply(&appearance, cx.window_appearance(), cx);
     cx.subscribe(state, |_, event: &CoreEvent, cx| {
         if let CoreEvent::SettingsChanged(settings) = event {
             i18n::set_language(settings.appearance.language);
-            cx.refresh_windows();
+            theme::apply(&settings.appearance, cx.window_appearance(), cx);
         }
     })
     .detach();

@@ -1,11 +1,14 @@
 //! Version native d'IDEuh (gpui), branchée sur `ideuh-core`. Voir `README.md`.
 //!
 //! - [`app`] : l'application (démarrage, état, pont avec le cœur) ;
-//! - [`ui`] : les vues, les commandes, les traductions et les icônes ;
+//! - [`ui`] : les vues, les commandes et les icônes ;
+//! - [`i18n`] et [`theme`] : langue et couleurs de l'interface ;
 //! - `editor`, `terminal`, `graph` et `shell` : les volets du prototype et sa coquille, lancés par
 //!   le binaire `ideuh-native-proto` (voir `PROTO.md`).
 
 pub mod app;
+pub mod i18n;
+pub mod theme;
 pub mod ui;
 
 pub mod editor;

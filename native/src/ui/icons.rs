@@ -19,6 +19,7 @@ gpui_kit_assets::icon_assets!(
         HardDrive,
         LockKeyhole,
         RefreshCw,
+        Settings,
         SquareTerminal,
         Trash,
         X
@@ -59,6 +60,7 @@ mod tests {
             IconName::HardDrive,
             IconName::LockKeyhole,
             IconName::Plus,
+            IconName::Settings,
             IconName::RefreshCw,
             IconName::SquareTerminal,
             IconName::Trash,
