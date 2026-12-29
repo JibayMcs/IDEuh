@@ -59,6 +59,7 @@
         "ok": "Close anyway"
       },
       "deletedSide": "File deleted in this version",
+      "tab": "Conflict · {name}",
       "edit": "Edit",
       "files_one": "{count} conflicted file",
       "files_other": "{count} conflicted files",
@@ -91,6 +92,7 @@
       "conflict": "Conflict",
       "staged": "staged",
       "create": "Create commit",
+      "pushHint": "Commit, then push",
       "amend": "Amend last commit"
     },
     "diff": {
@@ -161,6 +163,7 @@
       "remote": "Remote",
       "tags": "Tags",
       "tagsRead": "Tags of the commits read so far",
+      "references": "References",
       "openDiff": "Open the diff in a tab",
       "files_one": "{count} file",
       "files_other": "{count} files"
@@ -237,7 +240,8 @@
     "handoffDocs": "Handoff documents",
     "handoffDocsHint": "set per project, in the Claude extension section",
     "keysIntro": "IDEuh shortcuts, applied immediately. Click \"Change\", then press the combination; Escape cancels. Saved in [keys] of settings.toml.",
-    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key."
+    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key.",
+    "keyInMessage": "In the commit message only. A shortcut you pick here works everywhere."
   },
   "cleanup": {
     "accept": "Delete",

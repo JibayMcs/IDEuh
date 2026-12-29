@@ -15,6 +15,7 @@ use ideuh_core::settings::{AnalysisMode, Theme};
 
 use crate::app::Workspace;
 use crate::ui::commands::*;
+use crate::ui::git::MESSAGE_CONTEXT;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::workspace::View as Panel;
 
@@ -61,6 +62,12 @@ pub struct Command {
 impl Command {
     pub fn action(&self) -> Box<dyn Action> {
         (self.action)()
+    }
+
+    /// Contexte hors duquel ses combinaisons par défaut ne sont pas écoutées ; celles que
+    /// l'utilisateur choisit le sont partout.
+    pub fn scope(&self) -> Option<&'static str> {
+        (self.id == "git.commitAndPush").then_some(MESSAGE_CONTEXT)
     }
 
     /// Titre traduit. La palette en montre un plus précis pour les commandes qui dépendent de
@@ -155,7 +162,8 @@ pub static COMMANDS: &[Command] = commands![
     "claude.bypass", "native.bypass.toggle", Claude, ToggleBypass, true, [];
     "git.commit", "palette.cmd.commit", Git, FocusCommit, true, [];
     "git.generateMessage", "palette.cmd.generateMessage", Git, GenerateCommitMessage, true, [];
-    "git.commitAndPush", "palette.cmd.commitAndPush", Git, CommitAndPush, true, [];
+    "git.commitAndPush", "palette.cmd.commitAndPush", Git, CommitAndPush, true,
+        [if cfg!(target_os = "macos") { "Shift+Meta+Enter" } else { "Ctrl+Shift+Enter" }];
     "git.push", "git.branchMenu.push", Git, GitPush, true, [];
     "git.pull", "git.branchMenu.pull", Git, GitPull, true, [];
     "git.fetch", "git.branchMenu.fetch", Git, GitFetch, true, [];

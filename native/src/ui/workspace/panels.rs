@@ -144,6 +144,17 @@ fn reveal_requested<P: 'static + EventEmitter<E>, E: 'static>(
         .detach();
 }
 
+/// Demander l'historique montre aussi ses commits, au centre.
+fn show_commits(layout: &Entity<Layout>, history: &Entity<HistoryView>, cx: &mut App) {
+    let history = history.downgrade();
+    cx.subscribe(layout, move |_, chosen: &super::layout::Chosen, cx| {
+        if chosen.0 == View::History {
+            let _ = history.update(cx, |history, cx| history.show_commits(cx));
+        }
+    })
+    .detach();
+}
+
 /// Ce qui s'ouvre au centre (fichier, graphe, page) réaffiche l'éditeur masqué, comme dans la
 /// version Tauri.
 fn reveal_center(
@@ -231,7 +242,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         panel_handle(center),
         panel_handle(explorer.clone()),
         panel_handle(changes.clone()),
-        panel_handle(history),
+        panel_handle(history.clone()),
         panel_handle(tasks.clone()),
         panel_handle(conversations.clone()),
         panel_handle(terminals.clone()),
@@ -242,6 +253,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     .filter_map(|panel| Some((View::from_panel(panel.panel_name(cx))?, panel)))
     .collect();
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
+    show_commits(&layout, &history, cx);
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
     reveal_requested::<_, ShowChanges>(&layout, &tasks, View::Changes, window, cx);

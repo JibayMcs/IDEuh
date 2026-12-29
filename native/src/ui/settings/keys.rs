@@ -165,6 +165,7 @@ impl SettingsView {
                 cx.listener(move |this, _, _, cx| this.set_key(id, Some(String::new()), cx)),
             )
         });
+        let scoped = command.scope().is_some() && !self.settings.keys.contains_key(id);
         let theme = cx.theme();
         let shown = if capturing {
             vec![
@@ -210,6 +211,12 @@ impl SettingsView {
                     .flex_1()
                     .min_w(rems(14.))
                     .child(command.label())
+                    .children(scoped.then(|| {
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t("native.settings.keyInMessage"))
+                    }))
                     .children(
                         problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
                     ),

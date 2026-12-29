@@ -357,7 +357,6 @@ impl ChangesView {
             return;
         };
         let source = Source::working(dir.into(), path.into(), change.old_path.clone());
-        self.git.update(cx, |git, cx| git.view(path, cx));
         diff::open(&self.git, Some(cx.weak_entity()), source, cx);
     }
 

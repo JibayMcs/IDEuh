@@ -30,6 +30,8 @@ use crate::ui::icons::IconName;
 
 actions!(ideuh_diff, [NextBlock, PreviousBlock]);
 
+/// Début de la clé d'une page qui montre les modifications locales d'un fichier ; suit son chemin.
+pub(super) const WORKING: &str = "diff:";
 const CONTEXT: &str = "IdeuhDiff";
 /// Lignes inchangées montrées autour de chaque bloc.
 const CONTEXT_LINES: usize = 3;
@@ -59,7 +61,7 @@ pub fn page(
 ) -> OpenPage {
     let name = source.path.rsplit('/').next().unwrap_or(&source.path);
     let (key, title) = if source.is_working() {
-        (format!("diff:{}", source.path), name.to_string())
+        (format!("{WORKING}{}", source.path), name.to_string())
     } else if let Rev::Conversation { id, .. } = &source.from {
         let title = format!("{name} ({})", source.from.label());
         (format!("review:{id}:{}", source.path), title)
@@ -75,7 +77,7 @@ pub fn page(
             _ => "",
         };
         let title = format!("{name} ({})", source.to.label());
-        (format!("diff:{}@{id}", source.path), title)
+        (format!("commit:{}@{id}", source.path), title)
     };
     let (git, shown) = (git.clone(), source.clone());
     OpenPage {
@@ -143,12 +145,6 @@ impl DiffPage {
             cx.observe(&git, |this, _, cx| this.git_changed(cx)),
             cx.observe(&diff, |_, _, cx| cx.notify()),
         ];
-        subscriptions.push(cx.on_release(|this, cx| {
-            if this.source.is_working() {
-                let path = this.source.path.clone();
-                this.git.update(cx, |git, cx| git.unview(&path, cx));
-            }
-        }));
         // Blocs écartés.
         let shown = panel.as_ref().and_then(WeakEntity::upgrade);
         subscriptions.extend(shown.map(|panel| cx.observe(&panel, |_, _, cx| cx.notify())));

@@ -42,6 +42,7 @@ use crate::ui::graph::flatten;
 use crate::ui::i18n::t;
 use blame::BlameMargin;
 use page::HistoryPage;
+use refs::Ref;
 
 /// Commits lus à la fois.
 const PAGE: usize = 300;
@@ -148,7 +149,11 @@ pub struct HistoryView {
     scroll: UniformListScrollHandle,
     list_focus: FocusHandle,
     files_scroll: UniformListScrollHandle,
+    files_focus: FocusHandle,
     refs_scroll: UniformListScrollHandle,
+    /// Référence atteinte au clavier ; `None` : celle dont les commits sont affichés.
+    ref_cursor: Option<Ref>,
+    /// Focus du volet, donc de la liste des références.
     focus: FocusHandle,
     _subscriptions: [Subscription; 5],
 }
@@ -215,10 +220,12 @@ impl HistoryView {
             form: None,
             name,
             scroll: UniformListScrollHandle::new(),
-            list_focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
             files_scroll: UniformListScrollHandle::new(),
+            files_focus: cx.focus_handle().tab_stop(true),
             refs_scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            ref_cursor: None,
+            focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
     }
@@ -405,7 +412,7 @@ impl HistoryView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(details) = &mut this.details {
                     details.files = Some(files);
-                    this.show_changed(0, cx);
+                    this.show_changed(this.wanted_file(), cx);
                 }
             });
         });
@@ -432,11 +439,41 @@ impl HistoryView {
             return;
         }
         let count = self.rows.iter().filter(|row| **row != Row::Older).count();
-        let Some(row) = reached(&event.keystroke.key, self.active_row(), count) else {
+        let key = event.keystroke.key.as_str();
+        let current = self.active_row();
+        // Descendre depuis le dernier commit lu lit la suite.
+        let below = matches!(key, "down" | "pagedown" | "end") && current == count.checked_sub(1);
+        if below && self.rows.last() == Some(&Row::Older) {
+            cx.stop_propagation();
+            self.scroll.scroll_to_item(count, ScrollStrategy::Nearest);
+            self.load(true, cx);
+            return;
+        }
+        let Some(row) = reached(key, current, count) else {
             return;
         };
         cx.stop_propagation();
         self.choose_row(row, cx);
+    }
+
+    /// Montre le fichier du commit actif atteint par une touche ; Entrée ouvre son diff à part.
+    fn files_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let details = self.details.as_ref();
+        let Some((Some(Ok(files)), shown)) = details.map(|d| (d.files.as_ref(), d.file)) else {
+            return;
+        };
+        if event.keystroke.key == "enter" {
+            cx.stop_propagation();
+            self.open_diff(cx);
+        } else if let Some(at) = reached(&event.keystroke.key, Some(shown), files.len()) {
+            cx.stop_propagation();
+            if at != shown {
+                self.show_changed(at, cx);
+            }
+        }
     }
 
     fn choose_row(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -502,20 +539,16 @@ impl BasePanel for HistoryView {
         false
     }
 
+    /// N'ouvre pas l'onglet des commits : le dock appelle aussi ceci quand la zone se rouvre ou que
+    /// le projet s'ouvre. Voir [`HistoryView::show_commits`].
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
-        let shown = active && !self.active;
         self.active = active;
         self.sync(cx);
-        // Choisir le volet montre les commits. Pas à l'ouverture du projet, dont l'état Git n'est
-        // pas encore lu : l'onglet qui était affiché le reste.
-        if shown && self.git.read(cx).status().is_repo {
-            self.open_page(cx);
-        }
     }
 }
 
 impl Panel for HistoryView {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        t("common.views.history")
+        t("native.git.history.references")
     }
 }

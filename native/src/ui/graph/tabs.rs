@@ -15,7 +15,7 @@ use gpui_component::{Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
-use super::pages::{OpenPage, Page};
+use super::pages::{OpenPage, Page, PageShown, RenamePage};
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
 use crate::ui::git::Question;
@@ -80,6 +80,8 @@ pub struct CenterTabs {
     editor: Entity<EditorView>,
     /// Planner du projet, commun à la boîte « Orchestrer » et aux graphes.
     planner: Entity<Planner>,
+    /// Dernière page annoncée par [`PageShown`].
+    announced: Option<String>,
     graphs: Vec<Opened>,
     /// Onglets fermés avec des modifications non appliquées : rouvrir le graphe les retrouve, comme
     /// dans la version Tauri.
@@ -134,10 +136,20 @@ impl CenterTabs {
             }),
         ];
         let planner = cx.new(|_| Planner::new(workspace.clone(), window.window_handle()));
+        cx.subscribe(&workspace, |this, _, renamed: &RenamePage, cx| {
+            let mut pages = this.pages.iter_mut();
+            if let Some(page) = pages.find(|page| page.key == renamed.key) {
+                page.title = renamed.title.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_self(Self::announce).detach();
         Self {
             workspace,
             editor,
             planner,
+            announced: None,
             graphs: Vec::new(),
             kept: Vec::new(),
             pages: Vec::new(),
@@ -161,6 +173,21 @@ impl CenterTabs {
     /// Clé de la page affichée ; `None` quand c'est l'éditeur ou un graphe.
     pub fn active_page(&self) -> Option<&str> {
         self.page().map(|page| page.key.as_str())
+    }
+
+    /// Titre de l'onglet de la page affichée.
+    #[cfg(test)]
+    pub fn active_title(&self) -> Option<SharedString> {
+        self.page().map(|page| page.title.clone())
+    }
+
+    /// Dit quelle page est à l'écran, quand ce n'est plus la même.
+    fn announce(&mut self, cx: &mut Context<Self>) {
+        let shown = self.active_page().map(String::from);
+        if self.announced != shown {
+            self.announced = shown.clone();
+            self.workspace.update(cx, |_, cx| cx.emit(PageShown(shown)));
+        }
     }
 
     fn page(&self) -> Option<&Page> {

@@ -12,15 +12,18 @@ use gpui::{
     TestAppContext, VisualTestContext, div, point, px, size,
 };
 use gpui_component::WindowExt;
-use gpui_component::dock::BasePanel;
+use gpui_component::dock::{BasePanel, DockPlacement};
 use ideuh_core::git::ALL_BRANCHES;
 
-use super::refs::{Ref, refs};
+use super::refs::Ref;
 use super::{HistoryView, New, PAGE, Row};
 use crate::editor::{EditorEvent, GutterArea};
-use crate::ui::git::changes::tests::{Opened, accept, confirm, git, open, repository, wait};
+use crate::ui::git::changes::tests::{
+    Opened, accept, confirm, frame, git, open, press, repository, wait,
+};
 use crate::ui::graph::pages::OpenPage;
 use crate::ui::graph::tabs::CenterTabs;
+use crate::ui::workspace::{View, WorkspaceView};
 
 fn commit(root: &Path, file: &str, text: &str, message: &str) {
     std::fs::write(root.join(file), text).unwrap();
@@ -93,6 +96,14 @@ fn changed(view: &Entity<HistoryView>, cx: &mut VisualTestContext) {
             v.details.as_ref().is_some_and(|d| d.files.is_some())
         })
     });
+}
+
+fn key(name: &'static str) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(name).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }
 }
 
 fn id(root: &Path, rev: &str) -> String {
@@ -287,9 +298,18 @@ fn reads_the_history_page_by_page(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(state(cx), (PAGE, PAGE, true));
-    view.update(cx, |v, cx| v.load(true, cx));
+    // Descendre depuis le dernier commit lu lit la suite, puis y passe.
+    let press = |name: &'static str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |v, window, cx| v.commits_key(&key(name), window, cx));
+    };
+    press("end", cx);
+    assert_eq!(view.read_with(cx, |v, _| v.active_row()), Some(PAGE - 1));
+    assert!(!view.read_with(cx, |v, _| v.loading));
+    press("down", cx);
     read(&view, cx);
     assert_eq!(state(cx), (PAGE + 21, PAGE + 21, false));
+    press("down", cx);
+    assert_eq!(view.read_with(cx, |v, _| v.active_row()), Some(PAGE));
 
     // Un commit fait ailleurs : la liste est relue sans perdre ce qui était affiché.
     git(&root, &["commit", "-q", "--allow-empty", "-m", "ailleurs"]);
@@ -395,21 +415,37 @@ fn the_commits_are_in_a_tab_and_the_references_in_the_panel(cx: &mut TestAppCont
     let project = opened.git.clone();
     let view = cx.update(|window, cx| cx.new(|cx| HistoryView::new(project, editor, window, cx)));
 
-    // Choisir le volet montre l'onglet ; fermé, il ne revient pas tout seul.
+    // Le dock qui affiche le volet n'ouvre rien ; le demander montre l'onglet.
     view.update_in(cx, |v, window, cx| v.set_active(true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), None);
+    view.update(cx, |v, cx| v.show_commits(cx));
     cx.run_until_parked();
     assert_eq!(shown(cx).as_deref(), Some("historique"));
     read(&view, cx);
     draw(&tabs, cx);
     draw(&view, cx);
-    let rows = view.read_with(cx, |v, _| refs(&v.branches, &v.commits, v.complete));
+    let rows = view.read_with(cx, |v, _| v.shown_refs());
     let tag = Ref::Tag("v1".into());
     assert_eq!(
         rows[..2],
         [Ref::All, Ref::Title("native.git.history.local")]
     );
-    assert!(rows.contains(&Ref::Title("native.git.history.tags")) && rows.contains(&tag));
+    // Une seule branche, même lue en entier, n'a pas toutes les étiquettes.
+    let title = |all: bool| {
+        Ref::Title(match all {
+            true => "native.git.history.tags",
+            false => "native.git.history.tagsRead",
+        })
+    };
+    assert!(rows.contains(&title(false)) && rows.contains(&tag));
     assert!(!rows.contains(&Ref::Head));
+    view.update(cx, |v, cx| v.show_branch(Some(ALL_BRANCHES.into()), cx));
+    read(&view, cx);
+    let rows = view.read_with(cx, |v, _| v.shown_refs());
+    assert!(rows.contains(&title(true)) && !rows.contains(&title(false)));
+    view.update(cx, |v, cx| v.show_branch(None, cx));
+    read(&view, cx);
 
     // Volet masqué : l'onglet ouvert suffit à garder la liste à jour.
     view.update_in(cx, |v, window, cx| v.set_active(false, window, cx));
@@ -420,13 +456,8 @@ fn the_commits_are_in_a_tab_and_the_references_in_the_panel(cx: &mut TestAppCont
     let newest = id(&root, "HEAD");
     assert_eq!(active(&view, cx), (newest.clone(), false));
 
-    let key = |key: &'static str, cx: &mut VisualTestContext| {
-        let event = KeyDownEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        view.update_in(cx, |v, window, cx| v.commits_key(&event, window, cx));
+    let key = |name: &'static str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |v, window, cx| v.commits_key(&key(name), window, cx));
     };
     key("end", cx);
     assert_eq!(active(&view, cx), (id(&root, "main~3"), true));
@@ -440,4 +471,186 @@ fn the_commits_are_in_a_tab_and_the_references_in_the_panel(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(active(&view, cx), (id(&root, "v1"), true));
     assert_eq!(shown(cx).as_deref(), Some("historique"));
+}
+
+/// Fichier montré du commit actif, par son chemin dans le dépôt.
+fn shown_file(view: &Entity<HistoryView>, cx: &mut VisualTestContext) -> String {
+    changed(view, cx);
+    view.read_with(cx, |v, _| {
+        let details = v.details.as_ref().unwrap();
+        let files = details.files.as_ref().unwrap().as_ref().unwrap();
+        files[details.file].rel_path.clone()
+    })
+}
+
+/// L'historique d'un fichier montre ce fichier dans chaque commit, pas le premier de la liste.
+#[gpui::test]
+fn the_history_of_a_file_shows_that_file(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        // Assez de fichiers pour que celui demandé soit hors de vue.
+        for number in 0..60 {
+            std::fs::write(root.join(format!("f{number:02}.txt")), "un\n").unwrap();
+        }
+        commit(root, "m.txt", "m\nm\nm\n", "beaucoup");
+        git(root, &["mv", "m.txt", "z.txt"]);
+        commit(root, "b.txt", "b\n", "renommé");
+    });
+    let view = history(&opened, cx);
+    assert_eq!(shown_file(&view, cx), "b.txt", "sans fichier, le premier");
+
+    // Sous son nouveau nom, puis sous l'ancien.
+    for name in ["z.txt", "m.txt"] {
+        view.update(cx, |v, cx| v.show_file(Some(&root.join(name)), cx));
+        read(&view, cx);
+        let renamed = id(&root, "HEAD");
+        view.update(cx, |v, cx| v.choose(&renamed, cx));
+        assert_eq!(shown_file(&view, cx), "z.txt", "{name}");
+    }
+    let many = id(&root, "HEAD~1");
+    view.update(cx, |v, cx| v.choose(&many, cx));
+    assert_eq!(shown_file(&view, cx), "m.txt");
+    let page = cx.update(|_, cx| cx.new(|cx| super::HistoryPage::new(view.clone(), cx)));
+    draw(&page, cx);
+    let top = view.read_with(cx, |v, _| v.files_scroll.0.borrow().base_handle.offset().y);
+    assert!(top < px(0.), "la liste a défilé jusqu'au fichier");
+}
+
+/// Demander l'historique montre ses commits, volet déjà affiché ou non ; replier la zone et la
+/// rouvrir ne change pas ce que montre le centre.
+#[gpui::test]
+fn the_commits_open_on_request_only(cx: &mut TestAppContext) {
+    let (opened, _root, cx) = open(cx, "exit 1", merged);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let project = cx.update(|window, cx| cx.new(|cx| WorkspaceView::new(workspace, window, cx)));
+    let (layout, center) = project.read_with(cx, |p, _| (p.layout().clone(), p.center().clone()));
+    let git = project.read_with(cx, |p, cx| p.changes().read(cx).git().clone());
+    wait(cx, "état lu", |cx| git.read_with(cx, |g, _| g.is_read()));
+    let page = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        center.read_with(cx, |c, _| c.active_page().map(String::from))
+    };
+    let close = |cx: &mut VisualTestContext| {
+        assert!(center.update_in(cx, |c, window, cx| c.close_active(window, cx)));
+        assert_eq!(page(cx), None);
+    };
+    let ask = |cx: &mut VisualTestContext| {
+        project.update_in(cx, |p, window, cx| p.show(View::History, window, cx));
+    };
+    let on_screen = |cx: &mut VisualTestContext| {
+        layout.read_with(cx, |l, _| l.arrangement().is_shown(View::History))
+    };
+    let history = Some("historique".to_string());
+
+    // La commande, volet caché puis déjà affiché avec son onglet fermé.
+    ask(cx);
+    assert_eq!(page(cx), history);
+    close(cx);
+    ask(cx);
+    assert_eq!(page(cx), history);
+    close(cx);
+
+    // La zone repliée puis rouverte.
+    for shown in [false, true] {
+        layout.update_in(cx, |l, window, cx| {
+            l.toggle_zone(DockPlacement::Left, window, cx)
+        });
+        assert_eq!(page(cx), None);
+        assert_eq!(on_screen(cx), shown);
+    }
+
+    // La bascule du volet : seulement quand elle le montre.
+    for expected in [None, history.clone()] {
+        layout.update_in(cx, |l, window, cx| l.toggle(View::History, window, cx));
+        assert_eq!(page(cx), expected);
+    }
+    close(cx);
+
+    // L'onglet du dock, choisi après un autre.
+    project.update_in(cx, |p, window, cx| p.show(View::Files, window, cx));
+    assert_eq!(page(cx), None);
+    let dock = project.read_with(cx, |p, _| p.dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        let tree = dock.layout(DockPlacement::Left).unwrap();
+        let named = |id: &_| dock.panel(*id).unwrap().panel_name(cx) == "ideuh.history";
+        let panel = tree.panels().into_iter().find(named).unwrap();
+        dock.select_panel(panel, window, cx);
+    });
+    assert_eq!(page(cx), history);
+}
+
+/// Références et fichiers d'un commit se choisissent sans la souris.
+#[gpui::test]
+fn references_and_files_are_chosen_with_the_keyboard(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        merged(root);
+        for name in ["x.txt", "y.txt"] {
+            std::fs::write(root.join(name), "x\n").unwrap();
+        }
+        commit(root, "w.txt", "w\n", "trois");
+    });
+    let view = history(&opened, cx);
+    // La liste dessinée reçoit les vraies frappes.
+    cx.update(|window, cx| {
+        let shown = view.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.child(div().w(px(400.)).h(px(400.)).child(shown.clone()))
+        });
+    });
+    let focus = |cx: &mut VisualTestContext| {
+        frame(cx);
+        view.update_in(cx, |v, window, cx| v.focus.focus(window, cx));
+        frame(cx);
+    };
+    let cursor = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.ref_cursor.clone());
+    focus(cx);
+    // Depuis la branche courante, affichée : la suivante. Rien ne change avant Entrée.
+    press(cx, "down");
+    assert_eq!(cursor(cx), Some(Ref::Branch("feat".into())));
+    assert_eq!(view.read_with(cx, |v, _| v.rev.clone()), None);
+    press(cx, "enter");
+    read(&view, cx);
+    assert_eq!(titles(&view, cx), ["f1", "départ"]);
+    focus(cx);
+    press(cx, "end");
+    assert_eq!(cursor(cx), Some(Ref::Tag("v1".into())));
+    press(cx, "enter");
+    assert_eq!(active(&view, cx), (id(&root, "v1"), true));
+    focus(cx);
+    press(cx, "home");
+    assert_eq!(cursor(cx), Some(Ref::All), "les titres sont sautés");
+    press(cx, "enter");
+    read(&view, cx);
+    assert_eq!(titles(&view, cx).len(), 5);
+
+    // Les fichiers du commit actif.
+    cx.update(|window, cx| {
+        window.close_dialog(cx);
+        let page = cx.new(|cx| super::HistoryPage::new(view.clone(), cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.child(div().w(px(700.)).h(px(600.)).child(page.clone()))
+        });
+    });
+    let head = id(&root, "HEAD");
+    view.update(cx, |v, cx| v.choose(&head, cx));
+    assert_eq!(shown_file(&view, cx), "w.txt");
+    frame(cx);
+    view.update_in(cx, |v, window, cx| v.files_focus.focus(window, cx));
+    frame(cx);
+    press(cx, "down");
+    assert_eq!(shown_file(&view, cx), "x.txt");
+    press(cx, "end");
+    assert_eq!(shown_file(&view, cx), "y.txt");
+}
+
+/// Une lecture qui échoue est dite dans le volet aussi, onglet des commits fermé.
+#[gpui::test]
+fn a_failed_reading_is_told_in_the_panel(cx: &mut TestAppContext) {
+    let (opened, _root, cx) = open(cx, "exit 1", merged);
+    let view = history(&opened, cx);
+    let told = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.error_note(cx).is_some());
+    assert!(!told(cx));
+    view.update(cx, |v, _| v.error = Some("illisible".into()));
+    assert!(told(cx));
+    draw(&view, cx);
 }
