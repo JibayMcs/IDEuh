@@ -65,7 +65,7 @@ struct Kind {
     /// Verrous possibles, avec l'outil et la commande qui installent exactement leur contenu.
     locks: &'static [(&'static str, &'static str, &'static str)],
     /// Écrits en place par les outils : vraies copies, comme les fichiers posés à la racine du
-    /// dossier (`.package-lock.json`, `.modules.yaml`, `pest-plugins.json`…).
+    /// dossier (`.package-lock.json`, `.modules.yaml`, `autoload.php`…). Voir aussi [`Kind::take`].
     copies: &'static [&'static str],
     /// Caches propres à chaque worktree.
     skipped: &'static [&'static str],
@@ -98,7 +98,8 @@ const KINDS: [Kind; 2] = [
             "composer",
             "composer install --no-interaction --no-progress",
         )],
-        copies: &["pestphp/pest/.temp"],
+        // `composer/` : `installed.*`, `autoload_*.php`, `ClassLoader.php`… (`composer dump-autoload`).
+        copies: &["composer", "pestphp/pest/.temp"],
         skipped: &[],
         installed: &["composer/installed.json"],
     },
@@ -114,11 +115,20 @@ impl Kind {
         let top = rel.components().count() == 1;
         if top && self.skipped.iter().any(|s| rel == Path::new(s)) {
             Take::Skip
-        } else if !is_dir && (top || self.copies.iter().any(|c| rel.starts_with(c))) {
+        } else if !is_dir && (top || self.written_in_place(rel)) {
             Take::Copy
         } else {
             Take::Link
         }
+    }
+
+    /// Fichier que l'outil réécrit en place, sous la racine du dossier : `copies`, l'état d'une
+    /// installation imbriquée (`installed`) et les lanceurs de tout `.bin` (scripts de pnpm et de
+    /// Windows ; ailleurs des liens symboliques, recréés).
+    fn written_in_place(&self, rel: &Path) -> bool {
+        self.copies.iter().any(|c| rel.starts_with(c))
+            || self.installed.iter().any(|f| rel.ends_with(f))
+            || (self.dir == "node_modules" && rel.components().any(|c| c.as_os_str() == ".bin"))
     }
 
     /// Verrous qui régissent `rel` dans `base` : ceux du dossier parent le plus proche qui en a
@@ -356,6 +366,64 @@ mod tests {
         }
         // À jour : rien n'est refait.
         assert_eq!(sync(&root, &wt, ("vendor", false), &mut state, None).unwrap(), None);
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Fichiers réécrits en place par Composer, npm, pnpm et yarn : jamais le même inode que ceux
+    /// du projet, et une écriture dans le worktree n'atteint pas le projet.
+    #[test]
+    fn files_rewritten_by_the_tools_never_share_an_inode_with_the_project() {
+        let (tmp, root, wt) = project();
+        let copied = [
+            "vendor/autoload.php",
+            "vendor/composer/installed.json",
+            "vendor/composer/installed.php",
+            "vendor/composer/autoload_classmap.php",
+            "vendor/composer/autoload_static.php",
+            "vendor/composer/ClassLoader.php",
+            "vendor/composer/InstalledVersions.php",
+            "vendor/composer/semver/src/Semver.php",
+            "node_modules/.package-lock.json",
+            "node_modules/.modules.yaml",
+            "node_modules/.pnpm-workspace-state-v1.json",
+            "node_modules/.yarn-integrity",
+            "node_modules/.yarn-state.yml",
+            "node_modules/.pnpm/lock.yaml",
+            "node_modules/.bin/vite",
+            "node_modules/.pnpm/a@1/node_modules/a/node_modules/.bin/b",
+            "node_modules/pkg/node_modules/.package-lock.json",
+        ];
+        for f in copied {
+            write(root.join(f), "racine");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../pkg/index.js", root.join("node_modules/.bin/pkg")).unwrap();
+        let mut state = State::default();
+        for rel in ["node_modules", "vendor"] {
+            sync(&root, &wt, (rel, false), &mut state, None).unwrap().unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode = |p: PathBuf| std::fs::symlink_metadata(p).unwrap().ino();
+            for f in copied.into_iter().chain(["node_modules/.bin/pkg"]) {
+                assert_ne!(inode(root.join(f)), inode(wt.join(f)), "{f}");
+            }
+            // Le lien recréé mène au paquet du worktree ; le code des paquets reste partagé.
+            assert!(
+                wt.join("node_modules/.bin/pkg")
+                    .canonical()
+                    .unwrap()
+                    .starts_with(wt.canonical().unwrap())
+            );
+            let shared = "node_modules/pkg/index.js";
+            assert_eq!(inode(root.join(shared)), inode(wt.join(shared)));
+        }
+        for f in copied {
+            assert_eq!(read(wt.join(f)), "racine", "{f}");
+            write(wt.join(f), "worktree");
+            assert_eq!(read(root.join(f)), "racine", "{f}");
+        }
         crate::test_util::remove_dir(tmp);
     }
 

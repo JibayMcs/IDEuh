@@ -78,6 +78,8 @@ struct Run {
 #[derive(Default)]
 pub(super) struct State {
     tasks: Vec<Task>,
+    /// Tâches supprimées, par nom de dossier : leur nœud peut tourner encore.
+    removed: HashMap<String, String>,
     runs: Vec<Run>,
     /// Éléments intégrés : (run, tâche).
     integrated: Vec<(i64, String)>,
@@ -86,6 +88,15 @@ pub(super) struct State {
     pub(super) running: Vec<RunningGraph>,
     /// Un nœud travaille quelque part dans le projet.
     active: bool,
+}
+
+impl State {
+    /// Le worktree nommé `name` porte une tâche, même supprimée, dont un nœud n'est pas terminé.
+    fn has_open_node(&self, name: &str) -> bool {
+        let live = self.tasks.iter().filter(|t| t.slug == name).map(|t| &t.id);
+        live.chain(self.removed.get(name))
+            .any(|id| self.open_tasks.contains(id))
+    }
 }
 
 /// Lit la base sans la créer ni la migrer (le projet n'est peut-être pas ouvert). `Ok` vide
@@ -110,6 +121,10 @@ fn state_of(db: &Connection) -> rusqlite::Result<State> {
                 repo: r.get(2)?,
             })
         })?
+        .collect::<rusqlite::Result<_>>()?;
+    let removed = db
+        .prepare("SELECT slug, id FROM tasks WHERE removed_at IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let runs = db
         .prepare("SELECT id, repo, number, branch, target, status FROM runs")?
@@ -161,6 +176,7 @@ fn state_of(db: &Connection) -> rusqlite::Result<State> {
         .collect();
     Ok(State {
         tasks,
+        removed,
         runs,
         integrated,
         open_tasks,
@@ -365,6 +381,10 @@ pub(super) fn plan(root: &Path, state: &State, now: SystemTime) -> Vec<Recoverab
                 }
                 continue;
             }
+            // Une tâche supprimée de force peut avoir laissé son nœud en route.
+            if busy || state.has_open_node(&name) {
+                continue;
+            }
             if older_than(modified, now, ORPHAN_AGE) && disposable(&dir) {
                 found.push((RecoverKind::Orphan, dir, None));
             }
@@ -438,16 +458,15 @@ pub(super) fn remove(root: &Path, item: &Recoverable) -> Result<()> {
     {
         return Err(Error::msg("des modifications non commitées sont apparues"));
     }
-    if item.kind == RecoverKind::IntegratedTask {
+    if matches!(item.kind, RecoverKind::IntegratedTask | RecoverKind::Orphan) {
         // Nœud relancé ou remis en attente depuis le plan.
         let state = read_state(root)?;
         let name = path.file_name().and_then(|n| n.to_str());
-        if state
-            .tasks
-            .iter()
-            .any(|t| Some(t.slug.as_str()) == name && state.open_tasks.contains(&t.id))
-        {
-            return Err(Error::msg("un nœud de la tâche n'est plus terminé"));
+        if name.is_some_and(|n| state.has_open_node(n)) {
+            return Err(Error::msg("un nœud de la tâche n'est pas terminé"));
+        }
+        if item.kind == RecoverKind::Orphan && (state.active || crate::integration::is_processing(root)) {
+            return Err(Error::msg("un nœud ou la file d'intégration travaille dans le projet"));
         }
     }
     if let Some(reason) = worktree_in_use(root, path) {

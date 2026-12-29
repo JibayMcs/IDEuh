@@ -163,8 +163,9 @@ fn claimed(root: &Path, name: &str) -> rusqlite::Result<Option<&'static str>> {
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.execute_batch("PRAGMA busy_timeout = 5000;")?;
+    // Tâche supprimée comprise : son nœud peut tourner encore dans le dossier.
     let task: Option<String> = db
-        .prepare("SELECT id FROM tasks WHERE slug = ?1 AND removed_at IS NULL")?
+        .prepare("SELECT id FROM tasks WHERE slug = ?1")?
         .query_map([name], |r| r.get(0))?
         .next()
         .transpose()?;
