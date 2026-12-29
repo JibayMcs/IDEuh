@@ -3,7 +3,9 @@
 
 use ideuh_core::scheduler::ChatEntry;
 
-use super::{read_diff, tail_start};
+use gpui::{px, size};
+
+use super::{Leave, PanelTab, Place, leave, read_diff, tail_start, width};
 
 /// Le patch du cœur se lit par la vue de diff : fichier modifié (sans fin de ligne), supprimé,
 /// nouveau, et binaire.
@@ -73,16 +75,40 @@ fn the_journal_is_reread_from_the_first_pending_tool() {
     assert_eq!(tail_start(&pending), 1);
 }
 
+#[test]
+fn escape_leaves_one_step_at_a_time() {
+    use PanelTab::{Detail, Journal};
+    assert_eq!(leave(true, Journal, Place::Docked), Leave::Field);
+    assert_eq!(leave(false, Journal, Place::Docked), Leave::Tab);
+    assert_eq!(leave(false, Detail, Place::Docked), Leave::Node);
+    assert_eq!(leave(false, Detail, Place::Floating), Leave::Node);
+    // La fenêtre à part se ferme par sa croix.
+    assert_eq!(leave(false, Detail, Place::Window), Leave::Nothing);
+}
+
+#[test]
+fn the_panel_grows_with_the_text_but_not_without_end() {
+    let window = size(px(1280.), px(720.));
+    let usual = width(window, px(13.));
+    assert!(usual <= px(330.));
+    assert_eq!(width(window, px(10.)), usual);
+    assert!(width(window, px(16.)) > usual);
+    assert_eq!(width(window, px(40.)), usual * 1.3);
+}
+
 #[cfg(unix)]
 mod window {
     use std::cell::RefCell;
+    use std::path::Path;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+    use gpui::{
+        AppContext, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size,
+    };
     use gpui_component::Root;
     use ideuh_core::assistants::AssistantRegistry;
-    use ideuh_core::core::{AppPaths, ProjectEvent};
+    use ideuh_core::core::{AppPaths, Core, ProjectEvent};
     use ideuh_core::graph_model::edit::blank_node;
     use ideuh_core::orchestrator::store::{create_graph, graph_get, test_set_node};
     use ideuh_core::orchestrator::{NodeKind, NodeState, Planned};
@@ -101,6 +127,7 @@ mod window {
     use crate::ui;
     use crate::ui::graph::GraphView;
     use crate::ui::graph::state_tests::planned;
+    use crate::ui::graph::tabs::CenterTabs;
     use crate::ui::main_window::MainWindow;
     use crate::ui::orchestrate::planner::Planner;
 
@@ -123,6 +150,43 @@ mod window {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// La fenêtre du projet, et ses onglets du centre.
+    fn main_window<'a>(
+        cx: &'a mut TestAppContext,
+        base: &Path,
+        root: &Path,
+    ) -> (Core, Entity<CenterTabs>, &'a mut VisualTestContext) {
+        let mut settings = Settings::default();
+        settings.analysis.index = false;
+        settings.terminal.shell = "/bin/sh".into();
+        let (core, requests) = app::core(AppPaths::under(base), SettingsState::new(settings));
+        let state = cx.update(|cx| {
+            gpui_component::init(cx);
+            let state = AppState::start(core.clone(), requests, cx);
+            state.update(cx, |state, _| {
+                state.set_settings_file(base.join("settings.toml"))
+            });
+            ui::init(&state, cx);
+            state
+        });
+        let slot = Rc::new(RefCell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let slot = slot.clone();
+            move |window, cx| {
+                let view = cx.new(|cx| MainWindow::new(state, window, cx));
+                *slot.borrow_mut() = Some(view.clone());
+                Root::new(view, window, cx)
+            }
+        });
+        let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
+        let tab = tabs::open_folder(&core, Some(root)).unwrap();
+        let project = wait(cx, "volets", |cx| {
+            main.read_with(cx, |main, _| main.project_view(&tab))
+        });
+        let center = project.read_with(cx, |p, _| p.center().clone());
+        (core, center, cx)
     }
 
     /// Un graphe seul dans sa fenêtre : ce que le panneau demande aux terminaux n'ouvre rien.
@@ -309,35 +373,7 @@ mod window {
         let root = root.canonical().unwrap();
         let id = planned(&root).graph.id;
 
-        let mut settings = Settings::default();
-        settings.analysis.index = false;
-        settings.terminal.shell = "/bin/sh".into();
-        let paths = AppPaths::under(base.path());
-        let (core, requests) = app::core(paths, SettingsState::new(settings));
-        let state = cx.update(|cx| {
-            gpui_component::init(cx);
-            let state = AppState::start(core.clone(), requests, cx);
-            state.update(cx, |state, _| {
-                state.set_settings_file(base.path().join("settings.toml"))
-            });
-            ui::init(&state, cx);
-            state
-        });
-        let slot = Rc::new(RefCell::new(None));
-        let (_, cx) = cx.add_window_view({
-            let slot = slot.clone();
-            move |window, cx| {
-                let view = cx.new(|cx| MainWindow::new(state, window, cx));
-                *slot.borrow_mut() = Some(view.clone());
-                Root::new(view, window, cx)
-            }
-        });
-        let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
-        let tab = tabs::open_folder(&core, Some(&root)).unwrap();
-        let project = wait(cx, "volets", |cx| {
-            main.read_with(cx, |main, _| main.project_view(&tab))
-        });
-        let center = project.read_with(cx, |p, _| p.center().clone());
+        let (core, center, cx) = main_window(cx, base.path(), &root);
         let stored = || -> Planned {
             let (core, root) = (core.clone(), root.slash());
             executor::block_on(async move { graph_get(&core, &root, id).await }).unwrap()
@@ -361,8 +397,13 @@ mod window {
             graph.read_with(cx, |v, _| v.panel().cloned())
         };
 
+        // Aucune décision attendue : l'en-tête n'en propose pas.
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("decision-graphe").is_none());
+
         select(cx, &["a"]);
         let shown = wait(cx, "panneau", &panel);
+        assert!(cx.debug_bounds("decision-noeud").is_none());
         assert_eq!(shown.read_with(cx, |p, _| p.node_id().to_string()), "a");
 
         // Point de pause : posé, puis montré par le graphe.
@@ -402,6 +443,139 @@ mod window {
         wait(cx, "panneau retiré", |cx| {
             panel(cx).is_none().then_some(())
         });
+
+        for assistant in AssistantRegistry::shared().iter() {
+            if let Some(dir) = assistant.sessions_dir(&root) {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+    /// À 1280x720 : de l'en-tête à la décision, au diff et retour, puis un refus, sans la souris
+    /// là où le clavier suffit.
+    #[gpui::test]
+    fn a_decision_is_reached_read_and_taken(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("projet");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonical().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&root)
+                .status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-qm", "base", "--allow-empty"]);
+        let nodes = [("agent", NodeKind::Agent), ("main", NodeKind::Human)].map(|(id, kind)| {
+            let mut task = blank_node(kind, id, id, None, "").task;
+            task.goal = format!("Faire {id}, sans rien oublier. ").repeat(30);
+            task
+        });
+        let id = create_graph(&root, "Essai", "Un objectif", &nodes)
+            .unwrap()
+            .graph
+            .id;
+        let task = NewTask {
+            title: "Agent".into(),
+            prompt: String::new(),
+            base: None,
+            model: None,
+            autonomy: Autonomy::Auto,
+            executor: None,
+            repo: None,
+            paths: vec![],
+        };
+        let task = tasks::create(&root, task).unwrap().task;
+        std::fs::write(Path::new(&task.worktree).join("neuf.txt"), "un\n").unwrap();
+        let blocked = NodeState::Blocked;
+        test_set_node(&root, id, "agent", blocked, Some(&task.id), None).unwrap();
+        test_set_node(&root, id, "main", blocked, None, None).unwrap();
+
+        let (core, center, cx) = main_window(cx, base.path(), &root);
+        cx.simulate_resize(size(px(1280.), px(720.)));
+        tabs::emit_project(&core, &root, ProjectEvent::GraphOpen { graph_id: id });
+        let graph = wait(cx, "graphe ouvert", |cx| {
+            let view = center.read_with(cx, |c, _| c.active().cloned())?;
+            view.read_with(cx, |v, _| v.board().map(|_| ()))?;
+            Some(view)
+        });
+        // Le panneau de ce nœud, qui a le focus.
+        let panel = |cx: &mut VisualTestContext, node: &str| {
+            wait(cx, node, |cx| {
+                let panel = graph.read_with(cx, |v, _| v.panel().cloned())?;
+                let there = panel.read_with(cx, |p, _| p.node_id() == node);
+                let focused =
+                    cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx));
+                (there && focused).then_some(panel)
+            })
+        };
+        let bounds = |cx: &mut VisualTestContext, name: &'static str| {
+            wait(cx, name, |cx| cx.debug_bounds(name))
+        };
+
+        // Deux décisions : la liste, filtrée au clavier.
+        let button = bounds(cx, "decision-graphe");
+        cx.simulate_click(button.center(), Modifiers::default());
+        bounds(cx, "panneau-graphe");
+        cx.simulate_input("agent");
+        cx.simulate_keystrokes("enter");
+        let shown = panel(cx, "agent");
+        assert!(cx.debug_bounds("panneau-graphe").is_none());
+
+        // Consigne et décision tiennent à l'écran, à droite.
+        let side = bounds(cx, "panneau-noeud");
+        assert!(side.size.width <= px(340.) && side.right() <= px(1280.));
+        for name in ["consigne-noeud", "decision-noeud"] {
+            let found = bounds(cx, name);
+            assert!(found.size.height > px(0.), "{name}");
+            assert!(found.top() >= side.top(), "{name}");
+            assert!(found.bottom() <= px(720.), "{name} : {found:?}");
+        }
+
+        // Les changements, puis Échap : même graphe, même nœud.
+        let button = bounds(cx, "voir-changements");
+        cx.simulate_click(button.center(), Modifiers::default());
+        bounds(cx, "changements-1");
+        assert!(center.read_with(cx, |c, _| c.active().is_none() && c.active_page().is_some()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(panel(cx, "agent"), shown);
+        assert_eq!(
+            center.read_with(cx, |c, _| c.active().cloned()),
+            Some(graph.clone())
+        );
+        assert!(center.read_with(cx, |c, _| c.active_page().is_none()));
+
+        // Échap encore : retour au canevas.
+        cx.simulate_keystrokes("escape");
+        wait(cx, "nœud quitté", |cx| {
+            let gone = graph.read_with(cx, |v, _| v.panel().is_none());
+            let focused = cx.update(|window, cx| graph.focus_handle(cx).is_focused(window));
+            (gone && focused).then_some(())
+        });
+
+        // Un refus ; la validation affichée avant lui ne part plus.
+        graph.update(cx, |view, cx| view.reveal("main", cx));
+        let shown = panel(cx, "main");
+        cx.update(|window, cx| {
+            shown.update(cx, |p, cx| p.act(NodeActionId::Reject, window, cx));
+        });
+        let state = |cx: &mut VisualTestContext| {
+            graph.read_with(cx, |v, _| {
+                let data = v.node_data("main").unwrap();
+                (!data.busy).then_some(data.node.state)
+            })
+        };
+        wait(cx, "nœud refusé", |cx| {
+            (state(cx) == Some(NodeState::Failed)).then_some(())
+        });
+        cx.update(|window, cx| {
+            shown.update(cx, |p, cx| p.act(NodeActionId::Done, window, cx));
+        });
+        assert_eq!(state(cx), Some(NodeState::Failed));
 
         for assistant in AssistantRegistry::shared().iter() {
             if let Some(dir) = assistant.sessions_dir(&root) {

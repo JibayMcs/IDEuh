@@ -31,6 +31,16 @@ pub struct OpenGraph(pub i64);
 
 impl EventEmitter<OpenGraph> for Workspace {}
 
+/// Une page ouverte depuis un nœud a fini : elle se ferme, et son nœud revient à l'écran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeavePage {
+    pub key: String,
+    pub graph: i64,
+    pub node: String,
+}
+
+impl EventEmitter<LeavePage> for Workspace {}
+
 struct Opened {
     view: Entity<GraphView>,
     /// L'onglet suit l'état et le titre de son graphe.
@@ -76,7 +86,7 @@ pub struct CenterTabs {
     kept: Vec<Opened>,
     pages: Vec<Page>,
     shown: Shown,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl CenterTabs {
@@ -111,6 +121,11 @@ impl CenterTabs {
                 &workspace,
                 window,
                 |this, _, page: &OpenPage, window, cx| this.open_page(page, window, cx),
+            ),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, leave: &LeavePage, window, cx| this.leave_page(leave, window, cx),
             ),
             // Un fichier demandé, même déjà ouvert, ramène à l'éditeur.
             cx.subscribe(&editor, |this, _, _: &Requested, cx| {
@@ -169,6 +184,19 @@ impl CenterTabs {
             }
         };
         self.show(Shown::Page(index), window, cx);
+    }
+
+    /// Ferme la page et revient au nœud d'où elle a été ouverte, tel qu'il a été laissé.
+    fn leave_page(&mut self, leave: &LeavePage, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.pages.iter().position(|page| page.key == leave.key) {
+            self.pages.remove(index);
+            let closed = Shown::Page(index);
+            self.shown = self.shown.after_closing(closed, self.graphs.len());
+        }
+        self.open(leave.graph, window, cx);
+        if let Some(graph) = self.active().cloned() {
+            graph.update(cx, |graph, cx| graph.back_to(&leave.node, cx));
+        }
     }
 
     /// Affiche un graphe, dans son onglet s'il est déjà ouvert.
