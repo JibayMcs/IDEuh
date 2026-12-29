@@ -23,6 +23,7 @@ pub mod gates;
 pub mod git;
 pub mod git_cli;
 pub mod git_rebase;
+pub mod graph_model;
 pub mod guard;
 pub mod handoff;
 pub mod hooks;

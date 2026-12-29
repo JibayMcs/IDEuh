@@ -1,0 +1,67 @@
+{
+  "nodes": [
+    { "id": "t1" },
+    { "id": "t2", "depends": ["t1"], "executor": "codex" },
+    { "id": "t3", "depends": ["t1"], "executor": "codex", "model": "gpt-5-codex" },
+    { "id": "t4", "depends": ["t2", "t3"], "executor": "local", "model": " " },
+    { "id": "t10", "depends": ["fantome", "t10"], "model": "  haiku " },
+    { "id": "s1", "kind": "shell", "depends": ["t4", "t10"] }
+  ],
+  "ops": [
+    ["link", "t1", "t10"],
+    ["link", "s1", "t1"],
+    ["link", "t1", "t2"],
+    ["unlink", "t2", "t4"],
+    ["duplicate", "t3", "(copie)"],
+    ["duplicate", "absent", "(copie)"],
+    ["remove", "t1"]
+  ],
+  "errors": [
+    "t2 dépend d'une tâche inconnue « t9 »",
+    "dépendances circulaires : t1 → s1 → t1",
+    "t10 : titre vide",
+    "(t4) : chemin invalide"
+  ],
+  "locks": [
+    { "text": "src/api/**\n  package.json (partagé)\n\n", "sharedWord": "partagé" },
+    { "text": "(shared)\r\na(shared)\r\nb (partagé)", "sharedWord": "shared" }
+  ],
+  "root": "/home/u/projet",
+  "folders": [
+    "/a/b*",
+    "~/x[1]",
+    "/home/u/projet/",
+    "/home/u",
+    "/",
+    "/home/u/autre/../projet/docs",
+    "/home/u/projet/../autre",
+    "/home/u/projet-bis",
+    "  /home/u/./projet//src  ",
+    "C:\\Users\\u",
+    "~/projet",
+    "relatif"
+  ],
+  "rects": [
+    { "x1": 300, "y1": 0, "x2": 700, "y2": 120 },
+    { "x1": 700, "y1": 120, "x2": 300, "y2": 0 },
+    { "x1": -50, "y1": -50, "x2": -10, "y2": -10 }
+  ],
+  "drags": [
+    { "id": "t2", "dx": 13, "dy": 5 },
+    { "id": "t4", "dx": -20, "dy": -12 }
+  ],
+  "toggles": ["t1", "t2", "t1", "t3", "t1"],
+  "tabs": [
+    { "status": "draft", "states": ["pending", "ready"] },
+    { "status": null, "states": [] },
+    { "status": "running", "states": [] },
+    { "status": "running", "states": ["failed", "running"] },
+    { "status": "paused", "states": ["merged", "ready"] },
+    { "status": "paused", "states": ["blocked"] },
+    { "status": "cancelled", "states": ["blocked"] },
+    { "status": "done", "states": ["merged", "skipped"] },
+    { "status": "draft", "states": ["integrating"] },
+    { "status": "draft", "states": ["escalated", "repairing"] },
+    { "status": "done", "states": ["reviewing"] }
+  ]
+}

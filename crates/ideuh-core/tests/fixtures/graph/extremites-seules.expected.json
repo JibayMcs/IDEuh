@@ -1,0 +1,57 @@
+{
+ "layout": {
+  "nodes": {
+   "__objective": {
+    "id": "__objective",
+    "layer": 0,
+    "x": -40,
+    "y": 12
+   },
+   "__merge": {
+    "id": "__merge",
+    "layer": 1,
+    "x": 282,
+    "y": 0
+   }
+  },
+  "edges": [
+   {
+    "from": "__objective",
+    "to": "__merge"
+   }
+  ],
+  "minX": -40,
+  "minY": 0,
+  "width": 558,
+  "height": 88
+ },
+ "paths": [
+  {
+   "ends": {
+    "x1": 170,
+    "y1": 44,
+    "x2": 282,
+    "y2": 44
+   },
+   "curve": "M 170 44 C 226 44, 226 44, 282 44",
+   "step": "M 170 44 H 203.6 V 44 H 282",
+   "simple": "M 170 56 C 226 56, 226 44, 282 44"
+  }
+ ],
+ "refusals": [
+  {
+   "from": "absent",
+   "to": "absent",
+   "refusal": "self"
+  }
+ ],
+ "edits": [],
+ "invalid": [],
+ "locks": [],
+ "folders": [],
+ "agents": [],
+ "selection": [],
+ "drags": [],
+ "toggled": [],
+ "tabs": []
+}

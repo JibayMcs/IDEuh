@@ -1,0 +1,11 @@
+{
+  "nodes": [
+    { "id": "a", "x": -120, "y": 40 },
+    { "id": "b", "depends": ["a"], "w": 290, "h": 140 },
+    { "id": "c", "depends": ["a"], "x": 700, "y": -90 },
+    { "id": "d", "depends": ["b", "c"], "x": 33.5 }
+  ],
+  "options": { "endpoints": { "__objective": { "w": 200, "h": 60 }, "__merge": { "w": 120, "h": 50, "x": 1500, "y": 10 } } },
+  "grid": 16,
+  "drags": [{ "id": "a", "dx": -8, "dy": 0 }]
+}
