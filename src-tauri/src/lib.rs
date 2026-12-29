@@ -179,6 +179,9 @@ pub fn run() {
             commands::handoff::claude_plugin_info,
             commands::handoff::claude_plugin_reveal,
             commands::handoff::handoff_paths_save,
+            commands::handoff::handoff_start,
+            commands::handoff::handoff_cancel,
+            commands::handoff::handoff_refresh,
             // commands::index
             commands::index::index_status,
             commands::index::index_search,

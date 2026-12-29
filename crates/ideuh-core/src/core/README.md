@@ -98,6 +98,10 @@ note les appels à `Host` et `Views` et les événements émis.
   sans interface. Un seul point d'entrée : `hooks::announce` (hooks de Claude, journal de Codex), qui
   émet aussi `ClaudeHook`. L'interface affiche `tasks:gate` et `tasks:step`, et ne décide de rien. Les
   rapports sont tapés dans le terminal lancé avec `IDEUH_TASK_SESSION` (donné par `task_launch`).
+- La passation (`/ideuh:handoff` puis `/ideuh:reprise`) est menée par `handoff/` : machine à états
+  (`machine.rs`), puis sessions, attente et reprise (`live.rs`). Elle connaît une session par le
+  terminal lancé avec `IDEUH_CONVERSATION` ou `IDEUH_TASK_SESSION`. L'interface affiche
+  `handoff:changed` et `handoff:failed`, et ouvre l'onglet demandé par `handoff:resume`.
 - La fusion d'un run est menée par `integration::merge_for_user`, à la demande de l'utilisateur
   (`run_merge`) ou de Claude (MCP) : question sur les modifications locales, mise de côté, fusion,
   nettoyage. L'interface suit `run:merge` : elle ferme les vues qui disparaissent et montre le message.

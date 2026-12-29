@@ -34,6 +34,8 @@ pub struct Shared {
     pub pty: crate::pty::PtyManager,
     /// Vérification, réparation et relecture automatiques des tâches.
     pub auto: crate::tasks::AutoState,
+    /// Passations de conversations.
+    pub handoffs: crate::handoff::Handoffs,
     /// Propriétaires des pages web ouvertes.
     pub web_pages: crate::web_page::WebOwners,
     pub lsp: crate::lsp::LspManager,
@@ -64,6 +66,7 @@ impl Core {
             projects: Default::default(),
             pty: Default::default(),
             auto: Default::default(),
+            handoffs: Default::default(),
             web_pages: Default::default(),
             lsp: Default::default(),
             dap: Default::default(),

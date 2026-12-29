@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::WorkspaceId;
 use super::question::{Ask, Question};
+use crate::handoff::{HandoffFailure, HandoffStatus};
 use crate::hooks::HookEvent;
 use crate::index::IndexStatus;
 use crate::integration::MergeStep;
@@ -89,6 +90,13 @@ pub enum CoreEvent {
 pub enum ProjectEvent {
     FsChanged(FsChanged),
     ConversationsChanged,
+    /// Ce qu'une session permet en matière de passation.
+    HandoffChanged(HandoffStatus),
+    /// Passation terminée : ouvrir la conversation de reprise, créée par le cœur.
+    HandoffResume {
+        session_id: String,
+    },
+    HandoffFailed(HandoffFailure),
     /// Détenteur du bail quand ce n'est pas cette instance.
     LeaseChanged(Option<Holder>),
     /// Raison pour laquelle le bail n'a pas pu être pris.
@@ -182,6 +190,9 @@ impl ProjectEvent {
         match self {
             Self::FsChanged(_) => "fs:changed",
             Self::ConversationsChanged => "conversations:changed",
+            Self::HandoffChanged(_) => "handoff:changed",
+            Self::HandoffResume { .. } => "handoff:resume",
+            Self::HandoffFailed(_) => "handoff:failed",
             Self::LeaseChanged(_) => "lease:changed",
             Self::LeaseWarning(_) => "lease:warning",
             Self::TasksQueue => "tasks:queue",
@@ -204,6 +215,9 @@ impl ProjectEvent {
         match self {
             Self::FsChanged(change) => value(change),
             Self::ConversationsChanged | Self::TasksQueue => Value::Null,
+            Self::HandoffChanged(status) => value(status),
+            Self::HandoffResume { session_id } => json!({ "sessionId": session_id }),
+            Self::HandoffFailed(failure) => value(failure),
             Self::LeaseChanged(holder) => value(holder),
             Self::LeaseWarning(reason) => value(reason),
             Self::TasksGate { task_id, gate } => json!({ "taskId": task_id, "gate": gate }),
@@ -318,7 +332,32 @@ mod tests {
             autonomy: crate::tasks::Autonomy::Auto,
             executor: crate::assistants::AssistantId::CLAUDE,
         };
+        let handoff = HandoffStatus {
+            session_id: "s".into(),
+            blocker: Some(crate::handoff::Blocker::NotReady),
+            running: false,
+        };
+        let failure = HandoffFailure {
+            reason: crate::handoff::FailureReason::ResumeNotReady,
+            minutes: 15,
+            message: None,
+        };
         let cases = [
+            (
+                project(ProjectEvent::HandoffChanged(handoff)),
+                "handoff:changed",
+                r#"{"sessionId":"s","blocker":"notReady","running":false}"#,
+            ),
+            (
+                project(ProjectEvent::HandoffResume { session_id: "s".into() }),
+                "handoff:resume",
+                r#"{"sessionId":"s"}"#,
+            ),
+            (
+                project(ProjectEvent::HandoffFailed(failure)),
+                "handoff:failed",
+                r#"{"reason":"resumeNotReady","minutes":15,"message":null}"#,
+            ),
             (
                 CoreEvent::TabsChanged(tabs),
                 "tabs:changed",
