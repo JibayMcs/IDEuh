@@ -53,10 +53,16 @@ impl<T: Slide> Sliding<T> {
     pub fn before(&self, at: usize) -> usize {
         let (settled, sliding) = self.items.split_at(self.pivot);
         // Les marques qui glissent sont toutes après les autres.
+        // La place actuelle se calcule dans le domaine de la marque (`slide`), pas en `usize` :
+        // une valeur gardée modulo 2^32 ne reviendrait pas dans son domaine.
+        let now = |item: &T| {
+            let mut item = item.clone();
+            item.slide(self.by);
+            item.at()
+        };
         match sliding.first() {
-            Some(first) if first.at().wrapping_add_signed(self.by) < at => {
-                let sliding =
-                    sliding.partition_point(|item| item.at().wrapping_add_signed(self.by) < at);
+            Some(first) if now(first) < at => {
+                let sliding = sliding.partition_point(|item| now(item) < at);
                 self.pivot + sliding
             }
             _ => settled.partition_point(|item| item.at() < at),
@@ -166,5 +172,34 @@ mod tests {
         sliding.change(1..4, |at| *at = 2);
         sliding.merge(1..4);
         assert_eq!(sliding.iter().collect::<Vec<_>>(), [1, 2, 14]);
+    }
+
+    /// Marque sur 32 bits, comme les lignes de la marge.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Line(u32);
+
+    impl Slide for Line {
+        fn at(&self) -> usize {
+            self.0 as usize
+        }
+
+        fn slide(&mut self, by: isize) {
+            self.0 = self.0.wrapping_add_signed(by as i32);
+        }
+    }
+
+    /// Lignes 2, 3 et 50 ; dix lignes insérées vers la ligne 30, puis une en tête : les marques
+    /// gardées modulo 2^32 retrouvent leur place.
+    #[test]
+    fn narrow_marks_keep_their_place_after_a_push_above() {
+        let mut sliding = Sliding::new(vec![Line(2), Line(3), Line(50)]);
+        sliding.push_from(2, 10);
+        sliding.push_from(0, 1);
+        let lines: Vec<u32> = sliding.iter().map(|line| line.0).collect();
+        assert_eq!(lines, [3, 4, 61]);
+        assert_eq!(sliding.before(4), 1);
+        assert_eq!(sliding.before(5), 2);
+        assert_eq!(sliding.before(61), 2);
+        assert_eq!(sliding.before(62), 3);
     }
 }

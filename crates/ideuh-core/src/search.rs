@@ -324,7 +324,7 @@ pub fn replace(root: &Path, q: &SearchQuery, files: &[ReplaceFile]) -> Result<Re
         let done = path.starts_with(root)
             && std::fs::read_to_string(path).ok().is_some_and(|text| {
                 let (new, count) = replace_in(&text, &re, &replace, &keep);
-                count > 0 && std::fs::write(path, new).is_ok() && {
+                count > 0 && crate::fs::write_text_atomic(path, &new).is_ok() && {
                     outcome.replaced += count;
                     true
                 }
