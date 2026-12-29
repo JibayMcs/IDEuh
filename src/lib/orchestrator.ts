@@ -521,6 +521,9 @@ async function sendEdits(id: number, auto: boolean): Promise<boolean> {
       setBases(id, nodes);
       return true;
     }
+    // Rien d'autre modifié pendant l'envoi : le graphe renvoyé par le cœur fait foi (il peut
+    // avoir réaiguillé une dépendance ou ignoré un nœud).
+    setGraphs(id, "graph", reconcile(out.graph, { key: "id" }));
     setBases(id, undefined);
     const applied = unapplied[id];
     setUnapplied(id, false);

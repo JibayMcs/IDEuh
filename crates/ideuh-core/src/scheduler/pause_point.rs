@@ -132,6 +132,8 @@ pub(super) struct Reached {
     nodes: Vec<String>,
     /// Message enregistré sur le graphe.
     message: String,
+    /// Arrêt compté sous le plan ([`Stopping::enter`]), pris par [`announce`].
+    stopping: Stopping,
 }
 
 /// Met le graphe en pause si un nœud marqué s'est terminé. Plan tenu par l'appelant : seule la
@@ -176,17 +178,25 @@ pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Res
     tx.commit().map_err(sql)?;
     // Encore sous le plan : une reprise, qui le prend, attend alors la fin de cette pause.
     ctx.runner.halt();
+    // Compté sous le plan, comme la pause manuelle : [`announce`] n'arrête qu'ensuite.
+    let stopping = Stopping::enter(&ctx.root, ctx.graph, ctx.runner.clone());
     Ok(Some(Reached {
         title: graph.title.clone(),
         nodes,
         message,
+        stopping,
     }))
 }
 
 /// Suites d'une pause déjà enregistrée, hors du plan : note d'intégration (qui attend le
 /// registre des vérifications), arrêt des nœuds lancés, interface et alerte. Rien ici ne peut défaire la pause.
 pub(super) fn announce(ctx: &Ctx, reached: Reached) {
-    let Reached { title, nodes, message } = reached;
+    let Reached {
+        title,
+        nodes,
+        message,
+        stopping,
+    } = reached;
     let noted = with_integration_note(&ctx.root, ctx.graph, &message);
     if noted != message {
         // Seulement si la pause est toujours celle-ci : une reprise a pu passer.
@@ -201,7 +211,7 @@ pub(super) fn announce(ctx: &Ctx, reached: Reached) {
             eprintln!("[ideuh] graphe {} : message de pause : {e}", ctx.graph);
         }
     }
-    ctx.stop_paused(noted.clone());
+    ctx.stop_paused(stopping, noted.clone());
     for node in &nodes {
         emit(&ctx.core, &ctx.root, ctx.graph, node, false);
     }
