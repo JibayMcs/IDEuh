@@ -1024,6 +1024,7 @@ fn disk_usage(core: &Core, root: &Path, a: &Value) -> Result<Value> {
             if e.computing {
                 // Poids connu, mais un nouveau calcul est en cours : valeur d'avant.
                 view["computing"] = json!(true);
+                view["note"] = json!("Poids en cours de mise à jour : valeurs du calcul précédent.");
             }
             view
         })
