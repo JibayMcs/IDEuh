@@ -22,6 +22,7 @@ use super::links::Link;
 use super::search::Search;
 use super::session::{GridSize, Session};
 use super::view::TerminalView;
+use crate::fonts;
 
 /// Marge entre le bord du volet et la grille.
 const PADDING: f32 = 4.;
@@ -246,9 +247,11 @@ fn prepare(
         (view.style.clone(), view.light(cx))
     };
     let palette = colors::palette(light);
-    let family = style
+    let requested = style
         .font_family
         .unwrap_or_else(|| cx.theme().mono_font_family.clone());
+    // Famille absente : une autre police à chasse fixe, jamais le repli proportionnel de gpui.
+    let family = fonts::resolve(&requested, cx);
     let font = Font {
         features: FontFeatures::disable_ligatures(),
         ..gpui::font(family)

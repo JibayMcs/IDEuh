@@ -24,17 +24,19 @@ use ideuh_core::core::CoreEvent;
 
 use crate::app::{AppState, CloseTarget};
 pub use crate::i18n;
-use crate::theme;
+use crate::{fonts, theme};
 use main_window::MainWindow;
 
 /// À appeler une fois, avant la première fenêtre : langue, thème et commandes.
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
     let appearance = state.read(cx).core().settings.get().appearance;
     i18n::set_language(appearance.language);
+    fonts::set_mono(&state.read(cx).core().settings.get().editor.font_family, cx);
     theme::apply(&appearance, cx.window_appearance(), cx);
     cx.subscribe(state, |_, event: &CoreEvent, cx| {
         if let CoreEvent::SettingsChanged(settings) = event {
             i18n::set_language(settings.appearance.language);
+            fonts::set_mono(&settings.editor.font_family, cx);
             theme::apply(&settings.appearance, cx.window_appearance(), cx);
         }
     })

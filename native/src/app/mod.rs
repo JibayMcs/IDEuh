@@ -70,6 +70,7 @@ fn claim(paths: &AppPaths, args: &[String]) -> ideuh_core::error::Result<Claim> 
 
 fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
     gpui_component::init(cx);
+    crate::fonts::register(cx);
     // Nom des notifications, et identité de l'application dans la barre des tâches de Windows.
     cx.set_app_identity(&format!("{APP_ID}.native"), "IDEuh");
     cx.on_window_closed(|cx, _| {
