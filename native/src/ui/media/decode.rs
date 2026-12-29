@@ -6,16 +6,18 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use gpui::{RenderImage, SvgRenderer};
+use gpui::RenderImage;
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::{
     AnimationDecoder, ColorType, DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat,
     RgbaImage,
 };
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg;
 
 use crate::ui::i18n::{t, t_with};
 
@@ -223,25 +225,57 @@ fn levels(mut image: RgbaImage) -> Vec<Arc<RenderImage>> {
     }
 }
 
-/// Dessine un SVG à `scale` fois sa taille : l'image RGBA, et sa taille réelle.
-fn draw_svg(
-    bytes: &[u8],
-    renderer: &SvgRenderer,
-    scale: f32,
-) -> Result<(RgbaImage, (u32, u32)), Failure> {
-    let svg = renderer.parse_svg(bytes).map_err(|e| e.to_string())?;
-    // gpui ne donne pas la taille du document : elle se lit sur un premier rendu.
+/// Options d'un SVG : aucun fichier n'est lu. Un `href` vers un fichier (du projet ou d'un message)
+/// n'apporte rien ; une image `data:` embarquée reste, si ses dimensions sont admises.
+fn svg_options() -> usvg::Options<'static> {
+    static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+        let mut fonts = usvg::fontdb::Database::new();
+        fonts.load_system_fonts();
+        Arc::new(fonts)
+    });
+    let data = usvg::ImageHrefResolver::default().resolve_data;
+    usvg::Options {
+        fontdb: FONTS.clone(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(move |mime, bytes, options| {
+                fits(&bytes).then(|| data(mime, bytes, options)).flatten()
+            }),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    }
+}
+
+/// Une image embarquée a des dimensions admises : seul son en-tête est lu.
+fn fits(bytes: &[u8]) -> bool {
+    image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| width.max(height) <= MAX_SIDE)
+}
+
+/// Dessine un SVG à `scale` fois sa taille, sans rien lire hors du document : l'image RGBA, et sa
+/// taille réelle.
+fn draw_svg(bytes: &[u8], scale: f32) -> Result<(RgbaImage, (u32, u32)), Failure> {
+    let tree = usvg::Tree::from_data(bytes, &svg_options()).map_err(|e| e.to_string())?;
+    // La taille du document se lit sur un premier rendu.
     let draw = |scale: f32| {
-        let factor = scale / gpui::SMOOTH_SVG_SCALE_FACTOR;
-        let image = renderer.render_parsed(&svg, factor);
-        let image = image.map_err(|e| e.to_string())?;
-        let size = image.size(0);
-        let (width, height) = (size.width.0.unsigned_abs(), size.height.0.unsigned_abs());
-        let bytes = image.as_bytes(0).unwrap_or_default().to_vec();
-        let image = RgbaImage::from_raw(width, height, bytes);
-        let mut image = image.ok_or_else(|| t("native.media.emptySvg"))?;
-        swap(&mut image);
-        Ok::<_, Failure>(image)
+        let svg = tree.size();
+        // Au plus `MAX_TEXTURE` de côté, sans déformer le document.
+        let max = MAX_TEXTURE as f32;
+        let fit = (max / (svg.width() * scale))
+            .min(max / (svg.height() * scale))
+            .min(1.);
+        let (width, height) = (svg.width() * scale * fit, svg.height() * scale * fit);
+        let mut pixmap =
+            Pixmap::new(width as u32, height as u32).ok_or_else(|| t("native.media.emptySvg"))?;
+        let transform = Transform::from_scale(width / svg.width(), height / svg.height());
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        let (width, height) = (pixmap.width(), pixmap.height());
+        // Pixels RGBA prémultipliés, comme les attend [`levels`].
+        RgbaImage::from_raw(width, height, pixmap.take())
+            .ok_or_else(|| t("native.media.emptySvg").to_string())
     };
     let natural = draw(1.)?;
     let size = natural.dimensions();
@@ -254,10 +288,10 @@ fn draw_svg(
     Ok((draw(scale)?, size))
 }
 
-pub fn picture(source: &Source, renderer: &SvgRenderer) -> Result<Picture, Failure> {
+pub fn picture(source: &Source) -> Result<Picture, Failure> {
     let bytes = read(source)?;
     if is_svg(source.path) {
-        let (image, size) = draw_svg(&bytes, renderer, SVG_SCALE)?;
+        let (image, size) = draw_svg(&bytes, SVG_SCALE)?;
         let levels = levels(image);
         return Ok(Picture { size, levels });
     }
@@ -278,17 +312,18 @@ pub fn picture(source: &Source, renderer: &SvgRenderer) -> Result<Picture, Failu
 }
 
 /// Image d'un fichier pour un texte Markdown, voir [`document`].
-pub fn file(path: &Path, renderer: &SvgRenderer) -> Result<Arc<RenderImage>, Failure> {
-    document(&read(&Source { path, text: None })?, renderer)
+pub fn file(path: &Path) -> Result<Arc<RenderImage>, Failure> {
+    document(&read(&Source { path, text: None })?)
 }
 
 /// Image d'un texte Markdown : une seule version, à sa taille réelle, ou réduite à la plus grande
 /// texture admise. Le format se lit dans le contenu ; ce qui n'en a pas de connu est un SVG.
-pub fn document(bytes: &[u8], renderer: &SvgRenderer) -> Result<Arc<RenderImage>, Failure> {
+pub fn document(bytes: &[u8]) -> Result<Arc<RenderImage>, Failure> {
     if image::guess_format(bytes).is_err() {
-        // gpui le borne à la même taille.
-        let image = renderer.render_single_frame(bytes, 1.);
-        return image.map_err(|e| e.to_string());
+        // À la taille réelle : c'est celle à laquelle le Markdown l'affiche.
+        let (mut image, _) = draw_svg(bytes, 1.)?;
+        swap(&mut image);
+        return Ok(Arc::new(RenderImage::new(vec![Frame::new(image)])));
     }
     let mut frames = match animation(bytes) {
         Some(frames) => frames,
@@ -307,10 +342,10 @@ pub fn document(bytes: &[u8], renderer: &SvgRenderer) -> Result<Arc<RenderImage>
 }
 
 /// Pixels RGBA à la taille réelle, pour le presse-papiers.
-pub fn pixels(source: &Source, renderer: &SvgRenderer) -> Result<RgbaImage, Failure> {
+pub fn pixels(source: &Source) -> Result<RgbaImage, Failure> {
     let bytes = read(source)?;
     if is_svg(source.path) {
-        return Ok(draw_svg(&bytes, renderer, 1.)?.0);
+        return Ok(draw_svg(&bytes, 1.)?.0);
     }
     still(&bytes)
 }
@@ -320,12 +355,8 @@ mod tests {
     use super::*;
     use image::{Delay, Rgba};
 
-    fn renderer() -> SvgRenderer {
-        SvgRenderer::new(Arc::new(()))
-    }
-
     fn open(path: &Path) -> Result<Picture, Failure> {
-        picture(&Source { path, text: None }, &renderer())
+        picture(&Source { path, text: None })
     }
 
     #[test]
@@ -376,7 +407,7 @@ mod tests {
         for side in [16000, 12000] {
             let error = still(&bmp(side, side)).unwrap_err();
             assert_eq!(error, refused, "{side}");
-            assert_eq!(document(&bmp(side, side), &renderer()).unwrap_err(), error);
+            assert_eq!(document(&bmp(side, side)).unwrap_err(), error);
         }
         // Côté trop grand.
         assert_eq!(still(&bmp(MAX_SIDE + 1, 1)).unwrap_err(), refused);
@@ -388,7 +419,7 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         let image = RgbaImage::from_pixel(MAX_TEXTURE + 2, 4, Rgba([200, 40, 10, 255]));
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
-        let image = document(bytes.get_ref(), &renderer()).unwrap();
+        let image = document(bytes.get_ref()).unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (4097, 2));
         assert_eq!(image.as_bytes(0).unwrap()[..4], [10, 40, 200, 255]);
@@ -401,17 +432,38 @@ mod tests {
             path: Path::new("/nulle/part.SVG"),
             text: Some(text),
         };
-        let image = picture(&source, &renderer()).unwrap();
+        let image = picture(&source).unwrap();
         assert_eq!(image.size, (20, 10));
         assert_eq!(image.levels[0].size(0).width.0, 80);
-        let copied = pixels(&source, &renderer()).unwrap();
+        let copied = pixels(&source).unwrap();
         assert_eq!(copied.dimensions(), (20, 10));
         assert_eq!(copied.get_pixel(5, 5).0, [200, 40, 10, 255]);
         let broken = Source {
             text: Some("<svg"),
             ..source
         };
-        assert!(picture(&broken, &renderer()).is_err());
+        assert!(picture(&broken).is_err());
+    }
+
+    #[test]
+    fn an_svg_never_reads_the_file_its_href_names() {
+        let base = tempfile::tempdir().unwrap();
+        let png = base.path().join("rouge.png");
+        RgbaImage::from_pixel(8, 8, Rgba([255, 0, 0, 255]))
+            .save(&png)
+            .unwrap();
+        let text = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="10"><image xlink:href="{}" width="20" height="10"/></svg>"##,
+            png.display()
+        );
+        let source = Source {
+            path: Path::new("/nulle/part.svg"),
+            text: Some(&text),
+        };
+        let copied = pixels(&source).unwrap();
+        assert_eq!(copied.dimensions(), (20, 10));
+        // Le fichier rouge n'a pas été lu : rien n'est dessiné au centre.
+        assert_eq!(copied.get_pixel(10, 5).0[3], 0);
     }
 
     #[test]

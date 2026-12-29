@@ -94,6 +94,7 @@
       }
     },
     "folderChanged": "Le dossier Git affiché n'est plus celui de la demande : rien n'a été fait. Revenez à ce dossier pour recommencer.",
+    "branchChanged": "La branche courante n'est plus celle de la demande : rien n'a été fait. Revenez sur cette branche pour recommencer.",
     "renamedFrom": "Renommé depuis {path}",
     "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait.",
     "unsaved": {

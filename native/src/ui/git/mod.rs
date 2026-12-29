@@ -610,22 +610,35 @@ impl GitProject {
         let Some(asked) = self.dir.clone() else {
             return;
         };
+        // La branche aussi : une fusion ou une réécriture visent ce qui était courant à la question.
+        let branch = git::current_branch(Path::new(&asked));
         let git = cx.entity();
         question.ask(window, cx, move |window, cx| {
             git.update(cx, |git, cx| {
-                if git.is_still_in(&asked, window, cx) {
+                if git.is_still_in(&asked, branch.as_deref(), window, cx) {
                     act(git, window, cx);
                 }
             });
         });
     }
 
-    /// Le dossier affiché est toujours `asked`, celui de la question ; sinon, une notification le dit.
-    fn is_still_in(&self, asked: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let same = self.dir() == Some(asked);
+    /// Le dossier affiché est toujours `asked`, et sa branche toujours `branch` (celles de la
+    /// question) ; sinon, une notification le dit et rien ne se lance.
+    fn is_still_in(
+        &self,
+        asked: &str,
+        branch: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let same_folder = self.dir() == Some(asked);
+        let same = same_folder && git::current_branch(Path::new(asked)).as_deref() == branch;
         if !same {
-            let note = Notification::warning(t("native.git.folderChanged"));
-            window.push_notification(note, cx);
+            let key = match same_folder {
+                true => "native.git.branchChanged",
+                false => "native.git.folderChanged",
+            };
+            window.push_notification(Notification::warning(t(key)), cx);
         }
         same
     }

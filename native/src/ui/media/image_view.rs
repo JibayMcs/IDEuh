@@ -114,7 +114,7 @@ impl ImageView {
     /// Relit l'image si le fichier (ou `text`, à sa place) a changé. L'ancienne reste affichée en
     /// attendant.
     pub fn reload(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        let (path, renderer) = (self.path.clone(), cx.svg_renderer());
+        let path = self.path.clone();
         let shown = self.version.clone();
         let work = cx.background_executor().spawn(async move {
             let version = Version {
@@ -128,7 +128,7 @@ impl ImageView {
                 path: &path,
                 text: version.text.as_deref(),
             };
-            let picture = decode::picture(&source, &renderer);
+            let picture = decode::picture(&source);
             (version, Some(picture))
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
@@ -188,14 +188,14 @@ impl ImageView {
         if self.picture.is_none() {
             return;
         }
-        let (path, renderer) = (self.path.clone(), cx.svg_renderer());
+        let path = self.path.clone();
         let text = self.version.as_ref().and_then(|v| v.text.clone());
         let work = move || {
             let source = Source {
                 path: &path,
                 text: text.as_deref(),
             };
-            let image = decode::pixels(&source, &renderer).map_err(Error::msg)?;
+            let image = decode::pixels(&source).map_err(Error::msg)?;
             let (width, height) = image.dimensions();
             clipboard::copy_pixels(width, height, image.into_raw())
         };

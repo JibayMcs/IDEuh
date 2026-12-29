@@ -57,6 +57,17 @@ pub async fn git_status(core: &Core, root: &str) -> Result<GitStatus> {
     blocking(move || status(&root)).await
 }
 
+/// Branche courante du dépôt de `root` ; `None` pour une HEAD détachée, un dépôt sans commit ou
+/// sans dépôt. Léger (sans l'état des fichiers) : sert à revérifier une action avant de la lancer.
+pub fn current_branch(root: &Path) -> Option<String> {
+    let repo = Repository::open(root).ok()?;
+    let head = repo.head().ok()?;
+    if !head.is_branch() {
+        return None;
+    }
+    head.shorthand().ok().map(str::to_string)
+}
+
 pub fn status(root: &Path) -> Result<GitStatus> {
     let Ok(mut repo) = Repository::open(root) else {
         return Ok(GitStatus::default());
@@ -723,6 +734,33 @@ fn parse_blame(out: &str) -> Blame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_branch_follows_the_checked_out_branch() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-branch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = tmp.canonical().unwrap();
+        let repo = Repository::init(&tmp).unwrap();
+        // Sans commit, pas de branche lisible.
+        assert_eq!(current_branch(&tmp), None);
+
+        let sig = git2::Signature::now("essai", "essai@example.invalid").unwrap();
+        let tree = repo.find_tree(repo.index().unwrap().write_tree().unwrap()).unwrap();
+        let first = repo.commit(Some("HEAD"), &sig, &sig, "premier", &tree, &[]).unwrap();
+        let main = repo.head().unwrap().shorthand().unwrap().to_string();
+        assert_eq!(current_branch(&tmp).as_deref(), Some(main.as_str()));
+
+        // Une autre branche : la question d'avant ne vaut plus.
+        let commit = repo.find_commit(first).unwrap();
+        repo.branch("autre", &commit, false).unwrap();
+        repo.set_head("refs/heads/autre").unwrap();
+        assert_eq!(current_branch(&tmp).as_deref(), Some("autre"));
+
+        // HEAD détachée : pas de branche.
+        repo.set_head_detached(first).unwrap();
+        assert_eq!(current_branch(&tmp), None);
+        crate::test_util::remove_dir(tmp);
+    }
 
     #[test]
     fn status_of_fresh_repo() {

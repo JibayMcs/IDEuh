@@ -1680,7 +1680,11 @@ fn project_view(core: &Core, root: &Path) -> Result<Value> {
 fn project_config(root: &Path) -> Result<Value> {
     let gates = crate::gates::load(root)?;
     let worktree = crate::tasks::setup::load(root)?;
-    let run = crate::run::saved(root).unwrap_or_default();
+    // Un run.toml illisible est dit dans la réponse, sans masquer le reste de la configuration.
+    let (run, run_error) = match crate::run::saved(root) {
+        Ok(run) => (run, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
     // Dépôts du projet (champ `repo` des nœuds) et vérifications de chacun.
     let repos: Vec<Value> = crate::repos::discover(root)
         .into_iter()
@@ -1707,6 +1711,7 @@ fn project_config(root: &Path) -> Result<Value> {
         "run": {
             "path": root.join(crate::tasks::STATE_DIR).join(crate::run::RUN_FILE),
             "configs": run,
+            "error": run_error,
         },
     }))
 }

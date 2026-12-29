@@ -6,6 +6,8 @@ mod plan;
 #[cfg(all(test, unix))]
 mod tests;
 
+use std::path::Path;
+
 use chrono::DateTime;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -18,7 +20,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::executor;
-use ideuh_core::git::{CommitInfo, git_log};
+use ideuh_core::git::{CommitInfo, current_branch, git_log};
 use ideuh_core::git_model::messages::GitOp;
 use ideuh_core::git_rebase::{Action, Step, git_rebase_interactive};
 use ideuh_core::i18n::dates::relative_time;
@@ -280,6 +282,7 @@ impl RebaseView {
             return;
         }
         let (view, asked) = (cx.entity(), self.dir.clone());
+        let branch = current_branch(Path::new(&asked));
         Question::new(
             t("native.git.rebase.confirm.title"),
             confirmation(&removed, &pushed, unsaved).into(),
@@ -287,7 +290,9 @@ impl RebaseView {
         )
         .ask(window, cx, move |window, cx| {
             // Autre dossier : c'est dit, et la boîte reste, sans pouvoir lancer.
-            if !git.update(cx, |git, cx| git.is_still_in(&asked, window, cx)) {
+            if !git.update(cx, |git, cx| {
+                git.is_still_in(&asked, branch.as_deref(), window, cx)
+            }) {
                 return;
             }
             if view.read(cx).is_ready(cx) {

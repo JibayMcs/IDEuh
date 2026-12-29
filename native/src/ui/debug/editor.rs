@@ -49,6 +49,16 @@ impl From<&RunConfig> for Draft {
     }
 }
 
+/// Texte d'un champ d'une ligne, rendu dans l'éditeur : `stored` s'il n'a pas été modifié (même
+/// affichage), sinon ce qui a été tapé, désaffiché. Un champ non modifié n'est jamais réécrit.
+fn shown_value(stored: &str, shown: &str) -> String {
+    if escape_value(stored) == shown {
+        stored.to_string()
+    } else {
+        unescape_value(shown)
+    }
+}
+
 /// Valeur telle que l'éditeur la montre, sur une ligne : `$'…'` avec `\n`, `\r` et `\\` si elle en
 /// tient plusieurs (ou ressemble déjà à cette forme), sinon telle quelle.
 fn escape_value(value: &str) -> String {
@@ -244,10 +254,11 @@ impl RunEditor {
     /// Met dans le formulaire la configuration choisie.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.drafts.get(self.current).cloned().unwrap_or_default();
+        // Champs d'une ligne : un retour à la ligne y est montré échappé, comme une variable.
         let fields = [
-            (&self.name, draft.name),
-            (&self.command, draft.command),
-            (&self.cwd, draft.cwd),
+            (&self.name, escape_value(&draft.name)),
+            (&self.command, escape_value(&draft.command)),
+            (&self.cwd, escape_value(&draft.cwd)),
         ];
         for (input, value) in fields {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
@@ -262,9 +273,9 @@ impl RunEditor {
         let Some(draft) = self.drafts.get_mut(self.current) else {
             return;
         };
-        draft.name = self.name.read(cx).value().to_string();
-        draft.command = self.command.read(cx).value().to_string();
-        draft.cwd = self.cwd.read(cx).value().to_string();
+        draft.name = shown_value(&draft.name, &self.name.read(cx).value());
+        draft.command = shown_value(&draft.command, &self.command.read(cx).value());
+        draft.cwd = shown_value(&draft.cwd, &self.cwd.read(cx).value());
         draft.env = self.env.read(cx).value().to_string();
         self.error = None;
         cx.notify();
@@ -554,6 +565,34 @@ mod tests {
         assert_eq!(configs(&[draft]).unwrap(), [config]);
         // Sans retour à la ligne, rien n'est transformé.
         assert_eq!(escape_value("C:\\new"), "C:\\new");
+    }
+
+    #[test]
+    fn multiline_command_name_and_cwd_survive_an_untouched_round_trip() {
+        let config = RunConfig {
+            id: "a".into(),
+            name: "Deux\nlignes".into(),
+            command: "npm ci\nnpm start".into(),
+            cwd: "web\nsous".into(),
+            env: [("A".to_string(), "1".to_string())].into(),
+            kind: "saved".into(),
+        };
+        let draft = Draft::from(&config);
+        // Ce que montre l'éditeur, puis relu sans que l'utilisateur ne touche à rien.
+        let mut shown = draft.clone();
+        for (stored, field) in [
+            (&draft.name, &mut shown.name),
+            (&draft.command, &mut shown.command),
+            (&draft.cwd, &mut shown.cwd),
+        ] {
+            let on_screen = escape_value(stored);
+            assert!(!on_screen.contains('\n'));
+            *field = shown_value(field, &on_screen);
+        }
+        assert_eq!(configs(&[shown]).unwrap(), std::slice::from_ref(&config));
+        // Un champ modifié à l'écran est pris tel qu'il est tapé.
+        assert_eq!(shown_value("npm ci\nnpm start", "npm ci"), "npm ci");
+        assert_eq!(configs(&[draft]).unwrap(), [config]);
     }
 
     #[test]
