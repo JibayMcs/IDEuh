@@ -23,8 +23,8 @@ lancement). Ctrl+S enregistre, Ctrl+Z annule, Ctrl+Y ou Ctrl+Maj+Z rétablit.
 | Numéros de ligne, repli, recherche Ctrl+F | fournis par gpui-component (recherche non essayée)                                      |
 | Coloration Rust, TS, TSX, JSON, Markdown  | fonctionne (vérifiée sur captures, blocs de code Markdown compris)                      |
 
-JavaScript est coloré avec les grammaires TypeScript et TSX. Les autres extensions s'affichent sans
-couleurs.
+JavaScript est coloré avec sa propre grammaire (version 0.23, celle de gpui-component). Les autres
+extensions s'affichent sans couleurs, ou avec les grammaires de leur langage.
 
 ## Mesures sur 10 000 lignes
 

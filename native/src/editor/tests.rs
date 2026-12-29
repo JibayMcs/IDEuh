@@ -240,10 +240,47 @@ fn files_live_in_tabs(cx: &mut TestAppContext) {
     // La coloration change de sorte ; le texte et le focus restent.
     cx.simulate_input("z");
     assert_eq!(bench.text("c.rs", cx), "yztrois\n");
+    // Supprimé alors que modifié : l'onglet reste, marqué (voir la suite).
     bench
         .editor
         .update_in(cx, |e, window, cx| e.removed(&old, window, cx));
-    assert_eq!(bench.tabs(cx), "[b.rs]");
+    assert_eq!(bench.tabs(cx), "b.rs [c.rs*]");
+    assert!(bench.editor.read_with(cx, |e, _| e.is_gone(&old)));
+}
+
+/// Un fichier supprimé ne ferme jamais un onglet modifié sans demander ; « Enregistrer » le
+/// recrée.
+#[gpui::test]
+fn a_deleted_file_with_changes_stays_open(cx: &mut TestAppContext) {
+    let (bench, cx) = open(&[("a.rs", "un\n"), ("b.rs", "deux\n")], &[], None, cx);
+    bench.show("a.rs", None, cx);
+    cx.simulate_input("x");
+    bench.show("b.rs", None, cx);
+    assert_eq!(bench.tabs(cx), "a.rs* [b.rs]");
+    let (a, b) = (bench.at("a.rs"), bench.at("b.rs"));
+    std::fs::remove_file(&a).unwrap();
+    std::fs::remove_file(&b).unwrap();
+    bench.editor.update_in(cx, |e, window, cx| {
+        e.removed(&a, window, cx);
+        e.removed(&b, window, cx);
+    });
+    // Le fichier intact se ferme ; celui qui a des modifications reste, marqué.
+    assert_eq!(bench.tabs(cx), "[a.rs*]");
+    assert!(bench.editor.read_with(cx, |e, _| e.is_gone(&a)));
+
+    // Fermer demande confirmation : annulé, l'onglet reste.
+    cx.simulate_keystrokes("ctrl-w");
+    answer(&bench, "common.actions.cancel", cx);
+    assert_eq!(bench.tabs(cx), "[a.rs*]");
+
+    // Enregistrer le recrée, avec le texte de l'éditeur.
+    cx.simulate_keystrokes("ctrl-s");
+    wait(cx, "recréé", |_| a.exists().then_some(()));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "xun\n");
+    wait(cx, "plus supprimé", |cx| {
+        (!bench.editor.read_with(cx, |e, _| e.is_gone(&a))).then_some(())
+    });
+    assert_eq!(bench.tabs(cx), "[a.rs]");
 }
 
 #[gpui::test]

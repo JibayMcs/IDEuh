@@ -7,8 +7,9 @@ use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
 
-/// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur.
-const MAX_EDITABLE_SIZE: u64 = 10 * 1024 * 1024;
+/// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur. Seule limite du genre : le natif et
+/// la version Tauri l'appliquent par [`read_editable`].
+pub const MAX_EDITABLE_SIZE: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,14 +76,46 @@ fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
 
 pub async fn read_file(core: &Core, path: &str) -> Result<FileContent> {
     let path = guard::check(core, path)?;
-    blocking(move || {
-        let size = std::fs::metadata(&path)?.len();
-        if size > MAX_EDITABLE_SIZE {
-            return Ok(FileContent::TooLarge { size });
+    blocking(move || read_editable(&path)).await
+}
+
+/// Lit un fichier pour l'éditeur, sans contrôle d'accès : `path` est déjà autorisé (ou lu par un
+/// outil du natif qui n'a pas de `Core`). Au-delà de [`MAX_EDITABLE_SIZE`], rien n'est lu.
+pub fn read_editable(path: &Path) -> Result<FileContent> {
+    let size = std::fs::metadata(path)?.len();
+    if size > MAX_EDITABLE_SIZE {
+        return Ok(FileContent::TooLarge { size });
+    }
+    Ok(decode_text(std::fs::read(path)?))
+}
+
+/// Écrit un fichier texte dans un fichier voisin, puis le renomme : jamais de fichier à moitié
+/// écrit. Un lien symbolique reste un lien (on écrit dans sa cible), et les droits d'origine sont
+/// gardés.
+pub fn write_text_atomic(path: &Path, content: &str) -> Result<()> {
+    use std::io::Write;
+
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = target
+        .file_name()
+        .ok_or_else(|| Error::msg("chemin sans nom de fichier"))?
+        .to_string_lossy()
+        .into_owned();
+    let temporary = target.with_file_name(format!(".{name}.ideuh-{}", std::process::id()));
+    let written = (|| -> Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        if let Ok(metadata) = std::fs::metadata(&target) {
+            file.set_permissions(metadata.permissions())?;
         }
-        Ok(decode_text(std::fs::read(&path)?))
-    })
-    .await
+        file.sync_all()?;
+        std::fs::rename(&temporary, &target)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Un octet nul dans les 8 premiers Ko signe un binaire (même heuristique que Git).

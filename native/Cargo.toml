@@ -68,17 +68,18 @@ portable-pty = "=0.9.0"
 alacritty_terminal = "=0.26.0"
 
 # Analyse syntaxique : mêmes versions que celles utilisées par gpui-component, pour les nœuds
-# qui interrogeraient l'arbre eux-mêmes.
+# qui interrogeraient l'arbre eux-mêmes. JavaScript est aussi celle de gpui-component (0.23) : une
+# seule version dans le binaire, car les deux exportent le même symbole C `tree_sitter_javascript`.
 tree-sitter = "0.27.2"
 tree-sitter-json = "0.24.8"
 tree-sitter-md = "0.5.4"
 tree-sitter-rust = "0.24.0"
 tree-sitter-typescript = "0.23.2"
+tree-sitter-javascript = "0.23"
 
 # Grammaires de l'éditeur que gpui-component n'apporte pas : versions du cœur, à changer ensemble.
 tree-sitter-gdscript = "6"
 tree-sitter-go = "0.25"
-tree-sitter-javascript = "0.25"
 tree-sitter-kotlin-ng = "1"
 tree-sitter-python = "0.25"
 # Règles d'indentation de GDScript.

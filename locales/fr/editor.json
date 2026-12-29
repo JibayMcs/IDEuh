@@ -14,6 +14,11 @@
     "reload": "Recharger depuis le disque",
     "keep": "Garder mes modifications"
   },
+  "gone": {
+    "message": "Ce fichier a été supprimé ou déplacé sur le disque. « Enregistrer » le recrée ; « Fermer » demande confirmation.",
+    "save": "Enregistrer",
+    "close": "Fermer"
+  },
   "diffUnavailable": "Diff indisponible (fichier binaire ou trop volumineux)",
   "mediaError": "Ce média ne peut pas être lu : format ou codec non pris en charge par le moteur web.",
   "mediaFit": "Ajuster à la zone",

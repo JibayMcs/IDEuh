@@ -118,6 +118,9 @@ pub(super) struct File {
     pub language: &'static str,
     /// Modifications non enregistrées.
     pub dirty: bool,
+    /// Le fichier a été supprimé ou renommé sur le disque : l'onglet est gardé à cause de ses
+    /// modifications, et « Enregistrer » le recrée.
+    pub gone: bool,
     /// Change à chaque lecture ou écriture : le résultat d'une lecture dépassée est ignoré.
     ticket: u64,
     writing: bool,
@@ -405,6 +408,7 @@ impl EditorView {
             state,
             language,
             dirty: false,
+            gone: false,
             ticket: 0,
             writing: false,
             write_again: false,
@@ -564,8 +568,15 @@ impl EditorView {
                     return;
                 }
             };
+            // Une lecture réussie : le fichier est de nouveau là.
+            if let Some(tab) = this.tabs.get_mut(id) {
+                tab.data.gone = false;
+            }
             if let DiskChange::Reloaded(new) = change {
-                replace(&tab.data.state.clone(), &new.to_string(), window, cx);
+                let state = this.tabs.get(id).map(|tab| tab.data.state.clone());
+                if let Some(state) = state {
+                    replace(&state, &new.to_string(), window, cx);
+                }
             }
             this.update_dirty(id, cx);
         });
@@ -667,7 +678,11 @@ impl EditorView {
                         return;
                     }
                     None if !moved => {
-                        this.docs.saved(&key, save.text);
+                        // Le fichier existe de nouveau, s'il avait été supprimé.
+                        if let Some(tab) = this.tabs.get_mut(id) {
+                            tab.data.gone = false;
+                        }
+                        this.docs.saved(&key, save.text, save.len);
                         this.update_dirty(id, cx);
                         cx.emit(EditorEvent::Saved { path });
                     }
@@ -700,10 +715,16 @@ impl EditorView {
         };
         tab.data.reveal = None;
         let path = tab.path.clone();
-        self.docs
-            .edited(&path.slash(), state.read(cx).text().clone());
+        let text = state.read(cx).text();
+        self.docs.edited(&path.slash(), text.clone(), text.len());
         self.update_dirty(id, cx);
         cx.emit(EditorEvent::Edited { path });
+    }
+
+    /// Le fichier de l'onglet n'existe plus sur le disque (supprimé ou renommé), alors qu'il a des
+    /// modifications : « Enregistrer » le recrée.
+    pub fn is_gone(&self, path: &Path) -> bool {
+        self.tabs.find(path).is_some_and(|tab| tab.data.gone)
     }
 
     /// Recalcule « modifié » pour un onglet, et tient à jour la liste que la fermeture du projet
@@ -951,6 +972,12 @@ impl EditorView {
             if let Some(stale) = self.tabs.find(&to).map(|tab| tab.id)
                 && stale != id
             {
+                if self.tabs.get(stale).is_some_and(|tab| tab.data.dirty) {
+                    // Ses modifications ne se perdent pas : il garde ce nom. Le tampon renommé
+                    // reste à son ancien chemin, marqué supprimé.
+                    self.mark_gone(id, cx);
+                    continue;
+                }
                 self.drop_tab(stale, window, cx);
             }
             self.docs.renamed(&from.slash(), &to.slash());
@@ -1013,6 +1040,7 @@ impl EditorView {
         file.reveal = Some(selection);
         if let Some(tab) = self.tabs.get_mut(id) {
             file.dirty = tab.data.dirty;
+            file.gone = tab.data.gone;
             file.ticket = tab.data.ticket;
             file.writing = tab.data.writing;
             file.write_again = tab.data.write_again;
@@ -1023,11 +1051,25 @@ impl EditorView {
         self.show_strips(&path.slash(), cx);
     }
 
-    /// `path` (fichier ou dossier) a été supprimé : ses onglets se ferment, sans rien demander.
+    /// `path` (fichier ou dossier) a été supprimé. Un onglet sans modification se ferme. Un onglet
+    /// modifié reste ouvert, marqué « supprimé sur le disque » : ses modifications ne se perdent
+    /// pas sans que l'utilisateur le décide (« Enregistrer » le recrée, « Fermer » demande
+    /// confirmation).
     pub fn removed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         for id in self.tabs.under(path) {
-            self.drop_tab(id, window, cx);
+            if self.tabs.get(id).is_some_and(|tab| tab.data.dirty) {
+                self.mark_gone(id, cx);
+            } else {
+                self.drop_tab(id, window, cx);
+            }
         }
+    }
+
+    fn mark_gone(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.data.gone = true;
+        }
+        cx.notify();
     }
 }
 

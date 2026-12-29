@@ -12,7 +12,10 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use gpui_component::input::{Editor, EditorState, InputEvent, Rope};
 
-use super::file::{self, Format};
+use ideuh_core::documents::Format;
+use ideuh_core::fs::{self as core_fs, FileContent};
+
+use super::file;
 use crate::ui::i18n::{t, t_with};
 
 const KEY_CONTEXT: &str = "IdeuhEditor";
@@ -85,7 +88,15 @@ impl ProtoView {
 
     /// Remplace le contenu de l'éditeur par celui du fichier. L'historique repart de zéro.
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match file::load(path) {
+        let loaded = match core_fs::read_editable(path) {
+            Ok(FileContent::Text { content }) => Ok(Format::decode(&content)),
+            Ok(FileContent::Binary) => Err("fichier binaire".to_string()),
+            Ok(FileContent::TooLarge { size }) => {
+                Err(format!("fichier trop volumineux ({size} octets)"))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match loaded {
             Ok((text, format)) => {
                 let saved = self.state.update(cx, |state, cx| {
                     state.set_highlighter(file::language(path), cx);
@@ -101,7 +112,7 @@ impl ProtoView {
                 self.error = None;
             }
             Err(error) => {
-                self.error = Some(format!("{} : {error:#}", path.display()).into());
+                self.error = Some(format!("{} : {error}", path.display()).into());
             }
         }
         self.pending = None;
@@ -125,7 +136,8 @@ impl ProtoView {
             return;
         };
         let text = self.state.read(cx).text().clone();
-        match file::save(&document.path, &text.to_string(), document.format) {
+        let content = document.format.encode(&text.to_string());
+        match core_fs::write_text_atomic(&document.path, &content) {
             Ok(()) => {
                 document.saved = text;
                 self.modified = false;
@@ -159,7 +171,11 @@ impl ProtoView {
                 "native.editor.position",
                 &[("line", &line), ("column", &column)]
             ),
-            if document.format.crlf { "CRLF" } else { "LF" },
+            if document.format.is_crlf() {
+                "CRLF"
+            } else {
+                "LF"
+            },
         )
     }
 
