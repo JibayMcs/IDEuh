@@ -132,6 +132,54 @@ pub fn run_actions(n: ActionNode, session: bool) -> Vec<NodeActionId> {
     out
 }
 
+/// L'action fait encore partie de celles que propose l'état du nœud : à vérifier juste avant de la
+/// lancer, l'état a pu changer depuis le dessin du bouton ou pendant une confirmation.
+pub fn allowed(n: ActionNode, run: bool, action: NodeActionId) -> bool {
+    decision_actions(n, run).contains(&action) || run_actions(n, n.task).contains(&action)
+}
+
+/// Décisions d'un nœud, rangées pour l'affichage : les mêmes que [`decision_actions`], ni plus ni
+/// moins.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Arranged {
+    /// Les changements se regardent avant de décider.
+    pub changes: bool,
+    /// Ce qui fait avancer le graphe, mis en évidence.
+    pub main: Option<NodeActionId>,
+    pub others: Vec<NodeActionId>,
+    /// Refus et actions exceptionnelles, à l'écart dans un menu.
+    pub rare: Vec<NodeActionId>,
+}
+
+pub fn arrange(n: ActionNode, run: bool) -> Arranged {
+    use NodeActionId as A;
+    let mut actions = decision_actions(n, run);
+    let mut take = |wanted: A| {
+        let at = actions.iter().position(|action| *action == wanted)?;
+        Some(actions.remove(at))
+    };
+    let changes = take(A::SeeChanges).is_some();
+    // Une montée proposée s'accepte en relançant.
+    let climb = if n.climb_pending {
+        take(A::Retry)
+    } else {
+        None
+    };
+    let main = climb.or_else(|| {
+        [A::Approve, A::Done, A::Instruct, A::Fix, A::Retry]
+            .into_iter()
+            .find_map(take)
+    });
+    let usual = |action: &A| matches!(action, A::Fix | A::Instruct | A::Retry | A::CancelClimb);
+    let (others, rare) = actions.into_iter().partition(usual);
+    Arranged {
+        changes,
+        main,
+        others,
+        rare,
+    }
+}
+
 /// Ce que devient un message écrit à un nœud.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TalkMode {
@@ -338,6 +386,113 @@ mod tests {
     fn waiting_node_is_only_skipped() {
         assert_eq!(run_actions(n(Agent, Pending, false), false), [A::Skip]);
         assert_eq!(run_actions(n(Check, Ready, false), false), [A::Skip]);
+    }
+
+    /// Rien n'est ajouté ni perdu par la mise en page, quel que soit le nœud.
+    #[test]
+    fn the_layout_neither_adds_nor_drops_an_action() {
+        use NodeState::{Escalated, Integrating, Queued, Repairing, Reviewing, Skipped};
+        let states = [
+            Pending,
+            Ready,
+            Running,
+            Verifying,
+            Repairing,
+            Reviewing,
+            Queued,
+            Integrating,
+            Merged,
+            Failed,
+            Blocked,
+            Skipped,
+            Escalated,
+        ];
+        let kinds = [
+            Agent,
+            Approval,
+            Check,
+            Explore,
+            Human,
+            Review,
+            Shell,
+            Test,
+            NodeKind::Notify,
+        ];
+        for kind in kinds {
+            for state in states {
+                for bits in 0..8 {
+                    let node = ActionNode {
+                        climb_pending: bits & 1 != 0,
+                        ..n(kind, state, bits & 2 != 0)
+                    };
+                    let run = bits & 4 != 0;
+                    let mut expected = decision_actions(node, run);
+                    let Arranged {
+                        changes,
+                        main,
+                        others,
+                        rare,
+                    } = arrange(node, run);
+                    assert_eq!(main.is_some(), node.waiting(), "{node:?}");
+                    let mut shown: Vec<A> = changes.then_some(A::SeeChanges).into_iter().collect();
+                    shown.extend(main.into_iter().chain(others).chain(rare));
+                    let key = |action: &A| format!("{action:?}");
+                    shown.sort_by_key(key);
+                    expected.sort_by_key(key);
+                    assert_eq!(shown, expected, "{node:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_the_changes_then_its_answer() {
+        let shown = arrange(n(Approval, Blocked, false), true);
+        assert_eq!((shown.changes, shown.main), (true, Some(A::Approve)));
+        assert_eq!(shown.others, [A::Fix]);
+        assert_eq!(shown.rare, [A::Reject, A::Skip]);
+        // Sans run, il n'y a pas de changements à montrer.
+        assert!(!arrange(n(Approval, Blocked, false), false).changes);
+        // Refusée : elle ne se valide plus, elle se corrige.
+        let refused = arrange(n(Approval, Failed, false), true);
+        assert_eq!(refused.main, Some(A::Fix));
+        assert_eq!(refused.others, [A::Retry]);
+        // En attente de son tour : rien à décider.
+        assert_eq!(
+            arrange(n(Approval, Pending, false), true),
+            Arranged::default()
+        );
+    }
+
+    #[test]
+    fn the_main_action_follows_the_node() {
+        let main = |kind, state| arrange(n(kind, state, true), false).main;
+        assert_eq!(main(Agent, Blocked), Some(A::Instruct));
+        assert_eq!(main(Agent, Failed), Some(A::Retry));
+        assert_eq!(main(Check, Blocked), Some(A::Fix));
+        assert_eq!(main(Human, Blocked), Some(A::Done));
+        let climb = ActionNode {
+            climb_pending: true,
+            ..n(Agent, Blocked, false)
+        };
+        let climb = arrange(climb, false);
+        assert_eq!(climb.main, Some(A::Retry));
+        assert!(climb.others.contains(&A::CancelClimb));
+    }
+
+    #[test]
+    fn an_action_is_refused_once_the_state_has_changed() {
+        let blocked = n(Approval, Blocked, false);
+        assert!(allowed(blocked, true, A::Approve) && allowed(blocked, true, A::Reject));
+        for state in [Merged, Pending, Failed] {
+            assert!(!allowed(n(Approval, state, false), true, A::Approve));
+        }
+        // Run clos entre-temps : plus de changements à montrer.
+        assert!(!allowed(blocked, false, A::SeeChanges));
+        // L'agent s'est arrêté pendant la question.
+        assert!(allowed(n(Agent, Running, true), false, A::Stop));
+        assert!(!allowed(n(Agent, Blocked, true), false, A::Stop));
+        assert!(!allowed(n(Agent, Verifying, true), false, A::Stop));
     }
 
     #[test]
