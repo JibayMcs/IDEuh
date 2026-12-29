@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    SharedString, Subscription, Task, Window, px,
+    SharedString, Subscription, Task, WeakEntity, Window, px,
 };
 use gpui_component::WindowExt;
 use gpui_component::input::{
@@ -35,6 +35,7 @@ use super::providers::{self, SharedPath};
 use super::tabs::{Side, Tabs, renamed};
 use super::{languages, large, lines, syntax, text};
 use crate::app::{self, Workspace};
+use crate::ui::git::changes::ChangesView;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::lsp::LspProject;
 use crate::ui::markdown::{self, ModeState};
@@ -243,6 +244,8 @@ pub struct EditorView {
     pub(super) restored: bool,
     pub(super) saved: EditorTabs,
     pub(super) saving: Option<Task<()>>,
+    /// Panneau des modifications, qui sait lesquelles ont un diff à montrer.
+    changes: Option<WeakEntity<ChangesView>>,
     _subscriptions: [Subscription; 6],
 }
 
@@ -318,6 +321,7 @@ impl EditorView {
             restored: false,
             saved: EditorTabs::default(),
             saving: None,
+            changes: None,
             _subscriptions: subscriptions,
         };
         this.restore(window, cx);
@@ -369,6 +373,26 @@ impl EditorView {
     /// Éditeur du fichier affiché, une fois son texte lu.
     pub fn active_state(&self) -> Option<&Entity<EditorState>> {
         self.state(self.path()?)
+    }
+
+    pub fn set_changes(&mut self, changes: WeakEntity<ChangesView>) {
+        self.changes = Some(changes);
+    }
+
+    /// Le fichier a des modifications à montrer par [`Self::show_diff`].
+    pub fn has_diff(&self, path: &Path, cx: &App) -> bool {
+        let changes = self.changes.as_ref().and_then(WeakEntity::upgrade);
+        changes.is_some_and(|changes| {
+            let git = changes.read(cx).git().read(cx);
+            git.change(&path.slash()).is_some()
+        })
+    }
+
+    /// Ouvre le diff du fichier avec HEAD, s'il est modifié.
+    pub fn show_diff(&self, path: &Path, cx: &mut App) {
+        if let Some(changes) = &self.changes {
+            let _ = changes.update(cx, |changes, cx| changes.show_diff(&path.slash(), cx));
+        }
     }
 
     // -----------------------------------------------------------------------

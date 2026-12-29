@@ -66,6 +66,22 @@ pub struct PreviewRefactor(pub Plan);
 
 impl EventEmitter<PreviewRefactor> for Workspace {}
 
+/// Fichier ou dossier à renommer ou à déplacer. Les serveurs de langage donnent d'abord les
+/// éditions qui suivent (imports, modules), montrées en aperçu s'il y en a.
+#[derive(Debug, Clone)]
+pub struct MovePath {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+impl EventEmitter<MovePath> for Workspace {}
+
+/// Fichiers et dossiers qui viennent de changer de nom ou de place : l'ancien chemin, le nouveau.
+#[derive(Debug, Clone)]
+pub struct Renamed(pub Vec<(PathBuf, PathBuf)>);
+
+impl EventEmitter<Renamed> for Workspace {}
+
 /// Texte de chaque fichier édité au moment de l'aperçu : s'il change, les positions du plan ne
 /// valent plus rien.
 type Texts = BTreeMap<PathBuf, Option<String>>;
@@ -127,8 +143,8 @@ enum Phase {
     Closed,
     /// Nouveau nom demandé.
     Naming(Naming),
-    /// Recherche des occurrences ou lecture des fichiers.
-    Loading,
+    /// Recherche des occurrences ou lecture des fichiers, sous le titre donné.
+    Loading(SharedString),
     Preview(Box<Preview>),
 }
 
@@ -143,7 +159,9 @@ pub struct RefactorView {
     /// Serveur qui attend de savoir si l'aperçu affiché a été appliqué. Oublié, c'est un refus.
     answer: Option<Reply>,
     focus: FocusHandle,
-    _events: [Subscription; 2],
+    /// À qui rendre le focus à la fermeture ; à défaut, à l'éditeur.
+    previous: Option<FocusHandle>,
+    _events: [Subscription; 3],
 }
 
 impl RefactorView {
@@ -162,6 +180,13 @@ impl RefactorView {
                     this.preview(event.0.clone(), false, window, cx);
                 },
             ),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, event: &MovePath, window, cx| {
+                    this.move_path(event.from.clone(), event.to.clone(), window, cx);
+                },
+            ),
             cx.subscribe_in(&lsp, window, |this, _, event: &LspUpdate, window, cx| {
                 if let LspUpdate::Apply(request) = event {
                     this.apply_edit(request, window, cx);
@@ -176,6 +201,7 @@ impl RefactorView {
             ticket: 0,
             answer: None,
             focus: cx.focus_handle(),
+            previous: None,
             _events: events,
         }
     }
@@ -208,7 +234,9 @@ impl RefactorView {
         self.ticket += 1;
         self.answer = None;
         self.phase = Phase::Closed;
-        self.editor.focus_handle(cx).focus(window, cx);
+        let previous = self.previous.take();
+        let focus = previous.unwrap_or_else(|| self.editor.focus_handle(cx));
+        focus.focus(window, cx);
         cx.notify();
     }
 
@@ -337,7 +365,7 @@ impl RefactorView {
             };
             rename.plan(&root)
         });
-        self.phase = Phase::Loading;
+        self.phase = Phase::Loading(t("refactor.renameAction"));
         self.ticket += 1;
         let ticket = self.ticket;
         self.focus.focus(window, cx);
@@ -377,7 +405,7 @@ impl RefactorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.phase = Phase::Loading;
+        self.phase = Phase::Loading(t("refactor.renameAction"));
         self.ticket += 1;
         let ticket = self.ticket;
         self.focus.focus(window, cx);
@@ -409,6 +437,84 @@ impl RefactorView {
             });
         })
         .detach();
+    }
+
+    /// Renomme ou déplace un fichier ou un dossier, avec les éditions que proposent les serveurs de
+    /// langage. Sans édition, c'est fait aussitôt ; sinon, l'aperçu décide.
+    pub fn move_path(
+        &mut self,
+        from: PathBuf,
+        to: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to || self.is_open() || self.refuse_busy(window, cx) {
+            return;
+        }
+        if self.editor.read(cx).unsaved_under(&from) > 0 {
+            let refused = Notification::warning(t("files.saveBeforeRename"));
+            return window.push_notification(refused, cx);
+        }
+        let (old, new) = (self.relative(&from, cx), self.relative(&to, cx));
+        let title = t_with("refactor.moveTitle", &[("from", &old), ("to", &new)]);
+        let mut clients = self.editor.read(cx).lsp().read(cx).clients();
+        clients.retain(|client| client.supports("workspace"));
+        if clients.is_empty() {
+            let plan = Plan::move_path(title, [], &from, &to);
+            return self.apply_now(plan, None, window, cx);
+        }
+        self.previous = window.focused(cx);
+        self.phase = Phase::Loading(title.clone());
+        self.ticket += 1;
+        let ticket = self.ticket;
+        self.focus.focus(window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            // Tous les serveurs à la fois.
+            let ask = |client: LanguageClient| {
+                let renames = [(from.clone(), to.clone())];
+                executor::spawn(async move { client.will_rename_files(&renames).await })
+            };
+            let asked: Vec<_> = clients.into_iter().map(ask).collect();
+            let mut edits = Vec::new();
+            let mut failed = None;
+            for answer in asked {
+                match answer.await {
+                    Ok(Ok(edit)) => edits.push(edit),
+                    Ok(Err(error)) => failed = Some(error.to_string()),
+                    Err(error) => failed = Some(error.to_string()),
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ticket != ticket {
+                    return;
+                }
+                if let Some(error) = failed {
+                    let values = [("error", error.as_str())];
+                    let message = t_with("native.refactor.importsNotUpdated", &values);
+                    window.push_notification(Notification::warning(message), cx);
+                }
+                let plan = Plan::move_path(title, edits, &from, &to);
+                if let [FileEdit::Rename { .. }] = plan.steps.as_slice() {
+                    this.close(window, cx);
+                    this.apply_now(plan, None, window, cx);
+                } else {
+                    this.preview(plan, false, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Des fichiers ont changé de place : les serveurs de langage et l'explorateur suivent.
+    fn announce(&self, renames: Vec<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+        if renames.is_empty() {
+            return;
+        }
+        for client in self.editor.read(cx).lsp().read(cx).clients() {
+            client.did_rename_files(&renames);
+        }
+        self.workspace.update(cx, |_, cx| cx.emit(Renamed(renames)));
     }
 
     /// Édition demandée par un serveur (correctif, commande).
@@ -498,8 +604,9 @@ impl RefactorView {
             move |buffers| refactor::apply(&core, &plan, buffers).map_err(|e| e.to_string()),
             move |this, result, window, cx| {
                 answer(result.is_ok());
-                if let Err(message) = result {
-                    this.fail(message, window, cx);
+                match result {
+                    Ok(applied) => this.announce(applied.renames, cx),
+                    Err(message) => this.fail(message, window, cx),
                 }
             },
             window,
@@ -531,6 +638,7 @@ impl RefactorView {
                 Some((path, Some(text)))
             })
             .collect();
+        let title = plan.title.clone().into();
         let reading = executor::spawn_blocking(move || {
             let mut texts = open;
             let lines = plan.previews(|path| {
@@ -541,7 +649,7 @@ impl RefactorView {
             });
             (plan, lines, texts)
         });
-        self.phase = Phase::Loading;
+        self.phase = Phase::Loading(title);
         self.ticket += 1;
         let ticket = self.ticket;
         self.focus.focus(window, cx);
@@ -647,6 +755,7 @@ impl RefactorView {
                 if let Some(answer) = self.answer.take() {
                     answer.send(true);
                 }
+                self.announce(applied.renames, cx);
                 self.close(window, cx);
                 let message = t_with("refactor.applied", &[("title", &applied.title)]);
                 let notice = Notification::success(message).action(|_, _, _| {
@@ -673,6 +782,7 @@ impl RefactorView {
             move |buffers| refactor::undo(&core, buffers).map_err(|e| e.to_string()),
             |this, undone, window, cx| match undone {
                 Ok(Some(undone)) => {
+                    this.announce(undone.renames, cx);
                     let message = t_with("refactor.undone", &[("title", &undone.title)]);
                     this.notify(message, window, cx);
                 }
@@ -806,9 +916,9 @@ impl RefactorView {
                 .child(header(t("refactor.renameAction")))
                 .child(Input::new(&naming.input))
                 .child(div().text_color(muted).child(t("refactor.renameHint"))),
-            Phase::Loading => dialog
+            Phase::Loading(title) => dialog
                 .w(px(420.))
-                .child(header(t("refactor.renameAction")))
+                .child(header(title.clone()))
                 .child(div().text_color(muted).child(t("symbols.hint.searching"))),
             Phase::Preview(preview) => {
                 let selected = preview.checked.len() as i64;

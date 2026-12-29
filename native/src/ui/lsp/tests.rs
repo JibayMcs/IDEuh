@@ -17,6 +17,7 @@ use ideuh_core::lsp_client::client::{Launched, Launcher};
 use ideuh_core::lsp_client::jsonrpc::{BoxFuture, Transport};
 use ideuh_core::lsp_client::manager::Backend;
 use ideuh_core::lsp_client::uri::path_to_uri;
+use ideuh_core::platform::Slash;
 use ideuh_core::refactor::Plan;
 use ideuh_core::settings::{Analysis, AnalysisMode, LspLanguage};
 use ideuh_core::toolchain::LANGUAGES;
@@ -165,6 +166,7 @@ impl Transport for FakeServer {
                     "documentFormattingProvider": true,
                     "codeActionProvider": true,
                     "renameProvider": { "prepareProvider": true },
+                    "workspace": { "fileOperations": { "willRename": {}, "didRename": {} } },
                 } }),
                 method => replies.get(method).cloned().unwrap_or_default(),
             };
@@ -751,6 +753,61 @@ fn long_task<T: 'static>(cx: &mut VisualTestContext, task: Task<T>) -> T {
         .detach();
     });
     long(cx, "réponse", |_| slot.take())
+}
+
+/// Renommer un fichier demande aux serveurs les imports à suivre : montrés avant, faits avec le
+/// déplacement, et rien ne bouge si l'aperçu est refermé.
+#[gpui::test]
+fn renaming_a_file_updates_its_imports(cx: &mut TestAppContext) {
+    let server = FakeServer::install(cx);
+    let files = [("main.rs", "mod vieux;\n"), ("vieux.rs", "// a\n")];
+    let (bench, cx) = Bench::open(&files, "main.rs", cx);
+    let (main, old, new) = (
+        bench.at("main.rs"),
+        bench.at("vieux.rs"),
+        bench.at("neuf.rs"),
+    );
+    let mut edit = json!({ "changes": {} });
+    edit["changes"][path_to_uri(&main)] = json!([{ "range": range(0, 4, 9), "newText": "neuf" }]);
+    server.reply("workspace/willRenameFiles", edit);
+    let view = &bench.project.view;
+    let (explorer, refactor) = view.read_with(cx, |view, _| {
+        (view.explorer().clone(), view.refactor().clone())
+    });
+    let rename = |cx: &mut VisualTestContext| {
+        explorer.update(cx, |tree, cx| {
+            tree.rename(old.slash(), "neuf.rs".into(), cx)
+        });
+        wait(cx, "aperçu", |cx| {
+            refactor.read_with(cx, |view, _| view.plan().map(|_| ()))
+        });
+    };
+
+    rename(cx);
+    let asked = &server.received("workspace/willRenameFiles")[0]["files"][0];
+    assert_eq!(asked["oldUri"], path_to_uri(&old));
+    assert_eq!(asked["newUri"], path_to_uri(&new));
+    cx.simulate_keystrokes("escape");
+    assert!(!refactor.read_with(cx, |view, _| view.is_open()));
+    assert!(old.is_file() && !new.exists());
+    assert_eq!(bench.text("main.rs", cx), "mod vieux;\n");
+    assert!(server.received("workspace/didRenameFiles").is_empty());
+
+    rename(cx);
+    refactor.update_in(cx, |view, window, cx| view.apply(window, cx));
+    bench.wait_text("main.rs", "mod neuf;\n", cx);
+    wait(cx, "serveur prévenu", |_| {
+        server.received("workspace/didRenameFiles").pop()
+    });
+    assert!(new.is_file() && !old.exists());
+
+    // Annuler remet le fichier à sa place, et le serveur le sait.
+    refactor.update_in(cx, |view, window, cx| view.undo(window, cx));
+    bench.wait_text("main.rs", "mod vieux;\n", cx);
+    wait(cx, "retour annoncé", |_| {
+        (server.received("workspace/didRenameFiles").len() == 2).then_some(())
+    });
+    assert!(old.is_file() && !new.exists());
 }
 
 /// Les compteurs sont tenus à jour sans relire les diagnostics, et la version ne change qu'avec

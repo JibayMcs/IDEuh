@@ -19,7 +19,7 @@ use super::home::HomeView;
 use super::i18n::t_with;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
-use super::tabs::tab_bar;
+use super::tabs::{ProjectIcons, tab_bar};
 use super::workspace::WorkspaceView;
 use crate::app::{AppState, AutoAccepted, CommandFailed, Status, host};
 use crate::theme;
@@ -27,6 +27,7 @@ use crate::theme;
 pub struct MainWindow {
     state: Entity<AppState>,
     home: Entity<HomeView>,
+    icons: Entity<ProjectIcons>,
     /// L'accueil était à l'écran au dernier dessin.
     home_shown: bool,
     /// Une vue par onglet de projet : elle garde son état quand un autre onglet est affiché.
@@ -105,6 +106,8 @@ impl MainWindow {
         focus.focus(window, cx);
         let tools = cx.new(|cx| Tools::new(state.clone(), focus.clone(), window, cx));
         cx.observe(&tools, |_, _, cx| cx.notify()).detach();
+        let icons = ProjectIcons::new(&state, cx);
+        cx.observe(&icons, |_, _, cx| cx.notify()).detach();
         let appearance = state.read(cx).core().settings.get().appearance;
         theme::apply(&appearance, window.appearance(), cx);
         Self {
@@ -112,6 +115,7 @@ impl MainWindow {
             ask: cx.new(|cx| AskView::new(state.clone(), cx)),
             home: cx.new(|cx| HomeView::new(state.clone(), window, cx)),
             home_shown: false,
+            icons,
             tools,
             state,
             projects: HashMap::new(),
@@ -123,6 +127,11 @@ impl MainWindow {
     #[cfg(test)]
     pub fn tools(&self) -> Entity<Tools> {
         self.tools.clone()
+    }
+
+    #[cfg(test)]
+    pub fn icons(&self) -> Entity<ProjectIcons> {
+        self.icons.clone()
     }
 
     #[cfg(test)]
@@ -205,7 +214,7 @@ impl Render for MainWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(tab_bar(&self.state, cx))
+            .child(tab_bar(&self.state, &self.icons, cx))
             .child(
                 div()
                     .flex_1()

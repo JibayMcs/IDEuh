@@ -3284,6 +3284,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "chrono",
+ "clipboard-win",
  "dirs 7.0.0",
  "dunce",
  "flate2",
@@ -3330,6 +3331,8 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "wl-clipboard-rs",
+ "x11rb",
  "zip",
 ]
 

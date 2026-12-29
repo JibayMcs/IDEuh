@@ -16,6 +16,7 @@ use ideuh_core::lease::Holder;
 
 use super::conversations::ConversationsView;
 use super::debug::{DebugView, StatusChanged};
+use super::explorer::ExplorerView;
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
@@ -28,6 +29,7 @@ use crate::editor::EditorView;
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     dock: Entity<DockArea>,
+    explorer: Entity<ExplorerView>,
     editor: Entity<EditorView>,
     center: Entity<CenterTabs>,
     tasks: Entity<TasksView>,
@@ -43,6 +45,7 @@ impl WorkspaceView {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         let panels::Views {
             dock,
+            explorer,
             editor,
             center,
             tasks,
@@ -60,6 +63,7 @@ impl WorkspaceView {
             refactor,
             workspace,
             dock,
+            explorer,
             editor,
             center,
             tasks,
@@ -75,6 +79,10 @@ impl WorkspaceView {
 
     pub fn dock(&self) -> &Entity<DockArea> {
         &self.dock
+    }
+
+    pub fn explorer(&self) -> &Entity<ExplorerView> {
+        &self.explorer
     }
 
     pub fn editor(&self) -> &Entity<EditorView> {

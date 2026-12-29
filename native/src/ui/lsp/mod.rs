@@ -356,6 +356,13 @@ impl LspProject {
         self.servers.as_ref()?.client_for(path)
     }
 
+    /// Clients de tous les langages qui tournent.
+    pub fn clients(&self) -> Vec<LanguageClient> {
+        self.servers
+            .as_ref()
+            .map_or_else(Vec::new, LanguageServers::clients)
+    }
+
     // -----------------------------------------------------------------------
     // Annonces des serveurs
     // -----------------------------------------------------------------------

@@ -8,7 +8,7 @@ use gpui::{AppContext, ClipboardItem, Context, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 use ideuh_core::core::executor;
-use ideuh_core::git::{ChangeKind, git_ignore_path};
+use ideuh_core::git::{ChangeKind, Ignored, git_ignore_path};
 use ideuh_core::git_cli::{
     Hunk, git_commit, git_fetch, git_generate_cancel, git_generate_message, git_last_message,
     git_pull, git_push, git_revert_hunk, git_rollback,
@@ -26,6 +26,19 @@ use crate::ui::i18n::{lang, t, t_with};
 
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Ce qui a été ignoré, et où ; un fichier déjà suivi ne l'est pas vraiment.
+pub fn ignored_notice(ignored: &Ignored) -> Notification {
+    let values = [
+        ("pattern", ignored.pattern.as_str()),
+        ("file", name_of(&ignored.file)),
+    ];
+    if ignored.tracked {
+        Notification::warning(t_with("files.ignoredTracked", &values))
+    } else {
+        Notification::success(t_with("files.ignored", &values))
+    }
 }
 
 impl ChangesView {
@@ -325,7 +338,8 @@ impl ChangesView {
         }
     }
 
-    pub(super) fn show_diff(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// Diff d'un fichier modifié avec HEAD ; rien pour un autre.
+    pub fn show_diff(&mut self, path: &str, cx: &mut Context<Self>) {
         let git = self.git.read(cx);
         let (Some(change), Some(dir)) = (git.change(path), git.dir()) else {
             return;
@@ -446,17 +460,7 @@ impl ChangesView {
             let result = flatten(work.await);
             let _ = this.update_in(cx, |this, window, cx| {
                 let note = match result {
-                    Ok(ignored) => {
-                        let values = [
-                            ("pattern", ignored.pattern.as_str()),
-                            ("file", name_of(&ignored.file)),
-                        ];
-                        if ignored.tracked {
-                            Notification::warning(t_with("files.ignoredTracked", &values))
-                        } else {
-                            Notification::success(t_with("files.ignored", &values))
-                        }
-                    }
+                    Ok(ignored) => ignored_notice(&ignored),
                     Err(error) => Notification::error(error),
                 };
                 window.push_notification(note, cx);

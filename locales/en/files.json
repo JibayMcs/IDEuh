@@ -14,6 +14,7 @@
     "newFolder": "New Folder",
     "mention": "Mention in Claude",
     "rename": "Rename…",
+    "cut": "Cut",
     "copy": "Copy",
     "paste": "Paste",
     "copyImage": "Copy Image",
@@ -29,6 +30,8 @@
   "pasted_other": "{count} items pasted",
   "copiedFiles_one": "{count} item copied",
   "copiedFiles_other": "{count} items copied",
+  "cutFiles_one": "{count} item cut",
+  "cutFiles_other": "{count} items cut",
   "imageCopied": "Image copied",
   "ignored": "“{pattern}” added to {file}",
   "ignoredTracked": "“{pattern}” added to {file}, but Git already tracks it: remove it from the index (git rm --cached) for it to be really ignored"
