@@ -93,6 +93,9 @@ pub static COMMANDS: &[Command] = commands![
     "view.claude", "prefs.keys.cmd.view.claude", View, ToggleClaude, true, ["Alt+2"];
     "view.terminal", "prefs.keys.cmd.view.terminal", View, ToggleTerminal, true, ["Alt+3", "Alt+F12"];
     "claude.new", "prefs.keys.cmd.claude.new", Claude, NewConversation, true, ["Ctrl+Shift+N"];
+    // Écoutée par l'éditeur, sur un texte affiché. La version Tauri la laisse à Monaco.
+    "editor.sendToClaude", "editor.sendToClaude", Claude, SendToClaude, false, ["Ctrl+Alt+K"];
+    "claude.sendActiveFile", "palette.cmd.sendActiveFile", Claude, SendActiveFile, false, [];
     "app.preferences", "prefs.keys.cmd.app.preferences", View, OpenSettings, true, ["Ctrl+,"];
     "file.quickOpen", "prefs.keys.cmd.file.quickOpen", File, QuickOpen, true, ["Ctrl+P"];
     "symbol.search", "prefs.keys.cmd.symbol.search", File, SearchSymbols, false, ["Ctrl+T"];

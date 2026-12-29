@@ -27,6 +27,8 @@ actions!(
         NewTerminal,
         SearchTerminal,
         NewConversation,
+        SendToClaude,
+        SendActiveFile,
         OpenSettings,
         CloseSettings,
         Quit,

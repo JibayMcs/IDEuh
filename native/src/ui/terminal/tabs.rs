@@ -1,14 +1,16 @@
 //! Barre des onglets du volet : activer, fermer (croix ou clic du milieu), renommer (double clic),
 //! réordonner par glisser-déposer, menu du clic droit.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, WeakEntity,
-    Window, div, px,
+    App, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 
 use super::TerminalsPanel;
@@ -26,7 +28,14 @@ impl TerminalsPanel {
             let renaming = self.renaming.as_ref().filter(|r| r.tab == tab.id);
             let icon = tab.session.is_some().then(|| {
                 let icon = Icon::new(IconName::GitFork).xsmall();
-                div().pl_2().child(icon.text_color(muted))
+                let bypass = tab
+                    .bypass
+                    .then(|| bypass_icon(("bypass", index).into(), cx));
+                h_flex()
+                    .pl_2()
+                    .gap_1()
+                    .child(icon.text_color(muted))
+                    .children(bypass)
             });
             let item = match renaming {
                 Some(renaming) => Tab::new().child(
@@ -104,8 +113,12 @@ impl TerminalsPanel {
                 let _ = moved.update(cx, |this, cx| this.reorder(from, to, cx));
             })
             .context_menu(move |index, popup, _, cx| {
-                let count = menu.upgrade().map_or(0, |this| this.read(cx).tabs.len());
-                tab_menu(popup, &menu, index, count)
+                let Some(this) = menu.upgrade() else {
+                    return popup;
+                };
+                let tabs = &this.read(cx).tabs;
+                let session = tabs.get(index).and_then(|tab| tab.session.clone());
+                tab_menu(popup, &menu, index, tabs.len(), session)
             })
             .suffix(
                 h_flex()
@@ -135,11 +148,25 @@ impl TerminalsPanel {
     }
 }
 
+/// Une session lancée sans demande de permissions se signale partout où elle est montrée.
+pub(in crate::ui) fn bypass_icon(id: ElementId, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(id)
+        .flex_none()
+        .tooltip(|window, cx| Tooltip::new(t("claude.tabs.bypassTitle")).build(window, cx))
+        .child(
+            Icon::new(IconName::Zap)
+                .xsmall()
+                .text_color(cx.theme().warning),
+        )
+}
+
 fn tab_menu(
     menu: PopupMenu,
     panel: &WeakEntity<TerminalsPanel>,
     index: usize,
     count: usize,
+    session: Option<String>,
 ) -> PopupMenu {
     type Act = fn(&mut TerminalsPanel, usize, &mut Window, &mut Context<TerminalsPanel>);
     let item = |label: &str, act: Act| {
@@ -148,7 +175,13 @@ fn tab_menu(
             let _ = panel.update(cx, |this, cx| act(this, index, window, cx));
         })
     };
+    let copy = session.map(|id| {
+        PopupMenuItem::new(t("menu.claude.copyId")).on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+        })
+    });
     menu.item(item("common.actions.rename", TerminalsPanel::start_rename))
+        .when_some(copy, |menu, copy| menu.item(copy))
         .separator()
         .item(item("menu.tabs.close", TerminalsPanel::close_tab))
         .item(item("menu.tabs.closeOthers", TerminalsPanel::close_others).disabled(count < 2))

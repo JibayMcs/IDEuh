@@ -22,9 +22,13 @@ use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{local_store, tabs};
 
 use super::ChangesView;
+use super::filter::Kept;
+use crate::app::terminals::SessionShown;
 use crate::app::{self, AppState, Status};
 use crate::editor::EditorView;
 use crate::ui;
+use crate::ui::conversations::ConversationsView;
+use crate::ui::conversations::mention::Mention;
 use crate::ui::git::GitProject;
 use crate::ui::git::branches::BranchButton;
 use crate::ui::git::conflicts::tests::stopped_merge;
@@ -439,7 +443,7 @@ fn no_commit_during_an_operation(cx: &mut TestAppContext) {
 
     // En conflit : décoché, sans que le brouillon enregistré ne le retienne.
     assert!(!view.read_with(cx, |v, _| v.is_checked(&a)));
-    assert_eq!(view.update(cx, |v, cx| v.checked_count(cx)), 0);
+    assert_eq!(view.update(cx, |v, cx| v.checked_count(cx)), (0, 0));
     wait(cx, "brouillon enregistré", |_| {
         let saved = Draft::load(&opened.core, &root.slash()).unwrap();
         saved.message == "fusion" && saved.is_checked(&a)
@@ -752,4 +756,108 @@ fn each_repository_has_its_state_and_its_draft(cx: &mut TestAppContext) {
     });
     select("api", cx);
     assert_eq!(opened.message(cx), "pour api");
+}
+
+/// Le filtre ne montre que les fichiers de la conversation active ; ce qu'il masque reste coché, et
+/// compté.
+#[gpui::test]
+fn the_filter_shows_the_files_of_the_conversation(cx: &mut TestAppContext) {
+    const ID: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        std::fs::write(root.join("a.txt"), lines(&[(2, "deux")])).unwrap();
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        let dir = root.join(".ideuh/conversations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = format!(
+            r#"{{"id":"{ID}","title":"Revue","createdAt":"2026-01-08T00:00:00Z","engine":"claude"}}"#
+        );
+        let index = format!(r#"{{"version":1,"sessions":[{session}]}}"#);
+        std::fs::write(dir.join("index.json"), index).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), ".ideuh\n").unwrap();
+    });
+    let view = opened.view.clone();
+    let workspace = view.read_with(cx, |v, _| v.workspace.clone());
+    let conversations = cx.update(|window, cx| {
+        let workspace = workspace.clone();
+        cx.new(|cx| ConversationsView::new(workspace, window, cx))
+    });
+    view.update(cx, |v, cx| v.set_conversations(&conversations, cx));
+    let shown = |cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| {
+            let changes = v.git.read(cx).changes();
+            let shown = v.shown(cx).into_iter();
+            shown
+                .map(|i| changes[i].rel_path.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(shown(cx), ["a.txt", "b.txt"]);
+
+    // Sans conversation active, rien n'est filtré ; le choix est retenu.
+    view.update(cx, |v, cx| v.toggle_filter(cx));
+    assert_eq!(shown(cx), ["a.txt", "b.txt"]);
+    wait(cx, "filtre enregistré", |_| {
+        local_store::changes_filter(&opened.core).unwrap() == Some(true)
+    });
+
+    workspace.update(cx, |_, cx| {
+        cx.emit(SessionShown {
+            session: ID.into(),
+            title: "Revue".into(),
+        })
+    });
+    // Son transcript n'existe pas : elle n'a rien modifié.
+    wait(cx, "fichiers lus", |cx| {
+        shown(cx).is_empty() && view.update(cx, |v, cx| matches!(v.kept(cx), Kept::Only(_)))
+    });
+    let title = view.update(cx, |v, cx| v.filter_title(cx));
+    assert_eq!(title.as_deref(), Some("Revue"));
+    conversations.update(cx, |v, cx| {
+        v.set_files(ID, &[&root.join("a.txt").slash()], cx)
+    });
+    assert_eq!(shown(cx), ["a.txt"]);
+    frame(cx);
+    assert_eq!(view.update(cx, |v, cx| v.checked_count(cx)), (1, 1));
+
+    // La case du haut ne touche que ce qui est affiché.
+    view.update(cx, |v, cx| v.toggle_all(cx));
+    assert_eq!(view.update(cx, |v, cx| v.checked_count(cx)), (0, 1));
+    view.update(cx, |v, cx| v.toggle_filter(cx));
+    assert_eq!(shown(cx), ["a.txt", "b.txt"]);
+    assert_eq!(view.update(cx, |v, cx| v.checked_count(cx)), (1, 0));
+}
+
+/// Ce que l'éditeur envoie à Claude : ses lignes sélectionnées, ou tout le fichier.
+#[gpui::test]
+fn the_editor_mentions_its_selection(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", repository);
+    let path = root.join("a.txt");
+    let editor = opened.editor(cx);
+    editor.update_in(cx, |e, window, cx| {
+        e.open_at(path.clone(), None, window, cx)
+    });
+    wait(cx, "fichier ouvert", |cx| {
+        editor.read_with(cx, |e, _| e.active_state().is_some())
+    });
+    let sent: Rc<RefCell<Vec<Mention>>> = Rc::default();
+    let workspace = opened.view.read_with(cx, |v, _| v.workspace.clone());
+    let _subscription = cx.update(|_, cx| {
+        let sent = sent.clone();
+        cx.subscribe(&workspace, move |_, mention: &Mention, _| {
+            sent.borrow_mut().push(mention.clone())
+        })
+    });
+    editor.update(cx, |e, cx| e.send_selection(cx));
+    let state = editor.read_with(cx, |e, _| e.active_state().cloned().unwrap());
+    // « 2 » à « 3 », jusqu'au début de la ligne suivante.
+    state.update(cx, |state, cx| state.set_selected_range(2..6, cx));
+    editor.update(cx, |e, cx| e.send_selection(cx));
+    editor.update(cx, |e, cx| e.send_file(cx));
+    let lines = Mention {
+        path: path.clone(),
+        lines: Some((2, 3)),
+    };
+    let file = || Mention::file(&path);
+    assert_eq!(sent.take(), [file(), lines, file()]);
 }
