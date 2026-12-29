@@ -59,7 +59,7 @@ fn clashes(map: &Keymap, command: &Command) -> Vec<SharedString> {
     COMMANDS
         .iter()
         .filter(|c| others.contains(&c.id))
-        .map(|c| t(c.title))
+        .map(Command::label)
         .collect()
 }
 
@@ -205,13 +205,9 @@ impl SettingsView {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(t(command.title))
-                    .children(
-                        problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
-                    ),
+                v_flex().flex_1().min_w_0().child(command.label()).children(
+                    problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
+                ),
             )
             .child(
                 h_flex()

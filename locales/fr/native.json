@@ -287,11 +287,14 @@
     "outlinePlaceholder": "Aller à un symbole du fichier…",
     "parsing": "Analyse du fichier…"
   },
+  "files": {
+    "unsavedCut": "Enregistrez d'abord « {path} » avant de coller : il est coupé et modifié."
+  },
   "refactor": {
-    "importsNotUpdated": "Fichier déplacé sans mettre à jour les imports : {{error}}",
+    "importsNotUpdated": "Fichier déplacé sans mettre à jour les imports : {error}",
     "stale": "Des fichiers ont changé depuis l’aperçu : rien n’a été modifié.",
     "busy": "Une refactorisation est déjà en cours.",
-    "changed": "« {{path}} » a changé pendant l'opération : elle est abandonnée."
+    "changed": "« {path} » a changé pendant l'opération : elle est abandonnée."
   },
   "lsp": {
     "format": "Formater le document",

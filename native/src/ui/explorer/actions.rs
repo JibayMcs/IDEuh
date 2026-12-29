@@ -11,27 +11,20 @@ use gpui_component::notification::Notification;
 use ideuh_core::core::{Confirm, executor};
 use ideuh_core::error::Result;
 use ideuh_core::git::git_ignore_path;
-use ideuh_core::platform::Slash;
+use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::refactor::plan::target_path;
 use ideuh_core::{clipboard, fs, guard};
 
 use super::tree::{Edit, can_move, file_name, is_under, parent};
 use super::{ExplorerView, IgnoreChanged};
+use crate::app;
 use crate::ui::conversations::mention::Mention;
 use crate::ui::git::changes::ignored_notice;
 use crate::ui::i18n::{t, t_count, t_with};
-use crate::ui::refactor::MovePath;
+use crate::ui::refactor::{MovePath, MovePaths};
 
 /// Images dont le contenu peut être copié.
 const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-
-/// Ce qu'un collage a fait, ou ce qui lui reste à faire.
-enum Pasted {
-    /// Élément coupé du projet, à déplacer.
-    Moved { from: String, to: PathBuf },
-    /// Éléments créés.
-    Placed(Vec<String>),
-}
 
 impl ExplorerView {
     /// Ouvre un fichier dans l'éditeur du projet, qui prend le focus.
@@ -170,9 +163,9 @@ impl ExplorerView {
     ) {
         for (old, new) in renames {
             let (old, new) = (old.slash(), new.slash());
-            if self.moving_cut.as_ref() == Some(&old) {
-                self.moving_cut = None;
-                executor::spawn(clipboard::cut_done(old.clone()));
+            if self.moving_cut.contains(&old) {
+                let moved = std::mem::take(&mut self.moving_cut);
+                executor::spawn(clipboard::cut_done(moved));
             }
             let Some(tree) = &mut self.tree else {
                 continue;
@@ -211,36 +204,77 @@ impl ExplorerView {
     }
 
     /// Colle dans `dir` les fichiers copiés ou coupés, ici ou dans le gestionnaire de fichiers, ou
-    /// l'image du presse-papiers. Un seul élément coupé du projet est déplacé comme par un
-    /// renommage : les fichiers ouverts et les imports suivent.
+    /// l'image du presse-papiers.
     pub fn paste(&mut self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
+        let work = executor::spawn(async move {
+            let cut = clipboard::cut_files().await?.unwrap_or_default();
+            // Aussi sous leur dossier réel : la coupe a pu passer par un lien.
+            let real = cut.iter().filter_map(|path| {
+                let path = Path::new(path);
+                let dir = path.parent()?.canonical().ok()?;
+                Some(dir.join(path.file_name()?).slash())
+            });
+            let real: Vec<String> = real.collect();
+            Ok((cut, real))
+        });
+        self.run(work, window, cx, move |this, (cut, real), window, cx| {
+            this.paste_cut(dir, cut, &real, window, cx)
+        });
+    }
+
+    /// Suite d'un collage, `cut` étant les éléments coupés (vide pour une copie ou une image).
+    /// Coupés du projet, ils sont déplacés comme par un renommage : les fichiers ouverts et les
+    /// imports suivent. Un fichier modifié et non enregistré, dans n'importe quel projet ouvert,
+    /// refuse la coupe.
+    pub(super) fn paste_cut(
+        &mut self,
+        dir: String,
+        cut: Vec<String>,
+        real: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.tree.as_ref().map(|tree| tree.root().to_string()) else {
             return;
         };
+        let moving: Vec<&String> = cut
+            .iter()
+            .filter(|path| parent(path) != dir.as_str())
+            .collect();
+        let state = app::state(cx).read(cx);
+        let mut unsaved = state.workspaces().flat_map(|w| w.read(cx).unsaved());
+        let held = unsaved.find(|file| {
+            let mut cut = moving.iter().copied().chain(real);
+            cut.any(|path| file.starts_with(path))
+        });
+        // Copié : la liste emprunte l'état, que la notification reprend.
+        let held = held.cloned();
+        drop(unsaved);
+        if let Some(file) = held {
+            let message = t_with("native.files.unsavedCut", &[("path", &file.slash())]);
+            return window.push_notification(Notification::warning(message), cx);
+        }
+        let inside =
+            |path: &&String| **path != root && is_under(path, &root) && can_move(path, &dir);
+        if !moving.is_empty() && moving.iter().all(inside) {
+            let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+            let mut taken = Vec::new();
+            for from in moving {
+                let name = Path::new(file_name(from));
+                let to = clipboard::free_name_beside(Path::new(&dir), name, &taken);
+                taken.push(to.clone());
+                moves.push((PathBuf::from(from), to));
+            }
+            self.moving_cut = cut;
+            self.workspace.update(cx, |_, cx| cx.emit(MovePaths(moves)));
+            return;
+        }
         let core = self.workspace.read(cx).core().clone();
         let at = dir.clone();
-        let work = executor::spawn(async move {
-            let cut = clipboard::single_cut().await?;
-            match cut.filter(|path| path != &root && is_under(path, &root) && can_move(path, &at)) {
-                Some(from) => {
-                    let to = clipboard::free_name(Path::new(&at), Path::new(file_name(&from)));
-                    Ok(Pasted::Moved { from, to })
-                }
-                None => clipboard::paste_into(&core, &at).await.map(Pasted::Placed),
-            }
+        let work = executor::spawn(async move { clipboard::paste_into(&core, &at).await });
+        self.run(work, window, cx, move |this, created, window, cx| {
+            this.pasted(&dir, &created, window, cx)
         });
-        self.run(
-            work,
-            window,
-            cx,
-            move |this, pasted, window, cx| match pasted {
-                Pasted::Moved { from, to } => {
-                    this.moving_cut = Some(from.clone());
-                    this.move_to(&from, to, cx);
-                }
-                Pasted::Placed(created) => this.pasted(&dir, &created, window, cx),
-            },
-        );
     }
 
     /// Des éléments sont arrivés dans `dir`.

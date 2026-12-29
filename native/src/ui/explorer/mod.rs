@@ -121,8 +121,8 @@ pub struct ExplorerView {
     follow_cursor: bool,
     /// Dossiers des dépôts Git du projet.
     repos: Vec<String>,
-    /// Fichier coupé puis collé, dont le déplacement n'est pas encore fait.
-    moving_cut: Option<String>,
+    /// Éléments coupés puis collés, dont le déplacement n'est pas encore fait.
+    moving_cut: Vec<String>,
     hover: Hover,
     /// Dossier survolé par un glisser, qui va se déplier.
     opening: Option<Task<()>>,
@@ -180,7 +180,7 @@ impl ExplorerView {
             reading_git: None,
             follow_cursor: false,
             repos: Vec::new(),
-            moving_cut: None,
+            moving_cut: Vec::new(),
             hover: Hover::default(),
             opening: None,
             _subscriptions: subscriptions,

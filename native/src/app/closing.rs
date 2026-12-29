@@ -305,6 +305,11 @@ impl AppState {
     /// La fermeture elle-même, une fois permise.
     fn close_now(&mut self, target: CloseTarget, cx: &mut Context<Self>) {
         self.cancel_close(cx);
+        // La fenêtre va disparaître : les réglages se ferment d'abord, ce qui enregistre la saisie
+        // en cours.
+        if target == CloseTarget::Application {
+            self.show_settings(false, cx);
+        }
         match target {
             // Les programmes débogués et le Planner s'arrêtent d'abord, fenêtre encore ouverte : la retirer
             // ferme l'application, qui tue les adaptateurs.
