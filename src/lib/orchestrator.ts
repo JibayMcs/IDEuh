@@ -16,17 +16,15 @@ import {
   type Planned,
   type TemplateInfo,
   type TemplateScope,
-  ACTIVE_STATES,
 } from "./api";
 import { editable, readOnlyRefusal, type EditNode } from "./graphEdit";
 import { t } from "./i18n";
 import { readOnly } from "./lease";
 import { revealEditor } from "./layout";
 import { notify, reportError, setState, state } from "./store";
-import { focusTask, mergeRunResult, openTaskSession, scheduleTasksRefresh } from "./tasks";
+import { focusTask, openTaskSession, scheduleTasksRefresh } from "./tasks";
 import { isMainWindow } from "./windowRole";
-import { mcpAskDecision } from "./mcpAsk";
-import { settings } from "./settings";
+import { autoNotice, questionDialog, type CoreAsk, type McpRequest } from "./mcpAsk";
 import { setGraphViewState, setPanelTab, setSectionOpen } from "./nodeView";
 import { openClaude } from "./conversations";
 import { onWindowRequest } from "./nodeWindow";
@@ -189,88 +187,31 @@ listen<{ graphId: number; nodeId: string; text: string }>("graph:activity", ({ p
 // Graphe créé par Claude depuis une conversation (MCP) : ouvert pour suivre sa construction.
 listen<{ graphId: number }>("graph:open", ({ payload }) => isMainWindow && openGraph(payload.graphId));
 
-type McpAsk = { id: number } & (
-  | {
-      kind: "run";
-      graphId: number;
-      title: string;
-      nodes: number;
-      parallelism: number;
-      agentModel: string;
-      autonomy: string;
-      executor: string;
-    }
-  | { kind: "merge"; cleanup: boolean; repo: string; branch: string; target: string }
-  | { kind: "cleanup"; project: string; count: number; size: string; items: string[] }
-);
+/** Questions du cœur affichées ou en attente d'affichage, pour les refermer si elles expirent. */
+const asked = new Map<number, AbortController>();
 
-/**
- * Demandes de Claude par le MCP : lancer un graphe, fusionner le run, nettoyer le disque. Confirmées dans une boîte,
- * sauf avec le bypass des permissions : validées tout de suite, avec une notification.
- */
-listen<McpAsk>("mcp:ask", async ({ payload: p }) => {
+/** Question du cœur (demande de Claude par le MCP, modifications locales) : il attend la réponse. */
+listen<CoreAsk>("mcp:ask", async ({ payload: q }) => {
   if (!isMainWindow) return;
-  const reply = (ok: boolean, message = "") => void api.mcpReply(p.id, ok, message).catch(reportError);
-  const auto = mcpAskDecision(settings.security.bypassPermissions, p.kind) === "auto";
-  try {
-    if (p.kind === "run") {
-      openGraph(p.graphId);
-      const ok =
-        auto ||
-        (await ask(
-          t("orchestrator.mcp.runConfirm", {
-            title: p.title,
-            count: p.nodes,
-            parallelism: p.parallelism,
-            model: p.executor === "claude" ? p.agentModel : `${p.executor} ${p.agentModel}`,
-            autonomy: p.autonomy,
-          }),
-          {
-            title: t("orchestrator.mcp.title"),
-            okLabel: t("orchestrator.mcp.run"),
-            cancelLabel: t("orchestrator.mcp.refuse"),
-            dismissible: false,
-          },
-        ));
-      if (ok && auto) notify(t("orchestrator.mcp.autoRun", { id: p.graphId }), "info");
-      reply(ok);
-    } else if (p.kind === "cleanup") {
-      const ok =
-        auto ||
-        (await ask(
-          t("orchestrator.mcp.cleanupConfirm", {
-            project: p.project,
-            count: p.count,
-            size: p.size,
-            items: p.items.slice(0, 10).join("\n") + (p.items.length > 10 ? "\n…" : ""),
-          }),
-          {
-            title: t("orchestrator.mcp.title"),
-            okLabel: t("orchestrator.mcp.cleanup"),
-            cancelLabel: t("orchestrator.mcp.refuse"),
-            dismissible: false,
-          },
-        ));
-      if (ok && auto) notify(t("orchestrator.mcp.autoCleanup", { project: p.project }), "info");
-      reply(ok);
-    } else {
-      if (!auto) {
-        const ok = await ask(t("orchestrator.mcp.mergeConfirm", { branch: p.branch, target: p.target }), {
-          title: t("orchestrator.mcp.title"),
-          okLabel: t("orchestrator.mcp.merge"),
-          cancelLabel: t("orchestrator.mcp.refuse"),
-          dismissible: false,
-        });
-        if (!ok) return reply(false);
-      }
-      // Même chemin qu'une fusion acceptée : ses propres refus (graphe encore actif…) restent des refus.
-      const result = await mergeRunResult(p.repo ?? "", p.cleanup);
-      if (auto && result.ok) notify(t("orchestrator.mcp.autoMerge"), "info");
-      reply(result.ok, result.message);
-    }
-  } catch (e) {
-    reply(false, String(e));
-  }
+  if (q.kind === "run") openGraph(q.graphId);
+  const expiry = new AbortController();
+  asked.set(q.id, expiry);
+  const { message, options } = questionDialog(q);
+  const ok = await ask(message, { ...options, signal: expiry.signal });
+  if (asked.delete(q.id)) await api.mcpReply(q.id, ok).catch(reportError);
+});
+
+listen<{ id: number }>("mcp:expired", ({ payload }) => {
+  const expiry = asked.get(payload.id);
+  asked.delete(payload.id);
+  expiry?.abort();
+});
+
+/** Demande de Claude acceptée sans confirmation : le bypass des permissions est actif. */
+listen<McpRequest>("mcp:auto", ({ payload: q }) => {
+  if (!isMainWindow) return;
+  if (q.kind === "run") openGraph(q.graphId);
+  notify(autoNotice(q), "info");
 });
 
 // Demandes de la fenêtre détachée d'un nœud : agir dans l'espace de travail principal.
@@ -362,9 +303,6 @@ export async function resetNode(graph: number, node: string) {
   if (ok) await nodeAction(graph, node, "reset");
 }
 
-/** Sessions reprises en main par l'utilisateur : à leur fermeture, le nœud reprend. */
-const takeovers = new Map<string, { graph: number; node: string }>();
-
 /** Regarder l'agent d'une tâche au travail : graphe ouvert, nœud choisi, sa conversation. */
 export function watchAgent(graph: number, node: string) {
   openGraph(graph);
@@ -375,11 +313,11 @@ export function watchAgent(graph: number, node: string) {
 }
 
 /**
- * Prendre la main sur l'agent d'un nœud : son tour est arrêté, puis sa vraie session Claude
- * s'ouvre dans un terminal pour lui répondre. À la fermeture de la session, le nœud reprend
- * (vérifications puis intégration de ce qui a été fait).
+ * Prendre la main sur l'agent d'un nœud : le cœur arrête son tour et rend sa vraie session
+ * Claude, ouverte dans un terminal pour lui répondre. À la fermeture de la session, le cœur
+ * relance le nœud (vérifications puis intégration de ce qui a été fait).
  */
-export async function takeOverAgent(graph: number, node: string, sessionId: string) {
+export async function takeOverAgent(graph: number, node: string) {
   const root = state.project?.root;
   if (!root) return;
   const ok = await ask(t("orchestrator.node.takeOverConfirm"), {
@@ -390,28 +328,16 @@ export async function takeOverAgent(graph: number, node: string, sessionId: stri
   });
   if (!ok) return;
   try {
-    await api.graphNodeTakeover(root, graph, node);
-    // Le tour s'arrête en quelques instants : la session ne s'ouvre qu'une fois libre.
-    for (let i = 0; i < 30; i++) {
-      await loadGraph(graph);
-      const n = graphs[graph]?.graph.nodes.find((x) => x.id === node);
-      if (!n || !ACTIVE_STATES.includes(n.state)) break;
-      await new Promise((r) => setTimeout(r, 500));
-    }
-    takeovers.set(sessionId, { graph, node });
-    openClaude(sessionId);
+    openClaude(await api.graphNodeTakeover(root, graph, node));
   } catch (e) {
     reportError(e);
   }
 }
 
-listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
-  if (!isMainWindow || payload.event !== "SessionEnd") return;
-  const t0 = takeovers.get(payload.sessionId);
-  if (!t0) return;
-  takeovers.delete(payload.sessionId);
-  notify(t("orchestrator.node.takenBack"), "info");
-  void nodeAction(t0.graph, t0.node, "retry");
+listen<{ graphId: number; nodeId: string; error: string | null }>("graph:takenBack", ({ payload }) => {
+  if (!isMainWindow) return;
+  if (payload.error) reportError(payload.error);
+  else notify(t("orchestrator.node.takenBack"), "info");
 });
 
 /** Corrige un nœud arrêté : un nœud « Correction » part, le nœud se relancera après. */

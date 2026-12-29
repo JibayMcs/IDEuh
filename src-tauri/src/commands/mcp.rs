@@ -1,6 +1,6 @@
 use tauri::State;
 
-use ideuh_core::core::Core;
+use ideuh_core::core::{Core, question};
 use ideuh_core::error::Result;
 use ideuh_core::mcp;
 
@@ -10,6 +10,6 @@ pub async fn mcp_install(core: State<'_, Core>) -> Result<String> {
 }
 
 #[tauri::command]
-pub fn mcp_reply(id: u64, ok: bool, message: String) {
-    mcp::mcp_reply(id, ok, message)
+pub fn mcp_reply(id: u64, ok: bool, core: State<'_, Core>) {
+    question::reply(&core, id, ok)
 }

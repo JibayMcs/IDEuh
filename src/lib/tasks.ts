@@ -12,6 +12,7 @@ import {
   ACTIVE_STATES,
   api,
   type Autonomy,
+  type MergeStep,
   type NewTask,
   type RepoRef,
   type RunItem,
@@ -431,54 +432,36 @@ export async function askToIntegrate(task: TaskInfo) {
 export const cancelRun = () => state.project && void api.runCancel(state.project.root).catch(reportError);
 export const resumeRun = () => state.project && void api.runResume(state.project.root).catch(reportError);
 
-/** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. */
-export const mergeRun = async (repo: string, cleanup: boolean) => (await mergeRunResult(repo, cleanup)).ok;
-
-/** Fusion du run, avec ce qu'il en est (rendu à Claude quand il l'a demandée par le MCP). */
-export async function mergeRunResult(repo: string, cleanup: boolean): Promise<{ ok: boolean; message: string }> {
+/** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. Menée
+ *  par le cœur, qui en annonce les étapes et le résultat ; vrai si elle est faite. */
+export async function mergeRun(repo: string, cleanup: boolean): Promise<boolean> {
   const root = state.project?.root;
-  const run = runOf(repo);
-  if (!root || !run) return { ok: false, message: "" };
+  if (!root) return false;
   try {
-    if (cleanup)
-      for (const task of state.tasks.filter((x) =>
-        run.items.some((i) => i.taskId === x.id && i.status === "integrated"),
-      ))
-        closeTaskViews(task);
-    // Onglets ouverts sur le worktree du run, qui disparaît.
-    setState("tabs", (tabs) => tabs.filter((x) => x.wt !== run.worktree));
-    let outcome = await api.runMerge(root, repo, cleanup);
-    if (outcome.kind === "localChanges") {
-      const files = outcome.files;
-      const ok = await ask(t("tasks.run.localChanges", { count: files.length, files: files.slice(0, 10).join("\n") }), {
-        title: t("tasks.run.title"),
-        kind: "warning",
-        okLabel: t("tasks.run.stashAndMerge"),
-        cancelLabel: t("common.actions.cancel"),
-      });
-      if (!ok) return { ok: false, message: "" };
-      outcome = await api.runMerge(root, repo, cleanup, true);
-    }
-    let message = "";
-    if (outcome.kind === "conflicts") {
-      message = [
-        t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") }),
-        ...(outcome.notes ?? []),
-      ].join(" ");
-      notify(message);
-      showView("changes");
-    } else if (outcome.kind === "merged") {
-      message = [t("tasks.run.merged", { summary: outcome.summary }), ...(outcome.notes ?? [])].join(" ");
-      notify(message, "info");
-    }
-    return { ok: outcome.kind !== "localChanges", message };
+    return await api.runMerge(root, repo, cleanup);
   } catch (e) {
     reportError(e);
-    return { ok: false, message: String(e) };
-  } finally {
-    await Promise.all([refreshGit(), refreshTasks()]);
+    return false;
   }
 }
+
+/** Fusion d'un run, demandée ici ou par Claude (MCP) : vues à fermer, puis résultat. */
+listen<MergeStep>("run:merge", ({ payload: s }) => {
+  if (!isMainWindow) return;
+  if (s.step === "started") {
+    for (const task of state.tasks.filter((x) => s.tasks.includes(x.id))) closeTaskViews(task);
+    // Onglets ouverts sur le worktree du run, qui disparaît.
+    setState("tabs", (tabs) => tabs.filter((x) => x.wt !== s.worktree));
+    return;
+  }
+  if (s.step === "merged") notify(s.message, "info");
+  else if (s.step === "failed") reportError(s.message);
+  else if (s.step === "conflicts") {
+    notify(s.message);
+    showView("changes");
+  }
+  void Promise.all([refreshGit(), refreshTasks()]);
+});
 
 export async function abandonRun(repo: string) {
   const root = state.project?.root;

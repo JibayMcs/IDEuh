@@ -3,6 +3,7 @@
 //! - [`CoreEvent`] : tout ce que le cœur annonce à l'interface, par un [`EventSink`] ;
 //! - [`Sink`] : les flux (terminaux, serveurs de langage, débogueurs, téléchargements) ;
 //! - [`Host`] : ce que le cœur demande à l'interface (dialogues, alertes, fenêtre, vues) ;
+//! - [`question`] : les questions à l'utilisateur (confirmations du MCP), leur délai et le bypass ;
 //! - [`AppPaths`] : les dossiers de l'application ;
 //! - [`WorkspaceId`] : le propriétaire d'un onglet, d'un terminal ou d'une session ;
 //! - [`executor`] : les travaux bloquants et asynchrones ;
@@ -15,6 +16,7 @@ mod event;
 pub mod executor;
 mod host;
 mod paths;
+pub mod question;
 mod stream;
 #[cfg(test)]
 pub(crate) mod testing;

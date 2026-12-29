@@ -627,12 +627,7 @@ struct Texts {
 
 impl Texts {
     fn of(core: &Core) -> Self {
-        let french = match core.settings.get().appearance.language {
-            Language::Fr => true,
-            Language::En => false,
-            Language::Auto => system_locale().to_lowercase().starts_with("fr"),
-        };
-        Self { french }
+        Self { french: french(core) }
     }
 
     fn task_blocked(self) -> &'static str {
@@ -673,6 +668,15 @@ impl Texts {
         } else {
             "The turn is over, the session is waiting for what's next."
         }
+    }
+}
+
+/// L'interface est-elle en français (sinon en anglais) ?
+pub(crate) fn french(core: &Core) -> bool {
+    match core.settings.get().appearance.language {
+        Language::Fr => true,
+        Language::En => false,
+        Language::Auto => system_locale().to_lowercase().starts_with("fr"),
     }
 }
 

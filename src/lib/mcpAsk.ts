@@ -1,27 +1,87 @@
-// Décision pour les demandes de Claude par le MCP (lancer un graphe, fusionner un run,
-// nettoyer le disque) :
-// validées sans boîte de confirmation quand le bypass global des permissions est actif.
+// Questions du cœur à l'utilisateur (crates/ideuh-core/src/core/question.rs) : confirmation d'une
+// demande de Claude par le MCP, modifications locales à mettre de côté avant une fusion. Le cœur
+// décide s'il faut demander (bypass) et combien de temps attendre ; ici, seulement l'affichage.
+import type { AskOptions } from "./dialogs";
+import { t } from "./i18n";
 
-/** Demandes du MCP qui passent par l'interface. */
-export type McpAskKind = "run" | "merge" | "cleanup";
+/** Demandes de Claude par le MCP. */
+export type McpRequest =
+  | {
+      kind: "run";
+      graphId: number;
+      title: string;
+      nodes: number;
+      parallelism: number;
+      agentModel: string;
+      autonomy: string;
+      executor: string;
+    }
+  | { kind: "merge"; cleanup: boolean; repo: string; branch: string; target: string }
+  | { kind: "cleanup"; project: string; count: number; size: string; items: string[] };
 
-/**
- * « auto » : la demande est validée sans rien demander (bypass actif) ;
- * « ask » : la boîte de confirmation s'affiche comme d'habitude.
- */
-export type McpAskDecision = "auto" | "ask";
+export type Question = McpRequest | { kind: "localChanges"; files: string[] };
 
-/**
- * Sortes validées sans confirmation en bypass. Une sorte absente (ou ajoutée plus tard) demande
- * toujours confirmation : le type force à se prononcer à l'ajout d'une sorte.
- */
-const AUTO_IN_BYPASS: Record<McpAskKind, boolean> = {
-  run: true,
-  merge: true,
-  cleanup: true,
-};
+/** Question posée ; sans réponse au bout de `timeout` secondes, le cœur la referme. */
+export type CoreAsk = Question & { id: number; timeout: number };
 
-/** Décide d'une demande du MCP d'après le réglage bypass au moment de la demande, et sa sorte. */
-export function mcpAskDecision(bypass: boolean, kind: McpAskKind): McpAskDecision {
-  return bypass && AUTO_IN_BYPASS[kind] === true ? "auto" : "ask";
+/** Boîte d'une demande de Claude : il faut choisir un bouton. */
+const request = (okLabel: string): AskOptions => ({
+  title: t("orchestrator.mcp.title"),
+  okLabel,
+  cancelLabel: t("orchestrator.mcp.refuse"),
+  dismissible: false,
+});
+
+/** Texte et boutons de la boîte de confirmation d'une question. */
+export function questionDialog(q: Question): { message: string; options: AskOptions } {
+  switch (q.kind) {
+    case "run":
+      return {
+        message: t("orchestrator.mcp.runConfirm", {
+          title: q.title,
+          count: q.nodes,
+          parallelism: q.parallelism,
+          model: q.executor === "claude" ? q.agentModel : `${q.executor} ${q.agentModel}`,
+          autonomy: q.autonomy,
+        }),
+        options: request(t("orchestrator.mcp.run")),
+      };
+    case "merge":
+      return {
+        message: t("orchestrator.mcp.mergeConfirm", { branch: q.branch, target: q.target }),
+        options: request(t("orchestrator.mcp.merge")),
+      };
+    case "cleanup":
+      return {
+        message: t("orchestrator.mcp.cleanupConfirm", {
+          project: q.project,
+          count: q.count,
+          size: q.size,
+          items: q.items.slice(0, 10).join("\n") + (q.items.length > 10 ? "\n…" : ""),
+        }),
+        options: request(t("orchestrator.mcp.cleanup")),
+      };
+    case "localChanges":
+      return {
+        message: t("tasks.run.localChanges", { count: q.files.length, files: q.files.slice(0, 10).join("\n") }),
+        options: {
+          title: t("tasks.run.title"),
+          kind: "warning",
+          okLabel: t("tasks.run.stashAndMerge"),
+          cancelLabel: t("common.actions.cancel"),
+        },
+      };
+  }
+}
+
+/** Message d'une demande de Claude acceptée sans confirmation (bypass des permissions). */
+export function autoNotice(q: McpRequest): string {
+  switch (q.kind) {
+    case "run":
+      return t("orchestrator.mcp.autoRun", { id: q.graphId });
+    case "merge":
+      return t("orchestrator.mcp.autoMerge");
+    case "cleanup":
+      return t("orchestrator.mcp.autoCleanup", { project: q.project });
+  }
 }

@@ -6,6 +6,7 @@
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
 //! relecture finale et la fusion du run, d'un clic.
 
+use crate::core::question::{ASK_TIMEOUT, Answer, Question, ask};
 use crate::core::{Core, ProjectEvent};
 use crate::tasks::WorktreeVars;
 use crate::tasks::worktree::{WorkCommit, commit_work};
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use git2::Repository;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -829,14 +831,12 @@ pub async fn run_files(core: &Core, root: &str, repo: Option<String>) -> Result<
 }
 
 /// Fin d'une fusion du run dans la branche de l'utilisateur.
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[derive(Debug, PartialEq)]
 pub enum MergeOutcome {
     Merged {
         summary: String,
         /// Suites à connaître après la fusion (graphes en pause dont les nœuds démarrés
         /// devront intégrer la nouvelle base).
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
     },
     /// Fichiers modifiés (ou non suivis) chez l'utilisateur que le run modifie aussi : Git
@@ -847,7 +847,6 @@ pub enum MergeOutcome {
     Conflicts {
         summary: String,
         files: Vec<String>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
     },
 }
@@ -1131,22 +1130,113 @@ pub async fn run_merge_blocker(core: &Core, root: &str, repo: Option<String>) ->
     blocking(move || merge_blocker(&root, &repo.unwrap_or_default())).await
 }
 
-pub async fn run_merge(
-    core: &Core,
-    root: &str,
-    repo: Option<String>,
-    cleanup: bool,
-    stash: Option<bool>,
-) -> Result<MergeOutcome> {
+/// Étape de la fusion d'un run, annoncée à l'interface.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "step", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum MergeStep {
+    /// La fusion commence : ce qui montre le worktree du run, et ces tâches (supprimées avec lui),
+    /// est à fermer.
+    Started {
+        worktree: String,
+        tasks: Vec<String>,
+    },
+    /// Fusionné ; message pour l'utilisateur.
+    Merged {
+        message: String,
+    },
+    /// Fusionné, mais des modifications locales sont en conflit avec le run.
+    Conflicts {
+        message: String,
+    },
+    /// L'utilisateur a renoncé (modifications locales à mettre de côté).
+    Declined,
+    Failed {
+        message: String,
+    },
+}
+
+/// Fusion demandée par l'utilisateur ; vrai si elle est faite. Un échec est annoncé
+/// ([`MergeStep::Failed`]), comme le résultat.
+pub async fn run_merge(core: &Core, root: &str, repo: Option<String>, cleanup: bool) -> Result<bool> {
     let root = guard::check(core, root)?;
-    let target = root.clone();
-    let tasks = core.settings.get().tasks;
-    let r = root.clone();
-    let out = blocking(move || merge_run(&r, &repo.unwrap_or_default(), cleanup, stash.unwrap_or(false))).await;
+    let core = core.clone();
+    blocking(move || {
+        let deadline = Instant::now() + ASK_TIMEOUT;
+        let out = merge_for_user(&core, &root, &repo.unwrap_or_default(), cleanup, deadline);
+        Ok(matches!(out, Ok(Some(_))))
+    })
+    .await
+}
+
+/// Fusionne le run du dépôt `repo` pour l'utilisateur, à sa demande ou à celle de Claude (MCP) : des
+/// modifications locales qui gêneraient sont mises de côté s'il l'accepte avant `deadline`. Rend le
+/// message du résultat, `None` s'il a renoncé. Les étapes sont annoncées. Bloquant.
+pub(crate) fn merge_for_user(
+    core: &Core,
+    root: &Path,
+    repo: &str,
+    cleanup: bool,
+    deadline: Instant,
+) -> Result<Option<String>> {
+    let emit = |step| crate::tabs::emit_project(core, root, ProjectEvent::RunMerge(step));
+    let merge = || -> Result<MergeOutcome> {
+        let run = run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+        let integrated = run.items.into_iter().filter(|i| i.status == ItemStatus::Integrated);
+        emit(MergeStep::Started {
+            worktree: run.worktree,
+            tasks: integrated.filter(|_| cleanup).map(|i| i.task_id).collect(),
+        });
+        let outcome = merge_run(root, repo, cleanup, false)?;
+        let MergeOutcome::LocalChanges { files } = &outcome else {
+            return Ok(outcome);
+        };
+        let question = Question::LocalChanges { files: files.clone() };
+        match ask(core, root, &question, deadline)? {
+            Answer::Refused => Ok(outcome),
+            Answer::Accepted | Answer::Auto => merge_run(root, repo, cleanup, true),
+        }
+    };
+    let result = merge();
+    let message = result.as_ref().ok().and_then(|o| merge_message(core, o));
+    emit(match (&result, &message) {
+        (Err(e), _) => MergeStep::Failed { message: e.to_string() },
+        (Ok(_), None) => MergeStep::Declined,
+        (Ok(MergeOutcome::Conflicts { .. }), Some(m)) => MergeStep::Conflicts { message: m.clone() },
+        (Ok(_), Some(m)) => MergeStep::Merged { message: m.clone() },
+    });
     // Run fusionné : bon moment pour remettre le dossier de build partagé sous sa limite.
-    std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&root, &tasks));
-    crate::tabs::emit_project(core, &target, ProjectEvent::TasksQueue);
-    out
+    let (shared, tasks) = (root.to_path_buf(), core.settings.get().tasks);
+    std::thread::spawn(move || crate::tasks::storage::trim_shared_target(&shared, &tasks));
+    crate::tabs::emit_project(core, root, ProjectEvent::TasksQueue);
+    result.map(|_| message)
+}
+
+/// Résultat d'une fusion, dans la langue de l'interface ; `None` si rien n'est fusionné.
+fn merge_message(core: &Core, outcome: &MergeOutcome) -> Option<String> {
+    let french = crate::tasks::auto::french(core);
+    let (head, notes) = match outcome {
+        MergeOutcome::LocalChanges { .. } => return None,
+        MergeOutcome::Merged { summary, notes } if french => (format!("Run fusionné : {summary}"), notes),
+        MergeOutcome::Merged { summary, notes } => (format!("Run merged: {summary}"), notes),
+        MergeOutcome::Conflicts { summary, files, notes } => {
+            let files = files.join(", ");
+            let head = if french {
+                format!(
+                    "Run fusionné ({summary}), mais vos modifications locales sont en conflit avec lui : {files}. \
+                     Résolvez-les dans Modifications ; votre version reste aussi dans la remise (git stash) tant que \
+                     vous ne l'avez pas supprimée."
+                )
+            } else {
+                format!(
+                    "Run merged ({summary}), but your local changes conflict with it: {files}. Resolve them in \
+                     Changes; your version also stays in the stash until you drop it."
+                )
+            };
+            (head, notes)
+        }
+    };
+    let parts: Vec<&str> = std::iter::once(&head).chain(notes).map(String::as_str).collect();
+    Some(parts.join(" "))
 }
 
 /// Le run a été fusionné hors d'IDEuh sans que ce soit détectable (la cible a changé depuis
@@ -1539,6 +1629,140 @@ mod tests {
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
+        crate::test_util::remove_dir(root);
+    }
+
+    use crate::core::CoreEvent;
+    use crate::core::question::answer_next;
+    use crate::core::testing::{Recorder, core_with};
+
+    /// Dépôt dont le run a intégré une tâche (`a.txt`, ligne 1), et un contexte en français.
+    fn integrated_run(bypass: bool) -> (PathBuf, String, Core, Arc<Recorder>) {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        settings.appearance.language = crate::settings::Language::Fr;
+        settings.security.bypass_permissions = bypass;
+        let t = task(&root, "Modifier a", "a.txt", "UN\n2\n3\n");
+        enqueue(&root, &t.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &t.id), ItemStatus::Integrated);
+        let (core, recorder) = core_with(&std::env::temp_dir().join("ideuh-run-core"), settings);
+        (root, t.id, core, recorder)
+    }
+
+    /// Événements d'un projet, sans ceux qui demandent seulement de relire les listes.
+    fn announced(recorder: &Recorder) -> Vec<ProjectEvent> {
+        let events = recorder.take_events().into_iter();
+        events
+            .filter_map(|e| match e {
+                CoreEvent::Project { event, .. } => Some(event),
+                _ => None,
+            })
+            .filter(|e| !matches!(e, ProjectEvent::TasksQueue))
+            .collect()
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(60)
+    }
+
+    fn read(root: &Path, file: &str) -> String {
+        std::fs::read_to_string(root.join(file)).unwrap()
+    }
+
+    #[test]
+    fn merges_for_the_user_without_local_changes() {
+        let (root, id, core, recorder) = integrated_run(false);
+        let worktree = run_info(&root, "").unwrap().unwrap().worktree;
+        let message = merge_for_user(&core, &root, "", true, soon()).unwrap().unwrap();
+        assert!(message.starts_with("Run fusionné : "), "{message}");
+        assert_eq!(read(&root, "a.txt"), "UN\n2\n3\n");
+        assert!(run_info(&root, "").unwrap().is_none());
+        let events = announced(&recorder);
+        let [ProjectEvent::RunMerge(started), ProjectEvent::RunMerge(merged)] = &events[..] else {
+            panic!("début puis fin attendus, sans question : {events:?}");
+        };
+        let tasks = vec![id];
+        assert_eq!(*started, MergeStep::Started { worktree, tasks });
+        assert_eq!(*merged, MergeStep::Merged { message });
+        // Plus de run : l'échec est annoncé aussi.
+        assert!(merge_for_user(&core, &root, "", true, soon()).is_err());
+        let events = announced(&recorder);
+        assert!(
+            matches!(&events[..], [ProjectEvent::RunMerge(MergeStep::Failed { .. })]),
+            "{events:?}"
+        );
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn local_changes_are_set_aside_only_if_the_user_agrees() {
+        // Même avec le bypass : le travail de l'utilisateur n'est pas touché sans son accord.
+        let (root, _, core, recorder) = integrated_run(true);
+        std::fs::write(root.join("a.txt"), "1\n2\nTROIS\n").unwrap();
+        let user = answer_next(&core, false);
+        assert_eq!(merge_for_user(&core, &root, "", false, soon()).unwrap(), None);
+        user.join().unwrap();
+        assert_eq!(read(&root, "a.txt"), "1\n2\nTROIS\n", "rien n'a bougé");
+        assert!(run_info(&root, "").unwrap().is_some(), "run toujours ouvert");
+        let events = announced(&recorder);
+        let [
+            ProjectEvent::RunMerge(MergeStep::Started { tasks, .. }),
+            ProjectEvent::McpAsk(asked),
+            ProjectEvent::RunMerge(MergeStep::Declined),
+        ] = &events[..]
+        else {
+            panic!("question puis renoncement attendus : {events:?}");
+        };
+        assert!(tasks.is_empty(), "tâches gardées");
+        let files = vec!["a.txt".to_string()];
+        assert_eq!(asked.question, Question::LocalChanges { files });
+
+        // Acceptée : modification mise de côté, fusion, conflit avec la ligne voisine du run.
+        let user = answer_next(&core, true);
+        let message = merge_for_user(&core, &root, "", false, soon()).unwrap().unwrap();
+        user.join().unwrap();
+        assert!(message.starts_with("Run fusionné"), "{message}");
+        let text = read(&root, "a.txt");
+        assert!(text.contains("UN") && text.contains("TROIS"), "{text}");
+        assert!(run_info(&root, "").unwrap().is_none());
+        crate::test_util::remove_dir(root);
+    }
+
+    /// `run_merge` du MCP : refusé, puis sans réponse sur les modifications locales, puis fait sans
+    /// confirmation en bypass.
+    #[test]
+    fn merge_asked_by_claude() {
+        let (root, _, core, recorder) = integrated_run(false);
+        let user = answer_next(&core, false);
+        let e = crate::mcp::merge(&core, &root, "", true).unwrap_err().to_string();
+        user.join().unwrap();
+        assert!(e.contains("refusé la fusion"), "{e}");
+        let events = announced(&recorder);
+        assert!(matches!(&events[..], [ProjectEvent::McpAsk(_)]), "{events:?}");
+
+        std::fs::write(root.join("a.txt"), "1\n2\nTROIS\n").unwrap();
+        let expired = merge_for_user(&core, &root, "", true, Instant::now());
+        assert!(expired.unwrap_err().to_string().contains("pas de réponse"));
+        assert!(run_info(&root, "").unwrap().is_some());
+        crate::test_util::remove_dir(root);
+
+        let (root, _, core, recorder) = integrated_run(true);
+        let message = crate::mcp::merge(&core, &root, "", true).unwrap();
+        assert!(message.as_str().unwrap().starts_with("Run fusionné : "), "{message}");
+        let events = announced(&recorder);
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    ProjectEvent::RunMerge(MergeStep::Started { .. }),
+                    ProjectEvent::RunMerge(MergeStep::Merged { .. }),
+                    ProjectEvent::McpAuto(Question::Merge { .. }),
+                ]
+            ),
+            "{events:?}"
+        );
         crate::test_util::remove_dir(root);
     }
 

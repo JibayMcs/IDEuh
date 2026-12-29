@@ -4,7 +4,8 @@
 //! exécution par l'ordonnanceur (scheduler/).
 //!
 //! Ce module : le modèle (tâches planifiées, nœuds, graphes) et la validation. Le Planner
-//! est dans planner.rs, l'enregistrement et l'édition des graphes dans store.rs.
+//! est dans planner.rs, l'enregistrement et l'édition des graphes dans store.rs, la prise en main
+//! d'un agent par l'utilisateur dans takeover.rs.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -18,6 +19,7 @@ use crate::tasks::Autonomy;
 
 pub mod planner;
 pub mod store;
+pub mod takeover;
 
 pub use store::{NodeEdit, NodeWarning, Planned};
 pub(crate) use store::{create_graph, load_graph, save_graph};
