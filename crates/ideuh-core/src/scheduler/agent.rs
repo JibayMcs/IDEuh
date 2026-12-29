@@ -914,6 +914,7 @@ mod tests {
             y: None,
             review: None,
             instruction: None,
+            pause_after: false,
             since: None,
         }
     }

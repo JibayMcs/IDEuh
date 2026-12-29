@@ -162,11 +162,14 @@
     "stopConfirm": "Stop the agent right away? Its current turn is lost, its work stays in its worktree.",
     "reset": "Start over",
     "resetHint": "Delete the node's worktree and branch, then run it again from the integrated state (attempts reset)",
-    "resetConfirm": "Start over? The node's worktree and branch are deleted (unintegrated work lost), then it starts again from the integrated state."
+    "resetConfirm": "Start over? The node's worktree and branch are deleted (unintegrated work lost), then it starts again from the integrated state.",
+    "pauseAfter": "Pause when this node ends",
+    "pauseAfterOff": "Remove the pause at the end of this node",
+    "pauseAfterHint": "The graph will pause when this node ends (integrated, or stopped awaiting a decision)"
   },
   "edit": "Edit",
   "editDone": "Done",
-  "editHint": "Edit the graph: nodes, links, instructions, positions",
+  "editHint": "Edit the graph: nodes, links, instructions, positions (even while running, for nodes that have not started)",
   "editTips": "Drag a node: move it · round handle: draw a link · click a link then Del: remove it",
   "add": "Add:",
   "relayout": "Re-layout",
@@ -451,5 +454,8 @@
     }
   },
   "plannerExecutor": "Planner assistant",
-  "plannerExecutorHint": "Who splits the objectives: Claude, Codex or a local model."
+  "plannerExecutorHint": "Who splits the objectives: Claude, Codex or a local model.",
+  "unapplied": "The graph is running: your changes are not applied yet.",
+  "apply": "Apply",
+  "discard": "Discard"
 }

@@ -285,7 +285,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -432,6 +432,9 @@ const MIGRATIONS: [&str; 12] = [
     "ALTER TABLE tasks ADD COLUMN repo TEXT NOT NULL DEFAULT '';
      ALTER TABLE runs ADD COLUMN repo TEXT NOT NULL DEFAULT '';
      CREATE INDEX runs_repo_status ON runs (repo, status);",
+    // Point de pause à la fin d'un nœud : 0 aucun, 1 posé, 2 posé sur un nœud déjà arrêté
+    // (scheduler/pause_point.rs).
+    "ALTER TABLE graph_nodes ADD COLUMN pause_after INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Nombre de sauvegardes d'avant migration conservées à côté de la base.

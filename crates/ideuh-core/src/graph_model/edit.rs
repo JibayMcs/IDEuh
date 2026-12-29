@@ -273,14 +273,14 @@ pub fn read_only_refusal(path: &str, root: Option<&str>) -> Option<ReadOnlyRefus
         .then_some(ReadOnlyRefusal::Project)
 }
 
-/// Un graphe se modifie en brouillon, ou en pause pour ses nœuds pas encore démarrés.
+/// Un graphe se modifie en brouillon, ou en cours et en pause pour ses nœuds pas encore démarrés.
 pub fn can_edit(status: GraphStatus) -> bool {
     status.is_editable()
 }
 
 /// Nœud encore modifiable.
 pub fn node_editable(status: GraphStatus, state: NodeState) -> bool {
-    status == GraphStatus::Draft || (status == GraphStatus::Paused && state.is_editable())
+    status == GraphStatus::Draft || (status.is_editable() && state.is_editable())
 }
 
 /// Applique une modification aux nœuds d'un graphe, pour l'affichage immédiat : les nœuds
@@ -300,6 +300,7 @@ pub fn edit_nodes(current: &[GraphNode], change: impl FnOnce(Vec<EditNode>) -> V
                 output: old.and_then(|o| o.output.clone()),
                 review: old.and_then(|o| o.review.clone()),
                 instruction: old.and_then(|o| o.instruction.clone()),
+                pause_after: old.is_some_and(|o| o.pause_after),
                 since: None,
                 task: n.task,
                 model: n.model,
@@ -481,14 +482,17 @@ mod tests {
     }
 
     #[test]
-    fn editing_is_allowed_on_drafts_and_unstarted_nodes_of_paused_graphs() {
+    fn editing_is_allowed_on_drafts_and_unstarted_nodes_of_live_graphs() {
         assert!(can_edit(GraphStatus::Draft));
         assert!(can_edit(GraphStatus::Paused));
-        assert!(!can_edit(GraphStatus::Running));
+        assert!(can_edit(GraphStatus::Running));
+        assert!(!can_edit(GraphStatus::Done));
         assert!(node_editable(GraphStatus::Draft, NodeState::Merged));
         assert!(node_editable(GraphStatus::Paused, NodeState::Ready));
         assert!(!node_editable(GraphStatus::Paused, NodeState::Blocked));
-        assert!(!node_editable(GraphStatus::Running, NodeState::Pending));
+        assert!(node_editable(GraphStatus::Running, NodeState::Pending));
+        assert!(!node_editable(GraphStatus::Running, NodeState::Running));
+        assert!(!node_editable(GraphStatus::Done, NodeState::Pending));
     }
 
     #[test]

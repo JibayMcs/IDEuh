@@ -5,6 +5,7 @@ import { t } from "../../lib/i18n";
 import { setGraphs } from "../../lib/orchestrator";
 import { setState } from "../../lib/store";
 import { emit, mockBackend } from "../../test/backend";
+import ContextMenu from "../ContextMenu";
 import GraphView from "../GraphView";
 
 const planned = (status: "draft" | "running") =>
@@ -70,5 +71,48 @@ describe("actions du graphe en lecture seule", () => {
 
     emit("lease:changed", { pid: 77, app: "IDEuh" });
     expect(run()?.disabled).toBe(true);
+  });
+});
+
+describe("point de pause d'un nœud", () => {
+  const withNode = (pauseAfter: boolean) => {
+    const data = planned("running");
+    data.graph.nodes = [
+      {
+        ...{ id: "t1", title: "Nœud", goal: "", kind: "human", repo: "", command: null, risk: "low" },
+        ...{ depends: [], paths: [], locks: [], acceptance: [], checks: [], state: "running", attempts: 0 },
+        ...{ model: null, executor: null, message: null, taskId: null, output: null, x: 0, y: 0 },
+        ...{ review: null, instruction: null, pauseAfter },
+      } as unknown as Planned["graph"]["nodes"][number],
+    ];
+    return data;
+  };
+
+  it("icône sur la carte et basculement dans le menu du nœud", async () => {
+    const backend = mockBackend({
+      graph_get: () => withNode(true),
+      graph_list: () => [],
+      graph_media: () => [],
+      graph_stats_get: () => null,
+      graph_node_pause_after: () => undefined,
+    });
+    setGraphs(1, withNode(false));
+    dispose = render(
+      () => (
+        <>
+          <GraphView id={1} />
+          <ContextMenu />
+        </>
+      ),
+      root,
+    );
+    const card = root.querySelector('[data-node="t1"]')!;
+    expect(card.querySelector(".graph-node-pause")).toBeNull();
+    card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const item = document.querySelector<HTMLElement>(".context-menu .menu-item")!;
+    expect(item.textContent).toBe(t("orchestrator.node.pauseAfter"));
+    item.click();
+    await vi.waitFor(() => expect(root.querySelector(".graph-node-pause svg")).not.toBeNull());
+    expect(backend.argsOf("graph_node_pause_after")[0]).toMatchObject({ node: "t1", enabled: true });
   });
 });
