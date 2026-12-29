@@ -1,25 +1,38 @@
-//! Projet d'un onglet. Pour l'instant : son nom, l'état de son ouverture et de son bail. Les
-//! volets (explorateur, éditeur, terminaux, graphe) prennent place sous le bandeau.
+//! Projet d'un onglet : le bandeau du bail, puis l'explorateur et l'éditeur. Les autres volets
+//! (terminaux, graphe) prendront place à côté.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    div, px,
 };
 use gpui_component::{ActiveTheme, Icon};
 use ideuh_core::lease::Holder;
 
+use super::explorer::ExplorerView;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
 use super::main_window::project_name;
 use crate::app::{Status, Workspace};
+use crate::editor::EditorView;
 
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
+    explorer: Entity<ExplorerView>,
+    editor: Entity<EditorView>,
 }
 
 impl WorkspaceView {
-    pub fn new(workspace: Entity<Workspace>, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        Self { workspace }
+        let editor = cx.new(|cx| EditorView::embedded(window, cx));
+        let explorer =
+            cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
+        Self {
+            workspace,
+            explorer,
+            editor,
+        }
     }
 }
 
@@ -76,15 +89,31 @@ impl Render for WorkspaceView {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(div().text_xl().child(name))
-                    .children(
-                        state.map(|text| div().text_color(theme.muted_foreground).child(text)),
-                    ),
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .flex_none()
+                            .h_full()
+                            .border_r_1()
+                            .border_color(theme.border)
+                            .child(self.explorer.clone()),
+                    )
+                    .child(div().flex_1().min_w_0().h_full().map(|center| {
+                        match state {
+                            // Projet pas encore ouvert : son nom et la raison, à la place de l'éditeur.
+                            Some(state) => center
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(div().text_xl().child(name))
+                                .child(div().text_color(theme.muted_foreground).child(state)),
+                            None => center.child(self.editor.clone()),
+                        }
+                    })),
             )
     }
 }

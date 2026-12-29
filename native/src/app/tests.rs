@@ -6,19 +6,23 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext};
+use gpui::{AppContext, Entity, Focusable, TestAppContext};
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::{
     AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WebPageChange, WorkspaceId,
 };
+use ideuh_core::git::ChangeKind;
 use ideuh_core::lease::{Acquired, Lease};
-use ideuh_core::platform::Canonicalize;
+use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{project, tabs};
 use tempfile::TempDir;
 
 use super::instance::{self, Claim};
 use super::{AppState, Status, Workspace};
+use crate::editor::EditorView;
+use crate::ui::explorer::ExplorerView;
+use crate::ui::explorer::tree::Tree;
 
 /// Application sans fenêtre, dont tous les dossiers sont temporaires.
 struct Bench {
@@ -286,4 +290,87 @@ fn the_main_window_draws_home_then_the_project(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let active = bench.state.read_with(cx, |s, _| s.active().cloned());
     assert_eq!(active, Some(workspace));
+}
+
+/// L'explorateur branché sur le cœur : lecture à l'ouverture, surveillance, état Git, création,
+/// renommage (le fichier ouvert suit) et dessin, sans affichage.
+#[gpui::test]
+fn the_explorer_follows_the_project(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let root = bench.folder("projet");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status();
+    assert!(init.unwrap().success());
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join(".gitignore"), "ignore.log\n").unwrap();
+    std::fs::write(root.join("ignore.log"), "").unwrap();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::ui::init(&bench.state, cx);
+    });
+    let workspace = bench.open(&root, cx);
+    let at = |name: &str| format!("{}/{name}", root.slash());
+
+    let mut views = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| EditorView::embedded(window, cx));
+        let explorer =
+            cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
+        views = Some((explorer.clone(), editor));
+        gpui_component::Root::new(explorer, window, cx)
+    });
+    let (explorer, editor) = views.unwrap();
+    // Attend que l'arbre réponde à `check`.
+    let tree = |cx: &mut gpui::VisualTestContext, what: &str, check: &dyn Fn(&Tree) -> bool| {
+        wait(cx, what, |cx| {
+            explorer.read_with(cx, |e, _| e.tree().is_some_and(check).then_some(()))
+        })
+    };
+
+    tree(cx, "racine lue, états Git", &|tree| {
+        tree.entry(&at("src")).is_some_and(|e| e.is_dir)
+            && tree.entry(&at("ignore.log")).is_some_and(|e| e.ignored)
+            && tree.change(&at(".gitignore")) == Some(ChangeKind::Untracked)
+    });
+    // Créé hors d'IDEuh : la surveillance du cœur le signale.
+    std::fs::write(root.join("dehors.txt"), "").unwrap();
+    tree(cx, "surveillance", &|tree| {
+        tree.entry(&at("dehors.txt")).is_some()
+            && tree.change(&at("dehors.txt")) == Some(ChangeKind::Untracked)
+    });
+
+    explorer.update_in(cx, |e, window, cx| {
+        e.create(at("src"), "a.rs".into(), false, window, cx)
+    });
+    wait(cx, "fichier créé et ouvert", |cx| {
+        editor.read_with(cx, |e, _| {
+            (e.path() == Some(Path::new(&at("src/a.rs")))).then_some(())
+        })
+    });
+    explorer.update_in(cx, |e, window, cx| {
+        e.rename(at("src"), "lib".into(), window, cx)
+    });
+    wait(cx, "fichier ouvert suivi", |cx| {
+        editor.read_with(cx, |e, _| {
+            (e.path() == Some(Path::new(&at("lib/a.rs")))).then_some(())
+        })
+    });
+    tree(cx, "dossier renommé", &|tree| {
+        tree.entry(&at("lib")).is_some() && tree.entry(&at("src")).is_none()
+    });
+
+    // Saisie du nom au clavier : F2, le nouveau nom, Entrée.
+    explorer.update_in(cx, |e, window, cx| {
+        e.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home f2");
+    cx.run_until_parked();
+    cx.simulate_input("bibli");
+    cx.simulate_keystrokes("enter");
+    tree(cx, "renommé au clavier", &|tree| {
+        tree.entry(&at("bibli")).is_some() && tree.edit().is_none()
+    });
 }

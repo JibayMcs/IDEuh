@@ -2,6 +2,7 @@
 //! `native/README.md`.
 
 pub mod commands;
+pub mod explorer;
 pub mod home;
 pub mod i18n;
 pub mod icons;
@@ -28,6 +29,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     })
     .detach();
     commands::init(cx);
+    explorer::init(cx);
 }
 
 /// Fenêtre principale agrandie, comme celle de la version Tauri.

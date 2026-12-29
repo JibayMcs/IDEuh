@@ -71,7 +71,7 @@ impl MainWindow {
     }
 
     /// Vue de l'onglet actif, créée à son premier affichage.
-    fn content(&mut self, cx: &mut Context<Self>) -> AnyView {
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
         let Some(workspace) = self.state.read(cx).active().cloned() else {
             return self.home.clone().into();
         };
@@ -81,7 +81,7 @@ impl MainWindow {
         let id = workspace.read(cx).id().clone();
         self.projects
             .entry(id)
-            .or_insert_with(|| cx.new(|cx| WorkspaceView::new(workspace, cx)))
+            .or_insert_with(|| cx.new(|cx| WorkspaceView::new(workspace, window, cx)))
             .clone()
             .into()
     }
@@ -145,8 +145,8 @@ pub(super) fn project_name(root: &Path) -> SharedString {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.content(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.content(window, cx);
         div()
             .track_focus(&self.focus)
             .size_full()

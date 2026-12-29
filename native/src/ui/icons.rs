@@ -10,13 +10,17 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 pub use gpui_kit_assets::IconName;
 
-gpui_kit_assets::icon_assets!(AppIcons, [LockKeyhole, X]);
+gpui_kit_assets::icon_assets!(AppIcons, [ChevronDown, ChevronRight, LockKeyhole, X]);
 
 /// Icônes de l'application, puis celles dont les composants de gpui-component ont besoin.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // Icônes de fichiers de l'explorateur, en couleurs.
+        if let Some(icon) = super::explorer::load_icon(path) {
+            return Ok(Some(Cow::Borrowed(icon)));
+        }
         match AppIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => gpui_kit_assets::Assets.load(path),
@@ -38,6 +42,8 @@ mod tests {
     #[test]
     fn icons_used_by_the_views_are_embedded() {
         for icon in [
+            IconName::ChevronDown,
+            IconName::ChevronRight,
             IconName::Folder,
             IconName::FolderOpen,
             IconName::LockKeyhole,

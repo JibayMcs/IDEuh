@@ -36,6 +36,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/main_window.rs`              | barre des onglets et contenu de l'onglet actif                            |
 | `src/ui/home.rs`, `workspace.rs`     | accueil ; projet d'un onglet                                              |
 | `src/ui/commands.rs`                 | commandes globales et raccourcis                                          |
+| `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
 | `src/ui/i18n.rs`, `locales/*.json`   | traductions                                                               |
 | `src/ui/icons.rs`                    | icônes Lucide embarquées                                                  |
 | `src/{shell,editor,terminal,graph}*` | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
@@ -109,7 +110,8 @@ dans une vue.
 
 ### Une icône
 
-Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji. Ajouter son nom à `icon_assets!` dans
+Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji (les icônes de fichiers par type
+sont à part : celles de JetBrains, `assets/icons/files/`, comme la version Tauri). Ajouter son nom à `icon_assets!` dans
 `src/ui/icons.rs` (`folder-open.svg` devient `FolderOpen`), l'ajouter au test du même fichier, puis
 `IconName::FolderOpen`.
 
@@ -128,6 +130,10 @@ Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji. Ajouter son 
 Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIME_DIR` temporaires.
 
 ## Pas encore là
+
+- Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
+  Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
+  déplier les relit.
 
 - Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt avec une explication, au
   lieu de laisser l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.

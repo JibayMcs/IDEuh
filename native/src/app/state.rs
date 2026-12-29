@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task,
 };
-use ideuh_core::core::{Confirm, Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor};
+use ideuh_core::core::{
+    Confirm, Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor, question,
+};
 use ideuh_core::error::Result;
 use ideuh_core::lease::{self, Holder};
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -370,11 +372,7 @@ impl Workspace {
                 }
                 // Aucune vue ne pose encore ces questions : un refus immédiat, plutôt que de
                 // laisser l'agent attendre quinze minutes. À remplacer par le dialogue.
-                ProjectEvent::McpAsk(question) => {
-                    if let Some(id) = question["id"].as_u64() {
-                        ideuh_core::mcp::mcp_reply(id, false, t("mcp.unsupported").into());
-                    }
-                }
+                ProjectEvent::McpAsk(ask) => question::reply(&self.core, ask.id, false),
                 _ => {}
             }
         }
