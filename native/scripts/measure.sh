@@ -41,7 +41,7 @@ for arg in "$@"; do
 done
 
 if [[ "$skip_build" == 0 ]]; then
-    (cd "$native" && CARGO_TARGET_DIR="$target" cargo build --release)
+    (cd "$native" && CARGO_TARGET_DIR="$target" cargo build --release --bin ideuh-native-proto)
     if [[ "$skip_tauri" == 0 && -z "${TAURI_BIN:-}" ]]; then
         # Identifiant distinct : données, stockage web et instance unique à part de l'IDEuh
         # installé. Dossier de construction propre à la mesure.

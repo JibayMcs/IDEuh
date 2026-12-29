@@ -1,15 +1,20 @@
-# Prototype natif d'IDEuh (gpui), voir PROTO.md. Projet indépendant : il a son propre espace de
-# travail et ne partage rien avec src-tauri.
+# Version native d'IDEuh (gpui), voir README.md, et son prototype, voir PROTO.md. Projet
+# indépendant : il a son propre espace de travail et son Cargo.lock, et ne partage avec la version
+# Tauri que le cœur (crates/ideuh-core).
 [workspace]
 
 [package]
-name = "ideuh-native-proto"
+name = "ideuh-native"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+default-run = "ideuh-native"
 
 [dependencies]
+# Toute la logique d'IDEuh, partagée avec la version Tauri.
+ideuh-core = { path = "../crates/ideuh-core" }
+
 # Interface. Les quatre crates sont épinglées et vont ensemble : toute montée de version se fait
 # pour toutes à la fois.
 gpui = "=0.3.0"
@@ -46,10 +51,17 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smol = "2"
+# Langue du système (réglage de langue « auto »).
+sys-locale = "0.3"
 
 # Rendre au système la mémoire libérée par le décodage des vignettes (malloc_trim de glibc).
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# Contexte gpui sans affichage (`TestAppContext`).
+gpui = { version = "=0.3.0", features = ["test-support"] }
+tempfile = "3"
 
 # Mêmes profils que src-tauri, pour comparer les deux versions à armes égales.
 [profile.dev]

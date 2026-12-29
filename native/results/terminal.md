@@ -7,9 +7,9 @@ Windows ni sous Wayland.
 
 ```sh
 cd native
-cargo run --release                                  # shell de l'utilisateur, onglet Terminal
-cargo run --release -- --term-cmd claude             # ouvre directement le terminal
-cargo run --release -- --bench-terminal              # mesure puis quitte
+cargo run --release --bin ideuh-native-proto   # shell de l'utilisateur, onglet Terminal
+cargo run --release --bin ideuh-native-proto -- --term-cmd claude             # ouvre directement le terminal
+cargo run --release --bin ideuh-native-proto -- --bench-terminal              # mesure puis quitte
 ```
 
 Le programme démarre dans le dossier courant. `--term-cmd` passe par le shell de l'utilisateur

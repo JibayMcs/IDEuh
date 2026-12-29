@@ -1,0 +1,14 @@
+{
+  "common.cancel": "Cancel",
+  "home.open_folder": "Open a folder",
+  "home.recent": "Recent projects",
+  "home.tab": "Home",
+  "lease.driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
+  "lease.unavailable": "Protection against another instance unavailable: {reason}",
+  "mcp.unsupported": "The native version of IDEuh cannot confirm this request yet. Try again with the project open in the current version.",
+  "tab.close": "Close tab",
+  "tab.close_busy": "Closing the tab stops what is still running in it",
+  "tab.new": "New tab",
+  "workspace.failed": "Could not open: {reason}",
+  "workspace.opening": "Opening the project"
+}
