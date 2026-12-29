@@ -2,7 +2,9 @@
 //!
 //! Le fichier est la source de vérité : l'écran de préférences l'écrit, et une édition
 //! à la main est rechargée à chaud (watcher). On le régénère toujours avec un commentaire
-//! par clé, pour qu'il reste lisible et documenté.
+//! par clé, pour qu'il reste lisible et documenté. Ce qu'IDEuh n'y reconnaît pas (réglage d'une
+//! version plus récente, clé ajoutée à la main) est repris à chaque écriture ; un fichier illisible
+//! est copié à côté avant d'être remplacé.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -10,6 +12,7 @@ use std::time::Duration;
 
 use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use crate::assistants::{AssistantId, AssistantRegistry, Declaration};
 use crate::core::{Core, CoreEvent};
@@ -1213,8 +1216,155 @@ pub(crate) fn load_or_create() -> Result<Settings> {
 
 fn write(path: &Path, s: &Settings) -> Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(path, render(s))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(old) => render_keeping(&old, s).map_or_else(|| set_aside(path).map(|()| render(s)), Ok)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => render(s),
+        // Pas du texte : il est gardé de côté, comme un TOML invalide.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            set_aside(path)?;
+            render(s)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    std::fs::write(path, text)?;
     Ok(())
+}
+
+/// Copie un fichier illisible sous un nom libre (`settings.toml.invalide`, puis `.invalide-2`…).
+fn set_aside(path: &Path) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let copy = (1..)
+        .map(|n| match n {
+            1 => path.with_file_name(format!("{name}.invalide")),
+            n => path.with_file_name(format!("{name}.invalide-{n}")),
+        })
+        .find(|p| !p.exists())
+        .expect("suite infinie de noms");
+    std::fs::copy(path, copy)?;
+    Ok(())
+}
+
+/// Rendu de `s` complété par ce que l'ancien fichier `old` contient et qu'IDEuh ne reconnaît pas.
+/// `None` : l'ancien fichier est illisible.
+///
+/// « Inconnu » : présent dans l'ancien fichier, mais absent de ce qu'IDEuh réécrirait sans rien
+/// changer. Une entrée que l'utilisateur retire (raccourci, assistant, palier) n'en est donc pas.
+fn render_keeping(old: &str, s: &Settings) -> Option<String> {
+    let (previous, _) = parse_checked(old).ok()?;
+    let old: DocumentMut = old.parse().ok()?;
+    let known: DocumentMut = render(&previous).parse().ok()?;
+    let mut new: DocumentMut = render(s).parse().ok()?;
+    keep_unknown(old.as_table(), known.as_table(), new.as_table_mut());
+    Some(new.to_string())
+}
+
+/// Clé de `table` désignant le même réglage que `key` (`font_size` et `fontSize` sont lus de même).
+fn same_key(table: &dyn TableLike, key: &str) -> Option<String> {
+    let camel = snake_to_camel(key);
+    table
+        .iter()
+        .map(|(k, _)| k)
+        .find(|k| snake_to_camel(k) == camel)
+        .map(String::from)
+}
+
+fn keep_unknown(old: &dyn TableLike, known: &dyn TableLike, new: &mut dyn TableLike) {
+    for (key, item) in old.iter() {
+        let Some(known_key) = same_key(known, key) else {
+            if same_key(new, key).is_none() {
+                let mut item = item.clone();
+                move_to_end(&mut item);
+                // Avec sa clé d'origine, qui porte les commentaires écrits au-dessus d'elle.
+                match old.get_key_value(key) {
+                    Some((key, _)) => new.entry_format(key).or_insert(item),
+                    None => new.entry(key).or_insert(item),
+                };
+            }
+            continue;
+        };
+        let Some(known) = known.get(&known_key) else { continue };
+        let Some(new) = same_key(new, key).and_then(|k| new.get_mut(&k)) else {
+            continue;
+        };
+        if let (Some(old), Some(known)) = (item.as_table_like(), known.as_table_like()) {
+            if let Some(new) = new.as_table_like_mut() {
+                keep_unknown(old, known, new);
+            }
+        } else {
+            keep_unknown_in_lists(item, known, new);
+        }
+    }
+}
+
+/// Les tables reprises vont à la fin du fichier : leur place d'origine n'a pas de sens dans le
+/// nouveau, et en dépendre le ferait changer d'une écriture à l'autre.
+fn move_to_end(item: &mut Item) {
+    let tables: Vec<&mut toml_edit::Table> = match item {
+        Item::Table(table) => vec![table],
+        Item::ArrayOfTables(array) => array.iter_mut().collect(),
+        _ => return,
+    };
+    for table in tables {
+        table.set_position(Some(isize::MAX));
+        for (_, child) in table.iter_mut() {
+            move_to_end(child);
+        }
+    }
+}
+
+/// Éléments d'une liste de tables (`[[…]]` ou tables en ligne), chacun avec ce qui l'identifie :
+/// son `id` (assistant déclaré), sinon son modèle et son effort (palier), sinon son rang.
+fn elements(list: &Item) -> Vec<(String, &dyn TableLike)> {
+    let tables: Vec<&dyn TableLike> = match list {
+        Item::ArrayOfTables(a) => a.iter().map(|t| t as &dyn TableLike).collect(),
+        Item::Value(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_inline_table().map(|t| t as &dyn TableLike))
+            .collect(),
+        _ => Vec::new(),
+    };
+    tables
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| (identity(i, t), t))
+        .collect()
+}
+
+fn identity(index: usize, table: &dyn TableLike) -> String {
+    let text = |key| table.get(key).and_then(Item::as_str);
+    match (text("id"), text("model")) {
+        (Some(id), _) => format!("id {id}"),
+        (None, Some(model)) => format!("modèle {model} {}", text("effort").unwrap_or_default()),
+        (None, None) => format!("rang {index}"),
+    }
+}
+
+fn keep_unknown_in_lists(old: &Item, known: &Item, new: &mut Item) {
+    let old = elements(old);
+    let known = elements(known);
+    if old.is_empty() || known.is_empty() {
+        return;
+    }
+    let tables: Vec<&mut dyn TableLike> = match new {
+        Item::ArrayOfTables(a) => a.iter_mut().map(|t| t as &mut dyn TableLike).collect(),
+        Item::Value(Value::Array(a)) => a
+            .iter_mut()
+            .filter_map(|v| v.as_inline_table_mut().map(|t| t as &mut dyn TableLike))
+            .collect(),
+        _ => return,
+    };
+    let mut used = vec![false; old.len()];
+    for (index, new) in tables.into_iter().enumerate() {
+        let id = identity(index, new);
+        // Deux éléments identiques : chacun reprend le sien, dans l'ordre.
+        let Some(i) = (0..old.len()).find(|&i| !used[i] && old[i].0 == id) else {
+            continue;
+        };
+        used[i] = true;
+        if let Some((_, known)) = known.iter().find(|(k, _)| *k == id) {
+            keep_unknown(old[i].1, *known, new);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1337,10 +1487,11 @@ fn monospace_families(fc_list: &str) -> Vec<String> {
 }
 
 pub fn settings_save(core: &Core, settings: Settings) -> Result<()> {
-    save_to(core, &settings_path()?, settings)
+    settings_save_to(core, &settings_path()?, settings)
 }
 
-fn save_to(core: &Core, path: &Path, settings: Settings) -> Result<()> {
+/// [`settings_save`] vers un autre fichier que celui de l'utilisateur (essais, tests).
+pub fn settings_save_to(core: &Core, path: &Path, settings: Settings) -> Result<()> {
     let (settings, warnings) = checked(settings);
     write(path, &settings)?;
     declare(&settings);
@@ -1592,7 +1743,7 @@ mod tests {
 
         let mut s = Settings::default();
         s.claude.handoff_timeout_min = 500;
-        save_to(&core, &path, s).unwrap();
+        settings_save_to(&core, &path, s).unwrap();
         assert_eq!(core.settings.get().claude.handoff_timeout_min, HANDOFF_TIMEOUT_MAX);
         assert_eq!(
             parse(&std::fs::read_to_string(&path).unwrap()).unwrap(),
@@ -1630,6 +1781,75 @@ mod tests {
         // Dossier commun : jamais par défaut, et le fichier dit le risque.
         assert!(!parse("").unwrap().tasks.shared_build_dir);
         assert!(render(&s).contains("valider le code compilé par un autre worktree"));
+    }
+
+    #[test]
+    fn unknown_settings_survive_a_save() {
+        let _registry = crate::assistants::registry_lock();
+        let base = std::env::temp_dir().join(format!("ideuh-settings-{}", uuid::Uuid::new_v4()));
+        let (core, _recorder) = crate::core::testing::core_in(&base);
+        let path = base.join("settings.toml");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            &path,
+            r#"futur = 1
+[appearance]
+theme = "light"
+# gardé avec sa clé
+densite = "compacte"
+[lsp.zig]
+use_system = true
+[keys]
+"file.save" = "Ctrl+S"
+[assistants]
+claude_ladder = [{ model = "opus", effort = "", confirm = false, budget = 3 }, { model = "haiku" }]
+[[assistants.custom]]
+id = "a"
+binary = "a"
+couleur = "bleu"
+[nouvelle_section]
+liste = [1, 2]
+"#,
+        )
+        .unwrap();
+        let mut s = load_from(&path);
+        s.appearance.theme = Theme::Dark;
+        s.keys.clear();
+        s.assistants.claude_ladder.reverse();
+        settings_save_to(&core, &path, s.clone()).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        // Une seconde écriture ne change plus rien.
+        settings_save_to(&core, &path, s.clone()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+        assert_eq!(render(&parse(&written).unwrap()), render(&s), "{written}");
+        assert!(written.contains("# gardé avec sa clé"), "{written}");
+        let t: toml::Table = toml::from_str(&written).unwrap();
+        assert_eq!(t["futur"].as_integer(), Some(1));
+        assert_eq!(t["appearance"]["densite"].as_str(), Some("compacte"));
+        assert_eq!(t["lsp"]["zig"]["use_system"].as_bool(), Some(true));
+        assert_eq!(t["assistants"]["custom"][0]["couleur"].as_str(), Some("bleu"));
+        assert_eq!(t["assistants"]["claude_ladder"][1]["budget"].as_integer(), Some(3));
+        assert!(t["assistants"]["claude_ladder"][0].get("budget").is_none());
+        assert_eq!(t["nouvelle_section"]["liste"].as_array().unwrap().len(), 2);
+        // Ce que l'utilisateur retire ne revient pas.
+        assert!(t["keys"].as_table().unwrap().is_empty(), "{written}");
+
+        // Fichier illisible : remplacé, mais copié à côté.
+        for broken in ["[editor\n", "[appearance]\ntheme = \"solarisé\"\n"] {
+            std::fs::write(&path, broken).unwrap();
+            settings_save_to(&core, &path, s.clone()).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(base.join("settings.toml.invalide")).unwrap(),
+            "[editor\n"
+        );
+        assert!(base.join("settings.toml.invalide-2").exists());
+        AssistantRegistry::shared().declare(&[]);
+        crate::test_util::remove_dir(base);
+    }
+
+    fn load_from(path: &Path) -> Settings {
+        parse(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
     #[test]

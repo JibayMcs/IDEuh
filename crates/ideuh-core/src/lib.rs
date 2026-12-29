@@ -27,6 +27,7 @@ pub mod graph_model;
 pub mod guard;
 pub mod handoff;
 pub mod hooks;
+pub mod i18n;
 pub mod index;
 pub mod integration;
 pub mod lease;

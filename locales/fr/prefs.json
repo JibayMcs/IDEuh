@@ -3,6 +3,7 @@
   "closeHint": "Fermer (Échap)",
   "openSettingsFile": "Ouvrir settings.toml",
   "sections": {
+    "general": "Général",
     "appearance": "Apparence",
     "editor": "Éditeur",
     "terminal": "Terminal",

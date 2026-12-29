@@ -36,7 +36,9 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/main_window.rs`              | barre des onglets et contenu de l'onglet actif                            |
 | `src/ui/home.rs`, `workspace.rs`     | accueil ; projet d'un onglet                                              |
 | `src/ui/commands.rs`                 | commandes globales et raccourcis                                          |
-| `src/ui/i18n.rs`, `locales/*.json`   | traductions                                                               |
+| `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
+| `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
+| `src/theme/`                         | thèmes clair et sombre                                                    |
 | `src/ui/icons.rs`                    | icônes Lucide embarquées                                                  |
 | `src/{shell,editor,terminal,graph}*` | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
@@ -103,9 +105,32 @@ vue, avec `.key_context(...)` et `.on_action(cx.listener(...))`.
 
 ### Une traduction
 
-La même clé dans `locales/fr.json` et `locales/en.json` (un test compare les deux), puis `t("ma.cle")`,
-ou `t_with("ma.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`. Aucun texte affiché en dur
-dans une vue.
+Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dépôt, **partagés avec la
+version Tauri** : réutiliser une clé existante quand le texte est le même ; un texte propre au natif
+va dans `native.json`. La même clé dans `fr` et `en`, puis `t("domaine.cle")`,
+`t_with("domaine.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`, ou `t_count` pour un
+pluriel (`<clé>_one` / `<clé>_other`). `npm run i18n:check` vérifie les deux interfaces. Aucun texte
+affiché en dur dans une vue.
+
+Le chargement, le repli (français, puis anglais, puis la clé), l'interpolation et les pluriels sont
+dans `ideuh_core::i18n`, comme dans `src/lib/i18n.ts`. Le module est dans le cœur plutôt qu'ici pour
+être testé sans interface et servir aussi aux textes du cœur.
+
+### Un réglage
+
+Une ligne dans `FIELDS` (`ui/settings/fields.rs`) : section, clés du libellé et de l'aide, lecture et
+écriture. La vue suit. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
+`render`. Hors de ce panneau, `AppState::update_settings` enregistre un changement ; les vues
+apprennent le résultat par `CoreEvent::SettingsChanged`.
+
+Rien n'est perdu à l'écriture : le cœur reprend de l'ancien fichier les clés qu'il ne connaît pas, et
+copie un fichier illisible à côté (`settings.toml.invalide`) avant de le remplacer.
+
+### Une couleur
+
+`theme/mod.rs` reprend les variables de `src/styles/00-theme.css` (un test les compare) et les pose
+sur le thème de gpui-component : `cx.theme()` suffit le plus souvent, `theme::palette(cx)` donne le
+reste (états Git, Claude…). Ne pas écrire de couleur dans une vue.
 
 ### Une icône
 

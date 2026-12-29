@@ -39,11 +39,11 @@ fn who(holder: &Holder) -> String {
 fn banner(workspace: &Workspace) -> Option<(IconName, SharedString)> {
     if let Some(holder) = workspace.driven_elsewhere() {
         let who = who(holder);
-        let text = t_with("lease.driven_elsewhere", &[("who", &who)]);
+        let text = t_with("native.lease.driven_elsewhere", &[("who", &who)]);
         return Some((IconName::LockKeyhole, text));
     }
     let reason = workspace.lease_warning()?;
-    let text = t_with("lease.unavailable", &[("reason", reason)]);
+    let text = t_with("native.lease.unavailable", &[("reason", reason)]);
     Some((IconName::TriangleAlert, text))
 }
 
@@ -52,8 +52,10 @@ impl Render for WorkspaceView {
         let workspace = self.workspace.read(cx);
         let name = workspace.root().map(project_name).unwrap_or_default();
         let state = match workspace.status() {
-            Status::Opening => Some(t("workspace.opening")),
-            Status::Failed(reason) => Some(t_with("workspace.failed", &[("reason", reason)])),
+            Status::Opening => Some(t("native.workspace.opening")),
+            Status::Failed(reason) => {
+                Some(t_with("native.workspace.failed", &[("reason", reason)]))
+            }
             Status::Empty | Status::Ready => None,
         };
         let theme = cx.theme();

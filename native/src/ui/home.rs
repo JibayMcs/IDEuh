@@ -75,7 +75,7 @@ impl Render for HomeView {
                 Button::new("ouvrir-dossier")
                     .primary()
                     .icon(IconName::FolderOpen)
-                    .label(t("home.open_folder"))
+                    .label(t("native.home.open_folder"))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)),
             )
             .child(
@@ -88,7 +88,7 @@ impl Render for HomeView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(t("home.recent")),
+                            .child(t("native.home.recent")),
                     )
                     .children(recents),
             )

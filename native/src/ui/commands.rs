@@ -5,25 +5,41 @@ use gpui::{App, KeyBinding, actions};
 
 use crate::app;
 
-actions!(ideuh, [OpenFolder, NewTab, CloseTab]);
+actions!(
+    ideuh,
+    [OpenFolder, NewTab, CloseTab, OpenSettings, CloseSettings]
+);
 
 /// Commandes globales, disponibles quel que soit le focus. Celles d'une vue se déclarent dans la
 /// vue (`on_action`), avec un contexte de touches à elle.
 pub fn init(cx: &mut App) {
     // Avec Maj, pour ne rien voler aux programmes des terminaux.
     #[cfg(target_os = "macos")]
-    let [open, new, close] = ["cmd-shift-o", "cmd-shift-t", "cmd-shift-w"];
+    let [open, new, close, settings] = ["cmd-shift-o", "cmd-shift-t", "cmd-shift-w", "cmd-,"];
     #[cfg(not(target_os = "macos"))]
-    let [open, new, close] = ["ctrl-shift-o", "ctrl-shift-t", "ctrl-shift-w"];
+    let [open, new, close, settings] = ["ctrl-shift-o", "ctrl-shift-t", "ctrl-shift-w", "ctrl-,"];
     cx.bind_keys([
         KeyBinding::new(open, OpenFolder, None),
         KeyBinding::new(new, NewTab, None),
         KeyBinding::new(close, CloseTab, None),
+        KeyBinding::new(settings, OpenSettings, None),
+        KeyBinding::new("escape", CloseSettings, Some("Settings")),
     ]);
+    cx.on_action(|_: &OpenSettings, cx| {
+        app::state(cx).update(cx, |state, cx| state.show_settings(true, cx))
+    });
+    cx.on_action(|_: &CloseSettings, cx| {
+        app::state(cx).update(cx, |state, cx| state.show_settings(false, cx))
+    });
     cx.on_action(|_: &OpenFolder, cx| app::state(cx).update(cx, |state, cx| state.pick_folder(cx)));
     cx.on_action(|_: &NewTab, cx| app::state(cx).update(cx, |state, cx| state.new_tab(cx)));
     cx.on_action(|_: &CloseTab, cx| {
         app::state(cx).update(cx, |state, cx| {
+            // Réglages affichés : ce sont eux que l'on ferme, pas le projet caché dessous.
+            if state.settings_open() {
+                state.show_settings(false, cx);
+                return;
+            }
             let active = state.tabs().active.clone();
             state.close_tab(active, cx);
         })

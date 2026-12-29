@@ -42,7 +42,7 @@ export interface SlashCommand {
   category: string;
 }
 
-// Descriptions et catégories traduites dans src/locales/<langue>/slash.json
+// Descriptions et catégories traduites dans locales/<langue>/slash.json
 // (`slash.commands.<nom>`, `slash.categories.<catégorie>`).
 type Row = [name: string, args: string, kind?: SlashKind];
 

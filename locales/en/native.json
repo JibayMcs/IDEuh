@@ -1,0 +1,26 @@
+{
+  "home": {
+    "open_folder": "Open a folder",
+    "recent": "Recent projects",
+    "tab": "Home"
+  },
+  "lease": {
+    "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
+    "unavailable": "Protection against another instance unavailable: {reason}"
+  },
+  "tab": {
+    "close": "Close tab",
+    "close_busy": "Closing the tab stops what is still running in it",
+    "new": "New tab"
+  },
+  "workspace": {
+    "failed": "Could not open: {reason}",
+    "opening": "Opening the project"
+  },
+  "settings": {
+    "open": "Settings",
+    "close": "Close (Esc)",
+    "number": "Whole number between {min} and {max}",
+    "noFile": "No configuration folder: the settings cannot be saved."
+  }
+}

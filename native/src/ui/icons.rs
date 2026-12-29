@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 pub use gpui_kit_assets::IconName;
 
-gpui_kit_assets::icon_assets!(AppIcons, [LockKeyhole, X]);
+gpui_kit_assets::icon_assets!(AppIcons, [LockKeyhole, Settings, X]);
 
 /// Icônes de l'application, puis celles dont les composants de gpui-component ont besoin.
 pub struct Assets;
@@ -42,6 +42,7 @@ mod tests {
             IconName::FolderOpen,
             IconName::LockKeyhole,
             IconName::Plus,
+            IconName::Settings,
             IconName::TriangleAlert,
             IconName::X,
         ] {

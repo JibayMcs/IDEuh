@@ -1,0 +1,26 @@
+{
+  "home": {
+    "open_folder": "Ouvrir un dossier",
+    "recent": "Projets récents",
+    "tab": "Accueil"
+  },
+  "lease": {
+    "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
+    "unavailable": "Protection contre une autre instance indisponible : {reason}"
+  },
+  "tab": {
+    "close": "Fermer l'onglet",
+    "close_busy": "Fermer l'onglet arrête ce qui y tourne encore",
+    "new": "Nouvel onglet"
+  },
+  "workspace": {
+    "failed": "Ouverture impossible : {reason}",
+    "opening": "Ouverture du projet"
+  },
+  "settings": {
+    "open": "Réglages",
+    "close": "Fermer (Échap)",
+    "number": "Nombre entier entre {min} et {max}",
+    "noFile": "Aucun dossier de configuration : les réglages ne peuvent pas être enregistrés."
+  }
+}

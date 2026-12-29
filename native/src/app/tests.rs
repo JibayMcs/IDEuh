@@ -286,4 +286,12 @@ fn the_main_window_draws_home_then_the_project(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let active = bench.state.read_with(cx, |s, _| s.active().cloned());
     assert_eq!(active, Some(workspace));
+
+    // Les réglages se dessinent à la place du projet, puis se referment.
+    for open in [true, false] {
+        bench
+            .state
+            .update(cx, |state, cx| state.show_settings(open, cx));
+        cx.run_until_parked();
+    }
 }
