@@ -1,6 +1,7 @@
 //! Actions possibles sur un nœud selon son type et son état, comme `src/lib/nodeActions.ts`.
 //! Règles pures ; ce que fait chaque action est dans la vue.
 
+use ideuh_core::graph_model::edit;
 use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,37 +31,28 @@ pub enum NodeActionId {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ActionNode<'a> {
+pub struct ActionNode {
     pub kind: NodeKind,
     pub state: NodeState,
     /// Le nœud a une tâche (worktree et session).
     pub task: bool,
-    /// Relais d'une montée (greffé après un nœud qui a buté).
-    pub climb: bool,
-    pub message: Option<&'a str>,
+    /// Montée proposée, qui attend un accord (état donné par le cœur).
+    pub climb_pending: bool,
 }
 
-impl<'a> ActionNode<'a> {
-    pub fn of(node: &'a GraphNode) -> Self {
+impl ActionNode {
+    pub fn of(node: &GraphNode) -> Self {
         Self {
             kind: node.kind,
             state: node.state,
             task: node.task_id.is_some(),
-            climb: node.climb.is_some(),
-            message: node.message.as_deref(),
+            climb_pending: node.climb_pending(),
         }
     }
 
     /// Nœud qui attend une décision de l'utilisateur.
     pub fn waiting(&self) -> bool {
         matches!(self.state, NodeState::Blocked | NodeState::Failed)
-    }
-
-    /// Montée proposée, qui attend un accord (message posé par `scheduler/escalate.rs`).
-    pub fn climb_pending(&self) -> bool {
-        self.state == NodeState::Blocked
-            && self.climb
-            && self.message.is_some_and(|m| m.starts_with("Montée vers"))
     }
 
     fn report(&self) -> bool {
@@ -110,7 +102,7 @@ pub fn decision_actions(n: ActionNode, run: bool) -> Vec<NodeActionId> {
     add((blocked && !gate) || n.state == NodeState::Failed, A::Retry);
     add(n.kind == NodeKind::Agent && n.task, A::Reset);
     add(blocked && !gate, A::MarkDone);
-    add(n.climb_pending(), A::CancelClimb);
+    add(n.climb_pending, A::CancelClimb);
     add(true, A::Skip);
     out
 }
@@ -166,7 +158,7 @@ pub fn talk_mode(n: ActionNode) -> TalkMode {
 
 /// Point de pause possible : graphe modifiable et nœud pas terminé (`canPauseAfter`).
 pub fn can_pause_after(graph: GraphStatus, state: NodeState) -> bool {
-    graph.is_editable() && !state.is_done()
+    edit::can_edit(graph) && !state.is_done()
 }
 
 #[cfg(test)]
@@ -176,13 +168,85 @@ mod tests {
     use NodeKind::{Agent, Approval, Check, Explore, Human, Review, Shell, Test};
     use NodeState::{Blocked, Failed, Merged, Pending, Ready, Running, Verifying};
 
-    fn n(kind: NodeKind, state: NodeState, task: bool) -> ActionNode<'static> {
+    fn n(kind: NodeKind, state: NodeState, task: bool) -> ActionNode {
         ActionNode {
             kind,
             state,
             task,
-            climb: false,
-            message: None,
+            climb_pending: false,
+        }
+    }
+
+    /// Table partagée avec `src/lib/nodeActions.test.ts` : les règles recopiées ici et dans
+    /// `src/lib/nodeActions.ts` doivent donner les mêmes réponses. « Refuser » n'existe qu'ici.
+    #[test]
+    fn same_rules_as_the_tauri_version() {
+        use serde_json::{Value, json};
+
+        let table: Value =
+            serde_json::from_str(include_str!("../../../../src/lib/nodeActions.parity.json"))
+                .unwrap();
+        let names = |key: &str| table[key].as_array().unwrap().clone();
+        let parse = |v: &Value| -> (NodeKind, NodeState) {
+            (
+                serde_json::from_value(v["kind"].clone()).unwrap(),
+                serde_json::from_value(v["state"].clone()).unwrap(),
+            )
+        };
+        let id = |action: A| match action {
+            A::Fix => "fix",
+            A::Instruct => "instruct",
+            A::Done => "done",
+            A::Approve => "approve",
+            A::SeeChanges => "seeChanges",
+            A::Retry => "retry",
+            A::Reset => "reset",
+            A::MarkDone => "markDone",
+            A::Skip => "skip",
+            A::CancelClimb => "cancelClimb",
+            other => panic!("{other:?} n'est pas une décision"),
+        };
+        let check = |case: &Value, node: ActionNode, run: bool| {
+            let decisions: Vec<&str> = decision_actions(node, run)
+                .into_iter()
+                .filter(|a| *a != A::Reject)
+                .map(id)
+                .collect();
+            let talk = match talk_mode(node) {
+                TalkMode::Instruct => "instruct",
+                TalkMode::Fix => "fix",
+                TalkMode::Busy => "busy",
+                TalkMode::Nothing => "none",
+            };
+            let expected = |key: &str, default: Value| case.get(key).cloned().unwrap_or(default);
+            assert_eq!(
+                json!(decisions),
+                expected("decisions", json!([])),
+                "{node:?}"
+            );
+            assert_eq!(
+                json!(can_fix(node)),
+                expected("canFix", json!(false)),
+                "{node:?}"
+            );
+            assert_eq!(json!(talk), expected("talk", json!("none")), "{node:?}");
+        };
+        let cases = names("cases");
+        for kind in names("kinds") {
+            for state in names("states") {
+                let at = json!({ "kind": kind, "state": state });
+                let (kind, state) = parse(&at);
+                let case = cases.iter().find(|c| parse(c) == (kind, state));
+                check(case.unwrap_or(&at), n(kind, state, true), true);
+            }
+        }
+        for case in names("variants") {
+            let (kind, state) = parse(&case);
+            let node = ActionNode {
+                climb_pending: case["climbPending"] == true,
+                ..n(kind, state, case["task"] == true)
+            };
+            check(&case, node, case["run"] == true);
         }
     }
 
@@ -244,8 +308,7 @@ mod tests {
     #[test]
     fn climb_waiting_for_approval_can_be_cancelled() {
         let climb = ActionNode {
-            climb: true,
-            message: Some("Montée vers opus à valider"),
+            climb_pending: true,
             ..n(Agent, Blocked, false)
         };
         assert!(decision_actions(climb, false).contains(&A::CancelClimb));

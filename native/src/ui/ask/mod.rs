@@ -57,11 +57,12 @@ pub fn dialog(question: &Question) -> Dialog {
                 "claude" => agent_model.clone(),
                 other => format!("{other} {agent_model}"),
             };
+            let autonomy = t(&format!("tasks.autonomy.{}", autonomy_key(*autonomy)));
             let values = [
                 ("title", title.as_str()),
                 ("parallelism", &parallelism.to_string()),
                 ("model", &model),
-                ("autonomy", autonomy_key(*autonomy)),
+                ("autonomy", &autonomy),
             ];
             let message = t_count("orchestrator.mcp.runConfirm", number(*nodes), &values);
             request(message, "orchestrator.mcp.run")
@@ -145,6 +146,11 @@ impl AskView {
         this
     }
 
+    fn answer(&mut self, id: u64, accepted: bool, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.answer_ask(id, accepted, cx));
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         if self.state.read(cx).asks().is_empty() {
             self.ticking = None;
@@ -170,14 +176,14 @@ impl Render for AskView {
         let (id, deadline) = (pending.ask.id, pending.deadline);
         let shown = dialog(&pending.ask.question);
         let answer = |accepted: bool| {
-            let state = self.state.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                state.update(cx, |state, cx| state.answer_ask(id, accepted, cx));
-            }
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                this.answer(id, accepted, cx)
+            })
         };
+        let (accept_click, refuse_click) = (answer(true), answer(false));
         let accept = Button::new(("accepter-question", id))
             .label(shown.ok)
-            .on_click(answer(true));
+            .on_click(accept_click);
         let accept = if shown.risky {
             accept.danger()
         } else {
@@ -216,7 +222,7 @@ impl Render for AskView {
                     .child(
                         Button::new(("refuser-question", id))
                             .label(shown.cancel)
-                            .on_click(answer(false)),
+                            .on_click(refuse_click),
                     )
                     .child(accept),
             );
@@ -239,6 +245,19 @@ mod tests {
     use super::*;
     use ideuh_core::assistants::AssistantId;
     use ideuh_core::tasks::Autonomy;
+
+    #[test]
+    fn autonomy_is_named_not_keyed() {
+        for autonomy in [Autonomy::Auto, Autonomy::Edits, Autonomy::Bypass] {
+            let mut question = run(AssistantId::CLAUDE, "sonnet");
+            if let Question::Run { autonomy: a, .. } = &mut question {
+                *a = autonomy;
+            }
+            let label = t(&format!("tasks.autonomy.{}", autonomy_key(autonomy)));
+            assert_ne!(label, autonomy_key(autonomy));
+            assert!(dialog(&question).message.contains(label.as_ref()));
+        }
+    }
 
     fn run(executor: AssistantId, model: &str) -> Question {
         Question::Run {
@@ -321,5 +340,47 @@ mod tests {
         assert_eq!(auto_notice(&merge()), Some(t("orchestrator.mcp.autoMerge")));
         assert!(auto_notice(&cleanup(1)).unwrap().contains("projet-p"));
         assert_eq!(auto_notice(&Question::LocalChanges { files: vec![] }), None);
+    }
+
+    /// La réponse donnée dans la boîte revient au cœur, qui attendait.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn the_answer_reaches_the_core(cx: &mut gpui::TestAppContext) {
+        use crate::app::{self, AppState};
+        use gpui::AppContext;
+        use ideuh_core::core::question::test_ask;
+        use ideuh_core::core::{AppPaths, executor};
+        use ideuh_core::settings::{Settings, SettingsState};
+
+        cx.executor().allow_parking();
+        let base = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(base.path());
+        let (core, requests) = app::core(paths, SettingsState::new(Settings::default()));
+        let state = cx.update(|cx| {
+            gpui_component::init(cx);
+            AppState::start(core.clone(), requests, cx)
+        });
+        let view = cx.update(|cx| cx.new(|cx| AskView::new(state.clone(), cx)));
+        // Jamais sauté par le bypass, et sans alerte de bureau.
+        for accepted in [true, false] {
+            let (core, root) = (core.clone(), base.path().to_path_buf());
+            let asking = executor::spawn_blocking(move || {
+                let question = Question::LocalChanges { files: vec![] };
+                test_ask(&core, &root, &question)
+            });
+            let start = Instant::now();
+            let id = loop {
+                cx.run_until_parked();
+                let id = state.read_with(cx, |s, _| s.asks().first().map(|p| p.ask.id));
+                if let Some(id) = id {
+                    break id;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "question");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            view.update(cx, |view, cx| view.answer(id, accepted, cx));
+            assert_eq!(executor::block_on(asking).unwrap().unwrap(), accepted);
+            assert!(state.read_with(cx, |s, _| s.asks().is_empty()));
+        }
     }
 }

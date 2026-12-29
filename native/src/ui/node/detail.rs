@@ -104,11 +104,17 @@ impl NodePanel {
         let dismissed = (node.kind == NodeKind::Review && !data.dismissed.is_empty()).then(|| {
             section(t("orchestrator.panel.dismissed"), cx).children(data.dismissed.iter().map(
                 |d| {
-                    let reason = match d.reason.trim() {
-                        "" => String::new(),
-                        reason => format!(" : {reason}"),
+                    let values = [
+                        ("title", d.title.as_str()),
+                        ("file", &d.file),
+                        ("reason", d.reason.trim()),
+                    ];
+                    let key = if d.reason.trim().is_empty() {
+                        "native.node.dismissed"
+                    } else {
+                        "native.node.dismissedReason"
                     };
-                    div().child(format!("{} ({}){reason}", d.title, d.file))
+                    div().child(t_with(key, &values))
                 },
             ))
         });
@@ -283,7 +289,7 @@ impl NodePanel {
                     t("native.node.reject"),
                     Some("native.node.rejectHint"),
                 ),
-                A::Retry if kind == NodeKind::Agent && !action_node.climb_pending() => (
+                A::Retry if kind == NodeKind::Agent && !action_node.climb_pending => (
                     "action-relancer",
                     t("orchestrator.node.recheck"),
                     Some("orchestrator.node.recheckHint"),
