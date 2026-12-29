@@ -1,6 +1,6 @@
-//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche, Claude à
-//! droite, terminal en bas) autour de l'éditeur. Chaque onglet a son dock : tailles, volets
-//! repliés et contenu survivent au changement d'onglet. Le volet Claude est vide pour l'instant.
+//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche,
+//! conversations à droite, terminaux en bas) autour de l'éditeur. Chaque onglet a son dock :
+//! tailles, volets repliés et contenu survivent au changement d'onglet.
 
 mod panels;
 
@@ -11,6 +11,7 @@ use gpui_component::dock::DockArea;
 use gpui_component::{ActiveTheme, Icon};
 use ideuh_core::lease::Holder;
 
+use super::conversations::ConversationsView;
 use super::i18n::t_with;
 use super::icons::IconName;
 use super::terminal::TerminalsPanel;
@@ -22,17 +23,24 @@ pub struct WorkspaceView {
     dock: Entity<DockArea>,
     editor: Entity<EditorView>,
     terminals: Entity<TerminalsPanel>,
+    conversations: Entity<ConversationsView>,
 }
 
 impl WorkspaceView {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        let (dock, editor, terminals) = panels::dock(&workspace, window, cx);
+        let panels::Views {
+            dock,
+            editor,
+            conversations,
+            terminals,
+        } = panels::dock(&workspace, window, cx);
         Self {
             workspace,
             dock,
             editor,
             terminals,
+            conversations,
         }
     }
 
@@ -46,6 +54,10 @@ impl WorkspaceView {
 
     pub fn terminals(&self) -> &Entity<TerminalsPanel> {
         &self.terminals
+    }
+
+    pub fn conversations(&self) -> &Entity<ConversationsView> {
+        &self.conversations
     }
 }
 

@@ -12,6 +12,37 @@
     "sort_weight": "Size",
     "warning": "Cleanup unavailable: {reason}"
   },
+  "conversations": {
+    "activity": {
+      "done": "{name} is done",
+      "ready": "{name} is waiting for a request",
+      "starting": "Opening the session",
+      "waiting": "{name} is waiting for your answer",
+      "working": "{name} is working",
+      "closed": "Session closed: click to resume it"
+    },
+    "delete": "Delete the conversation",
+    "delete_accept": "Move to trash",
+    "delete_message": "The files of these sessions (messages, subagents, tool results) will go to the system trash. They can no longer be resumed unless you restore them from the trash.",
+    "delete_open": "Close the terminal of this conversation first",
+    "delete_selected": "Delete ({count})",
+    "delete_title_one": "Delete the conversation?",
+    "delete_title_other": "Delete {count} conversations?",
+    "deleted_one": "Conversation moved to trash.",
+    "deleted_other": "{count} conversations moved to trash.",
+    "hide": "Hide (the files are kept)",
+    "loading": "Reading the conversations",
+    "new_default": "New {name} conversation",
+    "new_other": "Choose the assistant",
+    "no_session": "No open session",
+    "refused": "\"{title}\": {reason}",
+    "rename": "Rename (empty: automatic title)",
+    "resume": "Resume",
+    "select": "Select conversations",
+    "show": "Go to the terminal",
+    "usage": "{name} quota",
+    "usage_unavailable": "{name} quota unavailable: {error}"
+  },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
     "unavailable": "Protection against another instance unavailable: {reason}"

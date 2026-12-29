@@ -3,6 +3,7 @@
 
 pub mod close;
 pub mod commands;
+pub mod conversations;
 pub mod explorer;
 pub mod home;
 pub mod icons;

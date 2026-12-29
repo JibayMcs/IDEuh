@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantId, Capabilities, ConversationSession, HeadlessTurn, LogEntry, SessionCommand, StoredSession,
-    TaskSession, TurnEvent, TurnReader, claude, first_line, some_model,
+    TaskSession, Trash, TurnEvent, TurnReader, claude, first_line, some_model,
 };
 use crate::claude_cli::Oneshot;
 use crate::context;
@@ -137,6 +137,13 @@ impl Assistant for Codex {
 
     fn session_context(&self, path: &Path) -> Option<context::Turn> {
         crate::codex_sessions::context_of(path)
+    }
+
+    fn delete_session(&self, _root: &Path, id: Option<&str>, trash: &Trash) -> Result<()> {
+        match id.zip(crate::codex_sessions::codex_home()) {
+            Some((id, home)) => crate::codex_sessions::delete_from(&home, id, trash),
+            None => Ok(()),
+        }
     }
 
     fn mcp_args(&self, core: &Core, root: &Path) -> Result<Vec<String>> {

@@ -33,6 +33,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/closing.rs`        | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
 | `src/app/state.rs`          | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/commands/`         | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/terminals.rs`      | demandes adressées au volet terminal (`TerminalRequest`)                  |
 | `src/app/home.rs`           | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`          | tests de l'application sans affichage                                     |
 | `src/ui/mod.rs`             | initialisation des vues, ouverture de la fenêtre principale               |
@@ -45,9 +46,9 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/palette/`           | palette, recherche de fichier et de symbole                               |
 | `src/ui/search/`            | recherche dans les fichiers                                               |
 | `src/ui/explorer/`          | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
+| `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas          |
 | `src/ui/terminal/`          | volet Terminal : onglets, recherche, cloche, persistance                  |
 | `src/terminal/`             | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
-| `src/app/terminals.rs`      | demandes adressées au volet Terminal (`TerminalRequest`)                  |
 | `src/ui/settings/`          | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`                 | langue courante ; textes dans `../locales/`                               |
 | `src/theme/`                | thèmes clair et sombre                                                    |
@@ -128,9 +129,9 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `claude.new`,
-`symbol.file`, `orchestrator.open` et `web.*` tant que leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les réglages ne la
-verraient pas.
+raccourci n'est pas intercepté. C'est le cas de `symbol.file`, `orchestrator.open` et `web.*` tant que
+leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
+réglages ne la verraient pas.
 
 ### Ouvrir un fichier
 
@@ -152,6 +153,17 @@ La session d'une tâche s'affiche par `TerminalsPanel::open_task`.
 - **Liens** : une URL, ou un fichier existant du projet (`chemin:ligne:colonne`), avec Ctrl+clic
   (Cmd sur macOS).
 - **Historique** : le réglage du terminal, plafonné à 32 Mio de cellules par terminal.
+
+### Ouvrir une conversation
+
+Le panneau (`ui/conversations/`) demande la commande au cœur (`conversations::launch`), puis émet
+`app::terminals::TerminalRequest` sur le `Workspace` ; le volet terminal ouvre l'onglet avec
+l'environnement donné, qui rattache le terminal à la session. `handoff::open_sessions` dit ensuite
+quelles sessions sont ouvertes, et `claude:hook` ce qu'elles font. Une session ouverte ne se relance
+jamais : `TerminalRequest::Show` montre son onglet. Aucun assistant n'est distingué dans le panneau.
+
+La suppression (`conversations::delete`) met les fichiers de la session à la corbeille du système,
+sans repli sur une suppression définitive, et refuse une session ouverte.
 
 ### Une traduction
 
@@ -212,13 +224,13 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   `AppState::distribute`, onglet ouvert ou non, au lieu de laisser l'agent attendre. À remplacer par un
   dialogue (J6).
 - Événements du cœur reçus mais ignorés (ni vue, ni dialogue) :
-  - passation : `handoff:changed`, `handoff:resume`, `handoff:failed` ;
+  - passation : `handoff:resume`, `handoff:failed` (`handoff:changed` ne sert qu'à suivre les
+    sessions ouvertes) ;
   - graphes : `graph:changed`, `graph:media`, `graph:activity`, `graph:open`, `graph:takenBack` ;
   - tâches : `tasks:queue`, `tasks:gate`, `tasks:step` ;
   - fusion de run : `run:merge` ;
   - questions : `mcp:expired` (à refermer), `mcp:auto` (à signaler) ;
-  - divers : `conversations:changed`, `claude:hook`, `update:available`, `web:changed`,
-    `index:status`, `gates:orphan`.
+  - divers : `update:available`, `web:changed`, `index:status`, `gates:orphan`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.
@@ -227,7 +239,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   mettre au premier plan.
 
 Seuls `tabs:changed`, `settings:changed`, `settings:error`, `fs:changed` (explorateur),
-`lease:changed`, `lease:warning` et `mcp:ask` sont traités.
+`lease:changed`, `lease:warning`, `mcp:ask`, `conversations:changed`, `handoff:changed` et
+`claude:hook` (conversations) sont traités.
 
 ## Vérifications
 

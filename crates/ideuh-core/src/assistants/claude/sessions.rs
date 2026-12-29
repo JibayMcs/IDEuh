@@ -1,5 +1,6 @@
 //! Sessions de Claude Code : binaire, dossier et transcripts, lus sans jamais y écrire
-//! (`~/.claude/projects/<chemin encodé>/<id>.jsonl`).
+//! (`~/.claude/projects/<chemin encodé>/<id>.jsonl`), sauf pour mettre une session à la corbeille
+//! à la demande de l'utilisateur.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use crate::assistants::StoredSession;
+use crate::assistants::{StoredSession, Trash, valid_session};
 use crate::conversations::TailMessage;
 use crate::error::{Error, Result};
 use crate::platform::Slash;
@@ -134,6 +135,20 @@ pub(crate) fn sessions_from(dir: &Path) -> Vec<StoredSession> {
             })
         })
         .collect()
+}
+
+/// Met à la corbeille une session de `dir` : son dossier compagnon (`<id>/`), puis son transcript.
+/// Le transcript part en dernier : après un échec, la conversation est encore dans la liste.
+pub(super) fn delete_from(dir: &Path, id: &str, trash: &Trash) -> Result<()> {
+    if !valid_session(id) {
+        return Err(Error::msg(format!("identifiant de session invalide : « {id} »")));
+    }
+    for path in [dir.join(id), dir.join(format!("{id}.jsonl"))] {
+        if std::fs::symlink_metadata(&path).is_ok() {
+            trash(&path)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -270,6 +285,49 @@ mod tests {
         );
         assert_eq!(tail_messages(&path, 1).len(), 1);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deletes_only_the_files_of_the_session() {
+        let base = tempdir("suppression");
+        let dir = base.join("projects/-p");
+        std::fs::create_dir_all(dir.join("abc/subagents")).unwrap();
+        for file in [
+            "abc.jsonl",
+            "abc/subagents/a.jsonl",
+            "abcd.jsonl",
+            "autre.jsonl",
+            "abc.txt",
+        ] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        let removed = std::cell::RefCell::new(Vec::new());
+        let trash = |path: &Path| {
+            removed.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        };
+        delete_from(&dir, "abc", &trash).unwrap();
+        assert_eq!(removed.take(), [dir.join("abc"), dir.join("abc.jsonl")]);
+        // Session sans fichier : rien à faire.
+        delete_from(&dir, "inconnue", &trash).unwrap();
+        // Un identifiant qui sortirait du dossier, ou le viserait en entier, est refusé.
+        for id in ["", ".", "..", "../-p", "a/b", "a\\b", "/etc"] {
+            assert!(delete_from(&dir, id, &trash).is_err(), "{id:?}");
+        }
+        assert!(removed.take().is_empty());
+        // Corbeille en échec sur le dossier compagnon : le transcript reste.
+        let calls = std::cell::Cell::new(0);
+        let failing = |_: &Path| {
+            calls.set(calls.get() + 1);
+            Err(Error::msg("pas de corbeille"))
+        };
+        assert!(delete_from(&dir, "abc", &failing).is_err());
+        assert_eq!(calls.get(), 1);
+        crate::test_util::remove_dir(base);
+    }
+
+    fn tempdir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("ideuh-{name}-{}", uuid::Uuid::new_v4()))
     }
 
     #[test]

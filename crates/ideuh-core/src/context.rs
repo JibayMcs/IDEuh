@@ -30,6 +30,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::i18n::Lang;
 use crate::settings::ContextWindow;
 
 /// Fenêtre de contexte standard d'un modèle, en tokens.
@@ -55,6 +56,65 @@ pub struct ContextUsage {
     pub window: i64,
     /// Le contexte dépasse la fenêtre : la fenêtre est mal déduite (voir Préférences).
     pub overflow: bool,
+}
+
+/// Seuil d'avertissement de la jauge (part de la fenêtre de contexte).
+pub const WARN: f64 = 0.7;
+/// Seuil d'alerte, avant l'auto-compactage de Claude Code.
+pub const ALERT: f64 = 0.85;
+
+/// Niveau de la jauge de contexte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextLevel {
+    Ok,
+    Warn,
+    Alert,
+}
+
+impl ContextUsage {
+    /// Part de la fenêtre occupée ; 0 pour une fenêtre inconnue.
+    fn ratio(&self) -> f64 {
+        if self.window <= 0 {
+            return 0.0;
+        }
+        self.tokens as f64 / self.window as f64
+    }
+
+    /// Part de la fenêtre occupée, en pourcentage entier borné à 0-100.
+    pub fn percent(&self) -> u32 {
+        (self.ratio() * 100.0).round().clamp(0.0, 100.0) as u32
+    }
+
+    /// Neutre, avertissement à 70 %, alerte à 85 % (seuils inclus).
+    pub fn level(&self) -> ContextLevel {
+        match self.ratio() {
+            r if r >= ALERT => ContextLevel::Alert,
+            r if r >= WARN => ContextLevel::Warn,
+            _ => ContextLevel::Ok,
+        }
+    }
+}
+
+/// Nombre de jetons abrégé : « 12 k », « 1,2 M » (« 12K », « 1.2M » en anglais).
+pub fn short_tokens(tokens: i64, lang: Lang) -> String {
+    // Une décimale au plus ; 999 950 est déjà un million.
+    let tenths = |unit: i64| (tokens as f64 * 10.0 / unit as f64).round() as i64;
+    let (tenths, unit) = match tokens {
+        ..1_000 => return tokens.to_string(),
+        1_000..999_950 => (tenths(1_000), "k"),
+        _ => (tenths(1_000_000), "M"),
+    };
+    let (whole, rest) = (tenths / 10, tenths % 10);
+    let point = if lang == Lang::Fr { "," } else { "." };
+    let number = if rest == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}{point}{rest}")
+    };
+    match lang {
+        Lang::Fr => format!("{number} {unit}"),
+        Lang::En => format!("{number}{}", unit.to_uppercase()),
+    }
 }
 
 /// Dernier tour d'un transcript ou d'un journal, avant le choix de la fenêtre.
@@ -486,6 +546,47 @@ mod tests {
         assert_eq!(cache.disk_bytes(&path, &meta, Some(companion)), meta.len() + 150);
         std::fs::remove_dir_all(companion).ok();
         std::fs::remove_file(path).ok();
+    }
+
+    fn at(tokens: i64, window: i64) -> ContextUsage {
+        ContextUsage {
+            tokens,
+            window,
+            overflow: tokens > window,
+        }
+    }
+
+    #[test]
+    fn gauge_levels() {
+        let level = |tokens, window| at(tokens, window).level();
+        assert_eq!(level(139_999, WINDOW), ContextLevel::Ok);
+        // Seuils inclus.
+        assert_eq!(level(140_000, WINDOW), ContextLevel::Warn);
+        assert_eq!(level(169_999, WINDOW), ContextLevel::Warn);
+        assert_eq!(level(170_000, WINDOW), ContextLevel::Alert);
+        assert_eq!(level(200_000, WINDOW), ContextLevel::Alert);
+        // La fenêtre du modèle compte : 170k sur 1M n'est pas une alerte.
+        assert_eq!(level(170_000, WINDOW_1M), ContextLevel::Ok);
+        assert_eq!(level(850_000, WINDOW_1M), ContextLevel::Alert);
+        // Contexte plus grand que sa fenêtre, fenêtre inconnue.
+        assert_eq!(level(250_000, WINDOW), ContextLevel::Alert);
+        assert_eq!(level(10, 0), ContextLevel::Ok);
+    }
+
+    #[test]
+    fn gauge_percent_is_rounded_and_bounded() {
+        assert_eq!(at(142_000, WINDOW).percent(), 71);
+        assert_eq!(at(250_000, WINDOW).percent(), 100);
+        assert_eq!(at(-5, WINDOW).percent(), 0);
+        assert_eq!(at(10, 0).percent(), 0);
+    }
+
+    #[test]
+    fn tokens_are_shortened() {
+        let fr = [0, 999, 1_000, 12_340, 200_000, 999_950, 1_250_000].map(|n| short_tokens(n, Lang::Fr));
+        assert_eq!(fr, ["0", "999", "1 k", "12,3 k", "200 k", "1 M", "1,3 M"]);
+        assert_eq!(short_tokens(12_340, Lang::En), "12.3K");
+        assert_eq!(short_tokens(1_000_000, Lang::En), "1M");
     }
 
     #[test]

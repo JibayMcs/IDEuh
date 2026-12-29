@@ -1,0 +1,332 @@
+//! Une ligne de la liste : état, titre, assistant, date, branche, jauge de contexte et poids.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, relative,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::Input;
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_component::spinner::Spinner;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use ideuh_core::context::{ContextLevel, ContextUsage, short_tokens};
+use ideuh_core::conversations::Conversation;
+use ideuh_core::disk::human;
+use ideuh_core::handoff::Activity;
+use ideuh_core::i18n::dates::relative_time;
+
+use super::ConversationsView;
+use crate::ui::i18n::{lang, t, t_with};
+use crate::ui::icons::IconName;
+
+/// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
+const ROW_HEIGHT: f32 = 48.;
+
+/// État affiché d'une conversation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum State {
+    Closed,
+    /// Lancée, son assistant n'a encore rien annoncé (ou elle s'ouvre, ou s'en va).
+    Starting,
+    Ready,
+    Working,
+    Waiting,
+    Done,
+}
+
+impl ConversationsView {
+    pub(super) fn state_of(&self, id: &str) -> State {
+        if self.busy.contains(id) {
+            return State::Starting;
+        }
+        let Some(known) = self.open.get(id) else {
+            return State::Closed;
+        };
+        let status = self.statuses.get(id);
+        match (status.map(|s| s.activity).or(*known), status) {
+            (None, _) => State::Starting,
+            (Some(Activity::Working), _) => State::Working,
+            (Some(Activity::Waiting), _) => State::Waiting,
+            (Some(Activity::Idle), Some(status)) if status.done => State::Done,
+            (Some(Activity::Idle), _) => State::Ready,
+        }
+    }
+
+    /// Pastille d'état, avec son explication.
+    fn state_icon(&self, conversation: &Conversation, cx: &Context<Self>) -> impl IntoElement {
+        let id = &conversation.id;
+        let assistant = conversation.engine.assistant();
+        let name = [("name", assistant.name())];
+        let theme = cx.theme();
+        let icon = |icon: IconName, color| {
+            Icon::new(icon)
+                .xsmall()
+                .text_color(color)
+                .into_any_element()
+        };
+        let spinner = |color| Spinner::new().xsmall().color(color).into_any_element();
+        let muted = theme.muted_foreground;
+        let (icon, text) = match self.state_of(id) {
+            State::Closed => (
+                icon(IconName::Circle, muted),
+                t("native.conversations.activity.closed"),
+            ),
+            State::Starting => (spinner(muted), t("native.conversations.activity.starting")),
+            State::Ready => (
+                icon(IconName::CircleDot, theme.primary),
+                t_with("native.conversations.activity.ready", &name),
+            ),
+            State::Working => (
+                spinner(theme.primary),
+                t_with("native.conversations.activity.working", &name),
+            ),
+            State::Waiting => {
+                let asked = self.statuses.get(id).and_then(|s| s.message.clone());
+                let waiting = t_with("native.conversations.activity.waiting", &name);
+                (
+                    icon(IconName::CircleQuestionMark, theme.warning),
+                    asked.map_or(waiting, SharedString::from),
+                )
+            }
+            State::Done => (
+                icon(IconName::CircleCheck, theme.success),
+                t_with("native.conversations.activity.done", &name),
+            ),
+        };
+        div()
+            .id(SharedString::from(format!("etat-{id}")))
+            .w_4()
+            .flex_none()
+            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            .child(icon)
+    }
+
+    pub(super) fn row(&self, conversation: &Conversation, cx: &Context<Self>) -> AnyElement {
+        let id = conversation.id.clone();
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let open = self.open.contains_key(&id);
+        let locked = open || self.busy.contains(&id);
+        let selected = self.selection.as_ref().map(|s| s.contains(&id));
+        let element_id = |name: &str| SharedString::from(format!("{name}-{id}"));
+
+        let title = if self.renaming.as_ref() == Some(&id) {
+            Input::new(&self.input).xsmall().into_any_element()
+        } else {
+            let title = conversation.title.clone();
+            let hint = match conversation.tracked {
+                true => title.clone(),
+                false => format!("{title}\n{}", t("claude.conversations.external")),
+            };
+            div()
+                .id(element_id("titre"))
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .child(title)
+                .into_any_element()
+        };
+        let meta = h_flex()
+            .gap_2()
+            .text_xs()
+            .text_color(muted)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(conversation.engine.assistant().name().to_string())
+            .child(relative_time(conversation.last_activity, lang()))
+            .children(
+                conversation
+                    .context
+                    .as_ref()
+                    .map(|usage| gauge(element_id("jauge"), usage, cx)),
+            )
+            .when(conversation.disk_bytes > 0, |meta| {
+                meta.child(
+                    div()
+                        .id(element_id("poids"))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(t("claude.conversations.weight")).build(window, cx)
+                        })
+                        .child(human(conversation.disk_bytes)),
+                )
+            })
+            .children(
+                conversation
+                    .branch
+                    .clone()
+                    .map(|branch| div().min_w_0().truncate().child(branch)),
+            );
+
+        let check = selected.map(|checked| {
+            let id = id.clone();
+            Checkbox::new(element_id("choix"))
+                .checked(checked)
+                .disabled(locked)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_selected(&id, cx);
+                }))
+        });
+        let trash = {
+            let id = id.clone();
+            Button::new(element_id("supprimer"))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Trash)
+                .disabled(locked)
+                .tooltip(t(if locked {
+                    "native.conversations.delete_open"
+                } else {
+                    "native.conversations.delete"
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.confirm_delete(vec![id.clone()], window, cx);
+                }))
+        };
+        let (clicked, menu_id) = (id.clone(), id.clone());
+        let view = cx.weak_entity();
+        h_flex()
+            .id(element_id("conversation"))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .gap_2()
+            .px_2()
+            .cursor_pointer()
+            .when(selected == Some(true), |row| row.bg(theme.list_active))
+            .hover(move |row| row.bg(hover))
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if this.renaming.as_ref() == Some(&clicked) {
+                        return;
+                    }
+                    // Ctrl (Cmd sous macOS) commence une sélection.
+                    if this.selection.is_some() || event.modifiers().secondary(cx) {
+                        this.toggle_selected(&clicked, cx);
+                    } else {
+                        this.open(clicked.clone(), window, cx);
+                    }
+                }),
+            )
+            .children(check)
+            .child(self.state_icon(conversation, cx))
+            .child(v_flex().flex_1().min_w_0().child(title).child(meta))
+            .when(selected.is_none(), |row| row.child(trash))
+            .context_menu(move |menu, _, _| row_menu(menu, &view, &menu_id, open, locked))
+            .into_any_element()
+    }
+}
+
+/// Barre du contexte au dernier tour ; avertissement puis alerte avant le compactage automatique.
+fn gauge(
+    id: SharedString,
+    usage: &ContextUsage,
+    cx: &Context<ConversationsView>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let level = usage.level();
+    let color = match level {
+        ContextLevel::Ok => theme.muted_foreground,
+        ContextLevel::Warn => theme.warning,
+        ContextLevel::Alert => theme.danger,
+    };
+    let used = short_tokens(usage.tokens, lang());
+    let window = short_tokens(usage.window, lang());
+    let mut hint = t_with(
+        "claude.conversations.context",
+        &[("used", &used), ("window", &window)],
+    )
+    .to_string();
+    let advice = match level {
+        _ if usage.overflow => Some("claude.conversations.contextOverflow"),
+        ContextLevel::Ok => None,
+        ContextLevel::Warn => Some("claude.conversations.contextHintWarn"),
+        ContextLevel::Alert => Some("claude.conversations.contextHintAlert"),
+    };
+    if let Some(advice) = advice {
+        hint = format!("{hint} : {}", t(advice));
+    }
+    h_flex()
+        .id(id)
+        .gap_1()
+        .flex_none()
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .child(
+            div()
+                .w(px(36.))
+                .h(px(4.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(theme.border)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(usage.percent() as f32 / 100.))
+                        .bg(color),
+                ),
+        )
+        .when(level != ContextLevel::Ok, |gauge| {
+            gauge.child(
+                Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .text_color(color),
+            )
+        })
+        .child(used)
+}
+
+/// Élément de menu qui agit sur la conversation `id`.
+fn item(
+    label: &str,
+    view: &WeakEntity<ConversationsView>,
+    id: &str,
+    action: impl Fn(&mut ConversationsView, String, &mut Window, &mut Context<ConversationsView>)
+    + 'static,
+) -> PopupMenuItem {
+    let (view, id) = (view.clone(), id.to_string());
+    PopupMenuItem::new(t(label)).on_click(move |_, window, cx| {
+        let _ = view.update(cx, |this, cx| action(this, id.clone(), window, cx));
+    })
+}
+
+fn row_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<ConversationsView>,
+    id: &str,
+    open: bool,
+    locked: bool,
+) -> PopupMenu {
+    let resume = if open {
+        "native.conversations.show"
+    } else {
+        "native.conversations.resume"
+    };
+    menu.item(item(resume, view, id, |this, id, window, cx| {
+        this.open(id, window, cx)
+    }))
+    .item(item(
+        "native.conversations.rename",
+        view,
+        id,
+        |this, id, window, cx| this.start_rename(&id, window, cx),
+    ))
+    .separator()
+    .item(item(
+        "native.conversations.hide",
+        view,
+        id,
+        |this, id, window, cx| this.hide(id, window, cx),
+    ))
+    .item(
+        item(
+            "native.conversations.delete",
+            view,
+            id,
+            |this, id, window, cx| this.confirm_delete(vec![id], window, cx),
+        )
+        .danger()
+        .disabled(locked),
+    )
+}

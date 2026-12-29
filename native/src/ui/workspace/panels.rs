@@ -1,73 +1,42 @@
-//! Volets du dock d'un projet : l'explorateur, l'éditeur et les terminaux. Les conversations ne
-//! sont encore qu'un emplacement.
+//! Volets du dock d'un projet : l'explorateur, l'éditeur, les conversations et les terminaux.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
+use gpui_component::ActiveTheme;
 use gpui_component::dock::{
     BasePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent, panel_handle,
 };
-use gpui_component::{ActiveTheme, Icon};
 
+use super::super::conversations::ConversationsView;
 use super::super::explorer::ExplorerView;
 use super::super::i18n::{t, t_with};
-use super::super::icons::IconName;
 use super::super::main_window::project_name;
 use super::super::terminal::{Reveal, TerminalsPanel};
 use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Editor,
-    Claude,
-}
-
-impl Kind {
-    /// Nom enregistré dans une disposition : à ne plus changer.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Editor => "ideuh.editor",
-            Self::Claude => "ideuh.claude",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Editor => "native.dock.editor",
-            Self::Claude => "native.dock.claude",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Editor => IconName::Folder,
-            Self::Claude => IconName::Bot,
-        }
-    }
-}
-
-struct Placeholder {
-    kind: Kind,
+/// Volet central : l'éditeur, une fois le projet ouvert.
+struct Center {
     workspace: Entity<Workspace>,
-    /// L'éditeur, dans le volet central seulement.
-    editor: Option<Entity<EditorView>>,
+    editor: Entity<EditorView>,
     focus: FocusHandle,
 }
 
-impl EventEmitter<PanelEvent> for Placeholder {}
+impl EventEmitter<PanelEvent> for Center {}
 
-impl Focusable for Placeholder {
+impl Focusable for Center {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl BasePanel for Placeholder {
+impl BasePanel for Center {
+    /// Nom enregistré dans une disposition : à ne plus changer.
     fn panel_name(&self) -> &'static str {
-        self.kind.name()
+        "ideuh.editor"
     }
 
     fn closable(&self, _: &App) -> bool {
@@ -75,13 +44,13 @@ impl BasePanel for Placeholder {
     }
 }
 
-impl Panel for Placeholder {
+impl Panel for Center {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        t(self.kind.title())
+        t("native.dock.editor")
     }
 }
 
-impl Render for Placeholder {
+impl Render for Center {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let body = div()
@@ -93,14 +62,9 @@ impl Render for Placeholder {
             .justify_center()
             .gap_2()
             .text_color(muted);
-        if !matches!(self.kind, Kind::Editor) {
-            return body.child(Icon::new(self.kind.icon()));
-        }
         let workspace = self.workspace.read(cx);
-        if let Some(editor) = &self.editor
-            && *workspace.status() == Status::Ready
-        {
-            return body.items_stretch().child(editor.clone());
+        if *workspace.status() == Status::Ready {
+            return body.items_stretch().child(self.editor.clone());
         }
         // Projet pas encore ouvert : son nom et la raison, à la place de l'éditeur.
         let name = workspace.root().map(project_name).unwrap_or_default();
@@ -163,38 +127,39 @@ fn reveal_requested(
         .detach();
 }
 
-/// Le dock d'un projet : l'éditeur au centre, et ses trois volets. Rend aussi l'éditeur et les
-/// terminaux.
-pub fn dock(
-    workspace: &Entity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) -> (Entity<DockArea>, Entity<EditorView>, Entity<TerminalsPanel>) {
+/// Le dock d'un projet et les vues de ses volets que le reste de la fenêtre commande.
+pub struct Views {
+    pub dock: Entity<DockArea>,
+    pub editor: Entity<EditorView>,
+    pub conversations: Entity<ConversationsView>,
+    pub terminals: Entity<TerminalsPanel>,
+}
+
+/// Le dock d'un projet : l'éditeur au centre, et ses trois volets.
+pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
     let editor = cx.new(|cx| EditorView::embedded(window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
-    let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
+    let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
     reveal_requested(&area, &terminals, window, cx);
+    let center = cx.new(|cx: &mut Context<Center>| {
+        cx.observe(workspace, |_, _, cx| cx.notify()).detach();
+        Center {
+            workspace: workspace.clone(),
+            editor: editor.clone(),
+            focus: cx.focus_handle(),
+        }
+    });
+    let center = DockLayout::tabs().panel_view(panel_handle(center), cx);
+    let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
+    let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
     let bottom = DockLayout::tabs().panel_view(panel_handle(terminals.clone()), cx);
-    let layout = |kind: Kind, cx: &mut App| {
-        let panel = cx.new(|cx: &mut Context<Placeholder>| {
-            cx.observe(workspace, |_, _, cx| cx.notify()).detach();
-            Placeholder {
-                kind,
-                workspace: workspace.clone(),
-                editor: matches!(kind, Kind::Editor).then(|| editor.clone()),
-                focus: cx.focus_handle(),
-            }
-        });
-        DockLayout::tabs().panel_view(panel_handle(panel), cx)
-    };
-    let center = layout(Kind::Editor, cx);
     let docks = [
         (DockPlacement::Left, files, 260.),
-        (DockPlacement::Right, layout(Kind::Claude, cx), 360.),
+        (DockPlacement::Right, right, 360.),
         (DockPlacement::Bottom, bottom, 220.),
     ];
     area.update(cx, |area, cx| {
@@ -204,5 +169,10 @@ pub fn dock(
             area.set_dock_size(placement, px(size), window, cx);
         }
     });
-    (area, editor, terminals)
+    Views {
+        dock: area,
+        editor,
+        conversations,
+        terminals,
+    }
 }
