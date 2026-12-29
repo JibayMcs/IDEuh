@@ -122,6 +122,72 @@ describe("éditeur", () => {
     expect(orch.graphs[1].errors).toEqual(["t2 : dépendance inconnue"]);
   });
 
+  it("refus sans autre modification : retour à l'état du cœur", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockBackend({
+      graph_get: () => planned(20, [node("a")]),
+      graph_save: () => Promise.reject("modification refusée"),
+    });
+    await orch.loadGraph(20);
+    orch.editNodes(20, (nodes) => [{ ...nodes[0], title: "Refusé" }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(orch.graphs[20].graph.nodes[0].title).toBe("Nœud a");
+  });
+
+  it("refus alors qu'une modification est arrivée pendant l'envoi : rien n'est perdu", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let refuse: (e: string) => void = () => {};
+    let calls = 0;
+    const backend = mockBackend({
+      graph_get: () => planned(21, [node("a")]),
+      graph_save: () => (++calls === 1 ? new Promise((_, reject) => (refuse = reject)) : planned(21, [])),
+    });
+    await orch.loadGraph(21);
+    orch.editNodes(21, (nodes) => [{ ...nodes[0], title: "Premier" }]);
+    await vi.advanceTimersByTimeAsync(400);
+    orch.editNodes(21, (nodes) => [{ ...nodes[0], goal: "second" }]);
+    refuse("modification refusée");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(orch.graphs[21].graph.nodes[0]).toMatchObject({ title: "Premier", goal: "second" });
+    // La seconde minuterie envoie tout, avec la base d'origine.
+    const sent = backend.argsOf("graph_save")[1] as { nodes: unknown[]; base: unknown[] };
+    expect(sent.nodes[0]).toMatchObject({ title: "Premier", goal: "second" });
+    expect(sent.base[0]).toMatchObject({ title: "Nœud a", goal: "faire" });
+  });
+
+  it("graphe repris avant l'enregistrement : la modification attend « Appliquer »", async () => {
+    vi.useFakeTimers();
+    let status: Graph["status"] = "paused";
+    const backend = mockBackend({
+      graph_get: () => planned(22, [node("a")], status),
+      graph_save: () => planned(22, []),
+      graph_list: () => [],
+      graph_node_pause_after: () => undefined,
+    });
+    await orch.loadGraph(22);
+    orch.editNodes(22, (nodes) => [{ ...nodes[0], title: "Changé" }]);
+    status = "running";
+    await orch.loadGraph(22);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(backend.argsOf("graph_save")).toHaveLength(0);
+    expect(orch.unapplied[22]).toBe(true);
+    expect(orch.graphs[22].graph.nodes[0].title).toBe("Changé");
+
+    // Même chose quand un point de pause force l'enregistrement avant son échéance.
+    status = "paused";
+    await orch.loadGraph(22);
+    orch.editNodes(22, (nodes) => nodes);
+    status = "running";
+    await orch.loadGraph(22);
+    await orch.setPauseAfter(22, "a", true);
+    expect(backend.argsOf("graph_save")).toHaveLength(0);
+
+    expect(await orch.applyEdits(22)).toBe(true);
+    expect(backend.argsOf("graph_save")).toHaveLength(1);
+  });
+
   it("déplacement : position affichée et enregistrée", () => {
     orch.setGraphs(2, planned(2, [node("a"), node("b")]));
     const backend = mockBackend({ graph_positions: () => null });
@@ -193,6 +259,19 @@ describe("graphe en cours", () => {
     await orch.loadGraph(13);
     expect(ids(13)).toEqual(["a", "b"]);
     await orch.discardEdits(13);
+  });
+
+  it("nœud ajouté et pas encore appliqué : pas de point de pause possible", async () => {
+    mockBackend({
+      graph_get: () => planned(15, [node("a")], "running"),
+      graph_save: () => planned(15, []),
+    });
+    await orch.loadGraph(15);
+    orch.editNodes(15, (nodes) => [...nodes, { ...nodes[0], id: "n" }]);
+    expect(orch.notApplied(15, "n")).toBe(true);
+    expect(orch.notApplied(15, "a")).toBe(false);
+    await orch.applyEdits(15);
+    expect(orch.notApplied(15, "n")).toBe(false);
   });
 
   it("point de pause : envoyé au cœur, icône mise à jour par son événement", async () => {

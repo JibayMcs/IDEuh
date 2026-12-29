@@ -46,7 +46,14 @@ import {
   toggleNodeOpen,
 } from "../../lib/nodeView";
 import { mediaCount, unseenCount } from "../../lib/graphMedia";
-import { canPauseAfter, moveNodes, nodeEditable, nodeActivity, setPauseAfter } from "../../lib/orchestrator";
+import {
+  canPauseAfter,
+  moveNodes,
+  nodeEditable,
+  nodeActivity,
+  notApplied,
+  setPauseAfter,
+} from "../../lib/orchestrator";
 import { readOnly } from "../../lib/lease";
 import { showContextMenu } from "../ContextMenu";
 import { movedGroup, nodesInRect, rectBetween, snappedOffset, toggleId, type Rect } from "../../lib/graphSelection";
@@ -136,7 +143,7 @@ function NodeCard(props: {
     showContextMenu(e, [
       {
         label: t(on ? "orchestrator.node.pauseAfterOff" : "orchestrator.node.pauseAfter"),
-        disabled: readOnly() || (!on && !canPauseAfter(props.status, n().state)),
+        disabled: readOnly() || notApplied(props.graph, n().id) || (!on && !canPauseAfter(props.status, n().state)),
         action: () => void setPauseAfter(props.graph, n().id, !on),
       },
     ]);

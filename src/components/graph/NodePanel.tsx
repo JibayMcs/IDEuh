@@ -23,6 +23,7 @@ import {
   nodeAction,
   nodeActivity,
   setPauseAfter,
+  notApplied,
   stopAgent,
   takeOverAgent,
 } from "../../lib/orchestrator";
@@ -489,7 +490,7 @@ export default function NodePanel(props: {
             <button
               classList={{ on: !!n().pauseAfter }}
               aria-pressed={!!n().pauseAfter}
-              disabled={readOnly()}
+              disabled={readOnly() || notApplied(props.graph, n().id)}
               onClick={() => void setPauseAfter(props.graph, n().id, !n().pauseAfter)}
               title={t("orchestrator.node.pauseAfterHint")}
             >
