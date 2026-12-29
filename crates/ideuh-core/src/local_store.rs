@@ -110,6 +110,21 @@ pub fn save_active_repo(core: &Core, root: &str, repo: &str) -> Result<()> {
     })
 }
 
+/// Configuration d'exécution choisie dans un projet ; `None` si aucune ne l'a été.
+pub fn selected_run(core: &Core, root: &str) -> Result<Option<String>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|mut store| store.selected_run.remove(root)))
+}
+
+/// Enregistre la configuration d'exécution choisie (`ideuh.run:<racine>`), sans toucher aux autres
+/// clés.
+pub fn save_selected_run(core: &Core, root: &str, id: &str) -> Result<()> {
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}run:{root}"), id.to_string());
+        Ok(())
+    })
+}
+
 /// Nombre de terminaux de la session d'un projet ; `None` si elle n'a jamais été enregistrée.
 pub fn terminals(core: &Core, root: &str) -> Result<Option<u32>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;

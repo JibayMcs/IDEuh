@@ -1,8 +1,8 @@
-//! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations et les terminaux.
+//! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux et le débogage.
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Window, div, px,
+    App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::dock::{
@@ -10,6 +10,7 @@ use gpui_component::dock::{
 };
 
 use super::super::conversations::ConversationsView;
+use super::super::debug::{DebugView, ShowPanel};
 use super::super::explorer::ExplorerView;
 use super::super::git::changes::ChangesView;
 use super::super::git::history::HistoryView;
@@ -107,21 +108,29 @@ fn open_requested(
         .detach();
 }
 
-/// Déplie le volet du bas quand un terminal demande à être vu.
-fn reveal_requested(
+/// Déplie le bas du dock et y affiche un volet.
+pub fn show_bottom(area: &Entity<DockArea>, panel: EntityId, window: &mut Window, cx: &mut App) {
+    area.update(cx, |area, cx| {
+        if !area.is_dock_open(DockPlacement::Bottom) {
+            area.toggle_dock(DockPlacement::Bottom, window, cx);
+        }
+        area.select_panel(panel.into(), window, cx);
+    });
+}
+
+/// Affiche un volet du bas quand il demande à être vu, par l'événement `E`.
+fn reveal_requested<P: Panel + EventEmitter<E>, E: 'static>(
     area: &Entity<DockArea>,
-    terminals: &Entity<TerminalsPanel>,
+    panel: &Entity<P>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let area = area.downgrade();
     window
-        .subscribe(terminals, cx, move |_, _: &Reveal, window, cx| {
-            let _ = area.update(cx, |area, cx| {
-                if !area.is_dock_open(DockPlacement::Bottom) {
-                    area.toggle_dock(DockPlacement::Bottom, window, cx);
-                }
-            });
+        .subscribe(panel, cx, move |panel, _: &E, window, cx| {
+            if let Some(area) = area.upgrade() {
+                show_bottom(&area, panel.entity_id(), window, cx);
+            }
         })
         .detach();
 }
@@ -133,6 +142,7 @@ pub struct Views {
     pub center: Entity<CenterTabs>,
     pub tasks: Entity<TasksView>,
     pub conversations: Entity<ConversationsView>,
+    pub debug: Entity<DebugView>,
     pub terminals: Entity<TerminalsPanel>,
 }
 
@@ -150,7 +160,9 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         let git = changes.read(cx).git().clone();
         cx.new(|cx| HistoryView::new(git, editor.clone(), window, cx))
     };
-    reveal_requested(&area, &terminals, window, cx);
+    let debug = cx.new(|cx| DebugView::new(workspace.clone(), editor.clone(), window, cx));
+    reveal_requested::<_, Reveal>(&area, &terminals, window, cx);
+    reveal_requested::<_, ShowPanel>(&area, &debug, window, cx);
     let tabs = cx.new(|cx| CenterTabs::new(workspace.clone(), editor.clone(), window, cx));
     let tasks = {
         let (tabs, terminals) = (tabs.clone(), terminals.clone());
@@ -171,7 +183,9 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         .panel_view(panel_handle(history), cx)
         .panel_view(panel_handle(tasks.clone()), cx);
     let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
-    let bottom = DockLayout::tabs().panel_view(panel_handle(terminals.clone()), cx);
+    let bottom = DockLayout::tabs()
+        .panel_view(panel_handle(terminals.clone()), cx)
+        .panel_view(panel_handle(debug.clone()), cx);
     let docks = [
         (DockPlacement::Left, files, 260.),
         (DockPlacement::Right, right, 360.),
@@ -190,6 +204,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         center: tabs,
         tasks,
         conversations,
+        debug,
         terminals,
     }
 }

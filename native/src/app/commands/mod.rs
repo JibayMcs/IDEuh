@@ -21,6 +21,7 @@ pub enum Category {
     View,
     Claude,
     Terminal,
+    Debug,
 }
 
 impl Category {
@@ -31,6 +32,7 @@ impl Category {
             Self::View => "palette.category.view",
             Self::Claude => "native.dock.claude",
             Self::Terminal => "native.dock.terminal",
+            Self::Debug => "common.views.debug",
         }
     }
 }
@@ -95,6 +97,17 @@ pub static COMMANDS: &[Command] = commands![
     "orchestrator.open", "prefs.keys.cmd.orchestrator.open", Claude, Orchestrate, false, ["Ctrl+Shift+O"];
     "web.open", "prefs.keys.cmd.web.open", View, OpenWebPage, false, [];
     "web.toggle", "prefs.keys.cmd.web.toggle", View, ToggleWebPage, false, ["Ctrl+Alt+B"];
+    // Débogage, propre au natif : dans la version Tauri, seulement des boutons. F5 lance ou
+    // continue ; les autres ne sont écoutées que lorsqu'elles ont un objet (`ui/debug`).
+    "debug.show", "native.debug.show", Debug, ShowDebug, false, [];
+    "debug.start", "native.debug.start", Debug, StartDebug, false, ["F5"];
+    "debug.pause", "debug.actions.pause", Debug, PauseDebug, false, ["F6"];
+    "debug.stop", "debug.actions.stop", Debug, StopDebug, false, ["Shift+F5"];
+    "debug.restart", "native.debug.restart", Debug, RestartDebug, false, ["Ctrl+Shift+F5"];
+    "debug.stepOver", "debug.actions.stepOver", Debug, StepOver, false, ["F10"];
+    "debug.stepIn", "debug.actions.stepIn", Debug, StepIn, false, ["F11"];
+    "debug.stepOut", "debug.actions.stepOut", Debug, StepOut, false, ["Shift+F11"];
+    "debug.toggleBreakpoint", "native.debug.toggleBreakpoint", Debug, ToggleBreakpoint, false, ["F9"];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
     // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.

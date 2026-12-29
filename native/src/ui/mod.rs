@@ -5,6 +5,7 @@ pub mod ask;
 pub mod close;
 pub mod commands;
 pub mod conversations;
+pub mod debug;
 pub mod explorer;
 pub mod git;
 pub mod graph;

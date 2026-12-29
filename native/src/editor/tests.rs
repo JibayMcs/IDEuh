@@ -427,9 +427,10 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
     let path = bench.at("a.rs");
     let color = gpui::red();
     // Posées avant l'ouverture : l'onglet les montre.
+    // Pas la couche des points d'arrêt : le panneau de débogage la tient, un clic les retire.
     bench.editor.update(cx, |e, cx| {
         let mark = LineMark::new(2).icon("icons/circle.svg", color);
-        e.set_marks(&path, Layer::Breakpoints, vec![mark], cx);
+        e.set_marks(&path, Layer::Debug, vec![mark], cx);
         let strip = LineMark::new(3).strip(color).background(color);
         e.set_marks(&path, Layer::Git, vec![strip], cx);
     });
@@ -454,11 +455,11 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
             .read_with(cx, |e, _| e.marks(path, layer)[0].line)
     };
     cx.simulate_keystrokes("enter");
-    assert_eq!(line(&path, Layer::Breakpoints, cx), 3);
+    assert_eq!(line(&path, Layer::Debug, cx), 3);
     assert_eq!(line(&path, Layer::Git, cx), 4);
     let moved = EditorEvent::MarksMoved {
         path: path.clone(),
-        layer: Layer::Breakpoints,
+        layer: Layer::Debug,
     };
     assert!(events.borrow().contains(&moved));
 
@@ -499,5 +500,5 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
     // Fermé puis rouvert : les marques sont toujours là.
     cx.simulate_keystrokes("ctrl-z ctrl-w");
     assert_eq!(bench.tabs(cx), "");
-    assert_eq!(line(&path, Layer::Breakpoints, cx), 2);
+    assert_eq!(line(&path, Layer::Debug, cx), 2);
 }
