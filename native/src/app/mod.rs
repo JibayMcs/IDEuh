@@ -1,12 +1,14 @@
 //! L'application : tout ce qui n'est pas une vue.
 //!
 //! - [`run`] : démarrage et arrêt ;
+//! - [`closing`] : fermeture protégée tant que quelque chose tourne ;
 //! - [`commands`] : registre des commandes, raccourcis et recherche floue ;
 //! - [`instance`] : instance unique ;
 //! - [`home`] : projets récents, leur poids et leur nettoyage ;
 //! - [`host`] : ce que le cœur demande à l'interface, et le canal vers le fil principal ;
 //! - [`state`] : projets ouverts, onglet actif, distribution des événements du cœur.
 
+pub mod closing;
 pub mod commands;
 pub mod home;
 pub mod host;
@@ -25,6 +27,7 @@ use ideuh_core::settings::SettingsState;
 use ideuh_core::{hooks, lease, mcp, resources, settings, tabs};
 
 use crate::ui;
+pub use closing::{ClosePhase, CloseTarget, Closing};
 pub use home::{Category, CleanupPlan, Home, HomeEvent, RecentProject, Sort};
 use host::{GpuiHost, Requests};
 use instance::{Claim, Instance};

@@ -6,6 +6,10 @@ authors = ["JibayMcs"]
 edition = "2024"
 publish = false
 
+[features]
+# Faux graphe en cours (`scheduler::test_running`), pour les tests des interfaces.
+test-support = []
+
 # Ni tauri ni aucun de ses plugins ici, même indirectement : le test core/boundary.rs le vérifie.
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }

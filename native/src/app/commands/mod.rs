@@ -87,6 +87,9 @@ pub static COMMANDS: &[Command] = commands![
     "web.toggle", "prefs.keys.cmd.web.toggle", View, ToggleWebPage, false, ["Ctrl+Alt+B"];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
+    // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.
+    "app.quit", "native.close.quit", File, Quit, true,
+        [if cfg!(target_os = "macos") { "Meta+Q" } else { "Ctrl+Shift+Q" }];
 ];
 
 /// Fichier à montrer dans l'éditeur, demandé par Ctrl+P ou la recherche : émis par le

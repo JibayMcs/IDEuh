@@ -1,6 +1,7 @@
 //! Les vues. Où ajouter une vue, une commande, une traduction ou une icône : voir
 //! `native/README.md`.
 
+pub mod close;
 pub mod commands;
 pub mod explorer;
 pub mod home;
@@ -18,7 +19,7 @@ use gpui::{
 use gpui_component::Root;
 use ideuh_core::core::CoreEvent;
 
-use crate::app::AppState;
+use crate::app::{AppState, CloseTarget};
 pub use crate::i18n;
 use crate::theme;
 use main_window::MainWindow;
@@ -60,6 +61,15 @@ pub fn main_window_options(cx: &App) -> WindowOptions {
 
 pub fn open_main_window(state: Entity<AppState>, options: WindowOptions, cx: &mut App) {
     let opening = cx.open_window(options, move |window, cx| {
+        // La croix ne ferme jamais d'elle-même : l'état vérifie d'abord que rien ne tourne,
+        // puis retire la fenêtre.
+        let closing = state.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing.update(cx, |state, cx| {
+                state.request_close(CloseTarget::Application, cx)
+            });
+            false
+        });
         let view = cx.new(|cx| MainWindow::new(state, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     });

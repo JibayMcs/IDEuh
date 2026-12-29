@@ -6,22 +6,26 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Entity, Focusable, TestAppContext};
+use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::{
     AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WebPageChange, WorkspaceId,
 };
 use ideuh_core::git::ChangeKind;
 use ideuh_core::lease::{Acquired, Lease};
+use ideuh_core::orchestrator::activity::ProjectActivity;
 use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::settings::{Settings, SettingsState};
-use ideuh_core::{project, tabs};
+use ideuh_core::{project, scheduler, tabs};
 use tempfile::TempDir;
 
 #[cfg(unix)]
 use super::HomeEvent;
 use super::instance::{self, Claim};
-use super::{AppState, Category, Home, Sort, Status, Workspace, home};
+use super::{
+    AppState, Category, ClosePhase, CloseTarget, Closing, Home, Sort, Status, Workspace, closing,
+    home,
+};
 use crate::editor::EditorView;
 use crate::ui::explorer::ExplorerView;
 use crate::ui::explorer::tree::Tree;
@@ -600,4 +604,129 @@ fn the_explorer_follows_the_project(cx: &mut TestAppContext) {
     tree(cx, "renommé au clavier", &|tree| {
         tree.entry(&at("bibli")).is_some() && tree.edit().is_none()
     });
+}
+
+// ---------------------------------------------------------------------------
+// Fermeture protégée
+// ---------------------------------------------------------------------------
+
+/// Attend la fermeture refusée et la rend.
+fn refused(bench: &Bench, cx: &mut TestAppContext) -> Closing {
+    wait(cx, "fermeture refusée", |cx| {
+        bench.state.read_with(cx, |s, _| s.closing().cloned())
+    })
+}
+
+#[test]
+fn closing_is_refused_only_while_a_project_works() {
+    let project = |integration| ProjectActivity {
+        root: PathBuf::from("/p"),
+        graphs: Vec::new(),
+        verifications: Vec::new(),
+        integration,
+        merge: false,
+    };
+    let target = CloseTarget::Application;
+    // Des terminaux seuls ne retiennent pas la fermeture ici.
+    let idle = vec![project(false)];
+    assert!(super::closing::decide(target.clone(), idle, vec!["vim".into()]).is_none());
+    let busy = vec![project(false), project(true)];
+    let closing = super::closing::decide(target, busy, Vec::new()).unwrap();
+    assert_eq!(closing.phase, ClosePhase::Choosing);
+    assert_eq!(closing.projects.len(), 1);
+}
+
+/// Le cas visé : le projet affiché n'a rien en cours, un autre onglet fait tourner un graphe.
+#[gpui::test]
+fn the_window_stays_open_while_a_hidden_tab_runs_a_graph(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let (busy, shown) = (bench.folder("occupe"), bench.folder("affiche"));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::ui::init(&bench.state, cx);
+        crate::ui::open_main_window(bench.state.clone(), Default::default(), cx);
+    });
+    wait(cx, "fenêtre", |cx| (cx.windows().len() == 1).then_some(()));
+    let hidden = bench.open(&busy, cx).read_with(cx, |w, _| w.id().clone());
+    bench.open(&shown, cx);
+    let graph = scheduler::test_running(&busy);
+
+    let window = cx.windows()[0];
+    let mut view = VisualTestContext::from_window(window, cx);
+    assert!(!view.simulate_close(), "la croix a fermé la fenêtre");
+    let closing = refused(&bench, cx);
+    assert_eq!(closing.target, CloseTarget::Application);
+    assert_eq!(closing.projects.len(), 1);
+    assert_eq!(closing.projects[0].root, busy);
+    assert_eq!(cx.windows().len(), 1);
+
+    // Forcer demande une confirmation : sans elle, rien ne se ferme.
+    bench.state.update(cx, |s, cx| s.force_close(cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+
+    // Aller à l'onglet concerné.
+    bench
+        .state
+        .update(cx, |s, cx| s.go_to_busy(busy.clone(), cx));
+    wait(cx, "onglet occupé", |_| {
+        (tabs::list(&bench.core).active == hidden).then_some(())
+    });
+    assert!(bench.state.read_with(cx, |s, _| s.closing().is_none()));
+
+    // Mettre en pause puis quitter : la fenêtre attend que plus rien ne tourne.
+    bench
+        .state
+        .update(cx, |s, cx| s.request_close(CloseTarget::Application, cx));
+    refused(&bench, cx);
+    bench.state.update(cx, |s, cx| s.pause_and_close(cx));
+    for _ in 0..20 {
+        cx.executor().advance_clock(closing::POLL);
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cx.windows().len(), 1);
+    let phase = bench
+        .state
+        .read_with(cx, |s, _| s.closing().map(|c| c.phase));
+    assert_eq!(phase, Some(ClosePhase::Pausing));
+    drop(graph);
+    wait(cx, "fenêtre fermée", |cx| {
+        cx.executor().advance_clock(closing::POLL);
+        cx.windows().is_empty().then_some(())
+    });
+}
+
+#[gpui::test]
+fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let (busy, shown) = (bench.folder("occupe"), bench.folder("affiche"));
+    let hidden = bench.open(&busy, cx).read_with(cx, |w, _| w.id().clone());
+    let other = bench.open(&shown, cx).read_with(cx, |w, _| w.id().clone());
+    let _graph = scheduler::test_running(&busy);
+
+    // Le graphe du voisin ne retient pas cet onglet-ci.
+    bench.state.update(cx, |s, cx| s.close_tab(other, cx));
+    wait(cx, "onglet fermé", |_| {
+        (tabs::list(&bench.core).tabs.len() == 1).then_some(())
+    });
+
+    bench
+        .state
+        .update(cx, |s, cx| s.close_tab(hidden.clone(), cx));
+    assert_eq!(refused(&bench, cx).target, CloseTarget::Tab(hidden));
+    assert_eq!(tabs::roots(&bench.core), std::slice::from_ref(&busy));
+
+    bench.state.update(cx, |s, cx| {
+        s.ask_force(true, cx);
+        s.force_close(cx);
+    });
+    wait(cx, "onglet fermé de force", |_| {
+        tabs::roots(&bench.core).is_empty().then_some(())
+    });
+    // Le graphe continue sans onglet : la fenêtre reste protégée.
+    bench
+        .state
+        .update(cx, |s, cx| s.request_close(CloseTarget::Application, cx));
+    assert_eq!(refused(&bench, cx).projects[0].root, busy);
 }

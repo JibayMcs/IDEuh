@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 use crate::platform::{Canonicalize, Slash};
 use crate::tasks::Autonomy;
 
+pub mod activity;
 pub mod planner;
 pub mod store;
 pub mod takeover;

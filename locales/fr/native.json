@@ -43,6 +43,26 @@
     "summary": "{count} élément(s) seront supprimés définitivement, soit {size}.",
     "title": "Nettoyer {name}"
   },
+  "close": {
+    "quit": "Quitter IDEuh",
+    "back": "Retour",
+    "confirm_force": "Forcer la fermeture",
+    "force": "Forcer...",
+    "force_app": "Les agents et les vérifications en cours seront interrompus ; une intégration ou une fusion coupée en plein travail peut laisser le dépôt à réparer.",
+    "force_tab": "L'onglet se ferme avec ses terminaux et ses sessions. Les graphes du projet continuent en arrière-plan, sans onglet.",
+    "force_title": "Forcer la fermeture ?",
+    "go": "Aller à l'onglet",
+    "graph": "Graphe « {name} »",
+    "integration": "Intégration du run",
+    "merge": "Fusion du run en cours",
+    "pause_app": "Mettre en pause puis quitter",
+    "pause_tab": "Mettre en pause puis fermer",
+    "pausing": "Mise en pause en cours : la fermeture suivra dès que plus rien ne tournera. L'intégration et la fusion vont jusqu'au bout.",
+    "terminal": "Arrêté avec l'onglet : {name}",
+    "title_app": "IDEuh reste ouvert : du travail est en cours",
+    "title_tab": "L'onglet reste ouvert : du travail est en cours",
+    "verification": "Vérification : {name}"
+  },
   "disk": {
     "ideuh": ".ideuh",
     "node_modules": "node_modules",

@@ -20,9 +20,7 @@ use std::sync::mpsc;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task,
 };
-use ideuh_core::core::{
-    Confirm, Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor, question,
-};
+use ideuh_core::core::{Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor, question};
 use ideuh_core::error::Result;
 use ideuh_core::lease::{self, Holder};
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -30,6 +28,7 @@ use ideuh_core::project::{self, ProjectInfo};
 use ideuh_core::settings::{Settings, settings_path, settings_save_to};
 use ideuh_core::tabs::{self, TabsInfo};
 
+use super::closing::Closing;
 use super::host::{self, Request, Requests, ViewRequest};
 use crate::ui::i18n::t;
 
@@ -42,7 +41,11 @@ pub struct AppState {
     core: Core,
     tabs: TabsInfo,
     workspaces: HashMap<WorkspaceId, Entity<Workspace>>,
-    window: Option<AnyWindowHandle>,
+    pub(super) window: Option<AnyWindowHandle>,
+    /// Fermeture refusée, tant que sa boîte est affichée (voir [`super::closing`]).
+    pub(super) closing: Option<Closing>,
+    /// Change à chaque demande ou abandon de fermeture : une réponse périmée est ignorée.
+    pub(super) close_ticket: u64,
     /// Le panneau des réglages remplace le contenu de l'onglet.
     settings_open: bool,
     /// Changements de réglages à enregistrer, dans l'ordre, par un seul fil.
@@ -111,6 +114,8 @@ impl AppState {
                 core,
                 workspaces: HashMap::new(),
                 window: None,
+                closing: None,
+                close_ticket: 0,
                 _requests: reading,
             }
         });
@@ -297,29 +302,9 @@ impl AppState {
         .on_done(cx, |_, _, _| {});
     }
 
-    /// Ferme un onglet, après confirmation si quelque chose y tourne encore.
-    pub fn close_tab(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        self.background(cx, move |core| {
-            let busy = tabs::busy(core, &id);
-            let agreed = busy.is_empty()
-                || core.host.confirm(Confirm {
-                    title: t("native.tab.close_busy").into(),
-                    message: busy.join("\n"),
-                    accept: t("native.tab.close").into(),
-                    cancel: t("common.actions.cancel").into(),
-                });
-            if agreed {
-                tabs::close(core, &id)
-            } else {
-                Ok(())
-            }
-        })
-        .on_done(cx, |_, _, _| {});
-    }
-
     /// Lance un travail du cœur hors du fil principal (disque, processus, dialogues). Son échec est
     /// émis en [`CommandFailed`].
-    fn background<T: Send + 'static>(
+    pub(super) fn background<T: Send + 'static>(
         &self,
         _cx: &mut Context<Self>,
         work: impl FnOnce(&Core) -> Result<T> + Send + 'static,
@@ -331,10 +316,10 @@ impl AppState {
 
 /// Travail en cours, voir [`AppState::background`].
 #[must_use = "sans `on_done`, un échec passerait inaperçu"]
-struct Running<T>(executor::Task<Result<T>>);
+pub(super) struct Running<T>(executor::Task<Result<T>>);
 
 impl<T: Send + 'static> Running<T> {
-    fn on_done(
+    pub(super) fn on_done(
         self,
         cx: &mut Context<AppState>,
         done: impl FnOnce(&mut AppState, T, &mut Context<AppState>) + 'static,

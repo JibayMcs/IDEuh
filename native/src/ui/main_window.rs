@@ -12,6 +12,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId};
 
+use super::close;
 use super::home::HomeView;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
@@ -191,5 +192,7 @@ impl Render for MainWindow {
                     ),
             )
             .child(self.tools.clone())
+            // En dernier, donc par-dessus tout : la fermeture refusée attend un choix.
+            .children(close::overlay(&self.state, cx))
     }
 }

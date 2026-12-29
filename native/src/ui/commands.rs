@@ -4,8 +4,8 @@
 
 use gpui::{App, KeyBinding, KeystrokeEvent, Window, actions};
 
-use crate::app;
 use crate::app::commands::keymap::{Keymap, Layout, combo_of};
+use crate::app::{self, CloseTarget};
 
 actions!(
     ideuh,
@@ -22,6 +22,7 @@ actions!(
         ToggleTerminal,
         OpenSettings,
         CloseSettings,
+        Quit,
         // Pas encore portées : sans écouteur, leur raccourci reste libre.
         FileSymbols,
         SaveFile,
@@ -42,6 +43,12 @@ pub fn init(cx: &mut App) {
     cx.intercept_keystrokes(intercept).detach();
     // Propre au panneau des réglages, hors registre : la version Tauri ne le personnalise pas.
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
+    // Sortie de l'application : la même règle que la croix de la fenêtre.
+    cx.on_action(|_: &Quit, cx| {
+        app::state(cx).update(cx, |state, cx| {
+            state.request_close(CloseTarget::Application, cx)
+        })
+    });
     cx.on_action(|_: &OpenSettings, cx| {
         app::state(cx).update(cx, |state, cx| state.show_settings(true, cx))
     });

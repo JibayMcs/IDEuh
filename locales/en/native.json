@@ -43,6 +43,26 @@
     "summary": "{count} item(s) will be permanently deleted, freeing {size}.",
     "title": "Clean up {name}"
   },
+  "close": {
+    "quit": "Quit IDEuh",
+    "back": "Back",
+    "confirm_force": "Force close",
+    "force": "Force...",
+    "force_app": "Running agents and checks will be interrupted; an integration or a merge cut off midway can leave the repository to repair.",
+    "force_tab": "The tab closes with its terminals and sessions. The project's graphs keep running in the background, without a tab.",
+    "force_title": "Force close?",
+    "go": "Go to tab",
+    "graph": "Graph “{name}”",
+    "integration": "Run integration",
+    "merge": "Run merge in progress",
+    "pause_app": "Pause, then quit",
+    "pause_tab": "Pause, then close",
+    "pausing": "Pausing: closing will follow as soon as nothing is running. Integration and merge run to completion.",
+    "terminal": "Stopped with the tab: {name}",
+    "title_app": "IDEuh stays open: work is in progress",
+    "title_tab": "The tab stays open: work is in progress",
+    "verification": "Check: {name}"
+  },
   "disk": {
     "ideuh": ".ideuh",
     "node_modules": "node_modules",
