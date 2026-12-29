@@ -1,0 +1,478 @@
+{
+  "version": "2.1.289",
+  "url": "code.claude.com/docs/en/commands",
+  "argWords": {
+    "nom": "name",
+    "fichier": "file",
+    "couleur": "color",
+    "chemin": "path",
+    "modèle": "model",
+    "niveau": "level",
+    "tâche": "task",
+    "cible": "target",
+    "demande": "request",
+    "indice": "hint",
+    "sous-commande": "subcommand",
+    "clé": "key",
+    "valeur": "value",
+    "intervalle": "interval",
+    "branche": "branch",
+    "ou": "or"
+  },
+  "groups": [
+    {
+      "category": "conversation",
+      "commands": [
+        {
+          "name": "clear",
+          "args": "[nom]"
+        },
+        {
+          "name": "compact",
+          "args": "[instructions]"
+        },
+        {
+          "name": "resume",
+          "args": "[session]"
+        },
+        {
+          "name": "rename",
+          "args": "[nom]"
+        },
+        {
+          "name": "branch",
+          "args": "[nom]"
+        },
+        {
+          "name": "fork",
+          "args": "[prompt]"
+        },
+        {
+          "name": "rewind"
+        },
+        {
+          "name": "btw",
+          "args": "[question]"
+        },
+        {
+          "name": "recap"
+        },
+        {
+          "name": "goal",
+          "args": "[condition|clear]"
+        },
+        {
+          "name": "export",
+          "args": "[fichier]"
+        },
+        {
+          "name": "copy",
+          "args": "[N]"
+        },
+        {
+          "name": "focus"
+        },
+        {
+          "name": "color",
+          "args": "[couleur|default]"
+        },
+        {
+          "name": "add-dir",
+          "args": "<chemin>"
+        },
+        {
+          "name": "cd",
+          "args": "<chemin>"
+        },
+        {
+          "name": "background",
+          "args": "[prompt]"
+        },
+        {
+          "name": "stop"
+        },
+        {
+          "name": "exit"
+        }
+      ]
+    },
+    {
+      "category": "model",
+      "commands": [
+        {
+          "name": "model",
+          "args": "[modèle]"
+        },
+        {
+          "name": "effort",
+          "args": "[niveau|auto|status]"
+        },
+        {
+          "name": "fast",
+          "args": "[on|off]"
+        },
+        {
+          "name": "advisor",
+          "args": "[modèle|off]"
+        },
+        {
+          "name": "plan",
+          "args": "[description]"
+        },
+        {
+          "name": "context",
+          "args": "[all]"
+        },
+        {
+          "name": "autocompact",
+          "args": "[auto|<tokens>]"
+        },
+        {
+          "name": "output-style",
+          "args": "[style]"
+        },
+        {
+          "name": "memory"
+        },
+        {
+          "name": "init"
+        }
+      ]
+    },
+    {
+      "category": "code",
+      "commands": [
+        {
+          "name": "diff"
+        },
+        {
+          "name": "code-review",
+          "args": "[niveau] [--fix] [--comment] [PR|branche|chemin]",
+          "kind": "skill"
+        },
+        {
+          "name": "review",
+          "args": "[niveau] [--fix] [--comment] [PR|branche|chemin]",
+          "kind": "skill"
+        },
+        {
+          "name": "security-review"
+        },
+        {
+          "name": "ultrareview",
+          "args": "[PR ou branche]"
+        },
+        {
+          "name": "simplify",
+          "args": "[cible]",
+          "kind": "skill"
+        },
+        {
+          "name": "verify",
+          "kind": "skill"
+        },
+        {
+          "name": "run",
+          "kind": "skill"
+        },
+        {
+          "name": "run-skill-generator",
+          "kind": "skill"
+        },
+        {
+          "name": "batch",
+          "args": "<instruction>",
+          "kind": "skill"
+        },
+        {
+          "name": "autofix-pr",
+          "args": "[prompt]"
+        },
+        {
+          "name": "debug",
+          "args": "[description]",
+          "kind": "skill"
+        },
+        {
+          "name": "doctor",
+          "kind": "skill"
+        }
+      ]
+    },
+    {
+      "category": "agents",
+      "commands": [
+        {
+          "name": "tasks"
+        },
+        {
+          "name": "subtask",
+          "args": "<tâche>"
+        },
+        {
+          "name": "agents"
+        },
+        {
+          "name": "list-agents"
+        },
+        {
+          "name": "loop",
+          "args": "[intervalle] [prompt]",
+          "kind": "skill"
+        },
+        {
+          "name": "schedule",
+          "args": "[description]"
+        },
+        {
+          "name": "deep-research",
+          "args": "<question>",
+          "kind": "workflow"
+        },
+        {
+          "name": "workflows"
+        },
+        {
+          "name": "teleport"
+        },
+        {
+          "name": "remote-control"
+        },
+        {
+          "name": "remote-env"
+        },
+        {
+          "name": "web-setup"
+        }
+      ]
+    },
+    {
+      "category": "config",
+      "commands": [
+        {
+          "name": "config",
+          "args": "[clé=valeur …]"
+        },
+        {
+          "name": "permissions"
+        },
+        {
+          "name": "mcp",
+          "args": "[reconnect|enable|disable …]"
+        },
+        {
+          "name": "hooks"
+        },
+        {
+          "name": "plugin",
+          "args": "[sous-commande]"
+        },
+        {
+          "name": "reload-plugins",
+          "args": "[--force]"
+        },
+        {
+          "name": "skills"
+        },
+        {
+          "name": "reload-skills"
+        },
+        {
+          "name": "skill-doctor"
+        },
+        {
+          "name": "update-config",
+          "args": "[demande]",
+          "kind": "skill"
+        },
+        {
+          "name": "fewer-permission-prompts",
+          "kind": "skill"
+        },
+        {
+          "name": "auto-mode-setup"
+        },
+        {
+          "name": "sandbox"
+        },
+        {
+          "name": "keybindings"
+        },
+        {
+          "name": "statusline"
+        },
+        {
+          "name": "theme"
+        },
+        {
+          "name": "tui",
+          "args": "[default|fullscreen]"
+        },
+        {
+          "name": "scroll-speed"
+        },
+        {
+          "name": "terminal-setup"
+        },
+        {
+          "name": "voice",
+          "args": "[hold|tap|off]"
+        },
+        {
+          "name": "ide"
+        },
+        {
+          "name": "chrome"
+        },
+        {
+          "name": "import",
+          "args": "[codex|gemini|cursor]"
+        },
+        {
+          "name": "privacy-settings"
+        },
+        {
+          "name": "setup-bedrock"
+        },
+        {
+          "name": "setup-vertex"
+        }
+      ]
+    },
+    {
+      "category": "creations",
+      "commands": [
+        {
+          "name": "design",
+          "args": "[brief]",
+          "kind": "skill"
+        },
+        {
+          "name": "design-sync",
+          "args": "[indice]",
+          "kind": "skill"
+        },
+        {
+          "name": "design-login"
+        },
+        {
+          "name": "slides",
+          "args": "[brief]",
+          "kind": "skill"
+        },
+        {
+          "name": "dataviz",
+          "args": "[demande]",
+          "kind": "skill"
+        },
+        {
+          "name": "artifacts"
+        },
+        {
+          "name": "artifact-capabilities",
+          "kind": "skill"
+        },
+        {
+          "name": "artifact-diagramming",
+          "kind": "skill"
+        },
+        {
+          "name": "claude-api",
+          "args": "[migrate|upgrade|…]",
+          "kind": "skill"
+        },
+        {
+          "name": "claude-in-chrome",
+          "args": "[tâche]",
+          "kind": "skill"
+        },
+        {
+          "name": "plugin-authoring"
+        },
+        {
+          "name": "workflow-authoring",
+          "kind": "skill"
+        }
+      ]
+    },
+    {
+      "category": "account",
+      "commands": [
+        {
+          "name": "help"
+        },
+        {
+          "name": "status"
+        },
+        {
+          "name": "usage"
+        },
+        {
+          "name": "cost"
+        },
+        {
+          "name": "stats"
+        },
+        {
+          "name": "insights"
+        },
+        {
+          "name": "release-notes"
+        },
+        {
+          "name": "feedback",
+          "args": "[message]"
+        },
+        {
+          "name": "bug",
+          "args": "[message]"
+        },
+        {
+          "name": "powerup"
+        },
+        {
+          "name": "login"
+        },
+        {
+          "name": "logout"
+        },
+        {
+          "name": "upgrade"
+        },
+        {
+          "name": "usage-credits"
+        },
+        {
+          "name": "rate-limit-options"
+        },
+        {
+          "name": "team-onboarding"
+        },
+        {
+          "name": "install-github-app"
+        },
+        {
+          "name": "install-slack-app"
+        },
+        {
+          "name": "desktop"
+        },
+        {
+          "name": "mobile"
+        },
+        {
+          "name": "passes"
+        },
+        {
+          "name": "heapdump"
+        },
+        {
+          "name": "stickers"
+        },
+        {
+          "name": "radio"
+        }
+      ]
+    }
+  ]
+}

@@ -187,6 +187,7 @@ impl ConversationsView {
                 }))
         };
         let (clicked, menu_id) = (id.clone(), id.clone());
+        let blocked = self.handoff_blocked(&id);
         let view = cx.weak_entity();
         h_flex()
             .id(element_id("conversation"))
@@ -214,7 +215,9 @@ impl ConversationsView {
             .child(self.state_icon(conversation, cx))
             .child(v_flex().flex_1().min_w_0().child(title).child(meta))
             .when(selected.is_none(), |row| row.child(trash))
-            .context_menu(move |menu, _, _| row_menu(menu, &view, &menu_id, open, locked))
+            .context_menu(move |menu, _, _| {
+                row_menu(menu, &view, &menu_id, open, locked, blocked.as_ref())
+            })
             .into_any_element()
     }
 }
@@ -297,6 +300,7 @@ fn row_menu(
     id: &str,
     open: bool,
     locked: bool,
+    blocked: Option<&SharedString>,
 ) -> PopupMenu {
     let resume = if open {
         "native.conversations.show"
@@ -306,6 +310,16 @@ fn row_menu(
     menu.item(item(resume, view, id, |this, id, window, cx| {
         this.open(id, window, cx)
     }))
+    .when(open, |menu| {
+        let handoff = item("claude.handoff.label", view, id, |this, id, _, cx| {
+            this.start_handoff(&id, cx)
+        });
+        match blocked {
+            None => menu.item(handoff),
+            // La raison du blocage reste lisible sous l'action désactivée.
+            Some(reason) => menu.item(handoff.disabled(true)).label(reason.clone()),
+        }
+    })
     .item(item(
         "native.conversations.rename",
         view,

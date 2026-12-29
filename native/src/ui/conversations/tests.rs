@@ -26,6 +26,7 @@ use super::row::State;
 use crate::app::terminals::{TerminalCommand, TerminalRequest};
 use crate::app::{self, AppState, Status};
 use crate::ui;
+use crate::ui::i18n::t;
 
 const AGENT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000002";
@@ -210,6 +211,40 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
         session: AGENT.into(),
     };
     assert_eq!(asked.take(), [show]);
+
+    // La passation est réservée aux sessions Claude : la raison est donnée.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.target()),
+        Some(AGENT.to_string())
+    );
+    wait(cx, "blocage expliqué", |cx| {
+        let blocked = view.read_with(cx, |v, _| v.handoff_blocked(AGENT));
+        (blocked == Some(t("claude.handoff.blocked.notClaude"))).then_some(())
+    });
+
+    // Commandes slash : celles du plugin d'IDEuh puis les intégrées, filtrées à la saisie.
+    let names = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            let sheet = v.slash.as_ref().map(|(sheet, _)| sheet.read(cx));
+            sheet.map(|s| s.names().into_iter().map(String::from).collect::<Vec<_>>())
+        })
+    };
+    view.update_in(cx, |v, window, cx| v.toggle_slash(window, cx));
+    frame(cx);
+    wait(cx, "commandes du plugin", |cx| {
+        names(cx)?
+            .iter()
+            .any(|n| n == "ideuh:handoff")
+            .then_some(())
+    });
+    cx.simulate_input("compact");
+    wait(cx, "filtre", |cx| {
+        (names(cx)?.first().map(String::as_str) == Some("compact")).then_some(())
+    });
+    cx.simulate_keystrokes("escape");
+    wait(cx, "liste refermée", |cx| {
+        names(cx).is_none().then_some(())
+    });
 
     // Les hooks donnent l'état ; ceux d'une session sans terminal n'y changent rien.
     let hook = |session: &str, event: &str| {

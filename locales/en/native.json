@@ -41,7 +41,8 @@
     "select": "Select conversations",
     "show": "Go to the terminal",
     "usage": "{name} quota",
-    "usage_unavailable": "{name} quota unavailable: {error}"
+    "usage_unavailable": "{name} quota unavailable: {error}",
+    "handoff_no_session": "Open a conversation to hand it off"
   },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
@@ -120,5 +121,13 @@
     "older": "Older match (Enter)",
     "search": "Search in terminal",
     "searchPlaceholder": "Search in history"
+  },
+  "alerts": {
+    "quota_title": "IDEuh: {name} quota nearly reached",
+    "quota_body": "{limit}: {percent}% used."
+  },
+  "notifications": {
+    "sound": "Alert sound",
+    "sound_hint": "Plays the system sound with each desktop alert."
   }
 }

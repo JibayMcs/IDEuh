@@ -32,6 +32,15 @@ use crate::i18n::{t, t_with};
 /// Un signal de focus envoyé pendant que le programme démarre reviendrait en écho : le terminal
 /// n'est pas encore en mode brut (« ^[[I » affiché en haut de Claude).
 const FOCUS_REPORT_DELAY: Duration = Duration::from_millis(1500);
+/// Attente du premier affichage avant de lancer un programme sans lui.
+const UNSEEN_DELAY: Duration = Duration::from_millis(500);
+/// Taille d'un terminal lancé sans être affiché ; la vraie est donnée à son premier affichage.
+const UNSEEN_SIZE: GridSize = GridSize {
+    columns: 80,
+    lines: 24,
+    cell_width: 8,
+    cell_height: 16,
+};
 
 /// Crée la session, à la première image puis à chaque relance.
 pub type Start = Box<dyn Fn(Setup) -> anyhow::Result<(Session, Receiver<Msg>)>>;
@@ -239,6 +248,18 @@ impl TerminalView {
                 })
                 .detach();
         }
+    }
+
+    /// Lance le programme même s'il n'est pas affiché : projet en arrière-plan, fenêtre réduite.
+    pub fn start_unseen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(UNSEEN_DELAY).await;
+            // L'onglet a pu être fermé entre-temps.
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.ensure_session(UNSEEN_SIZE, window, cx)
+            });
+        })
+        .detach();
     }
 
     fn on_message(&mut self, message: Msg, cx: &mut Context<Self>) {

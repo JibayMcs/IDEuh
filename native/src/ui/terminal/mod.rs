@@ -56,6 +56,8 @@ struct Tab {
     title: Option<SharedString>,
     /// Session de la conversation ou de la tâche.
     session: Option<String>,
+    /// Simple shell, le seul à revenir à la réouverture du projet.
+    shell: bool,
     /// La cloche a sonné hors de la vue de l'utilisateur.
     bell: bool,
     _events: Subscription,
@@ -188,13 +190,13 @@ impl TerminalsPanel {
                 this.restored = true;
                 this.saved = count.unwrap_or(0);
                 // Un terminal demandé entre-temps reste affiché, après les autres.
-                let asked = self::count(&this.tabs);
+                let asked = this.tabs.len();
                 for index in 0..this.saved.clamp(1, RESTORED_MAX) as usize {
                     let launch = Launch::Shell { cwd: root.clone() };
                     let tab = this.tab(launch, None, None, window, cx);
                     this.tabs.insert(index, tab);
                 }
-                let restored = this.tabs.len() - asked as usize;
+                let restored = this.tabs.len() - asked;
                 this.active = match asked {
                     0 => restored - 1,
                     _ => this.active + restored,
@@ -254,6 +256,7 @@ impl TerminalsPanel {
         let launched_in = match &launch {
             Launch::Shell { cwd } | Launch::Command { cwd, .. } | Launch::Task { cwd, .. } => cwd,
         };
+        let shell = matches!(launch, Launch::Shell { .. });
         let mut dirs = vec![PathBuf::from(launched_in)];
         dirs.extend(workspace.root().map(PathBuf::from));
         dirs.dedup();
@@ -269,6 +272,7 @@ impl TerminalsPanel {
             name: None,
             title,
             session,
+            shell,
             bell: false,
             _events: events,
         }
@@ -349,10 +353,14 @@ impl TerminalsPanel {
             return;
         }
         let tab = self.tab(launch, Some(title), session, window, cx);
+        // Une passation ouvre sa reprise sans que le projet soit forcément affiché.
+        tab.view
+            .update(cx, |view, cx| view.start_unseen(window, cx));
         match known {
             Some(index) => {
                 self.tabs[index] = tab;
                 self.show(index, window, cx);
+                self.changed(cx);
             }
             None => self.push(tab, window, cx),
         }
@@ -362,6 +370,12 @@ impl TerminalsPanel {
         self.tabs.push(tab);
         self.show(self.tabs.len() - 1, window, cx);
         self.changed(cx);
+    }
+
+    /// Le projet est celui que la fenêtre affiche.
+    fn on_screen(&self, cx: &App) -> bool {
+        let state = app::state(cx).read(cx);
+        !state.settings_open() && state.active() == Some(&self.workspace)
     }
 
     /// Affiche un onglet, déplie le volet et lui donne le focus.
@@ -379,7 +393,10 @@ impl TerminalsPanel {
             self.drop_search(cx);
             self.active = index;
         }
-        self.focus_active(window, cx);
+        // Un projet en arrière-plan ne prend pas la saisie de celui qui est affiché.
+        if self.on_screen(cx) {
+            self.focus_active(window, cx);
+        }
         cx.notify();
     }
 
@@ -639,8 +656,10 @@ impl TerminalsPanel {
     }
 }
 
+/// Terminaux à rouvrir : les conversations et les tâches ont leur propre liste.
 fn count(tabs: &[Tab]) -> u32 {
-    u32::try_from(tabs.len()).unwrap_or(u32::MAX)
+    let shells = tabs.iter().filter(|tab| tab.shell).count();
+    u32::try_from(shells).unwrap_or(u32::MAX)
 }
 
 impl Focusable for TerminalsPanel {

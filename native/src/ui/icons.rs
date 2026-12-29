@@ -13,6 +13,7 @@ pub use gpui_kit_assets::IconName;
 gpui_kit_assets::icon_assets!(
     AppIcons,
     [
+        ArrowRightLeft,
         Bot,
         CaseSensitive,
         ChevronDown,
@@ -33,6 +34,7 @@ gpui_kit_assets::icon_assets!(
         Regex,
         Search,
         Settings,
+        SquareSlash,
         SquareTerminal,
         Trash,
         WholeWord,
@@ -70,6 +72,8 @@ mod tests {
     #[test]
     fn icons_used_by_the_views_are_embedded() {
         for icon in [
+            IconName::ArrowRightLeft,
+            IconName::SquareSlash,
             IconName::Bot,
             IconName::CaseSensitive,
             IconName::ChevronDown,

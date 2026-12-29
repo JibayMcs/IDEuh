@@ -205,6 +205,12 @@ pub static FIELDS: &[Field] = &[
         "prefs.notifications.onlyUnfocused",
         Some("prefs.notifications.onlyUnfocusedHint")
     ),
+    toggle!(
+        General,
+        notifications.sound,
+        "native.notifications.sound",
+        Some("native.notifications.sound_hint")
+    ),
     number!(
         General,
         git.auto_fetch_minutes,

@@ -61,6 +61,7 @@ impl ConversationsView {
         }
         // Demandé au cœur, et non à la dernière lecture : relancer une session ouverte la couperait
         // de son terminal.
+        self.active = Some(id.clone());
         if handoff::open_sessions(&core).contains_key(&id) {
             self.request(TerminalRequest::Show { session: id }, cx);
             return;
@@ -102,11 +103,11 @@ impl ConversationsView {
         );
     }
 
-    fn request(&self, request: TerminalRequest, cx: &mut Context<Self>) {
+    pub(super) fn request(&self, request: TerminalRequest, cx: &mut Context<Self>) {
         self.workspace.update(cx, |_, cx| cx.emit(request));
     }
 
-    fn title_of(&self, id: &str) -> SharedString {
+    pub(super) fn title_of(&self, id: &str) -> SharedString {
         match self.list.iter().find(|c| c.id == id) {
             Some(conversation) => conversation.title.clone().into(),
             None => t("claude.newConversation"),

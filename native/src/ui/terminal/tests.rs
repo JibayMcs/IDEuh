@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use gpui_component::dock::DockPlacement;
 use ideuh_core::core::{AppPaths, Core};
@@ -218,6 +218,28 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     let (active, count, replaced) = state_of(cx);
     assert_eq!((active, count), (1, 2));
     assert_ne!(replaced, running);
+    // Seuls les simples shells reviendront à la réouverture.
+    saved(&core, &name, 1, cx);
+
+    // Projet en arrière-plan : la session démarre quand même, sans prendre le focus.
+    tabs::open_folder(&core, None).unwrap();
+    wait(cx, "autre onglet affiché", |cx| {
+        state.read_with(cx, |s, _| (s.active() != Some(&workspace)).then_some(()))
+    });
+    let hidden = TerminalRequest::Run(TerminalCommand {
+        title: "Reprise".into(),
+        session: Some("s-2".into()),
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo cachée; read fin".into()],
+        cwd: name.clone(),
+        env: Vec::new(),
+    });
+    ask(hidden, cx);
+    reads(&panel, "cachée", cx);
+    let focused = panel.update_in(cx, |p, window, cx| {
+        p.focus_handle(cx).contains_focused(window, cx)
+    });
+    assert!(!focused);
 
     core.pty.kill_all();
 }

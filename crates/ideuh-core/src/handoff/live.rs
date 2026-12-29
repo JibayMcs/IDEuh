@@ -290,6 +290,15 @@ pub fn open_sessions(core: &Core) -> HashMap<String, Option<Activity>> {
         .collect()
 }
 
+/// Tape `text` dans le terminal de la session, sans valider (commande slash à compléter). Faux si
+/// elle n'est pas ouverte.
+pub fn insert(core: &Core, id: &str, text: &str) -> bool {
+    let sessions = core.handoffs.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let pty = sessions.get(id).and_then(|s| s.pty);
+    drop(sessions);
+    pty.is_some_and(|pty| core.pty.write(pty, text.into()).is_ok())
+}
+
 /// Événement d'une session d'agent : son activité, qui fait avancer la passation.
 pub(crate) fn on_hook(core: &Core, event: &HookEvent) {
     let id = event.session_id.as_str();

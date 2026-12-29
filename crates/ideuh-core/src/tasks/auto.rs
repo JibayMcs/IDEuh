@@ -362,7 +362,15 @@ fn verify_step(target: &Target, opts: &VerifyOptions) -> Result<bool> {
             &texts.needs_human(&target.title, max),
         );
     } else {
-        target.step(Step::VerifyFailed { gates: gates() });
+        let failed: Vec<String> = gates();
+        let texts = Texts::of(core);
+        alert(
+            core,
+            AlertKind::Error,
+            texts.checks_failed(),
+            &texts.failed_gates(&target.title, &failed),
+        );
+        target.step(Step::VerifyFailed { gates: failed });
     }
     Ok(out.passed)
 }
@@ -648,6 +656,23 @@ impl Texts {
             format!("« {title} » : vérifications toujours en échec après {max} tentatives, à vous de décider.")
         } else {
             format!("\"{title}\": checks still failing after {max} attempts, your call.")
+        }
+    }
+
+    fn checks_failed(self) -> &'static str {
+        if self.french {
+            "IDEuh : vérification en échec"
+        } else {
+            "IDEuh: checks failed"
+        }
+    }
+
+    fn failed_gates(self, title: &str, gates: &[String]) -> String {
+        let gates = gates.join(", ");
+        if self.french {
+            format!("« {title} » : {gates}")
+        } else {
+            format!("\"{title}\": {gates}")
         }
     }
 
