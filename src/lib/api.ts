@@ -513,12 +513,11 @@ export interface RunItem {
   sha: string | null;
 }
 
-/** Issue de la fusion d'un run : faite, refusée (fichiers locaux modifiés qui seraient
- *  écrasés), ou faite avec conflits entre le run et ces modifications remises en place. */
-export type MergeOutcome =
-  | { kind: "merged"; summary: string; notes?: string[] }
-  | { kind: "localChanges"; files: string[] }
-  | { kind: "conflicts"; summary: string; files: string[]; notes?: string[] };
+/** Étape de la fusion d'un run, annoncée par le cœur (`run:merge`). */
+export type MergeStep =
+  | { step: "started"; worktree: string; tasks: string[] }
+  | { step: "merged" | "conflicts" | "failed"; message: string }
+  | { step: "declined" };
 
 /** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
 export interface RunInfo {
@@ -942,8 +941,8 @@ export const api = {
   repoList: (root: string) => invoke<RepoRef[]>("repo_list", { root }),
   runList: (root: string) => invoke<RunInfo[]>("run_list", { root }),
   runFiles: (root: string, repo: string) => invoke<CommitFile[]>("run_files", { root, repo }),
-  runMerge: (root: string, repo: string, cleanup: boolean, stash = false) =>
-    invoke<MergeOutcome>("run_merge", { root, repo, cleanup, stash }),
+  /** Vrai si la fusion est faite ; son résultat est annoncé par `run:merge`. */
+  runMerge: (root: string, repo: string, cleanup: boolean) => invoke<boolean>("run_merge", { root, repo, cleanup }),
   /** Raison qui retient la fusion du run du dépôt (`null` : elle peut se faire). */
   runMergeBlocker: (root: string, repo: string) => invoke<string | null>("run_merge_blocker", { root, repo }),
   runAbandon: (root: string, repo: string) => invoke<void>("run_abandon", { root, repo }),
@@ -983,7 +982,7 @@ export const api = {
     nodes: (PlannedTask & { model: string | null; x: number | null; y: number | null })[],
   ) => invoke<Planned>("graph_save", { root, id, nodes }),
   mcpInstall: () => invoke<string>("mcp_install"),
-  mcpReply: (id: number, ok: boolean, message: string) => invoke<void>("mcp_reply", { id, ok, message }),
+  mcpReply: (id: number, ok: boolean) => invoke<void>("mcp_reply", { id, ok }),
   graphPositions: (root: string, id: number, positions: [string, number | null, number | null][]) =>
     invoke<void>("graph_positions", { root, id, positions }),
   graphRename: (root: string, id: number, title: string, objective: string) =>
@@ -1000,8 +999,9 @@ export const api = {
   graphMediaDelete: (root: string, id: number, node: string | null, ids: number[]) =>
     invoke<number>("graph_media_delete", { root, id, node, ids }),
   graphMediaScan: (root: string, id: number) => invoke<number>("graph_media_scan", { root, id }),
+  /** Arrête le tour de l'agent et rend sa session, une fois libre. */
   graphNodeTakeover: (root: string, id: number, node: string) =>
-    invoke<boolean>("graph_node_takeover", { root, id, node }),
+    invoke<string>("graph_node_takeover", { root, id, node }),
   graphNodeStop: (root: string, id: number, node: string) => invoke<boolean>("graph_node_stop", { root, id, node }),
   graphNodeLive: (root: string, id: number, node: string) => invoke<string>("graph_node_live", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string, since = 0) =>

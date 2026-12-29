@@ -45,6 +45,10 @@ pub struct Shared {
     pub titles: crate::conversations::TitleCache,
     /// Jauge de contexte des conversations.
     pub contexts: crate::context::ContextCache,
+    /// Questions en attente d'une réponse de l'utilisateur.
+    pub questions: super::question::Questions,
+    /// Sessions d'agents reprises en main par l'utilisateur.
+    pub takeovers: crate::orchestrator::takeover::Takeovers,
     hook_socket: OnceLock<HookSocket>,
 }
 
@@ -67,6 +71,8 @@ impl Core {
             installing: Default::default(),
             titles: Default::default(),
             contexts: Default::default(),
+            questions: Default::default(),
+            takeovers: Default::default(),
             hook_socket: OnceLock::new(),
         }))
     }

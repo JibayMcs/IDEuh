@@ -3,7 +3,7 @@ use tauri::State;
 use ideuh_core::core::Core;
 use ideuh_core::error::Result;
 use ideuh_core::git::CommitFile;
-use ideuh_core::integration::{self, MergeOutcome, RunInfo};
+use ideuh_core::integration::{self, RunInfo};
 use ideuh_core::tasks;
 
 #[tauri::command]
@@ -47,14 +47,8 @@ pub async fn run_merge_blocker(root: String, repo: Option<String>, core: State<'
 }
 
 #[tauri::command]
-pub async fn run_merge(
-    root: String,
-    repo: Option<String>,
-    cleanup: bool,
-    stash: Option<bool>,
-    core: State<'_, Core>,
-) -> Result<MergeOutcome> {
-    integration::run_merge(&core, &root, repo, cleanup, stash).await
+pub async fn run_merge(root: String, repo: Option<String>, cleanup: bool, core: State<'_, Core>) -> Result<bool> {
+    integration::run_merge(&core, &root, repo, cleanup).await
 }
 
 #[tauri::command]

@@ -1002,7 +1002,8 @@ const TAKEN_OVER: &str = "Vous avez pris la main sur la session de l'agent. Une 
 fermée, le nœud reprend : vérifications puis intégration du travail.";
 
 /// Prendre la main sur l'agent d'un nœud : son tour en cours est arrêté (le nœud attend
-/// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien.
+/// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien. La suite
+/// (attente de l'arrêt, reprise du nœud) est dans orchestrator/takeover.rs.
 pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
     let _lease = crate::lease::ensure(root)?;
     let Some(runner) = existing_runner(root, id) else {
@@ -1014,14 +1015,6 @@ pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
     runner.taken.lock().unwrap().insert(node.to_string());
     crate::platform::stop_agent(pid);
     Ok(true)
-}
-
-pub async fn graph_node_takeover(core: &Core, root: &str, id: i64, node: String) -> Result<bool> {
-    let root = guard::check(core, root)?;
-    let target = root.clone();
-    let stopped = blocking(move || take_over(&root, id, &node)).await?;
-    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
-    Ok(stopped)
 }
 
 /// Fermeture d'IDEuh : les agents en cours sont arrêtés (leur travail reste dans les

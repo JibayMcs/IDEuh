@@ -284,3 +284,45 @@ describe("actions manuelles", () => {
     expect(state.activeClaude).toBeNull();
   });
 });
+
+describe("fusion du run", () => {
+  const lists = {
+    task_list: () => [],
+    run_list: () => [],
+    repo_list: () => [],
+    git_status: () => ({ isRepo: true, branch: "main", changes: [] }),
+  };
+
+  it("menée par le cœur : un seul appel, son issue est rendue", async () => {
+    const backend = mockBackend({ run_merge: () => true });
+    expect(await tasks.mergeRun("", true)).toBe(true);
+    expect(backend.calls).toEqual([{ cmd: "run_merge", args: { root: "/p", repo: "", cleanup: true } }]);
+  });
+
+  it("début : les vues des tâches supprimées et du worktree du run se ferment", () => {
+    mockBackend(lists);
+    const tab = (id: string, extra: object) => ({ id, kind: "task" as const, path: `/p/${id}`, ...extra });
+    setState({
+      tasks: [task("a"), task("b")],
+      tabs: [tab("a", { task: "a" }), tab("b", { task: "b" }), tab("run", { wt: "/w" }), tab("autre", {})],
+      activeTab: null,
+    });
+    emit("run:merge", { step: "started", worktree: "/w", tasks: ["a"] });
+    expect(state.tabs.map((x) => x.id)).toEqual(["b", "autre"]);
+    setState("tabs", []);
+  });
+
+  it.each(["merged", "conflicts", "failed"])("fin (%s) : message du cœur, listes relues", async (step) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const backend = mockBackend(lists);
+    emit("run:merge", { step, message: "Run : abc" });
+    expect(state.toast).toContain("Run : abc");
+    await vi.waitFor(() => expect(backend.argsOf("run_list")).toHaveLength(1));
+  });
+
+  it("renoncement : aucun message", () => {
+    mockBackend(lists);
+    emit("run:merge", { step: "declined" });
+    expect(state.toast).toBeNull();
+  });
+});

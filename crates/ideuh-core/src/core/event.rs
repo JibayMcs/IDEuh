@@ -7,8 +7,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::WorkspaceId;
+use super::question::{Ask, Question};
 use crate::hooks::HookEvent;
 use crate::index::IndexStatus;
+use crate::integration::MergeStep;
 use crate::lease::Holder;
 use crate::project::FsChanged;
 use crate::resources::OrphanHold;
@@ -116,8 +118,22 @@ pub enum ProjectEvent {
     GraphOpen {
         graph_id: i64,
     },
-    /// Question du MCP à l'utilisateur : `id`, `kind` (`run`, `merge`, `cleanup`) et les champs de ce genre.
-    McpAsk(Value),
+    /// L'utilisateur a rendu l'agent d'un nœud : le nœud reprend, sauf `error`.
+    GraphTakenBack {
+        graph_id: i64,
+        node_id: String,
+        error: Option<String>,
+    },
+    /// Étape de la fusion d'un run dans la branche de l'utilisateur.
+    RunMerge(MergeStep),
+    /// Question à l'utilisateur, à laquelle l'interface répond par `question::reply`.
+    McpAsk(Ask),
+    /// Question restée sans réponse : à refermer.
+    McpExpired {
+        id: u64,
+    },
+    /// Demande de Claude acceptée sans confirmation (bypass des permissions), à signaler.
+    McpAuto(Question),
     IndexStatus(IndexStatus),
 }
 
@@ -175,7 +191,11 @@ impl ProjectEvent {
             Self::GraphMedia { .. } => "graph:media",
             Self::GraphActivity { .. } => "graph:activity",
             Self::GraphOpen { .. } => "graph:open",
+            Self::GraphTakenBack { .. } => "graph:takenBack",
+            Self::RunMerge(_) => "run:merge",
             Self::McpAsk(_) => "mcp:ask",
+            Self::McpExpired { .. } => "mcp:expired",
+            Self::McpAuto(_) => "mcp:auto",
             Self::IndexStatus(_) => "index:status",
         }
     }
@@ -196,7 +216,15 @@ impl ProjectEvent {
                 node_id,
                 text,
             } => json!({ "graphId": graph_id, "nodeId": node_id, "text": text }),
-            Self::McpAsk(question) => question.clone(),
+            Self::GraphTakenBack {
+                graph_id,
+                node_id,
+                error,
+            } => json!({ "graphId": graph_id, "nodeId": node_id, "error": error }),
+            Self::RunMerge(step) => value(step),
+            Self::McpAsk(ask) => value(ask),
+            Self::McpExpired { id } => json!({ "id": id }),
+            Self::McpAuto(question) => value(question),
             Self::IndexStatus(status) => value(status),
         }
     }
@@ -280,6 +308,15 @@ mod tests {
             paths: vec!["/p/a".into()],
             git: true,
             tasks: false,
+        };
+        let run = Question::Run {
+            graph_id: 3,
+            title: "G".into(),
+            nodes: 2,
+            parallelism: 2,
+            agent_model: "sonnet".into(),
+            autonomy: crate::tasks::Autonomy::Auto,
+            executor: crate::assistants::AssistantId::CLAUDE,
         };
         let cases = [
             (
@@ -376,9 +413,61 @@ mod tests {
                 r#"{"graphId":3,"nodeId":"n","text":"x"}"#,
             ),
             (
-                project(ProjectEvent::McpAsk(json!({ "kind": "run", "id": 1 }))),
+                project(ProjectEvent::GraphTakenBack {
+                    graph_id: 3,
+                    node_id: "n".into(),
+                    error: None,
+                }),
+                "graph:takenBack",
+                r#"{"graphId":3,"nodeId":"n","error":null}"#,
+            ),
+            (
+                project(ProjectEvent::RunMerge(MergeStep::Started {
+                    worktree: "/w".into(),
+                    tasks: vec!["t".into()],
+                })),
+                "run:merge",
+                r#"{"step":"started","worktree":"/w","tasks":["t"]}"#,
+            ),
+            (
+                project(ProjectEvent::RunMerge(MergeStep::Merged { message: "m".into() })),
+                "run:merge",
+                r#"{"step":"merged","message":"m"}"#,
+            ),
+            (
+                project(ProjectEvent::RunMerge(MergeStep::Declined)),
+                "run:merge",
+                r#"{"step":"declined"}"#,
+            ),
+            (
+                project(ProjectEvent::McpAsk(Ask {
+                    id: 1,
+                    question: run.clone(),
+                    timeout: 900,
+                })),
                 "mcp:ask",
-                r#"{"kind":"run","id":1}"#,
+                r#"{"id":1,"kind":"run","graphId":3,"title":"G","nodes":2,"parallelism":2,"agentModel":"sonnet","autonomy":"auto","executor":"claude","timeout":900}"#,
+            ),
+            (
+                project(ProjectEvent::McpAsk(Ask {
+                    id: 2,
+                    question: Question::LocalChanges {
+                        files: vec!["a.txt".into()],
+                    },
+                    timeout: 900,
+                })),
+                "mcp:ask",
+                r#"{"id":2,"kind":"localChanges","files":["a.txt"],"timeout":900}"#,
+            ),
+            (
+                project(ProjectEvent::McpExpired { id: 1 }),
+                "mcp:expired",
+                r#"{"id":1}"#,
+            ),
+            (
+                project(ProjectEvent::McpAuto(run)),
+                "mcp:auto",
+                r#"{"kind":"run","graphId":3,"title":"G","nodes":2,"parallelism":2,"agentModel":"sonnet","autonomy":"auto","executor":"claude"}"#,
             ),
             (
                 project(ProjectEvent::IndexStatus(index)),

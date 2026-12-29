@@ -453,16 +453,14 @@ export default function NodePanel(props: {
                     </button>
                   </Show>
                   <Show when={isMainWindow && sessionId()}>
-                    {(sid) => (
-                      <button
-                        class="danger-btn"
-                        title={t("orchestrator.node.takeOverHint")}
-                        disabled={readOnly()}
-                        onClick={() => void takeOverAgent(props.graph, n().id, sid())}
-                      >
-                        {t("orchestrator.node.takeOver")}
-                      </button>
-                    )}
+                    <button
+                      class="danger-btn"
+                      title={t("orchestrator.node.takeOverHint")}
+                      disabled={readOnly()}
+                      onClick={() => void takeOverAgent(props.graph, n().id)}
+                    >
+                      {t("orchestrator.node.takeOver")}
+                    </button>
                   </Show>
                   <Show when={["running", "repairing"].includes(n().state)}>
                     <button

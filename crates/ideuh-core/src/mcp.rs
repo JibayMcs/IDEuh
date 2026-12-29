@@ -6,16 +6,16 @@
 //! d'outil à l'IDEuh ouvert par le socket local des hooks (hooks.rs) ; l'application l'exécute
 //! avec les fonctions de l'interface, qui se met donc à jour en direct. Lancer un graphe et
 //! fusionner le run demandent une confirmation à l'utilisateur, sauf avec le bypass des
-//! permissions : l'interface les valide alors seule (et le signale).
+//! permissions : le cœur les valide alors seul et l'interface le signale (core/question.rs).
 
+use crate::core::question::{ASK_TIMEOUT, Answer, Question, ask};
 use crate::core::{Core, ProjectEvent};
 use crate::disk::ProjectEntry;
 use crate::platform::net::UnixStream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, mpsc};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
@@ -37,8 +37,6 @@ use crate::tasks::{open_db, sql};
 
 /// Projet de la conversation, passé au serveur par la configuration MCP.
 const PROJECT_ENV: &str = "IDEUH_PROJECT";
-/// Réponse de l'utilisateur à une confirmation, ou fusion menée par l'interface.
-const ASK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Attente maximale de `graph_wait`.
 const WAIT_MAX: u64 = 15 * 60;
 /// Sorties des nœuds (rapports) au-delà : tronquées dans `graph_get`.
@@ -1106,20 +1104,16 @@ fn disk_cleanup(core: &Core, root: &Path) -> Result<Value> {
     if report.recoverable.is_empty() {
         return Ok(json!("Rien à nettoyer dans ce projet."));
     }
-    let (ok, _) = ask_ui(
-        core,
-        root,
-        "Claude demande à nettoyer le disque",
-        json!({
-            "kind": "cleanup",
-            "project": report.name,
-            "count": report.recoverable.len(),
-            "size": crate::disk::human(report.recoverable_bytes),
-            "items": report.recoverable.iter().map(|r| r.label.clone()).collect::<Vec<_>>(),
-        }),
-    )?;
-    if !ok {
-        return Err(Error::msg("nettoyage refusé par l'utilisateur dans IDEuh"));
+    let question = Question::Cleanup {
+        project: report.name.clone(),
+        count: report.recoverable.len(),
+        size: crate::disk::human(report.recoverable_bytes),
+        items: report.recoverable.iter().map(|r| r.label.clone()).collect(),
+    };
+    match ask(core, root, &question, Instant::now() + ASK_TIMEOUT)? {
+        Answer::Refused => return Err(Error::msg("nettoyage refusé par l'utilisateur dans IDEuh")),
+        Answer::Auto => crate::tabs::emit_project(core, root, ProjectEvent::McpAuto(question)),
+        Answer::Accepted => {}
     }
     let approved: Vec<String> = report.recoverable.iter().map(|r| r.path.clone()).collect();
     let done = crate::disk::cleanup(root, &approved)?;
@@ -1698,18 +1692,23 @@ fn run(core: &Core, root: &Path, id: i64) -> Result<Value> {
     if graph.status == GraphStatus::Running {
         return Ok(json!("Le graphe tourne déjà."));
     }
-    let (ok, _) = ask_ui(
-        core,
-        root,
-        "Claude veut lancer un graphe",
-        json!({ "kind": "run", "graphId": id, "title": graph.title, "nodes": graph.nodes.len(),
-                "parallelism": graph.config.parallelism, "autonomy": graph.config.autonomy,
-                "agentModel": graph.config.agent_model, "executor": graph.config.executor }),
-    )?;
-    if !ok {
-        return Err(Error::msg(
-            "l'utilisateur a refusé le lancement : demande-lui ce qu'il veut changer",
-        ));
+    let question = Question::Run {
+        graph_id: id,
+        title: graph.title,
+        nodes: graph.nodes.len(),
+        parallelism: graph.config.parallelism,
+        agent_model: graph.config.agent_model,
+        autonomy: graph.config.autonomy,
+        executor: graph.config.executor,
+    };
+    match ask(core, root, &question, Instant::now() + ASK_TIMEOUT)? {
+        Answer::Refused => {
+            return Err(Error::msg(
+                "l'utilisateur a refusé le lancement : demande-lui ce qu'il veut changer",
+            ));
+        }
+        Answer::Auto => crate::tabs::emit_project(core, root, ProjectEvent::McpAuto(question)),
+        Answer::Accepted => {}
     }
     let settings = core.settings.get();
     crate::scheduler::start(core, root, id, &settings)?;
@@ -1719,25 +1718,30 @@ fn run(core: &Core, root: &Path, id: i64) -> Result<Value> {
     ))
 }
 
-fn merge(core: &Core, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
+pub(crate) fn merge(core: &Core, root: &Path, repo: &str, cleanup: bool) -> Result<Value> {
     let run = crate::integration::run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     // Inutile de demander l'accord de l'utilisateur pour une fusion qui sera refusée.
     if let Some(reason) = crate::integration::merge_blocker(root, repo)? {
         return Err(Error::msg(reason));
     }
-    let (ok, message) = ask_ui(
-        core,
-        root,
-        "Claude veut fusionner le run",
-        json!({ "kind": "merge", "cleanup": cleanup, "repo": repo, "branch": run.branch, "target": run.target }),
-    )?;
-    if ok {
-        Ok(json!(message))
-    } else if message.is_empty() {
-        Err(Error::msg("l'utilisateur a refusé la fusion"))
-    } else {
-        Err(Error::msg(message))
+    let refused = || Error::msg("l'utilisateur a refusé la fusion");
+    // Un seul délai pour la confirmation et les modifications locales : `relay` n'attend pas plus.
+    let deadline = Instant::now() + ASK_TIMEOUT;
+    let question = Question::Merge {
+        cleanup,
+        repo: repo.to_string(),
+        branch: run.branch,
+        target: run.target,
+    };
+    let answer = ask(core, root, &question, deadline)?;
+    if answer == Answer::Refused {
+        return Err(refused());
     }
+    let message = crate::integration::merge_for_user(core, root, repo, cleanup, deadline)?.ok_or_else(refused)?;
+    if answer == Answer::Auto {
+        crate::tabs::emit_project(core, root, ProjectEvent::McpAuto(question));
+    }
+    Ok(json!(message))
 }
 
 /// Graphe à l'arrêt, ou nœuds qui attendent une décision.
@@ -1850,36 +1854,6 @@ fn wait(root: &Path, id: i64, timeout: u64, since: Option<i64>) -> Result<Value>
     }
 }
 
-// ---------------------------------------------------------------------------
-// Confirmations dans l'interface
-// ---------------------------------------------------------------------------
-
-static NEXT_ASK: AtomicU64 = AtomicU64::new(1);
-/// Réponse de l'interface : accord, et message (résultat de la fusion, raison d'un refus).
-type Reply = mpsc::Sender<(bool, String)>;
-static PENDING: LazyLock<Mutex<HashMap<u64, Reply>>> = LazyLock::new(Default::default);
-
-/// Demande à l'interface (confirmation, fusion menée par elle) et attend sa réponse.
-fn ask_ui(core: &Core, root: &Path, alert: &str, mut payload: Value) -> Result<(bool, String)> {
-    let id = NEXT_ASK.fetch_add(1, Ordering::SeqCst);
-    let (tx, rx) = mpsc::channel();
-    PENDING.lock().unwrap().insert(id, tx);
-    payload["id"] = json!(id);
-    // La question s'affiche dans l'onglet du projet, mis au premier plan.
-    crate::tabs::focus_root(core, root);
-    crate::tabs::emit_project(core, root, ProjectEvent::McpAsk(payload));
-    crate::alerts::alert(core, crate::alerts::AlertKind::Action, "IDEuh", alert);
-    let answer = rx.recv_timeout(ASK_TIMEOUT);
-    PENDING.lock().unwrap().remove(&id);
-    answer.map_err(|_| Error::msg("pas de réponse de l'utilisateur dans IDEuh (15 min)"))
-}
-
-/// Réponse de l'interface à une demande du MCP.
-pub fn mcp_reply(id: u64, ok: bool, message: String) {
-    if let Some(tx) = PENDING.lock().unwrap().remove(&id) {
-        let _ = tx.send((ok, message));
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1988,6 +1962,42 @@ mod tests {
             title: title.into(),
             detail: String::new(),
         }
+    }
+
+    /// Refusé par l'utilisateur, un graphe ne part pas ; accepté, si.
+    #[test]
+    fn graph_run_waits_for_the_user() {
+        let base = std::env::temp_dir().join(format!("ideuh-mcp-run-{}", uuid::Uuid::new_v4()));
+        let root = base.join("projet");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            crate::git_cli::git(&root, args, crate::git_cli::LOCAL_TIMEOUT).unwrap();
+        }
+        let id = store::create_graph(&root, "T", "objectif", &[]).unwrap().graph.id;
+        let human = json!({ "id": "h", "title": "Décider", "goal": "décider", "kind": "human" });
+        update_nodes(&root, id, &[human], &[]).unwrap();
+        let (core, _) = crate::core::testing::core_in(&base);
+        let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
+
+        let user = crate::core::question::answer_next(&core, false);
+        let e = run(&core, &root, id).unwrap_err().to_string();
+        user.join().unwrap();
+        assert!(e.contains("refusé le lancement"), "{e}");
+        assert_eq!(status(), GraphStatus::Draft);
+
+        let user = crate::core::question::answer_next(&core, true);
+        run(&core, &root, id).unwrap();
+        user.join().unwrap();
+        assert_eq!(status(), GraphStatus::Running);
+        crate::scheduler::pause(&root, id).unwrap();
+        crate::lease::tests::forget(&root);
+        crate::test_util::remove_dir(base);
     }
 
     #[test]

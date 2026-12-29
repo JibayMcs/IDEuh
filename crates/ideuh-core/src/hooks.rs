@@ -48,9 +48,11 @@ fn socket_path() -> PathBuf {
     crate::platform::runtime_dir().join(format!("ideuh-{}.sock", std::process::id()))
 }
 
-/// Événement d'une session d'agent : annoncé à l'interface, puis suite automatique (tasks/auto.rs).
+/// Événement d'une session d'agent : annoncé à l'interface, puis suite automatique : nœud rendu par
+/// l'utilisateur (orchestrator/takeover.rs), enchaînement d'une tâche (tasks/auto.rs).
 pub(crate) fn announce(core: &Core, event: HookEvent) {
     core.emit(CoreEvent::ClaudeHook(event.clone()));
+    crate::orchestrator::takeover::on_hook(core, &event);
     crate::tasks::auto::on_hook(core, &event);
 }
 

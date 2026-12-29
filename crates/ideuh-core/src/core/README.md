@@ -52,6 +52,18 @@ core.emit(CoreEvent::SettingsError(message)); // toute l'application
 
 Le nom et la charge JSON de chaque variante sont figés par un test dans `event.rs`.
 
+### Questions à l'utilisateur
+
+Une demande qui attend l'accord de l'utilisateur est une variante de `question::Question`, posée par
+`question::ask(core, &root, &question, deadline)`, bloquant. Le cœur décide seul :
+
+- du bypass des permissions : `Question::skipped_in_bypass` dit quelles confirmations il saute ; la
+  réponse est alors `Answer::Auto`, que l'appelant signale par `ProjectEvent::McpAuto` ;
+- du délai (`ASK_TIMEOUT`, 15 minutes par demande) : au-delà, `ask` rend une erreur et
+  `ProjectEvent::McpExpired` fait refermer la boîte.
+
+L'interface affiche `ProjectEvent::McpAsk` et répond par `question::reply` (`mcp_reply`).
+
 ### Flux
 
 La fonction du cœur prend un `StreamSink<T>` et l'enveloppe lui donne le canal de Tauri par
@@ -86,6 +98,11 @@ note les appels à `Host` et `Views` et les événements émis.
   sans interface. Un seul point d'entrée : `hooks::announce` (hooks de Claude, journal de Codex), qui
   émet aussi `ClaudeHook`. L'interface affiche `tasks:gate` et `tasks:step`, et ne décide de rien. Les
   rapports sont tapés dans le terminal lancé avec `IDEUH_TASK_SESSION` (donné par `task_launch`).
+- La fusion d'un run est menée par `integration::merge_for_user`, à la demande de l'utilisateur
+  (`run_merge`) ou de Claude (MCP) : question sur les modifications locales, mise de côté, fusion,
+  nettoyage. L'interface suit `run:merge` : elle ferme les vues qui disparaissent et montre le message.
+- Prise en main d'un agent de graphe : `orchestrator/takeover.rs` arrête son tour, rend la session à
+  ouvrir, puis relance le nœud quand elle se ferme (`SessionEnd`, reçu par `hooks::announce`).
 - `tabs.rs` appelle `Views` en tenant le verrou des onglets : une implémentation ne doit pas revenir
   vers `tabs` pendant l'appel.
 - `EventSink::send` (donc `core.emit` et `tabs::emit_project`) ne doit jamais être appelé en tenant
