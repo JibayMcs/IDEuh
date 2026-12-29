@@ -8,6 +8,7 @@
 pub mod actions;
 mod detail;
 pub mod fix;
+pub mod form;
 pub mod live;
 mod records;
 #[cfg(test)]
@@ -43,6 +44,7 @@ use ideuh_core::tasks::{TaskInfo, task_list};
 
 use self::actions::{ActionNode, NodeActionId, can_pause_after, run_actions};
 use self::fix::{FindingChoice, default_choice, fix_request};
+use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
 use super::graph::{GraphView, flatten, kind_icon, kind_key, state_label, tone, tone_color};
 use super::i18n::{t, t_with};
@@ -71,6 +73,10 @@ pub struct NodeData {
     pub activity: Option<SharedString>,
     /// Session reprise en main, à rendre.
     pub taken: Option<String>,
+    /// Nœud connu du cœur : les actions sur son exécution le demandent.
+    pub applied: bool,
+    /// En édition, et ce nœud peut encore changer : le formulaire remplace le panneau.
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +129,7 @@ pub struct NodePanel {
     /// État et tentatives au dernier dessin : un changement fait relire l'onglet.
     seen: Option<(NodeState, u32)>,
     scroll: ScrollHandle,
+    form: Option<Entity<NodeForm>>,
     /// Lecture du journal en cours ; `true` : à refaire.
     chat_reading: Option<bool>,
     chat_timer: Option<Task<()>>,
@@ -207,6 +214,7 @@ impl NodePanel {
             files: Files::Unread,
             seen: None,
             scroll: ScrollHandle::new(),
+            form: None,
             chat_reading: None,
             chat_timer: None,
             live_reading: false,
@@ -221,6 +229,11 @@ impl NodePanel {
 
     pub fn tab(&self) -> PanelTab {
         self.tab
+    }
+
+    /// Formulaire affiché à la place du panneau, pendant l'édition.
+    pub fn form(&self) -> Option<&Entity<NodeForm>> {
+        self.form.as_ref()
     }
 
     fn project(&self, cx: &gpui::App) -> Option<(Core, String)> {
@@ -566,7 +579,8 @@ impl NodePanel {
     ) {
         use NodeActionId as A;
         let Some(data) = self.data(cx) else { return };
-        if data.read_only && !matches!(action, A::Session | A::Watch | A::SeeChanges) {
+        let reads = matches!(action, A::Session | A::Watch | A::SeeChanges);
+        if (data.read_only || !data.applied) && !reads {
             return;
         }
         let task = data.node.task_id.clone();
@@ -625,6 +639,9 @@ impl NodePanel {
         let (Some(data), Some((core, root))) = (self.data(cx), self.project(cx)) else {
             return;
         };
+        if data.read_only || !data.applied {
+            return;
+        }
         let (graph, node, enabled) = (self.graph, self.node.clone(), !data.node.pause_after);
         let work = async move {
             pause_point::graph_node_pause_after(&core, &root, graph, node, enabled).await
@@ -801,7 +818,11 @@ impl NodePanel {
                 .small()
                 .label(t(&format!("orchestrator.{label}")))
                 .tooltip(t(&format!("orchestrator.{hint}")))
-                .disabled(self.busy || (data.read_only && !matches!(action, A::Session | A::Watch)))
+                .disabled(
+                    self.busy
+                        || ((data.read_only || !data.applied)
+                            && !matches!(action, A::Session | A::Watch)),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)));
             if matches!(action, A::TakeOver | A::Stop) {
                 button.danger()
@@ -832,7 +853,7 @@ impl NodePanel {
                 }))
                 .tooltip(t("orchestrator.node.pauseAfterHint"))
                 .selected(paused)
-                .disabled(self.busy || data.read_only)
+                .disabled(self.busy || data.read_only || !data.applied)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_pause(window, cx)))
         });
         h_flex()
@@ -862,6 +883,15 @@ impl Render for NodePanel {
         let Some(data) = self.data(cx) else {
             return panel;
         };
+        if data.editable {
+            self.live_timer = None;
+            let (view, node) = (self.view.clone(), self.node.clone());
+            let form = self
+                .form
+                .get_or_insert_with(|| cx.new(|cx| NodeForm::new(view, node, window, cx)));
+            return panel.child(form.clone());
+        }
+        self.form = None;
         self.follow_review(&data, window, cx);
         let now = (data.node.state, data.node.attempts);
         if self.seen.replace(now).is_some_and(|seen| seen != now) {

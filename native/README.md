@@ -169,6 +169,17 @@ d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché
   l'onglet aussi ; elles sont perdues en quittant. Positions, réglages, titre et objectif restent
   enregistrés aussitôt. L'enregistrement automatique ne se fie pas au statut affiché : si le graphe a
   été repris entre-temps, le cœur ne l'écrit pas (`save_unless_running`) et le bandeau apparaît.
+  Graphe en pause, le bandeau le dit ; terminé ou annulé entre-temps, il annonce que les
+  modifications ne peuvent plus être appliquées et ne propose que « Abandonner ».
+- **Formulaire** (`ui/node/form.rs`), comme `GraphNodeForm.tsx` : en édition, il remplace le panneau
+  d'un nœud que le cœur laisse modifier (`edit::node_editable` : ni démarré, ni lancé). Titre, type,
+  dépôt (s'il y en a plusieurs), consigne, commande ou vérifications, critères, chemins, dossiers en
+  lecture seule, verrous, exécuteur, modèle, effort ou palier, risque, dépendances. Chaque saisie
+  passe par `Board::update_node`, donc par le même enregistrement que le reste de l'édition ; les
+  problèmes affichés sont ceux de la validation du cœur (`orchestrator::validate`). Les dossiers en
+  lecture seule du graphe sont dans l'en-tête, modifiables en brouillon.
+- **Nœud pas encore enregistré** : les actions qui le demandent au cœur (point de pause, ignorer)
+  sont désactivées, et il ne compte pas dans « x/y intégrées ».
 
 Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas :
 
@@ -286,9 +297,6 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   `web:changed` (pas de pages web ici) et `index:status` (aucune vue d'avancement de l'index).
 - Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
   repli et redimensionnement des cartes.
-- Édition d'un nœud : pas de formulaire (titre, type, consigne, critères, dépendances, verrous,
-  modèle, effort, palier). On ajoute, copie, lie et supprime ; la consigne d'un nœud ajouté s'écrit
-  par la version Tauri ou le MCP. Les dossiers en lecture seule d'un graphe ne se règlent pas ici.
 - Médias : seules les vignettes des cartes ; ni galerie, ni nettoyage, ni recherche de fichiers.
 - Panneau de nœud : médias du nœud, suivi en direct de l'agent, anciens messages de la conversation,
   panneau détachable, ancré ou redimensionnable, rendu Markdown du

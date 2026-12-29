@@ -45,7 +45,9 @@
     "handoff_no_session": "Open a conversation to hand it off"
   },
   "graph": {
-    "notReady": "The project is not ready: the action was not started."
+    "notReady": "The project is not ready: the action was not started.",
+    "unappliedClosed": "The graph is over: these changes can no longer be applied.",
+    "unappliedPaused": "The graph is paused: your changes are not applied yet."
   },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
