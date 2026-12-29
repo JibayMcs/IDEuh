@@ -6,59 +6,27 @@ use crate::core::Core;
 use crate::error::{Error, Result};
 use crate::guard;
 
-/// Fichiers que le système exécuterait au lieu de les afficher : jamais ouverts d'ici, un projet
-/// peut en contenir de n'importe quelle provenance.
-const PROGRAMS: [&str; 41] = [
-    "app",
-    "appimage",
-    "application",
-    "appref-ms",
-    "appx",
-    "bat",
-    "chm",
-    "cmd",
-    "com",
-    "command",
-    "cpl",
-    "deb",
-    "desktop",
-    "exe",
-    "flatpakref",
-    "gadget",
-    "hta",
-    "inf",
-    "jar",
-    "js",
-    "jse",
-    "lnk",
-    "msi",
-    "msix",
-    "msp",
-    "pif",
-    "ps1",
-    "py",
-    "pyw",
-    "reg",
-    "rpm",
-    "run",
-    "scf",
-    "scr",
-    "sh",
-    "url",
-    "vbe",
-    "vbs",
-    "workflow",
-    "wsf",
-    "wsh",
+/// Documents, PDF, images, vidéos, sons et archives (en lecture) : ce que le système affiche sans
+/// les exécuter. Tout autre fichier est refusé : un projet peut contenir n'importe quel fichier, et
+/// une liste de refus oublie toujours un format qui s'exécute (scripts, lanceurs, paquets, formats
+/// propres à un système).
+const OPENABLE: &[&str] = &[
+    "7z", "aac", "avi", "avif", "bmp", "bz2", "csv", "doc", "docx", "epub", "flac", "gif", "gz", "jpeg", "jpg", "m4a",
+    "m4v", "md", "mkv", "mov", "mp3", "mp4", "ogg", "oga", "odp", "ods", "odt", "ogv", "opus", "pdf", "png", "ppt",
+    "pptx", "rtf", "svg", "tar", "tgz", "tif", "tiff", "txt", "wav", "webm", "webp", "xls", "xlsx", "xz", "zip",
 ];
 
-/// Ouvrir ce fichier le lancerait (d'après son extension).
-pub fn is_program(path: &Path) -> bool {
+/// Ouvrir ce fichier par le système est permis (d'après son extension, en minuscules).
+pub fn is_openable(path: &Path) -> bool {
+    extension(path).is_some_and(|e| OPENABLE.contains(&e.as_str()))
+}
+
+/// Extension du nom de fichier, en minuscules.
+fn extension(path: &Path) -> Option<String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // Windows ignore les points et les espaces à la fin d'un nom.
     let name = name.trim_end_matches(['.', ' ']);
-    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    extension.is_some_and(|e| PROGRAMS.contains(&e.as_str()))
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())
 }
 
 /// Ouvre un fichier du projet avec l'application par défaut. Bloquant : hors du fil principal.
@@ -72,9 +40,9 @@ pub fn open_path(path: &Path) -> Result<()> {
     if !path.is_absolute() || !path.is_file() {
         return Err(Error::msg(format!("fichier introuvable : {}", path.display())));
     }
-    if is_program(path) {
+    if !is_openable(path) {
         return Err(Error::msg(format!(
-            "ouverture refusée : {} est un programme",
+            "ouverture refusée : {} n'est pas un type de fichier ouvrable (documents, PDF, images, vidéos, sons, archives)",
             path.display()
         )));
     }
@@ -173,17 +141,55 @@ mod tests {
     }
 
     #[test]
-    fn programs_are_never_opened() {
-        for name in ["a.exe", "a.EXE", "a.bat. ", "photo.png.lnk", "x.desktop", "x.sh"] {
-            assert!(is_program(Path::new(name)), "{name}");
+    fn only_listed_types_are_opened() {
+        for name in [
+            "a.pdf",
+            "A.PDF",
+            "photo.png",
+            "vidéo.mp4",
+            "son.FLAC",
+            "notes.md",
+            "doc.docx",
+            "archive.zip",
+            "a.png. ",
+            "a.exe.png",
+        ] {
+            assert!(is_openable(Path::new(name)), "{name}");
         }
-        for name in ["a.pdf", "exe", "a.exe.png", "vidéo.mp4", "LICENSE"] {
-            assert!(!is_program(Path::new(name)), "{name}");
+        // Programmes, scripts, lanceurs et formats propres à Windows ou macOS : tout le reste est
+        // refusé, y compris ce qu'une liste de refus oublierait.
+        for name in [
+            "a.exe",
+            "a.EXE",
+            "a.bat. ",
+            "photo.png.lnk",
+            "x.desktop",
+            "x.sh",
+            "a.msc",
+            "a.msu",
+            "a.diagcab",
+            "a.ws",
+            "a.wsc",
+            "a.psc1",
+            "a.ps2",
+            "a.scpt",
+            "a.scptd",
+            "a.terminal",
+            "a.html",
+            "a.js",
+            "a.xyz",
+            "exe",
+            "LICENSE",
+            ".bashrc",
+        ] {
+            assert!(!is_openable(Path::new(name)), "{name}");
         }
         let base = folder();
         let script = base.join("piège.desktop");
         std::fs::write(&script, "").unwrap();
-        assert!(open_path(&script).is_err());
+        let error = open_path(&script).unwrap_err().to_string();
+        assert!(error.contains("piège.desktop"), "{error}");
+        assert!(error.contains("ouverture refusée"), "{error}");
         assert!(open_path(&base.join("absent.pdf")).is_err());
         assert!(open_path(Path::new("relatif.pdf")).is_err());
         crate::test_util::remove_dir(&base);
