@@ -116,6 +116,12 @@
     "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
     "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
   },
+  "terminal": {
+    "newer": "Newer match (Shift+Enter)",
+    "older": "Older match (Enter)",
+    "search": "Search in terminal",
+    "searchPlaceholder": "Search in history"
+  },
   "alerts": {
     "quota_title": "IDEuh: {name} quota nearly reached",
     "quota_body": "{limit}: {percent}% used."

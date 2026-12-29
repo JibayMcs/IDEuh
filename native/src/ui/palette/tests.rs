@@ -52,6 +52,10 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
     let mut settings = Settings::default();
     // L'index écrirait son instantané dans le cache de l'utilisateur.
     settings.analysis.index = false;
+    // Pas le shell de l'utilisateur, ni ses fichiers de démarrage.
+    if cfg!(unix) {
+        settings.terminal.shell = "/bin/sh".into();
+    }
     let paths = AppPaths::under(base.path());
     let (core, requests) = app::core(paths, SettingsState::new(settings));
 

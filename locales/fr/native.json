@@ -116,6 +116,12 @@
     "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
     "unsavedClose": "Modifications non enregistrées : Ctrl+S, ou Ctrl+W à nouveau pour les abandonner"
   },
+  "terminal": {
+    "newer": "Occurrence plus récente (Maj+Entrée)",
+    "older": "Occurrence plus ancienne (Entrée)",
+    "search": "Rechercher dans le terminal",
+    "searchPlaceholder": "Rechercher dans l'historique"
+  },
   "alerts": {
     "quota_title": "IDEuh : quota {name} bientôt atteint",
     "quota_body": "{limit} : {percent} % utilisés."

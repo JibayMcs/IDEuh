@@ -20,6 +20,8 @@ actions!(
         ToggleFiles,
         ToggleClaude,
         ToggleTerminal,
+        NewTerminal,
+        SearchTerminal,
         NewConversation,
         OpenSettings,
         CloseSettings,
@@ -27,7 +29,6 @@ actions!(
         // Pas encore portées : sans écouteur, leur raccourci reste libre.
         FileSymbols,
         SaveFile,
-        NewTerminal,
         Orchestrate,
         OpenWebPage,
         ToggleWebPage,

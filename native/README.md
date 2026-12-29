@@ -24,36 +24,38 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 
 ## Organisation
 
-| Chemin                               | Rôle                                                                      |
-| ------------------------------------ | ------------------------------------------------------------------------- |
-| `src/main.rs`                        | modes sans fenêtre, puis `app::run`                                       |
-| `src/app/mod.rs`                     | démarrage, services du cœur, arrêt                                        |
-| `src/app/instance.rs`                | instance unique                                                           |
-| `src/app/host.rs`                    | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
-| `src/app/closing.rs`                 | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
-| `src/app/state.rs`                   | `AppState` et `Workspace` : onglets, projets, distribution des événements |
-| `src/app/commands/`                  | registre des commandes, raccourcis, recherche floue                       |
-| `src/app/alerts/`                    | alerte de quota proche, son des alertes                                   |
-| `src/app/terminals.rs`               | demandes adressées au volet terminal (`TerminalRequest`)                  |
-| `src/app/home.rs`                    | `Home` : projets récents, poids disque, nettoyage                         |
-| `src/app/tests.rs`                   | tests de l'application sans affichage                                     |
-| `src/ui/mod.rs`                      | initialisation des vues, ouverture de la fenêtre principale               |
-| `src/ui/main_window.rs`              | barre des onglets et contenu de l'onglet actif                            |
-| `src/ui/close/`                      | boîte de la fermeture refusée                                             |
-| `src/ui/tabs/`                       | barre des onglets de projet                                               |
-| `src/ui/home/`                       | accueil : cartes, graphique des poids, confirmation du nettoyage          |
-| `src/ui/workspace/`                  | projet d'un onglet et son dock à trois volets                             |
-| `src/ui/commands.rs`                 | actions et routage des raccourcis                                         |
-| `src/ui/palette/`                    | palette, recherche de fichier et de symbole                               |
-| `src/ui/search/`                     | recherche dans les fichiers                                               |
-| `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/conversations/`              | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
-| `src/ui/handoff/`                    | passation : état, blocages, échecs, bandeau                               |
-| `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
-| `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
-| `src/theme/`                         | thèmes clair et sombre                                                    |
-| `src/ui/icons.rs`                    | icônes Lucide embarquées                                                  |
-| `src/{shell,editor,terminal,graph}*` | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
+| Chemin                      | Rôle                                                                      |
+| --------------------------- | ------------------------------------------------------------------------- |
+| `src/main.rs`               | modes sans fenêtre, puis `app::run`                                       |
+| `src/app/mod.rs`            | démarrage, services du cœur, arrêt                                        |
+| `src/app/instance.rs`       | instance unique                                                           |
+| `src/app/host.rs`           | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
+| `src/app/closing.rs`        | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
+| `src/app/state.rs`          | `AppState` et `Workspace` : onglets, projets, distribution des événements |
+| `src/app/commands/`         | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/alerts/`           | alerte de quota proche, son des alertes                                   |
+| `src/app/terminals.rs`      | demandes adressées au volet terminal (`TerminalRequest`)                  |
+| `src/app/home.rs`           | `Home` : projets récents, poids disque, nettoyage                         |
+| `src/app/tests.rs`          | tests de l'application sans affichage                                     |
+| `src/ui/mod.rs`             | initialisation des vues, ouverture de la fenêtre principale               |
+| `src/ui/main_window.rs`     | barre des onglets et contenu de l'onglet actif                            |
+| `src/ui/close/`             | boîte de la fermeture refusée                                             |
+| `src/ui/tabs/`              | barre des onglets de projet                                               |
+| `src/ui/home/`              | accueil : cartes, graphique des poids, confirmation du nettoyage          |
+| `src/ui/workspace/`         | projet d'un onglet et son dock à trois volets                             |
+| `src/ui/commands.rs`        | actions et routage des raccourcis                                         |
+| `src/ui/palette/`           | palette, recherche de fichier et de symbole                               |
+| `src/ui/search/`            | recherche dans les fichiers                                               |
+| `src/ui/explorer/`          | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
+| `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
+| `src/ui/handoff/`           | passation : état, blocages, échecs, bandeau                               |
+| `src/ui/terminal/`          | volet Terminal : onglets, recherche, cloche, persistance                  |
+| `src/terminal/`             | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
+| `src/ui/settings/`          | panneau des réglages (`settings.toml`, par le cœur)                       |
+| `src/i18n/`                 | langue courante ; textes dans `../locales/`                               |
+| `src/theme/`                | thèmes clair et sombre                                                    |
+| `src/ui/icons.rs`           | icônes Lucide embarquées                                                  |
+| `src/{shell,editor,graph}*` | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
 `app/` ne dessine rien ; `ui/` n'a pas d'état métier et ne parle pas au cœur sur le fil principal.
 
@@ -129,15 +131,30 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `terminal.new`,
-`symbol.file`, `orchestrator.open` et `web.*` tant que leur fonction n'est pas portée. Ne pas passer
-par `cx.bind_keys` pour une commande du registre : les réglages ne la verraient pas.
+raccourci n'est pas intercepté. C'est le cas de `symbol.file`, `orchestrator.open` et `web.*` tant que
+leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
+réglages ne la verraient pas.
 
 ### Ouvrir un fichier
 
 Ctrl+P, Ctrl+T et la recherche (Ctrl+Maj+F) émettent `app::commands::OpenFile` sur le `Workspace`
 du projet ; l'éditeur du projet l'ouvre (`ui/workspace/panels.rs`). Ctrl+W referme le fichier ouvert,
 et ferme l'onglet du projet quand il n'y en a pas.
+
+### Un terminal
+
+Les processus sont ceux du cœur (`ideuh_core::pty`), au nom du `Workspace` : ils s'arrêtent avec son
+onglet. Pour ouvrir un terminal depuis une autre vue, émettre `app::terminals::TerminalRequest` sur le
+`Workspace` : `Run` lance une commande dans un nouvel onglet, `Show` montre une session déjà ouverte.
+La session d'une tâche s'affiche par `TerminalsPanel::open_task`.
+
+- **Persistance** : comme la version Tauri, seul le nombre de shells est gardé (`terminals` de
+  `ideuh.session:<racine>`, voir `crates/ideuh-core/tests/contracts/README.md`). Les noms donnés à la
+  main, les commandes et les tâches ne reviennent pas au redémarrage.
+- **Recherche** dans l'historique : `terminal.search` (Ctrl+Alt+F).
+- **Liens** : une URL, ou un fichier existant du projet (`chemin:ligne:colonne`), avec Ctrl+clic
+  (Cmd sur macOS).
+- **Historique** : le réglage du terminal, plafonné à 32 Mio de cellules par terminal.
 
 ### Ouvrir une conversation
 
