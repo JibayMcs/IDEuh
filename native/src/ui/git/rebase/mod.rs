@@ -109,8 +109,9 @@ fn run(
         .detach();
 }
 
-/// Texte de la confirmation : les commits supprimés ou fondus, puis ceux déjà poussés.
-fn confirmation(removed: &[String], pushed: &[String]) -> String {
+/// Texte de la confirmation : les commits supprimés ou fondus, ceux déjà poussés, puis les fichiers
+/// non enregistrés.
+fn confirmation(removed: &[String], pushed: &[String], unsaved: Option<String>) -> String {
     let section = |heading: &str, commits: &[String]| {
         let list: Vec<String> = commits.iter().map(|commit| format!("- {commit}")).collect();
         format!("{heading}\n{}", list.join("\n"))
@@ -122,6 +123,7 @@ fn confirmation(removed: &[String], pushed: &[String]) -> String {
     if !pushed.is_empty() {
         parts.push(section(&t("native.git.rebase.confirm.pushed"), pushed));
     }
+    parts.extend(unsaved);
     parts.join("\n\n")
 }
 
@@ -253,8 +255,9 @@ impl RebaseView {
         )
     }
 
-    /// Ferme la boîte et lance le rebase. Si la liste supprime ou réécrit des commits, il faut
-    /// d'abord le confirmer, avec ces commits.
+    /// Ferme la boîte et lance le rebase. Si la liste supprime ou réécrit des commits, ou si des
+    /// fichiers ne sont pas enregistrés, il faut d'abord le confirmer, par-dessus la boîte : un refus
+    /// y ramène, avec la liste préparée.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_valid(cx) || !self.is_ready(cx) {
             return;
@@ -268,18 +271,30 @@ impl RebaseView {
         let base = self.base.clone();
         let git = self.git.clone();
         let (removed, pushed) = self.risks(cx);
-        // La boîte se ferme ici : sans confirmation requise, le rebase part tout de suite.
-        window.close_dialog(cx);
-        if removed.is_empty() && pushed.is_empty() {
+        let unsaved = git.read(cx).unsaved_warning(cx);
+        // Appelé depuis la boîte : c'est elle qui est devant.
+        let own = window.active_dialog(cx);
+        if removed.is_empty() && pushed.is_empty() && unsaved.is_none() {
+            window.close_dialog(cx);
             run(&git, base, steps, window, cx);
             return;
         }
+        let view = cx.entity();
         Question::new(
             t("native.git.rebase.confirm.title"),
-            confirmation(&removed, &pushed).into(),
+            confirmation(&removed, &pushed, unsaved).into(),
             t("native.git.rebase.confirm.ok"),
         )
         .ask(window, cx, move |window, cx| {
+            if view.read(cx).is_ready(cx) {
+                if let Some(own) = own {
+                    window.close_dialog_by_id(own, cx);
+                }
+            } else if git.read(cx).busy().is_none() {
+                // Autre dépôt, ou opération commencée ailleurs : la boîte reste, sans pouvoir lancer.
+                return;
+            }
+            // Occupé, `run` le dit et ne lance rien.
             run(&git, base.clone(), steps.clone(), window, cx);
         });
     }

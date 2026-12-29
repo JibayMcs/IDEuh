@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use gpui::{App, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{
+    App, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex};
@@ -15,7 +17,7 @@ use ideuh_core::git_model::messages::{
 use ideuh_core::git_rebase::{RebaseOutcome, git_continue};
 
 use crate::editor::EditorView;
-use crate::ui::git::{GitProject, Question};
+use crate::ui::git::{GitProject, Question, named};
 use crate::ui::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
 
@@ -120,17 +122,28 @@ pub(in crate::ui::git) fn announce(
     window.push_notification(note, cx);
 }
 
+/// Texte de la confirmation d'un abandon : il nomme les fichiers en conflit pas enregistrés, dont le
+/// texte est une résolution commencée qui n'est que dans l'éditeur.
+pub(super) fn abort_text(project: &GitProject, operation: &str, cx: &App) -> SharedString {
+    let label = operation_label(operation, lang());
+    let text = t_with("git.abort.message", &[("op", &label)]);
+    let conflicted = |path: &&Path| project.conflicted().any(|c| Path::new(&c.path) == *path);
+    match named(project.unsaved(cx).filter(conflicted)) {
+        Some(files) => {
+            let warning = t("native.git.unsaved.abort");
+            format!("{text}\n\n{warning}\n{files}").into()
+        }
+        None => text,
+    }
+}
+
 /// Abandonne l'opération en cours, après confirmation.
 pub fn ask_abort(git: &Entity<GitProject>, window: &mut Window, cx: &mut App) {
     let Some(operation) = git.read(cx).resumable().map(String::from) else {
         return;
     };
-    let label = operation_label(&operation, lang());
-    let mut question = Question::new(
-        t("git.abort.title"),
-        t_with("git.abort.message", &[("op", &label)]),
-        t("git.abort.ok"),
-    );
+    let text = abort_text(git.read(cx), &operation, cx);
+    let mut question = Question::new(t("git.abort.title"), text, t("git.abort.ok"));
     question.refuse = t("git.abort.cancel");
     let git = git.clone();
     question.ask(window, cx, move |window, cx| {

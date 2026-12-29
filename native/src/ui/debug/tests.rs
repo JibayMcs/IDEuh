@@ -1,6 +1,9 @@
 //! Le débogage dans la fenêtre d'un projet sans affichage : points d'arrêt dans la marge, et une
 //! session complète avec CodeLLDB quand la boîte à outils l'a déjà installé.
 
+#[cfg(unix)]
+mod closing;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -79,7 +82,7 @@ fn open<'a>(
         (root.join(name).slash(), lines.to_vec())
     });
     let store = core.paths.data_dir().unwrap().join(local_store::FILE);
-    local_store::save_breakpoints(&store, &root.to_string_lossy(), &saved.collect()).unwrap();
+    local_store::save_breakpoints(&store, &root.slash(), &saved.collect()).unwrap();
 
     let state = cx.update(|cx| {
         gpui_component::init(cx);
@@ -146,10 +149,10 @@ impl Bench {
     #[track_caller]
     fn saved(&self, name: &str, lines: &[u32], cx: &mut VisualTestContext) {
         let store = self.core.paths.data_dir().unwrap().join(local_store::FILE);
-        let (root, path) = (self.root.to_string_lossy(), self.root.join(name).slash());
+        let (root, path) = (self.root.slash(), self.root.join(name).slash());
         wait(cx, &format!("{lines:?} enregistrés"), |_| {
             let store = local_store::read(&store).unwrap().unwrap();
-            let files = &store.breakpoints[root.as_ref()];
+            let files = &store.breakpoints[&root];
             (files.get(&path).map_or(&[][..], Vec::as_slice) == lines).then_some(())
         });
     }
@@ -233,6 +236,26 @@ fn breakpoints_live_in_the_margin_and_are_saved(cx: &mut TestAppContext) {
     bench.saved("a.rs", &[], cx);
     bench.saved("b.rs", &[], cx);
     assert!(bench.marks("a.rs", Layer::Breakpoints, cx).is_empty());
+}
+
+/// Avant la lecture, la marge est vide : un clic y pose un point d'arrêt, il n'en retire jamais.
+#[gpui::test]
+fn clicks_made_before_the_reading_only_add(cx: &mut TestAppContext) {
+    let (bench, cx) = open(&[("a.rs", "un\ndeux\ntrois\n")], &[("a.rs", &[2])], cx);
+    let path = bench.root.join("a.rs").slash();
+    bench.debug.update_in(cx, |d, window, cx| {
+        d.project = None;
+        d.toggle_breakpoint(&path, 2, cx);
+        d.toggle_breakpoint(&path, 3, cx);
+        d.open(window, cx);
+    });
+    wait(cx, "points d'arrêt relus", |cx| {
+        bench
+            .debug
+            .read_with(cx, |d, _| d.project.is_some().then_some(()))
+    });
+    assert_eq!(bench.marks("a.rs", Layer::Breakpoints, cx), [2, 3]);
+    bench.saved("a.rs", &[2, 3], cx);
 }
 
 #[gpui::test]

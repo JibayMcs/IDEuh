@@ -15,7 +15,7 @@ use crate::ui::graph::tabs::CenterTabs;
 
 /// Fusion arrêtée : `a.txt` change des deux côtés aux lignes 2 et 8, `b.txt` est supprimé par la
 /// branche fusionnée.
-fn stopped_merge(root: &Path) {
+pub(in crate::ui::git) fn stopped_merge(root: &Path) {
     repository(root);
     let write = |name: &str, text: String| std::fs::write(root.join(name), text).unwrap();
     write("b.txt", "b\n".into());
@@ -182,6 +182,16 @@ fn a_merge_is_resolved_then_continued(cx: &mut TestAppContext) {
         })
     });
     frame(cx);
+    // Versions pas encore lues : rien n'est proposé.
+    let front = |cx: &mut VisualTestContext| cx.update(|window, cx| window.active_dialog(cx));
+    let before = front(cx);
+    let sides = page.update_in(cx, |p, window, cx| {
+        let sides = p.shown.as_mut().unwrap().sides.take();
+        p.take_all(Side::Theirs, window, cx);
+        sides
+    });
+    assert_eq!(front(cx), before);
+    page.update(cx, |p, _| p.shown.as_mut().unwrap().sides = sides);
     page.update_in(cx, |p, window, cx| p.take_all(Side::Theirs, window, cx));
     accept(cx);
     wait(cx, "b.txt résolu", |cx| conflicted(cx).is_empty());
@@ -206,6 +216,14 @@ fn a_merge_is_resolved_then_continued(cx: &mut TestAppContext) {
 fn an_operation_is_abandoned_after_a_question(cx: &mut TestAppContext) {
     let (opened, root, cx) = open(cx, "exit 1", stopped_merge);
     let project = opened.git.clone();
+    // Une résolution commencée et pas enregistrée est annoncée.
+    let file = root.join("a.txt");
+    let text = |cx: &mut VisualTestContext| {
+        project.read_with(cx, |g, cx| super::ops::abort_text(g, "merge", cx))
+    };
+    assert!(!text(cx).contains("a.txt"));
+    opened.edit(&file, "résolu à moitié\n", cx);
+    assert!(text(cx).contains("a.txt"));
     let ask = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| ask_abort(&project, window, cx));
     };

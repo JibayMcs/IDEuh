@@ -15,8 +15,8 @@ mod tests;
 mod variables;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -26,7 +26,7 @@ use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Theme, WindowExt};
-use ideuh_core::core::executor;
+use ideuh_core::core::{Core, WorkspaceId, executor};
 use ideuh_core::dap_session::{
     Breakpoint, CoreBackend, DebugEvent, DebugSession, DebugState, DebugStatus,
 };
@@ -64,10 +64,15 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Attente la plus longue d'un arrêt à la fermeture : le temps que l'adaptateur réponde à
+/// `disconnect`, pour chaque processus du programme.
+const STOP_TIMEOUT: Duration = Duration::from_secs(4);
+
 /// Session d'un projet ouvert.
 struct Project {
-    /// Clé dans [`OPEN`].
-    id: u64,
+    core: Core,
+    /// Son crochet de fermeture ([`stop_now`]).
+    hook: u64,
     root: String,
     session: DebugSession,
     /// Lignes voulues par fichier, à transmettre dans l'ordre.
@@ -75,35 +80,60 @@ struct Project {
     _events: Task<()>,
 }
 
-/// Sessions des projets ouverts, pour les arrêter avant que l'application ne tue les adaptateurs.
-static OPEN: Mutex<Vec<(u64, DebugSession)>> = Mutex::new(Vec::new());
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-fn open_sessions() -> MutexGuard<'static, Vec<(u64, DebugSession)>> {
-    OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+impl Project {
+    /// La fermeture de l'onglet ou de l'application arrêtera la session avant de tuer son
+    /// adaptateur : tué d'abord, il laisserait tourner le programme débogué.
+    fn new(
+        core: Core,
+        owner: WorkspaceId,
+        root: String,
+        session: DebugSession,
+        events: Task<()>,
+    ) -> Self {
+        let (sender, wanted) = channel::unbounded();
+        executor::spawn(transmit(session.clone(), wanted));
+        let closing = session.clone();
+        let hook = core
+            .projects
+            .before_close(owner, move || stop_now(&closing));
+        Self {
+            core,
+            hook,
+            root,
+            session,
+            lines: sender,
+            _events: events,
+        }
+    }
 }
 
 impl Drop for Project {
     fn drop(&mut self) {
-        open_sessions().retain(|(id, _)| *id != self.id);
-        // Projet fermé pendant une session : le programme s'arrête, comme à la fermeture de
-        // l'application (`disconnect` avec terminateDebuggee).
-        let session = self.session.clone();
-        executor::spawn(async move { session.stop().await });
+        // Vue retirée pendant une session. Le crochet reste jusqu'à la fin de l'arrêt : une
+        // application fermée entre-temps l'attend.
+        let (session, core, hook) = (self.session.clone(), self.core.clone(), self.hook);
+        executor::spawn(async move {
+            session.stop().await;
+            core.projects.forget_before_close(hook);
+        });
     }
 }
 
-/// Arrête toutes les sessions avant la fermeture de l'application, puis les adaptateurs.
-pub fn stop_all() {
-    let sessions: Vec<DebugSession> = open_sessions().drain(..).map(|(_, s)| s).collect();
-    if sessions.is_empty() {
+/// Arrête la session et son programme (`disconnect` avec terminateDebuggee) et attend la fin de
+/// l'arrêt, [`STOP_TIMEOUT`] au plus.
+fn stop_now(session: &DebugSession) {
+    if !session.is_debugging() {
         return;
     }
-    executor::block_on(async {
-        for session in &sessions {
-            session.stop().await;
-        }
+    let (done, stopped) = std::sync::mpsc::channel();
+    let session = session.clone();
+    executor::spawn(async move {
+        session.stop().await;
+        let _ = done.send(());
     });
+    if stopped.recv_timeout(STOP_TIMEOUT).is_err() {
+        eprintln!("[ideuh] le programme débogué ne s'est pas arrêté à temps");
+    }
 }
 
 pub struct DebugView {
@@ -112,7 +142,7 @@ pub struct DebugView {
     project: Option<Project>,
     opening: Option<Task<()>>,
     breakpoints: Breakpoints,
-    /// Bascules faites avant la lecture du projet : appliquées à l'ouverture.
+    /// Points d'arrêt posés avant la lecture du projet : ajoutés à l'ouverture.
     pending: Vec<(String, u32)>,
     configs: Configs,
     /// Copie de l'état de la session, sans sa console.
@@ -193,10 +223,11 @@ impl DebugView {
         if *workspace.status() != Status::Ready {
             return;
         }
-        let Some(root) = workspace.root().map(|r| r.to_string_lossy().into_owned()) else {
+        let Some(root) = workspace.root().map(|r| r.slash()) else {
             return;
         };
         let (core, owner) = (workspace.core().clone(), workspace.id().clone());
+        let (keep, id) = (core.clone(), owner.clone());
         let (events, received) = channel::unbounded();
         let (locale, name) = (lang().code(), root.clone());
         let reading = executor::spawn_blocking(move || {
@@ -220,21 +251,15 @@ impl DebugView {
                 this.breakpoints =
                     Breakpoints::new(files.map(|(path, b)| (path, lines(b))).collect());
                 this.configs.select(selected);
-                let (sender, wanted) = channel::unbounded();
-                executor::spawn(transmit(session.clone(), wanted));
-                let id = NEXT.fetch_add(1, Ordering::Relaxed);
-                open_sessions().push((id, session.clone()));
-                this.project = Some(Project {
-                    id,
-                    root,
-                    session,
-                    lines: sender,
-                    _events: Self::listen(received, window, cx),
-                });
+                let events = Self::listen(received, window, cx);
+                this.project = Some(Project::new(keep, id, root, session, events));
                 this.mark_all(cx);
-                // Les bascules faites avant la lecture s'appliquent maintenant, sur les lignes lues.
+                // Clics faits avant la lecture, quand aucun point n'était affiché : tous des
+                // ajouts, même sur une ligne qui en avait déjà un.
                 for (path, line) in std::mem::take(&mut this.pending) {
-                    this.toggle_breakpoint(&path, line, cx);
+                    if !this.breakpoints.lines(&path).contains(&line) {
+                        this.toggle_breakpoint(&path, line, cx);
+                    }
                 }
                 if this.active {
                     this.load_configs(window, cx);
@@ -409,9 +434,11 @@ impl DebugView {
             }
             EditorEvent::Renamed { from, to } => {
                 let (from, to) = (from.slash(), to.slash());
-                self.breakpoints.renamed(&from, &to);
-                self.commit(&from);
-                self.commit(&to);
+                // Tampon modifié : ses lignes affichées ne sont pas encore celles du disque.
+                let dirty = editor.read(cx).is_dirty(Path::new(&to));
+                let [old, new] = self.breakpoints.renamed(&from, &to, dirty);
+                self.transmit_lines(&from, old);
+                self.transmit_lines(&to, new);
                 cx.notify();
             }
             _ => {}
@@ -435,12 +462,12 @@ impl DebugView {
     }
 
     pub fn toggle_breakpoint(&mut self, path: &str, line: u32, cx: &mut Context<Self>) {
-        // Pas encore lus : ceux du disque seraient perdus. La bascule attend la lecture.
+        // Pas encore lus : ceux du disque seraient perdus. Le clic attend la lecture.
         if self.project.is_none() {
             self.pending.push((path.to_string(), line));
             return;
         }
-        // Sur un tampon modifié, les lignes ne sont transmises qu'à l'enregistrement.
+        // Sur un tampon modifié, un ajout n'est transmis qu'à l'enregistrement.
         let dirty = self.editor.read(cx).is_dirty(Path::new(path));
         let lines = self.breakpoints.toggle_sent(path, line, dirty);
         self.transmit_lines(path, lines);

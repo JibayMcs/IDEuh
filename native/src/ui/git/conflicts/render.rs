@@ -120,13 +120,14 @@ impl ConflictsPage {
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                 )
         });
+        let unread = shown.sides.is_none();
         let take = |side: Side| {
             let key = format!("conflicts.takeAll.{}", side.name());
             Button::new(("tout-prendre", side as usize))
                 .ghost()
                 .xsmall()
                 .label(t(&key))
-                .disabled(busy)
+                .disabled(busy || unread)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.take_all(side, window, cx);
                 }))

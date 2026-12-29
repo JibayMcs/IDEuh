@@ -85,7 +85,13 @@
       }
     },
     "renamedFrom": "Renommé depuis {path}",
-    "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait."
+    "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait.",
+    "unsaved": {
+      "title": "Fichiers non enregistrés",
+      "text": "Ces fichiers ont des modifications non enregistrées dans l'éditeur, que Git ne voit pas. Leur texte ne suivra pas les changements faits sur le disque :",
+      "ok": "Continuer quand même",
+      "abort": "Ces fichiers en conflit ont des modifications non enregistrées dans l'éditeur ; elles ne correspondront plus au fichier rétabli :"
+    }
   },
   "graph": {
     "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée.",

@@ -388,6 +388,12 @@ impl ChangesView {
         let generating = self.generating.is_some();
         let frozen = self.draft.is_none() || generating || self.committing(cx);
         let theme = cx.theme();
+        let blocked = self.blocked(cx).map(|refusal| {
+            div()
+                .text_xs()
+                .text_color(theme.warning)
+                .child(refusal.message(lang()))
+        });
         let generate = if generating {
             Button::new("arreter")
                 .ghost()
@@ -417,6 +423,7 @@ impl ChangesView {
                     .h(px(90.))
                     .disabled(frozen),
             )
+            .children(blocked)
             .child(
                 h_flex()
                     .flex_wrap()

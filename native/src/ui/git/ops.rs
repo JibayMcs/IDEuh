@@ -27,15 +27,18 @@ impl GitProject {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let op = GitOp::Checkout {
-            name: name.clone(),
-            remote,
-        };
-        let work = move |core, dir: String| async move {
-            git_checkout(&core, &dir, name, remote).await?;
-            Ok(SILENT)
-        };
-        self.perform(op, work, window, cx);
+        self.warned(window, cx, move |git, window, cx| {
+            let name = name.clone();
+            let op = GitOp::Checkout {
+                name: name.clone(),
+                remote,
+            };
+            let work = move |core, dir: String| async move {
+                git_checkout(&core, &dir, name, remote).await?;
+                Ok(SILENT)
+            };
+            git.perform(op, work, window, cx);
+        });
     }
 
     /// Crée une branche depuis `start` (la branche courante sinon), et bascule dessus si demandé.
@@ -47,12 +50,22 @@ impl GitProject {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let op = GitOp::CreateBranch { name: name.clone() };
-        let work = move |core, dir: String| async move {
-            git_branch_create(&core, &dir, name, start, checkout).await?;
-            Ok(SILENT)
+        // Sans autre départ que la branche courante, aucun fichier ne change.
+        let moves = checkout && start.is_some();
+        let create = move |git: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let (name, start) = (name.clone(), start.clone());
+            let op = GitOp::CreateBranch { name: name.clone() };
+            let work = move |core, dir: String| async move {
+                git_branch_create(&core, &dir, name, start, checkout).await?;
+                Ok(SILENT)
+            };
+            git.perform(op, work, window, cx);
         };
-        self.perform(op, work, window, cx);
+        if moves {
+            self.warned(window, cx, create);
+        } else {
+            create(self, window, cx);
+        }
     }
 
     pub fn rename_branch(
@@ -138,19 +151,21 @@ impl GitProject {
     /// Fusionne une branche dans la branche courante, après confirmation.
     pub fn merge(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let into = self.status.branch.clone().unwrap_or_default();
+        let text = t_with("git.merge.message", &[("name", &name), ("into", &into)]);
+        let text = match self.unsaved_warning(cx) {
+            Some(warning) => format!("{text}\n\n{warning}").into(),
+            None => text,
+        };
         let git = cx.entity();
-        Question::new(
-            t("git.merge.title"),
-            t_with("git.merge.message", &[("name", &name), ("into", &into)]),
-            t("git.merge.ok"),
-        )
-        .harmless()
-        .ask(window, cx, move |window, cx| {
-            let op = GitOp::Merge { name: name.clone() };
-            let name = name.clone();
-            let work = move |core, dir: String| async move { git_merge(&core, &dir, name).await };
-            git.update(cx, |git, cx| git.perform(op, work, window, cx));
-        });
+        Question::new(t("git.merge.title"), text, t("git.merge.ok"))
+            .harmless()
+            .ask(window, cx, move |window, cx| {
+                let op = GitOp::Merge { name: name.clone() };
+                let name = name.clone();
+                let work =
+                    move |core, dir: String| async move { git_merge(&core, &dir, name).await };
+                git.update(cx, |git, cx| git.perform(op, work, window, cx));
+            });
     }
 
     /// Crée un commit qui annule le commit `id`, après confirmation.

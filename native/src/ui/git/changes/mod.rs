@@ -12,6 +12,7 @@ mod stash;
 #[cfg(test)]
 pub(super) mod tests;
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use gpui::{
@@ -43,6 +44,10 @@ pub struct ChangesView {
     draft: Option<Draft>,
     /// Dépôt dont le brouillon est en cours de lecture.
     loading: Option<String>,
+    /// Fichiers en conflit à la dernière lecture de l'état.
+    conflicted: BTreeSet<String>,
+    /// Parmi eux, ceux que leur conflit a décochés : ils seront recochés une fois résolus.
+    set_aside: BTreeSet<String>,
     /// Le brouillon a changé depuis son dernier enregistrement.
     unsaved: bool,
     saving: Option<Task<()>>,
@@ -76,6 +81,7 @@ impl ChangesView {
         let subscriptions = [
             cx.observe_in(&git, window, |this, _, window, cx| {
                 this.follow_repo(window, cx);
+                this.follow_conflicts(cx);
                 cx.notify();
             }),
             cx.subscribe_in(&message, window, Self::typed),
@@ -99,6 +105,8 @@ impl ChangesView {
             editor,
             draft: None,
             loading: None,
+            conflicted: BTreeSet::new(),
+            set_aside: BTreeSet::new(),
             unsaved: false,
             saving: None,
             message,
@@ -136,7 +144,10 @@ impl ChangesView {
             return;
         }
         self.loading = Some(dir.clone());
-        let previous = self.draft.take().filter(|_| self.unsaved);
+        let previous = self.kept_draft().filter(|_| self.unsaved);
+        self.draft = None;
+        self.conflicted.clear();
+        self.set_aside.clear();
         self.unsaved = false;
         self.saving = None;
         self.show_message(window, cx);
@@ -160,11 +171,22 @@ impl ChangesView {
                 }
                 this.loading = None;
                 this.draft = Some(draft);
+                this.follow_conflicts(cx);
                 this.show_message(window, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Le brouillon à enregistrer : un fichier décoché par son seul conflit n'y est pas, sans quoi il
+    /// le resterait, une fois résolu, à la session suivante.
+    fn kept_draft(&self) -> Option<Draft> {
+        let mut draft = self.draft.clone()?;
+        for path in &self.set_aside {
+            draft.set_checked(path, true);
+        }
+        Some(draft)
     }
 
     /// Change le brouillon, et l'enregistre un peu plus tard.
@@ -177,7 +199,7 @@ impl ChangesView {
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(draft) = this.draft.clone().filter(|_| this.unsaved) else {
+                let Some(draft) = this.kept_draft().filter(|_| this.unsaved) else {
                     return;
                 };
                 this.unsaved = false;
@@ -191,8 +213,8 @@ impl ChangesView {
     /// Dernière chance d'enregistrer : tout de suite, sur ce fil. Une rédaction en cours n'a plus
     /// personne à qui servir.
     fn leave(&mut self, cx: &mut App) {
-        if let Some(draft) = self.draft.as_ref().filter(|_| self.unsaved) {
-            save(draft, &self.git.read(cx).core(cx));
+        if let Some(draft) = self.kept_draft().filter(|_| self.unsaved) {
+            save(&draft, &self.git.read(cx).core(cx));
             self.unsaved = false;
         }
         if let Some((_, root)) = self.generating.take() {

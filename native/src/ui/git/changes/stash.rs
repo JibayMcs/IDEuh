@@ -136,15 +136,18 @@ impl StashView {
         }
         let message = self.message.read(cx).value().to_string();
         let untracked = self.untracked;
+        let field = self.message.downgrade();
         self.git.update(cx, |git, cx| {
-            let work = move |core, dir: String| async move {
-                git_stash_push(&core, &dir, message, untracked).await?;
-                Ok(String::new())
-            };
-            git.perform(GitOp::StashPush, work, window, cx);
+            git.warned(window, cx, move |git, window, cx| {
+                let message = message.clone();
+                let work = move |core, dir: String| async move {
+                    git_stash_push(&core, &dir, message, untracked).await?;
+                    Ok(String::new())
+                };
+                git.perform(GitOp::StashPush, work, window, cx);
+                let _ = field.update(cx, |field, cx| field.set_value("", window, cx));
+            });
         });
-        self.message
-            .update(cx, |message, cx| message.set_value("", window, cx));
     }
 
     /// Applique (`StashApply`), réapplique en retirant (`StashPop`) ou supprime (`StashDrop`, après
@@ -160,12 +163,10 @@ impl StashView {
             _ => "apply",
         };
         let (git, dropping) = (self.git.clone(), op == GitOp::StashDrop);
-        let run = move |window: &mut Window, cx: &mut gpui::App| {
+        let run = move |git: &mut GitProject, window: &mut Window, cx: &mut Context<GitProject>| {
             let seen = seen.clone();
-            git.update(cx, |git, cx| {
-                let work = move |core, dir| act(core, dir, seen, action);
-                git.perform(op.clone(), work, window, cx);
-            });
+            let work = move |core, dir| act(core, dir, seen, action);
+            git.perform(op.clone(), work, window, cx);
         };
         if dropping {
             Question::new(
@@ -173,9 +174,11 @@ impl StashView {
                 t("git.stash.dropMessage"),
                 t("common.actions.delete"),
             )
-            .ask(window, cx, run);
+            .ask(window, cx, move |window, cx| {
+                git.update(cx, |git, cx| run(git, window, cx));
+            });
         } else {
-            run(window, cx);
+            git.update(cx, |git, cx| git.warned(window, cx, run));
         }
     }
 

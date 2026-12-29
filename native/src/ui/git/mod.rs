@@ -15,8 +15,9 @@ mod ops;
 pub mod rebase;
 mod repo_switch;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -30,13 +31,14 @@ use ideuh_core::error::Result;
 use ideuh_core::git::{self, FileChange, GitStatus};
 use ideuh_core::git_cli::git_fetch_background;
 use ideuh_core::git_model::messages::GitOp;
-use ideuh_core::git_model::queue::{Failure, GitQueue};
+use ideuh_core::git_model::queue::{Failure, GitQueue, Running};
 use ideuh_core::local_store;
 use ideuh_core::platform::Slash;
 use ideuh_core::repos::{self, RepoRef};
+use smol::lock::Mutex;
 
 use super::graph::flatten;
-use super::i18n::{lang, t};
+use super::i18n::{lang, t, t_count};
 use crate::app::{Status, Workspace};
 
 actions!(ideuh_git, [CloseForm]);
@@ -53,6 +55,14 @@ pub fn init(cx: &mut App) {
 const REFRESH_DELAY: Duration = Duration::from_millis(150);
 /// Rythme auquel on regarde si une récupération en arrière-plan est due.
 const FETCH_CHECK: Duration = Duration::from_secs(60);
+
+/// Fichiers nommés dans une question ; les autres sont comptés.
+const NAMED: usize = 8;
+
+/// File tenue pour plusieurs opérations de suite (commit puis push) : aucune autre ne passe entre
+/// elles. Libérée quand elle est abandonnée et que la dernière est finie.
+#[derive(Clone)]
+pub struct Held(#[expect(dead_code, reason = "libère la file")] Arc<Running>);
 
 /// Dernière récupération, et son échec éventuel (automatique seulement).
 #[derive(Debug, Clone)]
@@ -74,6 +84,11 @@ pub struct GitProject {
     revision: u64,
     loaded: bool,
     queue: GitQueue,
+    /// Opération menée par celui qui tient la file, si ce n'est plus celle qui l'a prise.
+    step: Option<GitOp>,
+    /// Pris par ce qui parle au dépôt distant : la récupération en arrière-plan n'occupe pas la
+    /// file, mais deux commandes ne mettent pas à jour les mêmes branches distantes ensemble.
+    remote: Arc<Mutex<()>>,
     /// Lecture demandée par la surveillance en cours ; `true` : à relancer à son arrivée.
     reading: Option<bool>,
     timer: Option<Task<()>>,
@@ -162,6 +177,8 @@ impl GitProject {
             revision: 0,
             loaded: false,
             queue: GitQueue::default(),
+            step: None,
+            remote: Arc::default(),
             reading: None,
             timer: None,
             ticket: 0,
@@ -221,7 +238,8 @@ impl GitProject {
     }
 
     pub fn busy(&self) -> Option<GitOp> {
-        self.queue.busy()
+        let taken = self.queue.busy()?;
+        Some(self.step.clone().unwrap_or(taken))
     }
 
     pub fn last_fetch(&self) -> Option<&LastFetch> {
@@ -356,22 +374,55 @@ impl GitProject {
     where
         F: Future<Output = Result<T>> + Send + 'static,
     {
+        match self.hold(op.clone(), window, cx) {
+            Some(held) => self.attempt_held(held, op, work, window, cx),
+            None => Task::ready(None),
+        }
+    }
+
+    /// Prend la file pour `op` et ce qui la suivra ([`Self::run_held`]). Occupée, c'est dit dans une
+    /// notification.
+    pub fn hold(&mut self, op: GitOp, window: &mut Window, cx: &mut Context<Self>) -> Option<Held> {
+        if let Err(other) = self.busy().map_or(Ok(()), Err) {
+            if let Some(text) = Failure::Busy(other).message(lang()) {
+                window.push_notification(Notification::warning(text), cx);
+            }
+            return None;
+        }
+        let running = self.queue.start(op).ok()?;
+        self.step = None;
+        Some(Held(Arc::new(running)))
+    }
+
+    fn attempt_held<T: Send + 'static, F>(
+        &mut self,
+        held: Held,
+        op: GitOp,
+        work: impl FnOnce(Core, String) -> F,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<std::result::Result<T, String>>>
+    where
+        F: Future<Output = Result<T>> + Send + 'static,
+    {
         let (Some((core, _)), Some(dir)) = (self.project(cx), self.dir.clone()) else {
             return Task::ready(None);
         };
-        let running = match self.queue.start(op) {
-            Ok(running) => running,
-            Err(other) => {
-                if let Some(text) = Failure::Busy(other).message(lang()) {
-                    window.push_notification(Notification::warning(text), cx);
-                }
-                return Task::ready(None);
-            }
-        };
+        let distant = matches!(
+            op,
+            GitOp::Fetch | GitOp::Pull | GitOp::Push | GitOp::PushTag { .. }
+        );
+        let remote = distant.then(|| self.remote.clone());
+        self.step = Some(op);
         let work = work(core, dir);
         let work = executor::spawn(async move {
             // Tenue jusqu'à la fin de la commande, que la vue existe encore ou non.
-            let _running = running;
+            let _held = held;
+            // Une récupération en arrière-plan finit d'abord.
+            let _remote = match &remote {
+                Some(remote) => Some(remote.lock().await),
+                None => None,
+            };
             work.await
         });
         cx.notify();
@@ -397,7 +448,25 @@ impl GitProject {
     where
         F: Future<Output = Result<T>> + Send + 'static,
     {
-        let running = self.attempt(op, work, window, cx);
+        match self.hold(op.clone(), window, cx) {
+            Some(held) => self.run_held(held, op, work, window, cx),
+            None => Task::ready(None),
+        }
+    }
+
+    /// Comme [`Self::run`], avec la file déjà prise par [`Self::hold`].
+    pub fn run_held<T: Send + 'static, F>(
+        &mut self,
+        held: Held,
+        op: GitOp,
+        work: impl FnOnce(Core, String) -> F,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<T>>
+    where
+        F: Future<Output = Result<T>> + Send + 'static,
+    {
+        let running = self.attempt_held(held, op, work, window, cx);
         cx.spawn_in(window, async move |_, cx| match running.await? {
             Ok(value) => Some(value),
             Err(error) => {
@@ -453,6 +522,47 @@ impl GitProject {
     }
 
     // -----------------------------------------------------------------------
+    // Textes non enregistrés
+    // -----------------------------------------------------------------------
+
+    /// Fichiers du dépôt affiché dont l'éditeur a un texte que Git ne voit pas.
+    fn unsaved<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Path> {
+        let files = self.workspace.read(cx).unsaved().iter();
+        files.map(PathBuf::as_path).filter(|path| {
+            let repo = self.repo_of(path).map(|repo| repo.dir.as_str());
+            repo.is_some() && repo == self.dir()
+        })
+    }
+
+    /// Avertissement avant une action qui change les fichiers sur le disque ; `None` si l'éditeur
+    /// n'a rien à enregistrer.
+    pub fn unsaved_warning(&self, cx: &App) -> Option<String> {
+        let files = named(self.unsaved(cx))?;
+        Some(format!("{}\n{files}", t("native.git.unsaved.text")))
+    }
+
+    /// Lance `act`, après confirmation si des textes ne sont pas enregistrés.
+    fn warned(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(text) = self.unsaved_warning(cx) else {
+            return act(self, window, cx);
+        };
+        let git = cx.entity();
+        Question::new(
+            t("native.git.unsaved.title"),
+            text.into(),
+            t("native.git.unsaved.ok"),
+        )
+        .ask(window, cx, move |window, cx| {
+            git.update(cx, |git, cx| act(git, window, cx));
+        });
+    }
+
+    // -----------------------------------------------------------------------
     // Récupération en arrière-plan (`[git] auto_fetch_minutes`)
     // -----------------------------------------------------------------------
 
@@ -487,31 +597,51 @@ impl GitProject {
         let (Some((core, _)), Some(dir)) = (self.project(cx), self.dir.clone()) else {
             return;
         };
-        // Une seule opération à la fois : la récupération prend son tour dans la file, et passe
-        // après une écriture qui tourne (elle reprendra à l'échéance suivante).
-        let Ok(running) = self.queue.start(GitOp::Fetch) else {
+        // Hors de la file : elle ne touche que les branches distantes, et ne doit pas faire refuser
+        // ce que demande l'utilisateur. Seul ce qui parle aussi au dépôt distant l'attend.
+        let Some(remote) = self.remote.try_lock_arc() else {
             return;
         };
         self.fetched = Instant::now();
+        let fetched = dir.clone();
         let work = executor::spawn(async move {
-            // Tenue jusqu'à la fin de la récupération.
-            let _running = running;
+            // Tenu jusqu'à la fin de la récupération.
+            let _remote = remote;
             git_fetch_background(&core, &dir).await
         });
         cx.spawn(async move |this, cx| {
             let result = flatten(work.await);
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(true) => {
-                    this.fetched(None, cx);
-                    this.refresh(cx);
+            let _ = this.update(cx, |this, cx| {
+                // Un autre dépôt a été choisi entre-temps.
+                if this.dir.as_ref() != Some(&fetched) {
+                    return;
                 }
-                // Pas de dépôt distant.
-                Ok(false) => {}
-                Err(error) => this.fetched(Some(error), cx),
+                match result {
+                    Ok(true) => {
+                        this.fetched(None, cx);
+                        this.refresh(cx);
+                    }
+                    // Pas de dépôt distant.
+                    Ok(false) => {}
+                    Err(error) => this.fetched(Some(error), cx),
+                }
             });
         })
         .detach();
     }
+}
+
+/// Noms de fichiers pour une question, un par ligne ; `None` s'il n'y en a pas.
+fn named<'a>(paths: impl Iterator<Item = &'a Path>) -> Option<String> {
+    let mut names: Vec<String> = paths
+        .map(|path| path.file_name().unwrap_or(path.as_os_str()).slash())
+        .collect();
+    let more = names.len().saturating_sub(NAMED);
+    names.truncate(NAMED);
+    if more > 0 {
+        names.push(t_count("git.rollback.more", more as i64, &[]).into());
+    }
+    (!names.is_empty()).then(|| names.join("\n"))
 }
 
 /// Question posée avant une action Git ; `done` est appelé si l'utilisateur choisit `accept`.

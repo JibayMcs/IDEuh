@@ -1,6 +1,7 @@
 //! Actions du panneau. Les écritures passent par [`GitProject::run`] : le `git` du système, une
 //! opération à la fois.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use gpui::{AppContext, ClipboardItem, Context, Window};
@@ -19,12 +20,9 @@ use super::ChangesView;
 use super::stash::StashView;
 use crate::app::commands::OpenFile;
 use crate::ui::git::diff::{self, Source};
-use crate::ui::git::{Question, conflicts, rebase};
+use crate::ui::git::{Question, conflicts, named, rebase};
 use crate::ui::graph::flatten;
-use crate::ui::i18n::{lang, t, t_count, t_with};
-
-/// Fichiers nommés dans la confirmation d'une annulation ; les autres sont comptés.
-const NAMED: usize = 8;
+use crate::ui::i18n::{lang, t, t_with};
 
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -49,14 +47,48 @@ impl ChangesView {
     }
 
     pub fn set_checked(&mut self, path: &str, on: bool, cx: &mut Context<Self>) {
+        // Choisi par l'utilisateur : la fin du conflit n'y changera rien.
+        self.set_aside.remove(path);
         self.edit(|draft| draft.set_checked(path, on), cx);
     }
 
-    /// Coche tout, ou décoche tout si tout l'était.
+    /// Décoche les fichiers qui entrent en conflit, et recoche ceux qui en sortent s'ils l'étaient
+    /// avant. Un fichier en conflit coché par l'utilisateur le reste.
+    pub(super) fn follow_conflicts(&mut self, cx: &mut Context<Self>) {
+        let git = self.git.read(cx);
+        let Some(draft) = self.draft.as_mut().filter(|d| Some(d.root()) == git.dir()) else {
+            return;
+        };
+        let now: BTreeSet<String> = git.conflicted().map(|c| c.path.clone()).collect();
+        for path in now.difference(&self.conflicted) {
+            if draft.is_checked(path) {
+                draft.set_checked(path, false);
+                self.set_aside.insert(path.clone());
+            }
+        }
+        for path in self.conflicted.difference(&now) {
+            if self.set_aside.remove(path) {
+                draft.set_checked(path, true);
+            }
+        }
+        self.conflicted = now;
+    }
+
+    /// Coche tout, ou décoche tout si tout l'était. Un fichier en conflit ne se coche qu'un par un.
     pub fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        let changes = self.git.read(cx).changes();
-        let paths: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
-        let on = self.checked_count(cx) < paths.len();
+        let changes = self.git.read(cx).changes().iter();
+        let (conflicted, others): (Vec<_>, Vec<_>) =
+            changes.partition(|c| c.kind == ChangeKind::Conflicted);
+        let on = others.iter().any(|c| !self.is_checked(&c.path));
+        let conflicted = conflicted
+            .into_iter()
+            .filter(|c| !on && self.is_checked(&c.path));
+        let paths: Vec<String> = others
+            .iter()
+            .copied()
+            .chain(conflicted)
+            .map(|c| c.path.clone())
+            .collect();
         self.edit(
             |draft| {
                 for path in &paths {
@@ -74,6 +106,12 @@ impl ChangesView {
     /// Un commit est en cours : son message ne se modifie plus.
     pub(super) fn committing(&self, cx: &Context<Self>) -> bool {
         matches!(self.git.read(cx).busy(), Some(GitOp::Commit | GitOp::Amend))
+    }
+
+    /// Pourquoi l'état du dépôt empêche tout commit ; affiché au-dessus des boutons.
+    pub(super) fn blocked(&self, cx: &Context<Self>) -> Option<Refusal> {
+        let draft = self.draft.as_ref()?;
+        draft.can_commit(self.git.read(cx).status()).err()
     }
 
     pub(super) fn can_commit(&self, cx: &Context<Self>) -> bool {
@@ -102,6 +140,14 @@ impl ChangesView {
         } else {
             GitOp::Commit
         };
+        let Some(held) = self
+            .git
+            .update(cx, |git, cx| git.hold(op.clone(), window, cx))
+        else {
+            return;
+        };
+        // Gardée jusqu'au push : rien ne passe entre les deux.
+        let kept = push.then(|| held.clone());
         let committing = self.git.update(cx, |git, cx| {
             let work = |core, dir: String| async move {
                 let partial = Some(request.partial);
@@ -115,7 +161,7 @@ impl ChangesView {
                 )
                 .await
             };
-            git.run(op.clone(), work, window, cx)
+            git.run_held(held, op.clone(), work, window, cx)
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -124,11 +170,11 @@ impl ChangesView {
             };
             let pushing = this.update_in(cx, |this, window, cx| {
                 this.committed(&root, &sent, window, cx);
-                push.then(|| {
+                kept.map(|held| {
                     this.git.update(cx, |git, cx| {
                         let work =
                             |core, dir: String| async move { git_push(&core, &dir, false).await };
-                        git.run(GitOp::Push, work, window, cx)
+                        git.run_held(held, GitOp::Push, work, window, cx)
                     })
                 })
             });
@@ -298,10 +344,6 @@ impl ChangesView {
 
     /// Ramène un fichier à HEAD, après confirmation ; un nouveau fichier va à la corbeille.
     pub fn rollback(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Comme pour un bloc : le texte non enregistré ne doit pas survivre à l'annulation.
-        if self.has_unsaved_text(path, cx) {
-            return self.refuse(Refusal::Unsaved, window, cx);
-        }
         let Some(change) = self.git.read(cx).change(path) else {
             return;
         };
@@ -309,15 +351,13 @@ impl ChangesView {
             .chain(&change.old_path)
             .cloned()
             .collect();
-        let mut names: Vec<String> = paths
-            .iter()
-            .take(NAMED)
-            .map(|p| name_of(p).into())
-            .collect();
-        if let Some(more) = paths.len().checked_sub(NAMED).filter(|more| *more > 0) {
-            names.push(t_count("git.rollback.more", more as i64, &[]).into());
+        // Comme pour un bloc : le texte non enregistré ne doit pas survivre à l'annulation, sous
+        // l'ancien nom d'un fichier renommé non plus.
+        if paths.iter().any(|path| self.has_unsaved_text(path, cx)) {
+            return self.refuse(Refusal::Unsaved, window, cx);
         }
-        let text = format!("{}\n\n{}", names.join("\n"), t("git.rollback.details"));
+        let names = named(paths.iter().map(Path::new)).unwrap_or_default();
+        let text = format!("{names}\n\n{}", t("git.rollback.details"));
         let git = self.git.clone();
         let mut question =
             Question::new(t("git.rollback.title"), text.into(), t("git.rollback.ok"));
@@ -442,8 +482,10 @@ impl ChangesView {
 
     pub fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.git.update(cx, |git, cx| {
-            let work = |core, dir: String| async move { git_pull(&core, &dir).await };
-            git.perform(GitOp::Pull, work, window, cx);
+            git.warned(window, cx, |git, window, cx| {
+                let work = |core, dir: String| async move { git_pull(&core, &dir).await };
+                git.perform(GitOp::Pull, work, window, cx);
+            });
         });
     }
 
