@@ -819,8 +819,10 @@ pub async fn git_stash_push(core: &Core, root: &str, message: String, include_un
 
 fn stash_push(workdir: &Path, message: &str, include_untracked: bool) -> Result<()> {
     let mut cmd = git_cmd(workdir);
-    // Git retire lui-même les nouveaux fichiers mis de côté par un motif (`:/`) : pris à la lettre,
-    // il les laisserait en place, et réappliquer le stash échouerait. Aucun chemin n'est passé ici.
+    // Aucun chemin n'est passé, mais avec `--include-untracked` Git retire les nouveaux fichiers
+    // mis de côté par un `git clean` interne sur le motif `:/`, qui hérite de la variable. Pris à la
+    // lettre, ce motif ne désigne rien : les fichiers restent en place et le `pop` échoue
+    // (constaté avec Git 2.43, couvert par `branches_and_stash`).
     cmd.env_remove("GIT_LITERAL_PATHSPECS").args(["stash", "push"]);
     if include_untracked {
         cmd.arg("--include-untracked");

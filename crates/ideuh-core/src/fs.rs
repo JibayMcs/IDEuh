@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
@@ -91,7 +92,8 @@ pub fn read_editable(path: &Path) -> Result<FileContent> {
 
 /// Écrit un fichier texte dans un fichier voisin, puis le renomme : jamais de fichier à moitié
 /// écrit. Un lien symbolique reste un lien (on écrit dans sa cible), et les droits d'origine sont
-/// gardés.
+/// gardés. Sans contrôle d'accès, comme [`read_editable`] : `path` est déjà autorisé par
+/// l'appelant.
 pub fn write_text_atomic(path: &Path, content: &str) -> Result<()> {
     use std::io::Write;
 
@@ -101,7 +103,11 @@ pub fn write_text_atomic(path: &Path, content: &str) -> Result<()> {
         .ok_or_else(|| Error::msg("chemin sans nom de fichier"))?
         .to_string_lossy()
         .into_owned();
-    let temporary = target.with_file_name(format!(".{name}.ideuh-{}", std::process::id()));
+    // Un nom par écriture : deux sauvegardes simultanées du même fichier ne se gênent pas.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let temporary = target.with_file_name(format!(".{name}.ideuh-{pid}-{number}"));
     let written = (|| -> Result<()> {
         let mut file = std::fs::File::create(&temporary)?;
         file.write_all(content.as_bytes())?;
@@ -385,6 +391,26 @@ mod tests {
 
     use super::*;
     use crate::platform::Canonicalize;
+
+    #[test]
+    fn concurrent_atomic_writes_do_not_collide() {
+        let dir = std::env::temp_dir().join(format!("ideuh-fs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.txt");
+        let contents = ["a".repeat(100_000), "b".repeat(100_000)];
+        std::thread::scope(|scope| {
+            for content in &contents {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        write_text_atomic(&target, content).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(contents.contains(&std::fs::read_to_string(&target).unwrap()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn write_base64_rejects_invalid_data_and_writes_valid() {

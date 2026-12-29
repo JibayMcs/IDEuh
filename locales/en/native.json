@@ -155,6 +155,8 @@
   "editor": {
     "noFile": "No file open",
     "modified": "modified",
+    "reloadFailed": "Could not reload: {reason}",
+    "largeFile": "large file: no highlighting or folding",
     "position": "line {line}, column {column}",
     "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
     "goToLine": "Go to line",

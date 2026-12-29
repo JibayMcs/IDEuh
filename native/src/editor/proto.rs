@@ -15,7 +15,7 @@ use gpui_component::input::{Editor, EditorState, InputEvent, Rope};
 use ideuh_core::documents::Format;
 use ideuh_core::fs::{self as core_fs, FileContent};
 
-use super::file;
+use super::{file, large};
 use crate::ui::i18n::{t, t_with};
 
 const KEY_CONTEXT: &str = "IdeuhEditor";
@@ -99,7 +99,10 @@ impl ProtoView {
         match loaded {
             Ok((text, format)) => {
                 let saved = self.state.update(cx, |state, cx| {
-                    state.set_highlighter(file::language(path), cx);
+                    let language = file::language(path);
+                    state.set_highlighter(language, cx);
+                    // Le langage vient d'être posé : le mode précédent est « petit fichier ».
+                    large::adapt(state, &text, false, language, window, cx);
                     state.set_value(text, window, cx);
                     state.text().clone()
                 });

@@ -155,6 +155,8 @@
   "editor": {
     "noFile": "Aucun fichier ouvert",
     "modified": "modifié",
+    "reloadFailed": "Rechargement impossible : {reason}",
+    "largeFile": "gros fichier : sans coloration ni plis",
     "position": "ligne {line}, colonne {column}",
     "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
     "goToLine": "Aller à la ligne",

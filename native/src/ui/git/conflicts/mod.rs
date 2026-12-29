@@ -215,8 +215,7 @@ impl ConflictsPage {
                 }
                 for (side, text) in [(&shown.ours, &sides.ours), (&shown.theirs, &sides.theirs)] {
                     let text = text.clone().unwrap_or_default();
-                    side.state
-                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                    side.set_text(Path::new(&wanted), text, window, cx);
                 }
                 shown.sides = Some(sides);
                 shown.reveal = true;

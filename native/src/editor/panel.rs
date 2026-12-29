@@ -16,6 +16,7 @@ use gpui_component::notification::Notification;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::documents::Status as DocStatus;
+use ideuh_core::fs::FileContent;
 use ideuh_core::platform::Slash;
 
 use super::area::{EditorEvent, EditorView};
@@ -329,10 +330,7 @@ impl EditorView {
         let message = match self.docs.status(&tab.path.slash()) {
             Some(DocStatus::Ready) => return self.text(&tab.data.state, window, cx),
             Some(DocStatus::Binary) => t("editor.binary"),
-            Some(DocStatus::TooLarge { size }) => {
-                let size = format!("{:.1}", size as f64 / 1024. / 1024.);
-                t_with("editor.tooLarge", &[("size", &size)])
-            }
+            Some(DocStatus::TooLarge { size }) => too_large(size),
             Some(DocStatus::Error { message }) => message.to_string().into(),
             Some(DocStatus::Loading) | None => t("editor.loading"),
         };
@@ -537,6 +535,9 @@ impl EditorView {
             let position = [("line", line.as_str()), ("column", column.as_str())];
             parts.push(t_with("native.editor.position", &position).into());
             parts.push(tab.data.language.to_string());
+            if tab.data.large {
+                parts.push(t("native.editor.largeFile").into());
+            }
             let crlf = self.docs.is_crlf(&tab.path.slash());
             parts.push(if crlf { "CRLF" } else { "LF" }.to_string());
         }
@@ -554,6 +555,20 @@ impl EditorView {
             .child(div().flex_1().min_w_0().truncate().child(path))
             .children(server)
             .children(parts.map(|part| div().flex_none().child(part)))
+    }
+}
+
+fn too_large(size: u64) -> SharedString {
+    let size = format!("{:.1}", size as f64 / 1024. / 1024.);
+    t_with("editor.tooLarge", &[("size", &size)])
+}
+
+/// Pourquoi un contenu lu sur le disque ne peut pas être affiché, s'il ne peut pas l'être.
+pub(super) fn unreadable(content: &FileContent) -> Option<SharedString> {
+    match content {
+        FileContent::Text { .. } => None,
+        FileContent::Binary => Some(t("editor.binary")),
+        FileContent::TooLarge { size } => Some(too_large(*size)),
     }
 }
 
