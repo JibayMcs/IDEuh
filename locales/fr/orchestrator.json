@@ -162,11 +162,15 @@
     "stopConfirm": "Arrêter l'agent tout de suite ? Son tour en cours est perdu, son travail reste dans son worktree.",
     "reset": "Repartir de zéro",
     "resetHint": "Supprimer le worktree et la branche du nœud, puis le relancer depuis l'état intégré (tentatives remises à zéro)",
-    "resetConfirm": "Repartir de zéro ? Le worktree et la branche du nœud sont supprimés (travail non intégré perdu), puis il repart depuis l'état intégré."
+    "resetConfirm": "Repartir de zéro ? Le worktree et la branche du nœud sont supprimés (travail non intégré perdu), puis il repart depuis l'état intégré.",
+    "pauseAfter": "Mettre en pause à la fin de ce nœud",
+    "pauseAfterOff": "Retirer la pause à la fin de ce nœud",
+    "pauseAfterHint": "Le graphe se mettra en pause quand ce nœud se terminera (intégré, ou arrêté en attente d'une décision)"
   },
   "edit": "Modifier",
   "editDone": "Terminer",
-  "editHint": "Modifier le graphe : nœuds, liens, consignes, positions",
+  "editHint": "Modifier le graphe : nœuds, liens, consignes, positions (même en cours, pour les nœuds pas encore démarrés)",
+  "unsavedOnClose": "Des modifications de ce graphe n'ont pas été enregistrées : le projet n'était pas prêt à la fermeture de l'onglet. Rouvrez le graphe pour les refaire.",
   "editTips": "Glisser un nœud : le déplacer · poignée ronde : tirer un lien · clic sur un lien puis Suppr : le retirer",
   "add": "Ajouter :",
   "relayout": "Réorganiser",
@@ -423,6 +427,7 @@
   },
   "runShort": "Exécuter",
   "landing": {
+    "named": "{repo}\u00a0: {text}",
     "merged": "Fusionné dans {target} (run {run}).",
     "abandoned": "Le run {run} où ce travail était intégré a été abandonné."
   },
@@ -451,5 +456,8 @@
     }
   },
   "plannerExecutor": "Assistant du Planner",
-  "plannerExecutorHint": "Qui découpe les objectifs : Claude, Codex ou un modèle local."
+  "plannerExecutorHint": "Qui découpe les objectifs : Claude, Codex ou un modèle local.",
+  "unapplied": "Le graphe tourne : vos modifications ne sont pas encore appliquées.",
+  "apply": "Appliquer",
+  "discard": "Abandonner"
 }

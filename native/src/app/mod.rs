@@ -2,6 +2,7 @@
 //!
 //! - [`run`] : démarrage et arrêt ;
 //! - [`alerts`] : alerte de quota proche et son des alertes ;
+//! - [`asks`] : questions du cœur en attente (confirmations MCP) ;
 //! - [`closing`] : fermeture protégée tant que quelque chose tourne ;
 //! - [`commands`] : registre des commandes, raccourcis et recherche floue ;
 //! - [`instance`] : instance unique ;
@@ -10,6 +11,7 @@
 //! - [`state`] : projets ouverts, onglet actif, distribution des événements du cœur.
 
 pub mod alerts;
+pub mod asks;
 pub mod closing;
 pub mod commands;
 pub mod home;
@@ -30,6 +32,7 @@ use ideuh_core::settings::SettingsState;
 use ideuh_core::{hooks, lease, mcp, resources, settings, tabs};
 
 use crate::ui;
+pub use asks::{AsksChanged, AutoAccepted, PendingAsk};
 pub use closing::{ClosePhase, CloseTarget, Closing};
 pub use home::{Category, CleanupPlan, Home, HomeEvent, RecentProject, Sort};
 use host::{GpuiHost, Requests};

@@ -2,7 +2,7 @@
 // Orchestrateur (palier 3) : objectifs → plan du Planner → graphe de tâches, ouvert dans un
 // onglet de l'éditeur, approuvé puis exécuté par l'ordonnanceur du backend.
 import { createSignal } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createStore, reconcile, unwrap } from "solid-js/store";
 import { listen } from "./events";
 import { ask } from "./dialogs";
 import {
@@ -11,6 +11,7 @@ import {
   type Executor,
   type Graph,
   type GraphConfig,
+  type GraphNode,
   type NodeAction,
   type NodeState,
   type Planned,
@@ -56,7 +57,7 @@ export async function loadGraph(id: number) {
   if (!root) return;
   try {
     const planned = await api.graphGet(root, id);
-    setGraphs(id, reconcile(planned));
+    setGraphs(id, reconcile(bases[id] ? withLocalEdits(id, planned) : planned));
   } catch (e) {
     reportError(e);
     // Graphe introuvable (supprimé, ou onglet restauré d'un autre projet) : son onglet
@@ -116,6 +117,8 @@ export async function replanGraph(id: number, feedback: string) {
   const root = state.project?.root;
   if (!root || planning()) return;
   setPlanning({ objective: graphs[id]?.graph.objective ?? "", since: Date.now() });
+  // Dernières modifications enregistrées d'abord : le Planner part du graphe affiché.
+  if (bases[id]) await saveGraph(id);
   try {
     setGraphs(id, reconcile(await api.graphReplan(root, id, feedback)));
     await refreshGraphs();
@@ -265,7 +268,11 @@ async function graphCall(run: (root: string) => Promise<unknown>, id: number): P
   return ok;
 }
 
-export const runGraph = (id: number) => graphCall((root) => api.graphRun(root, id), id);
+export async function runGraph(id: number) {
+  // Dernières modifications enregistrées avant le lancement, sinon le graphe partirait sans.
+  if (bases[id] && !(await saveGraph(id))) return false;
+  return graphCall((root) => api.graphRun(root, id), id);
+}
 export const pauseGraph = (id: number) => graphCall((root) => api.graphPause(root, id), id);
 
 export async function cancelGraph(id: number) {
@@ -355,21 +362,107 @@ export const instructNode = (id: number, node: string, text: string) =>
 /** Graphe en cours d'édition (un seul à la fois). */
 export const [editingGraph, setEditingGraph] = createSignal<number | null>(null);
 
-/** Un graphe se modifie en brouillon, ou en pause pour ses nœuds pas encore démarrés. */
-export const canEdit = (status: Graph["status"]) => status === "draft" || status === "paused";
-/** États d'un nœud encore modifiable. */
-export const nodeEditable = (graphStatus: Graph["status"], nodeState: NodeState) =>
-  graphStatus === "draft" || (graphStatus === "paused" && (nodeState === "pending" || nodeState === "ready"));
+/** Un graphe se modifie en brouillon, ou en cours et en pause pour ses nœuds pas encore démarrés. */
+export const canEdit = (status: Graph["status"]) => status === "draft" || status === "running" || status === "paused";
+/** Nœud encore modifiable : pas démarré, ni lancé par l'ordonnanceur (même règle que le cœur). */
+export const nodeEditable = (graphStatus: Graph["status"], node: Pick<GraphNode, "state" | "launched">) =>
+  graphStatus === "draft" ||
+  (canEdit(graphStatus) && (node.state === "pending" || node.state === "ready") && !node.launched);
+
+/** Un point de pause se pose sur un nœud qui a encore une fin devant lui. Même règle que le cœur (`pause_point::allowed`). */
+export const canPauseAfter = (graphStatus: Graph["status"], nodeState: NodeState) =>
+  canEdit(graphStatus) && !["merged", "skipped", "escalated"].includes(nodeState);
+
+/** Pose ou retire le point de pause « à la fin de ce nœud ». */
+export async function setPauseAfter(id: number, node: string, enabled: boolean) {
+  // Nœud tout juste ajouté au brouillon : enregistré d'abord, sinon le cœur ne le connaît pas.
+  if (saveTimers.has(id) && !(await saveGraph(id, true))) return false;
+  return graphCall((root) => api.graphNodePauseAfter(root, id, node, enabled), id);
+}
+
+listen<{ graphId: number; nodeId: string; enabled: boolean }>("graph:pauseAfter", ({ payload }) => {
+  const index = graphs[payload.graphId]?.graph.nodes.findIndex((n) => n.id === payload.nodeId) ?? -1;
+  if (index >= 0) setGraphs(payload.graphId, "graph", "nodes", index, "pauseAfter", payload.enabled);
+});
 
 const saveTimers = new Map<number, number>();
+/**
+ * Nœuds tels que le cœur les a donnés avant les modifications pas encore enregistrées.
+ * Réactif : l'interface en déduit les nœuds que le cœur ne connaît pas encore.
+ */
+const [bases, setBases] = createStore<Record<number, EditNode[] | undefined>>({});
+/** Compte les modifications : dit si d'autres sont arrivées pendant un enregistrement. */
+const revisions = new Map<number, number>();
+
+/** Graphes en cours dont les modifications attendent « Appliquer ». */
+export const [unapplied, setUnapplied] = createStore<Record<number, boolean>>({});
+
+/** Nœud ajouté ici à un graphe en cours et pas encore appliqué : le cœur ne le connaît pas. */
+export const notApplied = (id: number, node: string) =>
+  graphs[id]?.graph.status === "running" && !!bases[id] && !bases[id].some((n) => n.id === node);
+
+const plainEdits = (nodes: GraphNode[]) => JSON.parse(JSON.stringify(editable(nodes))) as EditNode[];
+/** Contenu d'un nœud sans sa position (enregistrée à part, à tout moment). */
+const contentOf = (n: EditNode) => JSON.stringify({ ...n, x: null, y: null });
+
+/** Champs d'exécution d'un nœud, tenus par le cœur. */
+const runFields = (old?: GraphNode) => ({
+  state: old?.state ?? ("pending" as const),
+  attempts: old?.attempts ?? 0,
+  message: old?.message ?? null,
+  taskId: old?.taskId ?? null,
+  review: old?.review ?? null,
+  instruction: old?.instruction ?? null,
+  output: old?.output ?? null,
+  pauseAfter: old?.pauseAfter ?? false,
+  launched: old?.launched ?? false,
+  since: old?.since ?? null,
+});
+
+/**
+ * Graphe relu du cœur alors que des modifications ne sont pas enregistrées : elles restent
+ * affichées, le reste (avancement, nœuds ajoutés ou supprimés ailleurs) suit le cœur.
+ */
+function withLocalEdits(id: number, planned: Planned): Planned {
+  const local = graphs[id]?.graph.nodes;
+  if (!local) return planned;
+  const mine = new Map(plainEdits(local).map((n) => [n.id, n]));
+  const base = new Map((bases[id] ?? []).map((n) => [n.id, n]));
+  const nodes: GraphNode[] = [];
+  const fresh: EditNode[] = [];
+  for (const server of planned.graph.nodes) {
+    const [read] = plainEdits([server]);
+    const before = base.get(server.id);
+    const now = mine.get(server.id);
+    if (before && !now && nodeEditable(planned.graph.status, server)) {
+      // Supprimé ici, pas encore enregistré.
+      fresh.push(before);
+    } else if (now && (!before || contentOf(now) !== contentOf(before))) {
+      nodes.push({ ...server, ...now, ...runFields(server) });
+      if (before) fresh.push(before);
+    } else {
+      // Pas modifié ici (ou supprimé ici mais démarré depuis) : version du cœur.
+      nodes.push(now ? { ...server, x: now.x, y: now.y } : server);
+      fresh.push(read);
+    }
+  }
+  const known = new Set(planned.graph.nodes.map((n) => n.id));
+  // Ajoutés ici ; un nœud supprimé dans le cœur disparaît.
+  for (const n of mine.values()) if (!known.has(n.id) && !base.has(n.id)) nodes.push({ ...n, ...runFields() });
+  setBases(id, fresh);
+  return { ...planned, graph: { ...planned.graph, nodes } };
+}
 
 /**
  * Modifie les nœuds du graphe : affichage immédiat, enregistrement peu après (le backend
- * valide le plan et renvoie ses problèmes, affichés en direct).
+ * valide le plan et renvoie ses problèmes, affichés en direct). Graphe en cours : les
+ * modifications attendent « Appliquer », sinon un nœud ajouté partirait avant sa consigne.
  */
 export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[]) {
   const data = graphs[id];
   if (!data || readOnly()) return;
+  if (!bases[id]) setBases(id, plainEdits(data.graph.nodes));
+  revisions.set(id, (revisions.get(id) ?? 0) + 1);
   const next = change(editable(data.graph.nodes));
   const byId = new Map(data.graph.nodes.map((n) => [n.id, n]));
   setGraphs(
@@ -377,42 +470,97 @@ export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[])
     "graph",
     "nodes",
     reconcile(
-      next.map((n) => {
-        const old = byId.get(n.id);
-        return {
-          ...n,
-          state: old?.state ?? "pending",
-          attempts: old?.attempts ?? 0,
-          message: old?.message ?? null,
-          taskId: old?.taskId ?? null,
-          review: old?.review ?? null,
-          instruction: old?.instruction ?? null,
-          output: old?.output ?? null,
-        };
-      }),
+      next.map((n) => ({ ...n, ...runFields(byId.get(n.id)) })),
       { key: "id" },
     ),
   );
   clearTimeout(saveTimers.get(id));
+  saveTimers.delete(id);
+  if (data.graph.status === "running") {
+    setUnapplied(id, true);
+    return;
+  }
   saveTimers.set(
     id,
-    window.setTimeout(() => void saveGraph(id), 400),
+    window.setTimeout(() => void saveGraph(id, true), 400),
   );
 }
 
-async function saveGraph(id: number) {
+const saves = new Map<number, Promise<boolean>>();
+/**
+ * Enregistre les modifications du graphe, un enregistrement à la fois ; false s'il est refusé.
+ * `auto` : enregistrement non demandé par l'utilisateur, retenu si le graphe est en cours.
+ */
+function saveGraph(id: number, auto = false): Promise<boolean> {
+  clearTimeout(saveTimers.get(id));
+  saveTimers.delete(id);
+  const save = (saves.get(id) ?? Promise.resolve(true)).then(() => sendEdits(id, auto));
+  saves.set(id, save);
+  return save;
+}
+
+async function sendEdits(id: number, auto: boolean): Promise<boolean> {
   const root = state.project?.root;
   const data = graphs[id];
-  if (!root || !data) return;
+  const base = bases[id];
+  if (!root || !data || !base) return true;
+  // Graphe repris depuis la modification : elle attend désormais « Appliquer ».
+  if (auto && data.graph.status === "running") {
+    setUnapplied(id, true);
+    return true;
+  }
+  const nodes = plainEdits(data.graph.nodes);
+  const revision = revisions.get(id);
   try {
-    const out = await api.graphSave(root, id, editable(data.graph.nodes));
+    const out = await api.graphSave(root, id, nodes, unwrap(base), auto);
+    if (!out) {
+      // Repris sans que l'interface le sache encore : rien n'est écrit, même attente.
+      setUnapplied(id, !!bases[id]);
+      await loadGraph(id);
+      return true;
+    }
     setGraphs(id, "errors", out.errors);
     // Modifications ignorées (nœud déjà démarré) : affichées dans l'éditeur jusqu'à la suivante.
     setGraphs(id, "warnings", out.warnings ?? []);
+    if (revisions.get(id) !== revision) {
+      // D'autres modifications sont arrivées pendant l'enregistrement : elles restent à faire.
+      setBases(id, nodes);
+      return true;
+    }
+    // Rien d'autre modifié pendant l'envoi : le graphe renvoyé par le cœur fait foi (il peut
+    // avoir réaiguillé une dépendance ou ignoré un nœud).
+    setGraphs(id, "graph", reconcile(out.graph, { key: "id" }));
+    setBases(id, undefined);
+    const applied = unapplied[id];
+    setUnapplied(id, false);
+    if (applied) {
+      const warnings = out.warnings ?? [];
+      await loadGraph(id);
+      setGraphs(id, "warnings", warnings);
+    }
+    return true;
   } catch (e) {
     reportError(e);
-    await loadGraph(id);
+    // Graphe en cours : rien n'est enregistré, les modifications restent à corriger. De même si
+    // d'autres sont arrivées pendant l'envoi : revenir à l'état du cœur les effacerait.
+    if (!unapplied[id] && revisions.get(id) === revision) {
+      setBases(id, undefined);
+      await loadGraph(id);
+    }
+    return false;
   }
+}
+
+/** « Appliquer » : enregistre d'un coup les modifications d'un graphe en cours. */
+export const applyEdits = (id: number) => saveGraph(id);
+
+/** « Abandonner » : revient au graphe du cœur. */
+export async function discardEdits(id: number) {
+  clearTimeout(saveTimers.get(id));
+  saveTimers.delete(id);
+  setBases(id, undefined);
+  setUnapplied(id, false);
+  await loadGraph(id);
 }
 
 /** Nouvelle position d'un nœud (déplacement au glisser), permise à tout moment. */

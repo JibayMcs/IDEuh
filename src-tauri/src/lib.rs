@@ -269,6 +269,7 @@ pub fn run() {
             commands::scheduler::graph_node_live,
             commands::scheduler::graph_node_takeover,
             commands::scheduler::graph_node_stop,
+            commands::scheduler::graph_node_pause_after,
             // commands::scheduler (interact)
             commands::scheduler::graph_node_fix,
             commands::scheduler::graph_node_instruct,

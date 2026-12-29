@@ -229,6 +229,11 @@ fn correctable(root: &Path, graph: &Graph, node: &GraphNode) -> Result<()> {
 /// des points écartés, le nœud est relancé tel quel).
 pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]) -> Result<Option<String>> {
     let _lease = crate::lease::ensure(root)?;
+    with_plan(root, id, || fix_held(root, id, node, request, rungs))
+}
+
+/// [`fix`], plan tenu par l'appelant.
+fn fix_held(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]) -> Result<Option<String>> {
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;
@@ -279,6 +284,11 @@ pub fn instruct(root: &Path, id: i64, node: &str, text: &str) -> Result<()> {
     if text.is_empty() {
         return Err(Error::msg("consigne vide"));
     }
+    with_plan(root, id, || instruct_held(root, id, node, text))
+}
+
+/// [`instruct`], plan tenu par l'appelant.
+fn instruct_held(root: &Path, id: i64, node: &str, text: &str) -> Result<()> {
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     let n = node_of(&graph, node)?;

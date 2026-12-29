@@ -13,6 +13,17 @@ pub async fn graph_node_stop(root: String, id: i64, node: String, core: State<'_
 }
 
 #[tauri::command]
+pub async fn graph_node_pause_after(
+    root: String,
+    id: i64,
+    node: String,
+    enabled: bool,
+    core: State<'_, Core>,
+) -> Result<()> {
+    scheduler::pause_point::graph_node_pause_after(&core, &root, id, node, enabled).await
+}
+
+#[tauri::command]
 pub async fn graph_node_takeover(root: String, id: i64, node: String, core: State<'_, Core>) -> Result<String> {
     takeover::graph_node_takeover(&core, &root, id, node).await
 }

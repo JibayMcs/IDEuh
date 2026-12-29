@@ -344,8 +344,7 @@ pub fn remove(root: &Path, id: &str, force: bool) -> Result<()> {
     let row = find(&db, id)?;
     let (workdir, sub) = repo_paths(root, &row.repo)?;
     let task = info(&db, root, (&workdir, &sub), &row);
-    let unmerged = task.uncommitted > 0 || (task.ahead > 0 && !task.merged);
-    if unmerged && !force {
+    if task.unmerged && !force {
         return Err(Error::msg(format!(
             "travail non fusionné dans « {} » ({} commit(s), {} fichier(s) non commité(s))",
             row.title, task.ahead, task.uncommitted

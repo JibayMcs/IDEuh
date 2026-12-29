@@ -44,8 +44,15 @@ pub async fn graph_delete(root: String, id: i64, cleanup: Option<bool>, core: St
 }
 
 #[tauri::command]
-pub async fn graph_save(root: String, id: i64, nodes: Vec<NodeEdit>, core: State<'_, Core>) -> Result<Planned> {
-    store::graph_save(&core, &root, id, nodes).await
+pub async fn graph_save(
+    root: String,
+    id: i64,
+    nodes: Vec<NodeEdit>,
+    base: Option<Vec<NodeEdit>>,
+    unless_running: Option<bool>,
+    core: State<'_, Core>,
+) -> Result<Option<Planned>> {
+    store::graph_save(&core, &root, id, nodes, base, unless_running.unwrap_or(false)).await
 }
 
 #[tauri::command]

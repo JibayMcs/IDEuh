@@ -12,13 +12,15 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId};
 
+use super::ask::{self, AskView};
 use super::close;
 use super::home::HomeView;
+use super::i18n::t_with;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
 use super::tabs::tab_bar;
 use super::workspace::WorkspaceView;
-use crate::app::{AppState, CommandFailed, Status, host};
+use crate::app::{AppState, AutoAccepted, CommandFailed, Status, host};
 use crate::theme;
 
 pub struct MainWindow {
@@ -28,12 +30,14 @@ pub struct MainWindow {
     home_shown: bool,
     /// Une vue par onglet de projet : elle garde son état quand un autre onglet est affiché.
     projects: HashMap<WorkspaceId, Entity<WorkspaceView>>,
+    /// Boîte des questions du cœur.
+    ask: Entity<AskView>,
     /// Palette et recherche.
     tools: Entity<Tools>,
     /// Panneau des réglages, le temps qu'il est affiché.
     settings: Option<Entity<SettingsView>>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl MainWindow {
@@ -62,9 +66,29 @@ impl MainWindow {
                 }
                 cx.notify();
             }),
-            cx.subscribe_in(&state, window, |_, _, event: &CoreEvent, window, cx| {
-                if let CoreEvent::SettingsError(message) = event {
-                    window.push_notification(Notification::error(message.clone()), cx);
+            cx.subscribe_in(
+                &state,
+                window,
+                |_, _, event: &CoreEvent, window, cx| match event {
+                    CoreEvent::SettingsError(message) => {
+                        window.push_notification(Notification::error(message.clone()), cx);
+                    }
+                    // Ressources d'une vérification orpheline, gardées puis rendues.
+                    CoreEvent::GatesOrphan { hold, held } => {
+                        let values = [("unit", hold.unit.as_str())];
+                        let note = if *held {
+                            Notification::warning(t_with("native.gates.orphanHeld", &values))
+                        } else {
+                            Notification::info(t_with("native.gates.orphanReleased", &values))
+                        };
+                        window.push_notification(note, cx);
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&state, window, |_, _, auto: &AutoAccepted, window, cx| {
+                if let Some(notice) = ask::auto_notice(&auto.0) {
+                    window.push_notification(Notification::info(notice), cx);
                 }
             }),
             cx.subscribe_in(
@@ -84,6 +108,7 @@ impl MainWindow {
         theme::apply(&appearance, window.appearance(), cx);
         Self {
             settings: None,
+            ask: cx.new(|cx| AskView::new(state.clone(), cx)),
             home: cx.new(|cx| HomeView::new(state.clone(), window, cx)),
             home_shown: false,
             tools,
@@ -192,6 +217,7 @@ impl Render for MainWindow {
                     ),
             )
             .child(self.tools.clone())
+            .child(self.ask.clone())
             // En dernier, donc par-dessus tout : la fermeture refusée attend un choix.
             .children(close::overlay(&self.state, cx))
     }

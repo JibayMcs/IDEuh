@@ -577,6 +577,7 @@ pub(crate) mod testing {
                 uncommitted: 0,
                 ahead: 0,
                 merged: false,
+                unmerged: false,
                 started: false,
                 attempts: 0,
                 needs_human: false,

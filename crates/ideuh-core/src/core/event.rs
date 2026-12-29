@@ -122,6 +122,12 @@ pub enum ProjectEvent {
         node_id: String,
         text: String,
     },
+    /// Point de pause posé, retiré ou atteint sur un nœud (icône de sa carte).
+    GraphPauseAfter {
+        graph_id: i64,
+        node_id: String,
+        enabled: bool,
+    },
     /// Graphe à ouvrir dans l'éditeur (créé par le MCP).
     GraphOpen {
         graph_id: i64,
@@ -201,6 +207,7 @@ impl ProjectEvent {
             Self::GraphChanged { .. } => "graph:changed",
             Self::GraphMedia { .. } => "graph:media",
             Self::GraphActivity { .. } => "graph:activity",
+            Self::GraphPauseAfter { .. } => "graph:pauseAfter",
             Self::GraphOpen { .. } => "graph:open",
             Self::GraphTakenBack { .. } => "graph:takenBack",
             Self::RunMerge(_) => "run:merge",
@@ -230,6 +237,11 @@ impl ProjectEvent {
                 node_id,
                 text,
             } => json!({ "graphId": graph_id, "nodeId": node_id, "text": text }),
+            Self::GraphPauseAfter {
+                graph_id,
+                node_id,
+                enabled,
+            } => json!({ "graphId": graph_id, "nodeId": node_id, "enabled": enabled }),
             Self::GraphTakenBack {
                 graph_id,
                 node_id,
@@ -450,6 +462,15 @@ mod tests {
                 }),
                 "graph:activity",
                 r#"{"graphId":3,"nodeId":"n","text":"x"}"#,
+            ),
+            (
+                project(ProjectEvent::GraphPauseAfter {
+                    graph_id: 3,
+                    node_id: "n".into(),
+                    enabled: true,
+                }),
+                "graph:pauseAfter",
+                r#"{"graphId":3,"nodeId":"n","enabled":true}"#,
             ),
             (
                 project(ProjectEvent::GraphTakenBack {

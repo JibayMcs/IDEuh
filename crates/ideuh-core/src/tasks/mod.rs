@@ -174,6 +174,8 @@ pub struct TaskInfo {
     pub ahead: usize,
     /// La branche est entièrement intégrée à la branche courante du projet.
     pub merged: bool,
+    /// Il reste du travail non fusionné (fichiers ou commits) : supprimer la tâche le perdrait.
+    pub unmerged: bool,
     /// Claude a déjà enregistré un transcript (la session sera reprise).
     pub started: bool,
     pub attempts: u32,
@@ -285,7 +287,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -432,6 +434,9 @@ const MIGRATIONS: [&str; 12] = [
     "ALTER TABLE tasks ADD COLUMN repo TEXT NOT NULL DEFAULT '';
      ALTER TABLE runs ADD COLUMN repo TEXT NOT NULL DEFAULT '';
      CREATE INDEX runs_repo_status ON runs (repo, status);",
+    // Point de pause à la fin d'un nœud : 0 aucun, 1 posé, 2 posé sur un nœud déjà arrêté
+    // (scheduler/pause_point.rs).
+    "ALTER TABLE graph_nodes ADD COLUMN pause_after INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Nombre de sauvegardes d'avant migration conservées à côté de la base.
@@ -534,7 +539,7 @@ fn prune_backups(path: &Path, current: usize) -> Result<()> {
 }
 
 pub(crate) fn sql(e: rusqlite::Error) -> Error {
-    Error::msg(format!("base des tâches : {e}"))
+    Error::Db(e)
 }
 
 fn read_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
@@ -697,6 +702,7 @@ fn task_info(
         uncommitted,
         ahead,
         merged,
+        unmerged: uncommitted > 0 || (ahead > 0 && !merged),
         started,
         attempts: row.attempts,
         needs_human: row.needs_human,

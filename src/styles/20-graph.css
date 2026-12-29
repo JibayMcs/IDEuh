@@ -913,6 +913,15 @@
   margin-left: 0;
   color: var(--tone);
 }
+.graph-node-pause {
+  display: inline-flex;
+  color: var(--claude);
+}
+.graph-unapplied {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .graph-node-timer {
   margin-left: auto;
   font: 600 11px var(--mono);

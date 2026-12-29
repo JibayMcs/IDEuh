@@ -232,6 +232,23 @@ fn set_item(db: &Connection, run: i64, task: &str, status: ItemStatus, message: 
 /// y retourne en fin de file.
 pub fn enqueue(root: &Path, id: &str) -> Result<()> {
     let _lease = crate::lease::ensure(root)?;
+    let entry = prepare_entry(root, id)?;
+    queue_held(&open_db(root)?, &entry)
+}
+
+/// Tâche prête à entrer dans la file d'un run ouvert ([`prepare_entry`]).
+pub(crate) struct QueueEntry {
+    run: i64,
+    branch: String,
+    task: String,
+    title: String,
+}
+
+/// Première moitié d'[`enqueue`], bail tenu par l'appelant : contrôle la tâche et ouvre le run au
+/// besoin. Fait du travail git, donc jamais sous un plan (voir `with_plan`). Rien n'est mis en file.
+pub(crate) fn prepare_entry(root: &Path, id: &str) -> Result<QueueEntry> {
+    #[cfg(test)]
+    crate::scheduler::assert_outside_plan("préparation de la mise en file");
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let (workdir, sub) = repo_paths(root, &row.repo)?;
@@ -246,10 +263,35 @@ pub fn enqueue(root: &Path, id: &str) -> Result<()> {
         return Err(Error::msg(format!("« {} » n'a encore rien à intégrer", task.title)));
     }
     let run = ensure_run(root, &db, &row.repo, &workdir, &sub)?;
+    Ok(QueueEntry {
+        run: run.id,
+        branch: run.branch,
+        task: id.to_string(),
+        title: task.title,
+    })
+}
+
+/// Seconde moitié d'[`enqueue`], bail tenu par l'appelant : la mise en file, en base seulement. Elle
+/// peut donc se faire sous un plan, et dans la transaction de l'appelant.
+pub(crate) fn queue_held(db: &Connection, entry: &QueueEntry) -> Result<()> {
+    let QueueEntry {
+        run,
+        branch,
+        task,
+        title,
+    } = entry;
+    let status: RunStatus = db
+        .query_row("SELECT status FROM runs WHERE id = ?1", [run], |r| r.get(0))
+        .map_err(sql)?;
+    if status != RunStatus::Open {
+        return Err(Error::msg(format!(
+            "{branch} a été fermé pendant la mise en file de « {title} » : recommencez"
+        )));
+    }
     let current: Option<ItemStatus> = db
         .query_row(
             "SELECT status FROM run_items WHERE run_id = ?1 AND task_id = ?2",
-            params![run.id, id],
+            params![run, task],
             |r| r.get(0),
         )
         .optional()
@@ -257,24 +299,21 @@ pub fn enqueue(root: &Path, id: &str) -> Result<()> {
     match current {
         Some(s) if s.is_pending() => return Ok(()),
         Some(ItemStatus::Integrated) => {
-            return Err(Error::msg(format!(
-                "« {} » est déjà intégrée à {}",
-                task.title, run.branch
-            )));
+            return Err(Error::msg(format!("« {title} » est déjà intégrée à {branch}")));
         }
         _ => {}
     }
     let position: i64 = db
         .query_row(
             "SELECT COALESCE(MAX(position), 0) + 1 FROM run_items WHERE run_id = ?1",
-            [run.id],
+            [run],
             |r| r.get(0),
         )
         .map_err(sql)?;
     db.execute(
         "INSERT INTO run_items (run_id, task_id, position, status, updated_at) VALUES (?1, ?2, ?3, 'queued', ?4)
          ON CONFLICT (run_id, task_id) DO UPDATE SET position = ?3, status = 'queued', message = NULL, results = NULL",
-        params![run.id, id, position, chrono::Utc::now().timestamp()],
+        params![run, task, position, chrono::Utc::now().timestamp()],
     )
     .map_err(sql)?;
     Ok(())

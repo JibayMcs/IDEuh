@@ -1,5 +1,7 @@
-//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche,
-//! conversations à droite, terminaux en bas) autour de l'éditeur. Chaque onglet a son dock :
+//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers et
+//! tâches à gauche,
+//! conversations à droite, terminaux en bas) autour de l'éditeur et des
+//! graphes ouverts. Chaque onglet a son dock :
 //! tailles, volets repliés et contenu survivent au changement d'onglet.
 
 mod panels;
@@ -12,8 +14,10 @@ use gpui_component::{ActiveTheme, Icon};
 use ideuh_core::lease::Holder;
 
 use super::conversations::ConversationsView;
+use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
+use super::tasks::TasksView;
 use super::terminal::TerminalsPanel;
 use crate::app::Workspace;
 use crate::editor::EditorView;
@@ -22,6 +26,8 @@ pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     dock: Entity<DockArea>,
     editor: Entity<EditorView>,
+    center: Entity<CenterTabs>,
+    tasks: Entity<TasksView>,
     terminals: Entity<TerminalsPanel>,
     conversations: Entity<ConversationsView>,
 }
@@ -32,6 +38,8 @@ impl WorkspaceView {
         let panels::Views {
             dock,
             editor,
+            center,
+            tasks,
             conversations,
             terminals,
         } = panels::dock(&workspace, window, cx);
@@ -39,6 +47,8 @@ impl WorkspaceView {
             workspace,
             dock,
             editor,
+            center,
+            tasks,
             terminals,
             conversations,
         }
@@ -50,6 +60,15 @@ impl WorkspaceView {
 
     pub fn editor(&self) -> &Entity<EditorView> {
         &self.editor
+    }
+
+    /// L'éditeur et les graphes ouverts, dans le volet central.
+    pub fn center(&self) -> &Entity<CenterTabs> {
+        &self.center
+    }
+
+    pub fn tasks(&self) -> &Entity<TasksView> {
+        &self.tasks
     }
 
     pub fn terminals(&self) -> &Entity<TerminalsPanel> {

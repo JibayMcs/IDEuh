@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
@@ -641,9 +642,17 @@ fn closing_is_refused_only_while_a_project_works() {
     assert_eq!(closing.projects.len(), 1);
 }
 
+/// Fermer l'application regarde les graphes de tout le processus : les tests qui en font tourner
+/// un passent l'un après l'autre, sinon chacun verrait celui de l'autre.
+fn one_running_graph_at_a_time() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Le cas visé : le projet affiché n'a rien en cours, un autre onglet fait tourner un graphe.
 #[gpui::test]
 fn the_window_stays_open_while_a_hidden_tab_runs_a_graph(cx: &mut TestAppContext) {
+    let _alone = one_running_graph_at_a_time();
     let mut bench = Bench::new(cx);
     let (busy, shown) = (bench.folder("occupe"), bench.folder("affiche"));
     cx.update(|cx| {
@@ -704,6 +713,7 @@ fn the_window_stays_open_while_a_hidden_tab_runs_a_graph(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
+    let _alone = one_running_graph_at_a_time();
     let mut bench = Bench::new(cx);
     let (busy, shown) = (bench.folder("occupe"), bench.folder("affiche"));
     let hidden = bench.open(&busy, cx).read_with(cx, |w, _| w.id().clone());
@@ -736,38 +746,39 @@ fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
     assert_eq!(refused(&bench, cx).projects[0].root, busy);
 }
 
-/// Question MCP sur un projet sans onglet : l'application la reçoit sans panne et continue de
-/// distribuer les événements (la réponse refusée part avant le routage, sans Workspace).
+/// Question MCP sur un projet sans onglet : elle attend l'utilisateur, puis se referme à
+/// l'expiration ou à sa réponse.
 #[gpui::test]
-fn an_mcp_question_without_a_tab_is_answered(cx: &mut TestAppContext) {
+fn an_mcp_question_waits_for_the_user(cx: &mut TestAppContext) {
     let bench = Bench::new(cx);
     let root = bench.base.path().join("sans-onglet");
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonical().unwrap();
-    assert!(
-        tabs::list(&bench.core)
-            .tabs
-            .iter()
-            .all(|t| t.root.is_none())
-    );
 
-    let ask = question::Ask {
-        id: 4242,
+    let ask = |id| question::Ask {
+        id,
         question: question::Question::LocalChanges {
             files: vec!["a.txt".into()],
         },
         timeout: 900,
     };
-    tabs::emit_project(&bench.core, &root, ProjectEvent::McpAsk(ask));
+    for id in [4242, 4243] {
+        tabs::emit_project(&bench.core, &root, ProjectEvent::McpAsk(ask(id)));
+    }
     cx.run_until_parked();
+    let ids = |cx: &mut TestAppContext| -> Vec<u64> {
+        let state = bench.state.clone();
+        state.read_with(cx, |s, _| s.asks().iter().map(|a| a.ask.id).collect())
+    };
+    assert_eq!(ids(cx), [4242, 4243]);
 
-    // Aucun onglet ne s'est ouvert, et l'état distribue toujours les événements suivants.
-    assert!(
-        tabs::list(&bench.core)
-            .tabs
-            .iter()
-            .all(|t| t.root.is_none())
-    );
-    tabs::emit_project(&bench.core, &root, ProjectEvent::LeaseChanged(None));
+    let expired = ProjectEvent::McpExpired { id: 4242 };
+    tabs::emit_project(&bench.core, &root, expired);
     cx.run_until_parked();
+    assert_eq!(ids(cx), [4243]);
+
+    bench
+        .state
+        .update(cx, |state, cx| state.answer_ask(4243, false, cx));
+    assert!(ids(cx).is_empty());
 }

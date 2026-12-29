@@ -273,14 +273,15 @@ pub fn read_only_refusal(path: &str, root: Option<&str>) -> Option<ReadOnlyRefus
         .then_some(ReadOnlyRefusal::Project)
 }
 
-/// Un graphe se modifie en brouillon, ou en pause pour ses nœuds pas encore démarrés.
+/// Un graphe se modifie en brouillon, ou en cours et en pause pour ses nœuds pas encore démarrés.
 pub fn can_edit(status: GraphStatus) -> bool {
     status.is_editable()
 }
 
-/// Nœud encore modifiable.
-pub fn node_editable(status: GraphStatus, state: NodeState) -> bool {
-    status == GraphStatus::Draft || (status == GraphStatus::Paused && state.is_editable())
+/// Nœud encore modifiable. `launched` : l'ordonnanceur a lancé son fil (`GraphNode::launched`), il
+/// a démarré même si son état est encore « prêt ». C'est la règle qu'applique l'enregistrement.
+pub fn node_editable(status: GraphStatus, state: NodeState, launched: bool) -> bool {
+    status == GraphStatus::Draft || (status.is_editable() && state.is_editable() && !launched)
 }
 
 /// Applique une modification aux nœuds d'un graphe, pour l'affichage immédiat : les nœuds
@@ -300,6 +301,8 @@ pub fn edit_nodes(current: &[GraphNode], change: impl FnOnce(Vec<EditNode>) -> V
                 output: old.and_then(|o| o.output.clone()),
                 review: old.and_then(|o| o.review.clone()),
                 instruction: old.and_then(|o| o.instruction.clone()),
+                pause_after: old.is_some_and(|o| o.pause_after),
+                launched: old.is_some_and(|o| o.launched),
                 since: None,
                 task: n.task,
                 model: n.model,
@@ -309,6 +312,65 @@ pub fn edit_nodes(current: &[GraphNode], change: impl FnOnce(Vec<EditNode>) -> V
             }
         })
         .collect()
+}
+
+/// Graphe relu alors que des modifications ne sont pas appliquées (graphe en cours) : elles restent
+/// affichées, le reste (avancement, nœuds ajoutés ou supprimés ailleurs) suit le cœur. `local` :
+/// les nœuds affichés ; `base` : ceux d'où partent les modifications. Rend les nœuds à afficher et
+/// la nouvelle base. Même règle que `withLocalEdits` de la version Tauri.
+pub fn with_local_edits(
+    status: GraphStatus,
+    server: &[GraphNode],
+    local: &[GraphNode],
+    base: &[EditNode],
+) -> (Vec<GraphNode>, Vec<EditNode>) {
+    let mine = editable(local);
+    let find = |list: &'_ [EditNode], id: &str| list.iter().find(|n| n.task.id == id).cloned();
+    // Contenu sans la position, enregistrée à part et à tout moment.
+    let content = |n: &EditNode| EditNode {
+        x: None,
+        y: None,
+        ..n.clone()
+    };
+    let shown = |node: &GraphNode, mine: EditNode| GraphNode {
+        task: mine.task,
+        model: mine.model,
+        executor: mine.executor,
+        x: mine.x,
+        y: mine.y,
+        ..node.clone()
+    };
+    let (mut nodes, mut fresh) = (Vec::new(), Vec::new());
+    for node in server {
+        let read = EditNode::of(node);
+        let (before, now) = (find(base, &node.task.id), find(&mine, &node.task.id));
+        match now {
+            // Supprimé ici, pas encore appliqué.
+            None if before.is_some() && node_editable(status, node.state, node.launched) => {
+                fresh.extend(before);
+            }
+            Some(now) if before.as_ref().is_none_or(|b| content(b) != content(&now)) => {
+                nodes.push(shown(node, now));
+                fresh.extend(before);
+            }
+            // Pas modifié ici (ou supprimé ici mais démarré depuis) : version du cœur.
+            now => {
+                let mut node = node.clone();
+                if let Some(now) = now {
+                    (node.x, node.y) = (now.x, now.y);
+                }
+                nodes.push(node);
+                fresh.push(read);
+            }
+        }
+    }
+    // Ajoutés ici ; un nœud supprimé dans le cœur disparaît.
+    let added = |n: &&GraphNode| {
+        let id = &n.task.id;
+        !server.iter().any(|s| s.task.id == *id) && !base.iter().any(|b| b.task.id == *id)
+    };
+    nodes.extend(local.iter().filter(added).cloned());
+    (nodes, fresh)
 }
 
 /// Nouvelle position d'un nœud (déplacement au glisser), permise à tout moment. Rend ce qu'il
@@ -481,14 +543,20 @@ mod tests {
     }
 
     #[test]
-    fn editing_is_allowed_on_drafts_and_unstarted_nodes_of_paused_graphs() {
+    fn editing_is_allowed_on_drafts_and_unstarted_nodes_of_live_graphs() {
         assert!(can_edit(GraphStatus::Draft));
         assert!(can_edit(GraphStatus::Paused));
-        assert!(!can_edit(GraphStatus::Running));
-        assert!(node_editable(GraphStatus::Draft, NodeState::Merged));
-        assert!(node_editable(GraphStatus::Paused, NodeState::Ready));
-        assert!(!node_editable(GraphStatus::Paused, NodeState::Blocked));
-        assert!(!node_editable(GraphStatus::Running, NodeState::Pending));
+        assert!(can_edit(GraphStatus::Running));
+        assert!(!can_edit(GraphStatus::Done));
+        assert!(node_editable(GraphStatus::Draft, NodeState::Merged, false));
+        assert!(node_editable(GraphStatus::Paused, NodeState::Ready, false));
+        assert!(!node_editable(GraphStatus::Paused, NodeState::Blocked, false));
+        assert!(node_editable(GraphStatus::Running, NodeState::Pending, false));
+        assert!(!node_editable(GraphStatus::Running, NodeState::Running, false));
+        assert!(!node_editable(GraphStatus::Done, NodeState::Pending, false));
+        // Prêt, mais son fil est lancé : démarré.
+        assert!(!node_editable(GraphStatus::Running, NodeState::Ready, true));
+        assert!(!node_editable(GraphStatus::Paused, NodeState::Ready, true));
     }
 
     #[test]

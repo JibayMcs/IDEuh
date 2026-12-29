@@ -1,18 +1,23 @@
 //! Les vues. Où ajouter une vue, une commande, une traduction ou une icône : voir
 //! `native/README.md`.
 
+pub mod ask;
 pub mod close;
 pub mod commands;
 pub mod conversations;
 pub mod explorer;
+pub mod graph;
 pub mod handoff;
 pub mod home;
 pub mod icons;
 pub mod main_window;
+pub mod node;
 pub mod palette;
+pub mod run;
 pub mod search;
 pub mod settings;
 pub mod tabs;
+pub mod tasks;
 pub mod terminal;
 pub mod workspace;
 

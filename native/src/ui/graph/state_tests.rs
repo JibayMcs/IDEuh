@@ -1,0 +1,461 @@
+//! Les gestes et l'édition d'un graphe, sans affichage.
+
+use std::path::Path;
+
+use ideuh_core::graph_model::edit::{LinkRefusal, blank_node};
+use ideuh_core::graph_model::layout::{MERGE, NODE_H, NODE_W, OBJECTIVE};
+use ideuh_core::graph_model::tab_status::GraphTabState;
+use ideuh_core::media::MediaItem;
+use ideuh_core::orchestrator::store::create_graph;
+use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState, Planned, PlannedTask};
+
+use super::state::{At, Board, Change, Gesture, Hit, MIN_THUMB_ZOOM, Refusal, ZOOM_MAX, ZOOM_MIN};
+
+fn task(id: &str, depends: &[&str]) -> PlannedTask {
+    let mut task = blank_node(NodeKind::Agent, id, id, None, "").task;
+    task.goal = format!("Faire {id}");
+    task.depends = depends.iter().map(ToString::to_string).collect();
+    task
+}
+
+/// Graphe enregistré par le cœur dans un dépôt temporaire : a -> b -> c, et d seul.
+pub fn planned(root: &Path) -> Planned {
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(root)
+        .status();
+    assert!(init.unwrap().success());
+    let nodes = [
+        task("a", &[]),
+        task("b", &["a"]),
+        task("c", &["b"]),
+        task("d", &[]),
+    ];
+    create_graph(root, "Essai", "Un objectif", &nodes).unwrap()
+}
+
+fn board() -> Board {
+    let base = tempfile::tempdir().unwrap();
+    let mut board = Board::new(planned(base.path()));
+    board.resize((1600., 900.));
+    board
+}
+
+fn media(node: &str) -> MediaItem {
+    MediaItem {
+        id: 1,
+        node_id: node.into(),
+        at: 0,
+        path: "a.png".into(),
+        source: String::new(),
+        tool: String::new(),
+        size: 0,
+        read: false,
+        written: true,
+        received: false,
+        seen: false,
+        thumb: None,
+    }
+}
+
+/// Milieu d'une carte, à l'écran.
+fn middle(board: &Board, id: &str) -> At {
+    let (x, y) = corner(board, id);
+    let camera = board.camera().unwrap();
+    camera.to_screen((x + NODE_W / 2., y + NODE_H / 2.))
+}
+
+fn corner(board: &Board, id: &str) -> At {
+    let card = board.cards().iter().find(|c| c.id == id).unwrap();
+    (card.x, card.y)
+}
+
+fn handle(board: &Board, id: &str) -> At {
+    let (x, y) = corner(board, id);
+    let camera = board.camera().unwrap();
+    camera.to_screen((x + NODE_W, y + NODE_H / 2.))
+}
+
+fn click(board: &mut Board, at: At, toggle: bool) {
+    board.press(at, toggle, false);
+    board.release(at).unwrap();
+}
+
+fn drag(board: &mut Board, from: At, to: At) -> Result<Option<Change>, Refusal> {
+    board.press(from, false, false);
+    board.drag(to);
+    board.release(to)
+}
+
+fn depends<'a>(board: &'a Board, id: &str) -> &'a [String] {
+    &board.node(id).unwrap().depends
+}
+
+#[test]
+fn everything_is_visible_at_first() {
+    let board = board();
+    let view = board.view().unwrap();
+    let cards = board.cards();
+    assert_eq!(cards.len(), 6, "quatre nœuds, l'objectif et la fusion");
+    for card in cards {
+        assert!(card.x >= view.x1 && card.x + card.w <= view.x2, "{card:?}");
+        assert!(card.y >= view.y1 && card.y + card.h <= view.y2, "{card:?}");
+    }
+    let linked = |from: &str, to: &str| board.links().iter().any(|l| l.from == from && l.to == to);
+    assert!(linked("a", "b") && linked(OBJECTIVE, "a") && linked("c", MERGE));
+}
+
+#[test]
+fn the_wheel_zooms_around_the_pointer_within_bounds() {
+    let mut board = board();
+    let at = (300., 200.);
+    let before = board.camera().unwrap().to_world(at);
+    board.zoom(1.2, at);
+    let after = board.camera().unwrap().to_world(at);
+    assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6);
+    board.zoom(100., at);
+    assert_eq!(board.camera().unwrap().zoom, ZOOM_MAX);
+    board.zoom(0.0001, at);
+    assert_eq!(board.camera().unwrap().zoom, ZOOM_MIN);
+}
+
+#[test]
+fn clicks_select_one_or_several_cards() {
+    let mut board = board();
+    let (a, b) = (middle(&board, "a"), middle(&board, "b"));
+    click(&mut board, a, false);
+    assert_eq!(board.selected(), ["a"]);
+    click(&mut board, b, true);
+    assert_eq!(board.selected(), ["a", "b"]);
+    click(&mut board, a, true);
+    assert_eq!(board.selected(), ["b"]);
+    // Dans un groupe, un clic simple ne garde que la carte cliquée.
+    board.select_all();
+    click(&mut board, a, false);
+    assert_eq!(board.selected(), ["a"]);
+    // Sur le fond : plus rien ; glisser le fond garde la sélection.
+    let empty = (1., 1.);
+    assert_eq!(board.hit(empty), Hit::Nothing);
+    drag(&mut board, empty, (40., 40.)).unwrap();
+    assert_eq!(board.selected(), ["a"]);
+    click(&mut board, empty, false);
+    assert!(board.selected().is_empty());
+}
+
+#[test]
+fn the_rubber_band_selects_the_cards_it_touches() {
+    let mut board = board();
+    board.press((1., 1.), false, true);
+    board.drag((1599., 899.));
+    assert!(matches!(board.gesture(), Some(Gesture::Band { .. })));
+    board.release((1599., 899.)).unwrap();
+    let mut selected = board.selected().to_vec();
+    selected.sort();
+    assert_eq!(
+        selected,
+        ["a", "b", "c", "d"],
+        "sans l'objectif ni la fusion"
+    );
+}
+
+#[test]
+fn dragging_a_card_moves_its_group_on_the_grid() {
+    let mut board = board();
+    board.select(vec!["a".into(), "b".into()]);
+    let (a, b) = (corner(&board, "a"), corner(&board, "b"));
+    let from = middle(&board, "a");
+    let change = drag(&mut board, from, (from.0 + 55., from.1 + 31.)).unwrap();
+    let Some(Change::Positions(positions)) = change else {
+        panic!("{change:?}");
+    };
+    assert_eq!(positions.len(), 2);
+    let (na, nb) = (corner(&board, "a"), corner(&board, "b"));
+    assert!(na.0 > a.0 && na.1 > a.1);
+    assert_eq!((na.0 % 8., na.1 % 8.), (0., 0.));
+    let gap = |p: At, q: At| (q.0 - p.0, q.1 - p.1);
+    let (before, after) = (gap(a, b), gap(na, nb));
+    assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6);
+    assert_eq!(board.node("a").unwrap().x, Some(na.0));
+    // Un tremblement de la main n'est pas un déplacement.
+    let from = middle(&board, "d");
+    assert_eq!(drag(&mut board, from, (from.0 + 2., from.1)), Ok(None));
+    assert_eq!(board.node("d").unwrap().x, None);
+}
+
+#[test]
+fn an_aborted_drag_changes_nothing() {
+    let mut board = board();
+    let (at, from) = (corner(&board, "a"), middle(&board, "a"));
+    board.press(from, false, false);
+    board.drag((from.0 + 100., from.1 + 100.));
+    assert_ne!(corner(&board, "a"), at);
+    assert!(board.abort());
+    assert_eq!(corner(&board, "a"), at);
+    assert_eq!(board.release(from), Ok(None));
+}
+
+#[test]
+fn the_objective_card_moves_without_being_saved() {
+    let mut board = board();
+    let from = middle(&board, OBJECTIVE);
+    let at = corner(&board, OBJECTIVE);
+    assert_eq!(drag(&mut board, from, (from.0, from.1 + 80.)), Ok(None));
+    assert!(corner(&board, OBJECTIVE).1 > at.1);
+    assert!(matches!(board.reset_layout(), Some(Change::Positions(_))));
+    assert_eq!(corner(&board, OBJECTIVE), at);
+}
+
+#[test]
+fn links_are_drawn_from_the_handle_with_the_rules_of_the_core() {
+    let mut board = board();
+    // Hors de l'édition, la poignée n'existe pas.
+    let from = handle(&board, "d");
+    assert!(!matches!(board.hit(from), Hit::Handle(_)));
+    board.set_editing(true);
+    assert_eq!(board.hit(from), Hit::Handle("d".into()));
+    let to = middle(&board, "c");
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert_eq!(depends(&board, "c"), ["b", "d"]);
+    // Boucle : refusée, et rien ne change.
+    let (from, to) = (handle(&board, "c"), middle(&board, "a"));
+    let refused = drag(&mut board, from, to).unwrap_err();
+    assert!(matches!(
+        refused,
+        Refusal::Link {
+            reason: LinkRefusal::Cycle,
+            ..
+        }
+    ));
+    assert!(depends(&board, "a").is_empty());
+    // Dans le vide : rien.
+    assert_eq!(drag(&mut board, from, (1., 1.)), Ok(None));
+}
+
+#[test]
+fn a_link_is_selected_then_removed() {
+    let mut board = board();
+    board.set_editing(true);
+    let link = board.links().iter().find(|l| l.to == "b").unwrap();
+    let ends = link.ends;
+    let at = ((ends.x1 + ends.x2) / 2., (ends.y1 + ends.y2) / 2.);
+    let at = board.camera().unwrap().to_screen(at);
+    assert_eq!(board.hit(at), Hit::Link("a".into(), "b".into()));
+    click(&mut board, at, false);
+    assert!(board.selected_link().is_some());
+    assert_eq!(board.unlink(), Ok(Some(Change::Structure)));
+    assert!(depends(&board, "b").is_empty());
+    assert!(board.selected_link().is_none());
+}
+
+#[test]
+fn nodes_are_added_copied_and_removed_without_moving_the_others() {
+    let mut board = board();
+    assert_eq!(
+        board.add(NodeKind::Test, "Tests", ""),
+        None,
+        "pas en édition"
+    );
+    board.set_editing(true);
+    let a = corner(&board, "a");
+    assert!(board.add(NodeKind::Test, "Tests", "").is_some());
+    assert_eq!(board.selected(), ["n1"]);
+    assert_eq!(corner(&board, "a"), a);
+    let first = corner(&board, "n1");
+    board.add(NodeKind::Test, "Tests", "");
+    assert_ne!(corner(&board, "n2"), first, "pas l'un sur l'autre");
+    board.select(vec!["b".into()]);
+    board.duplicate("(copie)");
+    assert_eq!(board.selected(), ["n3"]);
+    assert_eq!(board.node("n3").unwrap().title, "b (copie)");
+    assert_eq!(depends(&board, "n3"), ["a"]);
+    let removed = board.remove(&["a".into(), "n3".into()]);
+    assert_eq!(removed, Ok(Some(Change::Structure)));
+    assert!(board.node("a").is_none() && depends(&board, "b").is_empty());
+}
+
+#[test]
+fn a_started_graph_is_protected() {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    planned.graph.status = GraphStatus::Paused;
+    planned.graph.nodes[0].state = NodeState::Merged;
+    planned.graph.nodes[1].state = NodeState::Blocked;
+    let mut board = Board::new(planned);
+    board.resize((1600., 900.));
+    board.set_editing(true);
+    let progress = board.progress();
+    assert_eq!(
+        (progress.merged, progress.total, progress.blocked),
+        (1, 4, 1)
+    );
+    assert_eq!(board.tab_state(), GraphTabState::Decision);
+    assert_eq!(
+        board.remove(&["d".into(), "a".into()]),
+        Err(Refusal::Locked("a".into()))
+    );
+    assert!(board.node("d").is_some(), "tout ou rien");
+    let (from, to) = (handle(&board, "d"), middle(&board, "a"));
+    assert_eq!(drag(&mut board, from, to), Err(Refusal::Locked("a".into())));
+    // Une autre instance pilote le projet : plus rien ne bouge.
+    board.set_read_only(true);
+    assert!(!board.editing() && !board.can_edit());
+    let from = middle(&board, "d");
+    assert_eq!(drag(&mut board, from, (from.0 + 90., from.1)), Ok(None));
+    assert_eq!(board.reset_layout(), None);
+}
+
+/// Prêt, mais son fil est déjà lancé : le cœur refuserait la modification, elle n'est pas proposée.
+#[test]
+fn a_launched_node_is_not_edited() {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    planned.graph.status = GraphStatus::Paused;
+    planned.graph.nodes[0].state = NodeState::Ready;
+    planned.graph.nodes[3].state = NodeState::Ready;
+    planned.graph.nodes[3].launched = true;
+    let mut board = Board::new(planned);
+    board.set_editing(true);
+    assert!(board.node_editable("a") && !board.node_editable("d"));
+    assert_eq!(
+        board.remove(&["d".into()]),
+        Err(Refusal::Locked("d".into()))
+    );
+    // Une modification affichée aussitôt ne fait pas oublier qu'il est lancé.
+    assert!(board.remove(&["a".into()]).unwrap().is_some());
+    assert!(!board.node_editable("d"));
+}
+
+/// Tel que relu du cœur.
+fn copy(planned: &Planned) -> Planned {
+    Planned {
+        graph: planned.graph.clone(),
+        errors: planned.errors.clone(),
+        warnings: Vec::new(),
+    }
+}
+
+/// Graphe en cours, « a » démarré, avec une copie de « d » en attente.
+fn running_with_a_copy(root: &Path) -> (Board, Planned) {
+    let mut running = planned(root);
+    running.graph.status = GraphStatus::Running;
+    running.graph.nodes[0].state = NodeState::Running;
+    let mut board = Board::new(copy(&running));
+    board.resize((1600., 900.));
+    board.set_editing(true);
+    assert!(board.editing() && board.node_editable("d") && !board.node_editable("a"));
+    board.select(vec!["d".into()]);
+    assert!(board.duplicate("(copie)").is_some());
+    assert!(board.unapplied());
+    (board, running)
+}
+
+#[test]
+fn edits_of_a_running_graph_wait_and_survive_a_reload() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut board, mut server) = running_with_a_copy(base.path());
+    board.remove(&["c".into()]).unwrap();
+    // Le cœur avance : « b » démarre, « d » change ailleurs.
+    server.graph.nodes[1].state = NodeState::Running;
+    server.graph.nodes[3].task.title = "Ailleurs".into();
+    board.apply(copy(&server));
+    assert!(board.unapplied() && board.editing());
+    assert_eq!(board.node("n1").unwrap().title, "d (copie)");
+    assert!(board.node("c").is_none(), "toujours supprimé ici");
+    assert_eq!(board.node("d").unwrap().title, "Ailleurs");
+    assert_eq!(board.node("b").unwrap().state, NodeState::Running);
+    assert!(board.saved().iter().any(|n| n.task.id == "c"));
+    // Supprimé ici mais démarré depuis : il revient.
+    server.graph.nodes[2].state = NodeState::Running;
+    board.apply(server);
+    assert!(board.node("c").is_some());
+}
+
+#[test]
+fn discarding_returns_to_the_graph_of_the_core() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut board, _) = running_with_a_copy(base.path());
+    board.remove(&["c".into()]).unwrap();
+    board.discard();
+    assert!(!board.unapplied());
+    assert!(board.node("n1").is_none() && board.node("c").is_some());
+    assert_eq!(board.node("d").unwrap().x, None);
+}
+
+#[test]
+fn copies_never_cover_another_card() {
+    let mut board = board();
+    board.set_editing(true);
+    for _ in 0..3 {
+        board.select(vec!["a".into(), "d".into()]);
+        board.duplicate("(copie)");
+    }
+    assert_eq!(board.selected().len(), 2);
+    let cards = board.cards();
+    assert_eq!(cards.len(), 12);
+    for (i, a) in cards.iter().enumerate() {
+        for b in cards.iter().skip(i + 1) {
+            let apart =
+                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn hidden_thumbnails_are_not_clickable() {
+    let mut board = board();
+    board.set_media(vec![media("a")]);
+    let (x, y) = corner(&board, "a");
+    let (left, top) = Board::thumb_at(0);
+    let thumb = (x + left + 10., y + top + 10.);
+    let at = board.camera().unwrap().to_screen(thumb);
+    assert_eq!(board.hit(at), Hit::Thumb("a".into(), 0));
+    board.zoom(0.0001, (0., 0.));
+    assert!(board.camera().unwrap().zoom < MIN_THUMB_ZOOM);
+    let at = board.camera().unwrap().to_screen(thumb);
+    assert_eq!(board.hit(at), Hit::Card("a".into()));
+}
+
+#[test]
+fn a_reload_keeps_the_view_and_what_still_exists() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path();
+    let mut board = Board::new(planned(root));
+    board.resize((1600., 900.));
+    board.zoom(1.1, (10., 10.));
+    let camera = board.camera();
+    board.select(vec!["a".into(), "d".into()]);
+    let mut fresh = planned(root);
+    fresh.graph.nodes.retain(|n| n.id != "d");
+    fresh.errors = vec!["t9 : titre vide".into(), "« a » : consigne vide".into()];
+    board.apply(fresh);
+    assert_eq!(board.selected(), ["a"]);
+    assert_eq!(board.camera(), camera);
+    assert!(board.is_invalid("a") && !board.is_invalid("b"));
+}
+
+#[test]
+fn settings_and_names_only_change_when_different() {
+    let mut board = board();
+    assert!(!board.configure(|_| {}));
+    let parallelism = board.graph().config.parallelism;
+    assert!(board.configure(|config| config.parallelism = parallelism % 8 + 1));
+    assert!(!board.rename(" Essai ", "Un objectif"));
+    assert!(
+        !board.rename("  ", "Un objectif"),
+        "un titre vide est ignoré"
+    );
+    assert!(board.rename("Autre", "Un objectif"));
+    assert_eq!(board.graph().title, "Autre");
+}
+
+#[test]
+fn the_selected_cards_are_drawn_last_and_nodes_are_found_by_id() {
+    let mut board = board();
+    board.select(vec!["a".into(), "c".into()]);
+    let ids: Vec<String> = board.cards().iter().map(|c| c.id.clone()).collect();
+    let last = &ids[ids.len() - 2..];
+    assert!(last.contains(&"a".to_string()) && last.contains(&"c".to_string()));
+    assert_eq!(board.node("b").map(|n| n.id.as_str()), Some("b"));
+    assert!(board.node("absent").is_none());
+}

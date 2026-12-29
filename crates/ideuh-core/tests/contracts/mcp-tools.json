@@ -284,7 +284,7 @@
     },
     {
       "name": "graph_update_nodes",
-      "description": "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, un résumé du graphe (sans consignes ni sorties) et les problèmes du plan.",
+      "description": "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Permis en brouillon, en pause et pendant que le graphe tourne, sans le mettre en pause : un nœud ajouté démarre dès que ses dépendances sont intégrées. Sur un graphe qui tourne, une modification qui rendrait le plan invalide (cycle, dépendance inconnue…) est refusée en entier, rien n'est enregistré : donne ensemble les nœuds qui dépendent les uns des autres. Nœud pas encore démarré (pending, ready) : tout se modifie, et il se supprime. Nœud démarré : il ne se supprime pas (refusé), et seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, un résumé du graphe (sans consignes ni sorties) et les problèmes du plan.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -757,6 +757,36 @@
           "graphId",
           "nodeId",
           "action"
+        ]
+      }
+    },
+    {
+      "name": "node_pause_after",
+      "description": "Pose (`enabled: true`) ou retire (`false`) un point de pause à la fin d'un nœud, graphe en cours ou non : quand ce nœud se termine (intégré, ignoré, ou arrêté en attente d'une décision), le graphe se met en pause comme avec graph_pause, avant qu'aucun de ses dépendants ne démarre ; graph_run le reprend. Ne sert qu'une fois. Si le nœud se termine pendant une pause manuelle, graph_run pose aussitôt ce point de pause, avant tout démarrage. Sur un nœud déjà arrêté, il attend sa prochaine fin ; si le nœud escalade, son relais en hérite. Refusé sur un graphe terminé et sur un nœud déjà terminé (intégré, ignoré, ou relayé par une montée). Visible dans le résumé du graphe (`pauseAfter`).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "integer",
+            "description": "Identifiant du graphe."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "Identifiant du nœud."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "true : poser, false : retirer."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": [
+          "graphId",
+          "nodeId",
+          "enabled"
         ]
       }
     },

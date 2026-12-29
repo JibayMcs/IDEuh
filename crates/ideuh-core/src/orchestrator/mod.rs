@@ -23,7 +23,7 @@ pub mod store;
 pub mod takeover;
 
 pub use store::{NodeEdit, NodeWarning, Planned};
-pub(crate) use store::{create_graph, load_graph, save_graph};
+pub(crate) use store::{create_graph, load_graph, save_graph, save_held};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -566,6 +566,13 @@ impl NodeState {
     pub fn is_editable(self) -> bool {
         matches!(self, NodeState::Pending | NodeState::Ready)
     }
+
+    /// Compté comme fusionné dans l'avancement d'un graphe (liste des graphes et en-tête du
+    /// natif). Un nœud ignoré ne retient plus rien. La requête SQL de `list_graphs` suit la même
+    /// règle : la modifier ici impose de la modifier aussi là.
+    pub fn counts_as_merged(self) -> bool {
+        matches!(self, NodeState::Merged | NodeState::Skipped)
+    }
 }
 
 crate::sql_enum::sql_enum! {
@@ -582,8 +589,15 @@ crate::sql_enum::sql_enum! {
 }
 
 impl GraphStatus {
-    /// Le graphe se modifie (en entier en brouillon, ses nœuds pas encore démarrés en pause).
+    /// Le graphe se modifie : en entier en brouillon, ses nœuds pas encore démarrés quand il
+    /// tourne ou qu'il est en pause.
     pub fn is_editable(self) -> bool {
+        matches!(self, GraphStatus::Draft | GraphStatus::Running | GraphStatus::Paused)
+    }
+
+    /// Le plan peut avoir des problèmes à montrer. Un graphe qui tourne n'en a pas : le lancement
+    /// et chaque modification à chaud les refusent.
+    pub fn may_be_invalid(self) -> bool {
         matches!(self, GraphStatus::Draft | GraphStatus::Paused)
     }
 }
@@ -612,6 +626,11 @@ pub struct GraphNode {
     pub review: Option<crate::reviewer::Review>,
     /// Consigne de l'utilisateur, transmise à l'agent au prochain lancement du nœud.
     pub instruction: Option<String>,
+    /// Point de pause : le graphe se met en pause quand ce nœud se termine.
+    pub pause_after: bool,
+    /// L'ordonnanceur a lancé son fil : démarré, même si `state` est encore « prêt ». Rempli pour
+    /// l'interface ; toujours faux dans un graphe lu de la base seule.
+    pub launched: bool,
     /// Dernier changement d'état (secondes Unix) : chronos de l'interface.
     pub since: Option<i64>,
 }
@@ -774,6 +793,8 @@ pub(super) mod tests {
             y: None,
             review: None,
             instruction: None,
+            pause_after: false,
+            launched: false,
             since: None,
         };
         let config = GraphConfig {

@@ -23,7 +23,9 @@ import {
   removeNode,
 } from "../lib/graphEdit";
 import {
+  applyEdits,
   canEdit,
+  discardEdits,
   editingGraph,
   editNodes,
   nodeEditable,
@@ -43,6 +45,7 @@ import {
   selection,
   setSelection,
   setFocusedNode,
+  unapplied,
 } from "../lib/orchestrator";
 import { readOnly } from "../lib/lease";
 import { showView } from "../lib/layout";
@@ -177,10 +180,15 @@ export default function GraphView(props: { id: number }) {
   const draft = () => g().status === "draft";
   const node = () => g().nodes.find((n) => n.id === selected());
   const editing = () => !readOnly() && editingGraph() === props.id && canEdit(g().status);
+  /** « Terminer » applique ce qui attend ; refusé par le cœur, l'édition reste ouverte. */
+  const toggleEditing = async () => {
+    if (editing() && unapplied[props.id] && !(await applyEdits(props.id))) return;
+    setEditingGraph(editing() ? null : props.id);
+  };
   /** Nœud modifiable en édition : formulaire sur le côté, sinon panneau accroché au nœud. */
   const formNode = () => {
     const n = node();
-    return n && editing() && nodeEditable(g().status, n.state) ? n : undefined;
+    return n && editing() && nodeEditable(g().status, n) ? n : undefined;
   };
   const panelNode = () => (formNode() || isDetached(props.id) || docked() ? undefined : node());
   const expanded = () => sectionOpen("panel:expanded", false);
@@ -247,7 +255,7 @@ export default function GraphView(props: { id: number }) {
   /** Le nœud peut-il encore changer ? Sinon, le dire. */
   const changeable = (id: string) => {
     const n = g().nodes.find((x) => x.id === id);
-    if (n && nodeEditable(g().status, n.state)) return true;
+    if (n && nodeEditable(g().status, n)) return true;
     notify(t("orchestrator.form.lockedNode", { id }));
     return false;
   };
@@ -299,7 +307,7 @@ export default function GraphView(props: { id: number }) {
     if (ids.length === 1) return deleteNode(ids[0]);
     const editableIds = ids.filter((id) => {
       const n = g().nodes.find((x) => x.id === id);
-      return n && nodeEditable(g().status, n.state);
+      return n && nodeEditable(g().status, n);
     });
     if (!editableIds.length) return notify(t("orchestrator.form.lockedNode", { id: ids[0] }));
     const ok = await ask(t("orchestrator.form.deleteManyConfirm", { count: editableIds.length }), {
@@ -357,7 +365,7 @@ export default function GraphView(props: { id: number }) {
                   class="icon-btn graph-act"
                   classList={{ on: editing() }}
                   title={editing() ? t("orchestrator.editDone") : t("orchestrator.editHint")}
-                  onClick={() => setEditingGraph(editing() ? null : props.id)}
+                  onClick={() => void toggleEditing()}
                 >
                   {editing() ? <Check /> : <Pencil />}
                 </button>
@@ -511,6 +519,17 @@ export default function GraphView(props: { id: number }) {
               </For>
               <span class="spacer" />
               <span class="tree-dim graph-toolbar-hint">{t("orchestrator.editTips")}</span>
+            </div>
+          </Show>
+          {/* Graphe en cours : rien ne part avant « Appliquer ». */}
+          <Show when={unapplied[props.id]}>
+            <div class="banner graph-unapplied">
+              <span>{t("orchestrator.unapplied")}</span>
+              <span class="spacer" />
+              <button class="primary" disabled={readOnly()} onClick={() => void applyEdits(props.id)}>
+                {t("orchestrator.apply")}
+              </button>
+              <button onClick={() => void discardEdits(props.id)}>{t("orchestrator.discard")}</button>
             </div>
           </Show>
           <Show when={feedback() !== null && !readOnly()}>

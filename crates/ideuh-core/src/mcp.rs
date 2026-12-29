@@ -27,7 +27,7 @@ use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
 use crate::orchestrator::{
     GraphConfig, GraphNode, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs,
-    read_only_warning, save_graph, validate,
+    read_only_warning, save_held, validate,
 };
 use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
@@ -118,8 +118,13 @@ Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_g
 Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
-Un nœud se modifie tant qu'il n'a pas démarré (graphe en brouillon, ou en pause pour ses nœuds \
-en attente). Sur un nœud démarré mais arrêté (graphe en pause, nœud ni en cours (running, \
+Un nœud s'ajoute, se modifie et se supprime (graph_update_nodes) tant qu'il n'a pas démarré, que \
+le graphe soit en brouillon, en pause ou en cours : inutile de le mettre en pause pour cela. Sur un \
+graphe qui tourne, un nœud ajouté sans dépendance en attente part aussitôt (donne sa consigne \
+complète d'emblée), et une modification qui rendrait le plan invalide est refusée en entier. Pour \
+relire ou ajuster la suite après une étape, pose un point de pause sur son nœud (node_pause_after) : \
+le graphe se met en pause quand il se termine. Un nœud démarré ne se supprime plus. Sur un nœud \
+démarré mais arrêté (nœud ni en cours (running, \
 verifying, repairing, reviewing, queued, integrating), ni intégré (merged)), seuls `model`, \
 `effort` et `tier` changent, pour son prochain démarrage (retry ou reprise, session conservée) ; \
 le reste (goal, checks, paths, depends…) est ignoré et signalé dans `warnings`, et un paramètre \
@@ -287,7 +292,7 @@ fn tools() -> Value {
         ),
         tool(
             "graph_update_nodes",
-            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Nœud pas encore démarré : tout se modifie. Nœud démarré (graphe en pause) : seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, un résumé du graphe (sans consignes ni sorties) et les problèmes du plan.",
+            "Ajoute ou modifie des nœuds (par identifiant ; un nœud existant ne change que sur les champs donnés) et en supprime. Un paramètre ou une clé de nœud inconnu est refusé. Permis en brouillon, en pause et pendant que le graphe tourne, sans le mettre en pause : un nœud ajouté démarre dès que ses dépendances sont intégrées. Sur un graphe qui tourne, une modification qui rendrait le plan invalide (cycle, dépendance inconnue…) est refusée en entier, rien n'est enregistré : donne ensemble les nœuds qui dépendent les uns des autres. Nœud pas encore démarré (pending, ready) : tout se modifie, et il se supprime. Nœud démarré : il ne se supprime pas (refusé), et seuls model, effort et tier changent, tant qu'il est arrêté (ni en cours : running, verifying, repairing, reviewing, queued, integrating ; ni merged), et servent à son prochain démarrage (retry, reprise) avec sa session. Nœud relayé (escalated) : rien ne change, son relais (identifiant dans `warnings`) reprend la tâche. Tout ce qui est ignoré est listé dans `warnings` (nœud, champs, raison) : rien n'est appliqué en silence. Renvoie `warnings`, un résumé du graphe (sans consignes ni sorties) et les problèmes du plan.",
             json!({
                 "graphId": graph_id,
                 "upsert": { "type": "array", "items": node_schema() },
@@ -368,6 +373,16 @@ fn tools() -> Value {
                 "action": { "type": "string", "enum": ["stop", "retry", "reset", "done", "skip", "reject", "cancel_climb"] },
             }),
             &["graphId", "nodeId", "action"],
+        ),
+        tool(
+            "node_pause_after",
+            "Pose (`enabled: true`) ou retire (`false`) un point de pause à la fin d'un nœud, graphe en cours ou non : quand ce nœud se termine (intégré, ignoré, ou arrêté en attente d'une décision), le graphe se met en pause comme avec graph_pause, avant qu'aucun de ses dépendants ne démarre ; graph_run le reprend. Ne sert qu'une fois. Si le nœud se termine pendant une pause manuelle, graph_run pose aussitôt ce point de pause, avant tout démarrage. Sur un nœud déjà arrêté, il attend sa prochaine fin ; si le nœud escalade, son relais en hérite. Refusé sur un graphe terminé et sur un nœud déjà terminé (intégré, ignoré, ou relayé par une montée). Visible dans le résumé du graphe (`pauseAfter`).",
+            json!({
+                "graphId": graph_id,
+                "nodeId": node_id,
+                "enabled": { "type": "boolean", "description": "true : poser, false : retirer." },
+            }),
+            &["graphId", "nodeId", "enabled"],
         ),
         tool(
             "graph_cancel",
@@ -780,7 +795,7 @@ pub fn answer(core: &Core, call: Call, mut stream: UnixStream) {
 
 /// Outils qui pilotent l'orchestrateur ou écrivent sa configuration (gates, worktrees) : refusés
 /// quand une autre instance tient le bail.
-const ORCHESTRATION_TOOLS: [&str; 14] = [
+const ORCHESTRATION_TOOLS: [&str; 15] = [
     "project_config_set",
     "graph_create",
     "graph_update",
@@ -792,6 +807,7 @@ const ORCHESTRATION_TOOLS: [&str; 14] = [
     "node_fix",
     "node_instruct",
     "node_action",
+    "node_pause_after",
     "run_abandon",
     "run_merge",
     "disk_cleanup",
@@ -938,6 +954,19 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
                     "Nœud : done. Travail commité et mis dans la file d'intégration du run : le nœud est « integrating », puis « merged » une fois fusionné (ou « blocked » en cas de conflit), même graphe en pause.".to_string()
                 }
                 _ => format!("Nœud : {}.", action.as_str()),
+            }))
+        }
+        "node_pause_after" => {
+            let (id, node) = (graph()?, node()?);
+            let enabled = a["enabled"]
+                .as_bool()
+                .ok_or_else(|| Error::msg("enabled manquant (true ou false)"))?;
+            crate::scheduler::pause_point::set(root, id, &node, enabled)?;
+            crate::scheduler::pause_point::emit(core, root, id, &node, enabled);
+            Ok(json!(if enabled {
+                format!("Point de pause posé : le graphe se mettra en pause à la fin de « {node} ».")
+            } else {
+                format!("Point de pause retiré de « {node} ».")
             }))
         }
         "graph_cancel" => {
@@ -1231,11 +1260,11 @@ impl Detail {
 /// Graphe lisible par Claude : champs vides omis, selon `detail` (résumé par défaut).
 fn view(root: &Path, id: i64, detail: &Detail) -> Result<Value> {
     crate::scheduler::recover(root)?;
-    let graph = load_graph(&open_db(root)?, id)?;
+    let graph = store::load_live(root, id)?;
     if let Some(missing) = detail.nodes.iter().find(|n| !graph.nodes.iter().any(|g| g.id == **n)) {
         return Err(Error::msg(format!("nœud inconnu : {missing}")));
     }
-    let errors = if graph.status.is_editable() {
+    let errors = if graph.status.may_be_invalid() {
         validate(&store::plan_of(&graph), root, &crate::repos::ids(root))
     } else {
         vec![]
@@ -1284,6 +1313,7 @@ fn node_summary(n: &GraphNode, reviews: bool) -> Value {
         "effort": n.effort,
         "tier": n.tier,
         "executor": n.executor,
+        "pauseAfter": n.pause_after.then_some(true),
         "review": review,
     }))
 }
@@ -1487,18 +1517,19 @@ fn new_graph(root: &Path, a: &Value) -> Result<i64> {
 /// Ajouts, modifications partielles et suppressions de nœuds, enregistrés comme depuis
 /// l'éditeur (mêmes règles : seuls les nœuds pas encore démarrés changent).
 fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Result<Vec<String>> {
+    let _lease = crate::lease::ensure(root)?;
+    // Lecture et enregistrement d'un seul tenant : rien ne démarre ni ne change entre les deux.
+    crate::scheduler::with_plan(root, id, || update_nodes_held(root, id, upsert, remove))
+}
+
+/// [`update_nodes`], plan tenu par l'appelant.
+fn update_nodes_held(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Result<Vec<String>> {
     let graph = load_graph(&open_db(root)?, id)?;
     let mut edits: Vec<NodeEdit> = graph
         .nodes
         .iter()
         .filter(|n| !remove.contains(&n.id))
-        .map(|n| NodeEdit {
-            task: n.task.clone(),
-            model: n.model.clone(),
-            executor: n.executor,
-            x: n.x,
-            y: n.y,
-        })
+        .map(NodeEdit::of)
         .collect();
     if !remove.is_empty() {
         for e in &mut edits {
@@ -1554,7 +1585,7 @@ fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Re
             }),
         }
     }
-    let saved = save_graph(root, id, &edits)?;
+    let saved = save_held(root, id, &edits)?;
     Ok(saved.warnings.iter().map(NodeWarning::message).collect())
 }
 
@@ -1564,7 +1595,7 @@ fn update(root: &Path, id: i64, a: &Value) -> Result<Vec<String>> {
     let graph = load_graph(&open_db(root)?, id)?;
     if a["title"].is_string() || a["objective"].is_string() {
         if !graph.status.is_editable() {
-            return Err(Error::msg("titre et objectif ne changent qu'en brouillon ou en pause"));
+            return Err(Error::msg("titre et objectif d'un graphe terminé ne changent plus"));
         }
         store::rename_graph(
             root,
@@ -1942,7 +1973,7 @@ mod tests {
     fn tools_are_well_formed() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert_eq!(t["inputSchema"]["type"], "object");
@@ -2386,6 +2417,34 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Graphe en cours : ajout et suppression permis, plan invalide refusé en entier ; le point
+    /// de pause se pose, se voit dans le résumé et se retire.
+    #[test]
+    fn running_graph_takes_new_nodes_and_a_pause_point() {
+        let (root, id) = paused_with_node("running");
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graphs SET status = 'running' WHERE id = ?1", [id])
+            .unwrap();
+        let new =
+            |deps: &[&str]| json!({ "id": "n", "title": "Suite", "goal": "g", "kind": "notify", "depends": deps });
+        let err = update_nodes(&root, id, &[new(&["zz"])], &[]).unwrap_err().to_string();
+        assert!(err.contains("le graphe tourne"), "{err}");
+        update_nodes(&root, id, &[new(&["t1"])], &[]).unwrap();
+        assert!(update_nodes(&root, id, &[], &["t1".into()]).is_err());
+
+        crate::scheduler::pause_point::set(&root, id, "t1", true).unwrap();
+        let summary = |i: usize| node_summary(&load_graph(&db, id).unwrap().nodes[i], false);
+        assert_eq!(summary(0)["pauseAfter"], json!(true));
+        assert!(summary(1)["pauseAfter"].is_null());
+        crate::scheduler::pause_point::set(&root, id, "t1", false).unwrap();
+        assert!(summary(0)["pauseAfter"].is_null());
+
+        update_nodes(&root, id, &[], &["n".into()]).unwrap();
+        assert_eq!(load_graph(&db, id).unwrap().nodes.len(), 1);
+        drop(db);
         crate::test_util::remove_dir(root);
     }
 

@@ -1,0 +1,606 @@
+//! Un graphe de tâches ouvert dans l'éditeur : son en-tête (titre, objectif, réglages, actions) et
+//! son canevas.
+//!
+//! [`state::Board`] porte l'état et les gestes, sans affichage. Cette vue le lit et l'enregistre
+//! par le cœur, hors du fil principal, et le tient à jour des événements du projet. Les onglets
+//! sont dans [`tabs`].
+
+mod canvas;
+mod header;
+mod media;
+mod paint;
+pub mod state;
+#[cfg(test)]
+pub(super) mod state_tests;
+mod sync;
+pub mod tabs;
+#[cfg(test)]
+mod view_tests;
+
+use std::collections::HashMap;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable,
+    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
+};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::notification::Notification;
+use gpui_component::spinner::Spinner;
+use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use ideuh_core::assistants::{self, AssistantInfo};
+use ideuh_core::core::{Core, CoreEvent, ProjectEvent};
+use ideuh_core::graph_model::edit::LinkRefusal;
+use ideuh_core::graph_model::layout::{MERGE, OBJECTIVE};
+use ideuh_core::integration::MergeStep;
+use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState};
+use ideuh_core::platform::Slash;
+
+pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
+use self::paint::CardText;
+pub use self::paint::{Tone, kind_icon, tone, tone_color};
+use self::state::{Board, Change, Refusal};
+use self::sync::Sync;
+pub(super) use self::sync::flatten;
+use super::i18n::{t, t_with};
+use super::node::{NodeData, NodePanel};
+use crate::app::{Status, Workspace};
+
+pub struct GraphView {
+    workspace: Entity<Workspace>,
+    id: i64,
+    /// `None` tant que le graphe n'est pas lu.
+    board: Option<Board>,
+    /// Lecture en échec.
+    error: Option<SharedString>,
+    texts: HashMap<String, CardText>,
+    /// Dernière activité annoncée par l'agent de chaque nœud.
+    activity: HashMap<String, SharedString>,
+    thumbs: media::Thumbs,
+    sync: Sync,
+    title: Entity<InputState>,
+    objective: Entity<TextareaState>,
+    /// Titre et objectif lus du cœur, à recopier dans leurs champs.
+    names_stale: bool,
+    /// L'objectif est affiché en entier.
+    unfolded: bool,
+    assistants: Vec<AssistantInfo>,
+    /// Dépôt donné aux nouveaux nœuds.
+    repo: String,
+    window: AnyWindowHandle,
+    /// Place du canevas dans la fenêtre, au dernier dessin.
+    area: Bounds<Pixels>,
+    /// Pointeur montré au-dessus du canevas.
+    hovered: Option<CursorStyle>,
+    focus: FocusHandle,
+    /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
+    panel: Option<Entity<NodePanel>>,
+    /// Sessions reprises en main, par nœud : « Rendre la main » les ferme.
+    taken: HashMap<String, String>,
+    _subscriptions: [Subscription; 5],
+}
+
+impl GraphView {
+    pub fn new(
+        workspace: Entity<Workspace>,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let title = cx.new(|cx| InputState::new(window, cx));
+        let objective =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder(t("orchestrator.placeholder")));
+        let subscriptions = [
+            cx.observe(&workspace, |this, _, cx| this.follow_lease(cx)),
+            // Seulement les événements de ce projet : la portée est déjà respectée.
+            cx.subscribe(&workspace, |this, _, event: &CoreEvent, cx| {
+                if let CoreEvent::Project { event, .. } = event {
+                    this.received(event, cx);
+                }
+            }),
+            cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_names(cx);
+                }
+            }),
+            cx.subscribe(&objective, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Blur) {
+                    this.commit_names(cx);
+                }
+            }),
+            cx.on_release(|this, cx| this.thumbs.clear(cx)),
+        ];
+        let assistants = assistants::list(workspace.read(cx).core());
+        let mut this = Self {
+            workspace,
+            id,
+            board: None,
+            error: None,
+            texts: HashMap::new(),
+            activity: HashMap::new(),
+            thumbs: media::Thumbs::default(),
+            sync: Sync::default(),
+            title,
+            objective,
+            names_stale: false,
+            unfolded: false,
+            assistants,
+            repo: String::new(),
+            window: window.window_handle(),
+            area: Bounds::default(),
+            hovered: None,
+            focus: cx.focus_handle(),
+            panel: None,
+            taken: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        this.reload(cx);
+        this.reload_media(cx);
+        this.find_repo(cx);
+        this
+    }
+
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// État du graphe ; `None` tant qu'il n'est pas lu.
+    pub fn board(&self) -> Option<&Board> {
+        self.board.as_ref()
+    }
+
+    /// Cœur et racine du projet ; `None` tant qu'il n'est pas prêt.
+    fn project(&self, cx: &App) -> Option<(Core, String)> {
+        let workspace = self.workspace.read(cx);
+        let ready = *workspace.status() == Status::Ready;
+        let root = workspace.root().filter(|_| ready)?.slash();
+        Some((workspace.core().clone(), root))
+    }
+
+    fn received(&mut self, event: &ProjectEvent, cx: &mut Context<Self>) {
+        match event {
+            ProjectEvent::GraphChanged { graph_id } if *graph_id == self.id => {
+                self.schedule_reload(cx);
+            }
+            // Run fusionné ou abandonné : ce qu'il reste à relire a changé.
+            ProjectEvent::RunMerge(MergeStep::Merged { .. } | MergeStep::Conflicts { .. })
+            | ProjectEvent::TasksQueue => self.schedule_reload(cx),
+            ProjectEvent::GraphTakenBack {
+                graph_id, node_id, ..
+            } if *graph_id == self.id => {
+                self.taken.remove(node_id);
+                self.schedule_reload(cx);
+            }
+            ProjectEvent::GraphMedia { graph_id } if *graph_id == self.id => {
+                self.schedule_media(cx);
+            }
+            // Point de pause posé ou retiré à la fin d'un nœud : la relecture rapporte le nouvel état.
+            ProjectEvent::GraphPauseAfter { graph_id, .. } if *graph_id == self.id => {
+                self.schedule_reload(cx);
+            }
+            ProjectEvent::GraphActivity {
+                graph_id,
+                node_id,
+                text,
+            } if *graph_id == self.id => {
+                let text = one_line(text);
+                if self.activity.get(node_id) != Some(&text) {
+                    self.activity.insert(node_id.clone(), text);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Une autre instance pilote le projet, ou l'a rendu.
+    fn follow_lease(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.workspace.read(cx).driven_elsewhere().is_some();
+        if let Some(board) = &mut self.board
+            && board.read_only() != read_only
+        {
+            board.set_read_only(read_only);
+            cx.notify();
+        }
+        // Projet ouvert après cette vue.
+        if self.board.is_none() && self.error.is_none() {
+            self.reload(cx);
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::ui) fn select(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if let Some(board) = &mut self.board {
+            board.select(ids);
+            cx.notify();
+        }
+    }
+
+    /// Une modification des réglages, comme depuis l'en-tête.
+    #[cfg(all(test, unix))]
+    fn configure_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(board) = &mut self.board else {
+            return false;
+        };
+        let changed = board.configure(|config| config.parallelism = config.parallelism % 8 + 1);
+        self.sync.configure();
+        self.schedule_save(cx);
+        changed
+    }
+
+    /// Panneau du nœud sélectionné.
+    pub fn panel(&self) -> Option<&Entity<NodePanel>> {
+        self.panel.as_ref()
+    }
+
+    /// Ce que le panneau montre d'un nœud ; `None` s'il n'existe plus.
+    pub(in crate::ui) fn node_data(&self, id: &str) -> Option<NodeData> {
+        let board = self.board.as_ref()?;
+        let graph = board.graph();
+        let node = board.node(id)?.clone();
+        Some(NodeData {
+            status: graph.status,
+            config: graph.config.clone(),
+            dismissed: graph.dismissed.clone(),
+            read_only: board.read_only(),
+            run_open: board.open_landings().any(|l| l.repo == node.repo),
+            activity: self.activity.get(id).cloned(),
+            taken: self.taken.get(id).cloned(),
+            node,
+        })
+    }
+
+    pub(in crate::ui) fn taken_over(
+        &mut self,
+        node: String,
+        session: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match session {
+            Some(session) => self.taken.insert(node, session),
+            None => self.taken.remove(&node),
+        };
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn deselect(&mut self, cx: &mut Context<Self>) {
+        if let Some(board) = &mut self.board {
+            board.select(Vec::new());
+            cx.notify();
+        }
+    }
+
+    /// Ouvre, change ou retire le panneau selon la sélection. Pas pendant un geste : le canevas
+    /// changerait de taille sous le pointeur.
+    fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = &self.board else { return };
+        if board.gesture().is_some() {
+            return;
+        }
+        let selected = board.selected_nodes();
+        let wanted = match &selected[..] {
+            [id] => board.node(id).map(|node| (id.clone(), node.kind)),
+            _ => None,
+        };
+        let shown = self.panel.as_ref().map(|panel| panel.read(cx).node_id());
+        if shown == wanted.as_ref().map(|(id, _)| id.as_str()) {
+            return;
+        }
+        let (workspace, graph, view) = (self.workspace.clone(), self.id, cx.entity());
+        self.panel = wanted.map(|(id, kind)| {
+            cx.new(|cx| NodePanel::new(workspace, &view, graph, id, kind, window, cx))
+        });
+    }
+
+    /// Prépare les textes des cartes après un changement du graphe.
+    fn rewrite(&mut self) {
+        let Some(board) = &self.board else { return };
+        let graph = board.graph();
+        self.texts = graph
+            .nodes
+            .iter()
+            .map(|node| (node.id.clone(), self.card_text(node, board)))
+            .collect();
+        let end = |id: &str, title: SharedString, detail: SharedString| {
+            let state = paint::end_label(id).map(t).unwrap_or_default();
+            let text = CardText {
+                state,
+                title,
+                detail,
+                ..Default::default()
+            };
+            (id.to_string(), text)
+        };
+        let objective = end(
+            OBJECTIVE,
+            one_line(&graph.title),
+            one_line(&graph.objective),
+        );
+        let landed = graph.landings.last();
+        let target = landed.map(|landing| landing.target.clone());
+        let title = target.unwrap_or_default().into();
+        let merge = end(MERGE, title, t("orchestrator.mergeHint"));
+        self.texts.extend([objective, merge]);
+        // L'activité d'un nœud arrêté n'est plus d'actualité.
+        let active = |id: &String| board.node(id).is_some_and(|n| n.state.is_active());
+        self.activity.retain(|id, _| active(id));
+    }
+
+    fn card_text(&self, node: &GraphNode, board: &Board) -> CardText {
+        let config = &board.graph().config;
+        let model = match node.kind {
+            NodeKind::Agent | NodeKind::Review | NodeKind::Explore => {
+                node.agent_model(config).unwrap_or_else(|| {
+                    let executor = node.executor_in(config);
+                    executor.assistant().name().to_string()
+                })
+            }
+            _ => String::new(),
+        };
+        let text = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+        let detail = text(&node.message)
+            .or_else(|| text(&node.command))
+            .unwrap_or_else(|| node.goal.clone());
+        let mut foot = format!(
+            "{} · {}",
+            node.id,
+            t(&format!("orchestrator.kind.{}", kind_key(node.kind)))
+        );
+        if node.attempts > 1 {
+            let attempts = t("orchestrator.card.attempts");
+            foot = format!("{foot} · {attempts} {}", node.attempts);
+        }
+        CardText {
+            state: state_label(node.state),
+            model: one_line(&model),
+            title: one_line(&node.title),
+            detail: one_line(&detail),
+            foot: one_line(&foot),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Édition
+    // -----------------------------------------------------------------------
+
+    /// Applique une modification du graphe, l'enregistre, ou explique son refus.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Board) -> Result<Option<Change>, Refusal>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(board) = &mut self.board else { return };
+        match change(board) {
+            Ok(None) => {}
+            Ok(Some(change)) => {
+                let running = board.graph().status == GraphStatus::Running;
+                if running && change == Change::Structure {
+                    self.sync.hold();
+                } else {
+                    self.sync.record(change);
+                    self.schedule_save(cx);
+                }
+                self.rewrite();
+            }
+            Err(refusal) => {
+                let note = Notification::warning(refusal_text(&refusal));
+                self.show(note, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
+        self.commit_names(cx);
+        if let Some(board) = &mut self.board {
+            // « Terminer » applique d'abord ce qui attend ; refusé, l'édition reste ouverte.
+            if !editing && board.editing() && board.unapplied() {
+                self.sync.close_after_apply();
+                self.apply_edits(cx);
+                return;
+            }
+            board.set_editing(editing);
+        }
+        self.names_stale = true;
+        cx.notify();
+    }
+
+    /// « Appliquer » : enregistre d'un coup les modifications d'un graphe en cours.
+    pub fn apply_edits(&mut self, cx: &mut Context<Self>) {
+        let ready = |board: &Board| board.unapplied() && !board.read_only();
+        if self.board.as_ref().is_some_and(ready) {
+            self.sync.apply();
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    /// « Abandonner » : revient au graphe du cœur.
+    pub fn discard_edits(&mut self, cx: &mut Context<Self>) {
+        let Some(board) = &mut self.board else { return };
+        board.discard();
+        self.sync.hold();
+        self.rewrite();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// L'onglet se ferme : ce qui attend est enregistré tout de suite. Faux si des modifications
+    /// restent non enregistrées (projet pas prêt) : la vue va être détruite avec elles.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
+        self.commit_names(cx);
+        self.save(cx);
+        // Une écriture en cours garde la vue, et reprend le reste à sa fin.
+        self.sync.writing() || !self.sync.unsaved()
+    }
+
+    fn add(&mut self, kind: NodeKind, cx: &mut Context<Self>) {
+        let title = t(&format!("orchestrator.newNode.{}", kind_key(kind)));
+        let repo = self.repo.clone();
+        self.change(|board| Ok(board.add(kind, &title, &repo)), cx);
+    }
+
+    fn duplicate(&mut self, cx: &mut Context<Self>) {
+        let suffix = t("orchestrator.form.copySuffix");
+        self.change(|board| Ok(board.duplicate(&suffix)), cx);
+    }
+
+    /// Suppr : le lien sélectionné tout de suite, les nœuds après confirmation.
+    fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.board.as_ref().filter(|board| board.editing()) else {
+            return;
+        };
+        if board.selected_link().is_some() {
+            self.change(Board::unlink, cx);
+            return;
+        }
+        let ids = board.selected_nodes();
+        if ids.is_empty() {
+            return;
+        }
+        // Refusé avant de demander, pas après.
+        if board.editable(&ids).is_err() {
+            self.change(|board| board.remove(&ids), cx);
+            return;
+        }
+        let question = match &ids[..] {
+            [id] => {
+                let title = board.node(id).map(|n| n.title.clone()).unwrap_or_default();
+                t_with("orchestrator.form.deleteConfirm", &[("title", &title)])
+            }
+            _ => {
+                let count = ids.len().to_string();
+                t_with("orchestrator.form.deleteManyConfirm", &[("count", &count)])
+            }
+        };
+        let accept = t("common.actions.delete");
+        super::tasks::confirm(question, accept, cx.weak_entity(), window, cx, {
+            move |this: &mut Self, _, cx| {
+                let ids = ids.clone();
+                this.change(|board| board.remove(&ids), cx);
+            }
+        });
+    }
+
+    /// Reprend le titre et l'objectif des champs.
+    fn commit_names(&mut self, cx: &mut Context<Self>) {
+        let Some(board) = self.board.as_mut().filter(|board| board.editing()) else {
+            return;
+        };
+        let title = self.title.read(cx).value();
+        let objective = self.objective.read(cx).value();
+        if board.rename(&title, &objective) {
+            self.sync.rename();
+            self.rewrite();
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Recopie le titre et l'objectif dans leurs champs, sauf pendant qu'on y écrit.
+    fn fill_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.board.as_ref().filter(|_| self.names_stale) else {
+            return;
+        };
+        let title: SharedString = board.graph().title.clone().into();
+        let objective: SharedString = board.graph().objective.clone().into();
+        if !self.title.focus_handle(cx).is_focused(window) {
+            self.title
+                .update(cx, |input, cx| input.set_value(title, window, cx));
+        }
+        if !self.objective.focus_handle(cx).is_focused(window) {
+            self.objective
+                .update(cx, |input, cx| input.set_value(objective, window, cx));
+        }
+        self.names_stale = false;
+    }
+
+    /// Notification dans la fenêtre du projet, d'où que vienne l'appel.
+    fn show(&self, note: Notification, cx: &mut Context<Self>) {
+        let window = self.window;
+        cx.defer(move |cx| {
+            // Fenêtre déjà fermée : plus personne à prévenir.
+            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
+        });
+    }
+}
+
+/// Une ligne, sans retour ni blancs répétés.
+fn one_line(text: &str) -> SharedString {
+    // Seul le début se voit sur une carte.
+    let start: String = text.chars().take(400).collect();
+    start
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .into()
+}
+
+pub fn state_label(state: NodeState) -> SharedString {
+    t(&format!("orchestrator.state.{}", state.as_str()))
+}
+
+/// Nom d'un type de nœud dans les clés de traduction.
+pub(super) fn kind_key(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Agent => "agent",
+        NodeKind::Shell => "shell",
+        NodeKind::Human => "human",
+        NodeKind::Approval => "approval",
+        NodeKind::Check => "check",
+        NodeKind::Test => "test",
+        NodeKind::Review => "review",
+        NodeKind::Explore => "explore",
+        NodeKind::Notify => "notify",
+    }
+}
+
+fn refusal_text(refusal: &Refusal) -> SharedString {
+    match refusal {
+        Refusal::Locked(id) => t_with("orchestrator.form.lockedNode", &[("id", id)]),
+        Refusal::Link { reason, from, to } => {
+            let values = [("from", from.as_str()), ("to", to.as_str())];
+            match reason {
+                LinkRefusal::SelfLink => t("orchestrator.form.refusal.self"),
+                LinkRefusal::Exists => t_with("orchestrator.form.refusal.exists", &values),
+                LinkRefusal::Cycle => t_with("orchestrator.form.refusal.cycle", &values),
+            }
+        }
+    }
+}
+
+impl Focusable for GraphView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for GraphView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fill_names(window, cx);
+        let body = v_flex().size_full().text_sm();
+        if self.board.is_none() {
+            let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+            return body
+                .items_center()
+                .justify_center()
+                .child(match &self.error {
+                    Some(error) => div().p_4().text_color(danger).child(error.clone()),
+                    None => h_flex()
+                        .gap_2()
+                        .text_color(muted)
+                        .child(Spinner::new().small())
+                        .child(t("editor.loading")),
+                });
+        }
+        self.follow_selection(window, cx);
+        body.children(self.header(cx)).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(div().flex_1().min_w_0().child(self.canvas(cx)))
+                .when_some(self.panel.clone(), |row, panel| row.child(panel)),
+        )
+    }
+}
