@@ -1,7 +1,7 @@
 # Licences des dépendances
 
 Liste générée à partir de `native/Cargo.lock` : `cargo metadata --locked`, champ `license` de
-chaque `Cargo.toml`, à la date du 29/12/2026. Le projet lui-même est sous MIT. Les 899 dépendances
+chaque `Cargo.toml`, à la date du 29/12/2026. Le projet lui-même est sous MIT. Les 900 dépendances
 (hors `ideuh-native` et `ideuh-core`) sont toutes issues de crates.io et déclarent une licence.
 
 ## Icônes
@@ -47,7 +47,7 @@ accompagnent toute redistribution.
 | Licence déclarée                                                                                                                      | Paquets |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ------: |
 | `MIT OR Apache-2.0`                                                                                                                   |     383 |
-| `MIT`                                                                                                                                 |     222 |
+| `MIT`                                                                                                                                 |     223 |
 | `Apache-2.0 OR MIT`                                                                                                                   |      67 |
 | `Apache-2.0`                                                                                                                          |      40 |
 | `MIT/Apache-2.0`                                                                                                                      |      39 |
@@ -588,6 +588,7 @@ accompagnent toute redistribution.
 | profiling-procmacros             | 1.0.18                        | `MIT OR Apache-2.0`                                                                                                                   |
 | proptest                         | 1.12.0                        | `MIT OR Apache-2.0`                                                                                                                   |
 | proptest-macro                   | 0.6.0                         | `MIT OR Apache-2.0`                                                                                                                   |
+| pulldown-cmark                   | 0.13.6                        | `MIT`                                                                                                                                 |
 | pxfm                             | 0.2.5                         | `BSD-3-Clause OR Apache-2.0`                                                                                                          |
 | qoi                              | 0.4.1                         | `MIT/Apache-2.0`                                                                                                                      |
 | quick-error                      | 1.2.3                         | `MIT/Apache-2.0`                                                                                                                      |

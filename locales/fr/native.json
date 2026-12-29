@@ -247,5 +247,10 @@
     "format": "Formater le document",
     "noFormatter": "Aucun serveur de langage prêt ne sait formater ce fichier.",
     "stale": "Le texte a changé entre-temps : rien n'a été modifié."
+  },
+  "markdown": {
+    "source": "Markdown : source",
+    "split": "Markdown : source et aperçu côte à côte",
+    "preview": "Markdown : aperçu seul"
   }
 }
