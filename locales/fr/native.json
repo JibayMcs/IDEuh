@@ -373,5 +373,25 @@
     "runMerged": "fusionné",
     "runAbandoned": "abandonné",
     "toFix": "à corriger"
+  },
+  "frame": {
+    "shift": "Maj",
+    "commands": "Commandes",
+    "toggleTheme": "Basculer entre thème clair et sombre",
+    "home": "Afficher l'accueil",
+    "help": "Aide : raccourcis et commandes",
+    "foldLeft": "Replier le volet gauche",
+    "foldRight": "Replier le volet droit",
+    "foldBottom": "Replier le volet du bas",
+    "unfoldBottom": "Déplier le volet du bas",
+    "zoomIn": "Agrandir la vue",
+    "zoomOut": "Remettre la vue à sa place",
+    "decision": "{name} : attend une décision",
+    "helpIntro": "Toutes les commandes sont aussi dans la palette. Les raccourcis se changent dans les Préférences.",
+    "helpPalette": "Ouvrir la palette",
+    "helpKeys": "Préférences",
+    "tabState": "{name} : {state}",
+    "bypassOn": "Bypass actif",
+    "bypassOff": "Bypass désactivé"
   }
 }

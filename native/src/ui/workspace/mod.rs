@@ -5,6 +5,8 @@
 //! tailles, volets repliés et contenu survivent au changement d'onglet.
 
 pub mod arrangement;
+mod chrome;
+mod identity;
 pub mod layout;
 mod panels;
 mod recents;

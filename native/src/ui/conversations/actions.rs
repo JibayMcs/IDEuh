@@ -20,6 +20,7 @@ use ideuh_core::platform::Slash;
 
 use super::ConversationsView;
 use super::relaunch::Launched;
+use crate::app;
 use crate::app::terminals::{TerminalCommand, TerminalRequest};
 use crate::ui::i18n::{t, t_count, t_with};
 
@@ -35,7 +36,8 @@ impl ConversationsView {
         Some((workspace.core().clone(), root))
     }
 
-    /// Nouvelle conversation, avec l'assistant des réglages si `engine` est absent.
+    /// Nouvelle conversation, avec l'assistant des réglages si `engine` est absent. Celui qu'on
+    /// choisit y est retenu : ce sera celui de la prochaine.
     pub fn create(
         &mut self,
         engine: Option<AssistantId>,
@@ -47,9 +49,19 @@ impl ConversationsView {
         };
         let work =
             executor::spawn(async move { conversations::create(&core, &root, None, engine).await });
-        self.run(work, window, cx, |this, id, window, cx| {
+        self.run(work, window, cx, move |this, id, window, cx| {
+            if let Some(engine) = engine {
+                this.prefer(engine, cx);
+            }
             this.open(id, window, cx)
         });
+    }
+
+    fn prefer(&self, engine: AssistantId, cx: &Context<Self>) {
+        let state = app::state(cx).read(cx);
+        if state.core().settings.get().assistants.conversations != engine {
+            state.update_settings(move |s| s.assistants.conversations = engine);
+        }
     }
 
     /// Montre le terminal de la conversation ; fermée, elle est reprise dans un nouveau.

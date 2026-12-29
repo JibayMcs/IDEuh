@@ -25,59 +25,61 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 
 ## Organisation
 
-| Chemin                  | Rôle                                                                      |
-| ----------------------- | ------------------------------------------------------------------------- |
-| `src/main.rs`           | modes sans fenêtre, puis `app::run`                                       |
-| `src/app/mod.rs`        | démarrage, services du cœur, arrêt                                        |
-| `src/app/instance.rs`   | instance unique                                                           |
-| `src/app/host.rs`       | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
-| `src/app/closing.rs`    | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
-| `src/app/state.rs`      | `AppState` et `Workspace` : onglets, projets, distribution des événements |
-| `src/app/commands/`     | registre des commandes, raccourcis, recherche floue                       |
-| `src/app/layout.rs`     | disposition des panneaux : lecture au démarrage, écriture différée        |
-| `src/app/saver.rs`      | `Saver` : écritures hors du fil principal, la plus récente en dernier     |
-| `src/app/alerts/`       | alerte de quota proche, son des alertes                                   |
-| `src/app/terminals.rs`  | demandes adressées au volet terminal (`TerminalRequest`)                  |
-| `src/app/asks.rs`       | questions du cœur en attente (confirmations MCP)                          |
-| `src/app/home.rs`       | `Home` : projets récents, poids disque, nettoyage                         |
-| `src/app/tests.rs`      | tests de l'application sans affichage                                     |
-| `src/ui/mod.rs`         | initialisation des vues, ouverture de la fenêtre principale               |
-| `src/ui/main_window.rs` | barre des onglets et contenu de l'onglet actif                            |
-| `src/ui/close/`         | boîte de la fermeture refusée                                             |
-| `src/ui/tabs/`          | barre des onglets de projet                                               |
-| `src/ui/titlebar.rs`    | à droite des onglets : bypass, zones, menu Affichage                      |
-| `src/ui/web.rs`         | ouvrir une URL dans le navigateur du système                              |
-| `src/ui/home/`          | accueil : cartes, graphique des poids, confirmation du nettoyage          |
-| `src/ui/workspace/`     | projet d'un onglet, son dock et sa disposition (`arrangement`, `layout`)  |
-| `src/ui/commands.rs`    | actions et routage des raccourcis                                         |
-| `src/ui/palette/`       | palette, recherche de fichier et de symbole, plan du fichier              |
-| `src/ui/search/`        | recherche et remplacement dans les fichiers                               |
-| `src/ui/symbols/`       | état de l'index, icônes par genre, filtre du plan du fichier              |
-| `src/ui/refactor/`      | aperçu, application et annulation des refactorisations ; renommage        |
-| `src/ui/explorer/`      | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/git/`           | état Git ; `changes/`, `diff/`, `history/`, `rebase/`… : ses vues         |
-| `src/ui/conversations/` | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
-| `src/ui/handoff/`       | passation : état, blocages, échecs, bandeau                               |
-| `src/ui/terminal/`      | volet Terminal : onglets, recherche, cloche, persistance                  |
-| `src/ui/debug/`         | débogage : configurations, points d'arrêt, pile, variables, console       |
-| `src/ui/tasks/`         | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
-| `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
-| `src/ui/media/`         | visionneuse d'images, fiche des autres fichiers, visionneuse d'un nœud    |
-| `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
-| `src/ui/orchestrate/`   | boîte « Orchestrer » (Planner, modèles de graphe) ; `planner` : son état  |
-| `src/ui/ask/`           | boîte des questions du cœur                                               |
-| `src/ui/graph/`         | onglets du centre (graphes, pages), canevas ; `state` : sans affichage    |
-| `src/terminal/`         | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
-| `src/ui/settings/`      | panneau des réglages (`settings.toml`, par le cœur)                       |
-| `src/i18n/`             | langue courante ; textes dans `../locales/`                               |
-| `src/theme/`            | thèmes clair et sombre ; `roles` : surfaces, sélection, focus, tons       |
-| `src/ui/state_style.rs` | mot, icône et ton de chaque état (nœud, tâche, graphe, run)               |
-| `src/ui/style/`         | espacements, rayons, dimensions initiales du cadre                        |
-| `src/ui/icons.rs`       | icônes Lucide embarquées                                                  |
-| `src/editor/`           | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
-| `src/ui/lsp/`           | serveurs de langage : état, pastille, journal, installation               |
-| `src/ui/problems/`      | panneau Problèmes, en bas à côté des terminaux                            |
-| `src/{shell,graph}*`    | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
+| Chemin                   | Rôle                                                                      |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `src/main.rs`            | modes sans fenêtre, puis `app::run`                                       |
+| `src/app/mod.rs`         | démarrage, services du cœur, arrêt                                        |
+| `src/app/instance.rs`    | instance unique                                                           |
+| `src/app/host.rs`        | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
+| `src/app/closing.rs`     | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
+| `src/app/state.rs`       | `AppState` et `Workspace` : onglets, projets, distribution des événements |
+| `src/app/commands/`      | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/layout.rs`      | disposition des panneaux : lecture au démarrage, écriture différée        |
+| `src/app/saver.rs`       | `Saver` : écritures hors du fil principal, la plus récente en dernier     |
+| `src/app/alerts/`        | alerte de quota proche, son des alertes                                   |
+| `src/app/terminals.rs`   | demandes adressées au volet terminal (`TerminalRequest`)                  |
+| `src/app/asks.rs`        | questions du cœur en attente (confirmations MCP)                          |
+| `src/app/home.rs`        | `Home` : projets récents, poids disque, nettoyage                         |
+| `src/app/tests.rs`       | tests de l'application sans affichage                                     |
+| `src/ui/mod.rs`          | initialisation des vues, ouverture de la fenêtre principale               |
+| `src/ui/main_window.rs`  | assemblage : barre de titre, barre d'activité, onglet actif, dialogues    |
+| `src/ui/activity_bar.rs` | barre d'activité : une icône par vue, accueil et aide                     |
+| `src/ui/help.rs`         | aide : raccourcis en vigueur, accès à la palette et aux préférences       |
+| `src/ui/close/`          | boîte de la fermeture refusée                                             |
+| `src/ui/tabs/`           | onglets de projet et leur indicateur d'activité (`activity`)              |
+| `src/ui/titlebar.rs`     | barre de titre : onglets, Commandes, bypass, zones, thème, réglages       |
+| `src/ui/web.rs`          | ouvrir une URL dans le navigateur du système                              |
+| `src/ui/home/`           | accueil : cartes, graphique des poids, confirmation du nettoyage          |
+| `src/ui/workspace/`      | projet d'un onglet, son dock (`chrome`) et sa disposition (`layout`)      |
+| `src/ui/commands.rs`     | actions et routage des raccourcis                                         |
+| `src/ui/palette/`        | palette, recherche de fichier et de symbole, plan du fichier              |
+| `src/ui/search/`         | recherche et remplacement dans les fichiers                               |
+| `src/ui/symbols/`        | état de l'index, icônes par genre, filtre du plan du fichier              |
+| `src/ui/refactor/`       | aperçu, application et annulation des refactorisations ; renommage        |
+| `src/ui/explorer/`       | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
+| `src/ui/git/`            | état Git ; `changes/`, `diff/`, `history/`, `rebase/`… : ses vues         |
+| `src/ui/conversations/`  | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
+| `src/ui/handoff/`        | passation : état, blocages, échecs, bandeau                               |
+| `src/ui/terminal/`       | volet Terminal : onglets, recherche, cloche, persistance                  |
+| `src/ui/debug/`          | débogage : configurations, points d'arrêt, pile, variables, console       |
+| `src/ui/tasks/`          | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
+| `src/ui/node/`           | panneau du nœud sélectionné ; règles des actions, de la correction        |
+| `src/ui/media/`          | visionneuse d'images, fiche des autres fichiers, visionneuse d'un nœud    |
+| `src/ui/run/`            | vue d'un run : tâches, vérifications, fusion, abandon                     |
+| `src/ui/orchestrate/`    | boîte « Orchestrer » (Planner, modèles de graphe) ; `planner` : son état  |
+| `src/ui/ask/`            | boîte des questions du cœur                                               |
+| `src/ui/graph/`          | onglets du centre (graphes, pages), canevas ; `state` : sans affichage    |
+| `src/terminal/`          | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
+| `src/ui/settings/`       | panneau des réglages (`settings.toml`, par le cœur)                       |
+| `src/i18n/`              | langue courante ; textes dans `../locales/`                               |
+| `src/theme/`             | thèmes clair et sombre ; `roles` : surfaces, sélection, focus, tons       |
+| `src/ui/state_style.rs`  | mot, icône et ton de chaque état (nœud, tâche, graphe, run)               |
+| `src/ui/style/`          | espacements, rayons, dimensions initiales du cadre                        |
+| `src/ui/icons.rs`        | icônes Lucide embarquées                                                  |
+| `src/editor/`            | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
+| `src/ui/lsp/`            | serveurs de langage : état, pastille, journal, installation               |
+| `src/ui/problems/`       | panneau Problèmes, en bas à côté des terminaux                            |
+| `src/{shell,graph}*`     | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
 `app/` ne dessine rien ; `ui/` n'a pas d'état métier et ne parle pas au cœur sur le fil principal.
 
@@ -218,7 +220,16 @@ droite, sinon de gauche, sinon du bas ; ouvrir un fichier, un graphe ou une page
 La disposition est commune à tous les projets et enregistrée sous la clé `native` de
 `~/.config/ideuh/layout.json` ; le reste du fichier appartient à la version Tauri, et sert de
 disposition de départ tant que la clé n'existe pas. Un nouveau panneau s'ajoute à `View` et à la liste
-de `panels.rs` : les dispositions déjà enregistrées le reçoivent dans sa zone par défaut.
+de `panels.rs` : les dispositions déjà enregistrées le reçoivent dans sa zone par défaut. Son icône,
+son titre et sa commande se déclarent dans `ui/workspace/identity.rs`, que lisent la barre d'activité
+et l'habillage du dock (`chrome.rs`).
+
+Sans disposition enregistrée, `Arrangement::first` replie Conversations et réduit le bas à ses
+onglets. Conversations se déplie si le projet a déjà des sessions, tant que l'utilisateur n'a touché à
+rien ; ensuite seuls ses choix comptent. Replier un volet n'arrête jamais un terminal.
+
+La barre centrale (`ui/graph/tabs.rs`) réunit graphes, pages et fichiers. Il n'y a pas d'onglet
+« Éditeur », mais le panneau garde son nom enregistré `ideuh.editor`.
 
 ### Ouvrir un fichier
 

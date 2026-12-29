@@ -1,4 +1,5 @@
-//! Onglets des graphes et des pages ouverts, à côté de l'éditeur dans le volet central.
+//! Onglets du volet central, sur une seule barre : graphes, pages, puis fichiers de l'éditeur. Rien
+//! n'y est affiché qui ne soit une vraie destination.
 //!
 //! Un graphe s'ouvre par [`OpenGraph`], émis sur le [`Workspace`] du projet (le panneau Tâches), ou
 //! à la demande du cœur (`GraphOpen` : un graphe créé par le MCP) ; une page, par [`OpenPage`].
@@ -6,7 +7,7 @@
 use gpui::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Window,
-    div,
+    div, prelude::FluentBuilder, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::notification::Notification;
@@ -86,7 +87,9 @@ pub struct CenterTabs {
     kept: Vec<Opened>,
     pages: Vec<Page>,
     shown: Shown,
-    _subscriptions: [Subscription; 5],
+    /// L'éditeur avait un fichier ouvert à son dernier changement.
+    had_files: bool,
+    _subscriptions: [Subscription; 6],
 }
 
 impl CenterTabs {
@@ -132,6 +135,16 @@ impl CenterTabs {
                 this.shown = Shown::Editor;
                 cx.notify();
             }),
+            // Ses onglets sont dessinés ici.
+            cx.observe_in(&editor, window, |this, editor, window, cx| {
+                let has_files = editor.read(cx).has_files();
+                let emptied = std::mem::replace(&mut this.had_files, has_files) && !has_files;
+                // Dernier fichier fermé : un graphe ou une page encore ouverts prennent la place.
+                if emptied && this.shown == Shown::Editor && this.has_tabs() {
+                    this.show(this.fallback(cx), window, cx);
+                }
+                cx.notify();
+            }),
         ];
         let planner = cx.new(|_| Planner::new(workspace.clone(), window.window_handle()));
         Self {
@@ -142,7 +155,22 @@ impl CenterTabs {
             kept: Vec::new(),
             pages: Vec::new(),
             shown: Shown::Editor,
+            had_files: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Ce qui est montré quand l'éditeur le serait : lui s'il a un fichier, sinon le premier graphe
+    /// ou la première page.
+    fn fallback(&self, cx: &App) -> Shown {
+        if self.editor.read(cx).has_files() {
+            Shown::Editor
+        } else if !self.graphs.is_empty() {
+            Shown::Graph(0)
+        } else if !self.pages.is_empty() {
+            Shown::Page(0)
+        } else {
+            Shown::Editor
         }
     }
 
@@ -300,7 +328,10 @@ impl CenterTabs {
 
     /// Montre ce qui prend la place d'un onglet fermé ; le focus ne bouge que s'il était affiché.
     fn closed(&mut self, closed: Shown, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.shown.after_closing(closed, self.graphs.len());
+        let next = match self.shown.after_closing(closed, self.graphs.len()) {
+            Shown::Editor if self.shown == closed => self.fallback(cx),
+            next => next,
+        };
         if self.shown == closed {
             self.show(next, window, cx);
         } else {
@@ -354,7 +385,6 @@ impl CenterTabs {
     }
 
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let editor = Tab::new().label(t("native.dock.editor"));
         let tabs = self.graphs.iter().enumerate().map(|(index, graph)| {
             let view = graph.view.read(cx);
             let board = view.board();
@@ -410,21 +440,20 @@ impl CenterTabs {
                     ),
                 )
         });
-        let tabs: Vec<Tab> = std::iter::once(editor).chain(tabs).chain(pages).collect();
+        let tabs: Vec<Tab> = tabs.chain(pages).collect();
         let graphs = self.graphs.len();
         let selected = match self.shown {
-            Shown::Editor => 0,
-            Shown::Graph(index) => index + 1,
-            Shown::Page(index) => graphs + index + 1,
+            Shown::Editor => None,
+            Shown::Graph(index) => Some(index),
+            Shown::Page(index) => Some(graphs + index),
         };
         TabBar::new("onglets-graphes")
-            .selected_index(selected)
+            .when_some(selected, |bar, index| bar.selected_index(index))
             .children(tabs)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                let shown = match index.checked_sub(1) {
-                    None => Shown::Editor,
-                    Some(index) if index < graphs => Shown::Graph(index),
-                    Some(index) => Shown::Page(index - graphs),
+                let shown = match index.checked_sub(graphs) {
+                    None => Shown::Graph(*index),
+                    Some(index) => Shown::Page(index),
                 };
                 this.show(shown, window, cx);
             }))
@@ -438,13 +467,28 @@ impl Render for CenterTabs {
             (_, Some(page)) => page.view.clone(),
             _ => self.editor.clone().into(),
         };
-        let body = v_flex().size_full();
-        // Sans graphe ni page, l'éditeur garde toute la place.
-        let body = if self.graphs.is_empty() && self.pages.is_empty() {
-            body
-        } else {
-            body.child(self.bar(cx))
-        };
+        let own = self.has_tabs().then(|| self.bar(cx).into_any_element());
+        let shown = self.shown == Shown::Editor;
+        let files = self.editor.read(cx).has_files().then(|| {
+            let editor = self.editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.tab_bar(shown, cx).into_any_element()
+            })
+        });
+        // Les fichiers prennent la place qui reste ; les graphes gardent la leur, au plus la moitié.
+        let alone = files.is_none();
+        let bar = (own.is_some() || files.is_some()).then(|| {
+            h_flex()
+                .flex_none()
+                .w_full()
+                .items_stretch()
+                .children(own.map(|own| match alone {
+                    true => div().flex_1().min_w_0().child(own),
+                    false => div().flex_none().max_w(relative(0.5)).child(own),
+                }))
+                .children(files.map(|files| div().flex_1().min_w_0().child(files)))
+        });
+        let body = v_flex().size_full().children(bar);
         body.child(div().flex_1().min_h_0().child(content))
     }
 }

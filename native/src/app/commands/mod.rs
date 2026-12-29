@@ -184,12 +184,21 @@ pub static COMMANDS: &[Command] = commands![
     "theme.dark", "palette.cmd.theme" {theme: "palette.theme.dark"}, View, SetTheme(Theme::Dark), true, [];
     "theme.light", "palette.cmd.theme" {theme: "palette.theme.light"}, View, SetTheme(Theme::Light), true, [];
     "theme.system", "palette.cmd.theme" {theme: "palette.theme.system"}, View, SetTheme(Theme::System), true, [];
+    // Propres au natif, sans raccourci par défaut : la barre d'activité et la barre de titre.
+    "theme.toggle", "native.frame.toggleTheme", View, ToggleTheme, true, [];
+    "app.home", "native.frame.home", View, ShowHome, true, [];
+    "app.help", "native.frame.help", View, ShowHelp, true, [];
     "analysis.start", "native.lsp.start", Analysis, StartAnalysis, false, [];
     "analysis.sleepAll", "palette.cmd.sleepAll", Analysis, SleepServers, true, [];
     "analysis.onDemand", "palette.cmd.analysisMode" {mode: "palette.analysisMode.on-demand"}, Analysis, SetAnalysisMode(AnalysisMode::OnDemand), true, [];
     "analysis.auto", "palette.cmd.analysisMode" {mode: "palette.analysisMode.auto"}, Analysis, SetAnalysisMode(AnalysisMode::Auto), true, [];
     "analysis.off", "palette.cmd.analysisMode" {mode: "palette.analysisMode.off"}, Analysis, SetAnalysisMode(AnalysisMode::Off), true, [];
 ];
+
+/// La commande de cet identifiant.
+pub fn find(id: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.id == id)
+}
 
 /// Fichier à montrer dans l'éditeur, demandé par Ctrl+P ou la recherche : émis par le
 /// [`Workspace`] du projet, auquel la vue de l'éditeur s'abonne.

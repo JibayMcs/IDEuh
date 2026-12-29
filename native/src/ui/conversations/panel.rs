@@ -3,10 +3,11 @@
 use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Window};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 
-use super::ConversationsView;
+use super::{ConversationsView, Found};
 use crate::ui::i18n::t;
 
 impl EventEmitter<PanelEvent> for ConversationsView {}
+impl EventEmitter<Found> for ConversationsView {}
 
 impl Focusable for ConversationsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {

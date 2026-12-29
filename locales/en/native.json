@@ -373,5 +373,25 @@
     "runMerged": "merged",
     "runAbandoned": "abandoned",
     "toFix": "to fix"
+  },
+  "frame": {
+    "shift": "Shift",
+    "commands": "Commands",
+    "toggleTheme": "Switch between light and dark theme",
+    "home": "Show the home page",
+    "help": "Help: shortcuts and commands",
+    "foldLeft": "Collapse the left panel",
+    "foldRight": "Collapse the right panel",
+    "foldBottom": "Collapse the bottom panel",
+    "unfoldBottom": "Expand the bottom panel",
+    "zoomIn": "Enlarge the view",
+    "zoomOut": "Put the view back in place",
+    "decision": "{name}: waiting for a decision",
+    "helpIntro": "Every command is also in the palette. Shortcuts can be changed in the Preferences.",
+    "helpPalette": "Open the palette",
+    "helpKeys": "Preferences",
+    "tabState": "{name}: {state}",
+    "bypassOn": "Bypass on",
+    "bypassOff": "Bypass off"
   }
 }

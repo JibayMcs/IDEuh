@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use gpui_component::dock::DockPlacement;
 use ideuh_core::core::AppPaths;
@@ -20,6 +20,7 @@ use crate::app::commands::{COMMANDS, Category, OpenFile};
 use crate::app::{self, AppState, Status};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
+use crate::ui::style::Frame;
 
 #[test]
 fn unknown_holders_are_not_shown() {
@@ -124,18 +125,180 @@ fn is_open(view: &Entity<WorkspaceView>, at: DockPlacement, cx: &mut VisualTestC
     view.read_with(cx, |view, cx| view.dock().read(cx).is_dock_open(at))
 }
 
+/// La disposition d'une fenêtre de cette taille, sans rien d'enregistré.
+fn first_opening(cx: &mut VisualTestContext) -> Arrangement {
+    let size = cx.update(|window, _| window.viewport_size());
+    Arrangement::first(Frame::of(size))
+}
+
+/// Clic au milieu de l'élément que ce sélecteur nomme.
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn first_opening_unfolds_conversations_only_until_the_user_chooses(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let found = |view: &Entity<WorkspaceView>, cx: &mut VisualTestContext| {
+        edit(view, cx, |layout, window, cx| {
+            layout.found_sessions(window, cx)
+        });
+    };
+    let first = bench.open(&base.path().join("un"), cx);
+    found(&first, cx);
+    assert!(arrangement(&first, cx).is_shown(View::Claude));
+    assert!(is_open(&first, DockPlacement::Right, cx));
+    // Ce n'est pas un choix de l'utilisateur : le projet suivant repart de zéro.
+    let second = bench.open(&base.path().join("deux"), cx);
+    assert_eq!(arrangement(&second, cx), first_opening(cx));
+
+    // Un choix fait à la main n'est plus remis en cause.
+    edit(&second, cx, |layout, window, cx| {
+        layout.show(View::Tasks, window, cx)
+    });
+    found(&second, cx);
+    assert!(!arrangement(&second, cx).is_shown(View::Claude));
+    let third = bench.open(&base.path().join("trois"), cx);
+    found(&third, cx);
+    assert_eq!(arrangement(&third, cx), arrangement(&second, cx));
+}
+
+#[gpui::test]
+fn the_activity_bar_reaches_every_view_in_one_click(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    for (button, shown) in [
+        ("activite-view.changes", View::Changes),
+        ("activite-view.history", View::History),
+        ("activite-view.tasks", View::Tasks),
+        ("activite-view.files", View::Files),
+        ("activite-view.claude", View::Claude),
+    ] {
+        click(button, cx);
+        assert!(arrangement(&view, cx).is_shown(shown), "{shown:?}");
+    }
+    // Déjà à l'écran : sa zone se replie, sans rien masquer.
+    click("activite-view.files", cx);
+    let folded = arrangement(&view, cx);
+    assert!(!folded.left.open && !folded.is_hidden(View::Files));
+
+    let tools = bench.main.read_with(cx, |main, _| main.tools());
+    let searching =
+        |cx: &mut VisualTestContext| tools.read_with(cx, |t, cx| t.search_panel(cx).is_some());
+    click("activite-search.files", cx);
+    assert!(searching(cx));
+    click("activite-search.files", cx);
+    assert!(!searching(cx));
+
+    // Une vue du bas glissée sur un côté n'y a pas d'onglet : elle a son bouton.
+    assert!(cx.debug_bounds("activite-view.terminal").is_none());
+    edit(&view, cx, |layout, window, cx| {
+        layout.move_to(View::Terminal, DockPlacement::Left, window, cx)
+    });
+    click("activite-view.terminal", cx);
+    assert!(arrangement(&view, cx).is_shown(View::Terminal));
+}
+
+#[gpui::test]
+fn the_center_always_shows_a_real_destination(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let root = base.path().join("projet");
+    let view = bench.open(&root, cx);
+    let file = root.canonical().unwrap().join("a.txt");
+    let (center, editor) = view.read_with(cx, |v, _| (v.center().clone(), v.editor().clone()));
+    let graph = |cx: &mut VisualTestContext| {
+        center.read_with(cx, |center, cx| center.active().map(|g| g.read(cx).id()))
+    };
+    let open_file = |cx: &mut VisualTestContext| {
+        editor.update_in(cx, |e, window, cx| e.request_open(file.clone(), window, cx));
+        cx.run_until_parked();
+    };
+
+    center.update_in(cx, |c, window, cx| c.open(7, window, cx));
+    cx.run_until_parked();
+    assert_eq!(graph(cx), Some(7));
+    open_file(cx);
+    assert_eq!(graph(cx), None, "le fichier demandé est montré");
+    // Le dernier fichier se ferme : le graphe encore ouvert prend la place, pas un éditeur vide.
+    editor.update_in(cx, |e, window, cx| e.close_all(window, cx));
+    cx.run_until_parked();
+    assert_eq!(graph(cx), Some(7));
+
+    // Le graphe affiché se ferme : le fichier revient. Un fichier fermé derrière un graphe, non.
+    open_file(cx);
+    center.update_in(cx, |c, window, cx| c.open(7, window, cx));
+    center.update_in(cx, |c, window, cx| c.open(8, window, cx));
+    editor.update_in(cx, |e, window, cx| e.close_all(window, cx));
+    cx.run_until_parked();
+    assert_eq!(graph(cx), Some(8));
+    // Le premier graphe se ferme : son voisin, plutôt que l'éditeur vide.
+    center.update_in(cx, |c, window, cx| c.open(7, window, cx));
+    center.update_in(cx, |c, window, cx| c.close_graph(7, window, cx));
+    cx.run_until_parked();
+    assert_eq!(graph(cx), Some(8));
+}
+
+#[gpui::test]
+fn dialogs_give_the_focus_back(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let focus = view.read_with(cx, |view, cx| {
+        gpui::Focusable::focus_handle(view.conversations().read(cx), cx)
+    });
+    edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Claude, window, cx)
+    });
+    cx.update(|window, cx| focus.focus(window, cx));
+    let focused = |cx: &mut VisualTestContext| cx.update(|window, _| focus.is_focused(window));
+    let run = |id: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| ui::commands::run(id, window, cx));
+        cx.run_until_parked();
+    };
+    let tools = bench.main.read_with(cx, |main, _| main.tools());
+
+    // La palette, l'aide, puis les réglages.
+    run("palette", cx);
+    assert!(tools.read_with(cx, |tools, _| tools.picker().is_some()));
+    assert!(!focused(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(focused(cx), "palette");
+
+    run("app.help", cx);
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert!(focused(cx), "aide");
+
+    run("app.preferences", cx);
+    assert!(!focused(cx));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(focused(cx), "réglages");
+}
+
 #[gpui::test]
 fn layout_is_kept_across_projects_and_reset(cx: &mut TestAppContext) {
     let base = tempfile::tempdir().unwrap();
     let file = base.path().join(layout_file::FILE);
     let (bench, cx) = window(base.path(), cx);
     let first = bench.open(&base.path().join("un"), cx);
-    assert_eq!(arrangement(&first, cx), Arrangement::default());
+    assert_eq!(arrangement(&first, cx), first_opening(cx));
+    assert!(!is_open(&first, DockPlacement::Bottom, cx));
+    assert!(!is_open(&first, DockPlacement::Right, cx));
 
     edit(&first, cx, |layout, window, cx| {
         layout.hide(View::Changes, window, cx);
         layout.show(View::Tasks, window, cx);
-        layout.toggle_zone(DockPlacement::Bottom, window, cx);
+        layout.toggle_zone(DockPlacement::Right, window, cx);
     });
     // Une bordure glissée : le dock change, la disposition le suit.
     let dock = first.read_with(cx, |view, _| view.dock().clone());
@@ -148,12 +311,12 @@ fn layout_is_kept_across_projects_and_reset(cx: &mut TestAppContext) {
     let wanted = arrangement(&first, cx);
     assert!(wanted.is_hidden(View::Changes) && wanted.is_shown(View::Tasks));
     assert_eq!((wanted.left.size, wanted.bottom.open), (311., false));
-    assert!(!is_open(&first, DockPlacement::Bottom, cx));
+    assert!(is_open(&first, DockPlacement::Right, cx));
 
     // Relu du fichier, comme au démarrage suivant.
     wait(cx, "disposition enregistrée", |_| {
         let saved = layout_file::load(&file).ok()??;
-        (Arrangement::from_file(Some(&saved)) == wanted).then_some(())
+        (Arrangement::from_file(Some(&saved)).as_ref() == Some(&wanted)).then_some(())
     });
     bench
         .state
@@ -161,6 +324,7 @@ fn layout_is_kept_across_projects_and_reset(cx: &mut TestAppContext) {
     let second = bench.open(&base.path().join("deux"), cx);
     assert_eq!(arrangement(&second, cx), wanted);
     assert!(!is_open(&second, DockPlacement::Bottom, cx));
+    assert!(is_open(&second, DockPlacement::Right, cx));
     let size = second.read_with(cx, |view, cx| {
         view.dock().read(cx).dock_size(DockPlacement::Left)
     });
@@ -220,6 +384,7 @@ fn hidden_editor_leaves_its_place_until_a_file_is_opened(cx: &mut TestAppContext
     let root = base.path().join("projet");
     let view = bench.open(&root, cx);
     edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Claude, window, cx);
         layout.toggle_hidden(View::Editor, window, cx)
     });
     // Le panneau de droite est au centre ; sa zone reste ouverte pour la disposition.
@@ -253,7 +418,10 @@ fn hidden_editor_leaves_its_place_until_a_file_is_opened(cx: &mut TestAppContext
     assert!(!shown.right.open);
     assert_eq!(
         (shown.left.size, shown.right.size),
-        (260., 360.),
+        {
+            let first = first_opening(cx);
+            (first.left.size, first.right.size)
+        },
         "les zones retrouvent leur taille"
     );
     let recent = view.read_with(cx, |view, cx| {
@@ -340,4 +508,25 @@ fn palette_offers_what_can_be_done_and_remembers_it(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(asked(cx));
+}
+
+/// La commande arrive pendant que la fenêtre traite l'action : le réglage doit changer quand même.
+#[gpui::test]
+fn the_theme_button_changes_the_setting(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (_bench, cx) = window(base.path(), cx);
+    let file = base.path().join("settings.toml");
+    let dark = cx.update(|_, cx| gpui_component::ActiveTheme::theme(cx).is_dark());
+    cx.update(|window, cx| ui::commands::run("theme.toggle", window, cx));
+    let expected = if dark {
+        "theme = \"light\""
+    } else {
+        "theme = \"dark\""
+    };
+    wait(cx, "thème", |_| {
+        std::fs::read_to_string(&file)
+            .ok()?
+            .contains(expected)
+            .then_some(())
+    });
 }

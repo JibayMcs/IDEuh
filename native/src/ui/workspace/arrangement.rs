@@ -7,11 +7,15 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::ui::style::{COMFORTABLE, Frame};
+
 const VERSION: u32 = 1;
 /// Bornes d'une zone enregistrée : au-delà, le fichier est abîmé.
 const SIZES: (f32, f32) = (100., 1600.);
 /// Part donnée à un emplacement dont la taille est inconnue.
 const SLOT: f32 = 400.;
+/// Hauteur de la zone du bas, une fois ouverte.
+const BOTTOM: f32 = 220.;
 
 /// Panneau d'un projet. Les noms sont ceux du fichier, et ceux de la version Tauri.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -249,28 +253,36 @@ impl Default for Arrangement {
         Self {
             version: VERSION,
             center: Some(Tree::tabs([View::Editor])),
-            left: zone(DockPlacement::Left, 260.),
-            right: zone(DockPlacement::Right, 360.),
-            bottom: zone(DockPlacement::Bottom, 220.),
+            left: zone(DockPlacement::Left, COMFORTABLE.left.into()),
+            right: zone(DockPlacement::Right, COMFORTABLE.right.into()),
+            bottom: zone(DockPlacement::Bottom, BOTTOM),
             hidden: Vec::new(),
         }
     }
 }
 
 impl Arrangement {
-    /// Disposition enregistrée : celle de la version native, sinon celle de la version Tauri, sinon
-    /// celle par défaut.
-    pub fn from_file(file: Option<&Value>) -> Self {
-        let Some(file) = file else {
-            return Self::default();
-        };
+    /// Disposition enregistrée : celle de la version native, sinon celle de la version Tauri ;
+    /// `None` à la première ouverture.
+    pub fn from_file(file: Option<&Value>) -> Option<Self> {
+        let file = file?;
         let native = file.get(ideuh_core::layout::NATIVE);
         native
             .and_then(|native| serde_json::from_value::<Self>(native.clone()).ok())
             .filter(|native| native.version == VERSION)
             .or_else(|| Self::from_tauri(file))
-            .unwrap_or_default()
-            .cleaned()
+            .map(Self::cleaned)
+    }
+
+    /// Première ouverture : les zones sans rien à montrer sont repliées. Celle du bas garde ses
+    /// onglets ; celle de droite attend une conversation ([`super::layout::Layout::found_sessions`]).
+    pub fn first(frame: Frame) -> Self {
+        let mut first = Self::default();
+        first.left.size = frame.left.into();
+        first.right.size = frame.right.into();
+        first.right.open = false;
+        first.bottom.open = false;
+        first
     }
 
     /// Zones, tailles et panneaux masqués de la version Tauri. Ses panneaux se partagent la
@@ -479,6 +491,13 @@ impl Arrangement {
         }
     }
 
+    #[cfg(test)]
+    pub fn move_to(&mut self, view: View, placement: DockPlacement) {
+        self.hide(view);
+        self.hidden.retain(|hidden| hidden.view != view);
+        self.insert(view, placement, usize::MAX);
+    }
+
     fn insert(&mut self, view: View, placement: DockPlacement, index: usize) {
         let tree = self.tree_mut(placement);
         match tree.take() {
@@ -525,11 +544,25 @@ mod tests {
         arrangement.hide(View::Problems);
         arrangement.left.size = 333.;
         arrangement.bottom.open = false;
-        let back = Arrangement::from_file(Some(&saved(&arrangement)));
+        let back = Arrangement::from_file(Some(&saved(&arrangement))).unwrap();
         assert_eq!(back, arrangement);
         assert!(back.is_shown(View::Tasks) && !back.is_shown(View::Files));
         assert!(!back.is_shown(View::Terminal) && !back.is_hidden(View::Terminal));
-        assert_eq!(Arrangement::from_file(None), Arrangement::default());
+    }
+
+    #[test]
+    fn first_opening_folds_the_zones_with_nothing_to_show() {
+        for file in [None, Some(json!({})), Some(json!([1]))] {
+            assert_eq!(Arrangement::from_file(file.as_ref()), None);
+        }
+        let first = Arrangement::first(COMFORTABLE);
+        assert!(first.is_shown(View::Editor) && first.is_shown(View::Files));
+        assert!(!first.is_zone_shown(RIGHT) && !first.is_zone_shown(BOTTOM));
+        for view in View::ALL {
+            assert!(!first.is_hidden(view), "{view:?}");
+        }
+        // Repliées, pas retirées : une fois enregistrée, elle revient telle quelle.
+        assert_eq!(Arrangement::from_file(Some(&saved(&first))), Some(first));
     }
 
     #[test]
@@ -576,7 +609,7 @@ mod tests {
             json!({ "tabs": { "views": ["files", "files", "claude", "futur"], "active": 9 } });
         file["native"]["left"]["size"] = json!(-4);
         file["native"]["hidden"] = json!([{ "view": "futur", "zone": "left" }]);
-        let found = Arrangement::from_file(Some(&file));
+        let found = Arrangement::from_file(Some(&file)).unwrap();
         for view in View::ALL {
             assert!(!found.is_hidden(view), "{view:?}");
         }
@@ -588,12 +621,8 @@ mod tests {
         file["native"]["version"] = json!(99);
         assert_eq!(
             Arrangement::from_file(Some(&file)),
-            Arrangement::default(),
+            None,
             "version inconnue"
-        );
-        assert_eq!(
-            Arrangement::from_file(Some(&json!([1]))),
-            Arrangement::default()
         );
     }
 
@@ -610,7 +639,7 @@ mod tests {
             "hidden": { "files": true, "node": true },
             "collapsed": { "tasks": true },
         });
-        let found = Arrangement::from_file(Some(&file));
+        let found = Arrangement::from_file(Some(&file)).unwrap();
         // `changes`, absent du fichier, va dans sa zone par défaut.
         assert_eq!(found.views(LEFT), [View::Terminal, View::Changes]);
         assert_eq!((found.left.size, found.right.size), (300., 500.));
@@ -629,7 +658,11 @@ mod tests {
             let mut file = saved(&Arrangement::default());
             file["native"]["left"]["tree"] =
                 json!({ "split": { "vertical": true, "sizes": [10.0], "children": children } });
-            Arrangement::from_file(Some(&file)).left.tree.unwrap()
+            Arrangement::from_file(Some(&file))
+                .unwrap()
+                .left
+                .tree
+                .unwrap()
         };
         let tabs = |views: &[&str]| json!({ "tabs": { "views": views } });
         let both = split(json!([
