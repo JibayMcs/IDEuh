@@ -6,6 +6,8 @@ pub mod home;
 pub mod i18n;
 pub mod icons;
 pub mod main_window;
+pub mod palette;
+pub mod search;
 pub mod tabs;
 pub mod workspace;
 

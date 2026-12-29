@@ -13,6 +13,7 @@ use gpui_component::{ActiveTheme, Icon};
 use super::super::i18n::{t, t_with};
 use super::super::icons::IconName;
 use super::super::main_window::project_name;
+use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
 
 #[derive(Clone, Copy)]
@@ -57,6 +58,8 @@ struct Placeholder {
     kind: Kind,
     workspace: Entity<Workspace>,
     focus: FocusHandle,
+    /// Dernier fichier demandé par Ctrl+P ou la recherche (volet de l'éditeur).
+    requested: Option<OpenFile>,
 }
 
 impl EventEmitter<PanelEvent> for Placeholder {}
@@ -113,6 +116,13 @@ impl Render for Placeholder {
                 .child(name),
         )
         .children(state.map(|text| div().child(text)))
+        .children(self.requested.as_ref().map(|file| {
+            let mut path = file.path.to_string_lossy().into_owned();
+            if let Some((line, column)) = file.position {
+                path = format!("{path}:{line}:{column}");
+            }
+            div().child(t_with("workspace.requestedFile", &[("path", &path)]))
+        }))
     }
 }
 
@@ -123,7 +133,16 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let layout = |kind: Kind, cx: &mut App| {
         let panel = cx.new(|cx: &mut Context<Placeholder>| {
             cx.observe(workspace, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(
+                workspace,
+                |this: &mut Placeholder, _, file: &OpenFile, cx| {
+                    this.requested = Some(file.clone());
+                    cx.notify();
+                },
+            )
+            .detach();
             Placeholder {
+                requested: None,
                 kind,
                 workspace: workspace.clone(),
                 focus: cx.focus_handle(),
