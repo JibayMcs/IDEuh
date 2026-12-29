@@ -116,4 +116,29 @@ mod tests {
         saver.finish(None);
         assert_eq!(lock(&written).last(), Some(&3));
     }
+
+    /// La dernière valeur gagne ; une valeur remplacée pendant une écriture n'est jamais écrite.
+    #[test]
+    fn a_replaced_value_is_never_written() {
+        let (started, begun) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let log = written.clone();
+        let released = Mutex::new(released);
+        let saver = Saver::new("essai", move |value: u32| {
+            if value == 1 {
+                started.send(()).unwrap();
+                lock(&released).recv().unwrap();
+            }
+            lock(&log).push(value);
+            Ok(())
+        });
+        saver.save(1);
+        begun.recv().unwrap();
+        saver.save(2);
+        saver.save(3);
+        release.send(()).unwrap();
+        saver.finish(None);
+        assert_eq!(*lock(&written), [1, 3]);
+    }
 }

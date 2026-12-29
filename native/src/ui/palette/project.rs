@@ -91,6 +91,9 @@ pub fn listen<E: InteractiveElement>(element: E, project: &Entity<WorkspaceView>
     });
     let element = on(element, project, |project, _: &CloseAllTabs, window, cx| {
         project
+            .center()
+            .update(cx, |center, cx| center.close_all(window, cx));
+        project
             .editor()
             .update(cx, |editor, cx| editor.close_all(window, cx));
     });

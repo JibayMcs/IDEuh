@@ -23,6 +23,8 @@ use crate::ui::icons::IconName;
 pub(super) struct ClaudePlugin {
     /// `None` : pas encore lue, ou aucun projet ouvert.
     info: Option<Result<ClaudePluginInfo, SharedString>>,
+    /// Projet dont `info` et les champs montrent les chemins : une saisie y retourne.
+    root: Option<String>,
     pub handoff: TextField,
     pub decisions: TextField,
     /// Installation du serveur MCP en cours.
@@ -34,6 +36,7 @@ impl ClaudePlugin {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
             info: None,
+            root: None,
             handoff: TextField::line(String::new(), "", window, cx),
             decisions: TextField::line(String::new(), "", window, cx),
             installing_mcp: false,
@@ -51,12 +54,19 @@ fn project_root(state: &Entity<AppState>, cx: &gpui::App) -> Option<String> {
 impl SettingsView {
     /// Lit l'extension et les documents du projet ouvert.
     pub(super) fn load_plugin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = project_root(&self.state, cx) else {
+        let root = project_root(&self.state, cx);
+        if self.plugin.root != root {
+            // La saisie en cours reste au projet où elle a commencé.
+            self.commit_handoff_paths(window, cx);
+        }
+        let Some(root) = root else {
             self.plugin.info = None;
+            self.plugin.root = None;
             return;
         };
         let core = self.state.read(cx).core().clone();
-        let reading = executor::spawn(async move { plugin_info(&core, &root).await });
+        let asked = root.clone();
+        let reading = executor::spawn(async move { plugin_info(&core, &asked).await });
         self.plugin._loading = cx.spawn_in(window, async move |this, cx| {
             let info = match reading.await {
                 Ok(Ok(info)) => Ok(info),
@@ -70,6 +80,7 @@ impl SettingsView {
                     this.plugin.decisions.sync(decisions, window, cx);
                 }
                 this.plugin.info = Some(info);
+                this.plugin.root = Some(root);
                 cx.notify();
             });
         });
@@ -84,7 +95,7 @@ impl SettingsView {
         if !changed || !matches!(plugin.info, Some(Ok(_))) {
             return;
         }
-        let Some(root) = project_root(&self.state, cx) else {
+        let Some(root) = plugin.root.clone() else {
             return;
         };
         let paths = HandoffPaths {
@@ -94,11 +105,15 @@ impl SettingsView {
         plugin.handoff.sent(cx);
         plugin.decisions.sent(cx);
         let core = self.state.read(cx).core().clone();
-        let saving = executor::spawn(async move { paths_save(&core, &root, paths).await });
+        let (done, saving) = smol::channel::bounded(1);
+        // Sur le fil des réglages : quitter attend cette écriture.
+        self.state.read(cx).write_before_quit(move || {
+            let _ = done.send_blocking(executor::block_on(paths_save(&core, &root, paths)));
+        });
         // Le panneau a pu se fermer entre-temps : l'échec est annoncé par l'état.
         let state = self.state.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let failure = match saving.await {
+            let failure = match saving.recv().await {
                 Ok(Ok(_)) => None,
                 Ok(Err(e)) => Some(e.to_string()),
                 Err(e) => Some(e.to_string()),

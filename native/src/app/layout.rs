@@ -1,7 +1,8 @@
 //! Disposition des panneaux enregistrée, commune à tous les projets : lue au démarrage, gardée en
 //! mémoire pour les onglets ouverts ensuite, et écrite peu après chaque changement.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gpui::Context;
@@ -20,10 +21,30 @@ pub(super) struct LayoutFile {
     /// donnent pas : rien n'est alors lu ni écrit.
     path: Option<PathBuf>,
     content: Option<Value>,
-    /// Une écriture est en attente ou en cours.
+    /// Une écriture est prévue ou en cours.
     saving: bool,
-    /// Changé depuis la dernière écriture commencée.
-    dirty: bool,
+    pending: Pending,
+}
+
+/// Ce qui reste à écrire, partagé avec le fil d'écriture.
+#[derive(Default, Clone)]
+struct Pending {
+    native: Arc<Mutex<Option<Value>>>,
+    /// Tenu du choix de la valeur à la fin de son écriture : une autre ne la double pas.
+    turn: Arc<Mutex<()>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Pending {
+    /// Écrit ce qui attend, après l'écriture en cours. Bloquant.
+    fn write(&self, path: &Path) -> ideuh_core::error::Result<()> {
+        let _turn = lock(&self.turn);
+        let native = lock(&self.native).take();
+        native.map_or(Ok(()), |native| layout::save_native(path, native))
+    }
 }
 
 impl LayoutFile {
@@ -64,37 +85,44 @@ impl AppState {
         if content.get(layout::NATIVE) == Some(&native) {
             return;
         }
-        content[layout::NATIVE] = native;
-        self.layout.dirty = true;
+        content[layout::NATIVE] = native.clone();
         let Some(path) = self.layout.path.clone() else {
             return;
         };
+        *lock(&self.layout.pending.native) = Some(native);
         if std::mem::replace(&mut self.layout.saving, true) {
             return;
         }
-        // Une écriture à la fois : la dernière enregistrée est toujours la plus récente.
+        let pending = self.layout.pending.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(DELAY).await;
-                let next = this.update(cx, |this, _| {
-                    let layout = &mut this.layout;
-                    let changed = std::mem::take(&mut layout.dirty);
-                    layout.saving = changed;
-                    let native = layout.content.as_ref()?.get(layout::NATIVE)?;
-                    changed.then(|| native.clone())
+                let (writing, to) = (pending.clone(), path.clone());
+                let saved = executor::spawn_blocking(move || writing.write(&to)).await;
+                let again = this.update(cx, |this, cx| {
+                    if let Ok(Err(e)) = saved {
+                        cx.emit(CommandFailed(e.to_string().into()));
+                    }
+                    // Changé pendant l'écriture : un tour de plus.
+                    let again = lock(&this.layout.pending.native).is_some();
+                    this.layout.saving = again;
+                    again
                 });
-                let Ok(Some(native)) = next else {
+                if !matches!(again, Ok(true)) {
                     break;
-                };
-                let path = path.clone();
-                let saved =
-                    executor::spawn_blocking(move || layout::save_native(&path, native)).await;
-                if let Ok(Err(e)) = saved {
-                    let _ = this.update(cx, |_, cx| cx.emit(CommandFailed(e.to_string().into())));
                 }
             }
         })
         .detach();
+    }
+
+    /// En quittant : écrit ici ce qui attend encore. Bloquant.
+    pub(crate) fn flush_layout(&self) {
+        if let Some(path) = &self.layout.path
+            && let Err(e) = self.layout.pending.write(path)
+        {
+            eprintln!("[ideuh] disposition non enregistrée : {e}");
+        }
     }
 
     /// Autre fichier que celui de l'utilisateur, pour les tests.

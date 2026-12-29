@@ -95,7 +95,12 @@ fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
         open_second_launches(instance, core.clone());
     }
     let on_quit = core.clone();
-    cx.on_app_quit(move |_| {
+    cx.on_app_quit(move |cx| {
+        if let Some(current) = cx.try_global::<state::Current>() {
+            let state = current.0.read(cx);
+            state.flush_settings();
+            state.flush_layout();
+        }
         // Avant `shutdown`, qui tue les adaptateurs : le programme débogué reçoit d'abord son arrêt.
         on_quit.projects.run_before_close(None);
         shutdown(&on_quit);

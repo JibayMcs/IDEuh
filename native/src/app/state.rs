@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task,
@@ -53,7 +54,7 @@ pub struct AppState {
     /// Le panneau des réglages remplace le contenu de l'onglet.
     settings_open: bool,
     /// Changements de réglages à enregistrer, dans l'ordre, par un seul fil.
-    edits: mpsc::Sender<Edit>,
+    edits: mpsc::Sender<Job>,
     /// Fichier des réglages ; `None` si le système n'a pas de dossier de configuration.
     settings_file: Option<PathBuf>,
     /// Disposition des panneaux (voir [`super::layout`]).
@@ -68,16 +69,36 @@ struct Edit {
     mutate: Box<dyn FnOnce(&mut Settings) + Send>,
 }
 
+/// Ce que fait le fil des réglages, dans l'ordre demandé.
+enum Job {
+    Edit(Edit),
+    /// Autre écriture à finir avant de quitter.
+    Run(Box<dyn FnOnce() + Send>),
+    /// Répond une fois ce qui précède écrit.
+    Flush(mpsc::Sender<()>),
+}
+
+/// Attente en quittant : un disque qui ne répond pas ne retient pas l'application.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Enregistre les changements un par un, chacun sur les réglages laissés par le précédent. Le fil
 /// s'arrête avec l'état.
-fn save_edits(core: Core) -> mpsc::Sender<Edit> {
-    let (edits, queue) = mpsc::channel::<Edit>();
+fn save_edits(core: Core) -> mpsc::Sender<Job> {
+    let (edits, queue) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
-        for edit in queue {
-            let mut settings = core.settings.get();
-            (edit.mutate)(&mut settings);
-            if let Err(e) = settings_save_to(&core, &edit.file, settings) {
-                core.emit(CoreEvent::SettingsError(e.to_string()));
+        for job in queue {
+            match job {
+                Job::Edit(edit) => {
+                    let mut settings = core.settings.get();
+                    (edit.mutate)(&mut settings);
+                    if let Err(e) = settings_save_to(&core, &edit.file, settings) {
+                        core.emit(CoreEvent::SettingsError(e.to_string()));
+                    }
+                }
+                Job::Run(work) => work(),
+                Job::Flush(done) => {
+                    let _ = done.send(());
+                }
             }
         }
     });
@@ -181,10 +202,24 @@ impl AppState {
             return;
         };
         // Échec impossible : le fil vit tant que l'état.
-        let _ = self.edits.send(Edit {
+        let _ = self.edits.send(Job::Edit(Edit {
             file,
             mutate: Box::new(mutate),
-        });
+        }));
+    }
+
+    /// Fait `work` sur le fil des réglages, que [`Self::flush_settings`] attend.
+    pub(crate) fn write_before_quit(&self, work: impl FnOnce() + Send + 'static) {
+        let _ = self.edits.send(Job::Run(Box::new(work)));
+    }
+
+    /// En quittant : attend que les changements encore en file soient écrits. Bloquant.
+    pub(crate) fn flush_settings(&self) {
+        let (done, flushed) = mpsc::channel();
+        if self.edits.send(Job::Flush(done)).is_ok() && flushed.recv_timeout(FLUSH_TIMEOUT).is_err()
+        {
+            eprintln!("[ideuh] réglages non enregistrés à temps");
+        }
     }
 
     /// Autre fichier que celui de l'utilisateur, pour les tests.

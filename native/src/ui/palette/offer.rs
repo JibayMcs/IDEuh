@@ -107,7 +107,7 @@ pub fn offer(command: &Command, project: Option<&WorkspaceView>, cx: &App) -> Op
         let target = conversations.target();
         target.is_some_and(|id| conversations.handoff_blocked(&id).is_none())
     } else if action.is::<CloseAllTabs>() {
-        project.editor().read(cx).has_files()
+        project.editor().read(cx).has_files() || project.center().read(cx).has_tabs()
     } else if action.is::<SleepServers>() {
         project.editor().read(cx).lsp().read(cx).is_running()
     } else {

@@ -87,6 +87,13 @@ fn clip_tool(program: &str, args: &[&str]) -> Option<Vec<u8>> {
 
 /// Contenu du presse-papiers dans un format donné (`None` : liste des formats proposés).
 fn clip_get(target: Option<&str>) -> Option<String> {
+    // Sans outil à installer ; `wl-paste` reste pour les compositeurs sans le protocole (GNOME).
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && let Some(read) = linux::get_wayland(target)
+    {
+        return read;
+    }
     let out = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         match target {
             Some(t) => clip_tool("wl-paste", &["--no-newline", "--type", t]),
@@ -260,22 +267,16 @@ fn set_files(paths: &[String], cut: bool) -> Result<()> {
     Ok(())
 }
 
-/// Le seul fichier ou dossier coupé, s'il n'y en a qu'un : son déplacement peut alors mettre à jour
-/// les imports.
-pub async fn single_cut() -> Result<Option<String>> {
-    blocking(|| {
-        Ok(match files() {
-            Some((mut paths, true)) if paths.len() == 1 => paths.pop(),
-            _ => None,
-        })
-    })
-    .await
+/// Les fichiers et dossiers coupés, à vérifier puis déplacer au collage.
+pub async fn cut_files() -> Result<Option<Vec<String>>> {
+    blocking(|| Ok(files().and_then(|(paths, cut)| cut.then_some(paths)))).await
 }
 
-/// Le fichier coupé `path` a été déplacé : il n'est plus à coller. Ce qui a été copié depuis reste.
-pub async fn cut_done(path: String) -> Result<()> {
+/// Les fichiers coupés `moved` ont été déplacés : ils ne sont plus à coller. Ce qui a été copié
+/// depuis reste.
+pub async fn cut_done(moved: Vec<String>) -> Result<()> {
     blocking(move || {
-        if files().is_some_and(|(paths, cut)| cut && paths == [path]) {
+        if files().is_some_and(|(paths, cut)| cut && paths == moved) {
             clear();
         }
         Ok(())
@@ -332,11 +333,14 @@ pub async fn paste_into(core: &Core, dir: &str) -> Result<Vec<String>> {
         let created = match read()? {
             ClipboardData::Files { paths, cut } => {
                 let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-                let created = place(&paths, &dir, cut)?;
+                let created = place(&paths, &dir, cut);
                 if cut {
-                    clear();
+                    match &created {
+                        Ok(_) => clear(),
+                        Err(_) => forget_moved(&paths),
+                    }
                 }
-                created
+                created?
             }
             ClipboardData::Image { path } => {
                 let name = format!("image-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
@@ -351,6 +355,29 @@ pub async fn paste_into(core: &Core, dir: &str) -> Result<Vec<String>> {
         Ok(created.iter().map(|p| p.slash()).collect())
     })
     .await
+}
+
+/// Une coupe a échoué en partie : ce qui a déjà été déplacé n'est plus à coller.
+fn forget_moved(paths: &[PathBuf]) {
+    let Some(left) = left_to_move(paths) else {
+        return;
+    };
+    if left.is_empty() {
+        clear();
+    } else if let Err(e) = set_files(&left, true) {
+        // L'échec du collage est déjà remonté ; les chemins disparus ne seraient que refusés.
+        eprintln!("[ideuh] presse-papiers : {e}");
+    }
+}
+
+/// Ceux de `paths` encore à leur place ; `None` si aucun n'est parti.
+fn left_to_move(paths: &[PathBuf]) -> Option<Vec<String>> {
+    let left: Vec<String> = paths
+        .iter()
+        .filter(|path| path.symlink_metadata().is_ok())
+        .map(|path| path.slash())
+        .collect();
+    (left.len() < paths.len()).then_some(left)
 }
 
 /// Copie dans `dir` des fichiers ou dossiers déposés depuis un autre programme, sans jamais écraser.
@@ -389,8 +416,14 @@ fn place(paths: &[PathBuf], dir: &Path, cut: bool) -> Result<Vec<PathBuf>> {
 
 /// `dir/name`, ou `dir/stem (2).ext`, `(3)`… s'il est déjà pris.
 pub fn free_name(dir: &Path, name: &Path) -> PathBuf {
+    free_name_beside(dir, name, &[])
+}
+
+/// Comme [`free_name`], sans reprendre non plus un des noms de `taken` (déplacements prévus).
+pub fn free_name_beside(dir: &Path, name: &Path, taken: &[PathBuf]) -> PathBuf {
+    let free = |path: &PathBuf| !path.exists() && !taken.contains(path);
     let first = dir.join(name);
-    if !first.exists() {
+    if free(&first) {
         return first;
     }
     let stem = name.file_stem().unwrap_or_default().to_string_lossy();
@@ -400,7 +433,7 @@ pub fn free_name(dir: &Path, name: &Path) -> PathBuf {
         .unwrap_or_default();
     (2..)
         .map(|i| dir.join(format!("{stem} ({i}){ext}")))
-        .find(|p| !p.exists())
+        .find(free)
         .expect("suite infinie")
 }
 
@@ -445,6 +478,25 @@ mod tests {
         std::fs::write(tmp.join("a (2).png"), "x").unwrap();
         assert_eq!(free_name(&tmp, Path::new("a.png")), tmp.join("a (3).png"));
         assert_eq!(free_name(&tmp, Path::new("dossier")), tmp.join("dossier"));
+        crate::test_util::remove_dir(&tmp);
+    }
+
+    #[test]
+    fn a_partly_failed_cut_keeps_what_did_not_move() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-clip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::create_dir_all(tmp.join("dst")).unwrap();
+        std::fs::write(tmp.join("src/a"), "a").unwrap();
+        // Le second contient la destination : il ne peut pas partir.
+        let paths = [tmp.join("src/a"), tmp.clone()];
+        assert_eq!(left_to_move(&paths), None);
+        assert!(place(&paths, &tmp.join("dst"), true).is_err());
+        assert_eq!(left_to_move(&paths), Some(vec![tmp.slash()]));
+        let taken = [tmp.join("src/b")];
+        assert_eq!(
+            free_name_beside(&tmp.join("src"), Path::new("b"), &taken),
+            tmp.join("src/b (2)")
+        );
         crate::test_util::remove_dir(&tmp);
     }
 

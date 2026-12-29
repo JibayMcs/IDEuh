@@ -53,6 +53,7 @@ impl Layout {
 
     /// Met un panneau à l'écran, où qu'il soit rangé.
     pub fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.unzoom_for(view, window, cx);
         if !self.arrangement.is_shown(view) {
             self.edit(window, cx, |arrangement| arrangement.show(view));
         }
@@ -65,6 +66,10 @@ impl Layout {
 
     /// Masque un panneau, ou le remet à l'écran.
     pub fn toggle_hidden(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        // Rangé à l'écran mais sous un panneau zoomé : on le demande, pas de le masquer.
+        if self.unzoom_for(view, window, cx) && self.arrangement.is_shown(view) {
+            return;
+        }
         match self.arrangement.is_hidden(view) {
             true => self.show(view, window, cx),
             false => self.hide(view, window, cx),
@@ -74,6 +79,9 @@ impl Layout {
     /// Affiche un panneau, ou replie sa zone s'il est déjà à l'écran. Le centre ne se replie pas :
     /// l'éditeur se masque.
     pub fn toggle(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unzoom_for(view, window, cx) && self.arrangement.is_shown(view) {
+            return;
+        }
         if !self.arrangement.is_shown(view) {
             return self.show(view, window, cx);
         }
@@ -81,6 +89,26 @@ impl Layout {
             Some(DockPlacement::Center) | None => self.hide(view, window, cx),
             Some(placement) => self.toggle_zone(placement, window, cx),
         }
+    }
+
+    /// Lève le zoom d'un groupe qui masque `view` ; vrai s'il y en avait un.
+    fn unzoom_for(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.panels.get(&view) else {
+            return false;
+        };
+        let panel = panel.panel_id(cx);
+        let area = self.area.read(cx);
+        let Some(zoomed) = area.zoomed_group() else {
+            return false;
+        };
+        let mut placements = ZONES.into_iter().chain([DockPlacement::Center]);
+        let group = placements.find_map(|p| area.layout(p)?.find_panel_node(panel));
+        if group == Some(zoomed) {
+            return false;
+        }
+        self.area
+            .update(cx, |area, cx| area.set_zoomed_out(window, cx));
+        true
     }
 
     pub fn toggle_zone(

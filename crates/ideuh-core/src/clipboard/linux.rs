@@ -102,6 +102,35 @@ fn set_wayland(offers: &[Offer]) -> std::result::Result<(), wl_clipboard_rs::cop
     Options::new().copy_multi(sources.collect())
 }
 
+/// Contenu du presse-papiers de Wayland dans un format, ou la liste des formats (`None`).
+/// `None` : le compositeur ne laisse pas le lire ainsi ; `Some(None)` : rien dans ce format.
+pub fn get_wayland(target: Option<&str>) -> Option<Option<String>> {
+    use wl_clipboard_rs::paste::{ClipboardType, Error, MimeType, Seat, get_contents, get_mime_types};
+    let target = target.map(str::to_owned);
+    let (sender, answer) = std::sync::mpsc::channel();
+    // À part : le propriétaire du presse-papiers peut ne pas répondre.
+    std::thread::spawn(move || {
+        let (clipboard, seat) = (ClipboardType::Regular, Seat::Unspecified);
+        let read = match &target {
+            None => {
+                get_mime_types(clipboard, seat).map(|formats| Some(formats.into_iter().collect::<Vec<_>>().join("\n")))
+            }
+            Some(format) => get_contents(clipboard, seat, MimeType::Specific(format)).map(|(mut pipe, _)| {
+                let mut data = Vec::new();
+                let read = std::io::Read::read_to_end(&mut pipe, &mut data).ok();
+                read.map(|_| String::from_utf8_lossy(&data).into_owned())
+            }),
+        };
+        let _ = sender.send(match read {
+            Ok(read) => Some(read),
+            Err(Error::ClipboardEmpty | Error::NoMimeType | Error::NoSeats) => Some(None),
+            Err(_) => None,
+        });
+    });
+    let timeout = std::time::Duration::from_secs(1);
+    answer.recv_timeout(timeout).unwrap_or(Some(None))
+}
+
 type X11Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Sous X11, le propriétaire du presse-papiers répond lui-même à chaque demande : une fenêtre

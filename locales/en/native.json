@@ -287,11 +287,14 @@
     "outlinePlaceholder": "Go to a symbol in this file…",
     "parsing": "Analyzing the file…"
   },
+  "files": {
+    "unsavedCut": "Save “{path}” before pasting: it is cut and has unsaved changes."
+  },
   "refactor": {
-    "importsNotUpdated": "File moved without updating imports: {{error}}",
+    "importsNotUpdated": "File moved without updating imports: {error}",
     "stale": "Files changed since the preview: nothing was modified.",
     "busy": "A refactoring is already running.",
-    "changed": "“{{path}}” changed during the operation: it was cancelled."
+    "changed": "“{path}” changed during the operation: it was cancelled."
   },
   "lsp": {
     "format": "Format document",

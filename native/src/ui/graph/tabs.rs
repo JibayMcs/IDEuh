@@ -215,6 +215,22 @@ impl CenterTabs {
         true
     }
 
+    /// Un graphe ou une page a son onglet.
+    pub fn has_tabs(&self) -> bool {
+        !self.graphs.is_empty() || !self.pages.is_empty()
+    }
+
+    /// Ferme les graphes et les pages ; une résolution de conflits en cours demande confirmation.
+    pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // De la fin : les places restantes ne bougent pas.
+        for index in (0..self.graphs.len()).rev() {
+            self.close(index, window, cx);
+        }
+        for index in (0..self.pages.len()).rev() {
+            self.close_page(index, window, cx);
+        }
+    }
+
     /// Ferme une page ; demande d'abord confirmation quand une résolution de conflits y est en
     /// cours.
     fn close_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

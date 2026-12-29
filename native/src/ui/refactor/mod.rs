@@ -27,7 +27,7 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::executor;
-use ideuh_core::lsp_client::types::{FileEdit, RenameTarget};
+use ideuh_core::lsp_client::types::{FileEdit, RenameTarget, WorkspaceEdit};
 use ideuh_core::lsp_client::{LanguageClient, Position};
 use ideuh_core::platform::Slash;
 use ideuh_core::refactor::{self, Buffers, EditPreview, Key, OpenDocument, Plan, TextualRename};
@@ -75,6 +75,12 @@ pub struct MovePath {
 }
 
 impl EventEmitter<MovePath> for Workspace {}
+
+/// Plusieurs [`MovePath`] d'un coup (collage d'une coupe) : un seul plan, appliqué en entier.
+#[derive(Debug, Clone)]
+pub struct MovePaths(pub Vec<(PathBuf, PathBuf)>);
+
+impl EventEmitter<MovePaths> for Workspace {}
 
 /// Fichiers et dossiers qui viennent de changer de nom ou de place : l'ancien chemin, le nouveau.
 #[derive(Debug, Clone)]
@@ -148,6 +154,24 @@ enum Phase {
     Preview(Box<Preview>),
 }
 
+/// Les éditions des serveurs, puis les renommages ; `moves` n'est pas vide.
+fn moves_plan(
+    title: SharedString,
+    edits: Vec<WorkspaceEdit>,
+    moves: &[(PathBuf, PathBuf)],
+) -> Plan {
+    let (from, to) = &moves[0];
+    let mut plan = Plan::move_path(title.to_string(), edits, from, to);
+    plan.steps
+        .extend(moves[1..].iter().map(|(from, to)| FileEdit::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            overwrite: false,
+            ignore_if_exists: false,
+        }));
+    plan
+}
+
 pub struct RefactorView {
     workspace: Entity<Workspace>,
     editor: Entity<EditorView>,
@@ -161,7 +185,7 @@ pub struct RefactorView {
     focus: FocusHandle,
     /// À qui rendre le focus à la fermeture ; à défaut, à l'éditeur.
     previous: Option<FocusHandle>,
-    _events: [Subscription; 3],
+    _events: [Subscription; 4],
 }
 
 impl RefactorView {
@@ -185,6 +209,13 @@ impl RefactorView {
                 window,
                 |this, _, event: &MovePath, window, cx| {
                     this.move_path(event.from.clone(), event.to.clone(), window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, event: &MovePaths, window, cx| {
+                    this.move_paths(event.0.clone(), window, cx);
                 },
             ),
             cx.subscribe_in(&lsp, window, |this, _, event: &LspUpdate, window, cx| {
@@ -448,19 +479,44 @@ impl RefactorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if from == to || self.is_open() || self.refuse_busy(window, cx) {
+        if from != to {
+            self.move_paths(vec![(from, to)], window, cx);
+        }
+    }
+
+    /// Comme [`Self::move_path`], pour plusieurs éléments à la fois.
+    pub fn move_paths(
+        &mut self,
+        moves: Vec<(PathBuf, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, first)) = moves.first() else {
+            return;
+        };
+        if self.is_open() || self.refuse_busy(window, cx) {
             return;
         }
-        if self.editor.read(cx).unsaved_under(&from) > 0 {
+        let editor = self.editor.read(cx);
+        if moves.iter().any(|(from, _)| editor.unsaved_under(from) > 0) {
             let refused = Notification::warning(t("files.saveBeforeRename"));
             return window.push_notification(refused, cx);
         }
-        let (old, new) = (self.relative(&from, cx), self.relative(&to, cx));
+        let old: Vec<String> = moves
+            .iter()
+            .map(|(from, _)| self.relative(from, cx).to_string())
+            .collect();
+        // Plusieurs éléments vont dans un même dossier : c'est lui qui est annoncé.
+        let new = match moves.len() {
+            1 => first.clone(),
+            _ => first.parent().unwrap_or(first).to_path_buf(),
+        };
+        let (old, new) = (old.join(", "), self.relative(&new, cx));
         let title = t_with("refactor.moveTitle", &[("from", &old), ("to", &new)]);
         let mut clients = self.editor.read(cx).lsp().read(cx).clients();
         clients.retain(|client| client.supports("workspace"));
         if clients.is_empty() {
-            let plan = Plan::move_path(title, [], &from, &to);
+            let plan = moves_plan(title, Vec::new(), &moves);
             return self.apply_now(plan, None, window, cx);
         }
         self.previous = window.focused(cx);
@@ -472,7 +528,7 @@ impl RefactorView {
         cx.spawn_in(window, async move |this, cx| {
             // Tous les serveurs à la fois.
             let ask = |client: LanguageClient| {
-                let renames = [(from.clone(), to.clone())];
+                let renames = moves.clone();
                 executor::spawn(async move { client.will_rename_files(&renames).await })
             };
             let asked: Vec<_> = clients.into_iter().map(ask).collect();
@@ -494,8 +550,9 @@ impl RefactorView {
                     let message = t_with("native.refactor.importsNotUpdated", &values);
                     window.push_notification(Notification::warning(message), cx);
                 }
-                let plan = Plan::move_path(title, edits, &from, &to);
-                if let [FileEdit::Rename { .. }] = plan.steps.as_slice() {
+                let plan = moves_plan(title, edits, &moves);
+                let renames = |step: &FileEdit| matches!(step, FileEdit::Rename { .. });
+                if plan.steps.iter().all(renames) {
                     this.close(window, cx);
                     this.apply_now(plan, None, window, cx);
                 } else {

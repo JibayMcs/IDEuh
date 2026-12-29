@@ -118,6 +118,30 @@ fn an_entry_is_moved_by_dragging_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pasting_a_cut_file_with_unsaved_changes_is_refused(cx: &mut TestAppContext) {
+    let files = [("a.txt", "a\n"), ("dossier/b.txt", "b\n")];
+    let (project, cx) = open_project(cx, &files);
+    let (root, view) = (project.root.clone(), explorer(&project, cx));
+    open_in_editor(&project, "a.txt", cx);
+    let editor = project.view.read_with(cx, |view, _| view.editor().clone());
+    let state = editor.read_with(cx, |editor, _| editor.active_state().cloned().unwrap());
+    state.update_in(cx, |state, window, cx| state.insert("modifié", window, cx));
+    wait(cx, "modification vue", |cx| {
+        editor.read_with(cx, |editor, _| editor.is_modified().then_some(()))
+    });
+
+    // Le presse-papiers n'est pas touché : la suite du collage reçoit ce qu'il dirait.
+    let (cut, dir) = (root.join("a.txt").slash(), root.join("dossier").slash());
+    view.update_in(cx, |view, window, cx| {
+        view.paste_cut(dir, vec![cut], &[], window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| assert_eq!(window.notifications(cx).len(), 1));
+    assert!(root.join("a.txt").is_file());
+    assert!(!root.join("dossier/a.txt").exists());
+}
+
+#[gpui::test]
 fn files_dropped_from_outside_are_copied(cx: &mut TestAppContext) {
     let files = [("a.txt", "a\n"), ("dossier/a.txt", "b\n")];
     let (project, cx) = open_project(cx, &files);

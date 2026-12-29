@@ -172,6 +172,48 @@ fn layout_is_kept_across_projects_and_reset(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn showing_a_panel_lifts_the_zoom_of_another(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let dock = view.read_with(cx, |view, _| view.dock().clone());
+    let zoomed = |cx: &mut VisualTestContext| dock.read_with(cx, |dock, _| dock.is_zoomed());
+    let zoom_center = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            dock.update(cx, |dock, cx| {
+                let center = dock.layout(DockPlacement::Center).unwrap();
+                for node in center.node_ids() {
+                    // Seul un groupe d'onglets accepte.
+                    dock.set_zoomed_in(node, window, cx);
+                    if dock.is_zoomed() {
+                        break;
+                    }
+                }
+            })
+        });
+        cx.run_until_parked();
+    };
+    zoom_center(cx);
+    assert!(zoomed(cx));
+    // Dans le groupe zoomé : rien à lever.
+    edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Editor, window, cx)
+    });
+    assert!(zoomed(cx));
+    edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Files, window, cx)
+    });
+    assert!(!zoomed(cx));
+    // La bascule d'un panneau masqué par le zoom le montre, sans le replier.
+    zoom_center(cx);
+    edit(&view, cx, |layout, window, cx| {
+        layout.toggle(View::Files, window, cx)
+    });
+    assert!(!zoomed(cx));
+    assert!(arrangement(&view, cx).is_shown(View::Files));
+}
+
+#[gpui::test]
 fn hidden_editor_leaves_its_place_until_a_file_is_opened(cx: &mut TestAppContext) {
     let base = tempfile::tempdir().unwrap();
     let (bench, cx) = window(base.path(), cx);
