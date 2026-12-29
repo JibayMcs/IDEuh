@@ -8,6 +8,7 @@ use ideuh_core::error::{Error, Result};
 use ideuh_core::refactor::Buffers;
 
 use crate::editor::EditorView;
+use crate::ui::i18n::t_with;
 
 pub struct EditorBuffers<'a> {
     pub editor: &'a Entity<EditorView>,
@@ -34,8 +35,8 @@ impl Buffers for EditorBuffers<'_> {
         if replaced {
             return Ok(());
         }
-        let message = format!("« {} » n'est pas ouvert", path.display());
-        Err(Error::msg(message))
+        let message = t_with("refactor.notOpen", &[("path", &path.display().to_string())]);
+        Err(Error::msg(message.to_string()))
     }
 
     fn renamed(&mut self, from: &Path, to: &Path) {

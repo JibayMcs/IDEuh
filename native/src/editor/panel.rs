@@ -131,9 +131,12 @@ impl EditorView {
             let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
             let icon = img(file_icon(&name, dark)).size(px(14.));
             // Pastille d'un fichier modifié ; en couleur d'alerte s'il l'est aussi sur le disque.
-            let mark = tab.data.dirty.then(|| match self.has_conflict(&tab.path) {
-                true => conflict,
-                false => dirty,
+            // Un fichier supprimé du disque garde son onglet en couleur d'alerte.
+            let mark = (tab.data.dirty || tab.data.gone).then(|| {
+                match tab.data.gone || self.has_conflict(&tab.path) {
+                    true => conflict,
+                    false => dirty,
+                }
             });
             let close = Button::new(("fermer-fichier", id))
                 .ghost()
@@ -198,6 +201,40 @@ impl EditorView {
     // -----------------------------------------------------------------------
     // Contenu
     // -----------------------------------------------------------------------
+
+    /// Le fichier de l'onglet affiché a disparu du disque alors qu'il est modifié ici.
+    fn gone_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.path().filter(|path| self.is_gone(path))?;
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .bg(theme.muted)
+                .child(Icon::new(IconName::TriangleAlert).text_color(theme.warning))
+                .child(div().flex_1().min_w_0().child(t("editor.gone.message")))
+                .child(
+                    Button::new("enregistrer-supprime")
+                        .small()
+                        .label(t("editor.gone.save"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save(window, cx);
+                            this.focus_active(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("fermer-supprime")
+                        .small()
+                        .label(t("editor.gone.close"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_file(window, cx);
+                        })),
+                ),
+        )
+    }
 
     /// Le fichier a changé sur le disque alors qu'il est modifié ici.
     fn conflict_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -642,6 +679,7 @@ impl Render for EditorView {
                 self.path()
                     .and_then(|path| lsp::banner(&self.lsp, path, cx)),
             )
+            .children(self.gone_banner(cx))
             .children(self.conflict_banner(cx))
             .children(self.notice_banner(cx))
             .children(self.line_bar(cx))

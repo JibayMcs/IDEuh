@@ -623,7 +623,7 @@ mod tests {
         assert_eq!(cleared.lang, Some(Lang::En));
     }
 
-    /// Seul le nombre de terminaux change : le reste de la session et les autres clés restent.
+    /// Le dépôt du panneau Git est gardé par projet.
     #[test]
     fn the_repository_of_the_git_panel_is_kept_by_project() {
         let base = std::env::temp_dir().join(format!("ideuh-depot-{}", uuid::Uuid::new_v4()));
@@ -636,6 +636,7 @@ mod tests {
         assert_eq!(found, [Some("api".into()), Some(String::new()), None]);
     }
 
+    /// Seul le nombre de terminaux change : le reste de la session et les autres clés restent.
     #[test]
     fn terminals_are_saved_inside_the_session_of_the_project() {
         let dir = temp_dir();
