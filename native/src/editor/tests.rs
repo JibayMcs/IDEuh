@@ -18,9 +18,11 @@ use crate::app::{self, AppState, CloseTarget};
 use crate::ui;
 use crate::ui::i18n::t;
 use crate::ui::main_window::MainWindow;
+use crate::ui::workspace::WorkspaceView;
 
 struct Bench {
     _base: tempfile::TempDir,
+    project: Entity<WorkspaceView>,
     root: PathBuf,
     core: Core,
     state: Entity<AppState>,
@@ -102,6 +104,7 @@ fn open<'a>(
     });
     let bench = Bench {
         _base: base,
+        project,
         root,
         core,
         state,
@@ -464,13 +467,20 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
     let (bench, cx) = open(&[("a.rs", "un\ndeux\ntrois\n")], &[], None, cx);
     let path = bench.at("a.rs");
     let color = gpui::red();
+    // Dépôt lu d'abord : ensuite, les marges Git ne comparent plus qu'à l'ouverture du fichier.
+    wait(cx, "dépôt lu", |cx| {
+        let read = bench
+            .project
+            .read_with(cx, |p, cx| p.changes().read(cx).git().read(cx).is_read());
+        read.then_some(())
+    });
     // Posées avant l'ouverture : l'onglet les montre.
     // Pas la couche des points d'arrêt : le panneau de débogage la tient, un clic les retire.
+    let strip = || LineMark::new(3).strip(color).background(color);
     bench.editor.update(cx, |e, cx| {
         let mark = LineMark::new(2).icon("icons/circle.svg", color);
         e.set_marks(&path, Layer::Debug, vec![mark], cx);
-        let strip = LineMark::new(3).strip(color).background(color);
-        e.set_marks(&path, Layer::Git, vec![strip], cx);
+        e.set_marks(&path, Layer::Git, vec![strip()], cx);
     });
     let events: Rc<RefCell<Vec<EditorEvent>>> = Rc::default();
     let _heard = cx.update(|_, cx| {
@@ -486,6 +496,17 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
             .borrow()
             .contains(&EditorEvent::Loaded { path: path.clone() })
     );
+    // La couche Git est aux marges : la comparaison à HEAD, sur un autre fil, la vide hors dépôt.
+    // On attend qu'elle soit passée pour reposer la marque.
+    wait(cx, "marges Git", |cx| {
+        let marks = bench
+            .editor
+            .read_with(cx, |e, _| e.marks(&path, Layer::Git));
+        marks.is_empty().then_some(())
+    });
+    bench.editor.update(cx, |e, cx| {
+        e.set_marks(&path, Layer::Git, vec![strip()], cx)
+    });
 
     let line = |path: &Path, layer, cx: &mut VisualTestContext| {
         bench

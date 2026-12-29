@@ -312,7 +312,10 @@ pub async fn copy_image(core: &Core, path: &str) -> Result<()> {
 
 /// Copie une image déjà décodée : pixels RGBA, ligne par ligne (SVG, icônes…). Bloquant.
 pub fn copy_pixels(width: u32, height: u32, rgba: Vec<u8>) -> Result<()> {
-    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+    let expected = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4));
+    if expected != Some(rgba.len() as u64) {
         return Err(Error::msg("image invalide"));
     }
     with(|c| {
@@ -467,6 +470,12 @@ fn copy_all(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_dimensions_that_overflow() {
+        // 2^31 × 2^31 × 4 = 2^64, qui reboucle sur 0 : la taille d'un tampon vide.
+        assert!(copy_pixels(1 << 31, 1 << 31, Vec::new()).is_err());
+    }
 
     #[test]
     fn numbers_taken_names() {
