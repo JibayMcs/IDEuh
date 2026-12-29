@@ -773,9 +773,8 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
         if !errors.is_empty() {
             return Err(Error::msg(format!("plan invalide : {}", errors.join(" ; "))));
         }
-        if graph.status != GraphStatus::Running {
-            pause_point::forget_ended(&db, id)?;
-        }
+        // Les marques de points de pause restent : une fin pendant la pause manuelle pose la pause
+        // de point à la reprise (voir pause_point).
         set_status(&db, id, GraphStatus::Running, None)
     })?;
     let runner = runner(root, id);
@@ -942,7 +941,11 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             Next::Go(graph) => graph,
         };
         // Hors du plan : la lecture d'un quota peut durer.
-        check_quota(ctx, &graph, &mut last_quota)?;
+        if check_quota(ctx, &graph, &mut last_quota)? {
+            // Quota repassé sous le seuil : relire d'abord, pour qu'une pause de point en attente
+            // se pose avant tout lancement (le plan ne l'a pas posée pendant la pause de quota).
+            continue;
+        }
         if ctx.runner.quota_paused.load(Ordering::SeqCst) {
             let db = ctx.db()?;
             for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
@@ -1013,8 +1016,9 @@ fn advance(ctx: &Ctx) -> Result<Next> {
     Ok(Next::Go(Box::new(graph)))
 }
 
-/// Pause automatique au seuil de quota (vérifié toutes les 2 min, 5 min en pause).
-fn check_quota(ctx: &Ctx, graph: &Graph, last: &mut Option<Instant>) -> Result<()> {
+/// Pause automatique au seuil de quota (vérifié toutes les 2 min, 5 min en pause). Renvoie `true`
+/// quand le quota repasse sous le seuil et que le graphe repart.
+fn check_quota(ctx: &Ctx, graph: &Graph, last: &mut Option<Instant>) -> Result<bool> {
     let busy = graph
         .nodes
         .iter()
@@ -1022,11 +1026,11 @@ fn check_quota(ctx: &Ctx, graph: &Graph, last: &mut Option<Instant>) -> Result<(
     let paused = ctx.runner.quota_paused.load(Ordering::SeqCst);
     let every = if paused { 300 } else { 120 };
     if graph.config.pause_at == 0 || !busy || last.is_some_and(|t| t.elapsed().as_secs() < every) {
-        return Ok(());
+        return Ok(false);
     }
     *last = Some(Instant::now());
     let Some((name, worst)) = worst_quota(&ctx.core, &ctx.settings, graph) else {
-        return Ok(());
+        return Ok(false);
     };
     if worst >= graph.config.pause_at && !paused {
         ctx.runner.quota_paused.store(true, Ordering::SeqCst);
@@ -1041,8 +1045,9 @@ fn check_quota(ctx: &Ctx, graph: &Graph, last: &mut Option<Instant>) -> Result<(
         ctx.runner.quota_paused.store(false, Ordering::SeqCst);
         set_status(&ctx.db()?, ctx.graph, GraphStatus::Running, None)?;
         ctx.changed();
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Lance les nœuds prêts, selon le parallélisme et les verrous. Le graphe est relu sous le plan
@@ -1427,7 +1432,10 @@ fn pause_waiting(root: &Path, id: i64, wait: Duration) -> Result<bool> {
     let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let paused = paused_message(root, id).to_string();
-    set_status(&db, id, GraphStatus::Paused, Some(&paused))?;
+    // Sous le plan : un passage de lancement en cours (il relit le statut puis insère ses fils)
+    // finit d'abord. Le suivant voit la pause et ne démarre rien. L'arrêt des fils, lui, se fait
+    // hors du plan, car il attend.
+    with_plan(root, id, || set_status(&db, id, GraphStatus::Paused, Some(&paused)))?;
     let stopped = match existing_runner(root, id) {
         Some(runner) => stop_runner(root, &db, id, &runner, wait),
         None => stop_verifications(root, &db, id, false, wait),
@@ -2798,6 +2806,148 @@ mod tests {
             || status() == GraphStatus::Paused && existing_runner(&root, id).is_none()
         ));
         assert_eq!(node_row(&root, id, "k").0, "blocked");
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Pause posée pendant un passage de lancement (qui a relu le statut et va insérer un fil) :
+    /// elle attend la fin de ce passage, puis arrête les fils, dont celui qu'il a inséré.
+    #[test]
+    fn a_pause_waits_for_the_launch_pass_it_interrupts() {
+        let nodes = [small_node("a", NodeKind::Human, None, &[])];
+        let (root, id, _core, _recorder) = project_with_core("pause-launch", &nodes);
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
+        let run = runner(&root, id);
+        let handle = with_plan(&root, id, || {
+            // Passage de lancement : statut relu (en cours), puis insertion d'un fil.
+            assert_eq!(status(), GraphStatus::Running);
+            let handle = {
+                let root = root.clone();
+                std::thread::spawn(move || pause_waiting(&root, id, Duration::from_secs(5)))
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(status(), GraphStatus::Running, "la pause attend la fin du passage");
+            run.active.lock().unwrap().insert("a".into());
+            handle
+        });
+        // Le passage a fini : la pause pose le statut et arrête les fils, dont celui inséré.
+        assert!(handle.join().unwrap().unwrap());
+        assert_eq!(status(), GraphStatus::Paused);
+        assert!(run.stop.load(Ordering::SeqCst));
+        run.active.lock().unwrap().clear();
+        drop(db);
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Marque posée, nœud terminé pendant une pause manuelle : la reprise pose la pause de point
+    /// avant que ses dépendants ne démarrent, au lieu d'effacer la marque.
+    #[test]
+    fn a_pause_point_survives_a_manual_pause() {
+        let nodes = [
+            small_node("h", NodeKind::Human, None, &[]),
+            small_node("k", NodeKind::Human, None, &["h"]),
+        ];
+        let (root, id, core, _recorder) = project_with_core("pause-survives", &nodes);
+        let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        pause_point::set(&root, id, "h", true).unwrap();
+        assert!(pause(&root, id).unwrap());
+        assert!(wait_until(|| status() == GraphStatus::Paused));
+        // « h » se termine pendant la pause.
+        node_action(&root, id, "h", NodeAction::Done).unwrap();
+        assert_eq!(node_row(&root, id, "h").0, "merged");
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(wait_until(
+            || status() == GraphStatus::Paused && existing_runner(&root, id).is_none()
+        ));
+        assert!(graph_message(&root, id).contains("point de pause"));
+        assert_eq!(node_row(&root, id, "k").0, "pending");
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Pause de quota en cours : une pause de point ne remplace ni son état ni son message, et sa
+    /// marque attend la reprise du quota.
+    #[test]
+    fn a_point_pause_does_not_overwrite_a_quota_pause() {
+        let nodes = [small_node("a", NodeKind::Human, None, &[])];
+        let (root, id, core, _recorder) = project_with_core("pause-quota", &nodes);
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "UPDATE graph_nodes SET state = 'merged', pause_after = 1 WHERE graph_id = ?1",
+            [id],
+        )
+        .unwrap();
+        let quota = "Quota Claude à 90 % (seuil 80 %) : pause, reprise automatique quand il redescend.";
+        set_status(&db, id, GraphStatus::Paused, Some(quota)).unwrap();
+        let runner = Arc::new(Runner::default());
+        runner.quota_paused.store(true, Ordering::SeqCst);
+        let ctx = Ctx {
+            core,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: runner.clone(),
+        };
+        let graph = load_graph(&db, id).unwrap();
+        assert!(pause_point::pause_if_reached(&ctx, &db, &graph).unwrap().is_none());
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(
+            (graph.status, graph_message(&root, id).as_str()),
+            (GraphStatus::Paused, quota)
+        );
+        assert!(graph.nodes[0].pause_after, "la marque attend la reprise du quota");
+        // Quota repassé : la pause de point se pose, avec son propre message.
+        runner.quota_paused.store(false, Ordering::SeqCst);
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        assert!(pause_point::pause_if_reached(&ctx, &db, &graph).unwrap().is_some());
+        assert!(graph_message(&root, id).contains("point de pause"));
+        drop(db);
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Gabarit : le titre et l'objectif d'un graphe ne réécrivent pas un nœud dont le fil est lancé,
+    /// même encore « prêt » en base (même règle que l'enregistrement).
+    #[test]
+    fn rename_keeps_the_spec_of_a_launched_node() {
+        let goal = format!("Traiter {}", crate::templates::PLACEHOLDER);
+        let nodes = [
+            small_node("a", NodeKind::Human, None, &[]),
+            small_node("b", NodeKind::Human, None, &[]),
+        ];
+        let (root, id, _core, _recorder) = project_with_core("rename-launched", &nodes);
+        let db = open_db(&root).unwrap();
+        // Gabarit posé en base : la création refuse un {objectif} non rempli.
+        for node in ["a", "b"] {
+            let mut task = load_graph(&db, id)
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|n| n.id == node)
+                .unwrap()
+                .task
+                .clone();
+            task.goal = goal.clone();
+            db.execute(
+                "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                params![serde_json::to_string(&task).unwrap(), id, node],
+            )
+            .unwrap();
+        }
+        db.execute("UPDATE graph_nodes SET state = 'ready' WHERE graph_id = ?1", [id])
+            .unwrap();
+        set_status(&db, id, GraphStatus::Paused, None).unwrap();
+        let run = runner(&root, id);
+        run.active.lock().unwrap().insert("a".into());
+        crate::orchestrator::store::rename_graph(&root, id, "Autre titre", "le plan").unwrap();
+        let graph = load_graph(&db, id).unwrap();
+        let goal_of = |node: &str| graph.nodes.iter().find(|n| n.id == node).unwrap().task.goal.clone();
+        assert_eq!(goal_of("a"), goal, "nœud lancé : spec inchangée");
+        assert_eq!(goal_of("b"), "Traiter le plan", "nœud non lancé : objectif appliqué");
+        run.active.lock().unwrap().clear();
+        drop(db);
         crate::test_util::remove_dir(root.parent().unwrap());
     }
 
