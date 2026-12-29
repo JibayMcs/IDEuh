@@ -162,6 +162,13 @@ d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché
 - **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
   pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 
+- **Édition à chaud**, comme la version Tauri : sur un graphe en cours, les nœuds et les liens
+  modifiés ne sont pas enregistrés aussitôt (un nœud ajouté partirait avant sa consigne). Un bandeau
+  propose « Appliquer » (un seul `graph_save`, refusé par le cœur pour ce qui a déjà démarré) ou
+  « Abandonner ». Une relecture garde ces modifications (`edit::with_local_edits`), et fermer
+  l'onglet aussi ; elles sont perdues en quittant. Positions, réglages, titre et objectif restent
+  enregistrés aussitôt.
+
 Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas :
 
 - **Détail** : décision attendue (points de relecture numérotés à corriger, écarter avec une raison
@@ -276,8 +283,14 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   déplier les relit.
 - Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée),
   `web:changed` (pas de pages web ici) et `index:status` (aucune vue d'avancement de l'index).
-- Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image.
-- Panneau de nœud : médias du nœud, panneau détachable, ancré ou redimensionnable, rendu Markdown du
+- Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
+  repli et redimensionnement des cartes.
+- Édition d'un nœud : pas de formulaire (titre, type, consigne, critères, dépendances, verrous,
+  modèle, effort, palier). On ajoute, copie, lie et supprime ; la consigne d'un nœud ajouté s'écrit
+  par la version Tauri ou le MCP. Les dossiers en lecture seule d'un graphe ne se règlent pas ici.
+- Médias : seules les vignettes des cartes ; ni galerie, ni nettoyage, ni recherche de fichiers.
+- Panneau de nœud : médias du nœud, suivi en direct de l'agent, anciens messages de la conversation,
+  panneau détachable, ancré ou redimensionnable, rendu Markdown du
   journal, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne

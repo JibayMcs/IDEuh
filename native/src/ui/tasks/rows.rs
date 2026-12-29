@@ -252,7 +252,19 @@ impl TasksView {
             .into_any_element()
     }
 
-    fn task_row(&self, task: &TaskInfo, nested: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// La relecture est proposée ; le seul réglage lu, une fois pour toute la liste.
+    fn review_offered(&self, cx: &Context<Self>) -> bool {
+        let core = self.workspace.read(cx).core();
+        core.settings.get().tasks.review != ReviewMode::Off
+    }
+
+    fn task_row(
+        &self,
+        task: &TaskInfo,
+        nested: bool,
+        review: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let busy = self.busy.contains(&task.id);
         let badges = self.lists.badges(task).into_iter().map(|(badge, tone)| {
@@ -286,7 +298,6 @@ impl TasksView {
         let hover = theme.muted;
         let group = SharedString::from(format!("tache-{}", task.id));
         let (id, session) = (task.id.clone(), task.id.clone());
-        let review = self.workspace.read(cx).core().settings.get().tasks.review;
         let menu = TaskMenu {
             view: cx.weak_entity(),
             id: task.id.clone(),
@@ -294,7 +305,7 @@ impl TasksView {
             prompt: task.prompt.clone(),
             locked: self.read_only(cx) || busy,
             free: task.exists && !Lists::is_busy(task),
-            review: review != ReviewMode::Off,
+            review,
             enqueue: self.lists.can_enqueue(task),
             dequeue: self.lists.can_dequeue(task),
         };
@@ -385,11 +396,12 @@ impl TasksView {
             .into_any_element(),
         ];
         if self.is_open(Section::Graphs) {
+            let review = self.review_offered(cx);
             for graph in graphs {
                 out.push(self.graph_row(graph, costs, active == Some(graph.id), cx));
                 if self.is_open(Section::Graph(graph.id)) {
                     let tasks = self.lists.tasks_of(graph.id);
-                    out.extend(tasks.map(|task| self.task_row(task, true, cx)));
+                    out.extend(tasks.map(|task| self.task_row(task, true, review, cx)));
                 }
             }
         }
@@ -415,7 +427,12 @@ impl TasksView {
             .into_any_element(),
         ];
         if self.is_open(Section::Tasks) {
-            out.extend(tasks.iter().map(|task| self.task_row(task, false, cx)));
+            let review = self.review_offered(cx);
+            out.extend(
+                tasks
+                    .iter()
+                    .map(|task| self.task_row(task, false, review, cx)),
+            );
         }
         out
     }

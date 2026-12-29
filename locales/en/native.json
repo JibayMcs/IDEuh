@@ -44,6 +44,9 @@
     "usage_unavailable": "{name} quota unavailable: {error}",
     "handoff_no_session": "Open a conversation to hand it off"
   },
+  "graph": {
+    "notReady": "The project is not ready: the action was not started."
+  },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
     "unavailable": "Protection against another instance unavailable: {reason}"

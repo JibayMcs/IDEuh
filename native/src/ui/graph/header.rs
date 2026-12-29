@@ -273,8 +273,11 @@ impl GraphView {
                             "orchestrator.edit"
                         }))
                         .selected(editing)
-                        // Pas d'édition pendant que le graphe tourne (voir `Board::can_edit`).
-                        .tooltip(t("orchestrator.editHintStopped"))
+                        .tooltip(t(if editing {
+                            "orchestrator.editDone"
+                        } else {
+                            "orchestrator.editHint"
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_editing(!editing, cx);
                         })),
@@ -620,6 +623,7 @@ impl GraphView {
 
     /// Problèmes du plan, modifications refusées, message du cœur et sort du run.
     fn notices(&self, board: &Board, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let pending = board.unapplied().then(|| self.unapplied_banner(board, cx));
         let theme = cx.theme();
         let graph = board.graph();
         let line = |icon: IconName, color, text: SharedString| {
@@ -631,7 +635,7 @@ impl GraphView {
                 .child(div().flex_1().min_w_0().child(text))
                 .into_any_element()
         };
-        let mut out = Vec::new();
+        let mut out: Vec<AnyElement> = pending.into_iter().collect();
         if !board.errors().is_empty() {
             out.push(line(
                 IconName::CircleAlert,
@@ -733,6 +737,39 @@ impl GraphView {
             out.push(line(icon, color, text));
         }
         out
+    }
+
+    /// Modifications d'un graphe en cours, à appliquer ou à abandonner.
+    fn unapplied_banner(&self, board: &Board, cx: &mut Context<Self>) -> AnyElement {
+        let writing = self.sync.writing();
+        h_flex()
+            .gap_2()
+            .text_xs()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(cx.theme().warning),
+            )
+            .child(div().flex_1().min_w_0().child(t("orchestrator.unapplied")))
+            .child(
+                Button::new("appliquer")
+                    .xsmall()
+                    .primary()
+                    .icon(IconName::Check)
+                    .label(t("orchestrator.apply"))
+                    .disabled(writing || board.read_only())
+                    .on_click(cx.listener(|this, _, _, cx| this.apply_edits(cx))),
+            )
+            .child(
+                Button::new("abandonner")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::X)
+                    .label(t("orchestrator.discard"))
+                    .disabled(writing)
+                    .on_click(cx.listener(|this, _, _, cx| this.discard_edits(cx))),
+            )
+            .into_any_element()
     }
 
     fn edit_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {

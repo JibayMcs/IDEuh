@@ -39,6 +39,9 @@ pub struct CenterTabs {
     workspace: Entity<Workspace>,
     editor: Entity<EditorView>,
     graphs: Vec<Opened>,
+    /// Onglets fermés avec des modifications non appliquées : rouvrir le graphe les retrouve, comme
+    /// dans la version Tauri.
+    kept: Vec<Opened>,
     /// Graphe affiché ; `None` : l'éditeur.
     active: Option<usize>,
     _subscriptions: [Subscription; 3],
@@ -82,6 +85,7 @@ impl CenterTabs {
             workspace,
             editor,
             graphs: Vec::new(),
+            kept: Vec::new(),
             active: None,
             _subscriptions: subscriptions,
         }
@@ -98,13 +102,19 @@ impl CenterTabs {
         let index = match self.graphs.iter().position(known) {
             Some(index) => index,
             None => {
-                let workspace = self.workspace.clone();
-                let view = cx.new(|cx| GraphView::new(workspace, id, window, cx));
-                let changes = cx.observe(&view, |_, _, cx| cx.notify());
-                self.graphs.push(Opened {
-                    view,
-                    _changes: changes,
-                });
+                let opened = match self.kept.iter().position(known) {
+                    Some(index) => self.kept.remove(index),
+                    None => {
+                        let workspace = self.workspace.clone();
+                        let view = cx.new(|cx| GraphView::new(workspace, id, window, cx));
+                        let changes = cx.observe(&view, |_, _, cx| cx.notify());
+                        Opened {
+                            view,
+                            _changes: changes,
+                        }
+                    }
+                };
+                self.graphs.push(opened);
                 self.graphs.len() - 1
             }
         };
@@ -126,6 +136,8 @@ impl CenterTabs {
         if let Some(index) = self.graphs.iter().position(known) {
             self.close(index, window, cx);
         }
+        // Supprimé : plus rien à retrouver.
+        self.kept.retain(|graph| graph.view.read(cx).id() != id);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,7 +147,11 @@ impl CenterTabs {
         let closed = self.graphs.remove(index);
         // Ce qui attendait d'être enregistré part maintenant. Sans projet prêt, ça ne peut pas
         // partir : c'est dit, plutôt que de le perdre en silence.
-        if !closed.view.update(cx, |view, cx| view.flush(cx)) {
+        let saved = closed.view.update(cx, |view, cx| view.flush(cx));
+        let board = closed.view.read(cx).board();
+        if board.is_some_and(|board| board.unapplied()) {
+            self.kept.push(closed);
+        } else if !saved {
             let note = Notification::warning(t("orchestrator.unsavedOnClose"));
             window.push_notification(note, cx);
         }

@@ -91,7 +91,7 @@ impl Lists {
         task.exists
             && !Self::is_busy(task)
             && !task.merged
-            && is_unmerged(task)
+            && task.unmerged
             && !self.item(&task.id).is_some_and(queued)
     }
 
@@ -144,11 +144,6 @@ impl Lists {
         }
         out
     }
-}
-
-/// Du travail serait perdu en supprimant la tâche.
-pub fn is_unmerged(task: &TaskInfo) -> bool {
-    task.uncommitted > 0 || (task.ahead > 0 && !task.merged)
 }
 
 /// Tâches intégrées, en file et à reprendre d'un run.
@@ -228,6 +223,7 @@ mod tests {
             uncommitted: 0,
             ahead: 1,
             merged: false,
+            unmerged: true,
             started: true,
             attempts: 0,
             needs_human: false,
@@ -330,8 +326,8 @@ mod tests {
         let busy = task("active", Some((1, NodeState::Running)));
         assert!(!lists.can_enqueue(&busy));
         let mut empty = task("vide", None);
-        empty.ahead = 0;
-        assert!(!lists.can_enqueue(&empty) && !is_unmerged(&empty));
+        (empty.ahead, empty.unmerged) = (0, false);
+        assert!(!lists.can_enqueue(&empty));
         lists.runs.clear();
         assert!(!lists.can_dequeue(&task("en-file", None)));
     }

@@ -18,7 +18,7 @@ use ideuh_core::tasks::{
 use super::TasksView;
 use super::confirm::{confirm, confirm_as};
 use super::form::{Form, FormEvent};
-use super::state::{Lists, is_unmerged};
+use super::state::Lists;
 use crate::ui::graph::flatten;
 use crate::ui::graph::tabs::open_graph;
 use crate::ui::i18n::{t, t_with};
@@ -262,7 +262,7 @@ impl TasksView {
         let Some(task) = self.free_task(id, window, cx) else {
             return;
         };
-        let force = is_unmerged(task);
+        let force = task.unmerged;
         let question = if force {
             t_with(
                 "tasks.remove.confirmUnmerged",

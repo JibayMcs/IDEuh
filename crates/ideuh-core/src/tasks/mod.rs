@@ -174,6 +174,8 @@ pub struct TaskInfo {
     pub ahead: usize,
     /// La branche est entièrement intégrée à la branche courante du projet.
     pub merged: bool,
+    /// Il reste du travail non fusionné (fichiers ou commits) : supprimer la tâche le perdrait.
+    pub unmerged: bool,
     /// Claude a déjà enregistré un transcript (la session sera reprise).
     pub started: bool,
     pub attempts: u32,
@@ -700,6 +702,7 @@ fn task_info(
         uncommitted,
         ahead,
         merged,
+        unmerged: uncommitted > 0 || (ahead > 0 && !merged),
         started,
         attempts: row.attempts,
         needs_human: row.needs_human,

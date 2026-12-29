@@ -44,6 +44,9 @@
     "usage_unavailable": "Quota {name} indisponible : {error}",
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
+  "graph": {
+    "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée."
+  },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
     "unavailable": "Protection contre une autre instance indisponible : {reason}"

@@ -7,18 +7,23 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    AppContext, Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px,
 };
 use gpui_component::Root;
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::{AppPaths, ProjectEvent};
 use ideuh_core::graph_model::edit::{blank_node, editable};
-use ideuh_core::orchestrator::store::{create_graph, graph_get, save_graph};
-use ideuh_core::orchestrator::{GraphStatus, NodeKind, Planned};
+use ideuh_core::orchestrator::store::{
+    create_graph, graph_get, save_graph, test_set_node, test_set_status,
+};
+use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState, Planned};
 use ideuh_core::platform::{Canonicalize, Slash};
+use ideuh_core::scheduler::pause_point;
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{core::executor, tabs};
 
+use super::GraphView;
 use super::state_tests::planned;
 use crate::app::{self, AppState};
 use crate::ui;
@@ -124,7 +129,7 @@ fn a_graph_is_opened_edited_and_followed(cx: &mut TestAppContext) {
     // Une carte glissée à la souris garde sa place dans la base.
     let (from, area) = graph.read_with(cx, |view, _| {
         let board = view.board().unwrap();
-        let card = board.cards().into_iter().find(|c| c.id == "d").unwrap();
+        let card = board.cards().iter().find(|c| c.id == "d").unwrap();
         let center = (card.x + card.w / 2., card.y + 44.);
         (board.camera().unwrap().to_screen(center), view.area)
     });
@@ -185,6 +190,182 @@ fn a_graph_is_opened_edited_and_followed(cx: &mut TestAppContext) {
         let count = tasks.read_with(cx, |t, _| t.lists().shown_graphs().count());
         (count == 2).then_some(())
     });
+
+    for assistant in AssistantRegistry::shared().iter() {
+        if let Some(dir) = assistant.sessions_dir(&root) {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Édition à chaud : en attente, abandonnée, refusée par le cœur, appliquée.
+#[gpui::test]
+fn a_running_graph_is_edited_through_the_banner(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonical().unwrap();
+    let id = planned(&root).graph.id;
+
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    settings.terminal.shell = "/bin/sh".into();
+    let paths = AppPaths::under(base.path());
+    let (core, requests) = app::core(paths, SettingsState::new(settings));
+    let state = cx.update(|cx| {
+        gpui_component::init(cx);
+        let state = AppState::start(core.clone(), requests, cx);
+        state.update(cx, |state, _| {
+            state.set_settings_file(base.path().join("settings.toml"))
+        });
+        ui::init(&state, cx);
+        state
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let view = cx.new(|cx| MainWindow::new(state, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        }
+    });
+    let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
+    let tab = tabs::open_folder(&core, Some(&root)).unwrap();
+    let project = wait(cx, "volets", |cx| {
+        main.read_with(cx, |main, _| main.project_view(&tab))
+    });
+    let center = project.read_with(cx, |p, _| p.center().clone());
+    let stored = || -> Planned {
+        let (core, root) = (core.clone(), root.slash());
+        executor::block_on(async move { graph_get(&core, &root, id).await }).unwrap()
+    };
+    let has = |node: &str| stored().graph.nodes.iter().any(|n| n.id == node);
+    let changed = || tabs::emit_project(&core, &root, ProjectEvent::GraphChanged { graph_id: id });
+    tabs::emit_project(&core, &root, ProjectEvent::GraphOpen { graph_id: id });
+    let graph: Entity<GraphView> = wait(cx, "graphe ouvert", |cx| {
+        let view = center.read_with(cx, |c, _| c.active().cloned())?;
+        view.read_with(cx, |v, _| v.board()?.camera())?;
+        Some(view)
+    });
+    let unapplied =
+        |cx: &mut VisualTestContext| graph.read_with(cx, |v, _| v.board().unwrap().unapplied());
+    let shows = |cx: &mut VisualTestContext, node: &str| {
+        graph.read_with(cx, |v, _| v.board().unwrap().node(node).is_some())
+    };
+
+    test_set_status(&root, id, GraphStatus::Running).unwrap();
+    changed();
+    wait(cx, "graphe en cours", |cx| {
+        graph.read_with(cx, |v, _| {
+            (v.board()?.graph().status == GraphStatus::Running).then_some(())
+        })
+    });
+
+    // Le point de pause posé ailleurs est annoncé par son propre événement.
+    let (other, target) = (core.clone(), root.slash());
+    executor::block_on(async move {
+        pause_point::graph_node_pause_after(&other, &target, id, "c".into(), true).await
+    })
+    .unwrap();
+    wait(cx, "point de pause", |cx| {
+        graph.read_with(cx, |v, _| v.board()?.node("c")?.pause_after.then_some(()))
+    });
+
+    // Une modification attend, sans être enregistrée.
+    let duplicate = |cx: &mut VisualTestContext| {
+        graph.update(cx, |view, cx| {
+            view.set_editing(true, cx);
+            view.select(vec!["d".into()], cx);
+            view.duplicate(cx);
+        });
+    };
+    duplicate(cx);
+    wait(cx, "en attente", |cx| {
+        graph.read_with(cx, |v, _| v.sync.idle()).then_some(())
+    });
+    assert!(unapplied(cx) && shows(cx, "n1") && !has("n1"));
+
+    // L'onglet fermé puis rouvert la retrouve.
+    cx.update(|window, cx| {
+        center.update(cx, |center, cx| assert!(center.close_active(window, cx)));
+    });
+    tabs::emit_project(&core, &root, ProjectEvent::GraphOpen { graph_id: id });
+    wait(cx, "rouvert", |cx| {
+        center.read_with(cx, |c, _| (c.active() == Some(&graph)).then_some(()))
+    });
+    assert!(unapplied(cx) && shows(cx, "n1"));
+
+    // Abandonner.
+    graph.update(cx, |view, cx| view.discard_edits(cx));
+    assert!(!unapplied(cx) && !shows(cx, "n1") && !has("n1"));
+
+    // Refus du cœur : « a » démarre avant d'être supprimé. La modification reste à corriger.
+    graph.update(cx, |view, cx| {
+        view.set_editing(true, cx);
+        view.change(|board| board.remove(&["a".into()]), cx);
+    });
+    test_set_node(&root, id, "a", NodeState::Running, None, None).unwrap();
+    graph.update(cx, |view, cx| view.apply_edits(cx));
+    wait(cx, "refus", |cx| {
+        graph.read_with(cx, |v, _| {
+            let back = v.board()?.node("a").is_some();
+            (v.sync.idle() && back).then_some(())
+        })
+    });
+    assert!(unapplied(cx) && has("a"));
+    graph.update(cx, |view, cx| view.discard_edits(cx));
+
+    // « Terminer » applique ce qui attend, puis referme l'édition.
+    duplicate(cx);
+    graph.update(cx, |view, cx| view.set_editing(false, cx));
+    wait(cx, "appliqué", |cx| {
+        graph.read_with(cx, |v, _| {
+            let board = v.board()?;
+            (!board.unapplied() && !board.editing()).then_some(())
+        })
+    });
+    assert!(has("n1") && shows(cx, "n1"));
+
+    // Fermeture pendant une écriture : rien n'est perdu, pas d'avertissement.
+    graph.update(cx, |view, cx| {
+        view.set_editing(true, cx);
+        assert!(view.configure_for_test(cx));
+        view.save(cx);
+        assert!(view.sync.writing());
+        assert!(view.configure_for_test(cx));
+        assert!(view.flush(cx), "l'écriture en cours reprendra le reste");
+    });
+    wait(cx, "enregistré", |cx| {
+        graph.read_with(cx, |v, _| v.sync.idle()).then_some(())
+    });
+
+    // Gestes du canevas au clavier et à la molette.
+    cx.update(|window, cx| {
+        let focus = graph.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    let selected = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |v, _| v.board().unwrap().selected().len())
+    };
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(selected(cx), 5);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected(cx), 0);
+    let camera = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |v, _| v.board().unwrap().camera().unwrap())
+    };
+    let before = camera(cx);
+    let at = graph.read_with(cx, |v, _| v.area.center());
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
+        ..Default::default()
+    });
+    assert!(camera(cx).zoom < before.zoom);
+    cx.simulate_keystrokes("f");
+    assert!((camera(cx).zoom - before.zoom).abs() < 0.2);
 
     for assistant in AssistantRegistry::shared().iter() {
         if let Some(dir) = assistant.sessions_dir(&root) {

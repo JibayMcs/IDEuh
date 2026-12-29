@@ -5,10 +5,11 @@ use std::path::Path;
 use ideuh_core::graph_model::edit::{LinkRefusal, blank_node};
 use ideuh_core::graph_model::layout::{MERGE, NODE_H, NODE_W, OBJECTIVE};
 use ideuh_core::graph_model::tab_status::GraphTabState;
+use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::store::create_graph;
 use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState, Planned, PlannedTask};
 
-use super::state::{At, Board, Change, Gesture, Hit, Refusal, ZOOM_MAX, ZOOM_MIN};
+use super::state::{At, Board, Change, Gesture, Hit, MIN_THUMB_ZOOM, Refusal, ZOOM_MAX, ZOOM_MIN};
 
 fn task(id: &str, depends: &[&str]) -> PlannedTask {
     let mut task = blank_node(NodeKind::Agent, id, id, None, "").task;
@@ -40,6 +41,23 @@ fn board() -> Board {
     board
 }
 
+fn media(node: &str) -> MediaItem {
+    MediaItem {
+        id: 1,
+        node_id: node.into(),
+        at: 0,
+        path: "a.png".into(),
+        source: String::new(),
+        tool: String::new(),
+        size: 0,
+        read: false,
+        written: true,
+        received: false,
+        seen: false,
+        thumb: None,
+    }
+}
+
 /// Milieu d'une carte, à l'écran.
 fn middle(board: &Board, id: &str) -> At {
     let (x, y) = corner(board, id);
@@ -48,7 +66,7 @@ fn middle(board: &Board, id: &str) -> At {
 }
 
 fn corner(board: &Board, id: &str) -> At {
-    let card = board.cards().into_iter().find(|c| c.id == id).unwrap();
+    let card = board.cards().iter().find(|c| c.id == id).unwrap();
     (card.x, card.y)
 }
 
@@ -307,17 +325,95 @@ fn a_launched_node_is_not_edited() {
     assert!(!board.node_editable("d"));
 }
 
-/// L'éditeur natif enregistre aussitôt : il se referme tant que le graphe tourne.
-#[test]
-fn a_running_graph_is_not_edited_here() {
-    let base = tempfile::tempdir().unwrap();
-    let mut board = Board::new(planned(base.path()));
-    board.set_editing(true);
-    assert!(board.editing());
-    let mut running = planned(base.path());
+/// Tel que relu du cœur.
+fn copy(planned: &Planned) -> Planned {
+    Planned {
+        graph: planned.graph.clone(),
+        errors: planned.errors.clone(),
+        warnings: Vec::new(),
+    }
+}
+
+/// Graphe en cours, « a » démarré, avec une copie de « d » en attente.
+fn running_with_a_copy(root: &Path) -> (Board, Planned) {
+    let mut running = planned(root);
     running.graph.status = GraphStatus::Running;
-    board.apply(running);
-    assert!(!board.editing() && !board.can_edit() && !board.node_editable("d"));
+    running.graph.nodes[0].state = NodeState::Running;
+    let mut board = Board::new(copy(&running));
+    board.resize((1600., 900.));
+    board.set_editing(true);
+    assert!(board.editing() && board.node_editable("d") && !board.node_editable("a"));
+    board.select(vec!["d".into()]);
+    assert!(board.duplicate("(copie)").is_some());
+    assert!(board.unapplied());
+    (board, running)
+}
+
+#[test]
+fn edits_of_a_running_graph_wait_and_survive_a_reload() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut board, mut server) = running_with_a_copy(base.path());
+    board.remove(&["c".into()]).unwrap();
+    // Le cœur avance : « b » démarre, « d » change ailleurs.
+    server.graph.nodes[1].state = NodeState::Running;
+    server.graph.nodes[3].task.title = "Ailleurs".into();
+    board.apply(copy(&server));
+    assert!(board.unapplied() && board.editing());
+    assert_eq!(board.node("n1").unwrap().title, "d (copie)");
+    assert!(board.node("c").is_none(), "toujours supprimé ici");
+    assert_eq!(board.node("d").unwrap().title, "Ailleurs");
+    assert_eq!(board.node("b").unwrap().state, NodeState::Running);
+    assert!(board.saved().iter().any(|n| n.task.id == "c"));
+    // Supprimé ici mais démarré depuis : il revient.
+    server.graph.nodes[2].state = NodeState::Running;
+    board.apply(server);
+    assert!(board.node("c").is_some());
+}
+
+#[test]
+fn discarding_returns_to_the_graph_of_the_core() {
+    let base = tempfile::tempdir().unwrap();
+    let (mut board, _) = running_with_a_copy(base.path());
+    board.remove(&["c".into()]).unwrap();
+    board.discard();
+    assert!(!board.unapplied());
+    assert!(board.node("n1").is_none() && board.node("c").is_some());
+    assert_eq!(board.node("d").unwrap().x, None);
+}
+
+#[test]
+fn copies_never_cover_another_card() {
+    let mut board = board();
+    board.set_editing(true);
+    for _ in 0..3 {
+        board.select(vec!["a".into(), "d".into()]);
+        board.duplicate("(copie)");
+    }
+    assert_eq!(board.selected().len(), 2);
+    let cards = board.cards();
+    assert_eq!(cards.len(), 12);
+    for (i, a) in cards.iter().enumerate() {
+        for b in cards.iter().skip(i + 1) {
+            let apart =
+                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn hidden_thumbnails_are_not_clickable() {
+    let mut board = board();
+    board.set_media(vec![media("a")]);
+    let (x, y) = corner(&board, "a");
+    let (left, top) = Board::thumb_at(0);
+    let thumb = (x + left + 10., y + top + 10.);
+    let at = board.camera().unwrap().to_screen(thumb);
+    assert_eq!(board.hit(at), Hit::Thumb("a".into(), 0));
+    board.zoom(0.0001, (0., 0.));
+    assert!(board.camera().unwrap().zoom < MIN_THUMB_ZOOM);
+    let at = board.camera().unwrap().to_screen(thumb);
+    assert_eq!(board.hit(at), Hit::Card("a".into()));
 }
 
 #[test]
@@ -357,7 +453,7 @@ fn settings_and_names_only_change_when_different() {
 fn the_selected_cards_are_drawn_last_and_nodes_are_found_by_id() {
     let mut board = board();
     board.select(vec!["a".into(), "c".into()]);
-    let ids: Vec<String> = board.cards().into_iter().map(|c| c.id).collect();
+    let ids: Vec<String> = board.cards().iter().map(|c| c.id.clone()).collect();
     let last = &ids[ids.len() - 2..];
     assert!(last.contains(&"a".to_string()) && last.contains(&"c".to_string()));
     assert_eq!(board.node("b").map(|n| n.id.as_str()), Some("b"));
