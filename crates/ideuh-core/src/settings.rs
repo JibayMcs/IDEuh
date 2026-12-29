@@ -1249,6 +1249,11 @@ impl SettingsState {
     pub fn get(&self) -> Settings {
         self.current.read().unwrap().clone()
     }
+
+    #[cfg(test)]
+    pub(crate) fn replace(&self, settings: Settings) {
+        *self.current.write().unwrap() = settings;
+    }
 }
 
 /// Surveille le fichier des réglages, une fois le contexte du cœur en place.
