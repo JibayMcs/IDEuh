@@ -11,6 +11,7 @@
   "newName": "New configuration",
   "emptyHint": "No saved configuration: create one, or copy a detected program to adjust it.",
   "fileHint": "Saved in .ideuh/run.toml (can be committed).",
+  "envHint": "One NAME=value variable per line. Multiline value: NAME=$'line 1\\nline 2'.",
   "fields": {
     "name": "Name",
     "command": "Command (run by your shell)",

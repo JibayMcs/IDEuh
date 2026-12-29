@@ -35,7 +35,10 @@ struct Draft {
 
 impl From<&RunConfig> for Draft {
     fn from(config: &RunConfig) -> Self {
-        let env: Vec<String> = config.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let env = config.env.iter();
+        let env: Vec<String> = env
+            .map(|(k, v)| format!("{k}={}", escape_value(v)))
+            .collect();
         Self {
             id: config.id.clone(),
             name: config.name.clone(),
@@ -46,13 +49,54 @@ impl From<&RunConfig> for Draft {
     }
 }
 
+/// Valeur telle que l'éditeur la montre, sur une ligne : `$'…'` avec `\n`, `\r` et `\\` si elle en
+/// tient plusieurs (ou ressemble déjà à cette forme), sinon telle quelle.
+fn escape_value(value: &str) -> String {
+    if !value.contains(['\n', '\r']) && quoted(value).is_none() {
+        return value.to_string();
+    }
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    format!("$'{escaped}'")
+}
+
+/// Contenu d'une valeur écrite `$'…'`.
+fn quoted(value: &str) -> Option<&str> {
+    value.strip_prefix("$'")?.strip_suffix('\'')
+}
+
+/// L'inverse de [`escape_value`] ; une barre oblique suivie d'autre chose reste telle quelle.
+fn unescape_value(value: &str) -> String {
+    let Some(inner) = quoted(value) else {
+        return value.to_string();
+    };
+    let mut chars = inner.chars().peekable();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        let escaped = match (c, chars.peek()) {
+            ('\\', Some('n')) => '\n',
+            ('\\', Some('r')) => '\r',
+            ('\\', Some('\\')) => '\\',
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        chars.next();
+        out.push(escaped);
+    }
+    out
+}
+
 /// Variables « NOM=valeur », une par ligne ; la ligne fautive en erreur.
 fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
     let lines = text.lines().filter(|line| !line.trim().is_empty());
     lines
         .map(|line| match line.trim_start().split_once('=') {
             Some((name, value)) if !name.trim().is_empty() => {
-                Ok((name.trim().to_string(), value.to_string()))
+                Ok((name.trim().to_string(), unescape_value(value)))
             }
             _ => Err(line.trim().to_string()),
         })
@@ -403,7 +447,11 @@ impl RunEditor {
                 field("run.fields.command").child(code().child(Input::new(&self.command).small())),
             )
             .child(field("run.fields.cwd").child(code().child(Input::new(&self.cwd).small())))
-            .child(field("run.fields.env").child(code().child(Textarea::new(&self.env))))
+            .child(
+                field("run.fields.env")
+                    .child(code().child(Textarea::new(&self.env)))
+                    .child(div().text_xs().text_color(muted).child(t("run.envHint"))),
+            )
     }
 }
 
@@ -479,6 +527,33 @@ mod tests {
             parse_env(&Draft::from(&written[0]).env),
             Ok(written[0].env.clone())
         );
+    }
+
+    #[test]
+    fn multiline_values_survive_the_editor() {
+        let values = [
+            "-----BEGIN-----\nabc\n-----END-----\n",
+            "a\r\nb",
+            "C:\\new\\n\nfin",
+            "$'littéral\\n'",
+            "C:\\new\\repo",
+            "\"entre guillemets\"",
+            "",
+        ];
+        let env = values.iter().enumerate();
+        let config = RunConfig {
+            id: "a".into(),
+            name: "a".into(),
+            command: "true".into(),
+            cwd: String::new(),
+            env: env.map(|(i, v)| (format!("V{i}"), v.to_string())).collect(),
+            kind: "saved".into(),
+        };
+        let draft = Draft::from(&config);
+        assert_eq!(draft.env.lines().count(), values.len());
+        assert_eq!(configs(&[draft]).unwrap(), [config]);
+        // Sans retour à la ligne, rien n'est transformé.
+        assert_eq!(escape_value("C:\\new"), "C:\\new");
     }
 
     #[test]

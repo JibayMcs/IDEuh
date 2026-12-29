@@ -617,20 +617,17 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   `.env`, « Sélectionner dans l'arborescence » depuis un onglet. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
 - Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
-  encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
-  conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction. Historique :
-  historique et annotations d'un fichier depuis son onglet ou l'explorateur. Menu des branches : suivre
-  la tâche d'une branche.
-- Débogage : lancer une configuration sans débogueur, éditeur de `.ideuh/run.toml`, points d'arrêt
-  conditionnels (la session les gère, rien ne les enregistre), choix du fil d'exécution.
-- Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
-  Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
-  déplier les relit.
+  encore enregistré (la marge, elle, le suit). Panneau Modifications : lien vers les réglages de
+  rédaction. Historique : historique et annotations d'un fichier depuis son onglet ou l'explorateur.
+  Menu des branches : suivre la tâche d'une branche.
+- Débogage : points d'arrêt conditionnels (la session les gère, rien ne les enregistre), choix du
+  fil d'exécution.
+- Explorateur : les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) :
+  replier puis déplier les relit.
 - Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée) et
   `web:changed` (pas de pages web ici).
 - Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient
   toujours de tree-sitter.
-- Refactorisations : déplacer un fichier dans l'explorateur ne propose pas de mettre à jour les imports.
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
   définitions (F12 ouvre la première). L'import d'un symbole n'est ajouté que pour les 12 premières
   propositions de la complétion.

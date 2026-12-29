@@ -11,6 +11,7 @@
   "newName": "Nouvelle configuration",
   "emptyHint": "Aucune configuration enregistrée : créez-en une ou copiez un programme détecté pour l'ajuster.",
   "fileHint": "Enregistrées dans .ideuh/run.toml (versionnable).",
+  "envHint": "Une variable NOM=valeur par ligne. Valeur sur plusieurs lignes : NOM=$'ligne 1\\nligne 2'.",
   "fields": {
     "name": "Nom",
     "command": "Commande (lancée par votre shell)",

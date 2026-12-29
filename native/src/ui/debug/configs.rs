@@ -10,6 +10,7 @@ use ideuh_core::local_store;
 use ideuh_core::run::{RunConfig, run_configs};
 
 use super::DebugView;
+use crate::app;
 use crate::ui::graph::flatten;
 use crate::ui::i18n::t;
 
@@ -190,6 +191,12 @@ impl DebugView {
 
     fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = &self.project else { return };
+        // La lecture a pu durer : ne rien ouvrir par-dessus un autre projet ou les réglages.
+        let state = app::state(cx);
+        let state = state.read(cx);
+        if state.active() != Some(&self.workspace) || state.settings_open() {
+            return;
+        }
         // Fichier illisible : l'enregistrement le remplacerait, et perdrait son contenu.
         if let Some(error) = &self.configs.error {
             window.push_notification(Notification::error(error.clone()), cx);
