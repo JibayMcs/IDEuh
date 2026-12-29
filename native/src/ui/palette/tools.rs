@@ -368,6 +368,9 @@ pub fn listen<E: InteractiveElement>(
             let project = toggled.read(cx);
             if project.dock().read(cx).is_dock_open(DockPlacement::Bottom) {
                 let terminals = project.terminals().clone();
+                toggled
+                    .clone()
+                    .update(cx, |project, cx| project.show_terminals(window, cx));
                 terminals.update(cx, |terminals, cx| terminals.focus_active(window, cx));
             }
         })

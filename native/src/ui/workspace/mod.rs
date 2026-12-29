@@ -7,14 +7,15 @@
 mod panels;
 
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div,
 };
 use gpui_component::dock::DockArea;
 use gpui_component::{ActiveTheme, Icon};
 use ideuh_core::lease::Holder;
 
 use super::conversations::ConversationsView;
+use super::debug::{DebugView, StatusChanged};
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
@@ -32,6 +33,7 @@ pub struct WorkspaceView {
     tasks: Entity<TasksView>,
     terminals: Entity<TerminalsPanel>,
     conversations: Entity<ConversationsView>,
+    debug: Entity<DebugView>,
     /// Aperçu des refactorisations, par-dessus le dock.
     refactor: Entity<RefactorView>,
 }
@@ -45,8 +47,12 @@ impl WorkspaceView {
             center,
             tasks,
             conversations,
+            debug,
             terminals,
         } = panels::dock(&workspace, window, cx);
+        // Les commandes de débogage écoutées par la fenêtre dépendent de l'état de la session.
+        cx.subscribe(&debug, |_, _, _: &StatusChanged, cx| cx.notify())
+            .detach();
         let refactor =
             cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
         cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
@@ -59,6 +65,7 @@ impl WorkspaceView {
             tasks,
             terminals,
             conversations,
+            debug,
         }
     }
 
@@ -89,6 +96,15 @@ impl WorkspaceView {
 
     pub fn conversations(&self) -> &Entity<ConversationsView> {
         &self.conversations
+    }
+
+    pub fn debug(&self) -> &Entity<DebugView> {
+        &self.debug
+    }
+
+    /// Affiche le volet Terminal, à la place de ceux qui partagent le bas du dock.
+    pub fn show_terminals(&self, window: &mut Window, cx: &mut App) {
+        panels::show_bottom(&self.dock, self.terminals.entity_id(), window, cx);
     }
 }
 

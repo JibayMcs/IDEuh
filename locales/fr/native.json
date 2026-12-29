@@ -157,6 +157,16 @@
     "replace": "Remplacer dans le fichier",
     "unsavedFiles": "Fermer sans enregistrer ces fichiers ? Leurs modifications seront perdues."
   },
+  "debug": {
+    "show": "Afficher le débogage",
+    "start": "Déboguer ou continuer",
+    "restart": "Relancer le débogage",
+    "toggleBreakpoint": "Poser ou retirer un point d'arrêt",
+    "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
+    "copyConsole": "Copier la console",
+    "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
+    "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9."
+  },
   "terminal": {
     "newer": "Occurrence plus récente (Maj+Entrée)",
     "older": "Occurrence plus ancienne (Entrée)",

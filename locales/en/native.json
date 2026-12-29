@@ -157,6 +157,16 @@
     "replace": "Replace in file",
     "unsavedFiles": "Close without saving these files? Their changes will be lost."
   },
+  "debug": {
+    "show": "Show debugger",
+    "start": "Debug or continue",
+    "restart": "Restart debugging",
+    "toggleBreakpoint": "Toggle breakpoint",
+    "conditionIgnored": "{file}:{line}: condition not supported by this debugger, it always stops",
+    "copyConsole": "Copy console",
+    "idleHint": "Pick a configuration, then \"Debug\" (F5).",
+    "noBreakpoints": "Click in the editor margin, next to the line numbers, or press F9."
+  },
   "terminal": {
     "newer": "Newer match (Shift+Enter)",
     "older": "Older match (Enter)",

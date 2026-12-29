@@ -54,6 +54,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/conversations/` | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`       | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`      | volet Terminal : onglets, recherche, cloche, persistance                  |
+| `src/ui/debug/`         | débogage : configurations, points d'arrêt, pile, variables, console       |
 | `src/ui/tasks/`         | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
 | `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
 | `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
@@ -294,6 +295,26 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
   relu quand l'état Git change et à l'enregistrement ; un clic dans la colonne montre le commit de la
   ligne, sauf tant que le texte est modifié.
 
+### Débogage
+
+`ui::debug::DebugView`, onglet Débogage à côté du Terminal, affiche la session du cœur
+(`ideuh_core::dap_session`), qui parle à l'adaptateur et l'installe au besoin, après confirmation. La
+vue garde une copie de l'état, relue à chaque `DebugEvent::Changed`.
+
+- Configurations : celles de `.ideuh/run.toml` et celles détectées. Le choix est enregistré dans
+  `ideuh.run:<racine>`, les points d'arrêt dans `ideuh.breakpoints:<racine>` : les clés de la version
+  Tauri, par `local_store`.
+- `breakpoints` distingue les lignes affichées de celles transmises. Une frappe déplace les
+  premières ; la session et le disque ne les reçoivent qu'à l'enregistrement du fichier, car le
+  débogueur lit le fichier du disque. Fermer sans enregistrer les ramène à leur place.
+- Marges : couches `Breakpoints` et `Debug` de l'éditeur.
+- Raccourcis, propres à la version native (la version Tauri n'a que des boutons) : F5 lancer ou
+  continuer, F6 pause, Maj+F5 arrêter, Ctrl+Maj+F5 redémarrer, F9 point d'arrêt, F10, F11 et
+  Maj+F11 pas à pas principal, entrant et sortant. Un terminal actif garde ces touches.
+
+Le test `a_rust_program_is_debugged_with_codelldb` mène une vraie session ; il s'ignore, en le
+disant, si CodeLLDB n'est pas installé.
+
 ### Un graphe
 
 `ui::graph::tabs::open_graph` (ou l'événement `OpenGraph` sur le `Workspace`) ouvre un graphe dans un
@@ -446,6 +467,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction. Historique :
   historique et annotations d'un fichier depuis son onglet ou l'explorateur. Menu des branches : suivre
   la tâche d'une branche.
+- Débogage : lancer une configuration sans débogueur, éditeur de `.ideuh/run.toml`, points d'arrêt
+  conditionnels (la session les gère, rien ne les enregistre), choix du fil d'exécution.
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.

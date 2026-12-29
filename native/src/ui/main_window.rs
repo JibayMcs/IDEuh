@@ -14,6 +14,7 @@ use ideuh_core::core::{CoreEvent, WorkspaceId};
 
 use super::ask::{self, AskView};
 use super::close;
+use super::debug;
 use super::home::HomeView;
 use super::i18n::t_with;
 use super::palette::tools::{self, Tools};
@@ -193,6 +194,10 @@ impl Render for MainWindow {
             .then(|| self.tools.read(cx).search_panel(cx))
             .flatten();
         let root = tools::listen(div(), &self.tools, project);
+        let root = match project {
+            Some(project) => debug::listen(root, project.read(cx).debug(), cx),
+            None => root,
+        };
         root.relative()
             .track_focus(&self.focus)
             .size_full()
