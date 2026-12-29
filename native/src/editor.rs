@@ -34,9 +34,10 @@ mod text;
 use gpui::{App, AppContext, Focusable, Window};
 
 use crate::shell::Pane;
-pub use area::{EditorEvent, EditorView, Requested, Target};
+pub use area::{EditorEvent, EditorView, Notice, Requested, SideText, Target};
 pub use columns::position as core_position;
 pub use gutter::{Annotation, GutterArea, Layer, LineMark};
+pub use languages::of as language_of;
 pub use options::owns_arg;
 
 /// Construit le volet du prototype. Signature stable : la coquille n'appelle que cette fonction.

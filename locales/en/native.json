@@ -46,6 +46,33 @@
   },
   "git": {
     "blameSaved": "Saved text: the changes being made in the editor are not included.",
+    "conflicts": {
+      "deletedSide": "File deleted in this version",
+      "edit": "Edit",
+      "files_one": "{count} conflicted file",
+      "files_other": "{count} conflicted files",
+      "next": "Next conflict",
+      "none": "No conflicted file.",
+      "notOpen": "This file is not open in the editor.",
+      "position": "Conflict {index} of {count}",
+      "previous": "Previous conflict"
+    },
+    "diff": {
+      "disk": "Disk",
+      "from": "Original version",
+      "inCommit": "In the next commit",
+      "nextBlock": "Next block (F7)",
+      "previousBlock": "Previous block (Shift+F7)",
+      "split": "Side by side",
+      "to": "Modified version",
+      "unified": "Inline",
+      "versus": "to",
+      "wholeFile": "Whole file"
+    },
+    "rebase": {
+      "older": "Include the previous commit",
+      "open": "Interactive rebase"
+    },
     "renamedFrom": "Renamed from {path}",
     "stashMoved": "The stash list changed in the meantime: nothing was done."
   },

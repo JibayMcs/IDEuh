@@ -1,14 +1,18 @@
 //! Git d'un projet. [`GitProject`] est l'état commun aux vues : dépôts, dépôt affiché, statut relu
 //! au fil de la surveillance du cœur, une opération à la fois, récupération en arrière-plan. Les
-//! vues : [`changes`] (panneau des modifications), [`history`] (historique, diff d'un commit,
-//! annotations) et [`branches`] (menu des branches).
+//! vues : [`changes`] (panneau des modifications), [`diff`], [`conflicts`] (résolution et reprise
+//! d'une opération), [`rebase`] (rebase interactif), [`history`] (historique, annotations) et
+//! [`branches`] (menu des branches).
 //!
 //! Toute écriture passe par `ideuh_core::git_cli` (le `git` du système), par [`GitProject::run`].
 
 pub mod branches;
 pub mod changes;
+pub mod conflicts;
+pub mod diff;
 pub mod history;
 mod ops;
+pub mod rebase;
 mod repo_switch;
 
 use std::path::Path;
@@ -42,6 +46,7 @@ const FORM_CONTEXT: &str = "IdeuhGitForm";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseForm, Some(FORM_CONTEXT))]);
+    diff::init(cx);
 }
 
 /// Attente avant de relire : la surveillance parle souvent plusieurs fois de suite.
@@ -221,6 +226,10 @@ impl GitProject {
 
     pub fn last_fetch(&self) -> Option<&LastFetch> {
         self.last_fetch.as_ref()
+    }
+
+    pub fn workspace(&self) -> &Entity<Workspace> {
+        &self.workspace
     }
 
     pub fn core(&self, cx: &App) -> Core {

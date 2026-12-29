@@ -6,7 +6,6 @@
 
 mod actions;
 mod blame;
-mod commit_diff;
 mod graph;
 mod render;
 #[cfg(test)]

@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use gpui::{AppContext, ClipboardItem, Context, Focusable, Window};
+use gpui::{ClipboardItem, Context, Focusable, Window};
 use ideuh_core::git::CommitInfo;
 
-use super::commit_diff::{CommitDiff, Source};
 use super::{Form, HistoryView, New};
-use crate::ui::git::GitProject;
+use crate::ui::git::diff::{self, Source};
+use crate::ui::git::{GitProject, rebase};
 use crate::ui::i18n::t;
 
 impl HistoryView {
@@ -51,6 +51,11 @@ impl HistoryView {
             window,
             cx,
         );
+    }
+
+    /// Rebase interactif de la branche courante jusqu'à ce commit compris.
+    pub(super) fn rebase(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        rebase::open(&self.git, Some(id.to_string()), window, cx);
     }
 
     // -----------------------------------------------------------------------
@@ -117,26 +122,24 @@ impl HistoryView {
     // -----------------------------------------------------------------------
 
     /// Montre ce que le commit ouvert change dans son fichier d'indice `index`.
-    pub(super) fn show_diff(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let git = self.git.read(cx);
+    pub(super) fn show_diff(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(details) = &self.details else {
             return;
         };
         let files = details.files.as_ref().and_then(|files| files.as_ref().ok());
-        let (Some(file), Some(dir)) = (files.and_then(|files| files.get(index)), git.dir()) else {
+        let file = files.and_then(|files| files.get(index));
+        let (Some(file), Some(dir)) = (file, self.git.read(cx).dir()) else {
             return;
         };
         let short = self.commit(&details.id).map(|c| c.short.as_str());
-        let title = format!("{} · {}", file.rel_path, short.unwrap_or_default());
-        let source = Source {
-            dir: dir.to_string(),
-            commit: details.id.clone(),
-            path: file.path.clone(),
-            old_path: file.old_path.clone(),
-        };
-        let core = git.core(cx);
-        let view = cx.new(|cx| CommitDiff::new(core, source, cx));
-        CommitDiff::open(view, title.into(), window, cx);
+        let source = Source::commit(
+            dir.to_string(),
+            &details.id,
+            short.unwrap_or_default(),
+            file.path.clone(),
+            file.old_path.clone(),
+        );
+        diff::open(&self.git, None, source, cx);
     }
 
     /// Montre ou masque les annotations d'un fichier ouvert, dans la marge de l'éditeur.

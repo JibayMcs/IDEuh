@@ -20,6 +20,8 @@ pub mod instance;
 pub mod state;
 pub mod terminals;
 #[cfg(test)]
+mod test_slot;
+#[cfg(test)]
 mod tests;
 
 use std::process::ExitCode;

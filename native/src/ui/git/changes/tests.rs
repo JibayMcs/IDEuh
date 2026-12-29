@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt};
 use ideuh_core::core::{AppPaths, Core};
+use ideuh_core::git_cli::Hunk;
 use ideuh_core::git_model::draft::Draft;
 use ideuh_core::git_model::messages::GitOp;
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -21,7 +22,6 @@ use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{local_store, tabs};
 
 use super::ChangesView;
-use super::diff::{DiffView, Row};
 use crate::app::{self, AppState, Status};
 use crate::editor::EditorView;
 use crate::ui;
@@ -279,33 +279,14 @@ fn commits_what_is_checked_and_amends(cx: &mut TestAppContext) {
         saved.message == "deuxième" && !saved.is_checked(&b)
     });
 
-    // Un clic montre le diff dans une boîte, qu'Échap referme.
-    view.update_in(cx, |v, window, cx| v.show(&a, window, cx));
-    for _ in 0..20 {
-        frame(cx);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
-    press(cx, "escape");
-    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
-    opened.write_message(cx, "");
-
     // Un bloc écarté reste dans le dossier de travail.
-    let diff = view.update_in(cx, |_, window, cx| {
-        let panel = cx.weak_entity();
-        let (git, path) = (project.clone(), a.clone());
-        cx.new(|cx| DiffView::new(panel, git, path, window, cx))
-    });
-    wait(cx, "diff", |cx| {
-        diff.read_with(cx, |d, _| d.content.is_some())
-    });
-    let hunks = diff.read_with(cx, |d, _| {
-        let content = d.content.as_ref().unwrap();
-        assert_eq!(content.rows.len(), 6);
-        assert_eq!(content.rows[3], Row::Hunk(1));
-        content.hunks.clone()
-    });
-    view.update(cx, |v, cx| v.toggle_hunk(&a, hunks[1], cx));
+    let hunk = Hunk {
+        old_start: 8,
+        old_lines: 1,
+        new_start: 8,
+        new_lines: 1,
+    };
+    view.update(cx, |v, cx| v.toggle_hunk(&a, hunk, cx));
     let before = opened.revision(cx);
     cx.simulate_keystrokes("ctrl-enter");
     idle(cx, project, before);
@@ -346,7 +327,7 @@ fn follows_the_disk_and_undoes_changes(cx: &mut TestAppContext) {
     wait(cx, "modification vue", |cx| opened.changes(cx) == ["a.txt"]);
 
     // Un seul bloc annulé, après confirmation.
-    let hunk = ideuh_core::git_cli::Hunk {
+    let hunk = Hunk {
         old_start: 8,
         old_lines: 1,
         new_start: 8,

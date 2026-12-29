@@ -736,21 +736,34 @@ pub async fn git_conflict_sides(core: &Core, root: &str, path: String) -> Result
     .await
 }
 
-/// Résout un conflit en prenant tout un côté (`ours` ou `theirs`), puis le marque résolu.
+/// Résout un conflit en prenant tout un côté (`ours` ou `theirs`), puis le marque résolu. Un côté qui
+/// a supprimé le fichier le supprime.
 pub async fn git_take_side(core: &Core, root: &str, path: String, side: String) -> Result<()> {
     let root = guard::check(core, root)?;
-    let flag = match side.as_str() {
-        "ours" => "--ours",
-        "theirs" => "--theirs",
+    let (flag, stage) = match side.as_str() {
+        "ours" => ("--ours", "2"),
+        "theirs" => ("--theirs", "3"),
         other => return Err(Error::msg(format!("côté inconnu : {other}"))),
     };
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?;
-        git_paths(&workdir, &["checkout", flag], &rel)?;
-        git_paths(&workdir, &add_args(&workdir, &[]), &rel).map(|_| ())
+        take_side(&workdir, &rel, flag, stage)
     })
     .await
+}
+
+fn take_side(workdir: &Path, rel: &[String], flag: &str, stage: &str) -> Result<()> {
+    // `<mode> <sha> <étape>\t<chemin>` pour chaque version présente ; aucune : plus en conflit.
+    let versions = git(workdir, &["ls-files", "--unmerged", "--", &rel[0]], LOCAL_TIMEOUT)?;
+    let mut stages = versions
+        .lines()
+        .filter_map(|line| line.split('\t').next()?.split(' ').nth(2));
+    if !versions.is_empty() && !stages.any(|found| found == stage) {
+        return git(workdir, &["rm", "--quiet", "--force", "--", &rel[0]], LOCAL_TIMEOUT).map(|_| ());
+    }
+    git_paths(workdir, &["checkout", flag], rel)?;
+    git_paths(workdir, &add_args(workdir, &[]), rel).map(|_| ())
 }
 
 /// Marque un fichier comme résolu (`git add`) : refusé s'il reste des marqueurs de conflit.
@@ -1142,6 +1155,33 @@ mod tests {
         assert_eq!(sides.ours.as_deref(), Some("nôtre\n"));
         assert_eq!(sides.theirs.as_deref(), Some("leur\n"));
         assert!(std::fs::read_to_string(tmp.join("a.txt")).unwrap().contains("<<<<<<<"));
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Fichier modifié ici et supprimé là-bas : prendre l'autre côté le supprime, le nôtre le garde.
+    #[test]
+    fn taking_the_side_that_deleted_a_file_deletes_it() {
+        let (tmp, _repo) = repo();
+        let run = |args: &[&str]| git(&tmp, args, LOCAL_TIMEOUT);
+        let p = |n: &str| tmp.join(n).slash();
+        let rel = ["a.txt".to_string()];
+        std::fs::write(tmp.join("a.txt"), "base\n").unwrap();
+        std::fs::write(tmp.join("b.txt"), "b\n").unwrap();
+        commit(&tmp, "init", &[p("a.txt"), p("b.txt")], false).unwrap();
+        let main = run(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        run(&["checkout", "-qb", "autre"]).unwrap();
+        std::fs::remove_file(tmp.join("a.txt")).unwrap();
+        commit(&tmp, "supprimé", &[p("a.txt")], false).unwrap();
+        run(&["checkout", "-q", main.trim()]).unwrap();
+        std::fs::write(tmp.join("a.txt"), "nôtre\n").unwrap();
+        commit(&tmp, "nôtre", &[p("a.txt")], false).unwrap();
+        for (flag, stage, kept) in [("--ours", "2", true), ("--theirs", "3", false)] {
+            assert!(run(&["merge", "autre"]).is_err());
+            take_side(&tmp, &rel, flag, stage).unwrap();
+            assert_eq!(tmp.join("a.txt").exists(), kept);
+            assert_eq!(run(&["ls-files", "--unmerged"]).unwrap(), "");
+            run(&["merge", "--abort"]).unwrap();
+        }
         crate::test_util::remove_dir(tmp);
     }
 

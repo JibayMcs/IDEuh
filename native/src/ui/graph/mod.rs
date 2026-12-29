@@ -8,6 +8,7 @@
 mod canvas;
 mod header;
 mod media;
+pub mod pages;
 mod paint;
 pub mod state;
 #[cfg(test)]

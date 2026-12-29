@@ -17,13 +17,12 @@ use gpui_component::{
     ActiveTheme, Colorize, Disableable, Icon, Selectable, Sizable, h_flex, v_flex,
 };
 use ideuh_core::git::{ChangeKind, FileChange};
-use ideuh_core::git_model::messages::operation_banner;
 
 use super::ChangesView;
 use crate::theme::{self, Palette};
 use crate::ui::explorer::file_icon;
-use crate::ui::git::LastFetch;
 use crate::ui::git::repo_switch::repo_switch;
+use crate::ui::git::{LastFetch, conflicts};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 
@@ -72,8 +71,8 @@ fn file_menu(
     let own = || path.to_string();
     let (diff, open, shared, local, undone) = (own(), own(), own(), own(), own());
     let relative = rel_path.to_string();
-    let menu = menu.item(item(t("git.changes.showDiff"), view, move |this, w, cx| {
-        this.show_diff(&diff, w, cx)
+    let menu = menu.item(item(t("git.changes.showDiff"), view, move |this, _, cx| {
+        this.show_diff(&diff, cx)
     }));
     // Un fichier supprimé ne s'ouvre pas, et l'ignorer ne changerait rien.
     let menu = if deleted {
@@ -216,6 +215,15 @@ impl ChangesView {
                 .on_click(cx.listener(|this, _, window, cx| this.push(true, window, cx)))
             }))
             .child(
+                Button::new("rebase")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ListOrdered)
+                    .tooltip(t("native.git.rebase.open"))
+                    .disabled(busy || no_branch || status.operation.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.rebase(window, cx))),
+            )
+            .child(
                 Button::new("mises-de-cote")
                     .ghost()
                     .xsmall()
@@ -317,7 +325,7 @@ impl ChangesView {
                     ),
             )
             .children(partial)
-            .on_click(cx.listener(move |this, _, window, cx| this.show(&shown, window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.show(&shown, cx)))
             .context_menu(move |menu, _, _| file_menu(menu, &view, &menu_path, &menu_rel, deleted))
             .into_any_element()
     }
@@ -489,19 +497,7 @@ impl Render for ChangesView {
                 )
                 .child(div().p_3().text_color(muted).child(t("git.notRepo")));
         }
-        let banner = git.status().operation.as_deref().map(|operation| {
-            h_flex()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .bg(theme.muted)
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .small()
-                        .text_color(theme.warning),
-                )
-                .child(operation_banner(operation, lang()))
-        });
+        let banner = conflicts::banner(&self.git, Some(&self.editor), cx);
         body.child(self.toolbar(cx))
             .children(self.stash.clone())
             .children(banner)
