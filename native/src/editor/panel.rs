@@ -22,10 +22,11 @@ use super::area::{EditorEvent, EditorView};
 use super::gutter::GutterArea;
 use super::tabs::Side;
 use super::text;
-use crate::ui::commands::{self, FindInFile, ReplaceInFile, SaveFile, keymap};
+use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
 use crate::ui::explorer::file_icon;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::lsp;
 
 const KEY_CONTEXT: &str = "IdeuhFiles";
 /// Largeur maximale d'un onglet : un nom plus long est coupé.
@@ -174,6 +175,7 @@ impl EditorView {
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 if let Some(id) = this.tabs.at(*index).map(|tab| tab.id) {
                     this.going = None;
+                    this.asked(id, cx);
                     this.activate(id, window, cx);
                     this.focus_active(window, cx);
                 }
@@ -330,8 +332,10 @@ impl EditorView {
             .pl(width)
             // En capture : l'éditeur y verrait un clic dans le texte.
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.interacted(cx);
                 this.gutter_clicked(event, cx);
             }))
+            .capture_key_down(cx.listener(|this, _, _, cx| this.interacted(cx)))
             .child(editor)
             .when(width > px(0.), |body| {
                 // Après l'éditeur : les lignes sont alors à leur place de cette image.
@@ -480,6 +484,7 @@ impl EditorView {
     }
 
     fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+        let server = self.path().and_then(|path| lsp::chip(&self.lsp, path, cx));
         let mut parts = Vec::new();
         if let Some(tab) = self.tabs.active() {
             let modified = match tab.data.dirty {
@@ -510,6 +515,7 @@ impl EditorView {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(path))
+            .children(server)
             .children(parts.map(|part| div().flex_none().child(part)))
     }
 }
@@ -623,12 +629,19 @@ impl Render for EditorView {
                 .on_action(cx.listener(|this, _: &commands::GoToLine, window, cx| {
                     this.ask_line(window, cx);
                 }))
+                .on_action(cx.listener(|this, _: &FormatDocument, window, cx| {
+                    this.format(window, cx);
+                }))
                 .on_action(cx.listener(|this, _: &FindInFile, _, cx| this.find(false, cx)))
                 .on_action(cx.listener(|this, _: &ReplaceInFile, _, cx| this.find(true, cx)))
             })
             .when(self.tabs.iter().len() > 0, |view| {
                 view.child(self.tab_bar(cx))
             })
+            .children(
+                self.path()
+                    .and_then(|path| lsp::banner(&self.lsp, path, cx)),
+            )
             .children(self.conflict_banner(cx))
             .children(self.notice_banner(cx))
             .children(self.line_bar(cx))

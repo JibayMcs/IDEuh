@@ -1,8 +1,9 @@
 //! Refactorisations d'un projet : aperçu des changements d'un plan du cœur (cases à cocher), puis
 //! application en entier ou pas du tout, et annulation du dernier (`ideuh_core::refactor`).
 //!
-//! Qui produit un plan (le renommage d'un serveur de langage, par exemple) émet [`PreviewRefactor`]
-//! sur le `Workspace`. Sans serveur, F2 dans l'éditeur fait ici un renommage textuel.
+//! Qui produit un plan émet [`PreviewRefactor`] sur le `Workspace`. F2 dans l'éditeur renomme avec
+//! le serveur de langage du fichier s'il est prêt, et cherche sinon le mot dans le projet. Les
+//! éditions que les serveurs demandent (correctifs, commandes) sont aussi appliquées ici.
 
 mod buffers;
 #[cfg(test)]
@@ -23,15 +24,17 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::executor;
-use ideuh_core::lsp_client::types::FileEdit;
+use ideuh_core::lsp_client::types::{FileEdit, RenameTarget};
+use ideuh_core::lsp_client::{LanguageClient, Position};
 use ideuh_core::platform::Slash;
 use ideuh_core::refactor::{self, EditPreview, Key, NoBuffers, OpenDocument, Plan, TextualRename};
 
 use super::commands::{RenameSymbol, UndoRefactor};
 use super::i18n::{t, t_count, t_with};
 use super::icons::IconName;
+use super::lsp::{ApplyEdit, LspUpdate, Reply};
 use crate::app::Workspace;
-use crate::editor::EditorView;
+use crate::editor::{EditorView, core_position};
 pub use buffers::EditorBuffers;
 
 const KEY_CONTEXT: &str = "IdeuhRefactor";
@@ -111,6 +114,8 @@ struct Naming {
     input: Entity<InputState>,
     word: String,
     path: PathBuf,
+    /// Serveur qui fera le renommage, et l'endroit du symbole ; sans lui, renommage textuel.
+    server: Option<(LanguageClient, Position)>,
     _events: Subscription,
 }
 
@@ -131,8 +136,10 @@ pub struct RefactorView {
     busy: bool,
     /// Change à chaque ouverture ou abandon : une réponse périmée est ignorée.
     ticket: u64,
+    /// Serveur qui attend de savoir si l'aperçu affiché a été appliqué. Oublié, c'est un refus.
+    answer: Option<Reply>,
     focus: FocusHandle,
-    _events: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl RefactorView {
@@ -142,19 +149,28 @@ impl RefactorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let events = cx.subscribe_in(
-            &workspace,
-            window,
-            |this, _, event: &PreviewRefactor, window, cx| {
-                this.preview(event.0.clone(), false, window, cx);
-            },
-        );
+        let lsp = editor.read(cx).lsp().clone();
+        let events = [
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, event: &PreviewRefactor, window, cx| {
+                    this.preview(event.0.clone(), false, window, cx);
+                },
+            ),
+            cx.subscribe_in(&lsp, window, |this, _, event: &LspUpdate, window, cx| {
+                if let LspUpdate::Apply(request) = event {
+                    this.apply_edit(request, window, cx);
+                }
+            }),
+        ];
         Self {
             workspace,
             editor,
             phase: Phase::Closed,
             busy: false,
             ticket: 0,
+            answer: None,
             focus: cx.focus_handle(),
             _events: events,
         }
@@ -186,6 +202,7 @@ impl RefactorView {
             return;
         }
         self.ticket += 1;
+        self.answer = None;
         self.phase = Phase::Closed;
         self.editor.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -199,7 +216,7 @@ impl RefactorView {
         window.push_notification(Notification::error(message), cx);
     }
 
-    /// Demande le nouveau nom du mot sous le curseur.
+    /// Demande le nouveau nom du symbole sous le curseur.
     pub fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_open() {
             return;
@@ -207,12 +224,56 @@ impl RefactorView {
         let editor = self.editor.read(cx);
         let found = editor.path().and_then(|path| {
             let state = editor.active_state()?.read(cx);
-            let word = word_at(&state.value(), state.cursor())?;
-            Some((word, path.to_path_buf()))
+            let position = core_position(state.text(), state.cursor());
+            let word = word_at(&state.value(), state.cursor());
+            Some((path.to_path_buf(), word, position))
         });
-        let Some((word, path)) = found else {
+        let Some((path, word, position)) = found else {
             return self.notify(t("refactor.nothingToRename"), window, cx);
         };
+        let client = editor.lsp().read(cx).client_for(&path);
+        let Some(client) = client.filter(|client| client.supports("renameProvider")) else {
+            return match word {
+                Some(word) => self.ask_name(word, path, None, window, cx),
+                None => self.notify(t("refactor.nothingToRename"), window, cx),
+            };
+        };
+        // Le serveur dit d'abord ce qui se renomme ici.
+        self.ticket += 1;
+        let ticket = self.ticket;
+        cx.spawn_in(window, async move |this, cx| {
+            let target = client.prepare_rename(&path, position).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ticket != ticket || this.is_open() {
+                    return;
+                }
+                let word = match target {
+                    Ok(RenameTarget::At { text, .. }) => Some(text),
+                    Ok(RenameTarget::Unknown) => word,
+                    Ok(RenameTarget::Refused(reason)) => {
+                        let reason = reason.map(SharedString::from);
+                        let reason = reason.unwrap_or_else(|| t("refactor.nothingToRename"));
+                        return this.notify(reason, window, cx);
+                    }
+                    Err(e) => return this.fail(e.to_string(), window, cx),
+                };
+                match word {
+                    Some(word) => this.ask_name(word, path, Some((client, position)), window, cx),
+                    None => this.notify(t("refactor.nothingToRename"), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ask_name(
+        &mut self,
+        word: String,
+        path: PathBuf,
+        server: Option<(LanguageClient, Position)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(word.clone()));
         let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -224,12 +285,13 @@ impl RefactorView {
             input,
             word,
             path,
+            server,
             _events: events,
         });
         cx.notify();
     }
 
-    /// Nom saisi : cherche les occurrences (renommage textuel) et les montre.
+    /// Nom saisi : le serveur calcule le renommage, ou les occurrences du mot sont cherchées.
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Phase::Naming(naming) = &self.phase else {
             return;
@@ -239,13 +301,16 @@ impl RefactorView {
         if new_name.is_empty() || new_name == word {
             return self.close(window, cx);
         }
-        let Some(root) = self.workspace.read(cx).root().map(Path::to_path_buf) else {
-            return;
-        };
         let title = t_with(
             "refactor.renameTitle",
             &[("from", &word), ("to", &new_name)],
         );
+        if let Some((client, position)) = naming.server.clone() {
+            return self.server_rename(client, path, position, new_name, title, window, cx);
+        }
+        let Some(root) = self.workspace.read(cx).root().map(Path::to_path_buf) else {
+            return;
+        };
         let include = same_language_globs(&path);
         let opened = self.editor.read(cx).paths();
         let open = opened
@@ -295,6 +360,93 @@ impl RefactorView {
         .detach();
     }
 
+    /// Renommage calculé par le serveur : fait aussitôt s'il ne touche que ce fichier, montré avant
+    /// sinon.
+    #[allow(clippy::too_many_arguments)]
+    fn server_rename(
+        &mut self,
+        client: LanguageClient,
+        path: PathBuf,
+        position: Position,
+        new_name: String,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.phase = Phase::Loading;
+        self.ticket += 1;
+        let ticket = self.ticket;
+        self.focus.focus(window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let edit = client.rename(&path, position, &new_name).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ticket != ticket {
+                    return;
+                }
+                let edit = match edit {
+                    Ok(edit) if client.is_current(&edit) => edit,
+                    Ok(_) => {
+                        this.close(window, cx);
+                        return this.fail(t("native.refactor.stale").into(), window, cx);
+                    }
+                    Err(e) => {
+                        this.close(window, cx);
+                        return this.fail(e.to_string(), window, cx);
+                    }
+                };
+                let plan = Plan::from_workspace_edit(edit, title);
+                if !plan.steps.is_empty() && plan.only_edits(&path) {
+                    this.close(window, cx);
+                    this.apply_now(&plan, window, cx);
+                } else {
+                    this.preview(plan, false, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Édition demandée par un serveur (correctif, commande).
+    fn apply_edit(&mut self, request: &ApplyEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let plan = Plan::from_workspace_edit(request.edit.clone(), request.title.clone());
+        if plan.steps.is_empty() {
+            request.reply.send(true);
+        } else if !request.preview {
+            let applied = self.apply_now(&plan, window, cx);
+            request.reply.send(applied);
+        } else if !self.busy && !self.is_open() {
+            self.preview(plan, false, window, cx);
+            self.answer = Some(request.reply.clone());
+        }
+    }
+
+    /// Applique un plan sans le montrer ; `false` s'il échoue, et rien n'a alors changé.
+    fn apply_now(&mut self, plan: &Plan, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Un seul fichier, déjà ouvert : une modification comme une autre, que Ctrl+Z annule.
+        if let [FileEdit::Edit { path, edits, .. }] = plan.steps.as_slice() {
+            let applied = self
+                .editor
+                .update(cx, |editor, cx| editor.apply_edits(path, edits, window, cx));
+            if applied {
+                return true;
+            }
+        }
+        let core = self.workspace.read(cx).core().clone();
+        let mut buffers = EditorBuffers {
+            editor: &self.editor,
+            window,
+            cx,
+        };
+        match refactor::apply(&core, plan, &mut buffers) {
+            Ok(_) => true,
+            Err(e) => {
+                self.fail(e.to_string(), window, cx);
+                false
+            }
+        }
+    }
+
     /// Montre le plan, tout coché ; les fichiers sont lus hors du fil principal.
     pub fn preview(
         &mut self,
@@ -306,6 +458,7 @@ impl RefactorView {
         if self.busy {
             return;
         }
+        self.answer = None;
         if plan.steps.is_empty() {
             self.close(window, cx);
             return self.notify(t("refactor.nothingToRename"), window, cx);
@@ -459,6 +612,9 @@ impl RefactorView {
     ) {
         match result {
             Ok(applied) => {
+                if let Some(answer) = self.answer.take() {
+                    answer.send(true);
+                }
                 self.close(window, cx);
                 let message = t_with("refactor.applied", &[("title", &applied.title)]);
                 let notice = Notification::success(message).action(|_, _, _| {

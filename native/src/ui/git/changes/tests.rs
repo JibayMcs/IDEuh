@@ -26,6 +26,7 @@ use crate::app::{self, AppState, Status};
 use crate::editor::EditorView;
 use crate::ui;
 use crate::ui::git::GitProject;
+use crate::ui::git::branches::BranchButton;
 
 /// Lance `git` et rend sa sortie, sans la configuration de l'utilisateur.
 pub(in crate::ui::git) fn git(dir: &Path, args: &[&str]) -> String {
@@ -192,6 +193,14 @@ pub(in crate::ui::git) fn frame(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Répond oui à une question dont l'action ne perd rien : Entrée suffit.
+pub(in crate::ui::git) fn confirm(cx: &mut VisualTestContext) {
+    frame(cx);
+    frame(cx);
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+    press(cx, "enter");
+}
+
 /// Répond oui à la question affichée : le premier bouton, choisi par Entrée, annule.
 pub(in crate::ui::git) fn accept(cx: &mut VisualTestContext) {
     frame(cx);
@@ -202,6 +211,10 @@ pub(in crate::ui::git) fn accept(cx: &mut VisualTestContext) {
 }
 
 impl Opened {
+    pub fn branches(&self, cx: &mut VisualTestContext) -> Entity<BranchButton> {
+        self.view.read_with(cx, |v, _| v.branches.clone())
+    }
+
     pub fn editor(&self, cx: &mut VisualTestContext) -> Entity<EditorView> {
         self.view.read_with(cx, |v, _| v.editor.clone())
     }

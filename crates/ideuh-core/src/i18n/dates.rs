@@ -39,7 +39,7 @@ pub(crate) fn short_date(at: NaiveDateTime, lang: Lang) -> String {
 }
 
 /// « 05/10/2026 13:49:00 », « 10/5/2026, 1:49:00 PM ».
-pub(crate) fn full_date_time(at: NaiveDateTime, lang: Lang) -> String {
+pub fn full_date_time(at: NaiveDateTime, lang: Lang) -> String {
     match lang {
         Lang::Fr => at.format("%d/%m/%Y %H:%M:%S").to_string(),
         Lang::En => at.format("%-m/%-d/%Y, %-I:%M:%S %p").to_string(),

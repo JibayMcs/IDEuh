@@ -90,6 +90,8 @@ impl EventEmitter<CommandFailed> for AppState {}
 impl AppState {
     /// Crée l'état et commence à lire les demandes du cœur, y compris celles déjà en attente.
     pub fn start(core: Core, requests: Requests, cx: &mut App) -> Entity<Self> {
+        #[cfg(test)]
+        super::test_slot::hold(&core, cx);
         let state = cx.new(|cx: &mut Context<Self>| {
             let reading = cx.spawn(async move |this, cx| {
                 while let Ok(request) = requests.recv().await {

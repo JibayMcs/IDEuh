@@ -170,6 +170,17 @@ fn two_commits_are_compared(cx: &mut TestAppContext) {
     });
     page.update(cx, |p, cx| p.compare(Rev::Head, Rev::Disk, cx));
     wait(cx, "sans différence", |cx| hunks(&page, cx).is_empty());
+
+    // Renommé et modifié : seul le bloc changé est montré.
+    git(&root, &["mv", "a.txt", "z.txt"]);
+    let text = lines(&[(2, "two"), (8, "huit")]);
+    std::fs::write(root.join("z.txt"), text).unwrap();
+    git(&root, &["commit", "-q", "-am", "renommé"]);
+    let id = git(&root, &["rev-parse", "HEAD"]);
+    let new = root.join("z.txt").slash();
+    let renamed = Source::commit(root.slash(), &id, &id[..7], new, Some(path.clone()));
+    let page = shown(&opened, renamed, cx);
+    assert_eq!(hunks(&page, cx), [hunk(2, 1, 2, 1)]);
 }
 
 #[gpui::test]

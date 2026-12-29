@@ -7,7 +7,7 @@
 //! principal ; les règles du commit sont celles du brouillon du cœur (`git_model::draft`).
 
 mod actions;
-mod render;
+pub(super) mod render;
 mod stash;
 #[cfg(test)]
 pub(super) mod tests;
@@ -26,6 +26,7 @@ use ideuh_core::git_model::draft::Draft;
 
 use self::stash::StashView;
 use super::GitProject;
+use super::branches::BranchButton;
 use super::diff::margins::Margins;
 use crate::app::{self, Workspace};
 use crate::editor::EditorView;
@@ -49,6 +50,7 @@ pub struct ChangesView {
     /// Rédaction du message en cours ; son numéro écarte le résultat d'une rédaction annulée.
     generating: Option<u64>,
     generations: u64,
+    branches: Entity<BranchButton>,
     /// Mises de côté, quand elles sont affichées.
     stash: Option<Entity<StashView>>,
     _margins: Entity<Margins>,
@@ -65,6 +67,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Self {
         let git = cx.new(|cx| GitProject::new(workspace.clone(), cx));
+        let branches = cx.new(|cx| BranchButton::new(git.clone(), cx));
         let message =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(t("git.commit.placeholder")));
         let margins = cx.new(|cx| Margins::new(git.clone(), editor.clone(), window, cx));
@@ -100,6 +103,7 @@ impl ChangesView {
             message,
             generating: None,
             generations: 0,
+            branches,
             stash: None,
             _margins: margins,
             scroll: UniformListScrollHandle::new(),

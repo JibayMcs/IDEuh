@@ -1,21 +1,26 @@
 //! Git d'un projet. [`GitProject`] est l'état commun aux vues : dépôts, dépôt affiché, statut relu
-//! au fil de la surveillance du cœur, une opération à la fois, récupération en arrière-plan. Le
-//! panneau des modifications est dans [`changes`], la vue diff dans [`diff`], la résolution des
-//! conflits et la reprise d'une opération dans [`conflicts`], le rebase interactif dans [`rebase`].
+//! au fil de la surveillance du cœur, une opération à la fois, récupération en arrière-plan. Les
+//! vues : [`changes`] (panneau des modifications), [`diff`], [`conflicts`] (résolution et reprise
+//! d'une opération), [`rebase`] (rebase interactif), [`history`] (historique, annotations) et
+//! [`branches`] (menu des branches).
 //!
 //! Toute écriture passe par `ideuh_core::git_cli` (le `git` du système), par [`GitProject::run`].
 
+pub mod branches;
 pub mod changes;
 pub mod conflicts;
 pub mod diff;
+pub mod history;
+mod ops;
 pub mod rebase;
+mod repo_switch;
 
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
-use gpui::{App, Context, Entity, SharedString, Subscription, Task, Window};
+use gpui::{App, Context, Entity, KeyBinding, SharedString, Subscription, Task, Window, actions};
 use gpui_component::WindowExt;
 use gpui_component::button::ButtonVariant;
 use gpui_component::dialog::DialogButtonProps;
@@ -34,7 +39,13 @@ use super::graph::flatten;
 use super::i18n::{lang, t};
 use crate::app::{Status, Workspace};
 
+actions!(ideuh_git, [CloseForm]);
+
+/// Contexte d'un nom à saisir (branche, tag) : Échap l'abandonne, sans fermer ce qui l'entoure.
+const FORM_CONTEXT: &str = "IdeuhGitForm";
+
 pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", CloseForm, Some(FORM_CONTEXT))]);
     diff::init(cx);
 }
 
@@ -333,15 +344,15 @@ impl GitProject {
     }
 
     /// Mène une opération sur le dépôt affiché, une à la fois, puis relit l'état. Rend son
-    /// résultat une fois l'état relu ; `None` si elle a été refusée ou a échoué, ce qui est dit
-    /// dans une notification. Elle va au bout même si la tâche rendue est abandonnée.
-    pub fn run<T: Send + 'static, F>(
+    /// résultat une fois l'état relu ; `None` si elle a été refusée, ce qui est dit dans une
+    /// notification. Elle va au bout même si la tâche rendue est abandonnée.
+    fn attempt<T: Send + 'static, F>(
         &mut self,
         op: GitOp,
         work: impl FnOnce(Core, String) -> F,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<Option<T>>
+    ) -> Task<Option<std::result::Result<T, String>>>
     where
         F: Future<Output = Result<T>> + Send + 'static,
     {
@@ -371,14 +382,29 @@ impl GitProject {
                 this.read_now(cx)
             });
             reading.ok()?.await;
-            match result {
-                Ok(value) => Some(value),
-                Err(error) => {
-                    let _ = cx.update(|window, cx| {
-                        window.push_notification(Notification::error(error), cx);
-                    });
-                    None
-                }
+            Some(result)
+        })
+    }
+
+    /// Comme [`Self::attempt`] ; un échec est dit dans une notification, et rend aussi `None`.
+    pub fn run<T: Send + 'static, F>(
+        &mut self,
+        op: GitOp,
+        work: impl FnOnce(Core, String) -> F,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<T>>
+    where
+        F: Future<Output = Result<T>> + Send + 'static,
+    {
+        let running = self.attempt(op, work, window, cx);
+        cx.spawn_in(window, async move |_, cx| match running.await? {
+            Ok(value) => Some(value),
+            Err(error) => {
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(Notification::error(error), cx);
+                });
+                None
             }
         })
     }
@@ -396,19 +422,34 @@ impl GitProject {
     {
         let running = self.run(op.clone(), work, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(output) = running.await else {
-                return;
-            };
+            let output = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if op == GitOp::Fetch {
-                    this.fetched(None, cx);
-                }
-                if let Some(text) = op.done(lang(), &output) {
-                    window.push_notification(Notification::success(text), cx);
-                }
+                this.finished(&op, output.as_deref(), window, cx);
             });
         })
         .detach();
+    }
+
+    /// Dit la réussite d'une opération (`output`, `None` après un échec), et les conflits qu'elle
+    /// laisse.
+    fn finished(
+        &mut self,
+        op: &GitOp,
+        output: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(output) = output {
+            if *op == GitOp::Fetch {
+                self.fetched(None, cx);
+            }
+            if let Some(text) = op.done(lang(), output) {
+                window.push_notification(Notification::success(text), cx);
+            }
+        }
+        if let Some(text) = op.conflicts(lang(), self.status.operation.as_deref()) {
+            window.push_notification(Notification::warning(text), cx);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -470,6 +511,7 @@ pub struct Question {
     pub text: SharedString,
     pub accept: SharedString,
     pub refuse: SharedString,
+    danger: bool,
 }
 
 impl Question {
@@ -479,10 +521,17 @@ impl Question {
             text,
             accept,
             refuse: t("common.actions.cancel"),
+            danger: true,
         }
     }
 
-    /// Pose la question ; le bouton est rouge, l'action perd quelque chose.
+    /// L'action ne perd rien : son bouton n'est pas rouge.
+    pub fn harmless(mut self) -> Self {
+        self.danger = false;
+        self
+    }
+
+    /// Pose la question.
     pub fn ask(
         self,
         window: &mut Window,
@@ -490,6 +539,11 @@ impl Question {
         done: impl Fn(&mut Window, &mut App) + 'static,
     ) {
         let done = Rc::new(done);
+        let variant = if self.danger {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let done = done.clone();
             alert
@@ -498,7 +552,7 @@ impl Question {
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(self.accept.clone())
-                        .ok_variant(ButtonVariant::Danger)
+                        .ok_variant(variant)
                         .cancel_text(self.refuse.clone()),
                 )
                 .confirm()

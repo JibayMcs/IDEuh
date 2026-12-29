@@ -45,6 +45,7 @@
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "git": {
+    "blameSaved": "Texte enregistré : les modifications en cours dans l'éditeur n'y sont pas.",
     "conflicts": {
       "deletedSide": "Fichier supprimé dans cette version",
       "edit": "Éditer",
@@ -208,5 +209,10 @@
   },
   "refactor": {
     "stale": "Des fichiers ont changé depuis l’aperçu : rien n’a été modifié."
+  },
+  "lsp": {
+    "format": "Formater le document",
+    "noFormatter": "Aucun serveur de langage prêt ne sait formater ce fichier.",
+    "stale": "Le texte a changé entre-temps : rien n'a été modifié."
   }
 }
