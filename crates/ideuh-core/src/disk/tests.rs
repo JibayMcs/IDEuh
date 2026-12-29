@@ -82,6 +82,8 @@ fn planned(root: &Path, now: SystemTime) -> Vec<(RecoverKind, String)> {
         .collect()
 }
 
+// Sous Windows, les liens physiques ne sont pas identifiés.
+#[cfg(unix)]
 #[test]
 fn hard_links_are_counted_once_and_ideuh_is_broken_down() {
     let root = temp("links");
@@ -195,6 +197,18 @@ fn a_worktree_with_an_open_session_is_kept_even_when_integrated() {
         vec![(RecoverKind::IntegratedTask, ".ideuh/worktrees/ouverte".to_string())]
     );
     crate::lease::tests::forget(&root);
+    crate::test_util::remove_dir(root);
+}
+
+#[test]
+fn a_node_becoming_active_after_the_plan_keeps_the_worktree() {
+    let root = repository("reactive");
+    let done = integrated_task(&root, "relancee");
+    let items = plan(&root, &read_state(&root).unwrap(), later());
+    assert_eq!(items.len(), 1);
+    node(&root, "relancee", "running");
+    assert!(recover::remove(&root, &items[0]).is_err());
+    assert!(done.exists());
     crate::test_util::remove_dir(root);
 }
 
