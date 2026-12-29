@@ -93,6 +93,7 @@
         "ok": "Start the rebase"
       }
     },
+    "folderChanged": "The Git folder shown is no longer the one this was asked for: nothing was done. Go back to that folder to try again.",
     "renamedFrom": "Renamed from {path}",
     "stashMoved": "The stash list changed in the meantime: nothing was done.",
     "unsaved": {

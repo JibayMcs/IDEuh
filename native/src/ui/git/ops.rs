@@ -86,14 +86,13 @@ impl GitProject {
     /// Supprime une branche locale, après confirmation. Si Git refuse (commits non fusionnés),
     /// propose de forcer.
     pub fn delete_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let git = cx.entity();
-        Question::new(
+        let question = Question::new(
             t("git.branch.deleteTitle"),
             t_with("git.branch.deleteMessage", &[("name", &name)]),
             t("common.actions.delete"),
-        )
-        .ask(window, cx, move |window, cx| {
-            git.update(cx, |git, cx| git.try_delete(name.clone(), window, cx));
+        );
+        self.ask(question, window, cx, move |git, window, cx| {
+            git.try_delete(name.clone(), window, cx);
         });
     }
 
@@ -112,36 +111,36 @@ impl GitProject {
             let error = match result {
                 Ok(()) => {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.finished(&op, Some(""), window, cx);
+                        this.finished(&op, &dir, Some(""), window, cx);
                     });
                     return;
                 }
                 Err(error) => error,
             };
             // Forcer n'est proposé que si Git refuse parce que des commits ne sont pas fusionnés.
-            let check = name.clone();
+            let (root, check) = (dir.clone(), name.clone());
             let unmerged =
-                executor::spawn(async move { git_branch_unmerged(&core, &dir, check).await });
+                executor::spawn(async move { git_branch_unmerged(&core, &root, check).await });
             let unmerged = flatten(unmerged.await).unwrap_or(false);
-            let _ = this.update_in(cx, |_, window, cx| {
-                if !unmerged {
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Un autre dossier est affiché : forcer y supprimerait une autre branche.
+                if !unmerged || this.dir() != Some(dir.as_str()) {
                     window.push_notification(Notification::error(error), cx);
                     return;
                 }
-                let git = cx.entity();
                 let text = format!("{error}\n\n{}", t("git.branch.unmergedWarning"));
-                Question::new(
+                let question = Question::new(
                     t("git.branch.unmergedTitle"),
                     text.into(),
                     t("git.branch.deleteAnyway"),
-                )
-                .ask(window, cx, move |window, cx| {
+                );
+                this.ask(question, window, cx, move |git, window, cx| {
                     let name = name.clone();
                     let work = move |core, dir: String| async move {
                         git_branch_delete(&core, &dir, name, true).await?;
                         Ok(SILENT)
                     };
-                    git.update(cx, |git, cx| git.perform(op.clone(), work, window, cx));
+                    git.perform(op.clone(), work, window, cx);
                 });
             });
         })
@@ -156,16 +155,13 @@ impl GitProject {
             Some(warning) => format!("{text}\n\n{warning}").into(),
             None => text,
         };
-        let git = cx.entity();
-        Question::new(t("git.merge.title"), text, t("git.merge.ok"))
-            .harmless()
-            .ask(window, cx, move |window, cx| {
-                let op = GitOp::Merge { name: name.clone() };
-                let name = name.clone();
-                let work =
-                    move |core, dir: String| async move { git_merge(&core, &dir, name).await };
-                git.update(cx, |git, cx| git.perform(op, work, window, cx));
-            });
+        let question = Question::new(t("git.merge.title"), text, t("git.merge.ok")).harmless();
+        self.ask(question, window, cx, move |git, window, cx| {
+            let op = GitOp::Merge { name: name.clone() };
+            let name = name.clone();
+            let work = move |core, dir: String| async move { git_merge(&core, &dir, name).await };
+            git.perform(op, work, window, cx);
+        });
     }
 
     /// Crée un commit qui annule le commit `id`, après confirmation.
@@ -176,17 +172,16 @@ impl GitProject {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let git = cx.entity();
-        Question::new(
+        let question = Question::new(
             t("git.revert.title"),
             t_with("git.revert.message", &[("summary", summary)]),
             t("git.revert.ok"),
         )
-        .harmless()
-        .ask(window, cx, move |window, cx| {
+        .harmless();
+        self.ask(question, window, cx, move |git, window, cx| {
             let id = id.clone();
             let work = move |core, dir: String| async move { git_revert(&core, &dir, id).await };
-            git.update(cx, |git, cx| git.perform(GitOp::Revert, work, window, cx));
+            git.perform(GitOp::Revert, work, window, cx);
         });
     }
 
@@ -200,20 +195,17 @@ impl GitProject {
     ) {
         let branch = self.status.branch.as_deref().unwrap_or("HEAD");
         let values = [("summary", summary), ("branch", branch)];
-        let git = cx.entity();
-        Question::new(
+        let question = Question::new(
             t("git.cherryPick.title"),
             t_with("git.cherryPick.message", &values),
             t("git.cherryPick.ok"),
         )
-        .harmless()
-        .ask(window, cx, move |window, cx| {
+        .harmless();
+        self.ask(question, window, cx, move |git, window, cx| {
             let id = id.clone();
             let work =
                 move |core, dir: String| async move { git_cherry_pick(&core, &dir, id).await };
-            git.update(cx, |git, cx| {
-                git.perform(GitOp::CherryPick, work, window, cx)
-            });
+            git.perform(GitOp::CherryPick, work, window, cx);
         });
     }
 
@@ -235,20 +227,19 @@ impl GitProject {
 
     /// Supprime un tag local, après confirmation.
     pub fn delete_tag(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let git = cx.entity();
-        Question::new(
+        let question = Question::new(
             t("git.tag.title"),
             t_with("git.tag.deleteConfirm", &[("name", &name)]),
             t("common.actions.delete"),
-        )
-        .ask(window, cx, move |window, cx| {
+        );
+        self.ask(question, window, cx, move |git, window, cx| {
             let op = GitOp::DeleteTag { name: name.clone() };
             let name = name.clone();
             let work = move |core, dir: String| async move {
                 git_tag_delete(&core, &dir, name).await?;
                 Ok(SILENT)
             };
-            git.update(cx, |git, cx| git.perform(op, work, window, cx));
+            git.perform(op, work, window, cx);
         });
     }
 

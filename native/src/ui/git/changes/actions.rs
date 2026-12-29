@@ -20,7 +20,7 @@ use super::ChangesView;
 use super::stash::StashView;
 use crate::app::commands::OpenFile;
 use crate::ui::git::diff::{self, Source};
-use crate::ui::git::{Question, conflicts, named, rebase};
+use crate::ui::git::{GitProject, Question, conflicts, named, rebase};
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{lang, t, t_with};
 
@@ -158,13 +158,12 @@ impl ChangesView {
         } else {
             GitOp::Commit
         };
-        let Some(held) = self
-            .git
-            .update(cx, |git, cx| git.hold(op.clone(), window, cx))
-        else {
+        let Some(held) = self.git.update(cx, |git, cx| {
+            git.hold_in(Some(root.clone()), op.clone(), window, cx)
+        }) else {
             return;
         };
-        // Gardée jusqu'au push : rien ne passe entre les deux.
+        // Gardée jusqu'au push : rien ne passe entre les deux, et il part du dossier du commit.
         let kept = push.then(|| held.clone());
         let committing = self.git.update(cx, |git, cx| {
             let work = |core, dir: String| async move {
@@ -184,6 +183,9 @@ impl ChangesView {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let Some(summary) = committing.await else {
+                // Pas de push : la file se libère, et ce qui l'attendait doit le voir.
+                drop(kept);
+                let _ = this.update(cx, |this, cx| this.git.update(cx, |_, cx| cx.notify()));
                 return;
             };
             let pushing = this.update_in(cx, |this, window, cx| {
@@ -219,11 +221,11 @@ impl ChangesView {
         if self.draft.as_ref().map(Draft::root) != Some(root) {
             return;
         }
-        let git = self.git.clone();
-        let changes = git.read(cx);
-        // L'état relu est celui du dépôt du commit : on n'en change pas pendant une opération.
+        // L'état du dossier du commit, même si les vues viennent d'en changer.
+        let status = self.git.read(cx).status_in(root);
+        let changes = status.map_or(&[][..], |status| &status.changes);
         if let Some(draft) = &mut self.draft {
-            draft.committed(sent, changes.changes());
+            draft.committed(sent, changes);
         }
         self.edit(|_| {}, cx);
         self.show_message(window, cx);
@@ -377,13 +379,12 @@ impl ChangesView {
         }
         let names = named(paths.iter().map(Path::new)).unwrap_or_default();
         let text = format!("{names}\n\n{}", t("git.rollback.details"));
-        let git = self.git.clone();
         let mut question =
             Question::new(t("git.rollback.title"), text.into(), t("git.rollback.ok"));
         question.refuse = t("git.rollback.keep");
-        question.ask(window, cx, move |window, cx| {
-            let paths = paths.clone();
-            git.update(cx, |git, cx| {
+        self.git.update(cx, |git, cx| {
+            git.ask(question, window, cx, move |git, window, cx| {
+                let paths = paths.clone();
                 let work = |core, dir: String| async move {
                     git_rollback(&core, &dir, paths).await?;
                     Ok(String::new())
@@ -437,22 +438,20 @@ impl ChangesView {
             return self.refuse(Refusal::Unsaved, window, cx);
         }
         let line = hunk.new_start.to_string();
-        let (path, view) = (path.to_string(), cx.weak_entity());
-        Question::new(
+        let path = path.to_string();
+        let question = Question::new(
             t("git.hunks.revert"),
             t_with("git.hunks.revertConfirm", &[("line", &line)]),
             t("git.hunks.revert"),
-        )
-        .ask(window, cx, move |window, cx| {
-            let path = path.clone();
-            let _ = view.update(cx, |this, cx| {
-                this.git.update(cx, |git, cx| {
-                    let work = |core, dir: String| async move {
-                        git_revert_hunk(&core, &dir, path, hunk).await?;
-                        Ok(String::new())
-                    };
-                    git.perform(GitOp::Rollback, work, window, cx);
-                });
+        );
+        self.git.update(cx, |git, cx| {
+            git.ask(question, window, cx, move |git, window, cx| {
+                let path = path.clone();
+                let work = |core, dir: String| async move {
+                    git_revert_hunk(&core, &dir, path, hunk).await?;
+                    Ok(String::new())
+                };
+                git.perform(GitOp::Rollback, work, window, cx);
             });
         });
     }
@@ -501,24 +500,23 @@ impl ChangesView {
     /// Pousse la branche ; `force` remplace la branche distante (`--force-with-lease`), après
     /// confirmation.
     pub fn push(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let git = self.git.clone();
-        let push = move |window: &mut Window, cx: &mut gpui::App| {
-            git.update(cx, |git, cx| {
-                let work =
-                    move |core, dir: String| async move { git_push(&core, &dir, force).await };
-                git.perform(GitOp::Push, work, window, cx);
-            });
+        let push = move |git: &mut GitProject,
+                         window: &mut Window,
+                         cx: &mut Context<GitProject>| {
+            let work = move |core, dir: String| async move { git_push(&core, &dir, force).await };
+            git.perform(GitOp::Push, work, window, cx);
         };
-        if force {
-            Question::new(
+        self.git.update(cx, |git, cx| {
+            if !force {
+                return push(git, window, cx);
+            }
+            let question = Question::new(
                 t("git.remote.forceTitle"),
                 t("git.remote.forceMessage"),
                 t("git.remote.forceOk"),
-            )
-            .ask(window, cx, push);
-        } else {
-            push(window, cx);
-        }
+            );
+            git.ask(question, window, cx, push);
+        });
     }
 
     /// Met de côté toutes les modifications, fichiers non suivis compris, et montre la liste.

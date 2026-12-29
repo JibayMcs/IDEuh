@@ -18,6 +18,7 @@ use ideuh_core::git_cli::Hunk;
 use ideuh_core::git_model::draft::Draft;
 use ideuh_core::git_model::messages::{GitOp, Refusal};
 use ideuh_core::platform::{Canonicalize, Slash};
+use ideuh_core::repos::RepoRef;
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{local_store, tabs};
 
@@ -32,6 +33,7 @@ use crate::ui::conversations::mention::Mention;
 use crate::ui::git::GitProject;
 use crate::ui::git::branches::BranchButton;
 use crate::ui::git::conflicts::tests::stopped_merge;
+use crate::ui::git::focus::TaskTree;
 
 /// Lance `git` et rend sa sortie, sans la configuration de l'utilisateur.
 pub(in crate::ui::git) fn git(dir: &Path, args: &[&str]) -> String {
@@ -860,4 +862,182 @@ fn the_editor_mentions_its_selection(cx: &mut TestAppContext) {
     };
     let file = || Mention::file(&path);
     assert_eq!(sent.take(), [file(), lines, file()]);
+}
+
+const WORKTREE: &str = ".ideuh/worktrees/essai";
+
+/// Projet dont une tâche a un worktree, que les vues suivent ; rend le dossier du worktree.
+fn open_followed(
+    cx: &mut TestAppContext,
+    prepare: impl FnOnce(&Path),
+) -> (Opened, PathBuf, String, &mut VisualTestContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        std::fs::write(root.join(".git/info/exclude"), ".ideuh/\n").unwrap();
+        git(
+            root,
+            &["worktree", "add", "-q", "-b", "agent/essai", WORKTREE],
+        );
+        prepare(root);
+    });
+    let tree = root.join(WORKTREE).slash();
+    follow(&opened, &tree, cx);
+    (opened, root, tree, cx)
+}
+
+/// Suit la tâche du worktree `tree`.
+fn follow(opened: &Opened, tree: &str, cx: &mut VisualTestContext) {
+    let task = TaskTree {
+        task: "t1".into(),
+        title: "Essai".into(),
+        branch: "agent/essai".into(),
+        tree: RepoRef {
+            id: String::new(),
+            dir: tree.into(),
+            branch: Some("agent/essai".into()),
+        },
+    };
+    opened.git.update(cx, |g, cx| {
+        g.set_tasks(vec![task], cx);
+        assert!(g.focus_task(Some("t1"), cx));
+    });
+    shows(opened, tree, cx);
+}
+
+/// Attend que les vues, brouillon compris, portent sur `dir`.
+fn shows(opened: &Opened, dir: &str, cx: &mut VisualTestContext) {
+    wait(cx, dir, |cx| {
+        opened
+            .git
+            .read_with(cx, |g, _| g.is_read() && g.dir() == Some(dir))
+            && opened
+                .view
+                .read_with(cx, |v, _| v.draft.as_ref().is_some_and(|d| d.root() == dir))
+    });
+}
+
+/// Une question acceptée après un changement de dossier ne lance rien, et le dit.
+#[gpui::test]
+fn a_confirmed_action_never_runs_in_another_folder(cx: &mut TestAppContext) {
+    type Ask = fn(&mut ChangesView, &str, &mut gpui::Window, &mut gpui::Context<ChangesView>);
+    let actions: [(&str, Ask); 8] = [
+        ("fusion", |v, _, window, cx| {
+            v.git
+                .update(cx, |g, cx| g.merge("autre".into(), window, cx));
+        }),
+        ("suppression de branche", |v, _, window, cx| {
+            v.git
+                .update(cx, |g, cx| g.delete_branch("vide".into(), window, cx));
+        }),
+        ("suppression de tag", |v, _, window, cx| {
+            v.git
+                .update(cx, |g, cx| g.delete_tag("v1".into(), window, cx));
+        }),
+        ("revert", |v, _, window, cx| {
+            v.git
+                .update(cx, |g, cx| g.revert("HEAD".into(), "départ", window, cx));
+        }),
+        ("cherry-pick", |v, _, window, cx| {
+            v.git
+                .update(cx, |g, cx| g.cherry_pick("autre".into(), "x", window, cx));
+        }),
+        ("push forcé", |v, _, window, cx| v.push(true, window, cx)),
+        ("annulation", |v, path, window, cx| {
+            v.rollback(path, window, cx);
+        }),
+        ("bloc", |v, path, window, cx| {
+            let hunk = Hunk {
+                old_start: 2,
+                old_lines: 1,
+                new_start: 2,
+                new_lines: 1,
+            };
+            v.revert_hunk(path, hunk, window, cx);
+        }),
+    ];
+    let (opened, root, tree, cx) = open_followed(cx, |root| {
+        git(root, &["branch", "vide"]);
+        git(root, &["tag", "v1"]);
+        git(root, &["checkout", "-q", "-b", "autre"]);
+        std::fs::write(root.join("autre.txt"), "x\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "autre"]);
+        git(root, &["checkout", "-q", "main"]);
+        let changed = lines(&[(2, "deux")]);
+        std::fs::write(root.join(WORKTREE).join("a.txt"), changed).unwrap();
+    });
+    let state = || {
+        let refs = git(&root, &["for-each-ref"]);
+        let status = |dir: &Path| git(dir, &["status", "--porcelain"]);
+        (refs, status(&root), status(Path::new(&tree)))
+    };
+    let before = state();
+    let file = Path::new(&tree).join("a.txt").slash();
+    let notes = |cx: &mut VisualTestContext| cx.update(|w, cx| w.notifications(cx).len());
+    for (name, ask) in actions {
+        let told = notes(cx);
+        opened
+            .view
+            .update_in(cx, |v, window, cx| ask(v, &file, window, cx));
+        assert!(
+            cx.update(|window, cx| window.has_active_dialog(cx)),
+            "{name}"
+        );
+        // La tâche disparaît pendant la question : retour au projet.
+        opened.git.update(cx, |g, cx| g.set_tasks(Vec::new(), cx));
+        shows(&opened, &root.slash(), cx);
+        // Une action qui ne perd rien se confirme par Entrée seule.
+        if ["fusion", "revert", "cherry-pick"].contains(&name) {
+            confirm(cx);
+        } else {
+            accept(cx);
+        }
+        assert!(
+            !cx.update(|window, cx| window.has_active_dialog(cx)),
+            "{name}"
+        );
+        assert!(
+            opened.git.read_with(cx, |g, _| g.busy().is_none()),
+            "{name}"
+        );
+        assert_eq!(state(), before, "{name}");
+        assert_eq!(notes(cx), told + 1, "{name}");
+        follow(&opened, &tree, cx);
+    }
+}
+
+/// Le push qui suit un commit part du dossier du commit, même si la tâche suivie disparaît entre
+/// les deux.
+#[gpui::test]
+fn a_chained_push_stays_in_the_folder_of_the_commit(cx: &mut TestAppContext) {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let remote = elsewhere.path().join("r.git");
+    let (opened, root, tree, cx) = open_followed(cx, |root| {
+        git(
+            elsewhere.path(),
+            &["init", "-q", "--bare", "-b", "main", "r.git"],
+        );
+        git(root, &["remote", "add", "origin", &remote.slash()]);
+        let changed = lines(&[(2, "deux")]);
+        std::fs::write(root.join(WORKTREE).join("a.txt"), changed).unwrap();
+    });
+    wait(cx, "modification lue", |cx| opened.changes(cx) == ["a.txt"]);
+    opened.write_message(cx, "de la tâche");
+    opened
+        .view
+        .update_in(cx, |v, window, cx| v.commit(true, window, cx));
+    opened.git.update(cx, |g, cx| {
+        assert_eq!(g.busy(), Some(GitOp::Commit));
+        g.set_tasks(Vec::new(), cx);
+    });
+    wait(cx, "commit et push", |cx| {
+        opened.git.read_with(cx, |g, _| g.is_settled())
+    });
+    shows(&opened, &root.slash(), cx);
+    assert_eq!(
+        git(&remote, &["for-each-ref", "--format=%(refname) %(subject)"]),
+        "refs/heads/agent/essai de la tâche"
+    );
+    assert_eq!(git(&root, &["log", "--format=%s", "main"]), "départ");
+    assert_eq!(git(Path::new(&tree), &["status", "--porcelain"]), "");
 }

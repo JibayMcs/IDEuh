@@ -106,6 +106,11 @@ impl Form {
         .detach();
     }
 
+    /// La tâche demandée est en cours de création : fermer le formulaire en perdrait la suite.
+    pub fn is_creating(&self) -> bool {
+        self.creating
+    }
+
     fn create(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace.read(cx);
         // Comme les graphes : rien ne part tant que le projet n'est pas prêt.
@@ -278,6 +283,7 @@ impl Render for Form {
                             .small()
                             .ghost()
                             .label(t("common.actions.cancel"))
+                            .disabled(self.creating)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancelled))),
                     )
                     .child(

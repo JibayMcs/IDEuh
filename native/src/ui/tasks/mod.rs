@@ -89,6 +89,8 @@ pub struct TasksView {
     /// Session affichée d'aucune tâche connue : une conversation, ou une tâche qui vient d'être
     /// créée et n'est pas encore dans la liste.
     unknown_session: Option<String>,
+    /// Suivi refusé pendant une opération Git, à refaire à sa fin : la tâche, ou le projet.
+    unfollowed: Option<Option<String>>,
     focus: FocusHandle,
     _subscriptions: [Subscription; 5],
 }
@@ -122,7 +124,14 @@ impl TasksView {
                 },
             ),
             // Tâche suivie, branche où fusionner.
-            cx.observe(&git, |_, _, cx| cx.notify()),
+            cx.observe(&git, |this, git, cx| {
+                if git.read(cx).is_settled()
+                    && let Some(task) = this.unfollowed.take()
+                {
+                    this.track(task, cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe(&workspace, |this, _, shown: &SessionShown, cx| {
                 this.session_shown(&shown.session, cx);
             }),
@@ -154,6 +163,7 @@ impl TasksView {
             reads: 0,
             gates: None,
             unknown_session: None,
+            unfollowed: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -286,7 +296,7 @@ impl TasksView {
                 let note = Notification::warning(message.clone()).autohide(false);
                 window.push_notification(note, cx);
                 // Les conflits sont dans le projet, pas dans le worktree d'une tâche.
-                self.git.update(cx, |git, cx| git.focus_task(None, cx));
+                self.track(None, cx);
                 cx.emit(ShowChanges);
             }
             MergeStep::Failed { message } => {
@@ -319,8 +329,17 @@ impl TasksView {
         let task = self.lists.tasks.iter().find(|t| t.session_id == session);
         let task = task.map(|task| task.id.clone());
         self.unknown_session = task.is_none().then(|| session.to_string());
-        self.git
+        self.track(task, cx);
+    }
+
+    /// Les vues Git suivent cette tâche, ou le projet (`None`) ; à la fin de l'opération en cours
+    /// s'il y en a une.
+    fn track(&mut self, task: Option<String>, cx: &mut Context<Self>) {
+        let followed = self
+            .git
             .update(cx, |git, cx| git.focus_task(task.as_deref(), cx));
+        let busy = !self.git.read(cx).is_settled();
+        self.unfollowed = (!followed && busy).then_some(task);
     }
 
     /// Les tâches viennent d'être relues : les vues Git, la session affichée et les détails
@@ -408,6 +427,10 @@ impl TasksView {
 
     /// Ouvre ou referme la création d'une tâche.
     pub fn toggle_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.form.as_ref();
+        if form.is_some_and(|form| form.read(cx).is_creating()) {
+            return;
+        }
         self.form = match self.form.take() {
             Some(_) => None,
             None => {

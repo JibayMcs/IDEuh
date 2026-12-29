@@ -2,15 +2,21 @@
 //! les vues Git, vérifications.
 
 use std::cell::RefCell;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use ideuh_core::core::AppPaths;
+use ideuh_core::git_model::messages::GitOp;
+use ideuh_core::hooks::{self, HookEvent};
 use ideuh_core::platform::Canonicalize;
+use ideuh_core::pty::{self, SpawnRequest};
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::tasks::{self, Autonomy, NewTask, TaskInfo};
 use ideuh_core::{layout, tabs};
@@ -253,4 +259,134 @@ fn checks_are_listed_and_edited(cx: &mut TestAppContext) {
         project.read_with(cx, |p, cx| p.editor().read(cx).state(&file).map(|_| ()))
     });
     assert!(view.read_with(cx, |v, _| v.gates.is_none()));
+}
+
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    frame(cx);
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+/// Une session montrée pendant une opération Git est suivie dès la fin de celle-ci.
+#[gpui::test]
+fn a_session_shown_during_an_operation_is_followed_after_it(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (project, task, cx) = open(base.path(), cx);
+    let root = base.path().join("projet").canonical().unwrap().slash();
+    shows(&project, &root, cx);
+    let (view, git) = project.read_with(cx, |p, cx| {
+        (p.tasks().clone(), p.changes().read(cx).git().clone())
+    });
+    let held = git.update_in(cx, |g, window, cx| g.hold(GitOp::Commit, window, cx));
+    view.update(cx, |v, cx| v.session_shown(&task.session_id, cx));
+    cx.run_until_parked();
+    git.read_with(cx, |g, _| assert_eq!(g.dir(), Some(root.as_str())));
+
+    git.update_in(cx, |g, window, cx| {
+        let work = |_, _| async { Ok(()) };
+        g.run_held(held.unwrap(), GitOp::Commit, work, window, cx)
+            .detach();
+    });
+    shows(&project, &task.worktree, cx);
+}
+
+/// La fusion d'une tâche dont l'agent travaille le dit, et Entrée seule la refuse ; elle prend la
+/// file Git du projet.
+#[gpui::test]
+fn merging_a_working_task_is_explicitly_confirmed(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (project, task, cx) = open(base.path(), cx);
+    let root = base.path().join("projet").canonical().unwrap();
+    shows(&project, &root.slash(), cx);
+    let (view, git, workspace) = project.read_with(cx, |p, cx| {
+        let git = p.changes().read(cx).git().clone();
+        (p.tasks().clone(), git, p.workspace().clone())
+    });
+    let core = workspace.read_with(cx, |w, _| w.core().clone());
+
+    // Session de la tâche, en plein tour dans un terminal.
+    let session = SpawnRequest {
+        program: Some("/bin/sh".into()),
+        args: vec!["-c".into(), "sleep 60".into()],
+        cwd: task.cwd.clone(),
+        cols: 80,
+        rows: 24,
+        env: vec![(tasks::SESSION_VAR.into(), task.session_id.clone())],
+        shell_command: None,
+    };
+    let (output, _events) = mpsc::channel();
+    let id = workspace.read_with(cx, |w, _| w.id().clone());
+    let terminal = pty::spawn(&core, session, Arc::new(output), &id).unwrap();
+    let working =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.is_working(&task.session_id, cx));
+    assert!(!working(cx));
+    // Par le canal des hooks, comme en vrai : c'est le cœur qui tient l'activité.
+    let socket = hooks::start(&core, |_, _| {}).unwrap();
+    let event = HookEvent {
+        session_id: task.session_id.clone(),
+        event: "UserPromptSubmit".into(),
+        message: None,
+        notification_type: None,
+    };
+    let line = serde_json::to_string(&event).unwrap();
+    let mut stream = UnixStream::connect(&socket.0).unwrap();
+    writeln!(stream, "{line}").unwrap();
+    wait(cx, "agent au travail", |cx| working(cx).then_some(()));
+
+    let ask = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |v, window, cx| {
+            v.act(&task.id, Action::Merge, window, cx);
+        });
+        wait(cx, "question", |cx| {
+            cx.update(|window, cx| window.has_active_dialog(cx).then_some(()))
+        });
+        frame(cx);
+        frame(cx);
+    };
+    ask(cx);
+    press(cx, "enter");
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert!(git.read_with(cx, |g, _| g.busy().is_none()));
+    assert!(!root.join("b.txt").exists());
+
+    // Une autre opération est en cours : la fusion est refusée au lieu de la croiser.
+    let held = git.update_in(cx, |g, window, cx| g.hold(GitOp::Commit, window, cx));
+    ask(cx);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(view.read_with(cx, |v, _| v.busy.is_empty()));
+    drop(held);
+
+    ask(cx);
+    press(cx, "tab");
+    press(cx, "enter");
+    let op = git.read_with(cx, |g, _| g.busy());
+    assert!(op.is_none_or(|op| matches!(op, GitOp::Merge { .. })));
+    wait(cx, "tâche fusionnée", |cx| {
+        let settled = git.read_with(cx, |g, _| g.is_settled());
+        (settled && root.join("b.txt").exists()).then_some(())
+    });
+    core.pty.kill(terminal);
+}
+
+#[gpui::test]
+fn the_merge_question_tells_what_may_be_missed(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (_, task, _) = open(base.path(), cx);
+    let merged = super::actions::Mergeable::of(&task);
+    let ask = |working, unsaved| super::actions::merge_question(&merged, "main", working, unsaved);
+    let (calm, working) = (ask(false, None), ask(true, None));
+    assert!(calm.contains(&task.branch) && working.contains(&task.branch));
+    assert_ne!(calm, working);
+    assert!(ask(true, Some("a.txt".into())).ends_with("\n\na.txt"));
 }
