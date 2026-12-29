@@ -152,13 +152,10 @@ fn integrated_tasks_and_orphans_are_cleaned_but_never_active_or_dirty_ones() {
         planned(&root, SystemTime::now()),
         vec![(RecoverKind::IntegratedTask, ".ideuh/worktrees/faite".to_string())]
     );
-    let kinds = planned(&root, later());
+    // Même ancien, l'orphelin reste tant qu'un nœud du projet travaille.
     assert_eq!(
-        kinds,
-        vec![
-            (RecoverKind::IntegratedTask, ".ideuh/worktrees/faite".to_string()),
-            (RecoverKind::Orphan, ".ideuh/worktrees/orpheline".to_string()),
-        ]
+        planned(&root, later()),
+        vec![(RecoverKind::IntegratedTask, ".ideuh/worktrees/faite".to_string())]
     );
     let report = measure(&root, true);
     assert_eq!(report.running_graphs.len(), 1);
@@ -209,6 +206,49 @@ fn a_node_becoming_active_after_the_plan_keeps_the_worktree() {
     node(&root, "relancee", "running");
     assert!(recover::remove(&root, &items[0]).is_err());
     assert!(done.exists());
+    crate::test_util::remove_dir(root);
+}
+
+/// Tâche supprimée de force : son worktree n'est un orphelin que lorsque son nœud est terminé.
+#[test]
+fn the_orphan_of_a_removed_task_is_kept_until_its_node_is_done() {
+    let root = repository("supprimee");
+    let dir = add_worktree(&root, "retiree", "agent/retiree");
+    // Identifiant différent du nom de dossier : les nœuds sont bien cherchés par `task_id`.
+    open_db(&root)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO tasks (id, slug, title, prompt, base_sha, autonomy, session_id, created_at, removed_at)
+                 VALUES ('id-1', 'retiree', 'R', '', '', 'auto', '', 0, 1);",
+        )
+        .unwrap();
+    let set = |state: &str| {
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graph_nodes SET state = ?1", [state]).unwrap();
+    };
+    let orphan = vec![(RecoverKind::Orphan, ".ideuh/worktrees/retiree".to_string())];
+    assert_eq!(planned(&root, later()), orphan);
+    let items = plan(&root, &read_state(&root).unwrap(), later());
+
+    node(&root, "id-1", "running");
+    assert!(crate::tasks::lifecycle::worktree_in_use(&root, &dir).is_some());
+    // Actif, puis arrêté sans être terminé : gardé, même avec un plan établi avant.
+    for state in ["running", "blocked"] {
+        set(state);
+        assert!(planned(&root, later()).is_empty(), "{state}");
+        assert!(recover::remove(&root, &items[0]).is_err(), "{state}");
+        assert!(dir.exists());
+    }
+
+    set("merged");
+    assert_eq!(planned(&root, later()), orphan);
+    // Le nœud d'une autre tâche travaille : aucun orphelin ne part.
+    node(&root, "autre", "running");
+    assert!(planned(&root, later()).is_empty());
+    assert!(recover::remove(&root, &items[0]).is_err());
+    set("merged");
+    recover::remove(&root, &items[0]).unwrap();
+    assert!(!dir.exists());
     crate::test_util::remove_dir(root);
 }
 
