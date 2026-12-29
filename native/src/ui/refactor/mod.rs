@@ -1,0 +1,743 @@
+//! Refactorisations d'un projet : aperçu des changements d'un plan du cœur (cases à cocher), puis
+//! application en entier ou pas du tout, et annulation du dernier (`ideuh_core::refactor`).
+//!
+//! Qui produit un plan (le renommage d'un serveur de langage, par exemple) émet [`PreviewRefactor`]
+//! sur le `Workspace`. Sans serveur, F2 dans l'éditeur fait ici un renommage textuel.
+
+mod buffers;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, actions, div, px, uniform_list,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
+use ideuh_core::core::executor;
+use ideuh_core::lsp_client::types::FileEdit;
+use ideuh_core::platform::Slash;
+use ideuh_core::refactor::{self, EditPreview, Key, NoBuffers, OpenDocument, Plan, TextualRename};
+
+use super::commands::{RenameSymbol, UndoRefactor};
+use super::i18n::{t, t_count, t_with};
+use super::icons::IconName;
+use crate::app::Workspace;
+use crate::editor::EditorView;
+pub use buffers::EditorBuffers;
+
+const KEY_CONTEXT: &str = "IdeuhRefactor";
+/// Contexte de l'éditeur (`editor/view.rs`) : F2 n'y vaut que là, l'explorateur garde le sien.
+const EDITOR_CONTEXT: &str = "IdeuhEditor";
+
+actions!(ideuh_refactor, [Cancel, Apply]);
+
+pub fn init(cx: &mut App) {
+    let apply = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    cx.bind_keys([
+        KeyBinding::new("f2", RenameSymbol, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(KEY_CONTEXT)),
+        KeyBinding::new(apply, Apply, Some(KEY_CONTEXT)),
+    ]);
+}
+
+/// Plan à montrer en aperçu avant de l'appliquer.
+#[derive(Debug, Clone)]
+pub struct PreviewRefactor(pub Plan);
+
+impl EventEmitter<PreviewRefactor> for Workspace {}
+
+/// Texte de chaque fichier édité au moment de l'aperçu : s'il change, les positions du plan ne
+/// valent plus rien.
+type Texts = BTreeMap<PathBuf, Option<String>>;
+
+#[derive(Debug, Clone, Copy)]
+enum Row {
+    /// Étape d'édition : son fichier.
+    File(usize),
+    Edit(usize, usize),
+    /// Création, renommage ou suppression.
+    Operation(usize),
+}
+
+pub struct Preview {
+    plan: Plan,
+    lines: BTreeMap<usize, Vec<EditPreview>>,
+    texts: Texts,
+    checked: BTreeSet<Key>,
+    collapsed: HashSet<usize>,
+    rows: Vec<Row>,
+    truncated: bool,
+}
+
+impl Preview {
+    fn flatten(&mut self) {
+        self.rows.clear();
+        for (i, step) in self.plan.steps.iter().enumerate() {
+            match step {
+                FileEdit::Edit { edits, .. } => {
+                    self.rows.push(Row::File(i));
+                    if !self.collapsed.contains(&i) {
+                        self.rows.extend((0..edits.len()).map(|j| Row::Edit(i, j)));
+                    }
+                }
+                _ => self.rows.push(Row::Operation(i)),
+            }
+        }
+    }
+
+    /// Clés d'une étape.
+    fn keys(&self, step: usize) -> Vec<Key> {
+        match &self.plan.steps[step] {
+            FileEdit::Edit { edits, .. } => (0..edits.len()).map(|j| Key::edit(step, j)).collect(),
+            _ => vec![Key::step(step)],
+        }
+    }
+}
+
+struct Naming {
+    input: Entity<InputState>,
+    word: String,
+    path: PathBuf,
+    _events: Subscription,
+}
+
+enum Phase {
+    Closed,
+    /// Nouveau nom demandé.
+    Naming(Naming),
+    /// Recherche des occurrences ou lecture des fichiers.
+    Loading,
+    Preview(Box<Preview>),
+}
+
+pub struct RefactorView {
+    workspace: Entity<Workspace>,
+    editor: Entity<EditorView>,
+    phase: Phase,
+    /// Application ou annulation en cours.
+    busy: bool,
+    /// Change à chaque ouverture ou abandon : une réponse périmée est ignorée.
+    ticket: u64,
+    focus: FocusHandle,
+    _events: Subscription,
+}
+
+impl RefactorView {
+    pub fn new(
+        workspace: Entity<Workspace>,
+        editor: Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let events = cx.subscribe_in(
+            &workspace,
+            window,
+            |this, _, event: &PreviewRefactor, window, cx| {
+                this.preview(event.0.clone(), false, window, cx);
+            },
+        );
+        Self {
+            workspace,
+            editor,
+            phase: Phase::Closed,
+            busy: false,
+            ticket: 0,
+            focus: cx.focus_handle(),
+            _events: events,
+        }
+    }
+
+    /// La boîte est affichée.
+    pub fn is_open(&self) -> bool {
+        !matches!(self.phase, Phase::Closed)
+    }
+
+    /// Champ du nouveau nom, tant qu'il est demandé.
+    pub fn name_input(&self) -> Option<&Entity<InputState>> {
+        match &self.phase {
+            Phase::Naming(naming) => Some(&naming.input),
+            _ => None,
+        }
+    }
+
+    /// Plan montré en aperçu.
+    pub fn plan(&self) -> Option<&Plan> {
+        match &self.phase {
+            Phase::Preview(preview) => Some(&preview.plan),
+            _ => None,
+        }
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open() || self.busy {
+            return;
+        }
+        self.ticket += 1;
+        self.phase = Phase::Closed;
+        let state = self.editor.read(cx).state().clone();
+        state.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn notify(&self, message: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::info(message), cx);
+    }
+
+    fn fail(&self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::error(message), cx);
+    }
+
+    /// Demande le nouveau nom du mot sous le curseur.
+    pub fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open() {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let found = editor.path().and_then(|path| {
+            let state = editor.state().read(cx);
+            let word = word_at(&state.value(), state.cursor())?;
+            Some((word, path.to_path_buf()))
+        });
+        let Some((word, path)) = found else {
+            return self.notify(t("refactor.nothingToRename"), window, cx);
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(word.clone()));
+        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.rename(window, cx);
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.phase = Phase::Naming(Naming {
+            input,
+            word,
+            path,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Nom saisi : cherche les occurrences (renommage textuel) et les montre.
+    fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Naming(naming) = &self.phase else {
+            return;
+        };
+        let new_name = naming.input.read(cx).value().trim().to_string();
+        let (word, path) = (naming.word.clone(), naming.path.clone());
+        if new_name.is_empty() || new_name == word {
+            return self.close(window, cx);
+        }
+        let Some(root) = self.workspace.read(cx).root().map(Path::to_path_buf) else {
+            return;
+        };
+        let title = t_with(
+            "refactor.renameTitle",
+            &[("from", &word), ("to", &new_name)],
+        );
+        let open = buffers::open_text(&self.editor, &path, cx)
+            .map(|text| OpenDocument {
+                path: path.clone(),
+                text,
+                same_language: true,
+            })
+            .into_iter()
+            .collect();
+        let include = same_language_globs(&path);
+        let planning = executor::spawn_blocking(move || {
+            let rename = TextualRename {
+                title: title.to_string(),
+                word: &word,
+                new_name: &new_name,
+                current: &path,
+                include,
+                open,
+            };
+            rename.plan(&root)
+        });
+        self.phase = Phase::Loading;
+        self.ticket += 1;
+        let ticket = self.ticket;
+        self.focus.focus(window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let planned = planning.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ticket != ticket {
+                    return;
+                }
+                match planned {
+                    Ok(Ok((plan, truncated))) => this.preview(plan, truncated, window, cx),
+                    Ok(Err(e)) => {
+                        this.close(window, cx);
+                        this.fail(e.to_string(), window, cx);
+                    }
+                    Err(e) => {
+                        this.close(window, cx);
+                        this.fail(e.to_string(), window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Montre le plan, tout coché ; les fichiers sont lus hors du fil principal.
+    pub fn preview(
+        &mut self,
+        plan: Plan,
+        truncated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        if plan.steps.is_empty() {
+            self.close(window, cx);
+            return self.notify(t("refactor.nothingToRename"), window, cx);
+        }
+        let open: Texts = plan
+            .touched_paths()
+            .into_iter()
+            .filter_map(|path| {
+                let text = buffers::open_text(&self.editor, &path, cx)?;
+                Some((path, Some(text)))
+            })
+            .collect();
+        let reading = executor::spawn_blocking(move || {
+            let mut texts = open;
+            let lines = plan.previews(|path| {
+                texts
+                    .entry(path.to_path_buf())
+                    .or_insert_with(|| std::fs::read_to_string(path).ok())
+                    .clone()
+            });
+            (plan, lines, texts)
+        });
+        self.phase = Phase::Loading;
+        self.ticket += 1;
+        let ticket = self.ticket;
+        self.focus.focus(window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ticket != ticket {
+                    return;
+                }
+                let Ok((plan, lines, texts)) = read else {
+                    return this.close(window, cx);
+                };
+                let mut preview = Preview {
+                    checked: plan.all_keys(),
+                    plan,
+                    lines,
+                    texts,
+                    collapsed: HashSet::new(),
+                    rows: Vec::new(),
+                    truncated,
+                };
+                preview.flatten();
+                this.phase = Phase::Preview(Box::new(preview));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Coche ou décoche des changements : tous décochés s'ils étaient tous cochés.
+    fn toggle(&mut self, keys: Vec<Key>, cx: &mut Context<Self>) {
+        let Phase::Preview(preview) = &mut self.phase else {
+            return;
+        };
+        if keys.iter().all(|key| preview.checked.contains(key)) {
+            for key in &keys {
+                preview.checked.remove(key);
+            }
+        } else {
+            preview.checked.extend(keys);
+        }
+        cx.notify();
+    }
+
+    fn fold(&mut self, step: usize, cx: &mut Context<Self>) {
+        if let Phase::Preview(preview) = &mut self.phase {
+            if !preview.collapsed.remove(&step) {
+                preview.collapsed.insert(step);
+            }
+            preview.flatten();
+            cx.notify();
+        }
+    }
+
+    /// Applique les changements cochés.
+    pub fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Preview(preview) = &self.phase else {
+            return;
+        };
+        if self.busy || preview.checked.is_empty() {
+            return;
+        }
+        let plan = preview.plan.select(&preview.checked);
+        let edited: Texts = plan
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                FileEdit::Edit { path, .. } => {
+                    Some((path.clone(), preview.texts.get(path).cloned().flatten()))
+                }
+                _ => None,
+            })
+            .collect();
+        let core = self.workspace.read(cx).core().clone();
+        let stale = t("native.refactor.stale").to_string();
+        // Le document ouvert ne se modifie que sur le fil principal ; sans lui, tout le travail
+        // se fait à côté.
+        let touches_open = self.editor.read(cx).path().is_some_and(|open| {
+            plan.touched_paths()
+                .iter()
+                .any(|touched| open.starts_with(touched))
+        });
+        if touches_open {
+            let current = |path: &Path| {
+                buffers::open_text(&self.editor, path, cx)
+                    .or_else(|| std::fs::read_to_string(path).ok())
+            };
+            let result = if unchanged(&edited, current) {
+                let mut buffers = EditorBuffers {
+                    editor: &self.editor,
+                    window,
+                    cx,
+                };
+                refactor::apply(&core, &plan, &mut buffers).map_err(|e| e.to_string())
+            } else {
+                Err(stale)
+            };
+            self.applied(result, window, cx);
+            return;
+        }
+        let applying = executor::spawn_blocking(move || {
+            if !unchanged(&edited, |path| std::fs::read_to_string(path).ok()) {
+                return Err(stale);
+            }
+            refactor::apply(&core, &plan, &mut NoBuffers).map_err(|e| e.to_string())
+        });
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = applying.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                let result = result.map_err(|e| e.to_string()).and_then(|r| r);
+                this.applied(result, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Réussite : la boîte se ferme et propose d'annuler. Échec : elle reste, rien n'a changé.
+    fn applied(
+        &mut self,
+        result: Result<refactor::Applied, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(applied) => {
+                self.close(window, cx);
+                let message = t_with("refactor.applied", &[("title", &applied.title)]);
+                let notice = Notification::success(message).action(|_, _, _| {
+                    Button::new("annuler-refactoring")
+                        .label(t("refactor.undo"))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(UndoRefactor), cx);
+                        })
+                });
+                window.push_notification(notice, cx);
+            }
+            Err(message) => self.fail(message, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Annule la dernière refactorisation appliquée.
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.workspace.read(cx).core().clone();
+        let mut buffers = EditorBuffers {
+            editor: &self.editor,
+            window,
+            cx,
+        };
+        let undone = refactor::undo(&core, &mut buffers);
+        match undone {
+            Ok(Some(undone)) => {
+                let message = t_with("refactor.undone", &[("title", &undone.title)]);
+                self.notify(message, window, cx);
+            }
+            Ok(None) => self.notify(t("refactor.nothingToUndo"), window, cx),
+            Err(e) => self.fail(e.to_string(), window, cx),
+        }
+    }
+
+    fn relative(&self, path: &Path, cx: &App) -> String {
+        let root = self.workspace.read(cx).root();
+        root.and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
+            .slash()
+    }
+
+    fn step_label(&self, step: &FileEdit, cx: &App) -> SharedString {
+        let rel = |path: &Path| self.relative(path, cx);
+        match step {
+            FileEdit::Edit { path, .. } => rel(path).into(),
+            FileEdit::Create { path, .. } => t_with("refactor.ops.create", &[("path", &rel(path))]),
+            FileEdit::Delete { path, .. } => t_with("refactor.ops.delete", &[("path", &rel(path))]),
+            FileEdit::Rename { from, to, .. } => t_with(
+                "refactor.ops.rename",
+                &[("from", &rel(from)), ("to", &rel(to))],
+            ),
+        }
+    }
+
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let Phase::Preview(preview) = &self.phase else {
+            return None;
+        };
+        let row = *preview.rows.get(index)?;
+        let theme = cx.theme();
+        let (muted, removed, added) = (theme.muted_foreground, theme.danger, theme.success);
+        let line = h_flex()
+            .id(("changement", index))
+            .w_full()
+            .h(px(24.))
+            .gap_2()
+            .px_3()
+            .overflow_hidden()
+            .whitespace_nowrap();
+        let checkbox = |keys: Vec<Key>, cx: &mut Context<Self>| {
+            let checked = keys.iter().all(|key| preview.checked.contains(key));
+            Checkbox::new(("retenu", index))
+                .checked(checked)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(keys.clone(), cx)))
+        };
+        let line = match row {
+            Row::File(i) => {
+                let step = &preview.plan.steps[i];
+                let chevron = match preview.collapsed.contains(&i) {
+                    true => IconName::ChevronRight,
+                    false => IconName::ChevronDown,
+                };
+                let count = preview.keys(i).len() as i64;
+                line.child(checkbox(preview.keys(i), cx))
+                    .child(
+                        h_flex()
+                            .id(("replier", index))
+                            .gap_1()
+                            .cursor_pointer()
+                            .child(Icon::new(chevron).text_color(muted))
+                            .child(self.step_label(step, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| this.fold(i, cx))),
+                    )
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .child(t_count("refactor.count", count, &[])),
+                    )
+            }
+            Row::Edit(i, j) => {
+                let shown = preview.lines.get(&i).and_then(|lines| lines.get(j));
+                line.pl_8()
+                    .child(checkbox(vec![Key::edit(i, j)], cx))
+                    .children(shown.map(|shown| {
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(40.))
+                                    .text_color(muted)
+                                    .child(shown.line.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .line_through()
+                                    .text_color(removed)
+                                    .child(shown.before.clone()),
+                            )
+                            .child(div().text_color(added).child(shown.after.clone()))
+                    }))
+            }
+            Row::Operation(i) => line
+                .child(checkbox(vec![Key::step(i)], cx))
+                .child(self.step_label(&preview.plan.steps[i], cx)),
+        };
+        Some(line.into_any_element())
+    }
+
+    fn dialog(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let dialog = v_flex()
+            .max_w_full()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_sm()
+            .shadow_lg()
+            .occlude();
+        let close = Button::new("fermer-refactoring")
+            .ghost()
+            .xsmall()
+            .icon(IconName::X)
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        let header = |title: SharedString| h_flex().justify_between().child(title).child(close);
+        match &self.phase {
+            Phase::Closed => dialog,
+            Phase::Naming(naming) => dialog
+                .w(px(420.))
+                .child(header(t("refactor.renameAction")))
+                .child(Input::new(&naming.input))
+                .child(div().text_color(muted).child(t("refactor.renameHint"))),
+            Phase::Loading => dialog
+                .w(px(420.))
+                .child(header(t("refactor.renameAction")))
+                .child(div().text_color(muted).child(t("symbols.hint.searching"))),
+            Phase::Preview(preview) => {
+                let selected = preview.checked.len() as i64;
+                dialog
+                    .w(px(760.))
+                    .h(px(480.))
+                    .child(header(preview.plan.title.clone().into()))
+                    .children(preview.plan.textual.then(|| {
+                        div()
+                            .text_color(warning)
+                            .child(t("refactor.textualWarning"))
+                    }))
+                    .children(
+                        preview
+                            .truncated
+                            .then(|| div().text_color(warning).child(t("refactor.truncated"))),
+                    )
+                    .child(
+                        uniform_list(
+                            "changements",
+                            preview.rows.len(),
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range.filter_map(|index| this.row(index, cx)).collect()
+                            }),
+                        )
+                        .flex_1()
+                        .min_h_0(),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().text_color(muted).child(t_count(
+                                "refactor.selected",
+                                selected,
+                                &[],
+                            )))
+                            .child(
+                                Button::new("abandonner-refactoring")
+                                    .label(t("common.actions.cancel"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.close(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("appliquer-refactoring")
+                                    .primary()
+                                    .label(t("refactor.apply"))
+                                    .disabled(self.busy || selected == 0)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.apply(window, cx)),
+                                    ),
+                            ),
+                    )
+            }
+        }
+    }
+}
+
+impl Render for RefactorView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.is_open() {
+            return div().into_any_element();
+        }
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt_12()
+            .occlude()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &Apply, window, cx| this.apply(window, cx)))
+            // Le champ du nom garde Échap pour lui : il faut le prendre avant.
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.close(window, cx);
+            }))
+            .child(self.dialog(cx))
+            .into_any_element()
+    }
+}
+
+/// Les fichiers édités sont-ils encore tels que dans l'aperçu ?
+fn unchanged(edited: &Texts, current: impl Fn(&Path) -> Option<String>) -> bool {
+    edited.iter().all(|(path, text)| current(path) == *text)
+}
+
+/// Mot (lettres, chiffres, `_`, `$`) qui touche l'octet `at`.
+fn word_at(text: &str, at: usize) -> Option<String> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let at = text.floor_char_boundary(at);
+    let start = text[..at].rfind(|c| !is_ident(c)).map_or(0, |i| {
+        i + text[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    let end = text[at..]
+        .find(|c| !is_ident(c))
+        .map_or(text.len(), |i| at + i);
+    (start < end).then(|| text[start..end].to_string())
+}
+
+/// Motifs des fichiers du même langage (TypeScript et JavaScript vont ensemble, C et C++ aussi) ;
+/// vide : tout le projet.
+fn same_language_globs(path: &Path) -> String {
+    const FAMILIES: [&[&str]; 2] = [
+        &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
+        &["c", "h", "cpp", "hpp", "cc", "hh", "cxx"],
+    ];
+    let Some(extension) = path.extension().and_then(|e| e.to_str()) else {
+        return String::new();
+    };
+    let globs = |extensions: &[&str]| {
+        let globs: Vec<String> = extensions.iter().map(|e| format!("*.{e}")).collect();
+        globs.join(", ")
+    };
+    match FAMILIES.iter().find(|family| family.contains(&extension)) {
+        Some(family) => globs(family),
+        None => globs(&[extension]),
+    }
+}

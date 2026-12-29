@@ -26,8 +26,10 @@ actions!(
         OpenSettings,
         CloseSettings,
         Quit,
-        // Pas encore portées : sans écouteur, leur raccourci reste libre.
         FileSymbols,
+        RenameSymbol,
+        UndoRefactor,
+        // Pas encore portées : sans écouteur, leur raccourci reste libre.
         SaveFile,
         Orchestrate,
         OpenWebPage,

@@ -164,5 +164,12 @@
     "gatesFailed": "Vérifications en échec : {gates}",
     "processing": "La file d'intégration est en cours : la fusion sera possible quand elle aura fini.",
     "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci."
+  },
+  "symbols": {
+    "outlinePlaceholder": "Aller à un symbole du fichier…",
+    "parsing": "Analyse du fichier…"
+  },
+  "refactor": {
+    "stale": "Des fichiers ont changé depuis l’aperçu : rien n’a été modifié."
   }
 }

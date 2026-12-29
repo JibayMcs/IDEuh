@@ -164,5 +164,12 @@
     "gatesFailed": "Failed checks: {gates}",
     "processing": "The integration queue is running: merging will be possible once it is done.",
     "readOnly": "Project opened read-only (driven by another instance): merge from that one."
+  },
+  "symbols": {
+    "outlinePlaceholder": "Go to a symbol in this file…",
+    "parsing": "Analyzing the file…"
+  },
+  "refactor": {
+    "stale": "Files changed since the preview: nothing was modified."
   }
 }
