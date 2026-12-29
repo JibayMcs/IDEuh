@@ -6,6 +6,7 @@ pub mod home;
 pub mod i18n;
 pub mod icons;
 pub mod main_window;
+pub mod tabs;
 pub mod workspace;
 
 use gpui::{

@@ -1,25 +1,34 @@
-//! Projet d'un onglet. Pour l'instant : son nom, l'état de son ouverture et de son bail. Les
-//! volets (explorateur, éditeur, terminaux, graphe) prennent place sous le bandeau.
+//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche, Claude à
+//! droite, terminal en bas) autour de l'éditeur. Chaque onglet a son dock : tailles, volets
+//! repliés et contenu survivent au changement d'onglet. Les volets sont vides pour l'instant.
+
+mod panels;
 
 use gpui::{
     Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
 };
+use gpui_component::dock::DockArea;
 use gpui_component::{ActiveTheme, Icon};
 use ideuh_core::lease::Holder;
 
-use super::i18n::{t, t_with};
+use super::i18n::t_with;
 use super::icons::IconName;
-use super::main_window::project_name;
-use crate::app::{Status, Workspace};
+use crate::app::Workspace;
 
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
+    dock: Entity<DockArea>,
 }
 
 impl WorkspaceView {
-    pub fn new(workspace: Entity<Workspace>, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        Self { workspace }
+        let dock = panels::dock(&workspace, window, cx);
+        Self { workspace, dock }
+    }
+
+    pub fn dock(&self) -> &Entity<DockArea> {
+        &self.dock
     }
 }
 
@@ -50,12 +59,6 @@ fn banner(workspace: &Workspace) -> Option<(IconName, SharedString)> {
 impl Render for WorkspaceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.read(cx);
-        let name = workspace.root().map(project_name).unwrap_or_default();
-        let state = match workspace.status() {
-            Status::Opening => Some(t("workspace.opening")),
-            Status::Failed(reason) => Some(t_with("workspace.failed", &[("reason", reason)])),
-            Status::Empty | Status::Ready => None,
-        };
         let theme = cx.theme();
         div()
             .size_full()
@@ -73,19 +76,7 @@ impl Render for WorkspaceView {
                     .child(Icon::new(icon).text_color(theme.warning))
                     .child(text)
             }))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(div().text_xl().child(name))
-                    .children(
-                        state.map(|text| div().text_color(theme.muted_foreground).child(text)),
-                    ),
-            )
+            .child(div().flex_1().min_h_0().child(self.dock.clone()))
     }
 }
 
