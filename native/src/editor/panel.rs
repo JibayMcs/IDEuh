@@ -10,11 +10,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{
     Editor, EditorState, Escape, GutterColumn, Input, InputEvent, InputHitArea, InputState,
+    default_context_menu, spelling_context_menu,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, RopeExt, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::documents::Status as DocStatus;
 use ideuh_core::fs::FileContent;
 use ideuh_core::platform::Slash;
@@ -25,6 +26,7 @@ use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
 use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
+use crate::ui::conversations::mention::{Mention, SendToClaude, selected_lines};
 use crate::ui::explorer::{RevealInTree, file_icon};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
@@ -115,6 +117,35 @@ impl EditorView {
         let root = self.workspace.read(cx).root();
         let relative = root.and_then(|root| path.strip_prefix(root).ok());
         relative.unwrap_or(path).slash()
+    }
+
+    /// Envoie à Claude les lignes sélectionnées, ou le fichier sans sélection.
+    pub fn send_selection(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), Some(state)) = (self.path(), self.active_state()) else {
+            return;
+        };
+        let state = state.read(cx);
+        let (range, text) = (state.selected_range(), state.text());
+        let position = |offset| {
+            let position = text.offset_to_position(offset);
+            (position.line, position.character)
+        };
+        let mention = Mention {
+            path: path.to_path_buf(),
+            lines: selected_lines(position(range.start), position(range.end)),
+        };
+        self.send(mention, cx);
+    }
+
+    fn send(&self, mention: Mention, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |_, cx| cx.emit(mention));
+    }
+
+    /// Envoie à Claude le fichier affiché, texte ou non.
+    pub fn send_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.path() {
+            self.send(Mention::file(path), cx);
+        }
     }
 
     fn copy(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,7 +401,14 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.annotations_width(window, cx);
-        let editor = self.surface(state);
+        let menu = state.clone();
+        let editor = self.surface(state).context_menu(move |popup, _, cx| {
+            let state = menu.read(cx);
+            let popup = spelling_context_menu(popup, state.context_menu_misspelling(cx).as_ref());
+            default_context_menu(popup, state.context_menu_capabilities())
+                .separator()
+                .menu(t("editor.sendToClaude"), Box::new(SendToClaude))
+        });
         let problems = self.tabs.active().map(|tab| &tab.data.problems);
         let underlined = problems.filter(|problems| !problems.is_empty());
         let underlined = underlined.map(|problems| problems.underlined());
@@ -741,6 +779,14 @@ fn tab_menu(
         })
         .disabled(gone),
     )
+    .item(
+        item("menu.tabs.sendToClaude", |this, id, _, cx| {
+            if let Some(path) = this.tabs.get(id).map(|tab| tab.path.clone()) {
+                this.send(Mention::file(path), cx);
+            }
+        })
+        .disabled(gone),
+    )
     .separator()
     .item(item("common.actions.copyPath", |this, id, window, cx| {
         if let Some(path) = this.tabs.get(id).map(|tab| tab.path.slash()) {
@@ -780,6 +826,11 @@ impl Render for EditorView {
                         this.format(window, cx);
                     },
                 ))
+            })
+            .when(drawn, |view| {
+                view.on_action(cx.listener(|this, _: &SendToClaude, _, cx| {
+                    this.send_selection(cx);
+                }))
             })
             // La recherche a lieu dans le texte de l'éditeur : sans objet devant l'aperçu seul.
             .when(drawn, |view| {

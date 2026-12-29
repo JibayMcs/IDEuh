@@ -15,11 +15,12 @@ use super::super::commands::{
     CloseTab, FileSymbols, NewConversation, NewTerminal, QuickOpen, RenameSymbol, SearchFiles,
     SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles, ToggleTerminal, UndoRefactor, keymap,
 };
+use super::super::conversations::mention::{self, SendActiveFile};
 use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
 use super::super::workspace::WorkspaceView;
 use super::{Entry, Mode, Picker, PickerEvent};
-use crate::app::commands::{COMMANDS, OpenFile};
+use crate::app::commands::{COMMANDS, Category, OpenFile};
 use crate::app::{AppState, Status, Workspace};
 use crate::editor::EditorView;
 
@@ -117,12 +118,18 @@ impl Tools {
         // Disponibilité lue depuis le focus courant, avant que la palette ne le prenne.
         self.close(window, cx);
         let map = keymap(cx);
-        let entries = COMMANDS
+        let registered = COMMANDS
             .iter()
             .filter(|command| command.id != "palette")
             .filter(|command| window.is_action_available(command.action().as_ref(), cx))
-            .map(|command| Entry::new(command, map.combos(command.id).first()))
-            .collect();
+            .map(|command| Entry::new(command, map.combos(command.id).first()));
+        let mentions = mention::commands().into_iter();
+        let mentions = mentions
+            .filter(|(.., action)| window.is_action_available(action.as_ref(), cx))
+            .map(|(id, title, shortcut, action)| {
+                Entry::unregistered(id, title, Category::Claude, shortcut, action)
+            });
+        let entries = registered.chain(mentions).collect();
         let recent = self.recent_commands.clone();
         self.open(Mode::Commands { entries, recent }, window, cx);
     }
@@ -293,6 +300,7 @@ pub fn listen<E: InteractiveElement>(
     element: E,
     tools: &Entity<Tools>,
     project: Option<&Entity<WorkspaceView>>,
+    cx: &gpui::App,
 ) -> E {
     let palette = tools.clone();
     let element = element.on_action(move |_: &ShowPalette, window, cx| {
@@ -319,6 +327,21 @@ pub fn listen<E: InteractiveElement>(
     let (outline, searched) = (project.clone(), project.clone());
     let (renaming, undoing) = (project.clone(), project.clone());
     let outlined = tools.clone();
+    // Un graphe ou une page à la place de l'éditeur : son fichier n'est pas celui que l'on voit.
+    let sent = {
+        let project = project.read(cx);
+        let center = project.center().read(cx);
+        let hidden = center.active().is_some() || center.active_page().is_some();
+        let editor = project.editor();
+        let file = editor.read(cx).path().filter(|_| !hidden);
+        file.map(|_| editor.clone())
+    };
+    let element = match sent {
+        Some(editor) => element.on_action(move |_: &SendActiveFile, _, cx| {
+            editor.update(cx, |editor, cx| editor.send_file(cx));
+        }),
+        None => element,
+    };
     element
         // Ctrl+W ferme d'abord le graphe affiché, puis le fichier affiché, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.

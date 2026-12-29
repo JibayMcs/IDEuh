@@ -255,7 +255,7 @@ impl Render for MainWindow {
         let search = (!settings_shown)
             .then(|| self.tools.read(cx).search_panel(cx))
             .flatten();
-        let root = tools::listen(div(), &self.tools, project);
+        let root = tools::listen(div(), &self.tools, project, cx);
         let root = match project {
             Some(project) => debug::listen(root, project.read(cx).debug(), cx),
             None => root,

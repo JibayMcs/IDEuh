@@ -54,9 +54,13 @@ impl ChangesView {
         self.draft.as_ref().is_none_or(|d| d.is_checked(path))
     }
 
-    pub(super) fn checked_count(&self, cx: &Context<Self>) -> usize {
+    /// Fichiers cochés parmi ceux affichés, et parmi ceux que le filtre masque.
+    pub(super) fn checked_count(&self, cx: &Context<Self>) -> (usize, usize) {
         let changes = self.git.read(cx).changes();
-        changes.iter().filter(|c| self.is_checked(&c.path)).count()
+        let all = changes.iter().filter(|c| self.is_checked(&c.path)).count();
+        let shown = self.shown(cx).into_iter().filter_map(|i| changes.get(i));
+        let shown = shown.filter(|c| self.is_checked(&c.path)).count();
+        (shown, all - shown)
     }
 
     pub fn set_checked(&mut self, path: &str, on: bool, cx: &mut Context<Self>) {
@@ -87,11 +91,12 @@ impl ChangesView {
         self.conflicted = now;
     }
 
-    /// Coche tout, ou décoche tout si tout l'était. Un fichier en conflit ne se coche qu'un par un.
+    /// Coche tout ce qui est affiché, ou le décoche si tout l'était. Un fichier en conflit ne se coche qu'un par un.
     pub fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        let changes = self.git.read(cx).changes().iter();
+        let changes = self.git.read(cx).changes();
+        let shown = self.shown(cx).into_iter().filter_map(|i| changes.get(i));
         let (conflicted, others): (Vec<_>, Vec<_>) =
-            changes.partition(|c| c.kind == ChangeKind::Conflicted);
+            shown.partition(|c| c.kind == ChangeKind::Conflicted);
         let on = others.iter().any(|c| !self.is_checked(&c.path));
         let conflicted = conflicted
             .into_iter()

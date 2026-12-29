@@ -143,6 +143,21 @@ pub fn save_markdown_mode(core: &Core, mode: MarkdownMode) -> Result<()> {
     })
 }
 
+/// Filtre « seulement cette conversation » des modifications ; `None` s'il n'a jamais été choisi.
+pub fn changes_filter(core: &Core) -> Result<Option<bool>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|store| store.changes_filter))
+}
+
+/// Enregistre le filtre des modifications (`ideuh.changesFilter`), sans toucher aux autres clés.
+pub fn save_changes_filter(core: &Core, on: bool) -> Result<()> {
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        let word = if on { "on" } else { "off" };
+        entries.insert(format!("{PREFIX}changesFilter"), word.to_string());
+        Ok(())
+    })
+}
+
 /// Nombre de terminaux de la session d'un projet ; `None` si elle n'a jamais été enregistrée.
 pub fn terminals(core: &Core, root: &str) -> Result<Option<u32>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;
@@ -680,6 +695,25 @@ mod tests {
         assert!(text.contains(r#""ideuh.markdownMode": "split""#), "{text}");
         assert_eq!(found, Some(MarkdownMode::Split));
         assert_eq!(repo.as_deref(), Some("sous"));
+    }
+
+    #[test]
+    fn the_changes_filter_is_kept_as_the_interface_writes_it() {
+        let base = temp_dir();
+        let (core, _) = crate::core::testing::core_in(&base);
+        assert_eq!(changes_filter(&core).unwrap(), None);
+        save_markdown_mode(&core, MarkdownMode::Split).unwrap();
+        save_changes_filter(&core, true).unwrap();
+        let file = core.paths.data_dir().unwrap().join(FILE);
+        let text = std::fs::read_to_string(file).unwrap();
+        let on = changes_filter(&core).unwrap();
+        save_changes_filter(&core, false).unwrap();
+        let off = changes_filter(&core).unwrap();
+        let mode = markdown_mode(&core).unwrap();
+        crate::test_util::remove_dir(&base);
+        assert!(text.contains(r#""ideuh.changesFilter": "on""#), "{text}");
+        assert_eq!((on, off), (Some(true), Some(false)));
+        assert_eq!(mode, Some(MarkdownMode::Split));
     }
 
     #[test]

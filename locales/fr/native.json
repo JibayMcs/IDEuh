@@ -62,7 +62,12 @@
       "position": "Conflit {index} sur {count}",
       "previous": "Conflit précédent"
     },
+    "changes": {
+      "hidden_one": "{count} fichier coché masqué par le filtre : le commit le prendra aussi.",
+      "hidden_other": "{count} fichiers cochés masqués par le filtre : le commit les prendra aussi."
+    },
     "diff": {
+      "conversation": "Avant la conversation",
       "disk": "Disque",
       "from": "Version de départ",
       "inCommit": "Dans le prochain commit",
@@ -71,6 +76,7 @@
       "split": "Deux colonnes",
       "to": "Version d'arrivée",
       "unified": "En ligne",
+      "untouched": "Cette conversation n'a pas modifié ce fichier.",
       "versus": "vers",
       "wholeFile": "Fichier entier"
     },

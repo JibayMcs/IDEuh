@@ -2,11 +2,13 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, relative,
+    Anchor, AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::hover_card::HoverCard;
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
@@ -21,9 +23,10 @@ use ideuh_core::i18n::dates::relative_time;
 use super::ConversationsView;
 use crate::ui::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::terminal::tabs::bypass_icon;
 
 /// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
-const ROW_HEIGHT: f32 = 48.;
+pub(super) const ROW_HEIGHT: f32 = 48.;
 
 /// État affiché d'une conversation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,14 +120,21 @@ impl ConversationsView {
             Input::new(&self.input).xsmall().into_any_element()
         } else {
             let title = conversation.title.clone();
-            let hint = match conversation.tracked {
-                true => title.clone(),
-                false => format!("{title}\n{}", t("claude.conversations.external")),
+            // L'aperçu au survol donne déjà le titre entier.
+            let mut hint = match conversation.has_transcript {
+                true => Vec::new(),
+                false => vec![title.clone()],
             };
+            if !conversation.tracked {
+                hint.push(t("claude.conversations.external").into());
+            }
+            let hint = SharedString::from(hint.join("\n"));
             div()
                 .id(element_id("titre"))
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .when(!hint.is_empty(), |line| {
+                    line.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                })
                 .child(title)
                 .into_any_element()
         };
@@ -134,6 +144,10 @@ impl ConversationsView {
             .text_color(muted)
             .overflow_hidden()
             .whitespace_nowrap()
+            .children(
+                self.is_bypass(&id)
+                    .then(|| bypass_icon(element_id("bypass").into(), cx)),
+            )
             .child(conversation.engine.assistant().name().to_string())
             .child(relative_time(conversation.last_activity, lang()))
             .children(
@@ -189,7 +203,7 @@ impl ConversationsView {
         let (clicked, menu_id) = (id.clone(), id.clone());
         let blocked = self.handoff_blocked(&id);
         let view = cx.weak_entity();
-        h_flex()
+        let row = h_flex()
             .id(element_id("conversation"))
             .h(px(ROW_HEIGHT))
             .w_full()
@@ -212,11 +226,32 @@ impl ConversationsView {
                 }),
             )
             .children(check)
+            .child(self.files_button(conversation, cx))
             .child(self.state_icon(conversation, cx))
             .child(v_flex().flex_1().min_w_0().child(title).child(meta))
             .when(selected.is_none(), |row| row.child(trash))
             .context_menu(move |menu, _, _| {
                 row_menu(menu, &view, &menu_id, open, locked, blocked.as_ref())
+            });
+        // Rien à montrer d'une conversation sans message, ni pendant la saisie de son titre.
+        if !conversation.has_transcript || self.renaming.as_ref() == Some(&id) {
+            return row.into_any_element();
+        }
+        let (view, preview) = (cx.weak_entity(), self.preview.clone());
+        let shown = id.clone();
+        HoverCard::new(element_id("apercu"))
+            // Le volet est à droite : la carte s'ouvre à côté, sans couvrir les autres lignes.
+            .anchor(Anchor::RightCenter)
+            .trigger_style(StyleRefinement::default().w_full())
+            .trigger(row)
+            .on_open_change(move |open, _, cx| {
+                if *open {
+                    let _ = view.update(cx, |this, cx| this.show_preview(&id, cx));
+                }
+            })
+            .content(move |_, _, cx| {
+                let ready = preview.read(cx).shows(&shown);
+                div().children(ready.then(|| preview.clone()))
             })
             .into_any_element()
     }
@@ -319,6 +354,12 @@ fn row_menu(
             // La raison du blocage reste lisible sous l'action désactivée.
             Some(reason) => menu.item(handoff.disabled(true)).label(reason.clone()),
         }
+        .item(item(
+            "menu.claude.relaunch",
+            view,
+            id,
+            |this, id, window, cx| this.relaunch(vec![id], window, cx),
+        ))
     })
     .item(item(
         "native.conversations.rename",
@@ -326,6 +367,9 @@ fn row_menu(
         id,
         |this, id, window, cx| this.start_rename(&id, window, cx),
     ))
+    .item(item("menu.claude.copyId", view, id, |_, id, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(id));
+    }))
     .separator()
     .item(item(
         "native.conversations.hide",

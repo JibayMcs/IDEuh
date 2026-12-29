@@ -62,7 +62,12 @@
       "position": "Conflict {index} of {count}",
       "previous": "Previous conflict"
     },
+    "changes": {
+      "hidden_one": "{count} checked file hidden by the filter: the commit will include it too.",
+      "hidden_other": "{count} checked files hidden by the filter: the commit will include them too."
+    },
     "diff": {
+      "conversation": "Before the conversation",
       "disk": "Disk",
       "from": "Original version",
       "inCommit": "In the next commit",
@@ -71,6 +76,7 @@
       "split": "Side by side",
       "to": "Modified version",
       "unified": "Inline",
+      "untouched": "This conversation did not change this file.",
       "versus": "to",
       "wholeFile": "Whole file"
     },

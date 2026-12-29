@@ -19,7 +19,9 @@ use gpui_component::{
 use ideuh_core::git::{ChangeKind, FileChange};
 
 use super::ChangesView;
+use super::filter::Kept;
 use crate::theme::{self, Palette};
+use crate::ui::conversations::mention::Mention;
 use crate::ui::explorer::file_icon;
 use crate::ui::git::repo_switch::repo_switch;
 use crate::ui::git::{LastFetch, conflicts};
@@ -70,6 +72,7 @@ fn file_menu(
 ) -> PopupMenu {
     let own = || path.to_string();
     let (diff, open, shared, local, undone) = (own(), own(), own(), own(), own());
+    let mentioned = own();
     let relative = rel_path.to_string();
     let menu = menu.item(item(t("git.changes.showDiff"), view, move |this, _, cx| {
         this.show_diff(&diff, cx)
@@ -81,6 +84,14 @@ fn file_menu(
         menu.item(item(t("git.changes.openFile"), view, move |this, _, cx| {
             this.open_file(&open, cx)
         }))
+        .item(item(
+            t("git.changes.sendToClaude"),
+            view,
+            move |this, _, cx| {
+                let mention = Mention::file(mentioned.as_str());
+                this.workspace.update(cx, |_, cx| cx.emit(mention));
+            },
+        ))
         .separator()
         .item(item(t("files.menu.gitignore"), view, move |this, w, cx| {
             this.ignore(&shared, false, w, cx)
@@ -121,6 +132,7 @@ impl ChangesView {
     /// Branche, écart avec la branche distante, récupérer, tirer, pousser, mettre de côté.
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let repo_switch = repo_switch(&self.git, self.generating.is_some(), cx);
+        let filter = self.filter_button(cx);
         let git = self.git.read(cx);
         let status = git.status();
         let busy = git.busy().is_some();
@@ -214,6 +226,7 @@ impl ChangesView {
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.push(true, window, cx)))
             }))
+            .child(filter)
             .child(
                 Button::new("rebase")
                     .ghost()
@@ -233,6 +246,32 @@ impl ChangesView {
                     .selected(self.stash.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_stash(window, cx))),
             )
+    }
+
+    fn filter_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hint = match self.filter_title(cx) {
+            Some(title) => t_with("git.changes.filterConversation", &[("title", &title)]),
+            None => t("git.changes.filterNoConversation"),
+        };
+        Button::new("filtre-conversation")
+            .ghost()
+            .xsmall()
+            .icon(IconName::Bot)
+            .tooltip(hint)
+            .selected(self.is_filtered())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_filter(cx)))
+    }
+
+    /// Fichiers cochés que le filtre masque : le commit les prendra aussi.
+    fn hidden_note(&self, hidden: usize, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        (hidden > 0).then(|| {
+            div()
+                .px_2()
+                .pb_1()
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .child(t_count("native.git.changes.hidden", count(hidden), &[]))
+        })
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -331,15 +370,21 @@ impl ChangesView {
     }
 
     fn files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let total = self.git.read(cx).changes().len();
-        let checked = self.checked_count(cx);
+        let shown = self.shown(cx);
+        let total = shown.len();
+        let (checked, hidden) = self.checked_count(cx);
+        let hidden = self.hidden_note(hidden, cx);
         let muted = cx.theme().muted_foreground;
         if total == 0 {
-            return v_flex()
-                .flex_1()
-                .p_3()
-                .text_color(muted)
-                .child(t("git.changes.noChanges"));
+            let empty = self.git.read(cx).changes().is_empty();
+            let body = v_flex().flex_1().p_3().text_color(muted);
+            return match self.kept(cx) {
+                _ if empty => body.child(t("git.changes.noChanges")),
+                Kept::Loading => body.child(Spinner::new().small()),
+                Kept::Failed(error) => body.child(error),
+                _ => body.child(t("git.changes.noChangesInConversation")),
+            }
+            .children(hidden);
         }
         let title = t_count(
             "git.changes.filesToCommit",
@@ -350,7 +395,9 @@ impl ChangesView {
             "modifications",
             total,
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|index| this.row(index, cx)).collect()
+                let shown = this.shown(cx);
+                let shown = shown.get(range).unwrap_or_default().iter();
+                shown.map(|index| this.row(*index, cx)).collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -369,6 +416,7 @@ impl ChangesView {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
                 ),
             )
+            .children(hidden)
             .child(
                 div()
                     .relative()

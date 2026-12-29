@@ -27,7 +27,7 @@ use super::i18n::t;
 use super::icons::IconName;
 use super::symbols::{IndexIndicator, kind_icon, outline_filter};
 use crate::app::commands::fuzzy::fuzzy_search;
-use crate::app::commands::{self, Command, OpenFile};
+use crate::app::commands::{self, Category, Command, OpenFile};
 
 /// Fichiers proposés au plus, comme la version Tauri.
 const FILES: usize = 50;
@@ -37,7 +37,8 @@ const RECENT_FILES: usize = 20;
 
 /// Commande proposée, avec son titre et son raccourci au moment de l'ouverture.
 pub struct Entry {
-    command: &'static Command,
+    id: &'static str,
+    action: Box<dyn Action>,
     category: SharedString,
     title: SharedString,
     shortcut: Option<SharedString>,
@@ -46,10 +47,29 @@ pub struct Entry {
 impl Entry {
     pub fn new(command: &'static Command, shortcut: Option<&String>) -> Self {
         Self {
-            command,
+            id: command.id,
+            action: command.action(),
             category: t(command.category.key()),
             title: t(command.title),
             shortcut: shortcut.map(|s| s.clone().into()),
+        }
+    }
+
+    /// Commande hors du registre, dont le raccourci ne se personnalise pas. `id` ne sert qu'à la
+    /// retrouver parmi les dernières lancées.
+    pub fn unregistered(
+        id: &'static str,
+        title: &str,
+        category: Category,
+        shortcut: Option<&'static str>,
+        action: Box<dyn Action>,
+    ) -> Self {
+        Self {
+            id,
+            action,
+            category: t(category.key()),
+            title: t(title),
+            shortcut: shortcut.map(Into::into),
         }
     }
 }
@@ -205,7 +225,7 @@ impl Picker {
             Mode::Commands { entries, recent } => {
                 let texts: Vec<(&str, &str, &str)> = entries
                     .iter()
-                    .map(|e| (e.command.id, e.category.as_ref(), e.title.as_ref()))
+                    .map(|e| (e.id, e.category.as_ref(), e.title.as_ref()))
                     .collect();
                 let found = commands::filter(&texts, &query, recent);
                 self.items = found.into_iter().map(Item::Command).collect();
@@ -286,7 +306,7 @@ impl Picker {
     #[cfg(test)]
     pub fn labels(&self) -> Vec<String> {
         let label = |item: &Item| match (&self.mode, item) {
-            (Mode::Commands { entries, .. }, &Item::Command(e)) => entries[e].command.id.into(),
+            (Mode::Commands { entries, .. }, &Item::Command(e)) => entries[e].id.into(),
             (_, Item::File { path, .. }) => path.clone(),
             (_, Item::Symbol(hit)) => hit.symbol.name.to_string(),
             (_, &Item::Outline(i)) => self
@@ -317,10 +337,10 @@ impl Picker {
     fn accept(&mut self, index: usize, cx: &mut Context<Self>) {
         let event = match (&self.mode, self.items.get(index)) {
             (Mode::Commands { entries, .. }, Some(&Item::Command(entry))) => {
-                let command = entries[entry].command;
+                let command = &entries[entry];
                 PickerEvent::Run {
                     id: command.id,
-                    action: command.action(),
+                    action: command.action.boxed_clone(),
                 }
             }
             (Mode::Files { root, .. }, Some(Item::File { path, .. })) => PickerEvent::Open {
