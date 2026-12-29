@@ -7,6 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
@@ -19,6 +20,7 @@ use gpui_component::input::{
 use gpui_component::notification::Notification;
 use ideuh_core::core::{Confirm, Core, CoreEvent, ProjectEvent, executor};
 use ideuh_core::documents::{DiskChange, Documents, Status as DocStatus};
+use ideuh_core::error::{Error, Result};
 use ideuh_core::fs;
 use ideuh_core::local_store::EditorTabs;
 use ideuh_core::lsp_client::{self, Encoding};
@@ -26,17 +28,20 @@ use ideuh_core::platform::Slash;
 use ideuh_core::settings::Settings;
 
 use super::gutter::{Annotation, Edit, FileMarks, GutterArea, Layer, LineMark, Provider};
-use super::lsp::Problem;
+use super::lsp::Problems;
 use super::panel::{self, GoToLine};
 use super::providers::{self, SharedPath};
 use super::tabs::{Side, Tabs, renamed};
-use super::{languages, large, lines, text};
+use super::{languages, large, lines, syntax, text};
 use crate::app::{self, Workspace};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::lsp::LspProject;
 
 /// Lignes gardées visibles autour du curseur.
 const SURROUNDING_LINES: usize = 3;
+
+/// Un fichier introuvable est relu après ce délai : certains outils le suppriment puis le recréent.
+const MISSING_DELAY: Duration = Duration::from_millis(200);
 
 /// Un fichier a été demandé à l'éditeur : ce qui l'affiche le montre, même s'il était déjà ouvert.
 pub struct Requested;
@@ -136,9 +141,6 @@ impl SideText {
         self.state.update(cx, |state, cx| {
             // Le mode précédent n'est pas retenu : le langage est reposé à chaque texte.
             state.set_highlighter(language, cx);
-            if lines::handles(language) {
-                state.set_highlighter_factory(lines::factory(), cx);
-            }
             large::adapt(state, &text, false, language, window, cx);
             state.set_value(text, window, cx);
         });
@@ -152,7 +154,7 @@ impl SideText {
 
     #[cfg(test)]
     pub fn marks(&self, layer: Layer) -> Vec<LineMark> {
-        self.marks.borrow().get(layer).to_vec()
+        self.marks.borrow().get(layer)
     }
 }
 
@@ -176,12 +178,14 @@ pub(super) struct File {
     target: Option<Target>,
     /// Sélection à montrer une fois l'éditeur dessiné : avant, il ne sait pas défiler.
     pub reveal: Option<Range<usize>>,
+    /// Marques données à l'éditeur, aussi dans [`EditorView::marks`].
+    marks: Rc<RefCell<FileMarks>>,
     strips: GutterDecorationCollection,
     /// Ouvert par un geste, et non par la session : l'analyse de son langage peut démarrer.
     pub asked: bool,
     /// Chemin de l'onglet, pour les fournisseurs de l'éditeur.
     path: SharedPath,
-    pub problems: Vec<Problem>,
+    pub problems: Problems,
     _events: [Subscription; 3],
 }
 
@@ -443,20 +447,22 @@ impl EditorView {
                 .line_number(true)
                 .soft_wrap(options.word_wrap)
                 .cursor_surrounding_lines(Some(SURROUNDING_LINES));
-            if lines::handles(language) {
-                state.set_highlighter_factory(lines::factory(), cx);
-            }
-            state.create_line_decorations_collection(Rc::new(Provider(marks)), cx);
+            state.set_highlighter_factory(syntax::factory(), cx);
+            state.create_line_decorations_collection(Rc::new(Provider(marks.clone())), cx);
             providers::install(&mut state, shared.clone(), lsp, view);
             strips = Some(state.create_gutter_decorations_collection(Vec::new(), cx));
             state
         });
         let events = [
-            cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.edited(&state, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &state,
+                window,
+                |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.edited(state, window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&state, |this, state, event: &InputEditsEvent, cx| {
                 this.follow_edits(&state, event, cx);
             }),
@@ -474,10 +480,11 @@ impl EditorView {
             write_again: false,
             target: None,
             reveal: None,
+            marks,
             strips: strips.expect("créée avec l'éditeur"),
             asked: false,
             path: shared,
-            problems: Vec::new(),
+            problems: Problems::default(),
             _events: events,
         }
     }
@@ -493,9 +500,7 @@ impl EditorView {
                 .line_number(true)
                 .soft_wrap(self.options.word_wrap)
                 .cursor_surrounding_lines(Some(SURROUNDING_LINES));
-            if lines::handles(language) {
-                state.set_highlighter_factory(lines::factory(), cx);
-            }
+            state.set_highlighter_factory(syntax::factory(), cx);
             state.create_line_decorations_collection(Rc::new(Provider(marks.clone())), cx);
             state
         });
@@ -575,7 +580,7 @@ impl EditorView {
             Some(DocStatus::Ready) => self.reread(id, false, window, cx),
             _ => {
                 self.docs.opening(&key);
-                self.read(id, window, cx, |this, id, content, window, cx| {
+                self.read(id, false, window, cx, |this, id, content, window, cx| {
                     this.loaded(id, content, window, cx)
                 });
             }
@@ -583,19 +588,16 @@ impl EditorView {
     }
 
     /// Lit le fichier hors du fil principal ; `done` n'est appelé que si rien n'a rendu la lecture
-    /// caduque entre-temps (autre lecture, enregistrement, fermeture).
+    /// caduque entre-temps (autre lecture, enregistrement, fermeture). `insist` : un fichier
+    /// introuvable est cherché une seconde fois.
     fn read(
         &mut self,
         id: u64,
+        insist: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        done: impl FnOnce(
-            &mut Self,
-            u64,
-            ideuh_core::error::Result<fs::FileContent>,
-            &mut Window,
-            &mut Context<Self>,
-        ) + 'static,
+        done: impl FnOnce(&mut Self, u64, Result<fs::FileContent>, &mut Window, &mut Context<Self>)
+        + 'static,
     ) {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
@@ -603,12 +605,21 @@ impl EditorView {
         tab.data.ticket += 1;
         let ticket = tab.data.ticket;
         let (core, key) = (self.core.clone(), tab.path.slash());
-        let reading = executor::spawn(async move { fs::read_file(&core, &key).await });
+        let read = move || {
+            let (core, key) = (core.clone(), key.clone());
+            let reading = executor::spawn(async move { fs::read_file(&core, &key).await });
+            async move {
+                let content = reading.await;
+                content.unwrap_or_else(|e| Err(Error::msg(e.to_string())))
+            }
+        };
+        let reading = read();
         cx.spawn_in(window, async move |this, cx| {
-            let content = match reading.await {
-                Ok(content) => content,
-                Err(e) => Err(ideuh_core::error::Error::msg(e.to_string())),
-            };
+            let mut content = reading.await;
+            if insist && is_missing(&content) {
+                cx.background_executor().timer(MISSING_DELAY).await;
+                content = read().await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 let tab = this.tabs.get(id);
                 if tab.is_some_and(|tab| tab.data.ticket == ticket) {
@@ -622,7 +633,7 @@ impl EditorView {
     fn loaded(
         &mut self,
         id: u64,
-        content: ideuh_core::error::Result<fs::FileContent>,
+        content: Result<fs::FileContent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -651,47 +662,59 @@ impl EditorView {
     }
 
     /// Relit un fichier ouvert : rechargé s'il n'est pas modifié ici, ou si `discard` abandonne
-    /// les modifications ; sinon le conflit est signalé.
+    /// les modifications ; sinon le conflit est signalé. S'il n'existe plus, voir
+    /// [`Self::removed`].
     fn reread(&mut self, id: u64, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Une écriture en cours se termine par une relecture.
         if self.tabs.get(id).is_none_or(|tab| tab.data.writing) {
             return;
         }
-        self.read(id, window, cx, move |this, id, content, window, cx| {
-            let Some(tab) = this.tabs.get(id) else { return };
-            let key = tab.path.slash();
-            let change = match &content {
-                Ok(content) if discard => {
-                    // Un binaire ou un fichier trop gros laisse le tampon tel quel : le dire.
-                    if let Some(reason) = panel::unreadable(content) {
-                        let failed = t_with("native.editor.reloadFailed", &[("reason", &reason)]);
-                        window.push_notification(Notification::error(failed), cx);
+        self.read(
+            id,
+            true,
+            window,
+            cx,
+            move |this, id, content, window, cx| {
+                let Some(tab) = this.tabs.get(id) else { return };
+                let key = tab.path.slash();
+                let missing = is_missing(&content);
+                let change = match &content {
+                    Ok(content) if discard => {
+                        // Un binaire ou un fichier trop gros laisse le tampon tel quel : le dire.
+                        if let Some(reason) = panel::unreadable(content) {
+                            let failed =
+                                t_with("native.editor.reloadFailed", &[("reason", &reason)]);
+                            window.push_notification(Notification::error(failed), cx);
+                        }
+                        this.docs.discard(&key, content)
                     }
-                    this.docs.discard(&key, content)
-                }
-                Ok(content) => this.docs.disk_changed(&key, content),
-                Err(e) => {
-                    // Supprimé ou illisible : le tampon reste, l'enregistrer recrée le fichier.
-                    if discard {
-                        window.push_notification(Notification::error(e.to_string()), cx);
+                    Ok(content) => this.docs.disk_changed(&key, content),
+                    Err(e) => {
+                        if discard {
+                            window.push_notification(Notification::error(e.to_string()), cx);
+                        }
+                        // Illisible pour une autre raison : le tampon reste tel quel.
+                        if missing {
+                            this.lost(id, window, cx);
+                        }
+                        return;
                     }
-                    return;
+                };
+                // Une lecture réussie : le fichier est de nouveau là.
+                if let Some(tab) = this.tabs.get_mut(id) {
+                    tab.data.gone = false;
                 }
-            };
-            // Une lecture réussie : le fichier est de nouveau là.
-            if let Some(tab) = this.tabs.get_mut(id) {
-                tab.data.gone = false;
-            }
-            if let DiskChange::Reloaded(new) = change {
-                let state = this.tabs.get(id).map(|tab| tab.data.state.clone());
-                if let Some(state) = state {
-                    let new = new.to_string();
-                    this.adapt(id, &new, window, cx);
-                    replace(&state, &new, window, cx);
+                if let DiskChange::Reloaded(new) = change {
+                    let state = this.tabs.get(id).map(|tab| tab.data.state.clone());
+                    if let Some(state) = state {
+                        let new = new.to_string();
+                        this.adapt(id, &new, window, cx);
+                        replace(&state, &new, window, cx);
+                    }
                 }
-            }
-            this.update_dirty(id, cx);
-        });
+                this.update_dirty(id, cx);
+            },
+        );
     }
 
     /// Remplace le texte d'un fichier ouvert et lu, comme une saisie : annulable, à enregistrer.
@@ -708,7 +731,7 @@ impl EditorView {
         };
         replace(&state, text, window, cx);
         // Sans attendre l'événement : un renommage peut suivre aussitôt.
-        self.edited(&state, cx);
+        self.edited(&state, window, cx);
         true
     }
 
@@ -773,13 +796,14 @@ impl EditorView {
         tab.data.ticket += 1;
         let (core, target) = (self.core.clone(), key.clone());
         let content = save.content;
-        let writing =
-            executor::spawn(async move { fs::write_file(&core, &target, &content).await });
+        let writing = executor::spawn(async move {
+            let written = fs::write_file(&core, &target, &content).await;
+            written.map(|()| content)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let failure = match writing.await {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(e) => Some(e.to_string()),
+            let written = match writing.await {
+                Ok(written) => written.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 // Fermé entre-temps : rien à tenir à jour.
@@ -789,25 +813,29 @@ impl EditorView {
                 tab.data.writing = false;
                 let again = std::mem::take(&mut tab.data.write_again);
                 // Renommé pendant l'écriture : le nouveau fichier n'a pas reçu ce texte.
-                let moved = tab.path != path;
-                match failure {
-                    Some(message) => {
+                let moved = (tab.path != path).then(|| tab.path.clone());
+                let stay = moved.is_none();
+                match (written, moved) {
+                    (Err(message), _) => {
                         let message = format!("{} : {message}", path.display());
                         window.push_notification(Notification::error(message), cx);
-                        return;
-                    }
-                    None if !moved => {
-                        // Le fichier existe de nouveau, s'il avait été supprimé.
-                        if let Some(tab) = this.tabs.get_mut(id) {
-                            tab.data.gone = false;
+                        // Rien d'autre à écrire : la relecture reprend ce que le disque a gardé.
+                        if !again && stay {
+                            return;
                         }
+                    }
+                    (Ok(_), None) => {
+                        // Le fichier existe de nouveau, s'il avait été supprimé.
+                        tab.data.gone = false;
                         this.docs.saved(&key, save.text, save.len);
                         this.update_dirty(id, cx);
                         cx.emit(EditorEvent::Saved { path });
                     }
-                    None => {}
+                    (Ok(content), Some(new)) => {
+                        executor::spawn_blocking(move || remove_orphan(&path, &new, &content));
+                    }
                 }
-                if again || moved {
+                if again || !stay {
                     this.save_tab(id, window, cx);
                 } else {
                     // Un changement du disque a pu passer pendant l'écriture.
@@ -827,7 +855,12 @@ impl EditorView {
         tabs.find(|tab| tab.data.state == *state).map(|tab| tab.id)
     }
 
-    pub(super) fn edited(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+    pub(super) fn edited(
+        &mut self,
+        state: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.id_of(state) else { return };
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
@@ -837,7 +870,9 @@ impl EditorView {
         if !tab.data.large && large::is_large_rope(state.read(cx).text()) {
             tab.data.large = true;
             let language = tab.data.language;
-            state.update(cx, |state, cx| large::stop_analysis(state, language, cx));
+            state.update(cx, |state, cx| {
+                large::stop_analysis(state, language, window, cx)
+            });
         }
         let text = state.read(cx).text();
         self.docs.edited(&path.slash(), text.clone(), text.len());
@@ -889,7 +924,7 @@ impl EditorView {
         };
         let path = tab.path.clone();
         self.follow_lsp(&path, event, cx);
-        let Some(marks) = self.marks.get(&path.slash()) else {
+        let Some(marks) = self.tabs.find(&path).map(|tab| tab.data.marks.clone()) else {
             return;
         };
         let mut moved = Vec::new();
@@ -950,7 +985,7 @@ impl EditorView {
     /// Marques d'une couche, à leurs lignes actuelles.
     pub fn marks(&self, path: &Path, layer: Layer) -> Vec<LineMark> {
         let marks = self.marks.get(&path.slash());
-        marks.map_or_else(Vec::new, |marks| marks.borrow().get(layer).to_vec())
+        marks.map_or_else(Vec::new, |marks| marks.borrow().get(layer))
     }
 
     /// Colonne de texte à gauche des lignes (blame) ; vide, elle disparaît.
@@ -961,7 +996,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         let entry = self.marks.entry(path.slash()).or_default();
-        entry.borrow_mut().annotations = annotations;
+        entry.borrow_mut().set_annotations(annotations);
         self.forget_unused_marks();
         cx.notify();
     }
@@ -998,10 +1033,21 @@ impl EditorView {
         let Some(tab) = tabs.find(|tab| tab.path.slash() == key) else {
             return;
         };
-        if let (Some(marks), Some(_)) = (self.marks.get(key), self.docs.text(key)) {
-            let strips = marks.borrow().strips(tab.data.state.read(cx).text());
+        if self.docs.text(key).is_some() {
+            let marks = tab.data.marks.borrow();
+            let strips = marks.strips(tab.data.state.read(cx).text());
             tab.data.strips.set(strips, cx);
         }
+    }
+
+    /// Les marques d'un fichier renommé suivent son nom. Fait en recevant [`EditorEvent::Renamed`] :
+    /// l'onglet d'un fichier disparu dont le nom est repris vient de se fermer, et ce que les autres
+    /// fonctions effacent en l'apprenant est encore à lui.
+    pub(super) fn move_marks(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        if let Some(marks) = self.marks.remove(&from.slash()) {
+            self.marks.insert(to.slash(), marks);
+        }
+        self.show_strips(&to.slash(), cx);
     }
 
     // -----------------------------------------------------------------------
@@ -1127,14 +1173,11 @@ impl EditorView {
                 self.drop_tab(stale, window, cx);
             }
             self.docs.renamed(&from.slash(), &to.slash());
-            if let Some(marks) = self.marks.remove(&from.slash()) {
-                self.marks.insert(to.slash(), marks);
-            }
             if let Some(tab) = self.tabs.get_mut(id) {
                 tab.path = to.clone();
                 tab.data.path.replace(to.clone());
             }
-            self.follow_language(id, window, cx);
+            self.follow_language(id, cx);
             // Lecture partie avec l'ancien nom : à refaire.
             if self.docs.status(&to.slash()) == Some(DocStatus::Loading) {
                 self.docs.close(&to.slash());
@@ -1158,58 +1201,20 @@ impl EditorView {
     }
 
     /// Le nom d'un fichier a changé : son langage aussi, peut-être.
-    fn follow_language(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_language(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
         let language = languages::of(&tab.path);
-        let known = std::mem::replace(&mut tab.data.language, language);
-        // Un gros fichier n'a pas de coloration à changer (sauf à quitter celle ligne par ligne).
-        if known == language || (tab.data.large && !lines::handles(known)) {
+        if std::mem::replace(&mut tab.data.language, language) == language {
             return;
         }
-        let (path, state) = (tab.path.clone(), tab.data.state.clone());
-        if lines::handles(language) || !lines::handles(known) {
-            state.update(cx, |state, cx| {
-                if lines::handles(language) {
-                    state.set_highlighter_factory(lines::factory(), cx);
-                }
-                state.set_highlighter(language, cx);
-            });
-            return;
-        }
-        // Une coloration posée ici ne se retire pas : un nouvel éditeur reprend le texte, sans
-        // l'historique d'annulation.
-        let mut file = self.file(&path, window, cx);
-        let (content, selection) = {
-            let state = state.read(cx);
-            (state.text().to_string(), state.selected_range())
+        let language = match tab.data.large && !lines::handles(language) {
+            true => large::PLAIN,
+            false => language,
         };
-        let tab_size = text::indentation(&content, self.options.tab_size);
-        let focused = state.focus_handle(cx).is_focused(window);
-        file.large = file.state.update(cx, |state, cx| {
-            large::adapt(state, &content, false, language, window, cx)
-        });
-        file.state.update(cx, |state, cx| {
-            state.set_tab_size(tab_size, cx);
-            state.set_value(content, window, cx);
-            state.set_selected_range(selection.clone(), cx);
-            if focused {
-                state.focus(window, cx);
-            }
-        });
-        file.reveal = Some(selection);
-        if let Some(tab) = self.tabs.get_mut(id) {
-            file.dirty = tab.data.dirty;
-            file.gone = tab.data.gone;
-            file.ticket = tab.data.ticket;
-            file.writing = tab.data.writing;
-            file.write_again = tab.data.write_again;
-            file.target = tab.data.target;
-            file.asked = tab.data.asked;
-            tab.data = file;
-        }
-        self.show_strips(&path.slash(), cx);
+        let state = &tab.data.state;
+        state.update(cx, |state, cx| state.set_highlighter(language, cx));
     }
 
     /// `path` (fichier ou dossier) a été supprimé. Un onglet sans modification se ferme. Un onglet
@@ -1218,11 +1223,16 @@ impl EditorView {
     /// confirmation).
     pub fn removed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         for id in self.tabs.under(path) {
-            if self.tabs.get(id).is_some_and(|tab| tab.data.dirty) {
-                self.mark_gone(id, cx);
-            } else {
-                self.drop_tab(id, window, cx);
-            }
+            self.lost(id, window, cx);
+        }
+    }
+
+    /// Le fichier d'un onglet n'existe plus.
+    fn lost(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.get(id).is_some_and(|tab| tab.data.dirty) {
+            self.mark_gone(id, cx);
+        } else {
+            self.drop_tab(id, window, cx);
         }
     }
 
@@ -1231,6 +1241,25 @@ impl EditorView {
             tab.data.gone = true;
         }
         cx.notify();
+    }
+}
+
+fn is_missing(content: &Result<fs::FileContent>) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(content, Err(Error::Io(e)) if matches!(e.kind(), NotFound | NotADirectory))
+}
+
+/// `old` a été renommé en `new` pendant qu'on l'écrivait : si l'écriture est passée après, elle l'a
+/// recréé. Il n'est supprimé que s'il ne contient rien d'autre que ce qu'elle y a mis.
+fn remove_orphan(old: &Path, new: &Path, written: &str) {
+    let same_file = || match (old.canonicalize(), new.canonicalize()) {
+        // Seule la casse du nom a changé, sur un disque qui l'ignore.
+        (Ok(old), Ok(new)) => old == new,
+        _ => true,
+    };
+    let orphan = || std::fs::read(old).is_ok_and(|content| content == written.as_bytes());
+    if !same_file() && orphan() {
+        let _ = std::fs::remove_file(old);
     }
 }
 

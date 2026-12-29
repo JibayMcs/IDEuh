@@ -16,13 +16,18 @@ use ideuh_core::lsp_client::types::{Diagnostic, Severity};
 
 use super::area::{EditorEvent, EditorView, Target};
 use super::gutter::{Layer, LineMark};
+use super::sliding::{Slide, Sliding};
 use super::{columns, providers, text};
 use crate::ui::i18n::t;
 use crate::ui::lsp::{LspProject, LspUpdate};
 use crate::ui::problems::severity_mark;
 
+/// Lignes soulignées de part et d'autre de celles affichées.
+const UNDERLINED_AROUND: usize = 200;
+
 /// Diagnostic d'un fichier ouvert. Le composant efface les siens à chaque modification : ceux-ci
 /// suivent la frappe et y sont reposés, en attendant ceux que le serveur recalcule.
+#[derive(Clone)]
 pub(super) struct Problem {
     range: Range<usize>,
     severity: Severity,
@@ -69,6 +74,71 @@ impl Problem {
         shown.code = self.code.clone();
         shown.source = self.source.clone();
         shown
+    }
+}
+
+impl Slide for Problem {
+    fn at(&self) -> usize {
+        self.range.start
+    }
+
+    fn slide(&mut self, by: isize) {
+        let Range { start, end } = self.range;
+        self.range = start.wrapping_add_signed(by)..end.wrapping_add_signed(by);
+    }
+}
+
+/// Diagnostics d'un fichier ouvert, à leur place dans son texte.
+#[derive(Default)]
+pub(super) struct Problems {
+    list: Sliding<Problem>,
+    /// Au moins la longueur du plus long : dit jusqu'où chercher ceux qui commencent avant une
+    /// plage et la touchent.
+    longest: usize,
+    /// Lignes dont les diagnostics sont soulignés.
+    underlined: Range<usize>,
+}
+
+impl Problems {
+    fn new(list: Vec<Problem>) -> Self {
+        Self {
+            longest: list.iter().map(|p| p.range.len()).max().unwrap_or(0),
+            list: Sliding::new(list),
+            underlined: 0..0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Lignes soulignées, à refaire quand l'affichage en sort.
+    pub fn underlined(&self) -> Range<usize> {
+        self.underlined.clone()
+    }
+
+    /// `replaced` est devenue `len` octets : ceux d'après glissent d'un bloc.
+    fn follow(&mut self, replaced: &Range<usize>, len: usize) {
+        let first = self
+            .list
+            .before(replaced.start.saturating_sub(self.longest));
+        let after = self.list.before(replaced.end.max(replaced.start + 1));
+        let by = len as isize - replaced.len() as isize;
+        self.list.push_from(after, by);
+        let longest = &mut self.longest;
+        self.list.change(first..after, |problem| {
+            let start = text::moved(problem.range.start, replaced, len);
+            let end = text::moved(problem.range.end, replaced, len);
+            problem.range = start..end.max(start);
+            *longest = (*longest).max(problem.range.len());
+        });
+    }
+
+    /// Diagnostics qui touchent ces octets.
+    fn touching(&self, bytes: Range<usize>) -> impl Iterator<Item = Problem> + '_ {
+        let first = self.list.before(bytes.start.saturating_sub(self.longest));
+        let found = self.list.get(first..self.list.before(bytes.end));
+        found.filter(move |problem| problem.range.end >= bytes.start)
     }
 }
 
@@ -172,23 +242,42 @@ impl EditorView {
         let problems: Vec<Problem> = found.map(|d| Problem::new(d, &text)).collect();
         let marks = marks(&problems, &text, cx);
         if let Some(tab) = self.tabs.find_mut(path) {
-            tab.data.problems = problems;
+            tab.data.problems = Problems::new(problems);
         }
         self.underline(path, cx);
         self.set_marks(path, Layer::Diagnostics, marks, cx);
     }
 
-    fn underline(&self, path: &Path, cx: &mut App) {
-        let Some(tab) = self.tabs.find(path) else {
+    /// Souligne les diagnostics autour des lignes affichées : l'éditeur les perd à chaque frappe, et
+    /// un fichier peut en avoir des milliers.
+    pub(super) fn underline(&mut self, path: &Path, cx: &mut App) {
+        let Some(tab) = self.tabs.find_mut(path) else {
             return;
         };
-        let problems = &tab.data.problems;
+        let problems = &mut tab.data.problems;
         tab.data.state.update(cx, |state, cx| {
             let text = state.text().clone();
+            // Pas encore dessiné : autour du curseur, là où il s'ouvrira.
+            let shown = state.visible_row_range().unwrap_or_else(|| {
+                let row = text.offset_to_point(state.cursor()).row;
+                row..row + 1
+            });
+            let lines = text.lines_len();
+            let rows = shown.start.saturating_sub(UNDERLINED_AROUND)
+                ..(shown.end + UNDERLINED_AROUND).min(lines);
+            let bytes = match rows.end < lines {
+                true => text.line_start_offset(rows.start)..text.line_start_offset(rows.end),
+                false => text.line_start_offset(rows.start.min(lines))..text.len() + 1,
+            };
             if let Some(shown) = state.diagnostics_mut() {
                 shown.reset(&text);
-                shown.extend(problems.iter().map(|problem| problem.underline(&text)));
+                shown.extend(problems.touching(bytes).map(|p| p.underline(&text)));
             }
+            // Toutes les lignes du texte : aucune autre n'est à attendre.
+            problems.underlined = match rows.end < lines {
+                true => rows,
+                false => rows.start..usize::MAX,
+            };
             cx.notify();
         });
     }
@@ -209,13 +298,8 @@ impl EditorView {
             return;
         }
         for (edit, _) in event.edits() {
-            let replaced = edit.start_byte..edit.old_end_byte;
             let len = edit.new_end_byte - edit.start_byte;
-            for problem in problems.iter_mut() {
-                let start = text::moved(problem.range.start, &replaced, len);
-                let end = text::moved(problem.range.end, &replaced, len);
-                problem.range = start..end.max(start);
-            }
+            problems.follow(&(edit.start_byte..edit.old_end_byte), len);
         }
         self.underline(path, cx);
     }
@@ -266,7 +350,7 @@ impl EditorView {
             true
         });
         if applied {
-            self.edited(&state, cx);
+            self.edited(&state, window, cx);
         }
         applied
     }
@@ -328,6 +412,7 @@ impl EditorView {
             }
             EditorEvent::Renamed { from, to } => {
                 self.lsp.read(cx).closed(from);
+                self.move_marks(from, to, cx);
                 self.declare_open(to, false, cx);
                 self.show_diagnostics(to, cx);
             }
@@ -352,18 +437,43 @@ mod tests {
         assert_eq!(follow(18, &edits), 16);
     }
 
+    fn problem(range: Range<usize>) -> Problem {
+        Problem {
+            range,
+            severity: Severity::Error,
+            message: "x".into(),
+            code: None,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn problems_follow_the_text() {
+        let ranges = [0..200, 10..14, 20..20, 30..34, 90..95];
+        let mut problems = Problems::new(ranges.into_iter().map(problem).collect());
+        let read = |problems: &Problems| {
+            let found = problems.list.iter().map(|p| p.range);
+            found.collect::<Vec<_>>()
+        };
+        // Une lettre dans le deuxième.
+        problems.follow(&(12..12), 1);
+        assert_eq!(read(&problems), [0..201, 10..15, 21..21, 31..35, 91..96]);
+        // Une insertion au début du troisième, vide : il reste devant.
+        problems.follow(&(21..21), 5);
+        assert_eq!(read(&problems), [0..206, 10..15, 21..21, 36..40, 96..101]);
+        // Une suppression qui en avale un, plus haut que la précédente.
+        problems.follow(&(8..22), 0);
+        assert_eq!(read(&problems), [0..192, 8..8, 8..8, 22..26, 82..87]);
+        let touching = |bytes| problems.touching(bytes).map(|p| p.range.start);
+        assert_eq!(touching(23..50).collect::<Vec<_>>(), [0, 22]);
+        assert_eq!(touching(195..300).count(), 0);
+    }
+
     #[test]
     fn an_empty_range_is_still_visible() {
         let text = Rope::from("été\n\nfin");
         let shown = |at: usize| {
-            let problem = Problem {
-                range: at..at,
-                severity: Severity::Error,
-                message: "x".into(),
-                code: None,
-                source: None,
-            };
-            let range = problem.underline(&text).range;
+            let range = problem(at..at).underline(&text).range;
             (range.start.character, range.end.character)
         };
         assert_eq!(shown(0), (0, 1));

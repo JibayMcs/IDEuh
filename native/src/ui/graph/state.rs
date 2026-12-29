@@ -222,6 +222,9 @@ pub struct Board {
     unapplied: bool,
     /// Compte les modifications des nœuds : dit s'il y en a eu pendant un enregistrement.
     revision: u64,
+    /// Change avec les nœuds ou les réglages, d'où que vienne le changement : ce qui en découle
+    /// n'est refait qu'alors.
+    version: u64,
     /// Cartes à dessiner, refaites quand la disposition ou la sélection change.
     cards: Vec<CardBox>,
     errors: Vec<String>,
@@ -250,6 +253,7 @@ impl Board {
             server: planned.graph.nodes.clone(),
             unapplied: false,
             revision: 0,
+            version: 0,
             cards: Vec::new(),
             errors: planned.errors,
             warnings: planned.warnings,
@@ -316,6 +320,10 @@ impl Board {
         self.revision
     }
 
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Tout ce qui était en attente est enregistré.
     pub fn applied(&mut self) {
         if std::mem::take(&mut self.unapplied) {
@@ -335,6 +343,7 @@ impl Board {
 
     /// À appeler après tout changement des nœuds.
     fn refresh(&mut self) {
+        self.version += 1;
         self.index = self
             .graph
             .nodes
@@ -1071,7 +1080,9 @@ impl Board {
     ) -> bool {
         let before = self.graph.config.clone();
         change(&mut self.graph.config);
-        before != self.graph.config
+        let changed = before != self.graph.config;
+        self.version += u64::from(changed);
+        changed
     }
 
     /// Change le titre et l'objectif ; vrai s'ils ont changé. Un titre vide est ignoré.

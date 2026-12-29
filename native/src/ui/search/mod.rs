@@ -2,10 +2,11 @@
 //! `ideuh_core::search`, résultats cliquables, et remplacement avec aperçu de chaque occurrence.
 //! Une vue par onglet : la saisie et les résultats restent quand on la masque.
 
+mod excluded;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,6 +24,7 @@ use ideuh_core::core::executor;
 use ideuh_core::platform::Slash;
 use ideuh_core::search::{self, FileMatches, ReplaceFile, SearchMatch, SearchQuery, SearchResult};
 
+use self::excluded::{Excluded, Replaced};
 use super::i18n::{t, t_count, t_with};
 use super::icons::IconName;
 use super::palette::tools::open_file;
@@ -50,9 +52,6 @@ enum Scope {
     File(usize),
     Match(usize, usize),
 }
-
-/// Occurrences écartées du remplacement : fichier, ligne, colonne.
-type Excluded = HashSet<(String, u32, u32)>;
 
 #[derive(Clone, Copy)]
 enum Flag {
@@ -136,7 +135,7 @@ impl SearchView {
             result: None,
             shown: None,
             replace_open: false,
-            excluded: Excluded::new(),
+            excluded: Excluded::default(),
             confirming: false,
             replacing: false,
             notice: None,
@@ -235,7 +234,11 @@ impl SearchView {
     ) {
         self.result = result;
         self.shown = shown;
-        self.excluded.clear();
+        // Pendant un remplacement, ces résultats sont ceux d'avant ou d'après : la recherche qui le
+        // suit tranchera.
+        if let Some(result) = self.result.as_ref().filter(|_| !self.replacing) {
+            self.excluded.follow(result);
+        }
         self.confirming = false;
         self.error = error;
         self.flatten();
@@ -292,12 +295,11 @@ impl SearchView {
 
     /// Écarte une occurrence du remplacement, ou l'y remet.
     pub fn toggle_excluded(&mut self, file: usize, found: usize, cx: &mut Context<Self>) {
-        let Some(result) = &self.result else { return };
+        let Some(result) = self.result.as_ref().filter(|_| !self.replacing) else {
+            return;
+        };
         let file = &result.files[file];
-        let key = excluded_key(file, &file.matches[found]);
-        if !self.excluded.remove(&key) {
-            self.excluded.insert(key);
-        }
+        self.excluded.toggle(file, &file.matches[found]);
         cx.notify();
     }
 
@@ -310,7 +312,7 @@ impl SearchView {
         };
         let editor = self.editor.read(cx);
         for (i, file) in result.files.iter().enumerate() {
-            let kept = |found| !self.excluded.contains(&excluded_key(file, found));
+            let kept = |found| !self.excluded.contains(file, found);
             let matches: Vec<(u32, u32)> = file
                 .matches
                 .iter()
@@ -335,6 +337,23 @@ impl SearchView {
             }
         }
         (targets, skipped)
+    }
+
+    /// Ce qui sera remplacé dans chaque fichier : la place des autres occurrences en dépend.
+    fn replaced(&self, targets: &[ReplaceFile]) -> Vec<(String, Vec<Replaced>)> {
+        let files = self.result.iter().flat_map(|result| &result.files);
+        let files: HashMap<&str, &FileMatches> = files.map(|f| (f.path.as_str(), f)).collect();
+        let of = |target: &ReplaceFile| {
+            let places: HashSet<(u32, u32)> = target.matches.iter().copied().collect();
+            let matches = files.get(target.path.as_str()).map(|file| &file.matches);
+            let matches = matches.into_iter().flatten();
+            let replaced = matches.filter(|found| places.contains(&(found.line, found.column)));
+            (
+                target.path.clone(),
+                replaced.map(Replaced::new).collect::<Vec<_>>(),
+            )
+        };
+        targets.iter().map(of).collect()
     }
 
     /// Demande confirmation avant de remplacer toutes les occurrences affichées.
@@ -377,7 +396,7 @@ impl SearchView {
             return;
         }
         let core = workspace.core().clone();
-        let written: Vec<String> = targets.iter().map(|f| f.path.clone()).collect();
+        let mut written = self.replaced(&targets);
         self.replacing = true;
         let replacing =
             executor::spawn(
@@ -389,6 +408,11 @@ impl SearchView {
                 this.replacing = false;
                 this.notice = Some(match done {
                     Ok(Ok(done)) => {
+                        for (path, matches) in &mut written {
+                            if !done.skipped.contains(path) {
+                                this.excluded.replaced(path, matches);
+                            }
+                        }
                         let files = done.files.to_string();
                         let count = done.replaced as i64;
                         let mut notice =
@@ -401,6 +425,7 @@ impl SearchView {
                     Ok(Err(e)) => e.to_string().into(),
                     Err(e) => e.to_string().into(),
                 });
+                let written: Vec<String> = written.into_iter().map(|(path, _)| path).collect();
                 // Sans attendre la surveillance des fichiers, qui en ignore certains.
                 this.editor
                     .update(cx, |editor, cx| editor.disk_changed(&written, window, cx));
@@ -537,7 +562,7 @@ impl SearchView {
             Row::Match(i, j) => {
                 let file = &result.files[i];
                 let matched = &file.matches[j];
-                let excluded = self.excluded.contains(&excluded_key(file, matched));
+                let excluded = self.excluded.contains(file, matched);
                 let range = highlight(matched);
                 let mut text = matched.preview.clone();
                 let mut styles = vec![(
@@ -643,10 +668,6 @@ impl SearchView {
                     ),
             )
     }
-}
-
-fn excluded_key(file: &FileMatches, found: &SearchMatch) -> (String, u32, u32) {
-    (file.path.clone(), found.line, found.column)
 }
 
 /// Octets de l'occurrence dans son extrait (le cœur les donne en unités UTF-16).

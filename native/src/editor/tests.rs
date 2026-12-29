@@ -541,8 +541,7 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
     assert_eq!(line(&path, Layer::Debug, cx), 2);
 }
 
-/// Une instruction incomplète au milieu d'un fichier imbrique tout le reste dans l'arbre
-/// syntaxique, et le calcul des plis s'y appelait une fois par niveau (`large.rs`).
+/// Au-delà du seuil, rien n'est analysé (`large.rs`).
 #[gpui::test]
 fn a_ten_megabyte_file_opens_without_analysis(cx: &mut TestAppContext) {
     let line = "fn ligne() -> usize { 0 } // ligne du banc des gros fichiers\n";
@@ -558,4 +557,193 @@ fn a_ten_megabyte_file_opens_without_analysis(cx: &mut TestAppContext) {
     cx.simulate_input("let x = ");
     cx.run_until_parked();
     assert_eq!(bench.text("gros.rs", cx).len(), content.len() + 8);
+}
+
+/// Juste sous le seuil, un fichier dont l'arbre a un niveau par ligne s'ouvre et se modifie sur un
+/// fil à petite pile, puis un collage le fait passer au-dessus.
+#[test]
+fn the_deepest_file_is_edited_with_a_small_stack() {
+    let run = || {
+        let dispatcher = gpui::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build(dispatcher, None);
+        deepest_file(&mut cx);
+        cx.executor().forbid_parking();
+        cx.quit();
+    };
+    let small = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+    small.spawn(run).unwrap().join().unwrap();
+}
+
+fn deepest_file(cx: &mut TestAppContext) {
+    let half = super::large::MAX_LINES / 2 - 2;
+    let content = "[\n".repeat(half) + &"]\n".repeat(half);
+    let (bench, cx) = open(&[("a.json", &content)], &[], None, cx);
+    bench.show("a.json", None, cx);
+    let state = bench.editor.read_with(cx, |e, _| {
+        assert!(!e.is_large(&bench.at("a.json")));
+        e.active_state().unwrap().clone()
+    });
+    // Le temps que l'analyse en arrière-plan rende ses plis.
+    let folds = |cx: &mut VisualTestContext| {
+        state.update_in(cx, |state, window, cx| {
+            state.set_selected_range(0..0, cx);
+            state.focus(window, cx);
+        });
+        cx.simulate_keystrokes("ctrl-shift-[");
+        state.read_with(cx, |state, _| state.visible_row_range().unwrap().len())
+    };
+    for _ in 0..30 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+    }
+    folds(cx);
+    cx.simulate_input("[");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(bench.text("a.json", cx).starts_with('['));
+
+    // Un collage le rend gros : plus d'analyse ni de plis.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("[\n".repeat(10)));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    });
+    cx.run_until_parked();
+    bench
+        .editor
+        .read_with(cx, |e, _| assert!(e.is_large(&bench.at("a.json"))));
+    cx.simulate_input("{");
+    cx.run_until_parked();
+}
+
+/// Un fichier supprimé hors de l'application, que seul le disque annonce.
+#[gpui::test]
+fn a_file_deleted_elsewhere_is_noticed(cx: &mut TestAppContext) {
+    let files = [("a.rs", "un\n"), ("b.rs", "deux\n"), ("c.rs", "trois\n")];
+    let (bench, cx) = open(&files, &[], None, cx);
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        bench.show(name, None, cx);
+    }
+    cx.simulate_input("x");
+    assert_eq!(bench.tabs(cx), "a.rs b.rs [c.rs*]");
+    let changed = |names: &[&str], cx: &mut VisualTestContext| {
+        let paths: Vec<String> = names.iter().map(|name| bench.at(name).slash()).collect();
+        bench
+            .editor
+            .update_in(cx, |e, window, cx| e.disk_changed(&paths, window, cx));
+    };
+    // Supprimé puis aussitôt recréé, comme le font certains outils : l'onglet reste.
+    std::fs::remove_file(bench.at("a.rs")).unwrap();
+    changed(&["a.rs"], cx);
+    std::fs::write(bench.at("a.rs"), "nouveau\n").unwrap();
+    wait(cx, "relu", |cx| {
+        (bench.text("a.rs", cx) == "nouveau\n").then_some(())
+    });
+
+    std::fs::remove_file(bench.at("b.rs")).unwrap();
+    std::fs::remove_file(bench.at("c.rs")).unwrap();
+    changed(&["b.rs", "c.rs"], cx);
+    let c = bench.at("c.rs");
+    wait(cx, "suppression vue", |cx| {
+        bench
+            .editor
+            .read_with(cx, |e, _| e.is_gone(&c))
+            .then_some(())
+    });
+    wait(cx, "onglet intact fermé", |cx| {
+        (bench.tabs(cx) == "a.rs [c.rs*]").then_some(())
+    });
+    assert_eq!(bench.text("c.rs", cx), "xtrois\n");
+}
+
+/// Un second Ctrl+S pendant une écriture qui échoue est une nouvelle demande.
+#[cfg(unix)]
+#[gpui::test]
+fn saving_again_during_a_failed_write_is_not_lost(cx: &mut TestAppContext) {
+    let (bench, cx) = open(&[("d/a.rs", "un\n")], &[], None, cx);
+    bench.show("d/a.rs", None, cx);
+    cx.simulate_input("x");
+    let (dir, aside) = (bench.at("d"), bench.at("e"));
+    // Le dossier manque : l'écriture échoue.
+    std::fs::rename(&dir, &aside).unwrap();
+    std::fs::write(&dir, "").unwrap();
+    let path = bench.at("d/a.rs");
+    bench.editor.update_in(cx, |e, window, cx| {
+        e.save(window, cx);
+        e.save(window, cx);
+    });
+    // La première écriture est finie, la seconde pas encore partie : elle attend le fil principal.
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::rename(&aside, &dir).unwrap();
+    wait(cx, "enregistré", |cx| {
+        (!bench.editor.read_with(cx, |e, _| e.is_dirty(&path))).then_some(())
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "xun\n");
+}
+
+/// Un fichier renommé pendant son écriture ne laisse rien à son ancien nom.
+#[gpui::test]
+fn a_rename_during_a_write_leaves_no_orphan(cx: &mut TestAppContext) {
+    let (bench, cx) = open(&[("a.rs", "un\n")], &[], None, cx);
+    bench.show("a.rs", None, cx);
+    cx.simulate_input("x");
+    let (old, new) = (bench.at("a.rs"), bench.at("b.rs"));
+    std::fs::rename(&old, &new).unwrap();
+    bench.editor.update_in(cx, |e, window, cx| {
+        // L'écriture vise l'ancien nom : elle recrée le fichier.
+        e.save(window, cx);
+        e.renamed(&old, &new, window, cx);
+    });
+    wait(cx, "enregistré sous le nouveau nom", |cx| {
+        (!bench.editor.read_with(cx, |e, _| e.is_dirty(&new)) && !old.exists()).then_some(())
+    });
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "xun\n");
+    assert_eq!(bench.tabs(cx), "[b.rs]");
+}
+
+/// Le nom repris était celui d'un onglet resté ouvert : ce que sa fermeture efface n'est pas au
+/// fichier renommé.
+#[gpui::test]
+fn a_renamed_file_keeps_its_marks(cx: &mut TestAppContext) {
+    let files = [("a.rs", "un\ndeux\n"), ("b.env", "A=1\n")];
+    let (bench, cx) = open(&files, &[], None, cx);
+    bench.show("b.env", None, cx);
+    bench.show("a.rs", None, cx);
+    let (a, b) = (bench.at("a.rs"), bench.at("b.env"));
+    bench.editor.update(cx, |e, cx| {
+        let mark = |line| vec![LineMark::new(line).background(gpui::red())];
+        e.set_marks(&a, Layer::Conflicts, mark(2), cx);
+        e.set_marks(&b, Layer::Conflicts, mark(1), cx);
+    });
+    let id = bench
+        .editor
+        .read_with(cx, |e, _| e.state(&a).unwrap().entity_id());
+    // Comme une fonction qui efface les siennes en apprenant la fermeture.
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&bench.editor, |editor, event: &EditorEvent, cx| {
+            if let EditorEvent::Closed { path } = event {
+                editor.update(cx, |e, cx| {
+                    e.set_marks(path, Layer::Conflicts, Vec::new(), cx)
+                });
+            }
+        })
+    });
+    cx.simulate_input("x");
+    bench
+        .editor
+        .update_in(cx, |e, window, cx| e.renamed(&a, &b, window, cx));
+    cx.run_until_parked();
+    assert_eq!(bench.tabs(cx), "[b.env*]");
+    bench.editor.read_with(cx, |e, _| {
+        assert_eq!(e.marks(&b, Layer::Conflicts)[0].line, 2);
+        assert!(e.marks(&a, Layer::Conflicts).is_empty());
+        // Le langage a changé, pas l'éditeur : son historique d'annulation reste.
+        assert_eq!(e.state(&b).unwrap().entity_id(), id);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(bench.text("b.env", cx), "un\ndeux\n");
 }

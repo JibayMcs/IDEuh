@@ -133,6 +133,13 @@ impl ConflictsPage {
         this
     }
 
+    /// Une résolution est commencée et pas encore marquée : fermer la page la laisserait en plan.
+    pub fn in_progress(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let mut conflicted = self.git.read(cx).conflicted();
+        self.resolving.is_some() || conflicted.any(|c| editor.is_dirty(Path::new(&c.path)))
+    }
+
     fn is_conflicted(&self, path: &str, cx: &App) -> bool {
         self.git.read(cx).conflicted().any(|c| c.path == path)
     }

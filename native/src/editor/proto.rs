@@ -15,7 +15,7 @@ use gpui_component::input::{Editor, EditorState, InputEvent, Rope};
 use ideuh_core::documents::Format;
 use ideuh_core::fs::{self as core_fs, FileContent};
 
-use super::{file, large};
+use super::{file, large, panel, syntax};
 use crate::ui::i18n::{t, t_with};
 
 const KEY_CONTEXT: &str = "IdeuhEditor";
@@ -52,10 +52,12 @@ pub struct ProtoView {
 impl ProtoView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut state = EditorState::new(window, cx)
                 .language("plaintext")
                 .line_number(true)
-                .soft_wrap(false)
+                .soft_wrap(false);
+            state.set_highlighter_factory(syntax::factory(), cx);
+            state
         });
         let subscriptions = [
             cx.subscribe(&state, |this: &mut Self, state, event: &InputEvent, cx| {
@@ -90,11 +92,8 @@ impl ProtoView {
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let loaded = match core_fs::read_editable(path) {
             Ok(FileContent::Text { content }) => Ok(Format::decode(&content)),
-            Ok(FileContent::Binary) => Err("fichier binaire".to_string()),
-            Ok(FileContent::TooLarge { size }) => {
-                Err(format!("fichier trop volumineux ({size} octets)"))
-            }
-            Err(error) => Err(error.to_string()),
+            Ok(content) => Err(panel::unreadable(&content).unwrap_or_default()),
+            Err(error) => Err(error.to_string().into()),
         };
         match loaded {
             Ok((text, format)) => {

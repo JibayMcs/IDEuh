@@ -204,3 +204,54 @@ fn replace_keeps_excluded_matches_and_unsaved_files(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[gpui::test]
+fn an_excluded_match_stays_excluded(cx: &mut TestAppContext) {
+    let (project, cx) = open_project(cx, &[("a.txt", "é ab ab ab\nab\n")]);
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.run_until_parked();
+    let tools = project.main.read_with(cx, |main, _| main.tools());
+    let search = tools
+        .read_with(cx, |tools, cx| tools.search_panel(cx))
+        .expect("panneau de recherche");
+    let look = |query: &str, replace: &str, total: usize, cx: &mut VisualTestContext| {
+        search.update_in(cx, |search, window, cx| {
+            search.result = None;
+            search.replace_open = true;
+            search.replace.update(cx, |input, cx| {
+                input.set_value(replace.to_string(), window, cx)
+            });
+            search.set_query(query.into(), window, cx);
+        });
+        wait(cx, "aperçu", |cx| {
+            restart_cancelled(&search, cx);
+            search.read_with(cx, |search, _| {
+                let shown = search.shown.as_ref()?;
+                let current = shown.query == query && shown.replace.as_deref() == Some(replace);
+                (current && search.result()?.total == total).then_some(())
+            })
+        });
+    };
+    let replace_all = |cx: &mut VisualTestContext| {
+        search.update(cx, |search, cx| {
+            search.notice = None;
+            search.ask_replace_all(cx);
+        });
+        search.update_in(cx, |search, window, cx| search.replace_all(window, cx));
+        wait(cx, "remplacement", |cx| {
+            search.read_with(cx, |search, _| search.notice().map(|_| ()))
+        });
+    };
+    look("ab", "abc", 4, cx);
+    // Le dernier de la première ligne.
+    search.update(cx, |search, cx| search.toggle_excluded(0, 2, cx));
+    // Une autre recherche entre-temps ne le remet pas.
+    look("é", "e", 1, cx);
+    look("ab", "abc", 4, cx);
+    replace_all(cx);
+    assert_eq!(read(&project.root, "a.txt"), "é abc abc ab\nabc\n");
+    // Il s'est décalé, et reste écarté des remplacements suivants.
+    look("ab", "x", 4, cx);
+    replace_all(cx);
+    assert_eq!(read(&project.root, "a.txt"), "é xc xc ab\nxc\n");
+}

@@ -20,6 +20,8 @@ use super::pages::{OpenPage, Page};
 use super::paint::tone_color;
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
+use crate::ui::git::Question;
+use crate::ui::git::conflicts::ConflictsPage;
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
 
@@ -196,11 +198,44 @@ impl CenterTabs {
         true
     }
 
+    /// Ferme une page ; demande d'abord confirmation quand une résolution de conflits y est en
+    /// cours.
     fn close_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.pages.len() {
-            self.pages.remove(index);
-            self.closed(Shown::Page(index), window, cx);
+        let Some(page) = self.pages.get(index) else {
+            return;
+        };
+        let conflicts = page.view.clone().downcast::<ConflictsPage>();
+        if !conflicts.is_ok_and(|page| page.read(cx).in_progress(cx)) {
+            self.drop_page(index, window, cx);
+            return;
         }
+        // Déjà demandé.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let question = Question::new(
+            t("native.git.conflicts.close.title"),
+            t("native.git.conflicts.close.message"),
+            t("native.git.conflicts.close.ok"),
+        );
+        let (this, key) = (cx.weak_entity(), page.key.clone());
+        question.harmless().ask(window, cx, move |window, cx| {
+            let (this, key) = (this.clone(), key.clone());
+            // Une fois la boîte fermée : elle rend le focus à la page.
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    // Les onglets ont pu bouger pendant la question.
+                    if let Some(index) = this.pages.iter().position(|page| page.key == key) {
+                        this.drop_page(index, window, cx);
+                    }
+                });
+            });
+        });
+    }
+
+    fn drop_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.pages.remove(index);
+        self.closed(Shown::Page(index), window, cx);
     }
 
     /// Montre ce qui prend la place d'un onglet fermé ; le focus ne bouge que s'il était affiché.

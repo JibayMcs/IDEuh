@@ -6,8 +6,9 @@
 //!
 //! - [`EditorView`] : les fichiers ouverts d'un projet, en onglets (`area.rs`, dessin dans
 //!   `panel.rs`, modèle des onglets dans `tabs.rs`, session dans `session.rs`) ;
-//! - les marges et décorations de lignes, posées par les autres fonctions (`gutter.rs`) ;
-//! - les langages (`languages.rs`, `lines.rs`) ;
+//! - les marges et décorations de lignes, posées par les autres fonctions (`gutter.rs`,
+//!   `sliding.rs`) ;
+//! - les langages, leur coloration et leurs plis (`languages.rs`, `syntax.rs`, `lines.rs`) ;
 //! - les serveurs de langage (`lsp.rs`, `providers.rs`), dont l'état est à `ui::lsp`.
 //!
 //! L'API pour les autres volets est décrite dans le README, section « Éditeur ». Le reste (`proto`,
@@ -27,6 +28,8 @@ mod panel;
 mod proto;
 mod providers;
 mod session;
+mod sliding;
+mod syntax;
 mod tabs;
 #[cfg(test)]
 mod tests;

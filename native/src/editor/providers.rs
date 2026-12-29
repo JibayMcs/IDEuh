@@ -429,7 +429,11 @@ fn signature(help: SignatureHelp) -> lsp_types::SignatureHelp {
     };
     let active_parameter = Some(help.active_parameter as u32);
     let signatures = help.signatures.into_iter().map(|signature| {
-        let units = |byte: usize| Encoding::Utf16.len(&signature.label[..byte]) as u32;
+        // Une position fausse, ou au milieu d'un caractère, montre tout le libellé.
+        let units = |byte: usize| {
+            let label = &signature.label;
+            Encoding::Utf16.len(label.get(..byte).unwrap_or(label)) as u32
+        };
         let parameters = signature.parameters.iter().map(|parameter| {
             let label = parameter.label.clone().unwrap_or_default();
             lsp_types::ParameterInformation {
@@ -605,6 +609,29 @@ mod tests {
         assert_eq!(
             parameters[0].label,
             lsp_types::ParameterLabel::LabelOffsets([4, 10])
+        );
+    }
+
+    #[test]
+    fn a_wrong_parameter_position_does_not_panic() {
+        // Au milieu du « é », puis après la fin.
+        let help = SignatureHelp {
+            signatures: vec![ideuh_core::lsp_client::types::Signature {
+                label: "été()".into(),
+                documentation: None,
+                parameters: vec![ideuh_core::lsp_client::types::Parameter {
+                    label: Some(1..99),
+                    documentation: None,
+                }],
+            }],
+            active: 0,
+            active_parameter: 0,
+        };
+        let shown = signature(help);
+        let parameters = shown.signatures[0].parameters.as_ref().unwrap();
+        assert_eq!(
+            parameters[0].label,
+            lsp_types::ParameterLabel::LabelOffsets([5, 5])
         );
     }
 }
