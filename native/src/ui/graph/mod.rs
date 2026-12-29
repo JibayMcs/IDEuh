@@ -5,6 +5,7 @@
 //! par le cœur, hors du fil principal, et le tient à jour des événements du projet. Les onglets
 //! sont dans [`tabs`].
 
+mod camera;
 mod canvas;
 mod export;
 mod header;
@@ -28,6 +29,7 @@ mod view;
 #[cfg(test)]
 mod view_tests;
 mod waiting;
+mod zoombar;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -106,6 +108,11 @@ pub struct GraphView {
     area: Bounds<Pixels>,
     /// Pointeur montré au-dessus du canevas.
     hovered: Option<CursorStyle>,
+    /// Carte sous le pointeur.
+    hovered_card: Option<String>,
+    /// Ce que le dernier clic a touché : le suivant d'un double-clic vise la même chose, même si le
+    /// canevas a bougé entre les deux.
+    pressed: Option<state::Hit>,
     focus: FocusHandle,
     /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
     panel: Option<Entity<NodePanel>>,
@@ -206,6 +213,8 @@ impl GraphView {
             window: window.window_handle(),
             area: Bounds::default(),
             hovered: None,
+            hovered_card: None,
+            pressed: None,
             focus: cx.focus_handle(),
             panel: None,
             detached: None,
@@ -443,26 +452,26 @@ impl GraphView {
             .iter()
             .map(|node| (node.id.clone(), self.card_text(node, board)))
             .collect();
-        let end = |id: &str, title: SharedString, detail: SharedString| {
-            let state = paint::end_label(id).map(t).unwrap_or_default();
+        let end = |id: &str, detail: SharedString| {
+            let title = paint::end_label(id).map(t).unwrap_or_default();
             let text = CardText {
-                state,
                 title,
-                long: detail.clone(),
                 detail,
                 ..Default::default()
             };
             (id.to_string(), text)
         };
+        let named = [&graph.objective, &graph.title];
+        let goal = named.into_iter().find(|text| !text.trim().is_empty());
         let objective = end(
             OBJECTIVE,
-            one_line(&graph.title),
-            one_line(&graph.objective),
+            goal.map(|text| one_line(text)).unwrap_or_default(),
         );
         let landed = graph.landings.last();
-        let target = landed.map(|landing| landing.target.clone());
-        let title = target.unwrap_or_default().into();
-        let merge = end(MERGE, title, t("orchestrator.mergeHint"));
+        let merge = match landed.map(|landing| landing.target.clone()) {
+            Some(target) if !target.is_empty() => end(MERGE, target.into()),
+            _ => end(MERGE, t("native.graphView.integration")),
+        };
         self.texts.extend([objective, merge]);
         // L'activité d'un nœud arrêté n'est plus d'actualité.
         let active = |id: &String| board.node(id).is_some_and(|n| n.state.is_active());
@@ -486,21 +495,19 @@ impl GraphView {
             .map(|message| translate_wait(&message.into()).to_string())
             .or_else(|| text(&node.command))
             .unwrap_or_else(|| node.goal.clone());
-        let mut foot = format!(
-            "{} · {}",
-            node.id,
-            t(&format!("orchestrator.kind.{}", kind_key(node.kind)))
-        );
+        let mut foot = model;
         if node.attempts > 1 {
             let attempts = t("orchestrator.card.attempts");
-            foot = format!("{foot} · {attempts} {}", node.attempts);
+            let gap = if foot.is_empty() { "" } else { " · " };
+            foot = format!("{foot}{gap}{attempts} {}", node.attempts);
         }
+        let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
         CardText {
-            state: state_style::node(node.state).label(),
-            model: one_line(&model),
+            kind: capitalized(&kind),
+            id: node.id.clone().into(),
+            state: capitalized(&state_style::node(node.state).label()),
             title: one_line(&node.title),
-            detail: one_line(&detail),
-            long: excerpt(&detail, 2000),
+            detail: excerpt(&detail, 2000),
             foot: one_line(&foot),
         }
     }
@@ -732,6 +739,18 @@ impl GraphView {
     }
 }
 
+/// La première lettre en capitale : ces mots sont aussi employés au milieu d'une phrase.
+fn capitalized(text: &str) -> SharedString {
+    let mut letters = text.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first
+        .into_iter()
+        .flatten()
+        .chain(letters)
+        .collect::<String>()
+        .into()
+}
+
 /// Une ligne, sans retour ni blancs répétés.
 fn one_line(text: &str) -> SharedString {
     // Seul le début se voit sur une carte.
@@ -817,7 +836,7 @@ impl Render for GraphView {
                             .flex_1()
                             .min_w_0()
                             .child(self.canvas(cx))
-                            .children(self.legend(cx))
+                            .child(self.corner(cx))
                             .children(self.floating(cx)),
                     )
                     .when_some(docked, |row, panel| row.child(panel)),

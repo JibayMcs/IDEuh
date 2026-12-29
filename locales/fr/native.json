@@ -117,6 +117,20 @@
     "unappliedPaused": "Le graphe est en pause : vos modifications ne sont pas encore appliquées.",
     "readOnlyExample": "~/projets/autre-projet"
   },
+  "graphView": {
+    "canvas": "Graphe « {title} »",
+    "integration": "Intégration",
+    "zoomBar": "Zoom du graphe",
+    "zoomOut": "Réduire (-)",
+    "zoomIn": "Agrandir (+)",
+    "zoom": "{value} %",
+    "all": "Tout voir",
+    "read": "Lecture",
+    "readHint": "Taille de lecture, autour de la sélection ou de ce qui attend une décision (L) ; une seconde fois : la vue d'avant",
+    "nodes": "Nœuds",
+    "satisfied": "dépendance satisfaite",
+    "waiting": "dépendance en attente : part après"
+  },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
     "unavailable": "Protection contre une autre instance indisponible : {reason}"

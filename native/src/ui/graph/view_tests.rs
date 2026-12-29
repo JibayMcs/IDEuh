@@ -152,6 +152,26 @@ fn a_graph_is_opened_edited_and_followed(cx: &mut TestAppContext) {
         (y > before).then_some(())
     });
 
+    // La liste du panneau Tâches suit ce graphe, et se parcourt au clavier sans changer le zoom.
+    let zoom = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |v, _| v.board().unwrap().camera().unwrap().zoom)
+    };
+    let before = zoom(cx);
+    for (key, selected) in [("home", "a"), ("down", "b"), ("up", "a"), ("end", "n1")] {
+        let titles = cx.update(|window, cx| {
+            tasks.update(cx, |tasks, cx| tasks.press_in_nodes(key, window, cx))
+        });
+        cx.run_until_parked();
+        assert!(titles.len() == 6 && titles[0] == "a", "{titles:?}");
+        let now = graph.read_with(cx, |v, _| v.board().unwrap().selected().to_vec());
+        assert_eq!(now, [selected], "{key}");
+    }
+    assert_eq!(zoom(cx), before);
+    cx.update(|window, cx| {
+        tasks.update(cx, |tasks, cx| tasks.press_in_nodes("escape", window, cx));
+    });
+    assert!(graph.read_with(cx, |v, _| v.board().unwrap().selected().is_empty()));
+
     // Changé ailleurs : l'événement du cœur met à jour le canevas, la vue reste où elle était.
     let camera = graph.read_with(cx, |v, _| v.board().unwrap().camera());
     let mut nodes = editable(&stored().graph.nodes);

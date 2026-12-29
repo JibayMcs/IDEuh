@@ -11,7 +11,7 @@ use ideuh_core::graph_model::layout::{Dir, EdgeStyle, Spacing};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::state::Camera;
+use super::state::{At, Camera};
 
 /// Disposition d'un graphe : sens, forme des liens, espacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +81,8 @@ pub struct SavedView {
     /// Date de création du graphe : un numéro repris par un autre graphe ne lui donne pas cette vue.
     pub created_at: i64,
     pub camera: Option<Camera>,
+    /// Taille du canevas où cette caméra valait : dans un autre, son milieu reste au milieu.
+    pub size: Option<At>,
     pub look: Look,
     pub cards: BTreeMap<String, CardView>,
 }
@@ -170,6 +172,7 @@ mod tests {
                 y: -2.5,
                 zoom: 0.8,
             }),
+            size: Some((800., 600.)),
             look: Look {
                 vertical: true,
                 ..Default::default()
