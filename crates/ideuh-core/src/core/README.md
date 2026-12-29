@@ -89,7 +89,11 @@ note les appels à `Host` et `Views` et les événements émis.
   l'ancien fichier (`render_keeping`).
 - Mises à jour : `updater.rs` cherche, télécharge et vérifie la signature. Son état (`UpdateState`)
   reste hors de `Core`, confié à Tauri ; l'installation est faite par le plugin dans
-  `src-tauri/src/commands/updater.rs`.
+  `src-tauri/src/commands/updater.rs`. La version, les points d'accès et la clé publique
+  (`UpdateConfig`) sont fournis par l'interface (`core.set_update_config`) ; la version native n'en
+  donne pas.
+- Refactorings : `refactor/` planifie (`Plan`) et applique en entier ou pas du tout
+  (`refactor::apply`, `refactor::undo`) ; l'interface fournit ses documents ouverts (`Buffers`).
 - Les pages web natives sont des vues de Tauri (`src-tauri/src/browser.rs`) : le cœur n'en voit que
   les méthodes de `Views`, les règles d'adresse, de navigation et de nouvelle fenêtre et la
   propriété des pages (`web_page.rs`, `core.web_pages`). La fonction « Page web » est

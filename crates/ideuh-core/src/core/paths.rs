@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 
 /// Identifiant de l'application, nom de ses dossiers. Le même pour toutes les versions d'IDEuh :
-/// celui de `src-tauri/tauri.conf.json` (vérifié par un test).
+/// celui que Tauri donne à la sienne (vérifié par un test de `src-tauri/src/adapter.rs`).
 pub const APP_ID: &str = "fr.jibaymcs.ideuh";
 
 /// Dossiers propres à IDEuh. Absent : le système ne sait pas le dire (HOME manquant…) ; seules
@@ -84,12 +84,9 @@ fn known<'a>(dir: &'a Option<PathBuf>, what: &str) -> Result<&'a Path> {
 mod tests {
     use super::*;
 
-    /// Un identifiant différent donnerait d'autres dossiers à la version native.
+    /// Un autre nom donnerait d'autres dossiers à la version native.
     #[test]
-    fn app_id_is_the_one_of_tauri() {
-        let conf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/tauri.conf.json");
-        let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(conf).unwrap()).unwrap();
-        assert_eq!(conf["identifier"], APP_ID);
+    fn system_dirs_are_named_after_the_app() {
         let paths = AppPaths::system();
         for dir in [&paths.data, &paths.config, &paths.cache].into_iter().flatten() {
             assert!(dir.ends_with(APP_ID), "{}", dir.display());

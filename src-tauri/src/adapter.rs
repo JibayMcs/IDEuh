@@ -18,6 +18,8 @@ use ideuh_core::core::{
 use ideuh_core::error::{Error, Result};
 use ideuh_core::settings::SettingsState;
 
+use crate::commands;
+
 /// Fenêtre principale : elle contient une vue web par onglet de projet.
 pub const WINDOW: &str = "main";
 
@@ -43,6 +45,10 @@ pub fn init(app: &AppHandle) -> Core {
         events: tauri,
         settings: SettingsState::load(),
     });
+    match commands::updater::config(app.config(), app.package_info().version.to_string()) {
+        Ok(config) => core.set_update_config(config),
+        Err(e) => eprintln!("[ideuh] {e}"),
+    }
     app.manage(core.clone());
     core
 }
