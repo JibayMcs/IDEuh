@@ -7,10 +7,11 @@
 //! démarre qu'au premier affichage de son terminal.
 
 mod panel;
-mod tabs;
+pub(super) mod tabs;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,16 +24,17 @@ use gpui_component::WindowExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::notification::Notification;
 use ideuh_core::core::{CoreEvent, executor};
+use ideuh_core::run::RunConfig;
 use ideuh_core::settings::Settings;
-use ideuh_core::tasks::TaskInfo;
+use ideuh_core::tasks::{Autonomy, TaskInfo};
 use ideuh_core::{guard, local_store};
 
 use super::i18n::{t, t_with};
 use crate::app::commands::OpenFile;
-use crate::app::terminals::{TerminalCommand, TerminalRequest};
+use crate::app::terminals::{SessionShown, TerminalCommand, TerminalRequest};
 use crate::app::{self, Status, Workspace};
 use crate::terminal::hosted::{self, Launch};
-use crate::terminal::{self, Style, TerminalEvent, TerminalView};
+use crate::terminal::{self, Ended, Prepared, Style, TerminalEvent, TerminalView};
 
 /// Terminaux rouverts au plus : un fichier abîmé ne doit pas en lancer des milliers.
 const RESTORED_MAX: u32 = 32;
@@ -47,6 +49,41 @@ pub fn init(cx: &mut App) {
 /// Le volet doit être montré : le dock le déplie.
 pub struct Reveal;
 
+/// Une conversation est repartie dans son terminal (Entrée après sa fin), avec ces options. Émis
+/// par le [`Workspace`] du projet, pour le panneau des conversations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionPrepared {
+    pub session: String,
+    pub prepared: Prepared,
+}
+
+/// Texte à coller dans le terminal d'une session, sans le montrer ni le valider. Demandé au
+/// [`Workspace`] du projet : seul le terminal sait si son programme accepte un collage encadré.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PasteInto {
+    pub session: String,
+    pub text: String,
+}
+
+impl EventEmitter<SessionPrepared> for Workspace {}
+impl EventEmitter<PasteInto> for Workspace {}
+
+/// Ce qu'un onglet lance, puis relance.
+struct Program {
+    /// Commande déjà préparée, pour le premier lancement seulement.
+    first: Option<Launch>,
+    launch: Launch,
+}
+
+impl From<Launch> for Program {
+    fn from(launch: Launch) -> Self {
+        Self {
+            first: None,
+            launch,
+        }
+    }
+}
+
 struct Tab {
     id: u64,
     view: Entity<TerminalView>,
@@ -56,8 +93,14 @@ struct Tab {
     title: Option<SharedString>,
     /// Session de la conversation ou de la tâche.
     session: Option<String>,
+    /// Configuration d'exécution que l'onglet a lancée.
+    run: Option<String>,
+    /// Session lancée sans demande de permissions.
+    bypass: bool,
     /// Simple shell, le seul à revenir à la réouverture du projet.
     shell: bool,
+    /// Worktree où ce shell a été ouvert ; il n'existera peut-être plus à la réouverture.
+    worktree: Option<String>,
     /// La cloche a sonné hors de la vue de l'utilisateur.
     bell: bool,
     _events: Subscription,
@@ -121,6 +164,10 @@ impl TerminalsPanel {
                 this.requested(request, window, cx);
             },
         )
+        .detach();
+        cx.subscribe(&workspace, |this, _, paste: &PasteInto, cx| {
+            this.paste_into(paste, cx);
+        })
         .detach();
         cx.subscribe(&app::state(cx), |this, _, event: &CoreEvent, cx| {
             if let CoreEvent::SettingsChanged(settings) = event {
@@ -242,25 +289,34 @@ impl TerminalsPanel {
 
     fn tab(
         &mut self,
-        launch: Launch,
+        program: impl Into<Program>,
         title: Option<SharedString>,
         session: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Tab {
+        let Program { first, launch } = program.into();
         self.next_id += 1;
         let id = self.next_id;
         let workspace = self.workspace.read(cx);
         let (core, owner) = (workspace.core().clone(), workspace.id().clone());
         // Fichiers des liens : le dossier de lancement (worktree d'une tâche), puis le projet.
         let launched_in = match &launch {
-            Launch::Shell { cwd } | Launch::Command { cwd, .. } | Launch::Task { cwd, .. } => cwd,
+            Launch::Shell { cwd }
+            | Launch::Command { cwd, .. }
+            | Launch::Line { cwd, .. }
+            | Launch::Task { cwd, .. }
+            | Launch::Conversation { root: cwd, .. } => cwd,
         };
         let shell = matches!(launch, Launch::Shell { .. });
         let mut dirs = vec![PathBuf::from(launched_in)];
         dirs.extend(workspace.root().map(PathBuf::from));
         dirs.dedup();
-        let start = Box::new(move |setup| Ok(hosted::spawn(&core, &owner, launch.clone(), setup)));
+        let first = Cell::new(first);
+        let start = Box::new(move |setup| {
+            let launch = first.take().unwrap_or_else(|| launch.clone());
+            Ok(hosted::spawn(&core, &owner, launch, setup))
+        });
         let style = self.style.clone();
         let view = cx.new(|cx| TerminalView::embedded(start, style, dirs, cx));
         let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
@@ -272,7 +328,10 @@ impl TerminalsPanel {
             name: None,
             title,
             session,
+            run: None,
+            bypass: false,
             shell,
+            worktree: None,
             bell: false,
             _events: events,
         }
@@ -286,19 +345,127 @@ impl TerminalsPanel {
         }
     }
 
+    /// Shell dans le worktree d'une tâche ; déjà ouvert, il est montré.
+    pub fn open_worktree(
+        &mut self,
+        cwd: &str,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.of_worktree(cwd) {
+            return self.show(index, window, cx);
+        }
+        let launch = Launch::Shell { cwd: cwd.into() };
+        let mut tab = self.tab(launch, Some(title), None, window, cx);
+        tab.shell = false;
+        tab.worktree = Some(cwd.into());
+        self.push(tab, window, cx);
+    }
+
+    fn of_worktree(&self, cwd: &str) -> Option<usize> {
+        let there = |tab: &Tab| tab.worktree.as_deref() == Some(cwd);
+        self.tabs.iter().position(there)
+    }
+
+    /// Ferme le shell d'un worktree qui va être supprimé.
+    pub fn close_worktree(&mut self, cwd: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_worktree(cwd) {
+            self.close_tab(index, window, cx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Configurations d'exécution
+    // -----------------------------------------------------------------------
+
+    /// Lance une configuration sans déboguer. Déjà ouverte, elle repart à la place de son
+    /// onglet.
+    pub fn run_config(&mut self, config: &RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut cwd) = self.root(cx).map(PathBuf::from) else {
+            return;
+        };
+        if !config.cwd.is_empty() {
+            cwd.push(&config.cwd);
+        }
+        let env = config.env.iter().map(|(k, v)| (k.clone(), v.clone()));
+        let launch = Launch::Line {
+            line: config.command.clone(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            env: env.collect(),
+        };
+        let title = config.name.clone().into();
+        let mut tab = self.tab(launch, Some(title), None, window, cx);
+        tab.run = Some(config.id.clone());
+        let known = self.of_run(&config.id);
+        let replaced = known.and_then(|index| self.retire(index, cx));
+        // Un projet en arrière-plan n'affiche pas l'onglet : le programme part quand même.
+        tab.view
+            .update(cx, |view, cx| view.start_unseen(replaced, window, cx));
+        match known {
+            Some(index) => {
+                tab.name = self.tabs[index].name.take();
+                self.tabs[index] = tab;
+                self.drop_search(cx);
+                self.show(index, window, cx);
+                self.changed(cx);
+            }
+            None => self.push(tab, window, cx),
+        }
+    }
+
+    /// Arrête le programme d'un onglet qui va être remplacé. Le nouveau attendra sa fin : il
+    /// reprend peut-être son port, ou sa conversation.
+    fn retire(&self, index: usize, cx: &mut Context<Self>) -> Option<Ended> {
+        self.tabs[index].view.update(cx, |view, cx| view.retire(cx))
+    }
+
+    fn of_run(&self, id: &str) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.run.as_deref() == Some(id))
+    }
+
+    /// La configuration tourne, ou va être lancée.
+    pub fn is_run_active(&self, id: &str, cx: &App) -> bool {
+        self.of_run(id)
+            .is_some_and(|index| !self.tabs[index].view.read(cx).is_stopped())
+    }
+
+    /// Arrête l'exécution d'une configuration ; son onglet reste ouvert, Entrée la relance.
+    pub fn stop_run(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_run(id) {
+            self.tabs[index].view.update(cx, |view, cx| view.stop(cx));
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn run_contents(&self, id: &str, cx: &App) -> Option<String> {
+        let index = self.of_run(id)?;
+        Some(self.tabs[index].view.read(cx).contents())
+    }
+
     /// Session d'une tâche ou d'un nœud de graphe, dans son worktree (`tasks::task_launch`).
     pub fn open_task(&mut self, task: &TaskInfo, window: &mut Window, cx: &mut Context<Self>) {
         let title = task.title.clone().into();
         let session = task.session_id.clone();
-        self.open_task_session(&task.id, &task.cwd, title, session, window, cx);
+        let bypass = task.autonomy == Autonomy::Bypass;
+        self.open_task_session(&task.id, &task.cwd, title, session, bypass, window, cx);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "champs de la demande")]
     fn open_task_session(
         &mut self,
         id: &str,
         cwd: &str,
         title: SharedString,
         session: String,
+        bypass: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -308,7 +475,7 @@ impl TerminalsPanel {
                 id: id.to_string(),
                 cwd: cwd.to_string(),
             };
-            self.open_session(launch, title, Some(session), window, cx);
+            self.open_session(launch, title, Some(session), bypass, window, cx);
         }
     }
 
@@ -326,22 +493,42 @@ impl TerminalsPanel {
                 args,
                 cwd,
                 env,
+                bypass,
+                replace,
             }) => {
-                let launch = Launch::Command {
+                // Une commande préparée ne vaut que pour un lancement : la relance d'une
+                // conversation la redemande au cœur.
+                let again = session.clone().map(|id| Launch::Conversation {
+                    root: cwd.clone(),
+                    id,
+                });
+                let command = Launch::Command {
                     program,
                     args,
                     cwd,
                     env,
                 };
-                self.open_session(launch, title, session, window, cx);
+                let launch = match again {
+                    Some(launch) => Program {
+                        first: Some(command),
+                        launch,
+                    },
+                    None => command.into(),
+                };
+                let running = session.as_deref().and_then(|s| self.of_session(s));
+                match running.filter(|_| replace) {
+                    Some(index) => self.replace(index, launch, title, bypass, window, cx),
+                    None => self.open_session(launch, title, session, bypass, window, cx),
+                }
             }
             TerminalRequest::Task {
                 id,
                 cwd,
                 title,
                 session,
+                bypass,
             } => {
-                self.open_task_session(&id, &cwd, title, session, window, cx);
+                self.open_task_session(&id, &cwd, title, session, bypass, window, cx);
             }
             TerminalRequest::Close { session } => self.close_session(&session, window, cx),
             TerminalRequest::Show { session } => {
@@ -361,9 +548,10 @@ impl TerminalsPanel {
     /// remplacé.
     fn open_session(
         &mut self,
-        launch: Launch,
+        launch: impl Into<Program>,
         title: SharedString,
         session: Option<String>,
+        bypass: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -374,10 +562,11 @@ impl TerminalsPanel {
             self.show(index, window, cx);
             return;
         }
-        let tab = self.tab(launch, Some(title), session, window, cx);
+        let mut tab = self.tab(launch, Some(title), session, window, cx);
+        tab.bypass = bypass;
         // Une passation ouvre sa reprise sans que le projet soit forcément affiché.
         tab.view
-            .update(cx, |view, cx| view.start_unseen(window, cx));
+            .update(cx, |view, cx| view.start_unseen(None, window, cx));
         match known {
             Some(index) => {
                 self.tabs[index] = tab;
@@ -386,6 +575,39 @@ impl TerminalsPanel {
             }
             None => self.push(tab, window, cx),
         }
+    }
+
+    /// Relance une session dans son onglet, qui garde son nom et sa place. L'onglet affiché et le
+    /// focus ne changent pas : plusieurs sessions peuvent être relancées d'un coup.
+    fn replace(
+        &mut self,
+        index: usize,
+        launch: Program,
+        title: SharedString,
+        bypass: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.tabs[index]
+            .view
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        if index == self.active {
+            self.drop_search(cx);
+        }
+        let session = self.tabs[index].session.clone();
+        let mut tab = self.tab(launch, Some(title), session, window, cx);
+        tab.bypass = bypass;
+        tab.name = self.tabs[index].name.take();
+        // Affiché ou non, il démarre une fois l'ancien programme fini.
+        let replaced = self.retire(index, cx);
+        tab.view
+            .update(cx, |view, cx| view.start_unseen(replaced, window, cx));
+        self.tabs[index] = tab;
+        if focused {
+            self.focus_active(window, cx);
+        }
+        self.changed(cx);
     }
 
     fn push(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -419,7 +641,21 @@ impl TerminalsPanel {
         if self.on_screen(cx) {
             self.focus_active(window, cx);
         }
+        self.announce(cx);
         cx.notify();
+    }
+
+    /// Dit au projet quelle session est affichée ; un simple shell ne change pas la dernière.
+    fn announce(&self, cx: &mut Context<Self>) {
+        let shown = self.tabs.get(self.active).and_then(|tab| {
+            Some(SessionShown {
+                session: tab.session.clone()?,
+                title: tab.title.clone().unwrap_or_default(),
+            })
+        });
+        if let Some(shown) = shown {
+            self.workspace.update(cx, |_, cx| cx.emit(shown));
+        }
     }
 
     /// Donne le focus au terminal affiché.
@@ -445,6 +681,7 @@ impl TerminalsPanel {
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         if shown {
             self.search = None;
+            self.announce(cx);
         }
         if focused {
             self.focus_active(window, cx);
@@ -629,6 +866,7 @@ impl TerminalsPanel {
     ) {
         match event {
             TerminalEvent::Started | TerminalEvent::Stopped => cx.notify(),
+            TerminalEvent::Prepared(prepared) => self.prepared(id, prepared, cx),
             TerminalEvent::Bell => self.bell(id, window, cx),
             TerminalEvent::OpenUrl(url) => {
                 let core = self.workspace.read(cx).core().clone();
@@ -659,6 +897,34 @@ impl TerminalsPanel {
                     }
                 }
             }
+        }
+    }
+
+    /// Une conversation repart avec les réglages du moment : son onglet et le panneau des
+    /// conversations le disent.
+    fn prepared(&mut self, id: u64, prepared: &Prepared, cx: &mut Context<Self>) {
+        let Some(index) = self.position(id) else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        tab.bypass = prepared.bypass;
+        if let Some(session) = tab.session.clone() {
+            let event = SessionPrepared {
+                session,
+                prepared: prepared.clone(),
+            };
+            self.workspace.update(cx, |_, cx| cx.emit(event));
+        }
+        cx.notify();
+    }
+
+    fn paste_into(&mut self, paste: &PasteInto, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_session(&paste.session) {
+            // Un retour à la ligne validerait la saisie si le collage n'est pas encadré.
+            let text = paste.text.replace(['\r', '\n'], " ");
+            self.tabs[index]
+                .view
+                .update(cx, |view, cx| view.paste_text(&text, cx));
         }
     }
 

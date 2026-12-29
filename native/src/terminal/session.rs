@@ -56,10 +56,24 @@ pub enum Msg {
     Clipboard(String),
     /// Cloche (`\a`).
     Bell,
+    /// La commande d'une conversation vient d'être redemandée au cœur : ce qui a été retenu.
+    Prepared(Prepared),
     Exited(Option<u32>),
     /// Le programme n'a pas pu être lancé.
     Failed(String),
 }
+
+/// Options avec lesquelles une conversation repart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// Sans demande de permissions.
+    pub bypass: bool,
+    /// Options de Claude des réglages.
+    pub options: Vec<String>,
+}
+
+/// Fin d'un programme : le canal ne transporte rien, il se ferme quand le programme est fini.
+pub type Ended = Receiver<()>;
 
 /// Taille de la grille en cellules et d'une cellule en pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +116,10 @@ pub trait Pty: Send + Sync {
     fn write(&self, bytes: Vec<u8>);
     fn resize(&self, size: GridSize);
     fn kill(&self);
+    /// Fin réelle du programme, qui peut survivre un moment à [`Self::kill`] ; `None` : inconnue.
+    fn ended(&self) -> Option<Ended> {
+        None
+    }
     /// Dossier courant du programme, si le système le dit.
     fn cwd(&self) -> Option<PathBuf> {
         None
@@ -307,6 +325,15 @@ impl Session {
     /// Couleurs annoncées au programme qui les demande.
     pub fn set_light(&self, light: bool) {
         self.shared.light.store(light, Ordering::Relaxed);
+    }
+
+    /// Arrête le programme ; sa fin arrive par les messages de la session.
+    pub fn kill(&self) {
+        self.pty.kill();
+    }
+
+    pub fn ended(&self) -> Option<Ended> {
+        self.pty.ended()
     }
 
     pub fn set_scrollback(&self, lines: usize) {

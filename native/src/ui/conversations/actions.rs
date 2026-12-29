@@ -19,6 +19,7 @@ use ideuh_core::handoff;
 use ideuh_core::platform::Slash;
 
 use super::ConversationsView;
+use super::relaunch::Launched;
 use crate::app::terminals::{TerminalCommand, TerminalRequest};
 use crate::ui::i18n::{t, t_count, t_with};
 
@@ -53,7 +54,7 @@ impl ConversationsView {
 
     /// Montre le terminal de la conversation ; fermée, elle est reprise dans un nouveau.
     pub fn open(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((core, root)) = self.project(cx) else {
+        let Some((core, _)) = self.project(cx) else {
             return;
         };
         if self.busy.contains(&id) {
@@ -66,8 +67,25 @@ impl ConversationsView {
             self.request(TerminalRequest::Show { session: id }, cx);
             return;
         }
+        self.launch(id, false, window, cx);
+    }
+
+    /// Lance la session dans un terminal ; `replace` : à la place de celui où elle tourne.
+    pub(super) fn launch(
+        &mut self,
+        id: String,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
         self.busy.insert(id.clone());
+        self.preparing.insert(id.clone());
         cx.notify();
+        // Les réglages lus par le cœur : changés entre-temps, le bandeau le dira.
+        let settings = core.settings.get();
         let (cwd, session) = (root.clone(), id.clone());
         let work =
             executor::spawn(async move { conversations::launch(&core, &root, session).await });
@@ -77,6 +95,10 @@ impl ConversationsView {
             window,
             cx,
             move |this, spec, _, cx| {
+                let at = cx.background_executor().now();
+                let launched = Launched::new(at, spec.bypass, &settings);
+                this.preparing.remove(&id);
+                this.opening(&id, launched, cx);
                 let command = TerminalCommand {
                     title: this.title_of(&id),
                     session: Some(id.clone()),
@@ -84,23 +106,41 @@ impl ConversationsView {
                     args: spec.args,
                     cwd,
                     env: spec.env,
+                    bypass: spec.bypass,
+                    replace,
                 };
                 this.request(TerminalRequest::Run(command), cx);
-                // L'ouverture du terminal est annoncée par le cœur, qui libère la ligne.
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(OPENING).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.busy.remove(&id);
-                        cx.notify();
-                    });
-                })
-                .detach();
                 this.reload(cx);
             },
-            move |this| {
-                this.busy.remove(&failed);
-            },
+            move |this| this.abandoned(&failed),
         );
+    }
+
+    /// La session s'ouvre avec ces options. L'ouverture de son terminal est annoncée par le cœur,
+    /// qui libère la ligne ; sans elle, la ligne se libère après un délai.
+    pub(super) fn opening(&mut self, id: &str, launched: Launched, cx: &mut Context<Self>) {
+        let (id, at) = (id.to_string(), launched.at);
+        self.launches.insert(id.clone(), launched);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OPENING).await;
+            let _ = this.update(cx, |this, cx| {
+                // Ouverte, ou relancée depuis : rien à défaire.
+                let same = this.launches.get(&id).is_some_and(|l| l.at == at);
+                if same && this.busy.contains(&id) && !this.preparing.contains(&id) {
+                    this.launches.remove(&id);
+                    this.abandoned(&id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Le terminal d'une session ne s'est pas ouvert.
+    fn abandoned(&mut self, id: &str) {
+        self.busy.remove(id);
+        self.preparing.remove(id);
+        self.pending.remove(id);
     }
 
     pub(super) fn request(&self, request: TerminalRequest, cx: &mut Context<Self>) {
@@ -110,7 +150,11 @@ impl ConversationsView {
     pub(super) fn title_of(&self, id: &str) -> SharedString {
         match self.list.iter().find(|c| c.id == id) {
             Some(conversation) => conversation.title.clone().into(),
-            None => t("claude.newConversation"),
+            // Session d'une tâche : son onglet a donné son titre.
+            None => match self.titles.get(id) {
+                Some(title) => title.clone(),
+                None => t("claude.newConversation"),
+            },
         }
     }
 
@@ -267,7 +311,7 @@ impl ConversationsView {
     }
 
     /// [`Self::run`], avec ce qu'il faut défaire après un échec.
-    fn run_or<T: Send + 'static, E: std::fmt::Display + 'static>(
+    pub(super) fn run_or<T: Send + 'static, E: std::fmt::Display + 'static>(
         &mut self,
         work: impl Future<Output = std::result::Result<Result<T>, E>> + 'static,
         window: &mut Window,

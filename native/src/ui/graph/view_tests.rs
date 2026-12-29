@@ -25,10 +25,12 @@ use ideuh_core::{core::executor, tabs};
 
 use super::GraphView;
 use super::state_tests::planned;
+use super::view::Look;
 use crate::app::{self, AppState};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
 use crate::ui::node::form::Pick;
+use crate::ui::node::{NodePanel, PanelTab, Place};
 
 /// Fait tourner gpui jusqu'à ce que `check` réponde.
 fn wait<T>(
@@ -431,6 +433,239 @@ fn a_running_graph_is_edited_through_the_banner(cx: &mut TestAppContext) {
     assert!(unapplied(cx) && shows(cx, "n2") && !has("n2"));
     graph.update(cx, |view, cx| view.discard_edits(cx));
     assert!(!unapplied(cx) && !shows(cx, "n2"));
+
+    for assistant in AssistantRegistry::shared().iter() {
+        if let Some(dir) = assistant.sessions_dir(&root) {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Présentation gardée, export en image, panneau flottant puis dans sa propre fenêtre.
+#[gpui::test]
+fn a_graph_keeps_its_look_and_is_exported(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonical().unwrap();
+    let id = planned(&root).graph.id;
+
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    settings.terminal.shell = "/bin/sh".into();
+    let paths = AppPaths::under(base.path());
+    let (core, requests) = app::core(paths, SettingsState::new(settings));
+    let state = cx.update(|cx| {
+        gpui_component::init(cx);
+        let state = AppState::start(core.clone(), requests, cx);
+        state.update(cx, |state, _| {
+            state.set_settings_file(base.path().join("settings.toml"))
+        });
+        ui::init(&state, cx);
+        state
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let view = cx.new(|cx| MainWindow::new(state, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        }
+    });
+    let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
+    let tab = tabs::open_folder(&core, Some(&root)).unwrap();
+    let project = wait(cx, "volets", |cx| {
+        main.read_with(cx, |main, _| main.project_view(&tab))
+    });
+    let center = project.read_with(cx, |p, _| p.center().clone());
+    let open = |cx: &mut VisualTestContext| -> Entity<GraphView> {
+        tabs::emit_project(&core, &root, ProjectEvent::GraphOpen { graph_id: id });
+        wait(cx, "graphe ouvert", |cx| {
+            let view = center.read_with(cx, |c, _| c.active().cloned())?;
+            view.read_with(cx, |v, _| v.board()?.camera())?;
+            Some(view)
+        })
+    };
+    let graph = open(cx);
+
+    // Présentation, enregistrée à la fermeture de l'onglet.
+    cx.update(|window, cx| {
+        graph.update(cx, |view, cx| {
+            let look = Look {
+                vertical: true,
+                step: true,
+                ..Look::default()
+            };
+            view.set_look(look, cx);
+            view.fit_cards(window, cx);
+            view.change(
+                |board| {
+                    board.toggle_fold("b");
+                    board.zoom(0.7, (10., 10.));
+                    Ok(None)
+                },
+                cx,
+            );
+        });
+    });
+    wait(cx, "positions enregistrées", |cx| {
+        graph.read_with(cx, |v, _| v.sync.idle()).then_some(())
+    });
+    let kept = graph.read_with(cx, |v, _| v.board().unwrap().saved_view());
+    cx.update(|window, cx| {
+        center.update(cx, |center, cx| assert!(center.close_active(window, cx)));
+    });
+    let closed = graph.downgrade();
+    drop(graph);
+    wait(cx, "vue libérée", |_| {
+        closed.upgrade().is_none().then_some(())
+    });
+    let graph = open(cx);
+    graph.read_with(cx, |v, _| {
+        let board = v.board().unwrap();
+        assert_eq!(board.saved_view(), kept);
+        assert!(board.look().vertical && board.is_open("b"));
+    });
+
+    // Export par le dialogue du système : une image complète, qui se relit.
+    let file = base.path().join("graphe.png");
+    cx.update(|window, cx| graph.update(cx, |view, cx| view.export_png(window, cx)));
+    wait(cx, "dialogue", |cx| {
+        cx.did_prompt_for_new_path().then_some(())
+    });
+    let chosen = file.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    wait(cx, "export fini", |cx| {
+        graph.read_with(cx, |v, _| !v.exporting).then_some(())
+    });
+    let image = image::open(&file).unwrap().into_rgba8();
+    let background = *image.get_pixel(0, 0);
+    let drawn = image.pixels().filter(|pixel| **pixel != background).count();
+    assert!(image.width() > 600 && drawn > 10_000, "{drawn}");
+
+    // Panneau flottant, dans le canevas.
+    graph.update(cx, |view, cx| {
+        view.set_floating(true, cx);
+        view.select(vec!["a".into()], cx);
+    });
+    cx.run_until_parked();
+    let panel = |cx: &mut VisualTestContext| graph.read_with(cx, |v, _| v.panel().cloned());
+    let shown = panel(cx).unwrap();
+    assert_eq!(shown.read_with(cx, |p, _| p.place()), Place::Floating);
+    let count = cx.update(|_, cx| cx.windows().len());
+    cx.update(|window, cx| {
+        shown.update(cx, |panel, cx| {
+            panel.show_tab(PanelTab::Journal, cx);
+            let instruction = panel.instruction().clone();
+            instruction.update(cx, |input, cx| input.set_value("À garder", window, cx));
+        });
+    });
+    let typed = |cx: &mut VisualTestContext, panel: &Entity<NodePanel>| {
+        panel.read_with(cx, |p, cx| {
+            (p.tab(), p.instruction().read(cx).value().to_string())
+        })
+    };
+    let kept = (PanelTab::Journal, "À garder".to_string());
+
+    // Détaché : il quitte le graphe et suit la sélection, sauf si on lui demande de rester.
+    graph.update(cx, |view, cx| view.detach("a".into(), cx));
+    let (_, content) = wait(cx, "fenêtre du nœud", |cx| {
+        graph.read_with(cx, |v, _| v.node_window())
+    });
+    let shows = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        content.read_with(cx, |w, cx| {
+            w.panel().map(|p| p.read(cx).node_id().to_string())
+        })
+    };
+    let select = |cx: &mut VisualTestContext, id: &str| {
+        graph.update(cx, |view, cx| view.select(vec![id.into()], cx));
+    };
+    assert_eq!(shows(cx).as_deref(), Some("a"));
+    assert!(panel(cx).is_none());
+    // La saisie suit le panneau : détaché, remis dans le graphe, puis fenêtre fermée à la main.
+    let inside = content.read_with(cx, |w, _| w.panel().cloned()).unwrap();
+    assert_eq!(typed(cx, &inside), kept);
+    drop((content, inside));
+    graph.update(cx, |view, cx| view.attach("a".into(), cx));
+    wait(cx, "fenêtre fermée", |cx| {
+        (cx.update(|_, cx| cx.windows().len()) == count).then_some(())
+    });
+    let shown = panel(cx).unwrap();
+    assert_eq!(typed(cx, &shown), kept);
+    graph.update(cx, |view, cx| view.detach("a".into(), cx));
+    let window = wait(cx, "fenêtre du nœud", |cx| {
+        graph.read_with(cx, |v, _| v.node_window()).map(|(w, _)| w)
+    });
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let shown = wait(cx, "panneau revenu", &panel);
+    assert_eq!(typed(cx, &shown), kept);
+
+    graph.update(cx, |view, cx| view.detach("a".into(), cx));
+    let (window, content) = wait(cx, "fenêtre du nœud", |cx| {
+        graph.read_with(cx, |v, _| v.node_window())
+    });
+    let shows = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        content.read_with(cx, |w, cx| {
+            w.panel().map(|p| p.read(cx).node_id().to_string())
+        })
+    };
+    select(cx, "b");
+    assert_eq!(shows(cx).as_deref(), Some("b"));
+    window
+        .update(cx, |_, window, cx| {
+            content.update(cx, |content, cx| content.set_follow(false, window, cx));
+        })
+        .unwrap();
+    select(cx, "c");
+    assert_eq!(shows(cx).as_deref(), Some("b"));
+
+    // Remis dans le graphe : la fenêtre se ferme, son nœud est sélectionné.
+    drop(content);
+    graph.update(cx, |view, cx| view.attach("b".into(), cx));
+    wait(cx, "fenêtre fermée", |cx| {
+        (cx.update(|_, cx| cx.windows().len()) == count).then_some(())
+    });
+    let shown = panel(cx).unwrap();
+    assert_eq!(shown.read_with(cx, |p, _| p.node_id().to_string()), "b");
+
+    // Fermée par l'utilisateur, puis avec l'onglet du graphe : elle ne lui survit pas.
+    for by_tab in [false, true] {
+        graph.update(cx, |view, cx| view.detach("b".into(), cx));
+        let window = wait(cx, "fenêtre du nœud", |cx| {
+            graph.read_with(cx, |v, _| v.node_window()).map(|(w, _)| w)
+        });
+        if by_tab {
+            cx.update(|window, cx| {
+                center.update(cx, |center, cx| assert!(center.close_active(window, cx)));
+            });
+        } else {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+        wait(cx, "fenêtre fermée", |cx| {
+            (cx.update(|_, cx| cx.windows().len()) == count).then_some(())
+        });
+        assert!(graph.read_with(cx, |v, _| v.node_window().is_none()));
+    }
+
+    // Ni à la fenêtre du projet : l'application ne s'arrêterait pas.
+    let graph = open(cx);
+    graph.update(cx, |view, cx| view.detach("b".into(), cx));
+    wait(cx, "fenêtre du nœud", |cx| {
+        graph.read_with(cx, |v, _| v.node_window()).map(drop)
+    });
+    cx.update(|window, _| window.remove_window());
+    wait(cx, "fenêtres fermées", |cx| {
+        let all: &mut TestAppContext = cx;
+        all.update(|cx| cx.windows().is_empty()).then_some(())
+    });
 
     for assistant in AssistantRegistry::shared().iter() {
         if let Some(dir) = assistant.sessions_dir(&root) {

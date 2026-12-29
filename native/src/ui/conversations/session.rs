@@ -21,7 +21,7 @@ use crate::ui::icons::IconName;
 
 impl ConversationsView {
     /// Conversation visée : la dernière ouverte ou montrée d'ici, sinon la seule ouverte.
-    pub(super) fn target(&self) -> Option<String> {
+    pub fn target(&self) -> Option<String> {
         let open = |id: &&str| self.open.contains_key(*id);
         if let Some(active) = self.active.as_deref().filter(open) {
             return Some(active.to_string());
@@ -31,12 +31,19 @@ impl ConversationsView {
         ids.next().is_none().then(|| only.to_string())
     }
 
+    /// Session ouverte qui accepte les commandes slash, pour les vues hors du panneau.
+    pub(in crate::ui) fn command_session(&self) -> Option<String> {
+        let id = self.target()?;
+        let without = |c: &Conversation| c.id == id && !c.slash_commands;
+        (!self.list.iter().any(without)).then_some(id)
+    }
+
     /// Pourquoi la passation de `id` est impossible maintenant ; `None` : elle peut démarrer.
-    pub(super) fn handoff_blocked(&self, id: &str) -> Option<SharedString> {
+    pub fn handoff_blocked(&self, id: &str) -> Option<SharedString> {
         self.handoffs.blocked(id)
     }
 
-    pub(super) fn start_handoff(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn start_handoff(&mut self, id: &str, cx: &mut Context<Self>) {
         self.active = Some(id.to_string());
         handoff::start(self.workspace.read(cx).core(), id);
         // La commande se suit dans le terminal de la session.
@@ -94,7 +101,15 @@ impl ConversationsView {
         cx.notify();
     }
 
-    fn insert_command(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
+    /// Écrit `/compact` dans la session visée, à valider par l'utilisateur.
+    pub fn compact(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.command_session() {
+            self.insert_command(&id, "/compact", cx);
+        }
+    }
+
+    /// Écrit `text` dans le terminal de la session, sans le valider, et le montre.
+    pub(in crate::ui) fn insert_command(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
         if handoff::insert(self.workspace.read(cx).core(), id, text) {
             self.request(
                 TerminalRequest::Show {

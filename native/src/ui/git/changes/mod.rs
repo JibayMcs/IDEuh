@@ -7,7 +7,8 @@
 //! principal ; les règles du commit sont celles du brouillon du cœur (`git_model::draft`).
 
 mod actions;
-pub(super) mod render;
+mod filter;
+pub(in crate::ui) mod render;
 mod stash;
 #[cfg(test)]
 pub(super) mod tests;
@@ -25,6 +26,8 @@ use ideuh_core::core::{CoreEvent, executor};
 use ideuh_core::git_cli::git_generate_cancel;
 use ideuh_core::git_model::draft::Draft;
 
+pub use self::actions::ignored_notice;
+use self::filter::Filter;
 use self::stash::StashView;
 use super::GitProject;
 use super::branches::BranchButton;
@@ -56,6 +59,7 @@ pub struct ChangesView {
     /// annulée.
     generating: Option<(u64, String)>,
     generations: u64,
+    filter: Filter,
     branches: Entity<BranchButton>,
     /// Mises de côté, quand elles sont affichées.
     stash: Option<Entity<StashView>>,
@@ -112,6 +116,7 @@ impl ChangesView {
             message,
             generating: None,
             generations: 0,
+            filter: Filter::default(),
             branches,
             stash: None,
             _margins: margins,

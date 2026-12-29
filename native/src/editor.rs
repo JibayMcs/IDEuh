@@ -9,6 +9,7 @@
 //! - les marges et décorations de lignes, posées par les autres fonctions (`gutter.rs`,
 //!   `sliding.rs`) ;
 //! - les langages, leur coloration et leurs plis (`languages.rs`, `syntax.rs`, `lines.rs`) ;
+//! - l'aperçu des fichiers Markdown (`markdown.rs`, rendu par `ui::markdown`) ;
 //! - les serveurs de langage (`lsp.rs`, `providers.rs`), dont l'état est à `ui::lsp`.
 //!
 //! L'API pour les autres volets est décrite dans le README, section « Éditeur ». Le reste (`proto`,
@@ -23,6 +24,7 @@ mod languages;
 mod large;
 mod lines;
 mod lsp;
+mod markdown;
 mod options;
 mod panel;
 mod proto;

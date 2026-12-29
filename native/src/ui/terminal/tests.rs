@@ -3,24 +3,28 @@
 #![cfg(unix)]
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use gpui_component::dock::DockPlacement;
+use ideuh_core::assistants::{AssistantRegistry, Declaration};
 use ideuh_core::core::{AppPaths, Core};
 use ideuh_core::platform::Canonicalize;
+use ideuh_core::run::RunConfig;
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{local_store, tabs};
 
-use super::TerminalsPanel;
+use super::{PasteInto, TerminalsPanel};
 use crate::app::commands::OpenFile;
-use crate::app::terminals::{TerminalCommand, TerminalRequest};
+use crate::app::terminals::{SessionShown, TerminalCommand, TerminalRequest};
 use crate::app::{self, AppState};
 use crate::terminal::TerminalView;
 use crate::ui;
 use crate::ui::main_window::MainWindow;
+use crate::ui::workspace::WorkspaceView;
 
 fn wait<T>(
     cx: &mut VisualTestContext,
@@ -66,25 +70,27 @@ fn saved(core: &Core, root: &str, count: u32, cx: &mut VisualTestContext) {
     });
 }
 
-#[gpui::test]
-fn terminals_of_a_project(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let base = tempfile::tempdir().unwrap();
-    let root = base.path().join("projet");
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("src/a.rs"), "un\ndeux\ntrois\n").unwrap();
-    let root = root.canonical().unwrap();
-    let name = root.to_string_lossy().into_owned();
-    let mut settings = Settings::default();
-    settings.analysis.index = false;
-    settings.terminal.shell = "/bin/sh".into();
-    let (core, requests) = app::core(AppPaths::under(base.path()), SettingsState::new(settings));
-    // Session laissée par la version Tauri.
-    local_store::save_terminals(&core, &name, 2).unwrap();
-
+/// Ouvre le projet `root` dans une vraie fenêtre principale ; `prepare` passe avant son ouverture.
+fn open<'a>(
+    settings: Settings,
+    prepare: impl FnOnce(&Core),
+    base: &Path,
+    root: &Path,
+    cx: &'a mut TestAppContext,
+) -> (
+    Core,
+    Entity<AppState>,
+    Entity<WorkspaceView>,
+    &'a mut VisualTestContext,
+) {
+    let (core, requests) = app::core(AppPaths::under(base), SettingsState::new(settings));
+    prepare(&core);
     let state = cx.update(|cx| {
         gpui_component::init(cx);
         let state = AppState::start(core.clone(), requests, cx);
+        state.update(cx, |state, _| {
+            state.set_settings_file(base.join("settings.toml"))
+        });
         ui::init(&state, cx);
         state
     });
@@ -98,10 +104,28 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
         }
     });
     let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
-    let id = tabs::open_folder(&core, Some(&root)).unwrap();
+    let id = tabs::open_folder(&core, Some(root)).unwrap();
     let project = wait(cx, "volets", |cx| {
         main.read_with(cx, |main, _| main.project_view(&id))
     });
+    (core, state, project, cx)
+}
+
+#[gpui::test]
+fn terminals_of_a_project(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "un\ndeux\ntrois\n").unwrap();
+    let root = root.canonical().unwrap();
+    let name = root.to_string_lossy().into_owned();
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    settings.terminal.shell = "/bin/sh".into();
+    // Session laissée par la version Tauri.
+    let earlier = |core: &Core| local_store::save_terminals(core, &name, 2).unwrap();
+    let (core, state, project, cx) = open(settings, earlier, base.path(), &root, cx);
     let panel = project.read_with(cx, |p, _| p.terminals().clone());
     wait(cx, "terminaux rouverts", |cx| {
         (labels(&panel, cx).len() == 2).then_some(())
@@ -191,6 +215,8 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
             args: vec!["-c".into(), script.into()],
             cwd: name.clone(),
             env: vec![("ESSAI".into(), "transmis".into())],
+            bypass: false,
+            replace: false,
         })
     };
     let ask = |request: TerminalRequest, cx: &mut VisualTestContext| {
@@ -203,7 +229,19 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     panel.update_in(cx, |p, window, cx| p.activate(0, window, cx));
     // Encore ouverte : montrée, pas relancée.
     let running = panel.read_with(cx, |p, _| p.tabs[1].id);
+    let titles: Rc<RefCell<Vec<SessionShown>>> = Rc::default();
+    let _shown = cx.update(|_, cx| {
+        let titles = titles.clone();
+        cx.subscribe(&workspace, move |_, shown: &SessionShown, _| {
+            titles.borrow_mut().push(shown.clone())
+        })
+    });
     ask(run("echo doublon"), cx);
+    let expected = SessionShown {
+        session: "s-1".into(),
+        title: "Conversation".into(),
+    };
+    assert_eq!(titles.take(), [expected]);
     let state_of = |cx: &mut VisualTestContext| {
         panel.read_with(cx, |p, _| (p.active, p.tabs.len(), p.tabs[1].id))
     };
@@ -218,6 +256,34 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     let (active, count, replaced) = state_of(cx);
     assert_eq!((active, count), (1, 2));
     assert_ne!(replaced, running);
+    // Son texte arrive avant la fin du shell ; encore ouverte, elle serait montrée, pas relancée.
+    let view = shown(&panel, cx);
+    wait(cx, "fin de la relance", |cx| {
+        view.read_with(cx, |v, _| v.is_stopped().then_some(()))
+    });
+
+    // Relancée alors qu'elle tourne : à sa place, avec son nom, sans changer l'onglet affiché.
+    ask(run("echo encore; read fin"), cx);
+    reads(&panel, "encore", cx);
+    let running = state_of(cx).2;
+    panel.update(cx, |p, cx| p.rename(1, "revue", cx));
+    panel.update_in(cx, |p, window, cx| p.activate(0, window, cx));
+    let TerminalRequest::Run(command) = run("echo bis; read fin") else {
+        unreachable!()
+    };
+    let again = TerminalCommand {
+        bypass: true,
+        replace: true,
+        ..command
+    };
+    ask(TerminalRequest::Run(again), cx);
+    let (active, count, replaced) = state_of(cx);
+    assert_eq!((active, count), (0, 2));
+    assert_ne!(replaced, running);
+    assert_eq!(labels(&panel, cx)[1], "revue");
+    assert!(panel.read_with(cx, |p, _| p.tabs[1].bypass));
+    panel.update_in(cx, |p, window, cx| p.activate(1, window, cx));
+    reads(&panel, "bis", cx);
     // Seuls les simples shells reviendront à la réouverture.
     saved(&core, &name, 1, cx);
 
@@ -233,6 +299,8 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
         args: vec!["-c".into(), "echo cachée; read fin".into()],
         cwd: name.clone(),
         env: Vec::new(),
+        bypass: false,
+        replace: false,
     });
     ask(hidden, cx);
     reads(&panel, "cachée", cx);
@@ -241,5 +309,161 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     });
     assert!(!focused);
 
+    // Texte collé dans une session : encadré quand son programme le demande, jamais validé.
+    let framed = TerminalRequest::Run(TerminalCommand {
+        title: "Collage".into(),
+        session: Some("s-3".into()),
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "printf '\\033[?2004hpret'; read fin; echo validé".into(),
+        ],
+        cwd: name.clone(),
+        env: Vec::new(),
+        bypass: false,
+        replace: false,
+    });
+    ask(framed, cx);
+    reads(&panel, "pret", cx);
+    let paste = PasteInto {
+        session: "s-3".into(),
+        text: "@a.rs\r\n".into(),
+    };
+    workspace.update(cx, |_, cx| cx.emit(paste));
+    reads(&panel, "^[[200~@a.rs  ^[[201~", cx);
+    let view = shown(&panel, cx);
+    assert!(!view.read_with(cx, |v, _| v.contents().contains("validé")));
+
+    core.pty.kill_all();
+}
+
+const AGENT: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+
+/// Entrée, dans le terminal d'une conversation terminée, redemande sa commande au cœur : le bypass
+/// coupé entre-temps n'y est plus, et l'onglet comme le panneau des conversations le disent.
+#[gpui::test]
+fn a_finished_conversation_restarts_with_the_current_settings(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    let index = root.join(".ideuh/conversations");
+    std::fs::create_dir_all(&index).unwrap();
+    let session = format!(
+        r#"{{"id":"{AGENT}","title":"Relancée","createdAt":"2026-01-09T00:00:00Z","engine":"agent-relance"}}"#
+    );
+    let index_text = format!(r#"{{"version":1,"sessions":[{session}]}}"#);
+    std::fs::write(index.join("index.json"), index_text).unwrap();
+    let root = root.canonical().unwrap();
+    let agent = Declaration {
+        id: "agent-relance".into(),
+        name: "Agent relancé".into(),
+        binary: "/bin/sh".into(),
+        stream: "text".into(),
+        command: vec!["{autonomy}".into(), "{prompt}".into()],
+        interactive_command: vec![
+            "-c".into(),
+            "echo \"options[$*]\"".into(),
+            "agent".into(),
+            "{autonomy}".into(),
+            "{prompt}".into(),
+        ],
+        bypass_args: vec!["--libre".into()],
+        ..Default::default()
+    };
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    settings.terminal.shell = "/bin/sh".into();
+    settings.security.bypass_permissions = true;
+    settings.assistants.custom = vec![agent.clone()];
+    let (core, state, project, cx) = open(settings, |_| (), base.path(), &root, cx);
+    let panel = project.read_with(cx, |p, _| p.terminals().clone());
+    let conversations = project.read_with(cx, |p, _| p.conversations().clone());
+    // Le registre est commun à tout le processus : un autre test peut l'avoir remplacé.
+    let declare = || AssistantRegistry::shared().declare(std::slice::from_ref(&agent));
+    let tab = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |p, cx| {
+            let tab = &p.tabs[p.of_session(AGENT)?];
+            let view = tab.view.read(cx);
+            Some((tab.bypass, view.is_stopped(), view.contents()))
+        })
+    };
+
+    wait(cx, "session lancée en bypass", |cx| {
+        if tab(cx).is_none() {
+            declare();
+            conversations.update_in(cx, |c, window, cx| c.open(AGENT.into(), window, cx));
+        }
+        tab(cx).filter(|(bypass, stopped, text)| {
+            *bypass && *stopped && text.contains("options[--libre]")
+        })
+    });
+
+    state.update(cx, |state, _| {
+        state.update_settings(|settings| settings.security.bypass_permissions = false)
+    });
+    wait(cx, "bypass coupé", |_| {
+        (!core.settings.get().security.bypass_permissions).then_some(())
+    });
+    panel.update_in(cx, |p, window, cx| p.focus_active(window, cx));
+    wait(cx, "relance sans bypass", |cx| {
+        let (bypass, stopped, text) = tab(cx)?;
+        if stopped && !bypass && text.contains("options[]") {
+            return Some(());
+        }
+        if stopped {
+            declare();
+            cx.simulate_keystrokes("enter");
+        }
+        None
+    });
+    conversations.update(cx, |c, cx| {
+        assert!(!c.is_bypass(AGENT));
+        assert!(c.outdated(cx).is_none());
+    });
+    core.pty.kill_all();
+}
+
+/// Une configuration relancée attend la fin réelle de l'exécution précédente, onglet affiché ou
+/// non.
+#[gpui::test]
+fn a_relaunch_waits_for_the_end_of_the_previous_program(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonical().unwrap();
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    settings.terminal.shell = "/bin/sh".into();
+    let (core, _state, project, cx) = open(settings, |_| (), base.path(), &root, cx);
+    let panel = project.read_with(cx, |p, _| p.terminals().clone());
+    let script = "trap 'sleep 0.3; echo fin >> journal; exit' HUP; echo début >> journal
+while :; do sleep 0.05; done
+";
+    std::fs::write(root.join("serveur.sh"), script).unwrap();
+    let config = RunConfig {
+        id: "serveur".into(),
+        name: "Serveur".into(),
+        command: "exec /bin/sh serveur.sh".into(),
+        cwd: String::new(),
+        env: Default::default(),
+        kind: "saved".into(),
+    };
+    let journal = || std::fs::read_to_string(root.join("journal")).unwrap_or_default();
+    let run = |cx: &mut VisualTestContext| {
+        panel.update_in(cx, |p, window, cx| p.run_config(&config, window, cx));
+    };
+    run(cx);
+    wait(cx, "premier départ", |_| {
+        (journal() == "début\n").then_some(())
+    });
+    run(cx);
+    // L'horloge simulée n'avance pas : seule la fin du programme peut lancer le suivant.
+    let start = Instant::now();
+    while journal() != "début\nfin\ndébut\n" {
+        assert!(start.elapsed() < Duration::from_secs(30), "{}", journal());
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     core.pty.kill_all();
 }

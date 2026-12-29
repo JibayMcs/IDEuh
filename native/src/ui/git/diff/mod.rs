@@ -25,6 +25,7 @@ use super::GitProject;
 use super::changes::ChangesView;
 use crate::ui::graph::flatten;
 use crate::ui::graph::pages::OpenPage;
+use crate::ui::i18n::t_with;
 use crate::ui::icons::IconName;
 
 actions!(ideuh_diff, [NextBlock, PreviousBlock]);
@@ -59,6 +60,15 @@ pub fn page(
     let name = source.path.rsplit('/').next().unwrap_or(&source.path);
     let (key, title) = if source.is_working() {
         (format!("diff:{}", source.path), name.to_string())
+    } else if let Rev::Conversation { id, .. } = &source.from {
+        let title = format!("{name} ({})", source.from.label());
+        (format!("review:{id}:{}", source.path), title)
+    } else if source.to == Rev::Disk {
+        let since = t_with(
+            "native.git.diff.since",
+            &[("version", &source.from.label())],
+        );
+        (format!("task:{}", source.path), format!("{name} ({since})"))
     } else {
         let id = match &source.to {
             Rev::Commit { id, .. } => id.as_str(),
@@ -103,6 +113,8 @@ pub struct DiffPage {
     git: Entity<GitProject>,
     panel: Option<WeakEntity<ChangesView>>,
     source: Source,
+    /// Début de la conversation dont vient ce diff : reste proposé dans le choix des versions.
+    conversation: Option<Rev>,
     /// État Git pour lequel le contenu a été lu.
     revision: u64,
     /// Numéro de la dernière lecture : une plus ancienne est ignorée.
@@ -136,6 +148,7 @@ impl DiffPage {
         let mut this = Self {
             git,
             panel,
+            conversation: conversation_of(&source),
             source,
             revision,
             ticket: 0,
@@ -244,6 +257,7 @@ impl DiffPage {
 
     fn show_source(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.source != source {
+            self.conversation = conversation_of(&source).or(self.conversation.take());
             self.source = source;
             self.reload(cx);
             cx.notify();
@@ -271,6 +285,12 @@ impl DiffPage {
             false => diff.previous_change(cx),
         });
     }
+}
+
+fn conversation_of(source: &Source) -> Option<Rev> {
+    let from = Some(&source.from);
+    from.filter(|rev| matches!(rev, Rev::Conversation { .. }))
+        .cloned()
 }
 
 /// Dernière ligne d'un bloc à l'écran : ses actions sont dessous.

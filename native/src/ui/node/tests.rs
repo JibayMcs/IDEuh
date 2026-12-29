@@ -102,6 +102,7 @@ mod window {
     use crate::ui::graph::GraphView;
     use crate::ui::graph::state_tests::planned;
     use crate::ui::main_window::MainWindow;
+    use crate::ui::orchestrate::planner::Planner;
 
     /// Fait tourner gpui jusqu'à ce que `check` réponde.
     fn wait<T>(
@@ -204,7 +205,9 @@ mod window {
         let (_, cx) = cx.add_window_view({
             let (slot, workspace) = (slot.clone(), workspace.clone());
             move |window, cx| {
-                let view = cx.new(|cx| GraphView::new(workspace, id, window, cx));
+                let handle = window.window_handle();
+                let planner = cx.new(|_| Planner::new(workspace.clone(), handle));
+                let view = cx.new(|cx| GraphView::new(workspace, planner, id, window, cx));
                 *slot.borrow_mut() = Some(view.clone());
                 Root::new(view, window, cx)
             }
@@ -235,13 +238,25 @@ mod window {
         let taken =
             |cx: &mut VisualTestContext| graph.read_with(cx, |v, _| v.node_data("agent")?.taken);
 
-        // Prendre la main ouvre la session de la tâche ; la rendre la ferme.
+        // Prendre la main ouvre la session de la tâche, même panneau refermé aussitôt ; la rendre la
+        // ferme.
         let panel = open(cx, "agent");
+        let closed = panel.downgrade();
         cx.update(|window, cx| {
-            panel.update(cx, |p, cx| p.take_over(task.id.clone(), window, cx));
+            let from = window.window_handle();
+            graph.update(cx, |view, cx| {
+                view.take_over("agent".into(), task.id.clone(), from, cx);
+                assert!(view.node_data("agent").unwrap().busy);
+                view.deselect(cx);
+            });
         });
+        drop(panel);
+        cx.run_until_parked();
+        assert!(closed.upgrade().is_none());
         let session = wait(cx, "main prise", taken);
         assert_eq!(session, task.session_id);
+        assert!(!graph.read_with(cx, |v, _| v.node_data("agent").unwrap().busy));
+        let panel = open(cx, "agent");
         cx.update(|_, cx| panel.update(cx, |p, cx| p.give_back(session.clone(), cx)));
         cx.run_until_parked();
         assert_eq!(taken(cx), None);

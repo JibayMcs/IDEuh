@@ -242,3 +242,43 @@ fn an_operation_is_abandoned_after_a_question(cx: &mut TestAppContext) {
     let text = std::fs::read_to_string(root.join("a.txt")).unwrap();
     assert_eq!(text, lines(&[(2, "nous"), (8, "nous aussi")]));
 }
+
+/// Un autre dossier affiché : le fichier montré n'est plus à lui, et la résolution commencée reste
+/// protégée.
+#[gpui::test]
+fn a_resolution_survives_a_change_of_folder(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        stopped_merge(&root.join("api"));
+        repository(&root.join("front"));
+    });
+    let file = root.join("api/a.txt");
+    let page = shown(&opened, &file.slash(), cx);
+    let editor = opened.editor(cx);
+    let select = |repo: &str, cx: &mut VisualTestContext| {
+        opened.git.update(cx, |g, cx| g.select(repo, cx));
+        wait(cx, repo, |cx| {
+            opened
+                .git
+                .read_with(cx, |g, _| g.is_read() && g.active() == Some(repo))
+        });
+    };
+    let in_progress = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.in_progress(cx));
+    let front = |cx: &mut VisualTestContext| cx.update(|window, cx| window.active_dialog(cx));
+
+    select("front", cx);
+    assert!(!in_progress(cx));
+    let before = front(cx);
+    page.update_in(cx, |p, window, cx| p.take_all(Side::Ours, window, cx));
+    assert_eq!(front(cx), before);
+
+    select("api", cx);
+    wait(cx, "fichier lu", |cx| {
+        editor.read_with(cx, |e, _| e.state(&file).is_some())
+    });
+    editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&file, "résolu à moitié\n", window, cx);
+    });
+    wait(cx, "résolution commencée", in_progress);
+    select("front", cx);
+    assert!(in_progress(cx));
+}

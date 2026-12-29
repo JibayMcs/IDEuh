@@ -1,0 +1,341 @@
+//! Présentation d'un graphe : disposition, tailles des cartes, liens de fichiers et leur légende,
+//! numéro à copier, et l'enregistrement de tout cela d'une session à l'autre.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Task, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use ideuh_core::core::Core;
+
+use super::links::Writer;
+use super::paint::Fonts;
+use super::panel::PanelState;
+use super::scene;
+use super::state::{At, Board};
+use super::view::{self, Look, PanelPrefs, SavedView};
+use super::{GraphView, Tone, tone_color};
+use crate::app::saver::Saver;
+use crate::ui::i18n::{t, t_with};
+use crate::ui::icons::IconName;
+
+/// Attente avant d'enregistrer la vue : un déplacement la change à chaque image.
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+
+/// Fichiers de la présentation d'un graphe.
+pub struct Kept {
+    view: PathBuf,
+    panel: PathBuf,
+}
+
+/// Ce qui a été relu.
+pub struct Read {
+    file: PathBuf,
+    view: Option<SavedView>,
+    panel_file: PathBuf,
+    panel: PanelPrefs,
+}
+
+impl Kept {
+    /// `None` sans dossier de configuration : rien n'est gardé.
+    pub fn files(core: &Core, root: &str, graph: i64) -> Option<Self> {
+        let config = core.paths.config_dir().ok()?;
+        Some(Self {
+            view: view::view_file(config, root, graph),
+            panel: view::panel_file(config),
+        })
+    }
+
+    /// Bloquant.
+    pub fn read(self) -> Read {
+        Read {
+            view: view::read(&self.view),
+            file: self.view,
+            panel: view::read(&self.panel).unwrap_or_default(),
+            panel_file: self.panel,
+        }
+    }
+}
+
+/// Enregistrement de la vue d'un graphe.
+#[derive(Default)]
+pub struct Views {
+    /// Relue, à reprendre au premier affichage.
+    pub read: Option<SavedView>,
+    saver: Option<Saver<SavedView>>,
+    /// Dernière révision de la vue déjà prise en compte.
+    seen: u64,
+    /// Enregistrement en attente.
+    timer: Option<Task<()>>,
+}
+
+impl Views {
+    /// La vue du premier affichage n'est pas un choix de l'utilisateur.
+    pub fn start(&mut self, revision: u64) {
+        self.seen = revision;
+    }
+}
+
+impl GraphView {
+    // -----------------------------------------------------------------------
+    // Vue gardée
+    // -----------------------------------------------------------------------
+
+    /// Reprend ce qui a été relu avec le graphe.
+    pub(super) fn keep(&mut self, read: Read, cx: &mut Context<Self>) {
+        PanelState::start(read.panel_file, read.panel, cx);
+        let file = read.file;
+        self.views.saver = Some(Saver::new("affichage du graphe", move |saved| {
+            view::write(&file, &saved)
+        }));
+        self.views.read = read.view;
+    }
+
+    /// Enregistre la vue un peu après son dernier changement.
+    pub(super) fn follow_view(&mut self, cx: &mut Context<Self>) {
+        let Some(revision) = self.board.as_ref().map(Board::view_revision) else {
+            return;
+        };
+        if revision == self.views.seen {
+            return;
+        }
+        self.views.seen = revision;
+        self.views.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, _| {
+                this.views.timer = None;
+                if let (Some(board), Some(saver)) = (&this.board, &this.views.saver) {
+                    saver.save(board.saved_view());
+                }
+            });
+        }));
+    }
+
+    /// La vue disparaît, ou l'application se ferme : ce qui attend est écrit avant.
+    pub(super) fn save_view_now(&mut self, _: &App) {
+        let (Some(board), Some(saver)) = (&self.board, &self.views.saver) else {
+            return;
+        };
+        let revision = board.view_revision();
+        let changed = self.views.timer.take().is_some() || revision != self.views.seen;
+        self.views.seen = revision;
+        // Même sans changement, l'écriture en arrière-plan se termine avant la fermeture.
+        saver.finish(changed.then(|| board.saved_view()));
+    }
+
+    // -----------------------------------------------------------------------
+    // En-tête
+    // -----------------------------------------------------------------------
+
+    /// Numéro du graphe, à copier d'un clic.
+    pub(super) fn id_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = self.id.to_string();
+        Button::new("numero-graphe")
+            .ghost()
+            .xsmall()
+            .label(format!("#{id}"))
+            .tooltip(t_with("orchestrator.look.idCopy", &[("id", &id)]))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                let copied = t_with("orchestrator.look.idCopied", &[("id", &id)]);
+                this.show(Notification::success(copied), cx);
+            }))
+    }
+
+    /// Disposition, tailles des cartes et export.
+    pub(super) fn look_buttons(&self, board: &Board, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (look, read_only) = (board.look(), board.read_only());
+        let shares = board.shares_files();
+        let view = cx.weak_entity();
+        let layout = Button::new("disposition")
+            .ghost()
+            .small()
+            .icon(IconName::Network)
+            .tooltip(t("orchestrator.look.hint"))
+            .dropdown_menu(move |menu, _, _| {
+                let item = |key: &str, checked: bool, wanted: Look| {
+                    let view = view.clone();
+                    PopupMenuItem::new(t(&format!("orchestrator.look.{key}")))
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.set_look(wanted, cx));
+                        })
+                };
+                let turned = |vertical| Look { vertical, ..look };
+                let shaped = |step| Look { step, ..look };
+                let spaced = |wide| Look { wide, ..look };
+                let files = Look {
+                    files: !look.files,
+                    ..look
+                };
+                let relayout = view.clone();
+                // Changer de sens oublie les positions : une modification du graphe.
+                menu.item(item("horizontal", !look.vertical, turned(false)).disabled(read_only))
+                    .item(item("vertical", look.vertical, turned(true)).disabled(read_only))
+                    .separator()
+                    .item(item("curve", !look.step, shaped(false)))
+                    .item(item("step", look.step, shaped(true)))
+                    .separator()
+                    .item(item("normal", !look.wide, spaced(false)))
+                    .item(item("wide", look.wide, spaced(true)))
+                    .separator()
+                    .item(item("showFiles", look.files, files).disabled(!shares))
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(t("orchestrator.relayout"))
+                            .disabled(read_only)
+                            .on_click(move |_, _, cx| {
+                                let _ = relayout.update(cx, |this, cx| {
+                                    this.change(|board| Ok(board.reset_layout()), cx);
+                                });
+                            }),
+                    )
+            });
+        let fit = Button::new("ajuster-cartes")
+            .ghost()
+            .small()
+            .icon(IconName::Scaling)
+            .tooltip(t("orchestrator.look.fitCardsHint"))
+            .on_click(cx.listener(|this, _, window, cx| this.fit_cards(window, cx)));
+        let export = Button::new("exporter-png")
+            .ghost()
+            .small()
+            .icon(IconName::ImageDown)
+            .tooltip(t("orchestrator.look.exportPngHint"))
+            .loading(self.exporting)
+            .disabled(self.exporting)
+            .on_click(cx.listener(|this, _, window, cx| this.export_png(window, cx)));
+        vec![
+            layout.into_any_element(),
+            fit.into_any_element(),
+            export.into_any_element(),
+        ]
+    }
+
+    pub(super) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.hint = None;
+        self.change(|board| Ok(board.set_look(look)), cx);
+    }
+
+    /// Donne à chaque carte la taille de son titre et de son en-tête.
+    pub(super) fn fit_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(board) = &mut self.board else { return };
+        let fonts = Fonts::new(cx);
+        let mut measure = |text: &SharedString, size, bold| fonts.measure(text, size, bold, window);
+        let cards = board.cards().iter().filter_map(|card| {
+            let text = self.texts.get(&card.id)?;
+            let paused = board.node(&card.id).is_some_and(|node| node.pause_after);
+            let (w, h) = scene::fitted(text, paused, &mut measure);
+            let least = if board.is_open(&card.id) {
+                super::state::NODE_H_OPEN
+            } else {
+                0.
+            };
+            Some((card.id.clone(), (w, h.max(least))))
+        });
+        let sizes: Vec<(String, At)> = cards.collect();
+        board.resize_cards(sizes);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Liens de fichiers
+    // -----------------------------------------------------------------------
+
+    /// Ce que dit le lien de fichiers dont l'étiquette est sous le pointeur.
+    pub(super) fn link_hint(&self, at: At) -> Option<SharedString> {
+        let board = self.board.as_ref()?;
+        let link = &board.arc_at(at)?.link;
+        let name = |id: &str| {
+            let title = board.node(id).map(|node| node.title.trim());
+            let title = title.filter(|title| !title.is_empty());
+            title.unwrap_or(id).to_string()
+        };
+        let (a, b) = (name(&link.a), name(&link.b));
+        let files = link.patterns.join(", ");
+        let (writer, reader) = match link.writer {
+            Writer::Both => {
+                return Some(t_with(
+                    "orchestrator.look.fileLinkBoth",
+                    &[("a", &a), ("b", &b), ("files", &files)],
+                ));
+            }
+            Writer::A => (a, b),
+            Writer::B => (b, a),
+        };
+        Some(t_with(
+            "orchestrator.look.fileLinkHint",
+            &[("writer", &writer), ("reader", &reader), ("files", &files)],
+        ))
+    }
+
+    /// Légende des liens, quand des nœuds partagent des fichiers.
+    pub(super) fn legend(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let board = self.board.as_ref().filter(|board| board.shares_files())?;
+        let look = board.look();
+        let theme = cx.theme();
+        let (dim, wait) = (theme.muted_foreground, tone_color(Tone::Wait, cx));
+        let row = |key: &str, color, dashed: bool| {
+            let sample = div().w(px(20.)).h(px(1.)).border_t_1().border_color(color);
+            h_flex()
+                .gap_2()
+                .child(sample.flex_none().when(dashed, Styled::border_dashed))
+                .child(t(&format!("orchestrator.look.{key}")))
+        };
+        let (icon, key) = if look.files {
+            (IconName::EyeOff, "hideFiles")
+        } else {
+            (IconName::Eye, "showFiles")
+        };
+        let toggled = Look {
+            files: !look.files,
+            ..look
+        };
+        let toggle = Button::new("fichiers-partages")
+            .ghost()
+            .xsmall()
+            .icon(icon)
+            .tooltip(t(&format!("orchestrator.look.{key}")))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_look(toggled, cx)));
+        Some(
+            h_flex()
+                .id("legende-graphe")
+                .absolute()
+                .left_2()
+                .bottom_2()
+                .max_w(px(560.))
+                .occlude()
+                .items_start()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_xs()
+                .text_color(dim)
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .child(row("legendDep", dim, false))
+                        .when(look.files, |legend| {
+                            legend.child(row("legendFile", wait, true))
+                        })
+                        .children(self.hint.clone().map(|hint| {
+                            let line = div().text_color(cx.theme().foreground);
+                            line.child(hint)
+                        })),
+                )
+                .child(toggle),
+        )
+    }
+}

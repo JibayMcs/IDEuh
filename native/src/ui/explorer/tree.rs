@@ -65,6 +65,11 @@ pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
+/// `path` peut être déplacé dans `dir` : ni là où il est déjà, ni en lui-même.
+pub fn can_move(path: &str, dir: &str) -> bool {
+    dir != parent(path) && !is_under(dir, path)
+}
+
 /// Dernier élément d'un chemin.
 pub fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
@@ -240,7 +245,9 @@ impl Tree {
     pub fn changed(&mut self, paths: &[String]) -> Reads {
         let mut dirs: HashSet<&str> = HashSet::new();
         // Les règles d'exclusion ont changé : le grisé de tout l'arbre est à revoir.
-        let ignore_rules = paths.iter().any(|p| file_name(p) == ".gitignore");
+        let ignore_rules = paths
+            .iter()
+            .any(|p| file_name(p) == ".gitignore" || p.ends_with("/info/exclude"));
         for path in paths {
             dirs.insert(parent(path));
             dirs.insert(path);
@@ -306,6 +313,62 @@ impl Tree {
             self.edit = None;
         }
         self.rebuild();
+    }
+
+    /// Replie tout, y compris ce qui était déplié sous un dossier replié.
+    pub fn collapse_all(&mut self) {
+        let root = &self.root;
+        self.expanded.retain(|p| p == root);
+        self.listings.retain(|p, _| p == root);
+        self.reading.retain(|p, _| p == root);
+        // Le curseur remonte au dossier de premier niveau qui le contenait.
+        if let Some(cursor) = &mut self.cursor
+            && is_under(cursor, root)
+            && let Some(end) = cursor[root.len()..].match_indices('/').nth(1)
+        {
+            cursor.truncate(root.len() + end.0);
+        }
+        let hidden = match &self.edit {
+            Some(Edit::Create { dir, .. }) => dir != root,
+            Some(Edit::Rename { path }) => parent(path) != root,
+            None => false,
+        };
+        if hidden {
+            self.edit = None;
+        }
+        self.rebuild();
+    }
+
+    /// Déplie les dossiers qui mènent à `path` et y pose le curseur ; rien hors du projet.
+    pub fn reveal(&mut self, path: &str) -> Reads {
+        if path == self.root || !is_under(path, &self.root) {
+            return Vec::new();
+        }
+        let inside = path[self.root.len()..].match_indices('/');
+        let dirs = inside.map(|(at, _)| path[..self.root.len() + at].to_string());
+        let dirs: Vec<String> = dirs.collect();
+        let reads = dirs.iter().flat_map(|dir| self.expand(dir)).collect();
+        self.set_cursor(path);
+        reads
+    }
+
+    /// Dossier où tombe ce qui est déposé sur la ligne `row` : celui de la ligne, ou celui qui la
+    /// contient ; la racine sous la dernière ligne.
+    pub fn drop_dir(&self, row: usize) -> &str {
+        let Some(line) = self.rows.get(row) else {
+            return &self.root;
+        };
+        match line.entry() {
+            Some(entry) if entry.is_dir => &entry.path,
+            Some(entry) => parent(&entry.path),
+            // Attente ou saisie : le dossier déplié juste au-dessus.
+            None => self.rows[..row]
+                .iter()
+                .rev()
+                .find(|above| above.depth() < line.depth())
+                .and_then(Row::entry)
+                .map_or(&self.root, |entry| &entry.path),
+        }
     }
 
     pub fn toggle(&mut self, dir: &str) -> Reads {
@@ -647,6 +710,62 @@ mod tests {
         tree.collapse("/p/src");
         assert_eq!(tree.cursor(), Some("/p/src"));
         assert_eq!(tree.edit(), None);
+    }
+
+    #[test]
+    fn everything_collapses_at_once() {
+        let mut tree = sample();
+        tree.expand("/p/src/ui");
+        tree.receive("/p/src/ui", listing("/p/src/ui", &["mod.rs"]));
+        tree.set_cursor("/p/src/ui/mod.rs");
+        tree.start_rename("/p/src/ui/mod.rs");
+        tree.collapse_all();
+        assert_eq!(shown(&tree), ["src", "a.txt"]);
+        assert_eq!((tree.cursor(), tree.edit()), (Some("/p/src"), None));
+        // Rien ne se rouvre tout seul dessous.
+        assert_eq!(tree.expand("/p/src"), ["/p/src"]);
+        let reads = tree.receive("/p/src", listing("/p/src", &["ui/", "main.rs"]));
+        assert!(reads.is_empty());
+        tree.set_cursor("/p/a.txt");
+        tree.collapse_all();
+        assert_eq!(tree.cursor(), Some("/p/a.txt"));
+    }
+
+    #[test]
+    fn revealing_opens_the_way_to_a_file() {
+        let (mut tree, _) = Tree::new("/p".into());
+        tree.receive("/p", listing("/p", &["src/", "a.txt"]));
+        assert_eq!(tree.reveal("/p/src/ui/mod.rs"), ["/p/src", "/p/src/ui"]);
+        // Dans le désordre : le sous-dossier est lu avant son parent.
+        tree.receive("/p/src/ui", listing("/p/src/ui", &["mod.rs"]));
+        tree.receive("/p/src", listing("/p/src", &["ui/", "main.rs"]));
+        assert_eq!(tree.position("/p/src/ui/mod.rs"), Some(2));
+        assert_eq!(tree.cursor(), Some("/p/src/ui/mod.rs"));
+        // Déplié sous un dossier replié : sa relecture suit celle du parent.
+        tree.collapse("/p/src");
+        assert_eq!(tree.reveal("/p/src/ui/mod.rs"), ["/p/src"]);
+        assert_eq!(
+            tree.receive("/p/src", listing("/p/src", &["ui/", "main.rs"])),
+            ["/p/src/ui"]
+        );
+        assert!(tree.reveal("/ailleurs/x").is_empty());
+        assert_eq!(tree.cursor(), Some("/p/src/ui/mod.rs"));
+    }
+
+    #[test]
+    fn a_drop_lands_in_the_folder_under_the_pointer() {
+        let mut tree = sample();
+        tree.expand("/p/src/ui");
+        assert_eq!(shown(&tree), ["src", " ui", "  …", " main.rs", "a.txt"]);
+        let dirs: Vec<&str> = (0..6).map(|row| tree.drop_dir(row)).collect();
+        assert_eq!(
+            dirs,
+            ["/p/src", "/p/src/ui", "/p/src/ui", "/p/src", "/p", "/p"]
+        );
+        assert!(can_move("/p/a.txt", "/p/src"));
+        assert!(!can_move("/p/a.txt", "/p"));
+        assert!(!can_move("/p/src", "/p/src/ui"));
+        assert!(can_move("/p/src", "/p/src2"));
     }
 
     #[test]

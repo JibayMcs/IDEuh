@@ -15,9 +15,10 @@ use ideuh_core::orchestrator::{GraphStatus, GraphSummary};
 use ideuh_core::settings::ReviewMode;
 use ideuh_core::tasks::TaskInfo;
 
-use super::state::{Badge, Lists, cost, counts};
+use super::state::{Action, Badge, Detail, cost, counts};
 use super::{Section, TasksView};
-use crate::ui::graph::{tab_icon, tone_color};
+use crate::ui::commands::Orchestrate;
+use crate::ui::graph::{Tone, tab_icon, tone_color, translate_wait};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::run;
@@ -44,6 +45,15 @@ impl TasksView {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_form(window, cx))),
             )
             .child(
+                Button::new("orchestrer")
+                    .small()
+                    .icon(IconName::Sparkles)
+                    .label(t("orchestrator.open"))
+                    .disabled(self.project(cx).is_none())
+                    .loading(self.center.read(cx).planner().read(cx).busy())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Orchestrate), cx)),
+            )
+            .child(
                 Button::new("graphe-vide")
                     .small()
                     .ghost()
@@ -53,6 +63,7 @@ impl TasksView {
                     .disabled(locked)
                     .on_click(cx.listener(|this, _, window, cx| this.new_graph(window, cx))),
             )
+            .child(self.gates_button(cx))
     }
 
     /// Titre d'une section repliable, et ce qu'il faut savoir quand elle est repliée.
@@ -164,6 +175,8 @@ impl TasksView {
                             .icon(IconName::GitMerge)
                             .label(t("tasks.run.review"))
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                // La fusion porte sur le projet, pas sur la tâche suivie.
+                                this.git.update(cx, |git, cx| git.focus_task(None, cx));
                                 run::review(&this.workspace, repo.clone(), window, cx);
                             })),
                     ),
@@ -243,7 +256,7 @@ impl TasksView {
                             div()
                                 .h_full()
                                 .w(gpui::relative(done.min(1.)))
-                                .bg(tone_color(crate::ui::graph::Tone::Ok, cx)),
+                                .bg(tone_color(Tone::Ok, cx)),
                         ),
                     ),
             )
@@ -253,7 +266,7 @@ impl TasksView {
     }
 
     /// La relecture est proposée ; le seul réglage lu, une fois pour toute la liste.
-    fn review_offered(&self, cx: &Context<Self>) -> bool {
+    pub(super) fn review_offered(&self, cx: &Context<Self>) -> bool {
         let core = self.workspace.read(cx).core();
         core.settings.get().tasks.review != ReviewMode::Off
     }
@@ -265,21 +278,13 @@ impl TasksView {
         review: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let busy = self.busy.contains(&task.id);
-        let badges = self.lists.badges(task).into_iter().map(|(badge, tone)| {
-            let text = match badge {
-                Badge::Gate(gate) => gate.into(),
-                Badge::Key(key) => t(key),
-                Badge::Points(count) => {
-                    t_with("tasks.review.points", &[("count", &count.to_string())])
-                }
-            };
+        let badges = self.badges(task, cx);
+        let reason = self.lists.reason(task).map(|(text, tone)| {
+            let text = translate_wait(&text.to_string().into());
             div()
-                .flex_none()
-                .max_w_32()
-                .truncate()
                 .text_xs()
+                .line_clamp(3)
                 .text_color(tone_color(tone, cx))
                 .child(text)
         });
@@ -295,34 +300,60 @@ impl TasksView {
             facts.push(t_count("tasks.card.uncommitted", count, &[]).to_string());
         }
         let hint = SharedString::from(task.prompt.clone());
-        let hover = theme.muted;
+        let hover = cx.theme().muted;
+        let git = self.git.read(cx);
+        let followed = git.focused().is_some_and(|tree| tree.task == task.id);
+        let target = git.repos().iter().find(|repo| repo.id == task.repo);
+        let target = target.and_then(|repo| repo.branch.clone());
+        let unfold = match self.is_detailed(&task.id, Detail::Files) {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
         let group = SharedString::from(format!("tache-{}", task.id));
-        let (id, session) = (task.id.clone(), task.id.clone());
+        let (id, session, files) = (task.id.clone(), task.id.clone(), task.id.clone());
         let menu = TaskMenu {
             view: cx.weak_entity(),
             id: task.id.clone(),
             branch: task.branch.clone(),
             prompt: task.prompt.clone(),
+            cwd: task.cwd.clone(),
+            target: target.unwrap_or_else(|| "HEAD".into()),
             locked: self.read_only(cx) || busy,
-            free: task.exists && !Lists::is_busy(task),
-            review,
-            enqueue: self.lists.can_enqueue(task),
-            dequeue: self.lists.can_dequeue(task),
+            exists: task.exists,
+            followed,
+            allowed: Action::ALL
+                .into_iter()
+                .filter(|action| self.lists.allows(task, *action))
+                .filter(|action| review || *action != Action::Review)
+                .collect(),
         };
-        h_flex()
+        let details = self.details(task, cx);
+        let row = h_flex()
             .id(group.clone())
             .group(group.clone())
             .gap_2()
             .px_2()
             .py_1()
             .when(nested, |row| row.pl_10())
+            .when(followed, |row| row.bg(cx.theme().accent))
             .hover(move |row| row.bg(hover))
+            .child(
+                Button::new(SharedString::from(format!("fichiers-{id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(unfold)
+                    .tooltip(t("tasks.card.filesTitle"))
+                    .disabled(!task.exists)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_detail(&files, Detail::Files, cx);
+                    })),
+            )
             .child(if busy {
                 Spinner::new().xsmall().into_any_element()
             } else {
                 Icon::new(IconName::GitBranch)
                     .xsmall()
-                    .text_color(theme.muted_foreground)
+                    .text_color(cx.theme().muted_foreground)
                     .into_any_element()
             })
             .child(
@@ -345,9 +376,10 @@ impl TasksView {
                         div()
                             .text_xs()
                             .truncate()
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.theme().muted_foreground)
                             .child(facts.join(" · ")),
-                    ),
+                    )
+                    .children(reason),
             )
             .child(
                 Button::new(SharedString::from(format!("session-{id}")))
@@ -363,8 +395,62 @@ impl TasksView {
             .when(!hint.is_empty(), |row| {
                 row.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             })
-            .context_menu(move |popup, _, _| menu.build(popup))
-            .into_any_element()
+            .context_menu(move |popup, _, _| menu.build(popup));
+        v_flex().child(row).children(details).into_any_element()
+    }
+
+    /// Pastilles d'une tâche ; celles d'une vérification ou d'une relecture ouvrent son détail.
+    fn badges(&self, task: &TaskInfo, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let badge = |(rank, (badge, tone)): (usize, (Badge, Tone))| {
+            let detail = badge.detail();
+            let hint = match (&badge, detail, tone) {
+                (Badge::Key("tasks.verify.human"), ..) => Some("tasks.verify.needsHumanTitle"),
+                (_, Some(Detail::Checks), Tone::Run) => Some("tasks.verify.runningTitle"),
+                (_, Some(Detail::Checks), Tone::Idle) => Some("tasks.verify.staleTitle"),
+                (_, Some(Detail::Checks), _) => Some("tasks.verify.detailsTitle"),
+                (_, Some(Detail::Review), Tone::Idle) => Some("tasks.review.staleTitle"),
+                (_, Some(Detail::Review), _) => Some("tasks.review.detailsTitle"),
+                _ => None,
+            };
+            let text = match badge {
+                // Vérification annoncée, pas encore commencée.
+                Badge::Gate(gate) if gate == "…" => t("tasks.verify.waiting"),
+                // En échec, avec les réparations déjà tentées.
+                Badge::Gate(gates) if tone != Tone::Run && task.attempts > 0 => {
+                    let max = self.workspace.read(cx).core().settings.get();
+                    let max = max.tasks.max_attempts;
+                    format!("{gates} ({}/{max})", task.attempts).into()
+                }
+                Badge::Gate(gate) => gate.into(),
+                Badge::Key(key) => t(key),
+                Badge::Points(count) => {
+                    t_with("tasks.review.points", &[("count", &count.to_string())])
+                }
+            };
+            let id = task.id.clone();
+            div()
+                .id(SharedString::from(format!("pastille-{id}-{rank}")))
+                .flex_none()
+                .max_w_32()
+                .truncate()
+                .text_xs()
+                .text_color(tone_color(tone, cx))
+                .child(text)
+                .when_some(hint, |badge, hint| {
+                    badge.tooltip(move |window, cx| Tooltip::new(t(hint)).build(window, cx))
+                })
+                .when_some(detail, |badge, detail| {
+                    badge
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_detail(&id, detail, cx);
+                        }))
+                })
+                .into_any_element()
+        };
+        let badges = self.lists.badges(task).into_iter().enumerate();
+        badges.map(badge).collect()
     }
 
     fn graphs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -471,13 +557,16 @@ struct TaskMenu {
     id: String,
     branch: String,
     prompt: String,
+    cwd: String,
+    /// Branche où fusionner directement.
+    target: String,
     /// Lecture seule, ou action déjà en cours.
     locked: bool,
-    /// Le worktree existe et aucun graphe n'y travaille.
-    free: bool,
-    review: bool,
-    enqueue: bool,
-    dequeue: bool,
+    /// Le worktree existe.
+    exists: bool,
+    /// Les vues Git portent déjà sur elle.
+    followed: bool,
+    allowed: Vec<Action>,
 }
 
 impl TaskMenu {
@@ -495,31 +584,41 @@ impl TaskMenu {
                 let _ = view.update(cx, |this, cx| this.copy(text.clone(), cx));
             })
         };
-        let off = self.locked || !self.free;
-        let queue = if self.dequeue {
-            item("tasks.actions.dequeue", |this, id, window, cx| {
-                this.queue(id, false, window, cx);
-            })
-            .disabled(self.locked)
-        } else {
-            item("tasks.actions.enqueue", |this, id, window, cx| {
-                this.queue(id, true, window, cx);
-            })
-            .disabled(self.locked || !self.enqueue)
+        let act = |action: Action| {
+            let (view, id) = (self.view.clone(), self.id.clone());
+            let label = t_with(action.label(), &[("branch", &self.target)]);
+            PopupMenuItem::new(label)
+                .disabled(self.locked || !self.allowed.contains(&action))
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.act(&id, action, window, cx));
+                })
         };
-        menu.item(item("tasks.actions.session", TasksView::open_session).disabled(!self.free))
+        // Suites qui n'ont de sens qu'après un échec, un conflit ou des points relevés.
+        let next = |menu: PopupMenu, action: Action| match self.allowed.contains(&action) {
+            true => menu.item(act(action)),
+            false => menu,
+        };
+        let menu = menu
+            .item(item("tasks.actions.session", TasksView::open_session).disabled(!self.exists))
+            .item(item("tasks.actions.terminal", TasksView::open_terminal).disabled(!self.exists))
+            .item(
+                item("tasks.focus.follow", TasksView::follow)
+                    .disabled(!self.exists || self.followed),
+            )
             .separator()
-            .item(item("tasks.actions.verify", TasksView::verify).disabled(off))
-            .item(
-                item("tasks.actions.review", TasksView::review_task).disabled(off || !self.review),
-            )
-            .item(queue)
-            .item(
-                item("tasks.actions.merge", TasksView::merge_task)
-                    .disabled(self.locked || !self.enqueue),
-            )
+            .item(act(Action::Verify));
+        let menu = next(next(menu, Action::Repair), Action::Retry).item(act(Action::Review));
+        let menu = next(menu, Action::SendReview)
+            .item(item("tasks.gates.edit", |this, _, window, cx| {
+                this.edit_gates(window, cx);
+            }))
+            .separator()
+            .item(act(Action::Enqueue));
+        next(next(menu, Action::Dequeue), Action::AskIntegration)
+            .item(act(Action::Merge))
             .separator()
             .item(copy("tasks.actions.copyBranch", &self.branch))
+            .item(copy("common.actions.copyPath", &self.cwd))
             .item(copy("tasks.actions.copyPrompt", &self.prompt).disabled(self.prompt.is_empty()))
             .separator()
             .item(

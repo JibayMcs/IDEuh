@@ -11,6 +11,7 @@ mod render;
 #[cfg(all(test, unix))]
 pub(super) mod tests;
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -97,6 +98,9 @@ pub struct ConflictsPage {
     shown: Option<Shown>,
     /// Fichier à marquer résolu une fois enregistré.
     resolving: Option<PathBuf>,
+    /// Fichiers en conflit de chaque dossier montré jusqu'ici, à sa dernière lecture : une
+    /// résolution commencée dans l'un compte encore quand un autre est affiché.
+    conflicted: HashMap<String, Vec<PathBuf>>,
     revision: u64,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
@@ -122,10 +126,12 @@ impl ConflictsPage {
             editor,
             shown: None,
             resolving: None,
+            conflicted: HashMap::new(),
             revision,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
+        this.note_conflicts(cx);
         match path {
             Some(path) => this.select(path, window, cx),
             None => this.select_next(window, cx),
@@ -133,11 +139,21 @@ impl ConflictsPage {
         this
     }
 
-    /// Une résolution est commencée et pas encore marquée : fermer la page la laisserait en plan.
+    /// Une résolution est commencée et pas encore marquée, dans le dossier affiché ou un autre :
+    /// fermer la page la laisserait en plan.
     pub fn in_progress(&self, cx: &App) -> bool {
         let editor = self.editor.read(cx);
-        let mut conflicted = self.git.read(cx).conflicted();
-        self.resolving.is_some() || conflicted.any(|c| editor.is_dirty(Path::new(&c.path)))
+        let mut conflicted = self.conflicted.values().flatten();
+        self.resolving.is_some() || conflicted.any(|path| editor.is_dirty(path))
+    }
+
+    /// Retient les conflits du dossier affiché, une fois lu.
+    fn note_conflicts(&mut self, cx: &App) {
+        let git = self.git.read(cx);
+        if let Some(dir) = git.dir().filter(|_| git.is_read()) {
+            let paths = git.conflicted().map(|c| PathBuf::from(&c.path)).collect();
+            self.conflicted.insert(dir.to_string(), paths);
+        }
     }
 
     fn is_conflicted(&self, path: &str, cx: &App) -> bool {
@@ -239,6 +255,7 @@ impl ConflictsPage {
             return;
         }
         self.revision = revision;
+        self.note_conflicts(cx);
         let conflicted = match &self.shown {
             Some(shown) => self.is_conflicted(&shown.path, cx),
             None => false,
@@ -277,8 +294,10 @@ impl ConflictsPage {
             EditorEvent::Saved { path } if self.resolving.as_ref() == Some(path) => {
                 self.resolving = None;
                 let path = shown.path.clone();
-                self.git
-                    .update(cx, |git, cx| git.mark_resolved(path, window, cx));
+                if self.is_here(&path, window, cx) {
+                    self.git
+                        .update(cx, |git, cx| git.mark_resolved(path, window, cx));
+                }
             }
             _ => {}
         }
@@ -380,10 +399,23 @@ impl ConflictsPage {
             .update(cx, |editor, cx| editor.save_path(path, window, cx));
     }
 
+    /// Le fichier est du dossier affiché, sur lequel portent les commandes ; sinon, c'est dit.
+    fn is_here(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let git = self.git.read(cx);
+        let repo = git.repo_of(Path::new(path)).map(|repo| repo.dir.as_str());
+        let here = repo.is_some() && repo == git.dir();
+        if !here {
+            let note = Notification::warning(t("native.git.folderChanged"));
+            window.push_notification(note, cx);
+        }
+        here
+    }
+
     fn take_all(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         // Versions pas encore lues : on ne sait pas si ce côté supprime le fichier.
         if let Some(shown) = &self.shown
             && let Some(sides) = &shown.sides
+            && self.is_here(&shown.path, window, cx)
         {
             // Un côté absent n'a pas de version du fichier : il le supprime.
             let deleted = match side {

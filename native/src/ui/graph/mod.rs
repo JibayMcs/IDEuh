@@ -6,17 +6,28 @@
 //! sont dans [`tabs`].
 
 mod canvas;
+mod export;
 mod header;
+mod links;
+mod look;
 mod media;
+mod models;
+mod node_work;
 pub mod pages;
 mod paint;
+mod panel;
+mod revision;
+mod scene;
 pub mod state;
 #[cfg(test)]
 pub(super) mod state_tests;
+mod stats;
 mod sync;
 pub mod tabs;
+mod view;
 #[cfg(test)]
 mod view_tests;
+mod waiting;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,14 +50,22 @@ use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState, read
 use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
-use self::paint::CardText;
+pub(super) use self::models::model_menu;
+pub(super) use self::node_work::find_task;
 pub use self::paint::{Tone, kind_icon, tone, tone_color};
+use self::panel::{Detached, PanelState};
+use self::revision::Revision;
+use self::scene::{CardText, Wraps};
 use self::state::{Board, Change, Refusal};
+use self::stats::Stats;
 use self::sync::Sync;
 pub(super) use self::sync::flatten;
+pub(super) use self::waiting::translate_wait;
 use super::i18n::{t, t_with};
+use super::media::lightbox::{self, Lightbox};
 use super::node::form::to_lines;
-use super::node::{NodeData, NodePanel};
+use super::node::{Draft, NodeData, NodePanel, Place};
+use super::orchestrate::planner::Planner;
 use crate::app::{Status, Workspace};
 
 pub struct GraphView {
@@ -60,6 +79,12 @@ pub struct GraphView {
     /// Dernière activité annoncée par l'agent de chaque nœud.
     activity: HashMap<String, SharedString>,
     thumbs: media::Thumbs,
+    /// Textes répartis en lignes sur les cartes agrandies.
+    wraps: Wraps,
+    /// Visionneuse des médias d'un nœud, par-dessus toute la fenêtre.
+    lightbox: Option<Entity<Lightbox>>,
+    /// Relecture des journaux en cours, à la recherche de médias.
+    scanning: bool,
     sync: Sync,
     title: Entity<InputState>,
     objective: Entity<TextareaState>,
@@ -83,14 +108,34 @@ pub struct GraphView {
     focus: FocusHandle,
     /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
     panel: Option<Entity<NodePanel>>,
+    /// Fenêtre à part où ce panneau s'est ouvert.
+    detached: Option<Detached>,
+    /// Saisie d'un panneau qui change de fenêtre, jusqu'à ce que le suivant la reprenne.
+    moving: Option<Draft>,
+    /// Nœuds dont une action est en route, une fois par action.
+    working: Vec<String>,
+    /// Place du panneau flottant pendant qu'on le redimensionne : elle ne bouge plus.
+    resizing: Option<Bounds<Pixels>>,
+    /// Vue du graphe à enregistrer.
+    views: look::Views,
+    /// Lien de fichiers sous le pointeur, expliqué.
+    hint: Option<SharedString>,
+    exporting: bool,
     /// Sessions reprises en main, par nœud : « Rendre la main » les ferme.
     taken: HashMap<String, String>,
-    _subscriptions: [Subscription; 6],
+    planner: Entity<Planner>,
+    /// Replanification et enregistrement comme modèle.
+    revision: Revision,
+    stats: Stats,
+    /// Passer en édition dès que le graphe est lu.
+    edit_wanted: bool,
+    _subscriptions: [Subscription; 9],
 }
 
 impl GraphView {
     pub fn new(
         workspace: Entity<Workspace>,
+        planner: Entity<Planner>,
         id: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -124,7 +169,16 @@ impl GraphView {
                     this.commit_names(cx);
                 }
             }),
-            cx.on_release(|this, cx| this.thumbs.clear(cx)),
+            cx.on_release(|this, cx| {
+                this.thumbs.clear(cx);
+                this.save_view_now(cx);
+            }),
+            cx.on_app_quit(|this, cx| {
+                this.save_view_now(cx);
+                std::future::ready(())
+            }),
+            cx.observe(&planner, |this, _, cx| this.follow_lock(cx)),
+            cx.subscribe_in(&planner, window, Self::replanned),
         ];
         let assistants = assistants::list(workspace.read(cx).core());
         let mut this = Self {
@@ -135,6 +189,9 @@ impl GraphView {
             texts: HashMap::new(),
             activity: HashMap::new(),
             thumbs: media::Thumbs::default(),
+            wraps: Wraps::default(),
+            lightbox: None,
+            scanning: false,
             sync: Sync::default(),
             title,
             objective,
@@ -150,7 +207,18 @@ impl GraphView {
             hovered: None,
             focus: cx.focus_handle(),
             panel: None,
+            detached: None,
+            moving: None,
+            working: Vec::new(),
+            resizing: None,
+            views: look::Views::default(),
+            hint: None,
+            exporting: false,
             taken: HashMap::new(),
+            planner,
+            revision: Revision::new(window, cx),
+            stats: Stats::default(),
+            edit_wanted: false,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -226,22 +294,33 @@ impl GraphView {
         }
     }
 
-    /// Une autre instance pilote le projet, ou l'a rendu.
-    fn follow_lease(&mut self, cx: &mut Context<Self>) {
-        let read_only = self.workspace.read(cx).driven_elsewhere().is_some();
+    /// Rien ne se modifie : une autre instance pilote le projet, ou le Planner revoit ce graphe (ses
+    /// nœuds vont être remplacés).
+    fn locked(&self, cx: &App) -> bool {
+        self.workspace.read(cx).driven_elsewhere().is_some()
+            || self.planner.read(cx).replanning(self.id)
+    }
+
+    fn follow_lock(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.locked(cx);
         if let Some(board) = &mut self.board
             && board.read_only() != read_only
         {
             board.set_read_only(read_only);
-            cx.notify();
+            self.names_stale = true;
         }
+        cx.notify();
+    }
+
+    /// Une autre instance pilote le projet, ou l'a rendu.
+    fn follow_lease(&mut self, cx: &mut Context<Self>) {
+        self.follow_lock(cx);
         // Projet ouvert après cette vue.
         if self.board.is_none() && self.error.is_none() {
             self.reload(cx);
         }
     }
 
-    #[cfg(all(test, unix))]
     pub(in crate::ui) fn select(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         if let Some(board) = &mut self.board {
             board.select(ids);
@@ -270,17 +349,23 @@ impl GraphView {
     pub(in crate::ui) fn node_data(&self, id: &str) -> Option<NodeData> {
         let board = self.board.as_ref()?;
         let graph = board.graph();
-        let node = board.node(id)?.clone();
+        let mut node = board.node(id)?.clone();
+        node.message = node
+            .message
+            .map(|message| translate_wait(&message.into()).to_string());
         Some(NodeData {
             applied: board.known(id),
+            busy: self.working(id),
             editable: board.editing() && board.node_editable(id),
             status: graph.status,
             config: graph.config.clone(),
             dismissed: graph.dismissed.clone(),
             read_only: board.read_only(),
             run_open: board.open_landings().any(|l| l.repo == node.repo),
-            activity: self.activity.get(id).cloned(),
+            activity: self.activity.get(id).map(translate_wait),
             taken: self.taken.get(id).cloned(),
+            media: board.media(id).len(),
+            fresh_media: board.media(id).iter().filter(|item| !item.seen).count(),
             node,
         })
     }
@@ -312,25 +397,46 @@ impl GraphView {
         if board.gesture().is_some() {
             return;
         }
+        // La fenêtre à part suit elle-même la sélection.
+        if self.detached.is_some() {
+            self.panel = None;
+            return;
+        }
         let selected = board.selected_nodes();
         let wanted = match &selected[..] {
             [id] => board.node(id).map(|node| (id.clone(), node.kind)),
             _ => None,
         };
         let shown = self.panel.as_ref().map(|panel| panel.read(cx).node_id());
-        if shown == wanted.as_ref().map(|(id, _)| id.as_str()) {
-            return;
+        if shown != wanted.as_ref().map(|(id, _)| id.as_str()) {
+            let view = cx.entity();
+            self.panel = wanted.map(|(id, kind)| {
+                let (workspace, graph) = (self.workspace.clone(), self.id);
+                let draft = self.take_draft(&id);
+                cx.new(|cx| {
+                    let mut panel = NodePanel::new(workspace, &view, graph, id, kind, window, cx);
+                    if let Some(draft) = draft {
+                        panel.restore(draft, window, cx);
+                    }
+                    panel
+                })
+            });
         }
-        let (workspace, graph, view) = (self.workspace.clone(), self.id, cx.entity());
-        self.panel = wanted.map(|(id, kind)| {
-            cx.new(|cx| NodePanel::new(workspace, &view, graph, id, kind, window, cx))
-        });
+        let place = if PanelState::prefs(cx).floating {
+            Place::Floating
+        } else {
+            Place::Docked
+        };
+        if let Some(panel) = &self.panel {
+            panel.update(cx, |panel, cx| panel.set_place(place, cx));
+        }
     }
 
     /// Prépare les textes des cartes après un changement du graphe.
     fn rewrite(&mut self) {
         let Some(board) = &self.board else { return };
         let graph = board.graph();
+        self.wraps.clear();
         self.texts = graph
             .nodes
             .iter()
@@ -341,6 +447,7 @@ impl GraphView {
             let text = CardText {
                 state,
                 title,
+                long: detail.clone(),
                 detail,
                 ..Default::default()
             };
@@ -373,7 +480,9 @@ impl GraphView {
             _ => String::new(),
         };
         let text = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
-        let detail = text(&node.message)
+        let message = text(&node.message);
+        let detail = message
+            .map(|message| translate_wait(&message.into()).to_string())
             .or_else(|| text(&node.command))
             .unwrap_or_else(|| node.goal.clone());
         let mut foot = format!(
@@ -390,6 +499,7 @@ impl GraphView {
             model: one_line(&model),
             title: one_line(&node.title),
             detail: one_line(&detail),
+            long: excerpt(&detail, 2000),
             foot: one_line(&foot),
         }
     }
@@ -442,6 +552,15 @@ impl GraphView {
         cx.notify();
     }
 
+    /// Graphe tout juste créé : il s'ouvre en édition.
+    pub fn edit_once_read(&mut self, cx: &mut Context<Self>) {
+        if self.board.is_some() {
+            self.set_editing(true, cx);
+        } else {
+            self.edit_wanted = true;
+        }
+    }
+
     /// « Appliquer » : enregistre d'un coup les modifications d'un graphe en cours.
     pub fn apply_edits(&mut self, cx: &mut Context<Self>) {
         // Graphe terminé entre-temps : le cœur refuserait.
@@ -469,6 +588,7 @@ impl GraphView {
         self.commit_names(cx);
         self.commit_read_only(cx);
         self.save(cx);
+        self.save_view_now(cx);
         // Une écriture en cours garde la vue, et reprend le reste à sa fin.
         self.sync.writing() || !self.sync.unsaved()
     }
@@ -614,7 +734,11 @@ impl GraphView {
 /// Une ligne, sans retour ni blancs répétés.
 fn one_line(text: &str) -> SharedString {
     // Seul le début se voit sur une carte.
-    let start: String = text.chars().take(400).collect();
+    excerpt(text, 400)
+}
+
+fn excerpt(text: &str, length: usize) -> SharedString {
+    let start: String = text.chars().take(length).collect();
     start
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -680,13 +804,31 @@ impl Render for GraphView {
                 });
         }
         self.follow_selection(window, cx);
-        body.children(self.header(cx)).child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .child(div().flex_1().min_w_0().child(self.canvas(cx)))
-                .when_some(self.panel.clone(), |row, panel| row.child(panel)),
-        )
+        self.follow_stats(cx);
+        self.follow_view(cx);
+        let docked = self.panel.clone();
+        let docked = docked.filter(|_| !PanelState::prefs(cx).floating);
+        body.children(self.header(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.canvas(cx))
+                            .children(self.legend(cx))
+                            .children(self.floating(cx)),
+                    )
+                    .when_some(docked, |row, panel| row.child(panel)),
+            )
+            .children(
+                self.lightbox
+                    .clone()
+                    .map(|view| lightbox::overlay(view, window)),
+            )
     }
 }

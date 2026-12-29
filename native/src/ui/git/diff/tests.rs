@@ -11,6 +11,7 @@ use super::{DiffPage, Rev, Source, last_line};
 use crate::editor::Layer;
 use crate::ui::git::changes::tests::{Opened, accept, frame, git, lines, open, repository, wait};
 use crate::ui::graph::tabs::CenterTabs;
+use crate::ui::i18n::t;
 
 fn hunk(old_start: u32, old_lines: u32, new_start: u32, new_lines: u32) -> Hunk {
     Hunk {
@@ -251,4 +252,22 @@ fn the_margin_follows_what_is_typed(cx: &mut TestAppContext) {
     // Un fichier absent de HEAD n'a rien à comparer.
     let new = editor.read_with(cx, |e, _| e.marks(&root.join("b.txt"), Layer::Git));
     assert!(new.is_empty());
+}
+
+/// Le début d'une conversation est une version comme une autre, qui reste proposée.
+#[gpui::test]
+fn a_conversation_is_compared_with_the_disk(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", repository);
+    let id = "bbbbbbbb-0000-4000-8000-000000000002";
+    let (dir, path) = (root.slash(), root.join("a.txt").slash());
+    let source = Source::conversation(dir.clone(), dir, id.into(), path.clone());
+    let key = super::page(&opened.git, None, source.clone()).key;
+    assert_eq!(key, format!("review:{id}:{path}"));
+    // Sans transcript : dit, plutôt qu'un diff vide ou le fichier entier.
+    let page = shown(&opened, source.clone(), cx);
+    let note = page.read_with(cx, |p, _| p.content.as_ref().unwrap().note.clone());
+    assert_eq!(note, Some(t("native.git.diff.untouched")));
+    page.update(cx, |p, cx| p.compare(Rev::Head, Rev::Disk, cx));
+    let offered = page.read_with(cx, |p, _| p.conversation.clone());
+    assert_eq!(offered, Some(source.from));
 }

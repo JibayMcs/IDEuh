@@ -14,6 +14,7 @@
     "newFolder": "Nouveau dossier",
     "mention": "Mentionner dans Claude",
     "rename": "Renommer…",
+    "cut": "Couper",
     "copy": "Copier",
     "paste": "Coller",
     "copyImage": "Copier l'image",
@@ -29,6 +30,8 @@
   "pasted_other": "{count} éléments collés",
   "copiedFiles_one": "{count} élément copié",
   "copiedFiles_other": "{count} éléments copiés",
+  "cutFiles_one": "{count} élément coupé",
+  "cutFiles_other": "{count} éléments coupés",
   "imageCopied": "Image copiée",
   "ignored": "« {pattern} » ajouté à {file}",
   "ignoredTracked": "« {pattern} » ajouté à {file}, mais il est déjà suivi par Git : retirez-le de l'index (git rm --cached) pour qu'il soit vraiment ignoré"

@@ -10,6 +10,7 @@ pub mod branches;
 pub mod changes;
 pub mod conflicts;
 pub mod diff;
+pub mod focus;
 pub mod history;
 mod ops;
 pub mod rebase;
@@ -37,6 +38,7 @@ use ideuh_core::platform::Slash;
 use ideuh_core::repos::{self, RepoRef};
 use smol::lock::Mutex;
 
+use self::focus::TaskTree;
 use super::graph::flatten;
 use super::i18n::{lang, t, t_count};
 use crate::app::{Status, Workspace};
@@ -60,9 +62,14 @@ const FETCH_CHECK: Duration = Duration::from_secs(60);
 const NAMED: usize = 8;
 
 /// File tenue pour plusieurs opérations de suite (commit puis push) : aucune autre ne passe entre
-/// elles. Libérée quand elle est abandonnée et que la dernière est finie.
+/// elles, et toutes portent sur le même dossier, même si les vues en montrent un autre entre-temps.
+/// Libérée quand elle est abandonnée et que la dernière est finie.
 #[derive(Clone)]
-pub struct Held(#[expect(dead_code, reason = "libère la file")] Arc<Running>);
+pub struct Held {
+    #[expect(dead_code, reason = "libère la file")]
+    running: Arc<Running>,
+    dir: Option<String>,
+}
 
 /// Dernière récupération, et son échec éventuel (automatique seulement).
 #[derive(Debug, Clone)]
@@ -76,9 +83,15 @@ pub struct GitProject {
     repos: Vec<RepoRef>,
     /// Dépôt affiché ; `None` avant la première lecture, ou sans dépôt.
     active: Option<String>,
-    /// Dossier du dépôt dont `status` est l'état.
+    /// Worktrees des tâches du projet, et tâche suivie : son worktree est affiché à la place du
+    /// dépôt.
+    trees: Vec<TaskTree>,
+    focus: Option<String>,
+    /// Dossier du dépôt (ou du worktree suivi) dont `status` est l'état.
     dir: Option<String>,
     status: GitStatus,
+    /// Dossier quitté en dernier, et son état : une opération qui s'y termine en a encore besoin.
+    left: Option<(String, GitStatus)>,
     error: Option<SharedString>,
     /// Change à chaque lecture : une vue y voit qu'elle doit relire ce qu'elle montre.
     revision: u64,
@@ -86,6 +99,8 @@ pub struct GitProject {
     queue: GitQueue,
     /// Opération menée par celui qui tient la file, si ce n'est plus celle qui l'a prise.
     step: Option<GitOp>,
+    /// Opérations dont l'état d'après n'est pas encore relu.
+    settling: usize,
     /// Pris par ce qui parle au dépôt distant : la récupération en arrière-plan n'occupe pas la
     /// file, mais deux commandes ne mettent pas à jour les mêmes branches distantes ensemble.
     remote: Arc<Mutex<()>>,
@@ -107,6 +122,8 @@ struct Snapshot {
     repos: Vec<RepoRef>,
     active: Option<String>,
     dir: Option<String>,
+    /// Le worktree demandé n'existe plus : c'est le dépôt qui a été lu.
+    lost: bool,
     status: Result<GitStatus>,
 }
 
@@ -119,21 +136,27 @@ fn choose<'a>(repos: &'a [RepoRef], wanted: Option<&str>) -> Option<&'a RepoRef>
         .or_else(|| repos.first())
 }
 
-/// Dépôts du projet et état de celui à afficher. Bloquant.
-fn read(core: &Core, root: &str, wanted: Option<String>) -> Snapshot {
+/// Dépôts du projet et état de celui à afficher, ou du worktree `tree`. Bloquant.
+fn read(core: &Core, root: &str, wanted: Option<String>, tree: Option<String>) -> Snapshot {
     let repos = repos::discover(Path::new(root));
     // Un choix enregistré illisible ne prive pas du panneau : dépôt par défaut.
     let wanted = wanted.or_else(|| local_store::active_repo(core, root).ok().flatten());
     let chosen = choose(&repos, wanted.as_deref()).cloned();
-    let status = match &chosen {
-        Some(repo) => git::status(Path::new(&repo.dir)),
+    let (active, dir) = chosen.map(|repo| (repo.id, repo.dir)).unzip();
+    let (tree, lost) = match tree {
+        Some(tree) if Path::new(&tree).is_dir() => (Some(tree), false),
+        tree => (None, tree.is_some()),
+    };
+    let dir = tree.or(dir);
+    let status = match &dir {
+        Some(dir) => git::status(Path::new(dir)),
         None => Ok(GitStatus::default()),
     };
-    let (active, dir) = chosen.map(|repo| (repo.id, repo.dir)).unzip();
     Snapshot {
         repos,
         active,
         dir,
+        lost,
         status,
     }
 }
@@ -153,7 +176,9 @@ impl GitProject {
                     event: ProjectEvent::FsChanged(change),
                     ..
                 } = event
-                    && (change.git || !change.paths.is_empty())
+                    && (change.git
+                        || !change.paths.is_empty()
+                        || (change.tasks && this.focus.is_some()))
                 {
                     this.schedule_refresh(cx);
                 }
@@ -171,13 +196,17 @@ impl GitProject {
             workspace,
             repos: Vec::new(),
             active: None,
+            trees: Vec::new(),
+            focus: None,
             dir: None,
             status: GitStatus::default(),
+            left: None,
             error: None,
             revision: 0,
             loaded: false,
             queue: GitQueue::default(),
             step: None,
+            settling: 0,
             remote: Arc::default(),
             reading: None,
             timer: None,
@@ -200,10 +229,12 @@ impl GitProject {
         self.active.as_deref()
     }
 
-    /// Dépôt qui contient ce fichier : le plus profond, si l'un est dans l'autre.
+    /// Dépôt qui contient ce fichier, ou worktree d'une tâche : le plus profond, si l'un est dans
+    /// l'autre.
     pub fn repo_of(&self, path: &Path) -> Option<&RepoRef> {
         let holds = |repo: &&RepoRef| path.starts_with(&repo.dir);
-        let repos = self.repos.iter().filter(holds);
+        let trees = self.trees.iter().map(|tree| &tree.tree);
+        let repos = self.repos.iter().chain(trees).filter(holds);
         repos.max_by_key(|repo| repo.dir.len())
     }
 
@@ -242,6 +273,21 @@ impl GitProject {
         Some(self.step.clone().unwrap_or(taken))
     }
 
+    /// Aucune opération en cours, et l'état d'après la dernière est lu : le dossier affiché peut
+    /// changer sans rien perdre de ce qu'elle a à dire.
+    pub fn is_settled(&self) -> bool {
+        self.busy().is_none() && self.settling == 0
+    }
+
+    /// Dernier état connu de `dir`, s'il est affiché ou vient d'être quitté.
+    pub fn status_in(&self, dir: &str) -> Option<&GitStatus> {
+        if self.dir() == Some(dir) {
+            return Some(&self.status);
+        }
+        let left = self.left.as_ref().filter(|(left, _)| left == dir);
+        left.map(|(_, status)| status)
+    }
+
     pub fn last_fetch(&self) -> Option<&LastFetch> {
         self.last_fetch.as_ref()
     }
@@ -262,29 +308,28 @@ impl GitProject {
         Some((workspace.core().clone(), root))
     }
 
-    /// Affiche un autre dépôt du projet ; le choix est gardé, comme dans la version Tauri. Refusé
-    /// pendant une opération, qui porte sur le dépôt affiché.
+    /// Affiche un dépôt du projet, et ne suit plus de tâche ; le choix est gardé, comme dans la
+    /// version Tauri. Refusé pendant une opération, qui porte sur le dépôt affiché.
     pub fn select(&mut self, repo: &str, cx: &mut Context<Self>) {
-        if self.active.as_deref() == Some(repo) || self.busy().is_some() {
+        if self.active.as_deref() == Some(repo) {
+            self.focus_task(None, cx);
+            return;
+        }
+        if self.busy().is_some() {
             return;
         }
         let Some((core, root)) = self.project(cx) else {
             return;
         };
         self.active = Some(repo.to_string());
-        // L'état affiché était celui de l'autre dépôt, comme celui des lectures en cours.
-        self.dir = None;
-        self.status = GitStatus::default();
-        self.loaded = false;
-        self.applied = self.ticket;
+        self.focus = None;
         let repo = repo.to_string();
         executor::spawn_blocking(move || {
             if let Err(e) = local_store::save_active_repo(&core, &root, &repo) {
                 eprintln!("[ideuh] dépôt choisi non enregistré : {e}");
             }
         });
-        self.read_now(cx).detach();
-        cx.notify();
+        self.look_elsewhere(cx);
     }
 
     fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
@@ -326,7 +371,8 @@ impl GitProject {
         self.ticket += 1;
         let ticket = self.ticket;
         let wanted = self.active.clone();
-        let reading = executor::spawn_blocking(move || read(&core, &root, wanted));
+        let tree = self.focused().map(|focused| focused.tree.dir.clone());
+        let reading = executor::spawn_blocking(move || read(&core, &root, wanted, tree));
         cx.spawn(async move |this, cx| {
             let Ok(snapshot) = reading.await else {
                 return;
@@ -354,6 +400,9 @@ impl GitProject {
                 self.error = Some(error.to_string().into());
             }
         }
+        if read.lost {
+            self.focus = None;
+        }
         self.active = read.active;
         self.dir = read.dir;
         self.loaded = true;
@@ -380,9 +429,20 @@ impl GitProject {
         }
     }
 
-    /// Prend la file pour `op` et ce qui la suivra ([`Self::run_held`]). Occupée, c'est dit dans une
-    /// notification.
+    /// Prend la file pour `op` et ce qui la suivra ([`Self::run_held`]), sur le dossier affiché.
+    /// Occupée, c'est dit dans une notification.
     pub fn hold(&mut self, op: GitOp, window: &mut Window, cx: &mut Context<Self>) -> Option<Held> {
+        self.hold_in(self.dir.clone(), op, window, cx)
+    }
+
+    /// Comme [`Self::hold`], sur le dossier `dir`.
+    pub fn hold_in(
+        &mut self,
+        dir: Option<String>,
+        op: GitOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Held> {
         if let Err(other) = self.busy().map_or(Ok(()), Err) {
             if let Some(text) = Failure::Busy(other).message(lang()) {
                 window.push_notification(Notification::warning(text), cx);
@@ -391,7 +451,10 @@ impl GitProject {
         }
         let running = self.queue.start(op).ok()?;
         self.step = None;
-        Some(Held(Arc::new(running)))
+        Some(Held {
+            running: Arc::new(running),
+            dir,
+        })
     }
 
     fn attempt_held<T: Send + 'static, F>(
@@ -405,7 +468,7 @@ impl GitProject {
     where
         F: Future<Output = Result<T>> + Send + 'static,
     {
-        let (Some((core, _)), Some(dir)) = (self.project(cx), self.dir.clone()) else {
+        let (Some((core, _)), Some(dir)) = (self.project(cx), held.dir.clone()) else {
             return Task::ready(None);
         };
         let distant = matches!(
@@ -414,6 +477,7 @@ impl GitProject {
         );
         let remote = distant.then(|| self.remote.clone());
         self.step = Some(op);
+        self.settling += 1;
         let work = work(core, dir);
         let work = executor::spawn(async move {
             // Tenue jusqu'à la fin de la commande, que la vue existe encore ou non.
@@ -433,6 +497,10 @@ impl GitProject {
                 this.read_now(cx)
             });
             reading.ok()?.await;
+            let _ = this.update(cx, |this, cx| {
+                this.settling -= 1;
+                cx.notify();
+            });
             Some(result)
         })
     }
@@ -489,21 +557,23 @@ impl GitProject {
     ) where
         F: Future<Output = Result<String>> + Send + 'static,
     {
+        let dir = self.dir.clone().unwrap_or_default();
         let running = self.run(op.clone(), work, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let output = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.finished(&op, output.as_deref(), window, cx);
+                this.finished(&op, &dir, output.as_deref(), window, cx);
             });
         })
         .detach();
     }
 
-    /// Dit la réussite d'une opération (`output`, `None` après un échec), et les conflits qu'elle
+    /// Dit la réussite d'une opération sur `dir` (`output`, `None` après un échec), et les conflits qu'elle
     /// laisse.
     fn finished(
         &mut self,
         op: &GitOp,
+        dir: &str,
         output: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -516,9 +586,61 @@ impl GitProject {
                 window.push_notification(Notification::success(text), cx);
             }
         }
-        if let Some(text) = op.conflicts(lang(), self.status.operation.as_deref()) {
+        let status = self.status_in(dir);
+        let operation = status.and_then(|status| status.operation.as_deref());
+        if let Some(text) = op.conflicts(lang(), operation) {
             window.push_notification(Notification::warning(text), cx);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Questions
+    // -----------------------------------------------------------------------
+
+    /// Pose une question sur le dossier affiché, et lance `act` si l'utilisateur accepte. Le dossier
+    /// a pu changer pendant qu'elle était ouverte (tâche terminée, conflits d'un run) : rien n'est
+    /// alors lancé, et c'est dit.
+    pub fn ask(
+        &mut self,
+        question: Question,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(asked) = self.dir.clone() else {
+            return;
+        };
+        // La branche aussi : une fusion ou une réécriture visent ce qui était courant à la question.
+        let branch = git::current_branch(Path::new(&asked));
+        let git = cx.entity();
+        question.ask(window, cx, move |window, cx| {
+            git.update(cx, |git, cx| {
+                if git.is_still_in(&asked, branch.as_deref(), window, cx) {
+                    act(git, window, cx);
+                }
+            });
+        });
+    }
+
+    /// Le dossier affiché est toujours `asked`, et sa branche toujours `branch` (celles de la
+    /// question) ; sinon, une notification le dit et rien ne se lance.
+    fn is_still_in(
+        &self,
+        asked: &str,
+        branch: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let same_folder = self.dir() == Some(asked);
+        let same = same_folder && git::current_branch(Path::new(asked)).as_deref() == branch;
+        if !same {
+            let key = match same_folder {
+                true => "native.git.branchChanged",
+                false => "native.git.folderChanged",
+            };
+            window.push_notification(Notification::warning(t(key)), cx);
+        }
+        same
     }
 
     // -----------------------------------------------------------------------
@@ -527,17 +649,27 @@ impl GitProject {
 
     /// Fichiers du dépôt affiché dont l'éditeur a un texte que Git ne voit pas.
     fn unsaved<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Path> {
+        self.unsaved_in(self.dir().into_iter().collect(), cx)
+    }
+
+    /// Comme [`Self::unsaved`], pour ces dossiers (dépôts ou worktrees de tâches).
+    fn unsaved_in<'a>(&'a self, dirs: Vec<&'a str>, cx: &'a App) -> impl Iterator<Item = &'a Path> {
         let files = self.workspace.read(cx).unsaved().iter();
-        files.map(PathBuf::as_path).filter(|path| {
-            let repo = self.repo_of(path).map(|repo| repo.dir.as_str());
-            repo.is_some() && repo == self.dir()
+        files.map(PathBuf::as_path).filter(move |path| {
+            let repo = self.repo_of(path);
+            repo.is_some_and(|repo| dirs.contains(&repo.dir.as_str()))
         })
     }
 
     /// Avertissement avant une action qui change les fichiers sur le disque ; `None` si l'éditeur
     /// n'a rien à enregistrer.
     pub fn unsaved_warning(&self, cx: &App) -> Option<String> {
-        let files = named(self.unsaved(cx))?;
+        self.unsaved_warning_in(self.dir().into_iter().collect(), cx)
+    }
+
+    /// Comme [`Self::unsaved_warning`], pour ces dossiers.
+    pub fn unsaved_warning_in(&self, dirs: Vec<&str>, cx: &App) -> Option<String> {
+        let files = named(self.unsaved_in(dirs, cx))?;
         Some(format!("{}\n{files}", t("native.git.unsaved.text")))
     }
 
@@ -551,15 +683,12 @@ impl GitProject {
         let Some(text) = self.unsaved_warning(cx) else {
             return act(self, window, cx);
         };
-        let git = cx.entity();
-        Question::new(
+        let question = Question::new(
             t("native.git.unsaved.title"),
             text.into(),
             t("native.git.unsaved.ok"),
-        )
-        .ask(window, cx, move |window, cx| {
-            git.update(cx, |git, cx| act(git, window, cx));
-        });
+        );
+        self.ask(question, window, cx, act);
     }
 
     // -----------------------------------------------------------------------

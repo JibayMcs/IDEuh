@@ -14,17 +14,23 @@ pub mod home;
 pub mod icons;
 pub mod lsp;
 pub mod main_window;
+pub mod markdown;
+pub mod media;
 pub mod node;
+pub mod orchestrate;
 pub mod palette;
 pub mod problems;
 pub mod refactor;
 pub mod run;
 pub mod search;
 pub mod settings;
+pub mod status;
 pub mod symbols;
 pub mod tabs;
 pub mod tasks;
 pub mod terminal;
+pub mod titlebar;
+pub mod web;
 pub mod workspace;
 
 use gpui::{
@@ -54,6 +60,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     .detach();
     commands::init(cx);
     refactor::init(cx);
+    orchestrate::init(cx);
     explorer::init(cx);
     terminal::init(cx);
     git::init(cx);

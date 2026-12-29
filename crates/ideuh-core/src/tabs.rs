@@ -472,6 +472,13 @@ pub fn busy(core: &Core, label: &WorkspaceId) -> Vec<String> {
 /// Icône d'un projet ouvert ou récent (logo du dépôt), en data URL ; `None` sans icône.
 pub fn project_icon(core: &Core, path: &str) -> Option<String> {
     use base64::Engine;
+    let (mime, bytes) = project_icon_data(core, path)?;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{data}"))
+}
+
+/// Comme [`project_icon`] : le type MIME de l'image et ses octets.
+pub fn project_icon_data(core: &Core, path: &str) -> Option<(&'static str, Vec<u8>)> {
     let root = PathBuf::from(path);
     let known = roots(core).contains(&root) || crate::project::recents(core).iter().any(|r| r == path);
     if !known {
@@ -506,11 +513,7 @@ pub fn project_icon(core: &Core, path: &str) -> Option<String> {
             Some("ico") => "image/x-icon",
             _ => "image/png",
         };
-        let bytes = std::fs::read(&file).ok()?;
-        Some(format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ))
+        Some((mime, std::fs::read(&file).ok()?))
     })
 }
 

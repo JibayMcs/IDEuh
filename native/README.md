@@ -33,6 +33,8 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/closing.rs`    | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
 | `src/app/state.rs`      | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/commands/`     | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/layout.rs`     | disposition des panneaux : lecture au démarrage, écriture différée        |
+| `src/app/saver.rs`      | `Saver` : écritures hors du fil principal, la plus récente en dernier     |
 | `src/app/alerts/`       | alerte de quota proche, son des alertes                                   |
 | `src/app/terminals.rs`  | demandes adressées au volet terminal (`TerminalRequest`)                  |
 | `src/app/asks.rs`       | questions du cœur en attente (confirmations MCP)                          |
@@ -42,8 +44,10 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/main_window.rs` | barre des onglets et contenu de l'onglet actif                            |
 | `src/ui/close/`         | boîte de la fermeture refusée                                             |
 | `src/ui/tabs/`          | barre des onglets de projet                                               |
+| `src/ui/titlebar.rs`    | à droite des onglets : bypass, zones, menu Affichage                      |
+| `src/ui/web.rs`         | ouvrir une URL dans le navigateur du système                              |
 | `src/ui/home/`          | accueil : cartes, graphique des poids, confirmation du nettoyage          |
-| `src/ui/workspace/`     | projet d'un onglet et son dock à trois volets                             |
+| `src/ui/workspace/`     | projet d'un onglet, son dock et sa disposition (`arrangement`, `layout`)  |
 | `src/ui/commands.rs`    | actions et routage des raccourcis                                         |
 | `src/ui/palette/`       | palette, recherche de fichier et de symbole, plan du fichier              |
 | `src/ui/search/`        | recherche et remplacement dans les fichiers                               |
@@ -57,7 +61,9 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/debug/`         | débogage : configurations, points d'arrêt, pile, variables, console       |
 | `src/ui/tasks/`         | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
 | `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
+| `src/ui/media/`         | visionneuse d'images, fiche des autres fichiers, visionneuse d'un nœud    |
 | `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
+| `src/ui/orchestrate/`   | boîte « Orchestrer » (Planner, modèles de graphe) ; `planner` : son état  |
 | `src/ui/ask/`           | boîte des questions du cœur                                               |
 | `src/ui/graph/`         | onglets du centre (graphes, pages), canevas ; `state` : sans affichage    |
 | `src/terminal/`         | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
@@ -144,9 +150,27 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `orchestrator.open` et `web.*` tant que
-leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
+raccourci n'est pas intercepté. C'est le cas de `orchestrator.open` tant que
+sa fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
 réglages ne la verraient pas.
+
+Une action peut porter une valeur (`ToggleView(View::Changes)`) ; le titre reçoit alors la sienne
+entre accolades au registre, et `Command::label()` donne le titre complet. Les commandes d'un projet
+sont écoutées dans `ui/palette/project.rs`. `ui/palette/offer.rs` retire de la palette celles qui
+n'auraient rien à faire (aucun dépôt, thème déjà actif…) et donne leur titre à celles qui basculent.
+
+### La disposition des panneaux
+
+`WorkspaceView::layout()` place les panneaux : `show`, `hide`, `toggle`, `toggle_zone`, `reset`. Ne
+pas agir sur le `DockArea` directement : `ui/workspace/layout.rs` y applique la disposition
+(`arrangement.rs`, un modèle sans affichage) et la relit après chaque geste de l'utilisateur. Un
+panneau masqué quitte le dock sans perdre son état. L'éditeur masqué laisse sa place à la zone de
+droite, sinon de gauche, sinon du bas ; ouvrir un fichier, un graphe ou une page le réaffiche.
+
+La disposition est commune à tous les projets et enregistrée sous la clé `native` de
+`~/.config/ideuh/layout.json` ; le reste du fichier appartient à la version Tauri, et sert de
+disposition de départ tant que la clé n'existe pas. Un nouveau panneau s'ajoute à `View` et à la liste
+de `panels.rs` : les dispositions déjà enregistrées le reçoivent dans sa zone par défaut.
 
 ### Ouvrir un fichier
 
@@ -204,6 +228,24 @@ Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une li
 viennent de la dernière couche qui en a. Les marques valent aussi pour un fichier fermé et suivent
 leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregistrer.
 
+#### Markdown
+
+Un fichier `.md`, `.markdown` ou `.mdx` a trois présentations : source, côte à côte, aperçu seul (trois
+boutons au bout des onglets, commandes `markdown.*` de la palette). Le mode vaut pour tous les projets
+et se retient dans `ideuh.markdownMode`, comme dans la version Tauri.
+
+- `ui/markdown/blocks.rs` découpe le texte en blocs avec pulldown-cmark, hors du fil principal, et au
+  plus une fois toutes les 120 ms pendant la frappe. `preview.rs` les montre dans une liste : seuls
+  ceux à l'écran sont dessinés (`TextView` de gpui-component), et une frappe ne redessine que les
+  siens. Un seul bloc de code ou tableau de plusieurs milliers de lignes reste dessiné d'un tenant.
+- Chaque bloc connaît sa ligne : le côté que l'on fait défiler mène, l'autre suit
+  (`editor/markdown.rs`).
+- `links.rs` : le web s'ouvre par `Host::open_url`, un chemin relatif dans un onglet s'il est dans le
+  projet (`guard::check`, `#L12` va à la ligne), `#titre` défile ; rien d'autre ne s'ouvre. Les images
+  relatives sont lues sur le disque ; celles du web ne sont pas téléchargées.
+- Le HTML brut s'affiche comme du texte ; ses commentaires sont ignorés.
+- `ui::markdown::message` met en forme les messages d'agent du panneau de nœud.
+
 #### Gros fichiers
 
 gpui-component calcule les plis par une fonction récursive, un appel par niveau de l'arbre
@@ -229,6 +271,13 @@ machine occupée par d'autres compilations), en millisecondes, du clavier à l'i
 | 1 Mo, 11 750 lignes, avec analyse   | 67        | 17 / 39              | 14 / 19                  |
 | 1 Mo, 19 700 lignes, avec analyse   | 59        | 19 / 58              | 15 / 39                  |
 | 10 Mo, 114 857 lignes, gros fichier | 53        | 15 / 28              | 14 / 18                  |
+
+### Images et autres fichiers
+
+`ui::media::MediaView` remplace le texte pour les images (ajuster, taille réelle, zoom, déplacement,
+copie) et affiche une fiche pour les vidéos, sons, PDF et autres binaires connus. « Ouvrir avec
+l'application par défaut » passe par `ideuh_core::open::open_file`, qui refuse les programmes et les
+fichiers hors des dossiers autorisés.
 
 ### Serveurs de langage
 
@@ -312,9 +361,11 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
   (`git_model::draft`). Pendant une fusion, un rebase, un cherry-pick ou un revert, ou si un fichier
   coché est en conflit, les boutons de commit sont désactivés et la raison est écrite au-dessus
   (`Draft::can_commit`) ; « Continuer » conclut l'opération. Un fichier qui entre en conflit est
-  décoché, puis recoché une fois résolu s'il l'était avant.
+  décoché, puis recoché une fois résolu s'il l'était avant. Le filtre « seulement cette conversation »
+  (`filter.rs`, retenu dans `ideuh.changesFilter`) ne change pas ce que prend le commit : les fichiers
+  cochés qu'il masque sont annoncés.
 - **Diff** (`diff/`) : un onglet du centre par fichier (`diff::open`, `Source::working` ou
-  `Source::commit`), avec le composant `Diff` de gpui-component : deux colonnes ou une seule, contexte
+  `Source::commit`, `Source::conversation`), avec le composant `Diff` de gpui-component : deux colonnes ou une seule, contexte
   ou fichier entier, F7 et Maj+F7 d'un bloc à l'autre, et les deux versions au choix (disque, HEAD,
   commits du fichier). Sous chaque bloc d'un fichier modifié : l'écarter du commit, ou l'annuler. Les
   blocs et le patch affiché viennent du cœur (`git_model::file_diff`).
@@ -389,9 +440,23 @@ d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en ém
 
 - **État** (`state.rs`, `Board`) : caméra, sélection, gestes et édition, sans affichage. Les règles
   (ce qui se modifie, cycles, disposition) sont celles de `ideuh_core::graph_model`.
-- **Dessin** (`paint.rs`) : direct, limité aux cartes visibles. Pendant un déplacement, seules les
+- **Dessin** (`scene.rs`, `paint.rs`) : `Scene::items` décrit cartes, liens et textes en coordonnées
+  du monde ; `paint.rs` les peint sur le canevas, limités à ce qui est visible. Pendant un déplacement, seules les
   cartes tenues changent de place ; tous les liens sont reconstruits à chaque mouvement, ce qui reste
   peu coûteux. La disposition entière n'est refaite qu'au relâchement.
+- **Export en PNG** (`export.rs`) : la même liste d'éléments, pour tout le graphe et sans sélection ni
+  poignées, dessinée par resvg sur le processeur. Trois pixels par unité au moins, moins pour un
+  graphe immense (16 000 px de côté, 90 Mpx au plus). Le fichier vient du dialogue du système.
+- **Présentation** (`look.rs`) : sens, liens courbes ou à angles droits, espacement, ajustement des
+  cartes à leur titre, copie du numéro. Changer de sens oublie les positions des nœuds, enregistrées
+  dans le graphe : refusé quand une autre instance pilote le projet. Une carte se déplie par son
+  chevron et se redimensionne par son coin bas droit.
+- **Liens de fichiers** (`links.rs`) : entre deux nœuds que leurs verrous empêchent de tourner
+  ensemble, par la règle du planificateur (`scheduler::overlap`), sauf s'ils dépendent directement
+  l'un de l'autre. La légende les explique et les masque.
+- **Vue gardée** (`view.rs`) : caméra, présentation, tailles et dépliage des cartes, un fichier par
+  graphe dans `graph-views/`, à côté de la configuration de l'application. Elle ne vaut que pour le
+  graphe créé à la même date : un numéro réutilisé ne la reprend pas.
 - **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
   pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 
@@ -414,13 +479,20 @@ d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en ém
 - **Nœud pas encore enregistré** : les actions qui le demandent au cœur (point de pause, ignorer)
   sont désactivées, et il ne compte pas dans « x/y intégrées ».
 
-Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas :
+Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas. Ses boutons le font
+flotter à côté du nœud (redimensionnable par son coin) ou l'ouvrent dans sa propre fenêtre
+(`ui/node/window.rs`), qui suit la sélection ou reste sur son nœud. `ui/graph/panel.rs` gère ces
+places ; le choix et la taille du panneau flottant sont gardés pour tous les graphes. La fenêtre à part
+se ferme avec l'onglet du graphe et avec la fenêtre du projet. Le panneau montre :
 
 - **Détail** : décision attendue (points de relecture numérotés à corriger, écarter avec une raison
   ou laisser, consigne libre, actions), consigne, critères, résultat et verrous ;
 - **Conversation** : le journal de l'agent, relu à chaque action ;
 - **Vérifications** : la sortie des gates, relue chaque seconde tant que le nœud est en cours ;
-- **Fichiers** : le diff du worktree de la tâche depuis sa base (`reviewer::task_diff`).
+- **Fichiers** : le diff du worktree de la tâche depuis sa base (`reviewer::task_diff`) ;
+- **Médias** : ceux de l'agent, marqués vus à l'ouverture de l'onglet. Un clic ouvre la visionneuse
+  plein écran (`ui/media/lightbox.rs`) : flèches pour naviguer, Suppr pour supprimer après
+  confirmation, Échap pour fermer.
 
 Le pied porte la session (ouvrir, prendre la main, rendre la main, arrêter) et le point de pause en
 fin de nœud, montré aussi par une icône sur la carte. Prendre la main arrête le tour de l'agent et
@@ -454,7 +526,19 @@ Le panneau (`ui/conversations/`) demande la commande au cœur (`conversations::l
 `app::terminals::TerminalRequest` sur le `Workspace` ; le volet terminal ouvre l'onglet avec
 l'environnement donné, qui rattache le terminal à la session. `handoff::open_sessions` dit ensuite
 quelles sessions sont ouvertes, et `claude:hook` ce qu'elles font. Une session ouverte ne se relance
-jamais : `TerminalRequest::Show` montre son onglet. Aucun assistant n'est distingué dans le panneau.
+que sur demande (`TerminalCommand::replace`) : `TerminalRequest::Show` montre son onglet. En retour, le
+volet terminal émet `SessionShown` : la session affichée devient l'active du projet.
+
+- **Relance** (`relaunch.rs`) : chaque session garde le bypass et les options de Claude de son
+  lancement. S'ils ne sont plus ceux des réglages, un bandeau propose de la relancer dans son onglet.
+  Le bypass d'une session se voit sur sa ligne et sur son onglet.
+- **Fichiers modifiés** (`files.rs`) : dépliés sous la conversation (`review::conversation_files`),
+  relus quand elle avance. Un clic ouvre le diff depuis son début (`Rev::Conversation`).
+- **Aperçu** (`preview.rs`) : au survol, les derniers messages (`conversations::tail`).
+- **Envoyer à Claude** (`mention.rs`) : une vue émet `Mention` sur le `Workspace`. Le texte
+  (`@src/a.rs#L3-7 `) est tapé sans être validé dans la session active, sinon dans une autre session
+  ouverte, sinon dans une nouvelle conversation, une fois l'assistant prêt. Dans
+  l'éditeur : Ctrl+Alt+K (`editor.sendToClaude`).
 
 La suppression (`conversations::delete`) met les fichiers de la session à la corbeille du système,
 sans repli sur une suppression définitive, et refuse une session ouverte.
@@ -487,7 +571,10 @@ dans `ideuh_core::i18n`, comme dans `src/lib/i18n.ts`. Le module est dans le cœ
 ### Un réglage
 
 Une ligne dans `FIELDS` (`ui/settings/fields.rs`) : section, clés du libellé et de l'aide, lecture et
-écriture. La vue suit. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
+écriture. La vue suit. Ce qui n'est pas une simple valeur a son fichier dans `ui/settings/` : raccourcis
+(`keys.rs`), paliers (`ladder.rs`), serveurs de langage (`languages.rs`), extension Claude et MCP
+(`claude_plugin.rs`). Pendant la saisie d'un raccourci, `ui::commands` donne chaque combinaison aux
+réglages au lieu de la commande. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
 `render`. Hors de ce panneau, `AppState::update_settings` enregistre un changement ; les vues
 apprennent le résultat par `CoreEvent::SettingsChanged`.
 
@@ -526,34 +613,27 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
   prototype lit et écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus
   refusé).
-  Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
-  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts,
+  Minimap (gpui-component n'en a pas ; son réglage n'est pas montré), complétions des fichiers
+  `.env`, « Sélectionner dans l'arborescence » depuis un onglet. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
 - Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
-  encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
-  conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction. Historique :
-  historique et annotations d'un fichier depuis son onglet ou l'explorateur. Menu des branches : suivre
-  la tâche d'une branche.
-- Débogage : lancer une configuration sans débogueur, éditeur de `.ideuh/run.toml`, points d'arrêt
-  conditionnels (la session les gère, rien ne les enregistre), choix du fil d'exécution.
-- Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
-  Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
-  déplier les relit.
+  encore enregistré (la marge, elle, le suit). Panneau Modifications : lien vers les réglages de
+  rédaction. Historique : historique et annotations d'un fichier depuis son onglet ou l'explorateur.
+  Menu des branches : suivre la tâche d'une branche.
+- Débogage : points d'arrêt conditionnels (la session les gère, rien ne les enregistre), choix du
+  fil d'exécution.
+- Explorateur : les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) :
+  replier puis déplier les relit.
 - Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée) et
   `web:changed` (pas de pages web ici).
 - Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient
   toujours de tree-sitter.
-- Refactorisations : déplacer un fichier dans l'explorateur ne propose pas de mettre à jour les imports.
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
   définitions (F12 ouvre la première). L'import d'un symbole n'est ajouté que pour les 12 premières
-  propositions de la complétion. Les réglages par langage (serveur du système) restent à modifier dans
-  `settings.toml`.
-- Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
-  repli et redimensionnement des cartes.
-- Médias : seules les vignettes des cartes ; ni galerie, ni nettoyage, ni recherche de fichiers.
-- Panneau de nœud : médias du nœud, suivi en direct de l'agent, anciens messages de la conversation,
-  panneau détachable, ancré ou redimensionnable, rendu Markdown du
-  journal, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
+  propositions de la complétion.
+- Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
+- Panneau de nœud : suivi en direct de l'agent, anciens messages de la conversation,
+  et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.

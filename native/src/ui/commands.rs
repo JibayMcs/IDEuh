@@ -2,9 +2,12 @@
 //! sert au clavier, aux boutons et à la palette. Identifiants, titres et raccourcis sont au
 //! registre (`app::commands`), que `[keys]` de `settings.toml` permet de personnaliser.
 
-use gpui::{App, KeyBinding, KeystrokeEvent, Window, actions};
+use gpui::{Action, App, KeyBinding, KeystrokeEvent, Window, actions};
 use gpui_component::input::{GoToDefinition, ShowCompletions, ShowSignatureHelp};
+use ideuh_core::settings::{AnalysisMode, Theme};
 
+use super::settings;
+use super::workspace::View;
 use crate::app::commands::keymap::{Keymap, Layout, combo_of};
 use crate::app::{self, CloseTarget};
 
@@ -24,6 +27,8 @@ actions!(
         NewTerminal,
         SearchTerminal,
         NewConversation,
+        SendToClaude,
+        SendActiveFile,
         OpenSettings,
         CloseSettings,
         Quit,
@@ -43,13 +48,59 @@ actions!(
         StepIn,
         StepOut,
         ToggleBreakpoint,
+        RunWithoutDebugging,
+        StopRun,
+        EditRunConfigs,
         FormatDocument,
-        // Pas encore portées : sans écouteur, leur raccourci reste libre.
+        MarkdownSource,
+        MarkdownSplit,
+        MarkdownPreview,
+        OpenUrl,
+        CloseAllTabs,
+        NewTask,
+        ReviewRun,
+        CompactConversation,
+        HandoffConversation,
+        RecheckMcp,
+        ToggleBypass,
+        FocusCommit,
+        GenerateCommitMessage,
+        CommitAndPush,
+        GitPush,
+        GitPull,
+        GitFetch,
+        ShowBranches,
+        StashChanges,
+        ShowHistory,
+        AbortGitOperation,
+        ResetLayout,
+        ToggleEditor,
+        ToggleLeft,
+        ToggleBottom,
+        ToggleRight,
+        StartAnalysis,
+        SleepServers,
         Orchestrate,
-        OpenWebPage,
-        ToggleWebPage,
     ]
 );
+
+/// Affiche un panneau, ou replie sa zone s'il est déjà à l'écran.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ideuh, no_json)]
+pub struct ToggleView(pub View);
+
+/// Masque un panneau jusqu'à ce qu'on le redemande.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ideuh, no_json)]
+pub struct HideView(pub View);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ideuh, no_json)]
+pub struct SetTheme(pub Theme);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ideuh, no_json)]
+pub struct SetAnalysisMode(pub AnalysisMode);
 
 /// Commandes globales, disponibles quel que soit le focus. Celles qui demandent la fenêtre sont
 /// écoutées par elle (`ui/palette/tools.rs`) ; celles d'une vue se déclarent dans la vue
@@ -80,6 +131,18 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &CloseSettings, cx| {
         app::state(cx).update(cx, |state, cx| state.show_settings(false, cx))
     });
+    cx.on_action(|SetTheme(theme): &SetTheme, cx| {
+        let theme = *theme;
+        app::state(cx).update(cx, |state, _| {
+            state.update_settings(move |settings| settings.appearance.theme = theme)
+        })
+    });
+    cx.on_action(|SetAnalysisMode(mode): &SetAnalysisMode, cx| {
+        let mode = *mode;
+        app::state(cx).update(cx, |state, _| {
+            state.update_settings(move |settings| settings.analysis.mode = mode)
+        })
+    });
     cx.on_action(|_: &OpenFolder, cx| app::state(cx).update(cx, |state, cx| state.pick_folder(cx)));
     cx.on_action(|_: &NewTab, cx| app::state(cx).update(cx, |state, cx| state.new_tab(cx)));
     cx.on_action(|_: &CloseTab, cx| {
@@ -106,6 +169,11 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let Some(combo) = combo_of(&event.keystroke, layout) else {
         return;
     };
+    // Raccourci en cours de saisie dans les réglages : la combinaison lui revient.
+    if settings::keys::capture(&combo, cx) {
+        cx.stop_propagation();
+        return;
+    }
     let Some(command) = keymap(cx).command_for(&combo) else {
         return;
     };

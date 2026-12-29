@@ -81,14 +81,204 @@ struct PtySession {
     pid: Option<u32>,
     /// Scope systemd d'une session d'agent.
     scope: Option<Arc<AgentScope>>,
+    /// Arrêt demandé : plus rien n'y est écrit, mais le programme peut encore tourner.
+    stopping: bool,
+    /// Le programme est fini et son numéro va être rendu au système : plus aucun signal.
+    #[cfg(unix)]
+    ended: bool,
+    /// Groupes vus au premier plan du terminal : un shell interactif donne à chaque commande le
+    /// sien, qui peut survivre au shell.
+    #[cfg(unix)]
+    foreground: Vec<i32>,
 }
 
 impl PtySession {
-    fn stop(&mut self) {
+    /// Demande l'arrêt (SIGHUP) ; faux s'il est déjà demandé ou si le programme est fini.
+    fn stop(&mut self) -> bool {
+        #[cfg(unix)]
+        if self.ended {
+            return false;
+        }
+        if std::mem::replace(&mut self.stopping, true) {
+            return false;
+        }
+        #[cfg(unix)]
+        self.note_foreground();
         let _ = self.killer.kill();
         // Processus détachés du terminal compris ; systemd les arrête même si IDEuh se ferme.
         if let Some(scope) = &self.scope {
             scope.request_stop();
+        }
+        true
+    }
+}
+
+/// Délai laissé à un programme après SIGHUP, puis après SIGTERM, avant le signal suivant.
+#[cfg(unix)]
+const HANGUP_GRACE: Duration = Duration::from_secs(3);
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_millis(1500);
+/// Délai total, pour tous les terminaux ensemble, à la fermeture : au-delà, SIGKILL.
+#[cfg(unix)]
+const SHUTDOWN_PATIENCE: Duration = Duration::from_secs(2);
+/// Relève de la fin d'un programme.
+#[cfg(unix)]
+const END_POLL: Duration = Duration::from_millis(20);
+
+/// Le programme est chef de sa session (setsid) : son PID est aussi le numéro de son groupe et de
+/// sa session. Tant qu'il n'est pas récolté, ce numéro ne peut pas être réattribué ; `ended`, posé
+/// avant la récolte et sous le même verrou que les signaux, garantit donc leur cible.
+#[cfg(unix)]
+impl PtySession {
+    /// Le groupe appartient à la session de ce terminal. Son chef peut être déjà récolté (première
+    /// commande d'un tuyau) : tant que le groupe a des membres, son numéro ne peut pas être repris.
+    fn owns(&self, group: i32) -> bool {
+        let Some(pid) = self.pid.map(|pid| pid as i32) else {
+            return false;
+        };
+        // SAFETY: simple appel système.
+        let session = unsafe { libc::getsid(group) };
+        if session != -1 {
+            return session == pid;
+        }
+        // Plus aucun processus ne porte ce numéro, mais le groupe n'est pas vide.
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            // SAFETY: signal 0 = simple test d'existence du groupe.
+            && unsafe { libc::kill(-group, 0) } == 0
+            && member_in_session(group, pid)
+    }
+
+    fn note_foreground(&mut self) {
+        if let Some(group) = self.master.process_group_leader()
+            && Some(group as u32) != self.pid
+            && !self.foreground.contains(&group)
+            && self.owns(group)
+        {
+            self.foreground.push(group);
+        }
+    }
+
+    fn foreground_alive(&self) -> bool {
+        self.foreground.iter().any(|group| self.owns(*group))
+    }
+
+    /// Envoie un signal au groupe du programme et à ceux du premier plan de son terminal.
+    fn signal(&mut self, signal: libc::c_int) {
+        let Some(pid) = self.pid.filter(|_| !self.ended) else {
+            return;
+        };
+        self.note_foreground();
+        let foreground = self.foreground.iter().copied().filter(|group| self.owns(*group));
+        for group in std::iter::once(pid as i32).chain(foreground) {
+            // SAFETY: simples appels système. Un programme suspendu ne traite un signal que réveillé.
+            unsafe {
+                libc::kill(-group, signal);
+                libc::kill(-group, libc::SIGCONT);
+            }
+        }
+    }
+}
+
+/// Un membre vivant du groupe `group` est dans la session `session` (lu dans `/proc`).
+#[cfg(target_os = "linux")]
+fn member_in_session(group: i32, session: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            return false;
+        }
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+            return false;
+        };
+        // Après le nom, entre parenthèses : état, parent, groupe, session.
+        let stat = String::from_utf8_lossy(&stat);
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let mut fields = rest.split_whitespace();
+        let alive = !matches!(fields.next(), Some("Z" | "X") | None);
+        let mut ids = fields.skip(1).map(str::parse::<i32>);
+        alive && ids.next() == Some(Ok(group)) && ids.next() == Some(Ok(session))
+    })
+}
+
+/// Sans `/proc`, l'existence du groupe suffit.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn member_in_session(_group: i32, _session: i32) -> bool {
+    true
+}
+
+/// Force l'arrêt d'un programme qui survit à SIGHUP : SIGTERM, puis SIGKILL.
+#[cfg(unix)]
+fn force_stop(session: &Mutex<PtySession>) {
+    for (grace, signal) in [(HANGUP_GRACE, libc::SIGTERM), (TERM_GRACE, libc::SIGKILL)] {
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            std::thread::sleep(END_POLL);
+            if session.lock().unwrap().ended {
+                return;
+            }
+        }
+        session.lock().unwrap().signal(signal);
+    }
+}
+
+/// Le programme est fini, sans le récolter ; `block` : attend sa fin.
+#[cfg(unix)]
+fn leader_exited(pid: u32, block: bool) -> bool {
+    let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
+    loop {
+        // SAFETY: `info` est une structure C valide à zéro, remplie par l'appel.
+        let (done, info) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            (libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags), info)
+        };
+        if done == 0 {
+            // SAFETY: champ valide après `waitid` ; 0 : rien à relever.
+            return unsafe { info.si_pid() } != 0;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return true;
+        }
+    }
+}
+
+/// Attend la fin du programme et, après une demande d'arrêt, celle du premier plan de son
+/// terminal. `unread` : sortie que plus personne n'écoute, lue quand même, sans quoi un programme
+/// qui écrit en se fermant resterait bloqué.
+#[cfg(unix)]
+fn wait_end(session: &Mutex<PtySession>, pid: u32, mut unread: Option<Box<dyn Read + Send>>) {
+    let fd = session.lock().unwrap().master.as_raw_fd();
+    let mut buf = [0u8; 8 * 1024];
+    let mut exited: Option<Instant> = None;
+    loop {
+        if exited.is_none() && leader_exited(pid, unread.is_none()) {
+            exited = Some(Instant::now());
+        }
+        if let Some(at) = exited {
+            let mut session = session.lock().unwrap();
+            let forced = at.elapsed() > HANGUP_GRACE + TERM_GRACE + Duration::from_secs(1);
+            if forced || !session.stopping || !session.foreground_alive() {
+                session.ended = true;
+                return;
+            }
+        }
+        let (Some(reader), Some(fd)) = (&mut unread, fd) else {
+            std::thread::sleep(END_POLL);
+            continue;
+        };
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: un seul descripteur, ouvert tant que la session existe.
+        let ready = unsafe { libc::poll(&mut poll, 1, END_POLL.as_millis() as libc::c_int) } > 0;
+        if ready && !matches!(reader.read(&mut buf), Ok(n) if n > 0) {
+            unread = None;
         }
     }
 }
@@ -128,7 +318,12 @@ impl PtyManager {
         let sessions = self.sessions.lock().unwrap();
         let mut out = Vec::new();
         for id in ids {
-            let Some(pid) = sessions.get(&id).and_then(|s| s.lock().ok()?.pid) else {
+            // Un programme dont l'arrêt est demandé ne compte plus.
+            let running = |s: &Arc<Mutex<PtySession>>| {
+                let session = s.lock().ok()?;
+                session.pid.filter(|_| !session.stopping)
+            };
+            let Some(pid) = sessions.get(&id).and_then(running) else {
                 continue;
             };
             let Some(name) = proc_name(pid) else { continue };
@@ -192,18 +387,61 @@ impl PtyManager {
         })
     }
 
-    /// Arrête le processus d'un terminal (sans effet s'il est déjà terminé).
+    /// Arrête le processus d'un terminal (sans effet s'il est déjà terminé), sans attendre. Il
+    /// reste suivi jusqu'à sa fin réelle : s'il survit à SIGHUP, il reçoit SIGTERM puis SIGKILL.
     pub fn kill(&self, id: u32) {
+        // Sous Windows, le programme est tué net, et ConPTY ne ferme son flux qu'avec la session.
+        #[cfg(windows)]
         let session = self.sessions.lock().unwrap().remove(&id);
-        if let Some(s) = session {
-            s.lock().unwrap().stop();
+        #[cfg(unix)]
+        let session = self.sessions.lock().unwrap().get(&id).cloned();
+        let Some(session) = session else { return };
+        let asked = session.lock().unwrap().stop();
+        #[cfg(unix)]
+        if asked {
+            let forced = std::thread::Builder::new()
+                .name(format!("pty-{id}-stop"))
+                .spawn(move || force_stop(&session));
+            if let Err(e) = forced {
+                eprintln!("[ideuh] arrêt forcé du terminal {id} impossible : {e}");
+            }
         }
+        #[cfg(windows)]
+        let _ = asked;
     }
 
+    /// Arrête tous les terminaux, à la fermeture de l'application. Sous Unix, attend leur fin
+    /// réelle, [`SHUTDOWN_PATIENCE`] au plus pour tous ensemble, puis SIGKILL sur ce qui reste, par
+    /// les mêmes contrôles que [`PtySession::signal`].
     pub fn kill_all(&self) {
-        let mut sessions = self.sessions.lock().unwrap();
-        for (_, s) in sessions.drain() {
-            s.lock().unwrap().stop();
+        #[cfg(windows)]
+        {
+            let ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
+            for id in ids {
+                self.kill(id);
+            }
+        }
+        #[cfg(unix)]
+        {
+            let sessions: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+            for session in &sessions {
+                session.lock().unwrap().stop();
+            }
+            let deadline = Instant::now() + SHUTDOWN_PATIENCE;
+            // Sans PID, la fin d'un programme ne se voit pas : rien à attendre.
+            let running = |s: &Arc<Mutex<PtySession>>| {
+                let session = s.lock().unwrap();
+                session.pid.is_some() && !session.ended
+            };
+            while Instant::now() < deadline && sessions.iter().any(running) {
+                std::thread::sleep(END_POLL);
+            }
+            for session in &sessions {
+                let mut session = session.lock().unwrap();
+                if !session.ended {
+                    session.signal(libc::SIGKILL);
+                }
+            }
         }
     }
 
@@ -215,7 +453,11 @@ impl PtyManager {
             .get(&id)
             .cloned()
             .ok_or_else(|| Error::msg(format!("PTY {id} introuvable")))?;
-        f(&mut session.lock().unwrap())
+        let mut session = session.lock().unwrap();
+        if session.stopping {
+            return Err(Error::msg(format!("PTY {id} en cours d'arrêt")));
+        }
+        f(&mut session)
     }
 }
 
@@ -313,16 +555,22 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
 
     let state = &core.pty;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    state.sessions.lock().unwrap().insert(
-        id,
-        Arc::new(Mutex::new(PtySession {
-            master: pair.master,
-            input,
-            killer,
-            pid,
-            scope: scope.clone(),
-        })),
-    );
+    let entry = Arc::new(Mutex::new(PtySession {
+        master: pair.master,
+        input,
+        killer,
+        pid,
+        scope: scope.clone(),
+        stopping: false,
+        #[cfg(unix)]
+        ended: false,
+        #[cfg(unix)]
+        foreground: Vec::new(),
+    }));
+    // Sous Windows, la liste seule tient la session : la retirer ferme ConPTY, donc la lecture.
+    #[cfg(unix)]
+    let tracked = entry.clone();
+    state.sessions.lock().unwrap().insert(id, entry);
 
     // Session d'agent (tâche ou conversation) : les rapports et les commandes de passation y sont
     // tapés (tasks/auto.rs, handoff/live.rs).
@@ -354,16 +602,24 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
     std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || {
         let _open = open;
         let mut buf = [0u8; 64 * 1024];
-        loop {
+        let heard = loop {
             match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => break true,
                 Ok(n) => {
                     if on_event.send(PtyEvent::Output(buf[..n].to_vec())).is_err() {
-                        break;
+                        break false;
                     }
                 }
             }
+        };
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            wait_end(&tracked, pid, (!heard).then_some(reader));
         }
+        #[cfg(unix)]
+        drop(tracked);
+        #[cfg(windows)]
+        let _ = heard;
         let code = child.wait().ok().map(|s| s.exit_code());
         sessions.lock().unwrap().remove(&id);
         if let Some((core, session, _)) = session {
@@ -677,5 +933,87 @@ mod tests {
         }
         assert!(core.pty.write(id, "x".into()).is_err(), "session retirée");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un programme qui ignore SIGHUP (et SIGTERM) finit quand même, lancé directement, au
+    /// premier plan d'un shell qui, lui, s'arrête aussitôt, ou en fin d'un tuyau dont la première
+    /// commande (chef du groupe) est déjà récoltée. La session est suivie jusque-là.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ignores_sighup_is_stopped() {
+        let dir = std::env::temp_dir().join(format!("ideuh-pty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_, interface) = core_in(&dir);
+        let mut settings = Settings::default();
+        settings.security.bypass_permissions = true;
+        let core = Core::new(CoreParts {
+            paths: AppPaths::under(&dir),
+            host: interface.clone(),
+            events: interface,
+            settings: SettingsState::new(settings),
+        });
+        let stubborn = r#"trap "" HUP TERM; echo pid=$$; while :; do sleep 0.1; done"#;
+        let scripts = [
+            stubborn.to_string(),
+            format!("set -m; sh -c '{stubborn}'; exit 0"),
+            format!("set -m; true | sh -c '{stubborn}'; exit 0"),
+        ];
+        let started = scripts.map(|script| {
+            let req = SpawnRequest {
+                program: Some("/bin/sh".into()),
+                args: vec!["-c".into(), script],
+                cwd: dir.to_string_lossy().into_owned(),
+                cols: 80,
+                rows: 24,
+                env: Vec::new(),
+                shell_command: None,
+            };
+            let (tx, rx) = mpsc::channel();
+            let id = spawn(&core, req, Arc::new(tx), &WorkspaceId::tab(1)).unwrap();
+            let mut output = String::new();
+            let pid: u32 = loop {
+                match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+                    PtyEvent::Output(bytes) => output.push_str(&String::from_utf8_lossy(&bytes)),
+                    exit => panic!("{exit:?} : {output}"),
+                }
+                let line = output.split_once("pid=").and_then(|(_, rest)| rest.split_once('\r'));
+                if let Some((pid, _)) = line {
+                    break pid.parse().unwrap();
+                }
+            };
+            (id, pid, rx)
+        });
+        // Le tuyau : attendre que le chef de son groupe soit récolté.
+        // SAFETY: simple appel système.
+        let leader = unsafe { libc::getpgid(started[2].1 as i32) };
+        assert!(leader > 0 && leader as u32 != started[2].1, "pas un tuyau : {leader}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::platform::alive(leader as u32) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!crate::platform::alive(leader as u32), "chef du groupe non récolté");
+        for (id, pid, _) in &started {
+            let asked = Instant::now();
+            core.pty.kill(*id);
+            assert!(asked.elapsed() < Duration::from_secs(1), "arrêt attendu sur place");
+            assert!(core.pty.write(*id, "x".into()).is_err());
+            assert!(core.pty.sessions.lock().unwrap().contains_key(id), "session oubliée");
+            assert!(crate::platform::alive(*pid));
+        }
+        for (id, pid, rx) in started {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !matches!(
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("fin attendue du PTY"),
+                PtyEvent::Exit { .. }
+            ) {}
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while crate::platform::alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!crate::platform::alive(pid), "programme encore vivant");
+            assert!(!core.pty.sessions.lock().unwrap().contains_key(&id));
+        }
+        crate::test_util::remove_dir(dir);
     }
 }

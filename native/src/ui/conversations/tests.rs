@@ -10,10 +10,11 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+    AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext,
+    VisualTestContext, point, px,
 };
 use gpui_component::{Root, WindowExt};
-use ideuh_core::assistants::{AssistantRegistry, Declaration};
+use ideuh_core::assistants::{AssistantId, AssistantRegistry, Declaration};
 use ideuh_core::core::{AppPaths, CoreEvent};
 use ideuh_core::hooks::HookEvent;
 use ideuh_core::platform::Canonicalize;
@@ -22,11 +23,15 @@ use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::tabs;
 
 use super::ConversationsView;
+use super::files::Line;
+use super::mention::Mention;
 use super::row::State;
 use crate::app::terminals::{TerminalCommand, TerminalRequest};
 use crate::app::{self, AppState, Status};
+use crate::terminal::Prepared;
 use crate::ui;
 use crate::ui::i18n::t;
+use crate::ui::terminal::{PasteInto, SessionPrepared};
 
 const AGENT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000002";
@@ -122,6 +127,8 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     let mut settings = Settings::default();
     // L'index écrirait son instantané dans le cache de l'utilisateur.
     settings.analysis.index = false;
+    // Une mention sans session ouverte crée une conversation : jamais avec le vrai Claude.
+    settings.assistants.conversations = AssistantId::stored("agent-de-test").unwrap();
     let (core, requests) = app::core(AppPaths::under(base.path()), SettingsState::new(settings));
     let state = cx.update(|cx| {
         gpui_component::init(cx);
@@ -317,11 +324,147 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     assert!(index.contains(AGENT) && index.contains(EMPTY), "{index}");
     assert!(!index.contains(FIRST) && !index.contains(SECOND), "{index}");
 
+    // Une mention attend que l'assistant soit prêt, puis part au terminal, qui la colle.
+    let pasted: Rc<RefCell<Vec<PasteInto>>> = Rc::default();
+    let _pasted = cx.update(|_, cx| {
+        let pasted = pasted.clone();
+        cx.subscribe(&workspace, move |_, paste: &PasteInto, _| {
+            pasted.borrow_mut().push(paste.clone())
+        })
+    });
+    let mention = Mention {
+        path: root.join("src/a.rs"),
+        lines: Some((3, 7)),
+    };
+    let send = |cx: &mut VisualTestContext| {
+        workspace.update(cx, |_, cx| cx.emit(mention.clone()));
+        cx.run_until_parked();
+    };
+    let pending =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.pending.values().next().cloned());
+    send(cx);
+    send(cx);
+    let twice = "@src/a.rs#L3-7 @src/a.rs#L3-7 ";
+    assert_eq!(pending(cx).as_deref(), Some(twice));
+    // Une autorisation demandée entre-temps la retient : le texte y répondrait.
+    hook(AGENT, "Notification");
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert_eq!(state_of(AGENT, cx), State::Waiting);
+    assert_eq!(pending(cx).as_deref(), Some(twice));
+    assert!(pasted.borrow().is_empty());
+    // L'autorisation donnée, elle part.
+    hook(AGENT, "PreToolUse");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert_eq!(pending(cx), None);
+    let sent = PasteInto {
+        session: AGENT.into(),
+        text: twice.into(),
+    };
+    assert_eq!(pasted.take(), [sent]);
+    // Prête, mais arrêtée sur une autorisation : retenue dès la demande.
+    hook(AGENT, "Notification");
+    cx.run_until_parked();
+    send(cx);
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert!(pending(cx).is_some() && pasted.borrow().is_empty());
+    hook(AGENT, "Stop");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert_eq!((pending(cx), pasted.take().len()), (None, 1));
+    // Survolée, une conversation qui a des messages montre leur aperçu à côté de sa ligne.
+    view.update(cx, |v, cx| {
+        let agent = v.list.iter_mut().find(|c| c.id == AGENT).unwrap();
+        agent.has_transcript = true;
+        cx.notify();
+    });
+    frame(cx);
+    let hovered = (20..300).step_by(10).any(|y| {
+        cx.simulate_mouse_move(point(px(120.), px(y as f32)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        frame(cx);
+        view.read_with(cx, |v, cx| v.preview.read(cx).shows(AGENT))
+    });
+    assert!(hovered);
+    wait(cx, "aperçu lu", |cx| {
+        let read = view.read_with(
+            cx,
+            |v, cx| matches!(&v.preview.read(cx).messages, Some(Ok(list)) if list.is_empty()),
+        );
+        read.then_some(())
+    });
+    frame(cx);
+
+    // Dépliée, une conversation montre ses fichiers sous sa ligne ; ici, aucun.
+    view.update(cx, |v, cx| v.toggle_files(AGENT, cx));
+    let note = Line::Note(AGENT.into());
+    let lines = view.read_with(cx, |v, _| v.lines());
+    assert_eq!(lines, [Line::Conversation(0), note]);
+    view.update(cx, |v, cx| v.toggle_files(AGENT, cx));
+
+    // Réglages changés depuis le lancement : la session est à relancer, à la même place.
+    assert!(view.update(cx, |v, cx| v.outdated(cx)).is_none());
+    view.update(cx, |v, _| {
+        v.launches.get_mut(AGENT).unwrap().bypass = true;
+        assert!(v.is_bypass(AGENT));
+    });
+    let (reason, ids) = view.update(cx, |v, cx| v.outdated(cx)).unwrap();
+    assert_eq!(reason, "claude.banner.bypassOff");
+    frame(cx);
+    asked.borrow_mut().clear();
+    declare_agent();
+    view.update_in(cx, |v, window, cx| v.relaunch(ids, window, cx));
+    assert_eq!(state_of(AGENT, cx), State::Starting);
+    let again = wait(cx, "relance", |_| asked.borrow_mut().pop());
+    let TerminalRequest::Run(again) = again else {
+        panic!("{again:?}")
+    };
+    assert!(again.replace && !again.bypass);
+    assert_eq!(again.session.as_deref(), Some(AGENT));
+    assert!(!view.read_with(cx, |v, _| v.is_bypass(AGENT)));
+
+    // Repartie d'elle-même dans son terminal : ses options sont celles de ce départ.
+    for bypass in [true, false] {
+        let prepared = Prepared {
+            bypass,
+            options: Vec::new(),
+        };
+        let event = SessionPrepared {
+            session: AGENT.into(),
+            prepared,
+        };
+        workspace.update(cx, |_, cx| cx.emit(event));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.is_bypass(AGENT)), bypass);
+    }
+
     // Terminal fermé : la conversation se referme dans la liste.
     core.pty.kill(terminal);
+    cx.executor().advance_clock(Duration::from_secs(11));
     wait(cx, "session fermée", |cx| {
         (state_of(AGENT, cx) == State::Closed).then_some(())
     });
+
+    // Aucune session ouverte : la mention part dans une nouvelle conversation.
+    let created: TerminalCommand = wait(cx, "nouvelle conversation", |cx| {
+        declare_agent();
+        if view.read_with(cx, |v, _| v.creating.is_none() && v.pending.is_empty()) {
+            send(cx);
+        }
+        asked.borrow_mut().pop().map(|request| match request {
+            TerminalRequest::Run(command) => command,
+            other => panic!("{other:?}"),
+        })
+    });
+    assert_eq!(created.program, "/bin/sh");
+    let id = created.session.unwrap();
+    assert_ne!(id, AGENT);
+    assert_eq!(pending(cx).as_deref(), Some("@src/a.rs#L3-7 "));
+    assert!(view.read_with(cx, |v, _| v.is_opening(&id)));
 
     for assistant in AssistantRegistry::shared().iter() {
         if let Some(dir) = assistant.sessions_dir(&root) {

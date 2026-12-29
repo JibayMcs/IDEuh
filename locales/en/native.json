@@ -32,6 +32,7 @@
     "deleted_other": "{count} conversations moved to trash.",
     "hide": "Hide (the files are kept)",
     "loading": "Reading the conversations",
+    "mention_held": "The session is waiting for a permission: the mention will be sent afterwards.",
     "new_default": "New {name} conversation",
     "new_other": "Choose the assistant",
     "no_session": "No open session",
@@ -45,6 +46,7 @@
     "handoff_no_session": "Open a conversation to hand it off"
   },
   "git": {
+    "abort": "Abort the current Git operation",
     "blameSaved": "Saved text: the changes being made in the editor are not included.",
     "conflicts": {
       "close": {
@@ -62,15 +64,22 @@
       "position": "Conflict {index} of {count}",
       "previous": "Previous conflict"
     },
+    "changes": {
+      "hidden_one": "{count} checked file hidden by the filter: the commit will include it too.",
+      "hidden_other": "{count} checked files hidden by the filter: the commit will include them too."
+    },
     "diff": {
+      "conversation": "Before the conversation",
       "disk": "Disk",
       "from": "Original version",
       "inCommit": "In the next commit",
       "nextBlock": "Next block (F7)",
       "previousBlock": "Previous block (Shift+F7)",
+      "since": "since {version}",
       "split": "Side by side",
       "to": "Modified version",
       "unified": "Inline",
+      "untouched": "This conversation did not change this file.",
       "versus": "to",
       "wholeFile": "Whole file"
     },
@@ -84,6 +93,8 @@
         "ok": "Start the rebase"
       }
     },
+    "folderChanged": "The Git folder shown is no longer the one this was asked for: nothing was done. Go back to that folder to try again.",
+    "branchChanged": "The current branch is no longer the one this was asked for: nothing was done. Switch back to that branch to try again.",
     "renamedFrom": "Renamed from {path}",
     "stashMoved": "The stash list changed in the meantime: nothing was done.",
     "unsaved": {
@@ -94,6 +105,13 @@
     }
   },
   "graph": {
+    "exportExists": "\"{path}\" already exists: type it with its .png extension to replace it",
+    "exportDraw": "the image could not be drawn ({reason})",
+    "exportSize": "the image would be too large or empty",
+    "exportWrite": "could not write {path} ({reason})",
+    "statsFailed": "Could not read the statistics: {reason}",
+    "templateUnapplied": "Some changes are not applied: the template will not include them. Apply them first to include them.",
+    "templateWithout": "Template \"{name}\" saved without the unapplied changes.",
     "notReady": "The project is not ready: the action was not started.",
     "unappliedClosed": "The graph is over: these changes can no longer be applied.",
     "unappliedPaused": "The graph is paused: your changes are not applied yet.",
@@ -116,7 +134,15 @@
     "open": "Settings",
     "close": "Close (Esc)",
     "number": "Whole number between {min} and {max}",
-    "noFile": "No configuration folder: the settings cannot be saved."
+    "noFile": "No configuration folder: the settings cannot be saved.",
+    "claudePlugin": "Claude extension",
+    "claudePluginEnabled": "Enable IDEuh's Claude extension",
+    "context200k": "200k",
+    "context1m": "1M",
+    "handoffDocs": "Handoff documents",
+    "handoffDocsHint": "set per project, in the Claude extension section",
+    "keysIntro": "IDEuh shortcuts, applied immediately. Click \"Change\", then press the combination; Escape cancels. Saved in [keys] of settings.toml.",
+    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key."
   },
   "cleanup": {
     "accept": "Delete",
@@ -135,8 +161,8 @@
     "back": "Back",
     "confirm_force": "Force close",
     "force": "Force...",
-    "force_app": "Running agents and checks will be interrupted; an integration or a merge cut off midway can leave the repository to repair.",
-    "force_tab": "The tab closes with its terminals and sessions. The project's graphs keep running in the background, without a tab.",
+    "force_app": "Running agents and checks will be interrupted, and any planning stopped without a graph; an integration or a merge cut off midway can leave the repository to repair.",
+    "force_tab": "The tab closes with its terminals and sessions. The project's graphs keep running in the background, without a tab; any planning in progress is stopped, without a graph.",
     "force_title": "Force close?",
     "go": "Go to tab",
     "graph": "Graph “{name}”",
@@ -144,7 +170,8 @@
     "merge": "Run merge in progress",
     "pause_app": "Pause, then quit",
     "pause_tab": "Pause, then close",
-    "pausing": "Pausing: closing will follow as soon as nothing is running. Integration and merge run to completion.",
+    "pausing": "Pausing: closing will follow as soon as nothing is running. Integration, merge and planning run to completion.",
+    "planning": "The Planner is preparing a graph",
     "terminal": "Stopped with the tab: {name}",
     "title_app": "IDEuh stays open: work is in progress",
     "title_tab": "The tab stays open: work is in progress",
@@ -176,6 +203,28 @@
     "find": "Find in file",
     "replace": "Replace in file",
     "unsavedFiles": "Close without saving these files? Their changes will be lost."
+  },
+  "media": {
+    "open": "Open with the default app",
+    "reveal": "Show in the file manager",
+    "unreadable": "This image can't be read.",
+    "tooHeavy": "Image too large: decoding it would take more than {size} MB of memory or exceed the allowed size.",
+    "emptySvg": "This SVG is empty.",
+    "showSource": "Show source",
+    "showPreview": "Show preview",
+    "next": "Next (right arrow)",
+    "previous": "Previous (left arrow)",
+    "deleteConfirm": "Delete “{name}”? The file copied to .ideuh/media is erased.",
+    "kind": {
+      "image": "Image",
+      "video": "Video",
+      "audio": "Audio",
+      "pdf": "PDF document",
+      "document": "Document",
+      "archive": "Archive",
+      "font": "Font",
+      "unknown": "Binary file"
+    }
   },
   "debug": {
     "show": "Show debugger",
@@ -210,6 +259,7 @@
     "orphanReleased": "Orphan check ({unit}) is over: its resources are released."
   },
   "node": {
+    "dock": "Dock to the right of the graph",
     "files": "Files",
     "reject": "Reject",
     "rejectHint": "Reject this node: its dependents stay blocked",
@@ -238,14 +288,34 @@
     "outlinePlaceholder": "Go to a symbol in this file…",
     "parsing": "Analyzing the file…"
   },
+  "files": {
+    "unsavedCut": "Save “{path}” before pasting: it is cut and has unsaved changes."
+  },
   "refactor": {
+    "importsNotUpdated": "File moved without updating imports: {error}",
     "stale": "Files changed since the preview: nothing was modified.",
     "busy": "A refactoring is already running.",
-    "changed": "“{{path}}” changed during the operation: it was cancelled."
+    "changed": "“{path}” changed during the operation: it was cancelled."
   },
   "lsp": {
     "format": "Format document",
     "noFormatter": "No language server is ready to format this file.",
-    "stale": "The text changed in the meantime: nothing was modified."
+    "stale": "The text changed in the meantime: nothing was modified.",
+    "start": "Start analysis of the displayed file"
+  },
+  "markdown": {
+    "source": "Markdown: source",
+    "split": "Markdown: source and preview side by side",
+    "preview": "Markdown: preview only"
+  },
+  "orchestrate": {
+    "readOnly": "Project open read-only (driven by another instance): orchestrate from that one."
+  },
+  "web": {
+    "open": "Open a URL in the browser…",
+    "accept": "Open"
+  },
+  "bypass": {
+    "toggle": "Turn Bypass mode on or off"
   }
 }

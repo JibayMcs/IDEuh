@@ -10,44 +10,47 @@ mod detail;
 pub mod fix;
 pub mod form;
 pub mod live;
+mod media;
 mod records;
 #[cfg(test)]
 mod tests;
+mod window;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder, px,
+    AnyWindowHandle, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::WindowExt;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::diff::{DiffFile, DiffState};
 use gpui_component::input::{InputState, TextareaState};
-use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use ideuh_core::core::{Core, CoreEvent, ProjectEvent, executor};
 use ideuh_core::error::{Error, Result};
-use ideuh_core::orchestrator::takeover::graph_node_takeover;
 use ideuh_core::orchestrator::{
     Dismissed, GraphConfig, GraphNode, GraphStatus, NodeKind, NodeState, Risk,
 };
 use ideuh_core::platform::Slash;
 use ideuh_core::reviewer;
-use ideuh_core::scheduler::{self, ChatEntry, NodeAction, interact, pause_point};
-use ideuh_core::tasks::{TaskInfo, task_list};
+use ideuh_core::scheduler::{self, ChatEntry, NodeAction, interact};
 
 use self::actions::{ActionNode, NodeActionId, can_pause_after, run_actions};
 use self::fix::{FindingChoice, default_choice, fix_request};
 use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
-use super::graph::{GraphView, flatten, kind_icon, kind_key, state_label, tone, tone_color};
-use super::i18n::{t, t_with};
+pub use self::window::NodeWindow;
+use self::window::place_buttons;
+use super::graph::{
+    GraphView, find_task, flatten, kind_icon, kind_key, state_label, tone, tone_color,
+};
+use super::i18n::{t, t_count, t_with};
+use super::markdown::blocks::hard_breaks;
 use super::run;
 use super::tasks::confirm;
 use crate::app::terminals::TerminalRequest;
@@ -60,6 +63,17 @@ const CHAT_DELAY: Duration = Duration::from_millis(400);
 const LIVE_PERIOD: Duration = Duration::from_secs(1);
 /// Messages gardés dans le fil (comme `CHAT_LIMIT` côté cœur).
 const CHAT_LIMIT: usize = 600;
+
+/// Où est le panneau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// À droite du canevas.
+    Docked,
+    /// Par-dessus le canevas, à côté du nœud.
+    Floating,
+    /// Dans sa propre fenêtre.
+    Window,
+}
 
 /// Ce que le panneau montre d'un nœud, donné par le graphe.
 pub struct NodeData {
@@ -75,8 +89,13 @@ pub struct NodeData {
     pub taken: Option<String>,
     /// Nœud connu du cœur : les actions sur son exécution le demandent.
     pub applied: bool,
+    /// Une action sur ce nœud est en route.
+    pub busy: bool,
     /// En édition, et ce nœud peut encore changer : le formulaire remplace le panneau.
     pub editable: bool,
+    /// Médias de l'agent, et ceux qui n'ont pas encore été regardés.
+    pub media: usize,
+    pub fresh_media: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +104,7 @@ pub enum PanelTab {
     Journal,
     Checks,
     Files,
+    Media,
 }
 
 /// Diff des fichiers de la tâche du nœud.
@@ -108,18 +128,62 @@ struct Choices {
     reasons: Vec<Entity<InputState>>,
 }
 
+/// Ce qui passe d'un panneau à celui qui le remplace quand il change de fenêtre : les champs de
+/// saisie, eux, sont liés à la leur.
+pub struct Draft {
+    node: String,
+    tab: PanelTab,
+    goal_open: bool,
+    instruction: SharedString,
+    /// Relecture dont viennent les choix.
+    key: Vec<(String, String)>,
+    picked: Vec<FindingChoice>,
+    reasons: Vec<SharedString>,
+}
+
+impl Draft {
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    pub fn forget_instruction(&mut self) {
+        self.instruction = SharedString::default();
+    }
+}
+
+/// Raison d'écarter un point de relecture.
+fn reason_input(
+    text: SharedString,
+    window: &mut Window,
+    cx: &mut Context<NodePanel>,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        let state = InputState::new(window, cx);
+        let mut state = state.placeholder(t("orchestrator.fix.reasonPlaceholder"));
+        if !text.is_empty() {
+            state.set_value(text, window, cx);
+        }
+        state
+    })
+}
+
 pub struct NodePanel {
     workspace: Entity<Workspace>,
     view: WeakEntity<GraphView>,
     graph: i64,
     node: String,
+    place: Place,
     tab: PanelTab,
     choices: Choices,
     instruction: Entity<TextareaState>,
-    /// Une action est en route.
-    busy: bool,
+    /// La consigne est partie : à vider au prochain dessin.
+    sent: bool,
+    /// L'onglet repris d'un autre panneau reste à lire.
+    unread: bool,
     goal_open: bool,
     chat: Vec<ChatEntry>,
+    /// Messages mis en forme, par rang.
+    texts: HashMap<usize, SharedString>,
     /// Outils du journal dépliés.
     unfolded: HashSet<usize>,
     /// Gates (début et nom) dont la sortie a été dépliée ou repliée à la main.
@@ -163,13 +227,6 @@ fn read_diff(worktree: &str, base: &str) -> Result<(Vec<DiffFile>, bool)> {
     Ok((files, truncated))
 }
 
-/// Tâche d'un nœud, avec son worktree et sa session.
-async fn find_task(core: &Core, root: &str, id: &str) -> Result<TaskInfo> {
-    let tasks = task_list(core, root).await?;
-    let task = tasks.into_iter().find(|task| task.id == id);
-    task.ok_or_else(|| Error::msg(t("native.node.sessionMissing").to_string()))
-}
-
 impl NodePanel {
     pub fn new(
         workspace: Entity<Workspace>,
@@ -202,12 +259,15 @@ impl NodePanel {
             view: view.downgrade(),
             graph,
             node,
+            place: Place::Docked,
             tab: PanelTab::Detail,
             choices: Choices::default(),
             instruction,
-            busy: false,
+            sent: false,
+            unread: false,
             goal_open: false,
             chat: Vec::new(),
+            texts: HashMap::new(),
             unfolded: HashSet::new(),
             toggled: HashSet::new(),
             live: Vec::new(),
@@ -223,8 +283,77 @@ impl NodePanel {
         }
     }
 
+    /// Saisie à transmettre au panneau qui remplace celui-ci.
+    pub fn draft(&self, cx: &gpui::App) -> Draft {
+        let reasons = self.choices.reasons.iter();
+        Draft {
+            node: self.node.clone(),
+            tab: self.tab,
+            goal_open: self.goal_open,
+            instruction: if self.sent {
+                SharedString::default()
+            } else {
+                self.instruction.read(cx).value()
+            },
+            key: self.choices.key.clone(),
+            picked: self.choices.picked.clone(),
+            reasons: reasons.map(|reason| reason.read(cx).value()).collect(),
+        }
+    }
+
+    /// Reprend la saisie d'un autre panneau du même nœud.
+    pub fn restore(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = draft.tab;
+        // Lu au premier dessin : la vue du graphe peut être en train de créer ce panneau.
+        self.unread = true;
+        self.goal_open = draft.goal_open;
+        if matches!(self.tab, PanelTab::Journal | PanelTab::Checks) {
+            self.scroll.scroll_to_bottom();
+        }
+        self.instruction.update(cx, |input, cx| {
+            input.set_value(draft.instruction, window, cx);
+        });
+        let reasons = draft.reasons.into_iter();
+        self.choices = Choices {
+            key: draft.key,
+            picked: draft.picked,
+            reasons: reasons.map(|text| reason_input(text, window, cx)).collect(),
+        };
+        cx.notify();
+    }
+
+    /// La consigne est partie : elle quitte la saisie.
+    pub(in crate::ui) fn instruction_sent(&mut self, cx: &mut Context<Self>) {
+        self.sent = true;
+        cx.notify();
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn instruction(&self) -> &Entity<TextareaState> {
+        &self.instruction
+    }
+
     pub fn node_id(&self) -> &str {
         &self.node
+    }
+
+    pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.place != place {
+            self.place = place;
+            cx.notify();
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Ce qui suit s'ouvre dans la fenêtre du projet : elle passe devant celle du nœud.
+    fn raise(&self, cx: &mut Context<Self>) {
+        if self.place == Place::Window {
+            let _ = self.view.update(cx, |view, cx| view.raise(cx));
+        }
     }
 
     pub fn tab(&self) -> PanelTab {
@@ -272,6 +401,10 @@ impl NodePanel {
                 self.scroll.scroll_to_bottom();
             }
             self.refresh(cx);
+            if tab == PanelTab::Media {
+                let node = self.node.clone();
+                let _ = self.view.update(cx, |view, cx| view.seen(node, cx));
+            }
             cx.notify();
         }
     }
@@ -283,6 +416,8 @@ impl NodePanel {
             PanelTab::Journal => self.load_chat(false, cx),
             PanelTab::Checks => self.load_live(cx),
             PanelTab::Files => self.load_files(cx),
+            // Tenus à jour par le graphe.
+            PanelTab::Media => {}
         }
     }
 
@@ -325,6 +460,11 @@ impl NodePanel {
                 }
                 let follow = this.at_bottom();
                 this.chat.retain(|e| since > 0 && e.seq < since);
+                this.texts.retain(|seq, _| since > 0 && *seq < since);
+                for entry in list.iter().filter(|e| e.kind != "tool") {
+                    let text = hard_breaks(&entry.text).into();
+                    this.texts.insert(entry.seq, text);
+                }
                 this.chat.extend(list);
                 let extra = this.chat.len().saturating_sub(CHAT_LIMIT);
                 this.chat.drain(..extra);
@@ -436,55 +576,42 @@ impl NodePanel {
     // Actions
     // -----------------------------------------------------------------------
 
-    /// Attend un travail du cœur ; son échec est montré. Le graphe se relit par `graph:changed`.
-    fn work<T: Send + 'static>(
-        &mut self,
-        work: impl Future<Output = Result<T>> + Send + 'static,
-        window: &mut Window,
+    /// Fait mener une action par la vue du graphe, qui survit à ce panneau.
+    fn ask(
+        &self,
+        window: &Window,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        ask: impl FnOnce(&mut GraphView, String, AnyWindowHandle, &mut Context<GraphView>),
     ) {
-        self.busy = true;
-        cx.notify();
-        let work = executor::spawn(work);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = flatten(work.await);
-            // Montré même si le panneau a été refermé entre-temps.
-            if let Err(error) = &result {
-                let note = Notification::error(error.clone());
-                let _ = cx.update(|window, cx| window.push_notification(note, cx));
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                cx.notify();
-                if let Ok(value) = result {
-                    done(this, value, window, cx);
-                }
-            });
-        })
-        .detach();
+        let (node, from) = (self.node.clone(), window.window_handle());
+        let _ = self.view.update(cx, |view, cx| ask(view, node, from, cx));
     }
 
-    fn decide(&mut self, action: NodeAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((core, root)) = self.project(cx) else {
-            return;
-        };
-        let (graph, node) = (self.graph, self.node.clone());
-        let work =
-            async move { scheduler::graph_node_action(&core, &root, graph, node, action).await };
-        self.work(work, window, cx, |_, (), _, _| {});
+    fn decide(&self, action: NodeAction, window: &Window, cx: &mut Context<Self>) {
+        self.ask(window, cx, |view, node, from, cx| {
+            view.decide(node, action, from, cx);
+        });
     }
 
-    /// Demande confirmation avant une action qui perd quelque chose.
+    /// Demande confirmation avant une action qui perd quelque chose. Elle part même si le panneau
+    /// a été remplacé pendant la question.
     fn ask_first(
         &self,
         question: &str,
         accept: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-        done: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        done: impl Fn(&mut GraphView, String, AnyWindowHandle, &mut Context<GraphView>) + 'static,
     ) {
-        confirm(t(question), t(accept), cx.weak_entity(), window, cx, done);
+        let (view, node) = (self.view.clone(), self.node.clone());
+        confirm(
+            t(question),
+            t(accept),
+            view,
+            window,
+            cx,
+            move |view, window, cx| done(view, node.clone(), window.window_handle(), cx),
+        );
     }
 
     /// Demande de correction : points cochés, points écartés et consigne.
@@ -499,66 +626,10 @@ impl NodePanel {
         fix_request(&self.choices.picked, &reasons, &instruction)
     }
 
-    fn send(&mut self, instruct: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((core, root)) = self.project(cx) else {
-            return;
-        };
+    fn send(&self, instruct: bool, window: &Window, cx: &mut Context<Self>) {
         let request = self.request(cx);
-        let (graph, node) = (self.graph, self.node.clone());
-        let work = async move {
-            if instruct {
-                let text = request.instruction;
-                return interact::graph_node_instruct(&core, &root, graph, node, text).await;
-            }
-            interact::graph_node_fix(&core, &root, graph, node, request)
-                .await
-                .map(drop)
-        };
-        self.work(work, window, cx, |this, (), window, cx| {
-            this.instruction
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        });
-    }
-
-    /// Ouvre la session de l'agent dans un terminal.
-    fn open_session(&mut self, task: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((core, root)) = self.project(cx) else {
-            return;
-        };
-        let work = async move { find_task(&core, &root, &task).await };
-        self.work(work, window, cx, |this, task, _, cx| {
-            this.show_task(task, cx)
-        });
-    }
-
-    fn show_task(&mut self, task: TaskInfo, cx: &mut Context<Self>) {
-        let request = TerminalRequest::Task {
-            id: task.id,
-            cwd: task.cwd,
-            title: task.title.into(),
-            session: task.session_id,
-        };
-        self.workspace.update(cx, |_, cx| cx.emit(request));
-    }
-
-    /// Arrête le tour de l'agent et ouvre sa session ; à sa fermeture, le nœud reprend.
-    fn take_over(&mut self, task: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((core, root)) = self.project(cx) else {
-            return;
-        };
-        let (graph, node) = (self.graph, self.node.clone());
-        let work = async move {
-            // La tâche d'abord : introuvable, l'agent n'est pas arrêté pour rien.
-            let task = find_task(&core, &root, &task).await?;
-            let session = graph_node_takeover(&core, &root, graph, node).await?;
-            Ok((session, task))
-        };
-        self.work(work, window, cx, |this, (session, task), _, cx| {
-            let node = this.node.clone();
-            let _ = this
-                .view
-                .update(cx, |view, cx| view.taken_over(node, Some(session), cx));
-            this.show_task(task, cx);
+        self.ask(window, cx, |view, node, from, cx| {
+            view.send(node, instruct, request, from, cx);
         });
     }
 
@@ -597,22 +668,14 @@ impl NodePanel {
                 "orchestrator.node.reset",
                 window,
                 cx,
-                |this, window, cx| this.decide(NodeAction::Reset, window, cx),
+                |view, node, from, cx| view.decide(node, NodeAction::Reset, from, cx),
             ),
             A::Stop => self.ask_first(
                 "orchestrator.node.stopConfirm",
                 "orchestrator.node.stop",
                 window,
                 cx,
-                |this, window, cx| {
-                    let Some((core, root)) = this.project(cx) else {
-                        return;
-                    };
-                    let (graph, node) = (this.graph, this.node.clone());
-                    let work =
-                        async move { scheduler::graph_node_stop(&core, &root, graph, node).await };
-                    this.work(work, window, cx, |_, _, _, _| {});
-                },
+                |view, node, from, cx| view.stop_node(node, from, cx),
             ),
             A::TakeOver => {
                 if let Some(task) = task {
@@ -621,13 +684,15 @@ impl NodePanel {
                         "orchestrator.node.takeOver",
                         window,
                         cx,
-                        move |this, window, cx| this.take_over(task.clone(), window, cx),
+                        move |view, node, from, cx| view.take_over(node, task.clone(), from, cx),
                     );
                 }
             }
             A::Session => {
                 if let Some(task) = task {
-                    self.open_session(task, window, cx);
+                    self.ask(window, cx, |view, node, from, cx| {
+                        view.open_session(node, task, from, cx);
+                    });
                 }
             }
             A::Watch => self.show_tab(PanelTab::Journal, cx),
@@ -636,17 +701,14 @@ impl NodePanel {
     }
 
     pub(in crate::ui) fn toggle_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(data), Some((core, root))) = (self.data(cx), self.project(cx)) else {
-            return;
-        };
+        let Some(data) = self.data(cx) else { return };
         if data.read_only || !data.applied {
             return;
         }
-        let (graph, node, enabled) = (self.graph, self.node.clone(), !data.node.pause_after);
-        let work = async move {
-            pause_point::graph_node_pause_after(&core, &root, graph, node, enabled).await
-        };
-        self.work(work, window, cx, |_, (), _, _| {});
+        let enabled = !data.node.pause_after;
+        self.ask(window, cx, |view, node, from, cx| {
+            view.pause_after(node, enabled, from, cx);
+        });
     }
 
     /// Reprend les choix par défaut quand la relecture change.
@@ -663,12 +725,7 @@ impl NodePanel {
             picked: findings.map(|f| default_choice(f.severity)).collect(),
             reasons: key
                 .iter()
-                .map(|_| {
-                    cx.new(|cx| {
-                        let state = InputState::new(window, cx);
-                        state.placeholder(t("orchestrator.fix.reasonPlaceholder"))
-                    })
-                })
+                .map(|_| reason_input(SharedString::default(), window, cx))
                 .collect(),
             key,
         };
@@ -746,16 +803,7 @@ impl NodePanel {
                             ),
                     ),
             )
-            .child(
-                Button::new("fermer-noeud")
-                    .ghost()
-                    .xsmall()
-                    .icon(crate::ui::icons::IconName::X)
-                    .tooltip(t("common.actions.close"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.view.update(cx, |view, cx| view.deselect(cx));
-                    })),
-            )
+            .children(place_buttons(self.place, &self.view, &self.node))
     }
 
     /// Onglets qui ont un sens pour ce nœud.
@@ -777,18 +825,38 @@ impl NodePanel {
         if node.task_id.is_some() {
             tabs.push(PanelTab::Files);
         }
+        // Vide aussi pour un agent : c'est de là que ses journaux se relisent.
+        if data.media > 0 || matches!(node.kind, NodeKind::Agent | NodeKind::Explore) {
+            tabs.push(PanelTab::Media);
+        }
         tabs
     }
 
-    fn tab_bar(&self, tabs: Vec<PanelTab>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tab_bar(
+        &self,
+        tabs: Vec<PanelTab>,
+        data: &NodeData,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut fresh = (data.fresh_media > 0).then(|| {
+            let dot = div().mr_2().size(px(6.)).flex_none();
+            dot.rounded_full().bg(cx.theme().primary)
+        });
         let selected = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
         let labels = tabs.iter().map(|tab| {
-            Tab::new().label(t(match tab {
+            let key = match tab {
                 PanelTab::Detail => "orchestrator.panel.details",
                 PanelTab::Journal => "orchestrator.panel.chat",
                 PanelTab::Checks => "orchestrator.panel.checks",
                 PanelTab::Files => "native.node.files",
-            }))
+                PanelTab::Media => {
+                    let count = i64::try_from(data.media).unwrap_or(i64::MAX);
+                    let label = Tab::new().label(t_count("orchestrator.panel.media", count, &[]));
+                    // Des médias pas encore regardés.
+                    return label.when_some(fresh.take(), Tab::suffix);
+                }
+            };
+            Tab::new().label(t(key))
         });
         let labels: Vec<Tab> = labels.collect();
         TabBar::new("onglets-noeud")
@@ -819,7 +887,7 @@ impl NodePanel {
                 .label(t(&format!("orchestrator.{label}")))
                 .tooltip(t(&format!("orchestrator.{hint}")))
                 .disabled(
-                    self.busy
+                    data.busy
                         || ((data.read_only || !data.applied)
                             && !matches!(action, A::Session | A::Watch)),
                 )
@@ -853,7 +921,7 @@ impl NodePanel {
                 }))
                 .tooltip(t("orchestrator.node.pauseAfterHint"))
                 .selected(paused)
-                .disabled(self.busy || data.read_only || !data.applied)
+                .disabled(data.busy || data.read_only || !data.applied)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_pause(window, cx)))
         });
         h_flex()
@@ -863,7 +931,7 @@ impl NodePanel {
             .py_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .when(self.busy, |foot| foot.child(Spinner::new().small()))
+            .when(data.busy, |foot| foot.child(Spinner::new().small()))
             .children(buttons)
             .children(give_back)
             .children(pause)
@@ -874,12 +942,20 @@ impl Render for NodePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = v_flex()
             .id("panneau-noeud")
-            .w(px(WIDTH))
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(cx.theme().border)
+            .map(|panel| match self.place {
+                Place::Docked => panel
+                    .w(px(WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(cx.theme().border),
+                Place::Floating | Place::Window => panel.size_full(),
+            })
             .text_sm();
+        if std::mem::take(&mut self.sent) {
+            self.instruction
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         let Some(data) = self.data(cx) else {
             return panel;
         };
@@ -889,12 +965,14 @@ impl Render for NodePanel {
             let form = self
                 .form
                 .get_or_insert_with(|| cx.new(|cx| NodeForm::new(view, node, window, cx)));
+            form.update(cx, |form, _| form.place = self.place);
             return panel.child(form.clone());
         }
         self.form = None;
         self.follow_review(&data, window, cx);
         let now = (data.node.state, data.node.attempts);
-        if self.seen.replace(now).is_some_and(|seen| seen != now) {
+        let changed = self.seen.replace(now).is_some_and(|seen| seen != now);
+        if std::mem::take(&mut self.unread) || changed {
             self.refresh(cx);
         }
         let tabs = Self::tabs(&data);
@@ -907,6 +985,7 @@ impl Render for NodePanel {
             PanelTab::Journal => self.journal(&data, cx),
             PanelTab::Checks => self.checks(&data, cx),
             PanelTab::Files => self.changes(cx),
+            PanelTab::Media => self.media(&data, cx),
         };
         let theme = cx.theme();
         let activity = data
@@ -938,7 +1017,7 @@ impl Render for NodePanel {
             .child(self.head(&data, cx))
             .children(activity)
             .children(message)
-            .child(self.tab_bar(tabs, cx))
+            .child(self.tab_bar(tabs, &data, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.foot(&data, cx))
     }

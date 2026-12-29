@@ -18,9 +18,11 @@ use crate::app::{self, AppState, CloseTarget};
 use crate::ui;
 use crate::ui::i18n::t;
 use crate::ui::main_window::MainWindow;
+use crate::ui::workspace::WorkspaceView;
 
 struct Bench {
     _base: tempfile::TempDir,
+    project: Entity<WorkspaceView>,
     root: PathBuf,
     core: Core,
     state: Entity<AppState>,
@@ -102,6 +104,7 @@ fn open<'a>(
     });
     let bench = Bench {
         _base: base,
+        project,
         root,
         core,
         state,
@@ -464,13 +467,20 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
     let (bench, cx) = open(&[("a.rs", "un\ndeux\ntrois\n")], &[], None, cx);
     let path = bench.at("a.rs");
     let color = gpui::red();
+    // Dépôt lu d'abord : ensuite, les marges Git ne comparent plus qu'à l'ouverture du fichier.
+    wait(cx, "dépôt lu", |cx| {
+        let read = bench
+            .project
+            .read_with(cx, |p, cx| p.changes().read(cx).git().read(cx).is_read());
+        read.then_some(())
+    });
     // Posées avant l'ouverture : l'onglet les montre.
     // Pas la couche des points d'arrêt : le panneau de débogage la tient, un clic les retire.
+    let strip = || LineMark::new(3).strip(color).background(color);
     bench.editor.update(cx, |e, cx| {
         let mark = LineMark::new(2).icon("icons/circle.svg", color);
         e.set_marks(&path, Layer::Debug, vec![mark], cx);
-        let strip = LineMark::new(3).strip(color).background(color);
-        e.set_marks(&path, Layer::Git, vec![strip], cx);
+        e.set_marks(&path, Layer::Git, vec![strip()], cx);
     });
     let events: Rc<RefCell<Vec<EditorEvent>>> = Rc::default();
     let _heard = cx.update(|_, cx| {
@@ -486,6 +496,17 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
             .borrow()
             .contains(&EditorEvent::Loaded { path: path.clone() })
     );
+    // La couche Git est aux marges : la comparaison à HEAD, sur un autre fil, la vide hors dépôt.
+    // On attend qu'elle soit passée pour reposer la marque.
+    wait(cx, "marges Git", |cx| {
+        let marks = bench
+            .editor
+            .read_with(cx, |e, _| e.marks(&path, Layer::Git));
+        marks.is_empty().then_some(())
+    });
+    bench.editor.update(cx, |e, cx| {
+        e.set_marks(&path, Layer::Git, vec![strip()], cx)
+    });
 
     let line = |path: &Path, layer, cx: &mut VisualTestContext| {
         bench
@@ -746,4 +767,308 @@ fn a_renamed_file_keeps_its_marks(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(bench.text("b.env", cx), "un\ndeux\n");
+}
+
+/// Une image et un binaire remplacent « binaire » par leur vue ; un SVG se montre en image et en
+/// texte.
+#[gpui::test]
+fn images_and_other_files_have_their_view(cx: &mut TestAppContext) {
+    use crate::ui::media::{MediaKind, MediaView};
+
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"#;
+    let (bench, cx) = open(&[("a.txt", "un\n"), ("logo.svg", svg)], &[], None, cx);
+    let png = |width, height| {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([9, 9, 9, 255]));
+        image.save(bench.at("grande.png")).unwrap();
+    };
+    png(3000, 200);
+    std::fs::write(bench.at("film.mp4"), [0_u8; 64]).unwrap();
+    let show = |name: &str, target: Option<Target>, cx: &mut VisualTestContext| {
+        let path = bench.at(name);
+        bench
+            .editor
+            .update_in(cx, |e, window, cx| e.open_at(path, target, window, cx));
+    };
+    let media =
+        |cx: &mut VisualTestContext| bench.editor.read_with(cx, |e, _| e.active_media().cloned());
+    let size = |cx: &mut VisualTestContext| match media(cx)? {
+        MediaView::Image(view) => view.read_with(cx, |v, _| v.size()),
+        MediaView::Card(_) => None,
+    };
+
+    show("grande.png", None, cx);
+    wait(cx, "image lue", |cx| {
+        (size(cx)? == (3000, 200)).then_some(())
+    });
+    let Some(MediaView::Image(view)) = media(cx) else {
+        panic!("visionneuse attendue");
+    };
+    let zoom = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.viewport().placed().zoom);
+    let fitted = zoom(cx);
+    assert!(fitted < 1.);
+    // Le focus a suivi : les touches vont à la visionneuse.
+    cx.simulate_keystrokes("1");
+    assert_eq!(zoom(cx), 1.);
+    // Glisser déplace, la molette zoome autour du pointeur.
+    let x = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.viewport().placed().x);
+    let (before, center) = (x(cx), view.read_with(cx, |v, _| v.area().center()));
+    let to = center + point(px(-30.), px(0.));
+    let button = gpui::MouseButton::Left;
+    cx.simulate_mouse_down(center, button, Modifiers::none());
+    cx.simulate_mouse_move(to, button, Modifiers::none());
+    cx.simulate_mouse_up(to, button, Modifiers::none());
+    assert_eq!(x(cx), before - 30.);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(100.))),
+        ..Default::default()
+    });
+    assert!(zoom(cx) > 1.1);
+    cx.simulate_keystrokes("0");
+    assert_eq!(zoom(cx), fitted);
+
+    // Changée sur le disque : relue, dans la même vue.
+    png(50, 60);
+    let changed = [bench.at("grande.png").slash()];
+    bench
+        .editor
+        .update_in(cx, |e, window, cx| e.disk_changed(&changed, window, cx));
+    wait(cx, "image relue", |cx| {
+        (size(cx)? == (50, 60)).then_some(())
+    });
+
+    show("film.mp4", None, cx);
+    wait(cx, "carte", |cx| match media(cx)? {
+        MediaView::Card(card) => {
+            assert_eq!(card.read_with(cx, |c, _| c.kind()), MediaKind::Video);
+            Some(())
+        }
+        MediaView::Image(_) => None,
+    });
+
+    // Un SVG : l'image d'abord, le texte si on y cherche une ligne.
+    show("logo.svg", None, cx);
+    wait(cx, "aperçu", |cx| (size(cx)? == (40, 20)).then_some(()));
+    show("logo.svg", Some((1, 2).into()), cx);
+    assert!(media(cx).is_none());
+    cx.simulate_input("x");
+    assert_eq!(bench.tabs(cx), "grande.png film.mp4 [logo.svg*]");
+    // L'aperçu suit le texte modifié.
+    let edited = svg.replace("40", "70");
+    bench.editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&bench.at("logo.svg"), &edited, window, cx);
+        e.show_source(false, window, cx);
+    });
+    wait(cx, "aperçu modifié", |cx| {
+        (size(cx)? == (70, 20)).then_some(())
+    });
+
+    show("a.txt", None, cx);
+    bench.loaded("a.txt", cx);
+    assert!(media(cx).is_none());
+}
+
+/// Un fichier Markdown : les trois modes par les commandes, le mode retenu, le défilement suivi, la
+/// frappe et les liens.
+#[gpui::test]
+fn markdown_files_have_a_preview(cx: &mut TestAppContext) {
+    use crate::ui::commands::{FindInFile, MarkdownPreview, MarkdownSource, MarkdownSplit};
+    use crate::ui::markdown::{Mode, Preview};
+
+    let text: String = (0..300).map(|i| format!("Paragraphe {i}\n\n")).collect();
+    let files = [
+        ("doc.md", text.as_str()),
+        ("sous/b.md", "# B\n"),
+        ("a.rs", ""),
+    ];
+    let (bench, cx) = open(&files, &[], None, cx);
+    let mode = |cx: &mut VisualTestContext| bench.editor.read_with(cx, |e, cx| e.markdown_mode(cx));
+    let available = |action: &dyn gpui::Action, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.is_action_available(action, cx))
+    };
+    let preview = |cx: &mut VisualTestContext| -> Entity<Preview> {
+        let preview = bench.editor.read_with(cx, |e, _| e.preview().cloned());
+        preview.expect("aperçu créé")
+    };
+    let saved = |wanted: Mode, cx: &mut VisualTestContext| {
+        wait(cx, "mode retenu", |_| {
+            (local_store::markdown_mode(&bench.core).unwrap() == Some(wanted)).then_some(())
+        });
+    };
+
+    bench.show("a.rs", None, cx);
+    assert!(!available(&MarkdownSplit, cx));
+    bench.show("doc.md", None, cx);
+    assert_eq!(mode(cx), Mode::Source);
+    assert!(available(&MarkdownSplit, cx));
+
+    // Côte à côte : la frappe arrive dans l'aperçu.
+    cx.dispatch_action(MarkdownSplit);
+    saved(Mode::Split, cx);
+    assert_eq!(mode(cx), Mode::Split);
+    cx.simulate_input("# Titre ");
+    wait(cx, "aperçu à jour", |cx| {
+        let preview = preview(cx);
+        let first: Option<String> = preview.read_with(cx, |p, _| {
+            p.document().blocks.first()?.source.to_string().into()
+        });
+        (first == Some("# Titre Paragraphe 0".to_string())).then_some(())
+    });
+
+    // L'aperçu suit la source, puis la source suit l'aperçu.
+    let height = bench.editor.read_with(cx, |e, _| e.options.line_height);
+    let state = bench
+        .editor
+        .read_with(cx, |e, _| e.active_state().unwrap().clone());
+    state.update(cx, |s, cx| {
+        s.set_scroll_y_f64(-f64::from(height) * 200., cx)
+    });
+    let shown = preview(cx);
+    wait(cx, "l'aperçu suit", |cx| {
+        cx.update(|window, _| window.refresh());
+        let line = shown.read_with(cx, |p, _| p.top_line())?;
+        ((line - 200.).abs() < 1.).then_some(())
+    });
+    bench
+        .editor
+        .update(cx, |e, cx| e.lead(super::markdown::Leader::Preview, cx));
+    shown.update(cx, |p, cx| p.scroll_to_line(100., cx));
+    wait(cx, "la source suit", |cx| {
+        cx.update(|window, _| window.refresh());
+        let y = state.read_with(cx, |s, _| s.scroll_y_f64());
+        ((y / f64::from(height) + 100.).abs() < 1.).then_some(())
+    });
+
+    // Aperçu seul : l'éditeur n'est plus dessiné, enregistrer reste possible.
+    cx.dispatch_action(MarkdownPreview);
+    saved(Mode::Preview, cx);
+    assert!(!available(&FindInFile, cx));
+    cx.simulate_keystrokes("ctrl-s");
+    wait(cx, "enregistré", |cx| {
+        (!bench.tabs(cx).contains('*')).then_some(())
+    });
+    bench.show("doc.md", Some((401, 1).into()), cx);
+    wait(cx, "ligne montrée", |cx| {
+        cx.update(|window, _| window.refresh());
+        let line = shown.read_with(cx, |p, _| p.top_line())?;
+        ((line - 400.).abs() < 1.).then_some(())
+    });
+
+    // Un lien relatif ouvre un onglet ; hors du projet, rien.
+    shown.update(cx, |p, cx| p.follow("../dehors.md", cx));
+    cx.run_until_parked();
+    assert_eq!(bench.tabs(cx), "a.rs [doc.md]");
+    shown.update(cx, |p, cx| p.follow("sous/b.md#b", cx));
+    wait(cx, "lien ouvert", |cx| {
+        (bench.tabs(cx) == "a.rs doc.md [b.md]").then_some(())
+    });
+    bench.loaded("sous/b.md", cx);
+
+    // Retour à la source : la frappe y revient.
+    cx.dispatch_action(MarkdownSource);
+    saved(Mode::Source, cx);
+    cx.simulate_input("x");
+    assert_eq!(bench.text("sous/b.md", cx), "x# B\n");
+}
+
+/// La ligne du haut passe d'une présentation à l'autre, dans les deux sens, y compris pour un texte
+/// modifié entre-temps et un onglet caché pendant le changement.
+#[gpui::test]
+fn the_reading_position_follows_the_markdown_mode(cx: &mut TestAppContext) {
+    use crate::ui::commands::{MarkdownPreview, MarkdownSource, MarkdownSplit};
+    use crate::ui::markdown;
+
+    let text: String = (0..300).map(|i| format!("Paragraphe {i}\n\n")).collect();
+    let (bench, cx) = open(&[("doc.md", text.as_str()), ("a.rs", "")], &[], None, cx);
+    bench.show("doc.md", None, cx);
+    let height = f64::from(bench.editor.read_with(cx, |e, _| e.options.line_height));
+    let state = bench
+        .editor
+        .read_with(cx, |e, _| e.active_state().unwrap().clone());
+    let source = |cx: &mut VisualTestContext| {
+        (-state.read_with(cx, |s, _| s.scroll_y_f64()) / height) as f32
+    };
+    let previewed = |cx: &mut VisualTestContext| {
+        let preview = bench.editor.read_with(cx, |e, _| e.preview().cloned())?;
+        preview.read_with(cx, |p, _| p.top_line())
+    };
+    let reaches = |what: &str,
+                   wanted: f32,
+                   line: &dyn Fn(&mut VisualTestContext) -> Option<f32>,
+                   cx: &mut VisualTestContext| {
+        wait(cx, what, |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            ((line(cx)? - wanted).abs() < 1.).then_some(())
+        });
+    };
+    let in_source = |cx: &mut VisualTestContext| Some(source(cx));
+
+    state.update(cx, |s, cx| s.set_scroll_y_f64(-height * 200., cx));
+    reaches("source défilée", 200., &in_source, cx);
+    cx.dispatch_action(MarkdownPreview);
+    reaches("source vers aperçu", 200., &previewed, cx);
+
+    let preview = bench.editor.read_with(cx, |e, _| e.preview().cloned());
+    let preview = preview.unwrap();
+    preview.update(cx, |p, cx| p.scroll_to_line(100., cx));
+    reaches("aperçu défilé", 100., &previewed, cx);
+    cx.dispatch_action(MarkdownSource);
+    reaches("aperçu vers source", 100., &in_source, cx);
+
+    // La source a défilé et changé depuis : elle mène, bien que l'aperçu ait été seul avant.
+    let longer = format!("{}{text}", "Ajout\n\n".repeat(20));
+    bench.editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&bench.at("doc.md"), &longer, window, cx);
+    });
+    state.update(cx, |s, cx| s.set_scroll_y_f64(-height * 300., cx));
+    reaches("source défilée", 300., &in_source, cx);
+    cx.dispatch_action(MarkdownSplit);
+    reaches("source vers côte à côte", 300., &previewed, cx);
+    reaches("source en place", 300., &in_source, cx);
+
+    // Changement fait depuis un autre onglet.
+    bench.show("a.rs", None, cx);
+    cx.update(|_, cx| markdown::set_mode(markdown::Mode::Preview, &bench.core, cx));
+    bench.show("doc.md", None, cx);
+    reaches("onglet retrouvé", 300., &previewed, cx);
+}
+
+/// La surveillance du disque annonce une image modifiée : l'aperçu la relit.
+#[gpui::test]
+fn a_changed_image_is_read_again_by_the_preview(cx: &mut TestAppContext) {
+    use crate::ui::commands::MarkdownPreview;
+    use ideuh_core::core::{CoreEvent, ProjectEvent};
+    use ideuh_core::project::FsChanged;
+
+    let (bench, cx) = open(&[("doc.md", "![vue](vue.png)\n")], &[], None, cx);
+    let path = bench.at("vue.png");
+    let draw = |width: u32| image::RgbaImage::new(width, 4).save(&path).unwrap();
+    draw(10);
+    bench.show("doc.md", None, cx);
+    cx.dispatch_action(MarkdownPreview);
+    let shows = |wanted: i32, cx: &mut VisualTestContext| {
+        wait(cx, "image lue", |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let preview = bench.editor.read_with(cx, |e, _| e.preview().cloned())?;
+            let images = preview.read_with(cx, |p, _| p.images().clone());
+            let width = images.read_with(cx, |i, _| i.width(&path))?;
+            (width == Ok(wanted)).then_some(())
+        });
+    };
+    shows(10, cx);
+    draw(20);
+    let event = CoreEvent::Project {
+        root: bench.root.clone(),
+        event: ProjectEvent::FsChanged(FsChanged {
+            paths: vec![path.slash()],
+            git: false,
+            tasks: false,
+        }),
+    };
+    let workspace = bench.editor.read_with(cx, |e, _| e.workspace.clone());
+    workspace.update(cx, |_, cx| cx.emit(event));
+    shows(20, cx);
 }

@@ -402,13 +402,8 @@ impl HistoryView {
     /// à celui de la branche.
     pub fn show_file(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         if let Some(path) = path {
-            let repo = self.git.read(cx).repo_of(path).map(|repo| repo.id.clone());
-            let Some(repo) = repo else {
-                return;
-            };
-            self.git.update(cx, |git, cx| git.select(&repo, cx));
             // Changement refusé pendant une opération.
-            if self.git.read(cx).active() != Some(&repo) {
+            if !self.git.update(cx, |git, cx| git.show_repo_of(path, cx)) {
                 return;
             }
         }

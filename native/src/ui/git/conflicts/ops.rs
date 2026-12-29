@@ -50,7 +50,7 @@ impl GitProject {
     }
 
     /// Opération en cours que l'on peut reprendre ou abandonner.
-    fn resumable(&self) -> Option<&str> {
+    pub fn resumable(&self) -> Option<&str> {
         let operation = self.status().operation.as_deref();
         operation.filter(|operation| is_resumable(operation))
     }
@@ -145,10 +145,9 @@ pub fn ask_abort(git: &Entity<GitProject>, window: &mut Window, cx: &mut App) {
     let text = abort_text(git.read(cx), &operation, cx);
     let mut question = Question::new(t("git.abort.title"), text, t("git.abort.ok"));
     question.refuse = t("git.abort.cancel");
-    let git = git.clone();
-    question.ask(window, cx, move |window, cx| {
-        let operation = operation.clone();
-        git.update(cx, |git, cx| {
+    git.update(cx, |git, cx| {
+        git.ask(question, window, cx, move |git, window, cx| {
+            let operation = operation.clone();
             // Terminée ou remplacée par une autre pendant la question.
             if git.resumable() != Some(&operation) {
                 return;
@@ -187,10 +186,12 @@ pub(super) fn ask_side(
         "takeAllConfirm"
     };
     let text = t_with(&side_text(key), &name);
-    let (git, path) = (git.clone(), path.to_string());
-    Question::new(title.clone(), text, title).ask(window, cx, move |window, cx| {
-        let path = path.clone();
-        git.update(cx, |git, cx| git.take_side(path, side, deleted, window, cx));
+    let path = path.to_string();
+    let question = Question::new(title.clone(), text, title);
+    git.update(cx, |git, cx| {
+        git.ask(question, window, cx, move |git, window, cx| {
+            git.take_side(path.clone(), side, deleted, window, cx);
+        });
     });
 }
 

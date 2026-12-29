@@ -48,6 +48,7 @@ impl DiffPage {
         });
         let options: Vec<(SharedString, Rev)> = [Rev::Disk, Rev::Head]
             .into_iter()
+            .chain(self.conversation.clone())
             .map(|rev| (rev.label(), rev))
             .chain(commits)
             .collect();

@@ -32,6 +32,7 @@
     "deleted_other": "{count} conversations mises à la corbeille.",
     "hide": "Masquer (les fichiers sont conservés)",
     "loading": "Lecture des conversations",
+    "mention_held": "La session attend une autorisation : la mention sera envoyée ensuite.",
     "new_default": "Nouvelle conversation {name}",
     "new_other": "Choisir l'assistant",
     "no_session": "Aucune session ouverte",
@@ -45,6 +46,7 @@
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "git": {
+    "abort": "Abandonner l'opération Git en cours",
     "blameSaved": "Texte enregistré : les modifications en cours dans l'éditeur n'y sont pas.",
     "conflicts": {
       "close": {
@@ -62,15 +64,22 @@
       "position": "Conflit {index} sur {count}",
       "previous": "Conflit précédent"
     },
+    "changes": {
+      "hidden_one": "{count} fichier coché masqué par le filtre : le commit le prendra aussi.",
+      "hidden_other": "{count} fichiers cochés masqués par le filtre : le commit les prendra aussi."
+    },
     "diff": {
+      "conversation": "Avant la conversation",
       "disk": "Disque",
       "from": "Version de départ",
       "inCommit": "Dans le prochain commit",
       "nextBlock": "Bloc suivant (F7)",
       "previousBlock": "Bloc précédent (Maj+F7)",
+      "since": "depuis {version}",
       "split": "Deux colonnes",
       "to": "Version d'arrivée",
       "unified": "En ligne",
+      "untouched": "Cette conversation n'a pas modifié ce fichier.",
       "versus": "vers",
       "wholeFile": "Fichier entier"
     },
@@ -84,6 +93,8 @@
         "ok": "Lancer le rebase"
       }
     },
+    "folderChanged": "Le dossier Git affiché n'est plus celui de la demande : rien n'a été fait. Revenez à ce dossier pour recommencer.",
+    "branchChanged": "La branche courante n'est plus celle de la demande : rien n'a été fait. Revenez sur cette branche pour recommencer.",
     "renamedFrom": "Renommé depuis {path}",
     "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait.",
     "unsaved": {
@@ -94,6 +105,13 @@
     }
   },
   "graph": {
+    "exportExists": "« {path} » existe déjà : donnez-le avec son extension .png pour le remplacer",
+    "exportDraw": "l'image n'a pas pu être dessinée ({reason})",
+    "exportSize": "l'image serait trop grande ou vide",
+    "exportWrite": "impossible d'écrire {path} ({reason})",
+    "statsFailed": "Statistiques illisibles : {reason}",
+    "templateUnapplied": "Des modifications ne sont pas appliquées : le modèle ne les contiendra pas. Appliquez-les d'abord pour les y inclure.",
+    "templateWithout": "Modèle « {name} » enregistré sans les modifications non appliquées.",
     "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée.",
     "unappliedClosed": "Le graphe est terminé : ces modifications ne peuvent plus être appliquées.",
     "unappliedPaused": "Le graphe est en pause : vos modifications ne sont pas encore appliquées.",
@@ -116,7 +134,15 @@
     "open": "Réglages",
     "close": "Fermer (Échap)",
     "number": "Nombre entier entre {min} et {max}",
-    "noFile": "Aucun dossier de configuration : les réglages ne peuvent pas être enregistrés."
+    "noFile": "Aucun dossier de configuration : les réglages ne peuvent pas être enregistrés.",
+    "claudePlugin": "Extension Claude",
+    "claudePluginEnabled": "Activer l'extension Claude d'IDEuh",
+    "context200k": "200k",
+    "context1m": "1M",
+    "handoffDocs": "Documents de passation",
+    "handoffDocsHint": "réglés par projet, dans la section Extension Claude",
+    "keysIntro": "Raccourcis d'IDEuh, appliqués aussitôt. « Modifier » puis la combinaison au clavier ; Échap annule. Enregistrés dans [keys] de settings.toml.",
+    "keyRefused": "{combo} sert à la frappe : ajoutez Ctrl ou Alt, ou prenez une touche de fonction."
   },
   "cleanup": {
     "accept": "Supprimer",
@@ -135,8 +161,8 @@
     "back": "Retour",
     "confirm_force": "Forcer la fermeture",
     "force": "Forcer...",
-    "force_app": "Les agents et les vérifications en cours seront interrompus ; une intégration ou une fusion coupée en plein travail peut laisser le dépôt à réparer.",
-    "force_tab": "L'onglet se ferme avec ses terminaux et ses sessions. Les graphes du projet continuent en arrière-plan, sans onglet.",
+    "force_app": "Les agents et les vérifications en cours seront interrompus, et une planification arrêtée sans graphe ; une intégration ou une fusion coupée en plein travail peut laisser le dépôt à réparer.",
+    "force_tab": "L'onglet se ferme avec ses terminaux et ses sessions. Les graphes du projet continuent en arrière-plan, sans onglet ; une planification en cours est arrêtée, sans graphe.",
     "force_title": "Forcer la fermeture ?",
     "go": "Aller à l'onglet",
     "graph": "Graphe « {name} »",
@@ -144,7 +170,8 @@
     "merge": "Fusion du run en cours",
     "pause_app": "Mettre en pause puis quitter",
     "pause_tab": "Mettre en pause puis fermer",
-    "pausing": "Mise en pause en cours : la fermeture suivra dès que plus rien ne tournera. L'intégration et la fusion vont jusqu'au bout.",
+    "pausing": "Mise en pause en cours : la fermeture suivra dès que plus rien ne tournera. L'intégration, la fusion et la planification vont jusqu'au bout.",
+    "planning": "Le Planner prépare un graphe",
     "terminal": "Arrêté avec l'onglet : {name}",
     "title_app": "IDEuh reste ouvert : du travail est en cours",
     "title_tab": "L'onglet reste ouvert : du travail est en cours",
@@ -176,6 +203,28 @@
     "find": "Rechercher dans le fichier",
     "replace": "Remplacer dans le fichier",
     "unsavedFiles": "Fermer sans enregistrer ces fichiers ? Leurs modifications seront perdues."
+  },
+  "media": {
+    "open": "Ouvrir avec l'application par défaut",
+    "reveal": "Afficher dans le gestionnaire de fichiers",
+    "unreadable": "Cette image ne peut pas être lue.",
+    "tooHeavy": "Image trop grande : la décoder demanderait plus de {size} Mo de mémoire ou dépasserait la taille admise.",
+    "emptySvg": "Ce SVG est vide.",
+    "showSource": "Afficher la source",
+    "showPreview": "Afficher l'aperçu",
+    "next": "Suivant (flèche droite)",
+    "previous": "Précédent (flèche gauche)",
+    "deleteConfirm": "Supprimer « {name} » ? Le fichier copié dans .ideuh/media est effacé.",
+    "kind": {
+      "image": "Image",
+      "video": "Vidéo",
+      "audio": "Son",
+      "pdf": "Document PDF",
+      "document": "Document",
+      "archive": "Archive",
+      "font": "Police",
+      "unknown": "Fichier binaire"
+    }
   },
   "debug": {
     "show": "Afficher le débogage",
@@ -210,6 +259,7 @@
     "orphanReleased": "Vérification orpheline ({unit}) terminée : ses ressources sont rendues."
   },
   "node": {
+    "dock": "Ancrer à droite du graphe",
     "files": "Fichiers",
     "reject": "Refuser",
     "rejectHint": "Refuser ce nœud : ses dépendants restent bloqués",
@@ -238,14 +288,34 @@
     "outlinePlaceholder": "Aller à un symbole du fichier…",
     "parsing": "Analyse du fichier…"
   },
+  "files": {
+    "unsavedCut": "Enregistrez d'abord « {path} » avant de coller : il est coupé et modifié."
+  },
   "refactor": {
+    "importsNotUpdated": "Fichier déplacé sans mettre à jour les imports : {error}",
     "stale": "Des fichiers ont changé depuis l’aperçu : rien n’a été modifié.",
     "busy": "Une refactorisation est déjà en cours.",
-    "changed": "« {{path}} » a changé pendant l'opération : elle est abandonnée."
+    "changed": "« {path} » a changé pendant l'opération : elle est abandonnée."
   },
   "lsp": {
     "format": "Formater le document",
     "noFormatter": "Aucun serveur de langage prêt ne sait formater ce fichier.",
-    "stale": "Le texte a changé entre-temps : rien n'a été modifié."
+    "stale": "Le texte a changé entre-temps : rien n'a été modifié.",
+    "start": "Démarrer l'analyse du fichier affiché"
+  },
+  "markdown": {
+    "source": "Markdown : source",
+    "split": "Markdown : source et aperçu côte à côte",
+    "preview": "Markdown : aperçu seul"
+  },
+  "orchestrate": {
+    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : orchestrez depuis celle-ci."
+  },
+  "web": {
+    "open": "Ouvrir une URL dans le navigateur…",
+    "accept": "Ouvrir"
+  },
+  "bypass": {
+    "toggle": "Activer ou désactiver le mode Bypass"
   }
 }

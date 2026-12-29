@@ -10,21 +10,26 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{
     Editor, EditorState, Escape, GutterColumn, Input, InputEvent, InputHitArea, InputState,
+    default_context_menu, spelling_context_menu,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, RopeExt, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::documents::Status as DocStatus;
 use ideuh_core::fs::FileContent;
 use ideuh_core::platform::Slash;
 
 use super::area::{EditorEvent, EditorView};
 use super::gutter::GutterArea;
+use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
-use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
-use crate::ui::explorer::file_icon;
+use crate::ui::commands::{
+    self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, SendToClaude, keymap,
+};
+use crate::ui::conversations::mention::{Mention, selected_lines};
+use crate::ui::explorer::{RevealInTree, file_icon};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::lsp;
@@ -63,7 +68,9 @@ impl EditorView {
     // -----------------------------------------------------------------------
 
     /// Ouvre la recherche du fichier affiché, avec ou sans remplacement.
-    pub fn find(&mut self, replace: bool, cx: &mut Context<Self>) {
+    pub fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // La recherche porte sur le texte, pas sur son aperçu.
+        self.show_source(true, window, cx);
         if let Some(state) = self.active_state() {
             state.update(cx, |state, cx| state.open_search(replace, cx));
         }
@@ -74,6 +81,7 @@ impl EditorView {
         if self.active_state().is_none() {
             return;
         }
+        self.show_source(true, window, cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t("native.editor.goToLinePlaceholder"))
         });
@@ -111,6 +119,35 @@ impl EditorView {
         let root = self.workspace.read(cx).root();
         let relative = root.and_then(|root| path.strip_prefix(root).ok());
         relative.unwrap_or(path).slash()
+    }
+
+    /// Envoie à Claude les lignes sélectionnées, ou le fichier sans sélection.
+    pub fn send_selection(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), Some(state)) = (self.path(), self.active_state()) else {
+            return;
+        };
+        let state = state.read(cx);
+        let (range, text) = (state.selected_range(), state.text());
+        let position = |offset| {
+            let position = text.offset_to_position(offset);
+            (position.line, position.character)
+        };
+        let mention = Mention {
+            path: path.to_path_buf(),
+            lines: selected_lines(position(range.start), position(range.end)),
+        };
+        self.send(mention, cx);
+    }
+
+    fn send(&self, mention: Mention, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |_, cx| cx.emit(mention));
+    }
+
+    /// Envoie à Claude le fichier affiché, texte ou non.
+    pub fn send_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.path() {
+            self.send(Mention::file(path), cx);
+        }
     }
 
     fn copy(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -175,6 +212,7 @@ impl EditorView {
             .max_width(px(TAB_WIDTH))
             .track_scroll(&self.bar_scroll)
             .menu(true)
+            .when_some(self.mode_buttons(cx), |bar, modes| bar.suffix(modes))
             .children(items)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 if let Some(id) = this.tabs.at(*index).map(|tab| tab.id) {
@@ -194,7 +232,7 @@ impl EditorView {
                 }
             })
             .context_menu(move |index, popup, _, cx| match menu.upgrade() {
-                Some(view) => tab_menu(popup, view.read(cx), &menu, index),
+                Some(view) => tab_menu(popup, view.read(cx), &menu, index, cx),
                 None => popup,
             })
     }
@@ -327,8 +365,13 @@ impl EditorView {
         let Some(tab) = self.tabs.active() else {
             return welcome(cx).into_any_element();
         };
+        if let Some(media) = self.active_media() {
+            return media.element();
+        }
         let message = match self.docs.status(&tab.path.slash()) {
-            Some(DocStatus::Ready) => return self.text(&tab.data.state, window, cx),
+            Some(DocStatus::Ready) => {
+                return self.with_preview(|cx| self.text(&tab.data.state, window, cx), cx);
+            }
             Some(DocStatus::Binary) => t("editor.binary"),
             Some(DocStatus::TooLarge { size }) => too_large(size),
             Some(DocStatus::Error { message }) => message.to_string().into(),
@@ -360,7 +403,14 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.annotations_width(window, cx);
-        let editor = self.surface(state);
+        let menu = state.clone();
+        let editor = self.surface(state).context_menu(move |popup, _, cx| {
+            let state = menu.read(cx);
+            let popup = spelling_context_menu(popup, state.context_menu_misspelling(cx).as_ref());
+            default_context_menu(popup, state.context_menu_capabilities())
+                .separator()
+                .menu(t("editor.sendToClaude"), Box::new(SendToClaude))
+        });
         let problems = self.tabs.active().map(|tab| &tab.data.problems);
         let underlined = problems.filter(|problems| !problems.is_empty());
         let underlined = underlined.map(|problems| problems.underlined());
@@ -373,7 +423,10 @@ impl EditorView {
                 this.interacted(cx);
                 this.gutter_clicked(event, cx);
             }))
-            .capture_key_down(cx.listener(|this, _, _, cx| this.interacted(cx)))
+            .capture_key_down(cx.listener(|this, _, _, cx| {
+                this.lead(Leader::Source, cx);
+                this.interacted(cx);
+            }))
             .child(editor)
             .when(width > px(0.), |body| {
                 // Après l'éditeur : les lignes sont alors à leur place de cette image.
@@ -500,6 +553,10 @@ impl EditorView {
 
     /// Une position demandée avant le premier dessin est montrée juste après.
     fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawn_state(cx).is_none() {
+            self.reveal_in_preview(cx);
+            return;
+        }
         let Some(state) = self.active_state().cloned() else {
             return;
         };
@@ -526,7 +583,24 @@ impl EditorView {
         });
     }
 
-    fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choice = self.source_choice().map(|source| {
+            let label = match source {
+                true => "native.media.showPreview",
+                false => "native.media.showSource",
+            };
+            Button::new("source-ou-apercu")
+                .ghost()
+                .xsmall()
+                .label(t(label))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_source(!source, window, cx);
+                }))
+        });
+        // Un aperçu n'a ni curseur ni fins de ligne.
+        let text = self
+            .active_state()
+            .filter(|_| self.active_media().is_none());
         let server = self.path().and_then(|path| lsp::chip(&self.lsp, path, cx));
         let mut parts = Vec::new();
         if let Some(tab) = self.tabs.active() {
@@ -536,7 +610,7 @@ impl EditorView {
             };
             parts.push(format!("{}{modified}", self.relative(&tab.path, cx)));
         }
-        if let (Some(tab), Some(state)) = (self.tabs.active(), self.active_state()) {
+        if let (Some(tab), Some(state)) = (self.tabs.active(), text) {
             let cursor = state.read(cx).cursor_position();
             let line = (cursor.line + 1).to_string();
             let column = (cursor.character + 1).to_string();
@@ -561,6 +635,7 @@ impl EditorView {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(path))
+            .children(choice)
             .children(server)
             .children(parts.map(|part| div().flex_none().child(part)))
     }
@@ -645,11 +720,13 @@ fn tab_menu(
     view: &EditorView,
     this: &WeakEntity<EditorView>,
     index: usize,
+    cx: &App,
 ) -> PopupMenu {
     type Act = fn(&mut EditorView, u64, &mut Window, &mut Context<EditorView>);
-    let Some(id) = view.tabs.at(index).map(|tab| tab.id) else {
+    let Some(tab) = view.tabs.at(index) else {
         return menu;
     };
+    let (id, gone, changed) = (tab.id, tab.data.gone, view.has_diff(&tab.path, cx));
     let count = view.tabs.iter().len();
     let item = |label: &str, act: Act| {
         let this = this.clone();
@@ -688,6 +765,31 @@ fn tab_menu(
         this.close(ids, window, cx)
     }))
     .separator()
+    .when(changed, |menu| {
+        menu.item(item("menu.tabs.openDiff", |this, id, _, cx| {
+            if let Some(tab) = this.tabs.get(id) {
+                this.show_diff(&tab.path, cx);
+            }
+        }))
+    })
+    .item(
+        item("menu.tabs.revealInTree", |this, id, _, cx| {
+            if let Some(path) = this.tabs.get(id).map(|tab| tab.path.clone()) {
+                this.workspace
+                    .update(cx, |_, cx| cx.emit(RevealInTree(path)));
+            }
+        })
+        .disabled(gone),
+    )
+    .item(
+        item("menu.tabs.sendToClaude", |this, id, _, cx| {
+            if let Some(path) = this.tabs.get(id).map(|tab| tab.path.clone()) {
+                this.send(Mention::file(path), cx);
+            }
+        })
+        .disabled(gone),
+    )
+    .separator()
     .item(item("common.actions.copyPath", |this, id, window, cx| {
         if let Some(path) = this.tabs.get(id).map(|tab| tab.path.slash()) {
             this.copy(path, window, cx);
@@ -705,9 +807,11 @@ fn tab_menu(
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.feed_preview(window, cx);
         self.reveal(window, cx);
         let ready = self.active_state().is_some();
-        v_flex()
+        let drawn = self.drawn_state(cx).is_some();
+        self.mode_actions(v_flex(), cx)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .size_full()
@@ -719,11 +823,25 @@ impl Render for EditorView {
                 .on_action(cx.listener(|this, _: &commands::GoToLine, window, cx| {
                     this.ask_line(window, cx);
                 }))
-                .on_action(cx.listener(|this, _: &FormatDocument, window, cx| {
-                    this.format(window, cx);
+                .on_action(cx.listener(
+                    |this, _: &FormatDocument, window, cx| {
+                        this.format(window, cx);
+                    },
+                ))
+            })
+            .when(drawn, |view| {
+                view.on_action(cx.listener(|this, _: &SendToClaude, _, cx| {
+                    this.send_selection(cx);
                 }))
-                .on_action(cx.listener(|this, _: &FindInFile, _, cx| this.find(false, cx)))
-                .on_action(cx.listener(|this, _: &ReplaceInFile, _, cx| this.find(true, cx)))
+            })
+            // La recherche a lieu dans le texte de l'éditeur : sans objet devant l'aperçu seul.
+            .when(drawn, |view| {
+                view.on_action(cx.listener(|this, _: &FindInFile, window, cx| {
+                    this.find(false, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ReplaceInFile, window, cx| {
+                    this.find(true, window, cx);
+                }))
             })
             .when(self.tabs.iter().len() > 0, |view| {
                 view.child(self.tab_bar(cx))

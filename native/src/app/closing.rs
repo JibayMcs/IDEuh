@@ -1,5 +1,5 @@
-//! Fermeture protégée : tant qu'un graphe, une vérification, une intégration ou une fusion tourne,
-//! ni la fenêtre ni l'onglet du projet ne se ferment sans un choix explicite.
+//! Fermeture protégée : tant qu'un graphe, une vérification, une intégration, une fusion ou une
+//! planification tourne, ni la fenêtre ni l'onglet du projet ne se ferment sans un choix explicite.
 //!
 //! [`AppState::request_close`] est le seul chemin vers la fermeture ; la boîte (`ui/close/`)
 //! affiche [`Closing`] et renvoie le choix de l'utilisateur.
@@ -305,8 +305,13 @@ impl AppState {
     /// La fermeture elle-même, une fois permise.
     fn close_now(&mut self, target: CloseTarget, cx: &mut Context<Self>) {
         self.cancel_close(cx);
+        // La fenêtre va disparaître : les réglages se ferment d'abord, ce qui enregistre la saisie
+        // en cours.
+        if target == CloseTarget::Application {
+            self.show_settings(false, cx);
+        }
         match target {
-            // Les programmes débogués s'arrêtent d'abord, fenêtre encore ouverte : la retirer
+            // Les programmes débogués et le Planner s'arrêtent d'abord, fenêtre encore ouverte : la retirer
             // ferme l'application, qui tue les adaptateurs.
             CloseTarget::Application => self
                 .background(cx, |core| {
@@ -314,7 +319,7 @@ impl AppState {
                     Ok(())
                 })
                 .on_done(cx, |this, (), cx| this.remove_window(cx)),
-            // `tabs::close` fait de même pour ceux de l'onglet.
+            // `tabs::close` fait de même pour ce qui tourne dans l'onglet.
             CloseTarget::Tab(id) => {
                 self.background(cx, move |core| tabs::close(core, &id))
                     .on_done(cx, |_, _, _| {});

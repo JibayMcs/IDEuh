@@ -8,7 +8,7 @@ use gpui::{AppContext, ClipboardItem, Context, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 use ideuh_core::core::executor;
-use ideuh_core::git::{ChangeKind, git_ignore_path};
+use ideuh_core::git::{ChangeKind, Ignored, git_ignore_path};
 use ideuh_core::git_cli::{
     Hunk, git_commit, git_fetch, git_generate_cancel, git_generate_message, git_last_message,
     git_pull, git_push, git_revert_hunk, git_rollback,
@@ -20,12 +20,25 @@ use super::ChangesView;
 use super::stash::StashView;
 use crate::app::commands::OpenFile;
 use crate::ui::git::diff::{self, Source};
-use crate::ui::git::{Question, conflicts, named, rebase};
+use crate::ui::git::{GitProject, Question, conflicts, named, rebase};
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{lang, t, t_with};
 
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Ce qui a été ignoré, et où ; un fichier déjà suivi ne l'est pas vraiment.
+pub fn ignored_notice(ignored: &Ignored) -> Notification {
+    let values = [
+        ("pattern", ignored.pattern.as_str()),
+        ("file", name_of(&ignored.file)),
+    ];
+    if ignored.tracked {
+        Notification::warning(t_with("files.ignoredTracked", &values))
+    } else {
+        Notification::success(t_with("files.ignored", &values))
+    }
 }
 
 impl ChangesView {
@@ -41,9 +54,13 @@ impl ChangesView {
         self.draft.as_ref().is_none_or(|d| d.is_checked(path))
     }
 
-    pub(super) fn checked_count(&self, cx: &Context<Self>) -> usize {
+    /// Fichiers cochés parmi ceux affichés, et parmi ceux que le filtre masque.
+    pub(super) fn checked_count(&self, cx: &Context<Self>) -> (usize, usize) {
         let changes = self.git.read(cx).changes();
-        changes.iter().filter(|c| self.is_checked(&c.path)).count()
+        let all = changes.iter().filter(|c| self.is_checked(&c.path)).count();
+        let shown = self.shown(cx).into_iter().filter_map(|i| changes.get(i));
+        let shown = shown.filter(|c| self.is_checked(&c.path)).count();
+        (shown, all - shown)
     }
 
     pub fn set_checked(&mut self, path: &str, on: bool, cx: &mut Context<Self>) {
@@ -74,11 +91,12 @@ impl ChangesView {
         self.conflicted = now;
     }
 
-    /// Coche tout, ou décoche tout si tout l'était. Un fichier en conflit ne se coche qu'un par un.
+    /// Coche tout ce qui est affiché, ou le décoche si tout l'était. Un fichier en conflit ne se coche qu'un par un.
     pub fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        let changes = self.git.read(cx).changes().iter();
+        let changes = self.git.read(cx).changes();
+        let shown = self.shown(cx).into_iter().filter_map(|i| changes.get(i));
         let (conflicted, others): (Vec<_>, Vec<_>) =
-            changes.partition(|c| c.kind == ChangeKind::Conflicted);
+            shown.partition(|c| c.kind == ChangeKind::Conflicted);
         let on = others.iter().any(|c| !self.is_checked(&c.path));
         let conflicted = conflicted
             .into_iter()
@@ -140,13 +158,12 @@ impl ChangesView {
         } else {
             GitOp::Commit
         };
-        let Some(held) = self
-            .git
-            .update(cx, |git, cx| git.hold(op.clone(), window, cx))
-        else {
+        let Some(held) = self.git.update(cx, |git, cx| {
+            git.hold_in(Some(root.clone()), op.clone(), window, cx)
+        }) else {
             return;
         };
-        // Gardée jusqu'au push : rien ne passe entre les deux.
+        // Gardée jusqu'au push : rien ne passe entre les deux, et il part du dossier du commit.
         let kept = push.then(|| held.clone());
         let committing = self.git.update(cx, |git, cx| {
             let work = |core, dir: String| async move {
@@ -166,6 +183,9 @@ impl ChangesView {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let Some(summary) = committing.await else {
+                // Pas de push : la file se libère, et ce qui l'attendait doit le voir.
+                drop(kept);
+                let _ = this.update(cx, |this, cx| this.git.update(cx, |_, cx| cx.notify()));
                 return;
             };
             let pushing = this.update_in(cx, |this, window, cx| {
@@ -201,11 +221,11 @@ impl ChangesView {
         if self.draft.as_ref().map(Draft::root) != Some(root) {
             return;
         }
-        let git = self.git.clone();
-        let changes = git.read(cx);
-        // L'état relu est celui du dépôt du commit : on n'en change pas pendant une opération.
+        // L'état du dossier du commit, même si les vues viennent d'en changer.
+        let status = self.git.read(cx).status_in(root);
+        let changes = status.map_or(&[][..], |status| &status.changes);
         if let Some(draft) = &mut self.draft {
-            draft.committed(sent, changes.changes());
+            draft.committed(sent, changes);
         }
         self.edit(|_| {}, cx);
         self.show_message(window, cx);
@@ -325,7 +345,8 @@ impl ChangesView {
         }
     }
 
-    pub(super) fn show_diff(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// Diff d'un fichier modifié avec HEAD ; rien pour un autre.
+    pub fn show_diff(&mut self, path: &str, cx: &mut Context<Self>) {
         let git = self.git.read(cx);
         let (Some(change), Some(dir)) = (git.change(path), git.dir()) else {
             return;
@@ -358,13 +379,12 @@ impl ChangesView {
         }
         let names = named(paths.iter().map(Path::new)).unwrap_or_default();
         let text = format!("{names}\n\n{}", t("git.rollback.details"));
-        let git = self.git.clone();
         let mut question =
             Question::new(t("git.rollback.title"), text.into(), t("git.rollback.ok"));
         question.refuse = t("git.rollback.keep");
-        question.ask(window, cx, move |window, cx| {
-            let paths = paths.clone();
-            git.update(cx, |git, cx| {
+        self.git.update(cx, |git, cx| {
+            git.ask(question, window, cx, move |git, window, cx| {
+                let paths = paths.clone();
                 let work = |core, dir: String| async move {
                     git_rollback(&core, &dir, paths).await?;
                     Ok(String::new())
@@ -418,22 +438,20 @@ impl ChangesView {
             return self.refuse(Refusal::Unsaved, window, cx);
         }
         let line = hunk.new_start.to_string();
-        let (path, view) = (path.to_string(), cx.weak_entity());
-        Question::new(
+        let path = path.to_string();
+        let question = Question::new(
             t("git.hunks.revert"),
             t_with("git.hunks.revertConfirm", &[("line", &line)]),
             t("git.hunks.revert"),
-        )
-        .ask(window, cx, move |window, cx| {
-            let path = path.clone();
-            let _ = view.update(cx, |this, cx| {
-                this.git.update(cx, |git, cx| {
-                    let work = |core, dir: String| async move {
-                        git_revert_hunk(&core, &dir, path, hunk).await?;
-                        Ok(String::new())
-                    };
-                    git.perform(GitOp::Rollback, work, window, cx);
-                });
+        );
+        self.git.update(cx, |git, cx| {
+            git.ask(question, window, cx, move |git, window, cx| {
+                let path = path.clone();
+                let work = |core, dir: String| async move {
+                    git_revert_hunk(&core, &dir, path, hunk).await?;
+                    Ok(String::new())
+                };
+                git.perform(GitOp::Rollback, work, window, cx);
             });
         });
     }
@@ -446,17 +464,7 @@ impl ChangesView {
             let result = flatten(work.await);
             let _ = this.update_in(cx, |this, window, cx| {
                 let note = match result {
-                    Ok(ignored) => {
-                        let values = [
-                            ("pattern", ignored.pattern.as_str()),
-                            ("file", name_of(&ignored.file)),
-                        ];
-                        if ignored.tracked {
-                            Notification::warning(t_with("files.ignoredTracked", &values))
-                        } else {
-                            Notification::success(t_with("files.ignored", &values))
-                        }
-                    }
+                    Ok(ignored) => ignored_notice(&ignored),
                     Err(error) => Notification::error(error),
                 };
                 window.push_notification(note, cx);
@@ -492,24 +500,44 @@ impl ChangesView {
     /// Pousse la branche ; `force` remplace la branche distante (`--force-with-lease`), après
     /// confirmation.
     pub fn push(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let git = self.git.clone();
-        let push = move |window: &mut Window, cx: &mut gpui::App| {
-            git.update(cx, |git, cx| {
-                let work =
-                    move |core, dir: String| async move { git_push(&core, &dir, force).await };
-                git.perform(GitOp::Push, work, window, cx);
-            });
+        let push = move |git: &mut GitProject,
+                         window: &mut Window,
+                         cx: &mut Context<GitProject>| {
+            let work = move |core, dir: String| async move { git_push(&core, &dir, force).await };
+            git.perform(GitOp::Push, work, window, cx);
         };
-        if force {
-            Question::new(
+        self.git.update(cx, |git, cx| {
+            if !force {
+                return push(git, window, cx);
+            }
+            let question = Question::new(
                 t("git.remote.forceTitle"),
                 t("git.remote.forceMessage"),
                 t("git.remote.forceOk"),
-            )
-            .ask(window, cx, push);
-        } else {
-            push(window, cx);
+            );
+            git.ask(question, window, cx, push);
+        });
+    }
+
+    /// Met de côté toutes les modifications, fichiers non suivis compris, et montre la liste.
+    pub fn stash_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stash.is_none() {
+            self.toggle_stash(window, cx);
         }
+        if let Some(stash) = self.stash.clone() {
+            stash.update(cx, |stash, cx| stash.push(window, cx));
+        }
+    }
+
+    /// Place le curseur dans le message du commit.
+    pub fn focus_message(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message
+            .update(cx, |message, cx| message.focus(window, cx));
+    }
+
+    pub fn open_branches(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branches
+            .update(cx, |branches, cx| branches.toggle(true, window, cx));
     }
 
     pub fn toggle_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {

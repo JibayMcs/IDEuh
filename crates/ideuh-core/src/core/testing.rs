@@ -99,6 +99,10 @@ impl Host for Recorder {
         self.note(format!("reveal {}", path.display()));
         Ok(())
     }
+    fn open_path(&self, path: &Path) -> Result<()> {
+        self.note(format!("open-path {}", path.display()));
+        Ok(())
+    }
     fn allow_media(&self, _root: &Path) -> Result<()> {
         Ok(())
     }

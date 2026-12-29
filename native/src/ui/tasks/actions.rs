@@ -1,34 +1,87 @@
 //! Actions du panneau, menées par le cœur hors du fil principal. Leur échec est une notification.
 
+use std::path::Path;
 use std::time::Duration;
 
-use gpui::{ClipboardItem, Context, Entity, Window};
+use gpui::{App, ClipboardItem, Context, Entity, SharedString, Window};
 use gpui_component::WindowExt;
 use gpui_component::button::ButtonVariant;
 use gpui_component::notification::Notification;
 use ideuh_core::core::executor;
 use ideuh_core::error::Result;
+use ideuh_core::git::current_branch;
+use ideuh_core::git_model::messages::GitOp;
+use ideuh_core::git_model::queue::Failure;
+use ideuh_core::handoff::{self, Activity};
 use ideuh_core::integration::{run_cancel, run_resume, task_dequeue, task_enqueue};
 use ideuh_core::orchestrator::store::{graph_create, graph_delete};
+use ideuh_core::repos::RepoRef;
 use ideuh_core::reviewer::ReviewOptions;
 use ideuh_core::tasks::{
-    TaskInfo, VerifyOptions, task_merge, task_remove, task_review, task_verify,
+    TaskInfo, VerifyOptions, task_ask_integration, task_merge, task_remove, task_request_repair,
+    task_retry, task_review, task_send_review, task_verify,
 };
 
-use super::TasksView;
 use super::confirm::{confirm, confirm_as};
 use super::form::{Form, FormEvent};
-use super::state::Lists;
+use super::state::{Action, Detail, Lists};
+use super::{ShowChanges, TasksView};
 use crate::ui::graph::flatten;
 use crate::ui::graph::tabs::open_graph;
-use crate::ui::i18n::{t, t_with};
+use crate::ui::i18n::{lang, t, t_with};
 
 /// Le temps que les terminaux d'une tâche se terminent avant de retirer leur dossier.
 const CLOSING: Duration = Duration::from_millis(300);
 
+/// Ce qu'il faut d'une tâche pour la fusionner : la liste peut être relue pendant la question.
+pub(super) struct Mergeable {
+    id: String,
+    title: String,
+    branch: String,
+    worktree: String,
+    session: String,
+}
+
+impl Mergeable {
+    pub(super) fn of(task: &TaskInfo) -> Self {
+        Self {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            branch: task.branch.clone(),
+            worktree: task.worktree.clone(),
+            session: task.session_id.clone(),
+        }
+    }
+}
+
+/// Question posée avant de fusionner une tâche.
+pub(super) fn merge_question(
+    task: &Mergeable,
+    target: &str,
+    working: bool,
+    unsaved: Option<String>,
+) -> SharedString {
+    let key = if working {
+        "tasks.merge.confirmWorking"
+    } else {
+        "tasks.merge.confirm"
+    };
+    let values = [
+        ("title", task.title.as_str()),
+        ("branch", &task.branch),
+        ("target", target),
+    ];
+    let text = t_with(key, &values);
+    match unsaved {
+        Some(warning) => format!("{text}\n\n{warning}").into(),
+        None => text,
+    }
+}
+
 impl TasksView {
-    /// Attend un travail du cœur, puis relit les listes ; son échec est montré.
-    fn run<T: Send + 'static>(
+    /// Attend un travail du cœur, puis relit les listes ; son échec est montré, pas son arrêt à la
+    /// demande de l'utilisateur.
+    pub(super) fn run<T: Send + 'static>(
         &mut self,
         task: Option<String>,
         work: impl Future<Output = Result<T>> + Send + 'static,
@@ -38,7 +91,12 @@ impl TasksView {
     ) {
         self.busy.extend(task.clone());
         cx.notify();
-        let work = executor::spawn(work);
+        let work = executor::spawn(async move {
+            match work.await {
+                Err(error) if error.is_cancelled() => Ok(None),
+                result => result.map(Some),
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = flatten(work.await);
             let _ = this.update_in(cx, |this, window, cx| {
@@ -46,7 +104,8 @@ impl TasksView {
                     this.busy.remove(&task);
                 }
                 match result {
-                    Ok(value) => done(this, value, window, cx),
+                    Ok(Some(value)) => done(this, value, window, cx),
+                    Ok(None) => {}
                     Err(error) => window.push_notification(Notification::error(error), cx),
                 }
                 this.reload(cx);
@@ -70,8 +129,10 @@ impl TasksView {
             return;
         };
         let work = async move { graph_create(&core, &root, String::new(), String::new()).await };
-        self.run(None, work, window, cx, |this, planned, _, cx| {
-            this.open_graph(planned.graph.id, cx);
+        self.run(None, work, window, cx, |this, planned, window, cx| {
+            this.center.update(cx, |center, cx| {
+                center.open_editing(planned.graph.id, window, cx);
+            });
         });
     }
 
@@ -106,9 +167,9 @@ impl TasksView {
                     return;
                 };
                 if cleanup {
-                    let tasks = this.lists.tasks_of(id);
-                    let sessions: Vec<String> = tasks.map(|t| t.session_id.clone()).collect();
-                    this.close_sessions(&sessions, window, cx);
+                    let tasks = this.lists.tasks_of(id).map(|t| t.id.clone());
+                    let tasks: Vec<String> = tasks.collect();
+                    this.close_views(&tasks, window, cx);
                 }
                 let title = title.clone();
                 let work = async move { graph_delete(&core, &root, id, Some(cleanup)).await };
@@ -142,18 +203,116 @@ impl TasksView {
         Some(task)
     }
 
-    /// Ouvre la session de l'agent dans un terminal, dans le worktree de la tâche.
+    /// Ouvre la session de l'agent dans un terminal, dans le worktree de la tâche, que les vues Git
+    /// suivent alors ([`TasksView::session_shown`]). Si l'agent d'un graphe y travaille, la tâche
+    /// est seulement suivie.
     pub(super) fn open_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lists.task(id).is_some_and(Lists::is_busy) {
+            self.track(Some(id.to_string()), cx);
+        }
         let terminals = self.terminals.clone();
         if let Some(task) = self.free_task(id, window, cx) {
             terminals.update(cx, |panel, cx| panel.open_task(task, window, cx));
         }
     }
 
+    /// Terminal dans le worktree de la tâche.
+    pub(super) fn open_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(task) = self.lists.task(id) {
+            let (cwd, title) = (task.cwd.clone(), task.title.clone().into());
+            self.terminals.update(cx, |panel, cx| {
+                panel.open_worktree(&cwd, title, window, cx);
+            });
+        }
+    }
+
+    /// Les vues Git portent sur le worktree de la tâche, et leur panneau est montré.
+    pub(super) fn follow(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.update(cx, |git, cx| git.focus_task(Some(id), cx)) {
+            self.unfollowed = None;
+            cx.emit(ShowChanges);
+            return;
+        }
+        let busy = self.git.read(cx).busy();
+        if let Some(text) = busy.and_then(|op| Failure::Busy(op).message(lang())) {
+            window.push_notification(Notification::warning(text), cx);
+        }
+    }
+
+    pub(super) fn act(
+        &mut self,
+        id: &str,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            Action::Verify => self.verify(id, window, cx),
+            Action::Retry => self.retry(id, window, cx),
+            Action::Review => self.review_task(id, window, cx),
+            Action::Repair | Action::SendReview | Action::AskIntegration => {
+                self.tell_agent(id, action, window, cx);
+            }
+            Action::Enqueue => self.queue(id, true, window, cx),
+            Action::Dequeue => self.queue(id, false, window, cx),
+            Action::Merge => self.merge_task(id, window, cx),
+        }
+    }
+
+    /// Transmet à l'agent un rapport préparé par le cœur, puis ouvre sa session : le message l'y
+    /// attend si elle était fermée.
+    fn tell_agent(
+        &mut self,
+        id: &str,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
+        if self.free_task(id, window, cx).is_none() {
+            return;
+        }
+        let id = id.to_string();
+        let (busy, task) = (Some(id.clone()), id.clone());
+        let work = async move {
+            match action {
+                Action::SendReview => task_send_review(&core, &root, task).await,
+                Action::AskIntegration => task_ask_integration(&core, &root, task).await,
+                _ => task_request_repair(&core, &root, task).await,
+            }
+        };
+        self.run(busy, work, window, cx, move |this, (), window, cx| {
+            this.open_session(&id, window, cx);
+        });
+    }
+
+    /// Tentatives remises à zéro, puis nouvelle vérification ; en cas d'échec, le rapport part à
+    /// l'agent.
+    fn retry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
+        self.show_detail(id, Detail::Checks, cx);
+        let id = id.to_string();
+        let options = VerifyOptions {
+            auto: false,
+            repair: true,
+        };
+        let busy = Some(id.clone());
+        let work = async move {
+            task_retry(&core, &root, id.clone()).await?;
+            task_verify(&core, &root, id, options).await
+        };
+        self.run(busy, work, window, cx, |_, (), _, _| {});
+    }
+
     pub(super) fn verify(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((core, root)) = self.project(cx) else {
             return;
         };
+        self.show_detail(id, Detail::Checks, cx);
         let (id, options) = (
             id.to_string(),
             VerifyOptions {
@@ -171,6 +330,7 @@ impl TasksView {
         let Some((core, root)) = self.project(cx) else {
             return;
         };
+        self.show_detail(id, Detail::Review, cx);
         let (id, options) = (
             id.to_string(),
             ReviewOptions {
@@ -206,55 +366,129 @@ impl TasksView {
         self.run(busy, work, window, cx, |_, (), _, _| {});
     }
 
-    /// Fusionne la tâche directement dans la branche courante du projet, après confirmation.
+    /// L'agent de la tâche est en plein tour, dans un terminal d'IDEuh.
+    pub(super) fn is_working(&self, session: &str, cx: &App) -> bool {
+        let sessions = handoff::open_sessions(self.workspace.read(cx).core());
+        sessions.get(session) == Some(&Some(Activity::Working))
+    }
+
+    /// Fusionne la tâche directement dans la branche courante du projet, après confirmation. La
+    /// question dit si l'agent travaille encore, et les fichiers pas enregistrés.
     pub(super) fn merge_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.free_task(id, window, cx) else {
             return;
         };
-        let (id, title, branch, repo) = (
-            task.id.clone(),
-            task.title.clone(),
-            task.branch.clone(),
-            task.repo.clone(),
-        );
+        let (task, repo) = (Mergeable::of(task), task.repo.clone());
         let Some((_, root)) = self.project(cx) else {
             return;
         };
         let finding = async move {
             let find = move || {
                 let found = ideuh_core::repos::discover(std::path::Path::new(&root));
-                found.into_iter().find(|r| r.id == repo)?.branch
+                found.into_iter().find(|r| r.id == repo)
             };
             Ok(executor::spawn_blocking(find).await.ok().flatten())
         };
-        self.run(None, finding, window, cx, move |_, target, window, cx| {
-            let target = target.unwrap_or_else(|| "HEAD".into());
-            let question = t_with(
-                "tasks.merge.confirm",
-                &[("title", &title), ("branch", &branch), ("target", &target)],
-            );
-            let (accept, view) = (t("tasks.actions.merge"), cx.weak_entity());
-            // Une fusion ne perd rien de ce qui est déjà là : bouton ordinaire, pas rouge.
-            confirm_as(
-                ButtonVariant::Primary,
-                question,
-                accept,
-                view,
-                window,
-                cx,
-                move |this, window, cx| {
-                    let Some((core, root)) = this.project(cx) else {
-                        return;
-                    };
-                    let (busy, id) = (Some(id.clone()), id.clone());
-                    let work = async move { task_merge(&core, &root, id).await };
-                    this.run(busy, work, window, cx, |_, summary, window, cx| {
-                        let note = t_with("tasks.merge.done", &[("summary", &summary)]);
-                        window.push_notification(Notification::success(note), cx);
-                    });
-                },
-            );
+        self.run(None, finding, window, cx, move |this, repo, window, cx| {
+            this.ask_merge(task, repo, window, cx);
         });
+    }
+
+    fn ask_merge(
+        &mut self,
+        task: Mergeable,
+        repo: Option<RepoRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (dir, branch) = repo.map(|repo| (repo.dir, repo.branch)).unzip();
+        let branch = branch.flatten();
+        let target = branch.clone().unwrap_or_else(|| "HEAD".into());
+        let working = self.is_working(&task.session, cx);
+        // Ceux du projet, que la fusion change sur le disque, et ceux de la tâche, qu'elle ne
+        // prendrait pas.
+        let dirs = dir.as_deref().into_iter().chain([task.worktree.as_str()]);
+        let unsaved = self.git.read(cx).unsaved_warning_in(dirs.collect(), cx);
+        // Sans rien à craindre, une fusion ne perd rien de ce qui est déjà là : bouton ordinaire.
+        let variant = if working || unsaved.is_some() {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        };
+        let question = merge_question(&task, &target, working, unsaved);
+        let (accept, view) = (t("tasks.actions.merge"), cx.weak_entity());
+        confirm_as(
+            variant,
+            question,
+            accept,
+            view,
+            window,
+            cx,
+            move |this, window, cx| {
+                // La branche du dépôt a changé pendant la question : rien ne se fusionne.
+                if let Some(dir) = &dir
+                    && current_branch(Path::new(dir)) != branch
+                {
+                    let note = Notification::warning(t("native.git.branchChanged"));
+                    window.push_notification(note, cx);
+                    return;
+                }
+                // L'agent s'est remis au travail pendant la question : elle ne le disait pas.
+                if !working && this.is_working(&task.session, cx) {
+                    let (view, id) = (cx.weak_entity(), task.id.clone());
+                    // Une fois cette boîte fermée.
+                    window.defer(cx, move |window, cx| {
+                        let _ = view.update(cx, |this, cx| this.merge_task(&id, window, cx));
+                    });
+                    return;
+                }
+                this.merge(&task, dir.clone(), window, cx);
+            },
+        );
+    }
+
+    /// Mène la fusion dans la file Git du projet : ni commit ni pull ne passe en même temps.
+    /// `dir` : dépôt où fusionner.
+    fn merge(
+        &mut self,
+        task: &Mergeable,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, root)) = self.project(cx) else {
+            return;
+        };
+        let op = GitOp::Merge {
+            name: task.branch.clone(),
+        };
+        let id = task.id.clone();
+        // Dépôt introuvable : c'est le cœur qui le dit.
+        let dir = dir.unwrap_or_else(|| root.clone());
+        let merging = self.git.update(cx, |git, cx| {
+            let held = git.hold_in(Some(dir), op.clone(), window, cx)?;
+            let id = id.clone();
+            let work = move |core, _| async move { task_merge(&core, &root, id).await };
+            Some(git.run_held(held, op, work, window, cx))
+        });
+        let Some(merging) = merging else {
+            return;
+        };
+        self.busy.insert(id.clone());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let summary = merging.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy.remove(&id);
+                if let Some(summary) = summary {
+                    let note = t_with("tasks.merge.done", &[("summary", &summary)]);
+                    window.push_notification(Notification::success(note), cx);
+                }
+                this.reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Supprime la tâche après confirmation, en disant ce qui serait perdu.
@@ -276,7 +510,7 @@ impl TasksView {
             let values = [("title", task.title.as_str()), ("branch", &task.branch)];
             t_with("tasks.remove.confirm", &values)
         };
-        let (id, session) = (task.id.clone(), task.session_id.clone());
+        let id = task.id.clone();
         let accept = t("common.actions.delete");
         let view = cx.weak_entity();
         confirm(
@@ -289,7 +523,7 @@ impl TasksView {
                 let Some((core, root)) = this.project(cx) else {
                     return;
                 };
-                this.close_sessions(std::slice::from_ref(&session), window, cx);
+                this.close_views(std::slice::from_ref(&id), window, cx);
                 let (busy, id) = (Some(id.clone()), id.clone());
                 let closing = cx.background_executor().timer(CLOSING);
                 let work = async move {

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
@@ -38,7 +39,7 @@ pub struct RunConfig {
 }
 
 /// Contenu de `.ideuh/run.toml`.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct RunFile {
     #[serde(default, rename = "config")]
     configs: Vec<RunConfig>,
@@ -48,12 +49,19 @@ fn run_file(root: &Path) -> PathBuf {
     root.join(crate::tasks::STATE_DIR).join(RUN_FILE)
 }
 
-/// Configurations enregistrées.
-pub fn saved(root: &Path) -> Result<Vec<RunConfig>> {
-    let Ok(text) = std::fs::read_to_string(run_file(root)) else {
-        return Ok(vec![]);
-    };
-    let file: RunFile = toml::from_str(&text).map_err(|e| Error::msg(format!("{} : {}", RUN_FILE, e.message())))?;
+/// Contenu de `.ideuh/run.toml` ; `None` s'il n'existe pas. Un fichier présent mais qui ne se lit
+/// pas (droits, encodage) est une erreur : le confondre avec un fichier absent le ferait écraser.
+fn read(root: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(run_file(root)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::msg(format!("{RUN_FILE} : {e}"))),
+    }
+}
+
+/// Configurations écrites dans `text`, chacune avec son identifiant.
+fn parse(text: &str) -> Result<Vec<RunConfig>> {
+    let file: RunFile = toml::from_str(text).map_err(|e| Error::msg(format!("{} : {}", RUN_FILE, e.message())))?;
     Ok(file
         .configs
         .into_iter()
@@ -68,23 +76,192 @@ pub fn saved(root: &Path) -> Result<Vec<RunConfig>> {
         .collect())
 }
 
+/// Configurations enregistrées.
+pub fn saved(root: &Path) -> Result<Vec<RunConfig>> {
+    read(root)?.map_or(Ok(vec![]), |text| parse(&text))
+}
+
+/// Enregistre les configurations dans le document existant : commentaires et clés qu'IDEuh ne
+/// connaît pas sont gardés. Un fichier qui ne se lit pas n'est pas remplacé.
 pub fn save(root: &Path, configs: &[RunConfig]) -> Result<()> {
     crate::tasks::ensure_state_dir(root)?;
-    let file = RunFile {
-        configs: configs
-            .iter()
-            .map(|c| RunConfig {
-                kind: String::new(),
-                ..c.clone()
-            })
-            .collect(),
+    let text = read(root)?.unwrap_or_else(|| HEADER.into());
+    let body = rewrite(&text, configs)?;
+    crate::fs::write_text_atomic(&run_file(root), &body)
+}
+
+const HEADER: &str = "# Configurations d'exécution d'IDEuh (barre de titre : ▶). Versionnable.\n";
+
+/// `text` avec `configs` à la place de ses configurations. Chacune reprend la table de même
+/// identifiant.
+fn rewrite(text: &str, configs: &[RunConfig]) -> Result<String> {
+    let previous = parse(text)?;
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| Error::msg(format!("{RUN_FILE} : {}", e.message())))?;
+    // Commentaires qui ne sont à aucune configuration, à replacer devant la suivante.
+    let mut orphans = String::new();
+    let key_comment = doc
+        .key("config")
+        .and_then(|key| key.leaf_decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .map(String::from);
+    let old: Vec<Table> = match doc.get("config") {
+        Some(Item::ArrayOfTables(tables)) => tables.iter().cloned().collect(),
+        // Écrite en ligne (`config = []`, par exemple) : réécrite en `[[config]]`.
+        Some(item) => {
+            orphans = key_comment.unwrap_or_default();
+            let tables = item.clone().into_array_of_tables();
+            doc.remove("config");
+            tables.map_or_else(|_| Vec::new(), |t| t.into_iter().collect())
+        }
+        None => Vec::new(),
     };
-    let body = toml::to_string_pretty(&file).map_err(|e| Error::msg(e.to_string()))?;
-    std::fs::write(
-        run_file(root),
-        format!("# Configurations d'exécution d'IDEuh (barre de titre : ▶). Versionnable.\n\n{body}"),
-    )?;
-    Ok(())
+    // Places des en-têtes dans le fichier, redonnées dans le nouvel ordre.
+    let mut positions: Vec<isize> = old.iter().filter_map(Table::position).collect();
+    positions.sort_unstable();
+
+    let mut used = vec![false; old.len()];
+    let matches: Vec<Option<usize>> = configs
+        .iter()
+        .map(|config| {
+            let free = |i: &usize| !used[*i] && previous[*i].id == config.id;
+            // Identifiant en double (bloc recopié à la main) : le nom départage.
+            let found = (0..old.len())
+                .find(|i| free(i) && previous[*i].name == config.name)
+                .or_else(|| (0..old.len()).find(free));
+            if let Some(i) = found {
+                used[i] = true;
+            }
+            found
+        })
+        .collect();
+
+    let mut tables = ArrayOfTables::new();
+    // Les commentaires détachés d'une configuration retirée (en-tête du fichier) restent.
+    for (table, _) in old.iter().zip(&used).filter(|(_, used)| !**used) {
+        orphans.push_str(detached(prefix(table)));
+    }
+    for (index, (config, found)) in configs.iter().zip(matches).enumerate() {
+        let mut table = found.map_or_else(Table::new, |i| old[i].clone());
+        fill(&mut table, config);
+        set_position(&mut table, positions.get(index).or(positions.last()).copied());
+        tables.push(table);
+    }
+    // Fichier fait des seuls commentaires : les configurations vont après.
+    if old.is_empty() && doc.as_table().is_empty() {
+        let trailing = doc.trailing().as_str().unwrap_or_default().trim().to_string();
+        if !trailing.is_empty() {
+            orphans.push_str(&format!("{trailing}\n\n"));
+            doc.set_trailing("");
+        }
+    }
+    if let Some(first) = tables.get_mut(0) {
+        if !orphans.is_empty() {
+            let own = prefix(first).trim_start_matches(['\r', '\n']);
+            let joined = format!("{}\n\n{own}", orphans.trim_end());
+            first.decor_mut().set_prefix(joined);
+        }
+        doc.insert("config", Item::ArrayOfTables(tables));
+    } else {
+        doc.remove("config");
+        if !orphans.is_empty() {
+            let trailing = doc.trailing().as_str().unwrap_or_default();
+            let joined = format!("{}\n{trailing}", orphans.trim_end());
+            doc.set_trailing(joined);
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// Commentaires et lignes vides écrits au-dessus d'une table.
+fn prefix(table: &Table) -> &str {
+    let prefix = table.decor().prefix().and_then(|p| p.as_str());
+    prefix.unwrap_or_default()
+}
+
+/// Début de `prefix` jusqu'à sa dernière ligne vide : des commentaires qu'une ligne vide sépare de
+/// la table ne la décrivent pas.
+fn detached(prefix: &str) -> &str {
+    let mut end = 0;
+    let mut read = 0;
+    for line in prefix.split_inclusive('\n') {
+        read += line.len();
+        if line.trim().is_empty() {
+            end = read;
+        }
+    }
+    let detached = &prefix[..end];
+    if detached.contains('#') { detached } else { "" }
+}
+
+/// Place d'une configuration et de ses sous-tables (`[config.env]`) : séparées, une sous-table
+/// passerait à la configuration voisine.
+fn set_position(table: &mut Table, position: Option<isize>) {
+    table.set_position(position);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(child) => set_position(child, position),
+            Item::ArrayOfTables(children) => {
+                for child in children.iter_mut() {
+                    set_position(child, position);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reporte `config` dans sa table, sans toucher à ce qui n'a pas changé.
+fn fill(table: &mut Table, config: &RunConfig) {
+    set_string(table, "id", &config.id);
+    set_string(table, "name", &config.name);
+    set_string(table, "command", &config.command);
+    if !config.cwd.is_empty() || table.contains_key("cwd") {
+        set_string(table, "cwd", &config.cwd);
+    }
+    if config.env.is_empty() {
+        table.remove("env");
+        return;
+    }
+    let env = table.entry("env").or_insert_with(|| Item::Table(Table::new()));
+    let Some(env) = env.as_table_like_mut() else {
+        return;
+    };
+    let gone: Vec<String> = env
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .filter(|name| !config.env.contains_key(name))
+        .collect();
+    let added = config.env.keys().any(|name| !env.contains_key(name));
+    for name in &gone {
+        env.remove(name);
+    }
+    for (name, value) in &config.env {
+        set_string(env, name, value);
+    }
+    // Table en ligne dont les clés changent : espaces et virgules à refaire.
+    if (added || !gone.is_empty())
+        && let Some(inline) = table.get_mut("env").and_then(Item::as_inline_table_mut)
+    {
+        inline.fmt();
+    }
+}
+
+/// Écrit une chaîne en gardant le commentaire qui la suit ; inchangée, sa forme reste.
+fn set_string(table: &mut dyn TableLike, key: &str, value: &str) {
+    let Some(item) = table.get_mut(key) else {
+        table.insert(key, toml_edit::value(value));
+        return;
+    };
+    if item.as_str() == Some(value) {
+        return;
+    }
+    let mut new = Value::from(value);
+    if let Some(old) = item.as_value() {
+        *new.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(new);
 }
 
 // ---------------------------------------------------------------------------
@@ -574,6 +751,127 @@ mod tests {
         assert_eq!(saved(&root).unwrap(), [c]);
         std::fs::write(run_file(&root), "[[config]]\nname = 1").unwrap();
         assert!(saved(&root).is_err());
+        crate::test_util::remove_dir(root);
+    }
+
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ideuh-runfile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(crate::tasks::STATE_DIR)).unwrap();
+        root
+    }
+
+    const WRITTEN: &str = r#"# En-tête du fichier
+
+version = 2 # clé inconnue
+
+# Le serveur
+[[config]]
+id = "a"
+name = "A" # son nom
+command = "run a"
+couleur = "bleu"
+
+[config.env]
+# port d'écoute
+PORT = "1"
+
+# Le second
+[[config]]
+name = "B"
+command = "run b"
+env = { X = "1" }
+
+[autre]
+cle = true
+# fin
+"#;
+
+    #[test]
+    fn saving_keeps_comments_and_unknown_keys() {
+        let root = temp_root();
+        std::fs::write(run_file(&root), WRITTEN).unwrap();
+        let mut list = saved(&root).unwrap();
+        save(&root, &list).unwrap();
+        let text = std::fs::read_to_string(run_file(&root)).unwrap();
+        // Seul ajout : l'identifiant de la configuration qui n'en avait pas.
+        assert_eq!(text.replace("id = \"saved:1\"\n", ""), WRITTEN);
+
+        list[0].name = "A2".into();
+        list[0].env.insert("DEBUG".into(), "a\nb".into());
+        list[1].env.insert("Y".into(), "2".into());
+        list.push(RunConfig {
+            id: "c".into(),
+            name: "C".into(),
+            command: "run c".into(),
+            cwd: String::new(),
+            env: BTreeMap::from([("Z".into(), "3".into())]),
+            kind: "saved".into(),
+        });
+        save(&root, &list).unwrap();
+        assert_eq!(saved(&root).unwrap(), list);
+        let text = std::fs::read_to_string(run_file(&root)).unwrap();
+        for kept in [
+            "# En-tête du fichier",
+            "version = 2 # clé inconnue",
+            "# Le serveur",
+            "name = \"A2\" # son nom",
+            "couleur = \"bleu\"",
+            "# port d'écoute",
+            "# Le second",
+            "[autre]\ncle = true",
+            "# fin",
+        ] {
+            assert!(text.contains(kept), "{kept} absent de {text}");
+        }
+
+        // Ordre changé, première retirée : chacune garde ses variables, l'en-tête reste.
+        for order in [vec![2, 0, 1], vec![1, 2], vec![]] {
+            let wanted: Vec<RunConfig> = order.iter().map(|&i| list[i].clone()).collect();
+            std::fs::write(run_file(&root), &text).unwrap();
+            save(&root, &wanted).unwrap();
+            assert_eq!(saved(&root).unwrap(), wanted);
+            let after = std::fs::read_to_string(run_file(&root)).unwrap();
+            assert!(after.contains("# En-tête du fichier"), "{after}");
+            assert!(after.contains("[autre]"), "{after}");
+        }
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn inline_and_missing_lists_are_written() {
+        let root = temp_root();
+        let c = RunConfig {
+            id: "a".into(),
+            name: "A".into(),
+            command: "true".into(),
+            cwd: String::new(),
+            env: BTreeMap::new(),
+            kind: "saved".into(),
+        };
+        for text in ["# seul\nconfig = []\n", "# seul\n"] {
+            std::fs::write(run_file(&root), text).unwrap();
+            save(&root, std::slice::from_ref(&c)).unwrap();
+            assert_eq!(saved(&root).unwrap(), std::slice::from_ref(&c));
+            let after = std::fs::read_to_string(run_file(&root)).unwrap();
+            assert!(after.starts_with("# seul\n"), "{after}");
+        }
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_neither_empty_nor_overwritten() {
+        let root = temp_root();
+        // UTF-16, avec son BOM.
+        let utf16: Vec<u8> = "\u{feff}[[config]]\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for bytes in [utf16, b"[[config]]\nname = 1".to_vec()] {
+            std::fs::write(run_file(&root), &bytes).unwrap();
+            assert!(saved(&root).is_err());
+            assert!(save(&root, &[]).is_err());
+            assert_eq!(std::fs::read(run_file(&root)).unwrap(), bytes);
+        }
         crate::test_util::remove_dir(root);
     }
 }
