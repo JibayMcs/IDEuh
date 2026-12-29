@@ -6,6 +6,8 @@ pub mod explorer;
 pub mod home;
 pub mod icons;
 pub mod main_window;
+pub mod palette;
+pub mod search;
 pub mod settings;
 pub mod tabs;
 pub mod workspace;

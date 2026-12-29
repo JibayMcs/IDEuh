@@ -6,13 +6,14 @@ use std::path::Path;
 
 use gpui::{
     AnyView, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId};
 
 use super::home::HomeView;
+use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
 use super::tabs::tab_bar;
 use super::workspace::WorkspaceView;
@@ -26,6 +27,8 @@ pub struct MainWindow {
     home_shown: bool,
     /// Une vue par onglet de projet : elle garde son état quand un autre onglet est affiché.
     projects: HashMap<WorkspaceId, Entity<WorkspaceView>>,
+    /// Palette et recherche.
+    tools: Entity<Tools>,
     /// Panneau des réglages, le temps qu'il est affiché.
     settings: Option<Entity<SettingsView>>,
     focus: FocusHandle,
@@ -74,17 +77,30 @@ impl MainWindow {
         // Les raccourcis globaux passent par l'élément qui a le focus : il en faut toujours un.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let tools = cx.new(|cx| Tools::new(state.clone(), focus.clone(), window, cx));
+        cx.observe(&tools, |_, _, cx| cx.notify()).detach();
         let appearance = state.read(cx).core().settings.get().appearance;
         theme::apply(&appearance, window.appearance(), cx);
         Self {
             settings: None,
             home: cx.new(|cx| HomeView::new(state.clone(), window, cx)),
             home_shown: false,
+            tools,
             state,
             projects: HashMap::new(),
             focus,
             _subscriptions: subscriptions,
         }
+    }
+
+    #[cfg(test)]
+    pub fn tools(&self) -> Entity<Tools> {
+        self.tools.clone()
+    }
+
+    #[cfg(test)]
+    pub fn project_view(&self, id: &WorkspaceId) -> Option<Entity<WorkspaceView>> {
+        self.projects.get(id).cloned()
     }
 
     /// Crée ou retire le panneau des réglages ; en se fermant, il enregistre ce qui est encore
@@ -142,7 +158,16 @@ pub(super) fn project_name(root: &Path) -> SharedString {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content(window, cx);
-        div()
+        // Réglages affichés : le projet est caché, ses commandes et sa recherche avec lui.
+        let settings_shown = self.settings.is_some();
+        let project = (!self.home_shown && !settings_shown)
+            .then(|| self.projects.get(&self.state.read(cx).tabs().active))
+            .flatten();
+        let search = (!settings_shown)
+            .then(|| self.tools.read(cx).search_panel(cx))
+            .flatten();
+        let root = tools::listen(div(), &self.tools, project);
+        root.relative()
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -150,6 +175,21 @@ impl Render for MainWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(tab_bar(&self.state, cx))
-            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .children(search.map(|search| div().w(px(360.)).h_full().child(search)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(content),
+                    ),
+            )
+            .child(self.tools.clone())
     }
 }

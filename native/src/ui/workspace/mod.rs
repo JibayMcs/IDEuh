@@ -15,21 +15,31 @@ use ideuh_core::lease::Holder;
 use super::i18n::t_with;
 use super::icons::IconName;
 use crate::app::Workspace;
+use crate::editor::EditorView;
 
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     dock: Entity<DockArea>,
+    editor: Entity<EditorView>,
 }
 
 impl WorkspaceView {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        let dock = panels::dock(&workspace, window, cx);
-        Self { workspace, dock }
+        let (dock, editor) = panels::dock(&workspace, window, cx);
+        Self {
+            workspace,
+            dock,
+            editor,
+        }
     }
 
     pub fn dock(&self) -> &Entity<DockArea> {
         &self.dock
+    }
+
+    pub fn editor(&self) -> &Entity<EditorView> {
+        &self.editor
     }
 }
 

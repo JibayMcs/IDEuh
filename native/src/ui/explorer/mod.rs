@@ -72,7 +72,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f2", Rename, context),
         KeyBinding::new("delete", MoveToTrash, context),
     ]);
-    crate::editor::bind_keys(cx);
 }
 
 pub struct ExplorerView {

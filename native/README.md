@@ -31,6 +31,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/instance.rs`                | instance unique                                                           |
 | `src/app/host.rs`                    | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
 | `src/app/state.rs`                   | `AppState` et `Workspace` : onglets, projets, distribution des événements |
+| `src/app/commands/`                  | registre des commandes, raccourcis, recherche floue                       |
 | `src/app/home.rs`                    | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`                   | tests de l'application sans affichage                                     |
 | `src/ui/mod.rs`                      | initialisation des vues, ouverture de la fenêtre principale               |
@@ -38,7 +39,9 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/tabs/`                       | barre des onglets de projet                                               |
 | `src/ui/home/`                       | accueil : cartes, graphique des poids, confirmation du nettoyage          |
 | `src/ui/workspace/`                  | projet d'un onglet et son dock à trois volets                             |
-| `src/ui/commands.rs`                 | commandes globales et raccourcis                                          |
+| `src/ui/commands.rs`                 | actions et routage des raccourcis                                         |
+| `src/ui/palette/`                    | palette, recherche de fichier et de symbole                               |
+| `src/ui/search/`                     | recherche dans les fichiers                                               |
 | `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
 | `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
@@ -102,10 +105,24 @@ une fonction `async` du cœur : ses futures ont besoin de son exécuteur, pas de
 
 ### Une commande
 
-Une action dans `actions!` de `src/ui/commands.rs`, son raccourci dans `bind_keys`, son effet dans
-`cx.on_action`. Les boutons l'envoient par `window.dispatch_action(Box::new(MaCommande), cx)` : clavier,
-boutons, menus et palette passent par le même chemin. Une commande propre à une vue se déclare dans la
-vue, avec `.key_context(...)` et `.on_action(cx.listener(...))`.
+Une action dans `actions!` de `src/ui/commands.rs`, une ligne au registre `src/app/commands/mod.rs`
+(identifiant, clé du titre, catégorie, raccourcis par défaut, active ou non dans un terminal), et un
+écouteur : `cx.on_action` pour une commande globale, `ui/palette/tools.rs` pour une commande de la
+fenêtre, `.on_action(cx.listener(...))` pour celle d'une vue. Les boutons l'envoient par
+`window.dispatch_action(Box::new(MaCommande), cx)` : clavier, boutons et palette passent par le même
+chemin.
+
+Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
+`settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
+raccourci n'est pas intercepté. C'est le cas de `claude.new`, `terminal.new`,
+`symbol.file`, `orchestrator.open` et `web.*` tant que leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les réglages ne la
+verraient pas.
+
+### Ouvrir un fichier
+
+Ctrl+P, Ctrl+T et la recherche (Ctrl+Maj+F) émettent `app::commands::OpenFile` sur le `Workspace`
+du projet ; l'éditeur du projet l'ouvre (`ui/workspace/panels.rs`). Ctrl+W referme le fichier ouvert,
+et ferme l'onglet du projet quand il n'y en a pas.
 
 ### Une traduction
 

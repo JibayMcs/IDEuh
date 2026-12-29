@@ -14,6 +14,7 @@ use super::super::explorer::ExplorerView;
 use super::super::i18n::{t, t_with};
 use super::super::icons::IconName;
 use super::super::main_window::project_name;
+use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 
@@ -123,11 +124,39 @@ impl Render for Placeholder {
     }
 }
 
-/// Le dock d'un projet : l'éditeur au centre, et ses trois volets.
-pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
+/// Ouvre dans l'éditeur les fichiers demandés par Ctrl+P, Ctrl+T et la recherche.
+fn open_requested(
+    workspace: &Entity<Workspace>,
+    editor: &Entity<EditorView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let editor = editor.downgrade();
+    window
+        .subscribe(workspace, cx, move |_, file: &OpenFile, window, cx| {
+            let _ = editor.update(cx, |editor, cx| {
+                editor.request_open(file.path.clone(), window, cx);
+                // Pas si le fichier courant, non enregistré, attend une confirmation.
+                if let Some((line, column)) = file.position
+                    && editor.path() == Some(file.path.as_path())
+                {
+                    editor.go_to(line, column, window, cx);
+                }
+            });
+        })
+        .detach();
+}
+
+/// Le dock d'un projet : l'éditeur au centre, et ses trois volets. Rend aussi l'éditeur.
+pub fn dock(
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<DockArea>, Entity<EditorView>) {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
     let editor = cx.new(|cx| EditorView::embedded(window, cx));
+    open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
     let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
     let layout = |kind: Kind, cx: &mut App| {
@@ -155,5 +184,5 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
             area.set_dock_size(placement, px(size), window, cx);
         }
     });
-    area
+    (area, editor)
 }

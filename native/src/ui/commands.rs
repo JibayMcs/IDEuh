@@ -1,30 +1,47 @@
-//! Commandes de l'application et leurs raccourcis. Une commande est une action gpui : la même
-//! sert au clavier, aux boutons et (plus tard) à la palette et aux menus.
+//! Actions de l'application et routage des raccourcis. Une commande est une action gpui : la même
+//! sert au clavier, aux boutons et à la palette. Identifiants, titres et raccourcis sont au
+//! registre (`app::commands`), que `[keys]` de `settings.toml` permet de personnaliser.
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, KeyBinding, KeystrokeEvent, Window, actions};
 
 use crate::app;
+use crate::app::commands::keymap::{Keymap, Layout, combo_of};
 
 actions!(
     ideuh,
-    [OpenFolder, NewTab, CloseTab, OpenSettings, CloseSettings]
+    [
+        OpenFolder,
+        NewTab,
+        CloseTab,
+        ShowPalette,
+        QuickOpen,
+        SearchSymbols,
+        SearchFiles,
+        ToggleFiles,
+        ToggleClaude,
+        ToggleTerminal,
+        OpenSettings,
+        CloseSettings,
+        // Pas encore portées : sans écouteur, leur raccourci reste libre.
+        FileSymbols,
+        SaveFile,
+        NewConversation,
+        NewTerminal,
+        Orchestrate,
+        OpenWebPage,
+        ToggleWebPage,
+    ]
 );
 
-/// Commandes globales, disponibles quel que soit le focus. Celles d'une vue se déclarent dans la
-/// vue (`on_action`), avec un contexte de touches à elle.
+/// Commandes globales, disponibles quel que soit le focus. Celles qui demandent la fenêtre sont
+/// écoutées par elle (`ui/palette/tools.rs`) ; celles d'une vue se déclarent dans la vue
+/// (`on_action`).
 pub fn init(cx: &mut App) {
-    // Avec Maj, pour ne rien voler aux programmes des terminaux.
-    #[cfg(target_os = "macos")]
-    let [open, new, close, settings] = ["cmd-shift-o", "cmd-shift-t", "cmd-shift-w", "cmd-,"];
-    #[cfg(not(target_os = "macos"))]
-    let [open, new, close, settings] = ["ctrl-shift-o", "ctrl-shift-t", "ctrl-shift-w", "ctrl-,"];
-    cx.bind_keys([
-        KeyBinding::new(open, OpenFolder, None),
-        KeyBinding::new(new, NewTab, None),
-        KeyBinding::new(close, CloseTab, None),
-        KeyBinding::new(settings, OpenSettings, None),
-        KeyBinding::new("escape", CloseSettings, Some("Settings")),
-    ]);
+    // Avant tout élément, comme la phase de capture de la version Tauri : les champs de saisie et
+    // l'éditeur ne prennent pas ces combinaisons.
+    cx.intercept_keystrokes(intercept).detach();
+    // Propre au panneau des réglages, hors registre : la version Tauri ne le personnalise pas.
+    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
     cx.on_action(|_: &OpenSettings, cx| {
         app::state(cx).update(cx, |state, cx| state.show_settings(true, cx))
     });
@@ -44,4 +61,36 @@ pub fn init(cx: &mut App) {
             state.close_tab(active, cx);
         })
     });
+}
+
+/// Les raccourcis en vigueur, relus à chaque fois : un réglage changé vaut aussitôt.
+pub fn keymap(cx: &App) -> Keymap {
+    let state = app::state(cx);
+    Keymap::new(&state.read(cx).core().settings.get().keys)
+}
+
+fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    let layout = Layout::from_name(cx.keyboard_layout().name());
+    let Some(combo) = combo_of(&event.keystroke, layout) else {
+        return;
+    };
+    let Some(command) = keymap(cx).command_for(&combo) else {
+        return;
+    };
+    let in_terminal = || {
+        window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains("Terminal"))
+    };
+    if !command.terminal && in_terminal() {
+        return;
+    }
+    let action = command.action();
+    // Sans écouteur ici, la frappe suit son cours (le Ctrl+S de l'éditeur, par exemple).
+    if !window.is_action_available(action.as_ref(), cx) {
+        return;
+    }
+    cx.stop_propagation();
+    window.dispatch_action(action, cx);
 }

@@ -14,16 +14,20 @@ gpui_kit_assets::icon_assets!(
     AppIcons,
     [
         Bot,
+        CaseSensitive,
         ChevronDown,
         ChevronRight,
         Clock,
+        File,
         Files,
         HardDrive,
         LockKeyhole,
         RefreshCw,
+        Regex,
         Settings,
         SquareTerminal,
         Trash,
+        WholeWord,
         X
     ]
 );
@@ -59,8 +63,12 @@ mod tests {
     fn icons_used_by_the_views_are_embedded() {
         for icon in [
             IconName::Bot,
+            IconName::CaseSensitive,
             IconName::ChevronDown,
             IconName::ChevronRight,
+            IconName::File,
+            IconName::Regex,
+            IconName::WholeWord,
             IconName::Clock,
             IconName::Files,
             IconName::Folder,

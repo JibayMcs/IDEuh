@@ -61,6 +61,7 @@
     "noFile": "No file open",
     "modified": "modified",
     "position": "line {line}, column {column}",
-    "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them"
+    "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
+    "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
   }
 }
