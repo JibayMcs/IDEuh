@@ -260,11 +260,10 @@ impl ChangesView {
                 let text = message.read(cx).value().to_string();
                 self.edit(|draft| draft.message = text, cx);
             }
-            // Ctrl+Entrée : commit ; avec Maj, commit et push.
+            // Ctrl+Entrée : commit. Impossible, la raison est dite.
             InputEvent::PressEnter {
-                secondary: true,
-                shift,
-            } if self.can_commit(cx) => self.commit(*shift, window, cx),
+                secondary: true, ..
+            } => self.commit(false, window, cx),
             _ => {}
         }
     }

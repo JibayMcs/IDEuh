@@ -267,7 +267,11 @@ impl DiffPage {
 }
 
 impl Render for DiffPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sans cette seconde image, un premier dessin garderait des colonnes de largeur nulle.
+        if std::mem::take(&mut self.fresh) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let from = self.source.old_path.as_deref().map(|old| {
             let dir = Path::new(&self.source.dir);
             let old = Path::new(old);

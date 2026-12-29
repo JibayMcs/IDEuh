@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use gpui::{ClipboardItem, Context, Focusable, Window};
+use gpui::{AppContext, ClipboardItem, Context, Window};
 use ideuh_core::git::CommitInfo;
 
 use super::{Form, HistoryView, New};
-use crate::ui::git::diff::{self, Source};
+use crate::ui::git::diff::{self, DiffPage, Source};
 use crate::ui::git::{GitProject, rebase};
 use crate::ui::i18n::t;
 
@@ -92,7 +92,7 @@ impl HistoryView {
 
     pub(super) fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
-        self.focus_handle(cx).focus(window, cx);
+        self.list_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -105,7 +105,7 @@ impl HistoryView {
         let Some(Form { new, commit, .. }) = self.form.take() else {
             return;
         };
-        self.focus_handle(cx).focus(window, cx);
+        self.list_focus.focus(window, cx);
         self.act(
             move |git, window, cx| match new {
                 New::Branch => git.create_branch(name, Some(commit), true, window, cx),
@@ -121,25 +121,38 @@ impl HistoryView {
     // Fichiers
     // -----------------------------------------------------------------------
 
-    /// Montre ce que le commit ouvert change dans son fichier d'indice `index`.
-    pub(super) fn show_diff(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(details) = &self.details else {
-            return;
-        };
-        let files = details.files.as_ref().and_then(|files| files.as_ref().ok());
-        let file = files.and_then(|files| files.get(index));
-        let (Some(file), Some(dir)) = (file, self.git.read(cx).dir()) else {
-            return;
-        };
+    /// Ce que le commit actif change dans son fichier d'indice `index`.
+    fn changed(&self, index: usize, cx: &Context<Self>) -> Option<Source> {
+        let details = self.details.as_ref()?;
+        let file = details.files.as_ref()?.as_ref().ok()?.get(index)?;
         let short = self.commit(&details.id).map(|c| c.short.as_str());
-        let source = Source::commit(
-            dir.to_string(),
+        Some(Source::commit(
+            self.git.read(cx).dir()?.to_string(),
             &details.id,
             short.unwrap_or_default(),
             file.path.clone(),
             file.old_path.clone(),
-        );
-        diff::open(&self.git, None, source, cx);
+        ))
+    }
+
+    /// Montre, sous la liste, le diff d'un fichier du commit actif.
+    pub(super) fn show_changed(&mut self, index: usize, cx: &mut Context<Self>) {
+        let source = self.changed(index, cx);
+        let git = self.git.clone();
+        let diff = source.map(|source| cx.new(|cx| DiffPage::new(git, None, source, cx)));
+        if let Some(details) = &mut self.details {
+            details.file = index;
+            details.diff = diff;
+        }
+        cx.notify();
+    }
+
+    /// Ouvre le diff du fichier montré dans son propre onglet.
+    pub(super) fn open_diff(&mut self, cx: &mut Context<Self>) {
+        let shown = self.details.as_ref().map(|details| details.file);
+        if let Some(source) = shown.and_then(|index| self.changed(index, cx)) {
+            diff::open(&self.git, None, source, cx);
+        }
     }
 
     /// Montre ou masque les annotations d'un fichier ouvert, dans la marge de l'éditeur.

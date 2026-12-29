@@ -66,11 +66,32 @@
       "none": "Aucun fichier en conflit.",
       "notOpen": "Ce fichier n'est pas ouvert dans l'éditeur.",
       "position": "Conflit {index} sur {count}",
-      "previous": "Conflit précédent"
+      "previous": "Conflit précédent",
+      "count_one": "{count} conflit",
+      "count_other": "{count} conflits",
+      "toConfirm": "Résultat à confirmer",
+      "settled": "Fichier résolu",
+      "markResolved": "Marquer résolu",
+      "ours": "Actuelle · HEAD",
+      "result": "Résultat",
+      "editable": "modifiable",
+      "theirs": "Entrante",
+      "theirsOf": "Entrante · {name}",
+      "hint": {
+        "choose": "Choisissez une version, ou modifiez le résultat central.",
+        "confirm": "Vérifiez le résultat avant de marquer le fichier résolu.",
+        "continue": "Plus aucun fichier en conflit : « Continuer » est disponible.",
+        "others": "D'autres fichiers sont encore en conflit."
+      }
     },
     "changes": {
       "hidden_one": "{count} fichier coché masqué par le filtre : le commit le prendra aussi.",
-      "hidden_other": "{count} fichiers cochés masqués par le filtre : le commit les prendra aussi."
+      "hidden_other": "{count} fichiers cochés masqués par le filtre : le commit les prendra aussi.",
+      "title": "Modifications",
+      "conflict": "Conflit",
+      "staged": "indexé",
+      "create": "Créer le commit",
+      "amend": "Modifier le dernier commit"
     },
     "diff": {
       "conversation": "Avant la conversation",
@@ -106,6 +127,43 @@
       "text": "Ces fichiers ont des modifications non enregistrées dans l'éditeur, que Git ne voit pas. Leur texte ne suivra pas les changements faits sur le disque :",
       "ok": "Continuer quand même",
       "abort": "Ces fichiers en conflit ont des modifications non enregistrées dans l'éditeur ; elles ne correspondront plus au fichier rétabli :"
+    },
+    "operation": {
+      "title": {
+        "merge": "Fusion en cours",
+        "rebase": "Rebase en cours",
+        "cherry-pick": "Cherry-pick en cours",
+        "revert": "Revert en cours"
+      },
+      "label": "Opération Git",
+      "resolveIn": "Résolvez le conflit dans {name} avant de continuer.",
+      "resolveFiles_one": "Résolvez les conflits dans {count} fichier avant de continuer.",
+      "resolveFiles_other": "Résolvez les conflits dans {count} fichiers avant de continuer.",
+      "ready": "Plus aucun fichier en conflit : vous pouvez continuer {op}.",
+      "resolve_one": "Résoudre le conflit",
+      "resolve_other": "Résoudre les conflits",
+      "resolveFile": "Résoudre {name}",
+      "abort": "Abandonner {op}",
+      "commitLocked": "Commit indisponible pendant {op}.",
+      "why": "Pourquoi ce blocage ?",
+      "blockedBy": "Un conflit sur {name} empêche de terminer {op}.",
+      "blockedByFiles_one": "{count} fichier en conflit empêche de terminer {op}.",
+      "blockedByFiles_other": "{count} fichiers en conflit empêchent de terminer {op}.",
+      "toFinish": "Plus aucun fichier en conflit. Il reste à terminer {op} avant de pouvoir créer un commit.",
+      "reason": "Un commit créé maintenant enregistrerait un état incomplet : c'est « Continuer » qui conclut l'opération.",
+      "messageKept": "Le message de commit est conservé.",
+      "none": "Aucune opération Git en cours",
+      "noneText": "Rien n'empêche plus de créer un commit depuis Modifications."
+    },
+    "history": {
+      "allBranches": "Toutes les branches",
+      "local": "Branches locales",
+      "remote": "Distantes",
+      "tags": "Étiquettes",
+      "tagsRead": "Étiquettes des commits lus",
+      "openDiff": "Ouvrir le diff dans un onglet",
+      "files_one": "{count} fichier",
+      "files_other": "{count} fichiers"
     }
   },
   "graph": {

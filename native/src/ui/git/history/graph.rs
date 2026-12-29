@@ -50,19 +50,6 @@ fn lines(row: &GraphRow) -> Vec<Line> {
     passing.chain(incoming).chain(parents).collect()
 }
 
-/// Traits d'une ligne de détail sous un commit : ses voies du dessous continuent.
-fn through(row: &GraphRow) -> Vec<Line> {
-    let lanes = row.bottom.iter().enumerate();
-    lanes
-        .filter(|(_, id)| id.is_some())
-        .map(|(lane, _)| Line {
-            from: (lane, 0),
-            to: (lane, 2),
-            color: lane,
-        })
-        .collect()
-}
-
 fn lane_color(lane: usize, cx: &App) -> Hsla {
     let theme = cx.theme();
     let colors = [
@@ -95,20 +82,12 @@ pub(super) fn commit(
         merge,
         unpushed,
     };
-    cell(lines(row), Some(dot), lanes)
-}
-
-/// Colonne du graphe pour une ligne du détail d'un commit.
-pub(super) fn detail(row: &GraphRow, lanes: usize) -> impl IntoElement {
-    cell(through(row), None, lanes)
-}
-
-fn cell(lines: Vec<Line>, dot: Option<Dot>, lanes: usize) -> impl IntoElement {
+    let lines = lines(row);
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint(&lines, dot.as_ref(), bounds, window, cx);
+                paint(&lines, &dot, bounds, window, cx);
             });
         },
     )
@@ -117,7 +96,7 @@ fn cell(lines: Vec<Line>, dot: Option<Dot>, lanes: usize) -> impl IntoElement {
     .h(px(ROW_HEIGHT))
 }
 
-fn paint(lines: &[Line], dot: Option<&Dot>, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
+fn paint(lines: &[Line], dot: &Dot, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
     let at = |(lane, half): (usize, u8)| {
         let x = LANE * (lane as f32 + 0.5);
         let y = ROW_HEIGHT * f32::from(half) / 2.;
@@ -137,9 +116,6 @@ fn paint(lines: &[Line], dot: Option<&Dot>, bounds: Bounds<Pixels>, window: &mut
             window.paint_path(path, lane_color(line.color, cx));
         }
     }
-    let Some(dot) = dot else {
-        return;
-    };
     let color = if dot.unpushed {
         Hsla::parse_hex(theme::palette(cx).git_added).unwrap_or_default()
     } else {
@@ -182,8 +158,5 @@ mod tests {
                 line((0, 1), (2, 2), 2),
             ]
         );
-        // Détail ouvert : les trois voies continuent tout droit.
-        let straight: Vec<_> = (0..3).map(|k| line((k, 0), (k, 2), k)).collect();
-        assert_eq!(through(&row), straight);
     }
 }
