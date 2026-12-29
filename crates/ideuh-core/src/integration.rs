@@ -1459,6 +1459,7 @@ mod tests {
                 autonomy: Autonomy::Auto,
                 executor: None,
                 repo: repo.map(String::from),
+                paths: Vec::new(),
             },
         )
         .unwrap()

@@ -934,6 +934,13 @@
                   "type": "string"
                 }
               },
+              "sparse_exclude": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Dossiers versionnés non extraits dans les worktrees de tâche, sauf si les paths du nœud les touchent."
+              },
               "env": {
                 "type": "object",
                 "additionalProperties": {

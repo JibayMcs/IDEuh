@@ -69,12 +69,17 @@ pub fn status(root: &Path) -> Result<GitStatus> {
         .include_ignored(false)
         .renames_head_to_index(true);
 
+    // Checkout partiel : les fichiers exclus ne sont pas supprimés.
+    let hidden = crate::tasks::sparse::hidden(&repo);
     let mut changes: Vec<FileChange> = repo
         .statuses(Some(&mut opts))?
         .iter()
         .filter_map(|entry| {
             let rel = String::from_utf8_lossy(entry.path_bytes()).into_owned();
-            let s = entry.status();
+            let mut s = entry.status();
+            if hidden.contains(&rel) {
+                s.remove(Status::WT_DELETED);
+            }
             let old_path = entry
                 .head_to_index()
                 .filter(|_| s.is_index_renamed())

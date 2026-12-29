@@ -566,7 +566,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
         .trim()
         .is_empty()
     {
-        crate::git_cli::git(&cwd, &["add", "-A"], lc)?;
+        crate::git_cli::add_all(&cwd)?;
         let msg = format!("Commande : {}", node.title);
         crate::git_cli::git(&cwd, &["commit", "-q", "-m", &msg], lc)?;
     }

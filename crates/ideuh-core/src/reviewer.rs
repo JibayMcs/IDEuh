@@ -150,7 +150,7 @@ pub fn task_diff(worktree: &Path, base_sha: &str) -> Result<(String, bool)> {
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true);
-    let diff = repo.diff_tree_to_workdir_with_index(Some(&base), Some(&mut opts))?;
+    let diff = crate::tasks::sparse::diff_to_work(&repo, &base, &mut opts)?;
     let mut text = String::new();
     let mut truncated = false;
     diff.print(DiffFormat::Patch, |_, _, line| {

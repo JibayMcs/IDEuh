@@ -103,6 +103,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     autonomy: graph.config.autonomy,
                     executor: Some(node.executor_in(&graph.config)),
                     repo: Some(node.repo.clone()),
+                    paths: node.paths.clone(),
                 },
             )?;
             ctx.db()?
@@ -118,8 +119,16 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
     let (row, task) = task_of(ctx, &task_id)?;
     // Worktree préparé (worktree.toml : copies, liens physiques, setup) avant tout tour.
     let vars = crate::tasks::task_vars(&ctx.root, &row, &task);
+    let dir = crate::tasks::repo_dir(&ctx.root, &row.repo);
+    // Checkout partiel : les chemins du nœud ont pu changer depuis la création du worktree.
+    let absent = crate::tasks::sparse::include(
+        Path::new(&task.worktree),
+        &repo_paths(&ctx.root, &row.repo)?.1,
+        &crate::tasks::setup::load(&dir)?.unwrap_or_default().sparse_exclude,
+        &node.paths,
+    )?;
     crate::tasks::ensure_prepared(
-        &crate::tasks::repo_dir(&ctx.root, &row.repo),
+        &dir,
         Path::new(&task.worktree),
         Path::new(&task.cwd),
         &vars,
@@ -156,6 +165,14 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             .flatten();
         ctx.set(&node.id, NodeState::Running, warning)?;
         let mut prompt = first_prompt(graph, node);
+        if !absent.is_empty() {
+            prompt += &format!(
+                "\n\n## Checkout partiel\nDossiers versionnés non extraits dans ce worktree : {}. \
+                 Ils ne sont pas supprimés. S'il te les faut : `git sparse-checkout add /<chemin \
+                 depuis la racine du dépôt>/`.",
+                absent.join(", ")
+            );
+        }
         if let Some(i) = &instruction {
             prompt += &format!("\n\n## Consigne de l'utilisateur\n{}", i.trim());
         }
