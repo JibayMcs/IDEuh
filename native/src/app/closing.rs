@@ -306,21 +306,32 @@ impl AppState {
     fn close_now(&mut self, target: CloseTarget, cx: &mut Context<Self>) {
         self.cancel_close(cx);
         match target {
-            CloseTarget::Application => match self.window {
-                // La dernière fenêtre retirée, l'application se ferme et arrête ses services.
-                // Différé : la fenêtre redessine des vues qui lisent cet état.
-                Some(window) => cx.defer(move |cx| {
-                    if let Err(e) = window.update(cx, |_, window, _| window.remove_window()) {
-                        eprintln!("[ideuh] fermeture de la fenêtre impossible : {e}");
-                        cx.quit();
-                    }
-                }),
-                None => cx.quit(),
-            },
+            // Les programmes débogués s'arrêtent d'abord, fenêtre encore ouverte : la retirer
+            // ferme l'application, qui tue les adaptateurs.
+            CloseTarget::Application => self
+                .background(cx, |core| {
+                    core.projects.run_before_close(None);
+                    Ok(())
+                })
+                .on_done(cx, |this, (), cx| this.remove_window(cx)),
+            // `tabs::close` fait de même pour ceux de l'onglet.
             CloseTarget::Tab(id) => {
                 self.background(cx, move |core| tabs::close(core, &id))
                     .on_done(cx, |_, _, _| {});
             }
+        }
+    }
+    fn remove_window(&self, cx: &mut Context<Self>) {
+        match self.window {
+            // La dernière fenêtre retirée, l'application se ferme et arrête ses services.
+            // Différé : la fenêtre redessine des vues qui lisent cet état.
+            Some(window) => cx.defer(move |cx| {
+                if let Err(e) = window.update(cx, |_, window, _| window.remove_window()) {
+                    eprintln!("[ideuh] fermeture de la fenêtre impossible : {e}");
+                    cx.quit();
+                }
+            }),
+            None => cx.quit(),
         }
     }
 }

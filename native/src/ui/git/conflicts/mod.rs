@@ -9,7 +9,7 @@
 mod ops;
 mod render;
 #[cfg(all(test, unix))]
-mod tests;
+pub(super) mod tests;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -381,12 +381,15 @@ impl ConflictsPage {
     }
 
     fn take_all(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(shown) = &self.shown {
+        // Versions pas encore lues : on ne sait pas si ce côté supprime le fichier.
+        if let Some(shown) = &self.shown
+            && let Some(sides) = &shown.sides
+        {
             // Un côté absent n'a pas de version du fichier : il le supprime.
-            let deleted = shown.sides.as_ref().is_some_and(|sides| match side {
+            let deleted = match side {
                 Side::Ours => sides.ours.is_none(),
                 Side::Theirs => sides.theirs.is_none(),
-            });
+            };
             ask_side(
                 &self.git,
                 &self.editor,

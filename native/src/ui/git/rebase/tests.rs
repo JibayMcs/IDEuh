@@ -127,11 +127,19 @@ fn dropping_a_commit_asks_before_rewriting(cx: &mut TestAppContext) {
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
 
-    // Refuser ne lance rien.
+    // Refuser ne lance rien, et ramène à la boîte avec la liste préparée.
     press(cx, "enter");
     frame(cx);
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
     assert!(opened.git.read_with(cx, |g, _| g.busy().is_none()));
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+    let dropped = view.read_with(cx, |v, _| {
+        let dropped = v.rows.iter().filter(|row| row.action == Action::Drop);
+        dropped
+            .map(|row| row.commit.summary.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(dropped, ["deux"]);
 
     // Accepter lance le rebase, qui supprime « deux ».
     view.update_in(cx, |v, window, cx| v.start(window, cx));
@@ -141,6 +149,8 @@ fn dropping_a_commit_asks_before_rewriting(cx: &mut TestAppContext) {
             && git(&root, &["rev-parse", "HEAD"]) != before
     });
     assert_eq!(git(&root, &["log", "--format=%s"]), "trois\nun\ndépart");
+    frame(cx);
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 }
 
 #[gpui::test]

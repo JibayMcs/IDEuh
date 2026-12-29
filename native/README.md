@@ -296,16 +296,23 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
 
 - **Une écriture** passe par `GitProject::run` (ou `perform` quand il n'y a que la réussite à
   annoncer), avec une fonction de `ideuh_core::git_cli` : le `git` du système, jamais git2. Une
-  opération à la fois (`git_model::queue`), l'état est relu avant que le résultat ne soit rendu. La
-  récupération automatique (fetch en arrière-plan) prend aussi sa place dans cette file : elle ne
-  démarre pas pendant une écriture, et une écriture demandée pendant qu'elle tourne est refusée
-  d'emblée, comme entre deux écritures.
+  opération à la fois (`git_model::queue`), l'état est relu avant que le résultat ne soit rendu.
+  `GitProject::hold` garde la file pour plusieurs opérations de suite (`run_held`) : rien ne passe
+  entre un commit et son push. La récupération automatique (fetch en arrière-plan) reste hors de
+  cette file : elle ne fait rien refuser, et seuls fetch, pull et push attendent qu'elle finisse.
+- **Textes non enregistrés** : bascule, pull, stash, fusion et rebase changent les fichiers sur le
+  disque. Si l'éditeur a des modifications non enregistrées dans le dépôt, ils demandent d'abord
+  confirmation en nommant ces fichiers (`unsaved_warning`). « Abandonner » nomme ceux en conflit.
 - **Panneau Modifications** (`changes/`), à côté des fichiers. Comme la version Tauri, il n'a pas
   d'index à part : cocher un fichier, c'est le mettre dans le prochain commit, et le cœur l'indexe à
   ce moment-là. Commit, amend, commit et push (Ctrl+Entrée, Ctrl+Maj+Entrée), message rédigé par
   l'assistant (annulable), fetch, pull, push (« Forcer » si les branches ont divergé), annulation d'un
-  fichier (refusée tant que son texte n'est pas enregistré, comme un bloc), ignorer, stash. Les règles du commit et le message gardé par dépôt sont ceux du cœur
-  (`git_model::draft`).
+  fichier (refusée tant que son texte n'est pas enregistré, sous l'ancien nom compris, comme un
+  bloc), ignorer, stash. Les règles du commit et le message gardé par dépôt sont ceux du cœur
+  (`git_model::draft`). Pendant une fusion, un rebase, un cherry-pick ou un revert, ou si un fichier
+  coché est en conflit, les boutons de commit sont désactivés et la raison est écrite au-dessus
+  (`Draft::can_commit`) ; « Continuer » conclut l'opération. Un fichier qui entre en conflit est
+  décoché, puis recoché une fois résolu s'il l'était avant.
 - **Diff** (`diff/`) : un onglet du centre par fichier (`diff::open`, `Source::working` ou
   `Source::commit`), avec le composant `Diff` de gpui-component : deux colonnes ou une seule, contexte
   ou fichier entier, F7 et Maj+F7 d'un bloc à l'autre, et les deux versions au choix (disque, HEAD,
@@ -316,13 +323,15 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
 - **Conflits** (`conflicts/`) : un onglet pour le projet (`conflicts::open`). Fichiers en conflit,
   version actuelle, résultat et version entrante. Le résultat est l'éditeur du fichier lui-même :
   garder l'une, l'autre ou les deux s'annule par Ctrl+Z, et « Marquer comme résolu » l'enregistre
-  d'abord. Le bandeau de l'opération en cours (`conflicts::banner`), commun au panneau, porte
+  d'abord. « Tout prendre » attend que les deux versions soient lues, pour annoncer une suppression.
+  Le bandeau de l'opération en cours (`conflicts::banner`), commun au panneau, porte
   « Continuer » et « Abandonner ».
 - **Rebase interactif** (`rebase/`) : boîte ouverte depuis le panneau (`rebase::open`, jusqu'à un
   commit au choix ou sur les commits à pousser) : garder, reformuler, fusionner, supprimer, déplacer.
   Il s'arrête à la première fusion rencontrée dans l'historique. Lancer une liste qui supprime
   (drop, squash, fixup) ou réécrit un commit déjà poussé demande d'abord confirmation, avec ces
-  commits (`rebase::plan::at_risk`).
+  commits (`rebase::plan::at_risk`). La question s'affiche par-dessus la boîte : refuser y ramène,
+  avec la liste préparée.
 - **Branches, tags et commits** (`ops.rs`) : les opérations de `GitProject` communes aux vues
   (bascule, création, renommage, suppression, fusion, revert, cherry-pick, tags), avec leurs questions.
   Une branche non fusionnée demande une seconde confirmation, et seulement si Git la refuse pour cette
@@ -352,14 +361,17 @@ vue garde une copie de l'état, relue à chaque `DebugEvent::Changed`.
   Tauri, par `local_store`.
 - `breakpoints` distingue les lignes affichées de celles transmises. Une frappe déplace les
   premières ; la session et le disque ne les reçoivent qu'à l'enregistrement du fichier, car le
-  débogueur lit le fichier du disque. Fermer sans enregistrer les ramène à leur place. Basculer un
-  point d'arrêt sur un tampon modifié ne transmet rien non plus (`toggle_sent`).
-- Fermer un projet, ou quitter l'application, arrête sa session avant de tuer les adaptateurs :
-  `disconnect` avec `terminateDebuggee`, comme la version Tauri (`debug::stop_all` avant `shutdown`,
-  et `Drop` de `Project` à la fermeture d'un onglet).
+  débogueur lit le fichier du disque. Fermer sans enregistrer les ramène à leur place. Sur un
+  tampon modifié, un point d'arrêt ajouté attend aussi l'enregistrement ; un point retiré est transmis
+  tout de suite si aucun n'a bougé (`toggle_sent`). Renommer un fichier modifié transmet, sous le
+  nouveau nom, les lignes du disque.
+- Fermer un onglet, ou l'application, arrête sa session avant de tuer les adaptateurs : `disconnect`
+  avec `terminateDebuggee`, attendu quatre secondes au plus. C'est un crochet du cœur
+  (`ProjectState::before_close`), que `project::closed` fait tourner avant de tuer les processus de
+  l'onglet, et la fermeture de l'application avant de retirer la fenêtre (`run_before_close`).
 - Marges : couches `Breakpoints` et `Debug` de l'éditeur.
-- Sans projet lu, F5 le dit (notification) au lieu de ne rien faire, et une bascule de point d'arrêt
-  (clic dans la marge, F9) attend la lecture du projet, puis s'applique aux lignes lues.
+- Sans projet lu, F5 le dit (notification) au lieu de ne rien faire, et un point d'arrêt posé
+  (clic dans la marge, F9) attend la lecture du projet, puis s'ajoute à ceux qui sont lus.
 - Raccourcis, propres à la version native (la version Tauri n'a que des boutons) : F5 lancer ou
   continuer, F6 pause, Maj+F5 arrêter, Ctrl+Maj+F5 redémarrer, F9 point d'arrêt, F10, F11 et
   Maj+F11 pas à pas principal, entrant et sortant. Un terminal actif garde ces touches.
@@ -517,8 +529,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
   l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
-- Git : refuser la confirmation d'un rebase qui supprime des commits ferme la boîte (la liste est perdue,
-  il faut la refaire), commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
+- Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
   encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
   conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction. Historique :
   historique et annotations d'un fichier depuis son onglet ou l'explorateur. Menu des branches : suivre

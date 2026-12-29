@@ -16,7 +16,7 @@ use gpui_component::{Root, WindowExt};
 use ideuh_core::core::{AppPaths, Core};
 use ideuh_core::git_cli::Hunk;
 use ideuh_core::git_model::draft::Draft;
-use ideuh_core::git_model::messages::GitOp;
+use ideuh_core::git_model::messages::{GitOp, Refusal};
 use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{local_store, tabs};
@@ -27,6 +27,7 @@ use crate::editor::EditorView;
 use crate::ui;
 use crate::ui::git::GitProject;
 use crate::ui::git::branches::BranchButton;
+use crate::ui::git::conflicts::tests::stopped_merge;
 
 /// Lance `git` et rend sa sortie, sans la configuration de l'utilisateur.
 pub(in crate::ui::git) fn git(dir: &Path, args: &[&str]) -> String {
@@ -223,6 +224,21 @@ impl Opened {
         self.git.read_with(cx, |g, _| g.revision())
     }
 
+    /// Ouvre un fichier dans l'éditeur et remplace son texte, sans l'enregistrer.
+    pub fn edit(&self, file: &Path, text: &str, cx: &mut VisualTestContext) {
+        let editor = self.editor(cx);
+        editor.update_in(cx, |e, window, cx| {
+            e.open_at(file.to_path_buf(), None, window, cx);
+        });
+        wait(cx, "fichier ouvert", |cx| {
+            editor.read_with(cx, |e, _| e.state(file).is_some())
+        });
+        editor.update_in(cx, |e, window, cx| e.replace_text(file, text, window, cx));
+        wait(cx, "tampon modifié", |cx| {
+            editor.read_with(cx, |e, _| e.is_dirty(file))
+        });
+    }
+
     /// Chemins relatifs des modifications affichées.
     fn changes(&self, cx: &mut VisualTestContext) -> Vec<String> {
         self.git.read_with(cx, |g, _| {
@@ -375,19 +391,7 @@ fn rollback_refuses_a_file_with_unsaved_text(cx: &mut TestAppContext) {
     wait(cx, "modification vue", |cx| opened.changes(cx) == ["a.txt"]);
 
     // Une ligne ajoutée dans l'éditeur, sans enregistrer : le texte n'est pas sur le disque.
-    let editor = opened.editor(cx);
-    editor.update_in(cx, |e, window, cx| {
-        e.open_at(file.clone(), None, window, cx);
-    });
-    wait(cx, "fichier ouvert", |cx| {
-        editor.read_with(cx, |e, _| e.state(&file).is_some())
-    });
-    editor.update_in(cx, |e, window, cx| {
-        e.replace_text(&file, &lines(&[(1, "nouveau"), (2, "deux")]), window, cx);
-    });
-    wait(cx, "tampon modifié", |cx| {
-        editor.read_with(cx, |e, _| e.is_dirty(&file))
-    });
+    opened.edit(&file, &lines(&[(1, "nouveau"), (2, "deux")]), cx);
 
     // L'annulation est refusée : aucune question, et le fichier garde sa version.
     opened
@@ -399,6 +403,185 @@ fn rollback_refuses_a_file_with_unsaved_text(cx: &mut TestAppContext) {
         std::fs::read_to_string(&file).unwrap(),
         lines(&[(2, "deux")])
     );
+}
+
+#[gpui::test]
+fn rollback_refuses_a_renamed_file_with_unsaved_text(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", repository);
+    let file = root.join("a.txt");
+    opened.edit(&file, "pas enregistré\n", cx);
+    git(&root, &["mv", "a.txt", "c.txt"]);
+    let renamed = |cx: &mut VisualTestContext| {
+        opened.git.read_with(cx, |g, _| {
+            let change = g.changes().iter().find(|c| c.old_path.is_some());
+            change.map(|c| c.path.clone())
+        })
+    };
+    wait(cx, "renommage vu", |cx| renamed(cx).is_some());
+    let renamed = renamed(cx).unwrap();
+    // Le texte est encore sous l'ancien nom, que l'annulation rétablirait.
+    let editor = opened.editor(cx);
+    assert!(editor.read_with(cx, |e, _| e.is_dirty(&file)));
+    opened
+        .view
+        .update_in(cx, |v, window, cx| v.rollback(&renamed, window, cx));
+    frame(cx);
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert!(root.join("c.txt").exists());
+}
+
+#[gpui::test]
+fn no_commit_during_an_operation(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", stopped_merge);
+    let view = &opened.view;
+    let a = root.join("a.txt").slash();
+    opened.write_message(cx, "fusion");
+
+    // En conflit : décoché, sans que le brouillon enregistré ne le retienne.
+    assert!(!view.read_with(cx, |v, _| v.is_checked(&a)));
+    assert_eq!(view.update(cx, |v, cx| v.checked_count(cx)), 0);
+    wait(cx, "brouillon enregistré", |_| {
+        let saved = Draft::load(&opened.core, &root.slash()).unwrap();
+        saved.message == "fusion" && saved.is_checked(&a)
+    });
+
+    // Ni commit ni push, même au clavier ; la raison est affichée.
+    let blocked = view.update(cx, |v, cx| v.blocked(cx));
+    assert_eq!(blocked, Some(Refusal::OperationPending));
+    assert!(!view.update(cx, |v, cx| v.can_commit(cx)));
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    cx.simulate_keystrokes("ctrl-enter ctrl-shift-enter");
+    for push in [false, true] {
+        view.update_in(cx, |v, window, cx| v.commit(push, window, cx));
+        assert!(opened.git.read_with(cx, |g, _| g.busy().is_none()));
+    }
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+
+    git(&root, &["merge", "--abort"]);
+    wait(cx, "fusion abandonnée", |cx| {
+        view.update(cx, |v, cx| v.blocked(cx).is_none())
+    });
+    assert!(view.read_with(cx, |v, _| v.is_checked(&a)));
+}
+
+/// Une mise de côté réappliquée laisse un conflit sans opération en cours.
+#[gpui::test]
+fn a_checked_conflict_prevents_the_commit(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        std::fs::write(root.join("a.txt"), lines(&[(2, "de côté")])).unwrap();
+        git(root, &["stash", "push", "-q"]);
+        std::fs::write(root.join("a.txt"), lines(&[(2, "deux")])).unwrap();
+        git(root, &["commit", "-q", "-am", "deux"]);
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        let pop = Command::new("git")
+            .current_dir(root)
+            .args(["stash", "pop", "-q"])
+            .output()
+            .unwrap();
+        assert!(!pop.status.success(), "la mise de côté est en conflit");
+    });
+    let view = &opened.view;
+    let (a, b) = (root.join("a.txt").slash(), root.join("b.txt").slash());
+    let checked = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| (v.is_checked(&a), v.is_checked(&b)))
+    };
+    let blocked = |cx: &mut VisualTestContext| view.update(cx, |v, cx| v.blocked(cx));
+    opened.write_message(cx, "b seul");
+    assert_eq!((checked(cx), blocked(cx)), ((false, true), None));
+
+    // « Tout » n'y touche pas ; coché à la main, il bloque.
+    view.update(cx, |v, cx| v.toggle_all(cx));
+    assert_eq!(checked(cx), (false, false));
+    view.update(cx, |v, cx| v.toggle_all(cx));
+    assert_eq!(checked(cx), (false, true));
+    view.update(cx, |v, cx| v.set_checked(&a, true, cx));
+    assert_eq!(blocked(cx), Some(Refusal::Conflicted));
+    assert!(!view.update(cx, |v, cx| v.can_commit(cx)));
+    view.update(cx, |v, cx| v.set_checked(&a, false, cx));
+    opened.act(cx, |v, window, cx| v.commit(false, window, cx));
+    assert_eq!(
+        git(&root, &["show", "--format=", "--name-only", "HEAD"]),
+        "b.txt"
+    );
+}
+
+#[gpui::test]
+fn unsaved_text_is_announced_before_a_checkout(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        git(root, &["branch", "autre"]);
+    });
+    opened.edit(&root.join("a.txt"), "pas enregistré\n", cx);
+    let branch = || git(&root, &["branch", "--show-current"]);
+    let switch = |cx: &mut VisualTestContext| {
+        opened.git.update_in(cx, |g, window, cx| {
+            assert!(g.unsaved_warning(cx).unwrap().contains("a.txt"));
+            g.checkout("autre".into(), false, window, cx);
+        });
+    };
+    switch(cx);
+    frame(cx);
+    frame(cx);
+    press(cx, "enter");
+    assert!(opened.git.read_with(cx, |g, _| g.busy().is_none()));
+    assert_eq!(branch(), "main");
+
+    let before = opened.revision(cx);
+    switch(cx);
+    accept(cx);
+    idle(cx, &opened.git, before);
+    assert_eq!(branch(), "autre");
+}
+
+/// Une récupération en arrière-plan qui dure ne fait rien refuser.
+#[gpui::test]
+fn a_slow_background_fetch_does_not_block_the_user(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let at = |name: &str| elsewhere.path().join(name);
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git upload-pack \"$@\"\n",
+        at("parti").slash(),
+        at("suite").slash()
+    );
+    std::fs::write(at("lent"), script).unwrap();
+    std::fs::set_permissions(at("lent"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (opened, root, cx) = open(cx, "exit 1", |root| {
+        repository(root);
+        git(
+            elsewhere.path(),
+            &["init", "-q", "--bare", "-b", "main", "r.git"],
+        );
+        git(root, &["remote", "add", "origin", &at("r.git").slash()]);
+        git(root, &["push", "-q", "-u", "origin", "main"]);
+        git(
+            root,
+            &["config", "remote.origin.uploadpack", &at("lent").slash()],
+        );
+        std::fs::write(root.join("a.txt"), lines(&[(1, "un")])).unwrap();
+    });
+    let project = &opened.git;
+    project.update(cx, |g, cx| g.fetch_in_background(cx));
+    wait(cx, "récupération commencée", |_| at("parti").exists());
+    assert!(project.read_with(cx, |g, _| g.busy().is_none()));
+
+    // Un commit passe tout de suite ; un pull attend son tour au lieu d'être refusé.
+    opened.write_message(cx, "pendant");
+    opened.act(cx, |v, window, cx| v.commit(false, window, cx));
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "pendant");
+    let before = opened.revision(cx);
+    opened
+        .view
+        .update_in(cx, |v, window, cx| v.pull(window, cx));
+    assert_eq!(project.read_with(cx, |g, _| g.busy()), Some(GitOp::Pull));
+    std::fs::write(at("suite"), "").unwrap();
+    idle(cx, project, before);
+    wait(cx, "récupération finie", |cx| {
+        project.read_with(cx, |g, _| {
+            g.last_fetch().is_some_and(|last| last.error.is_none())
+        })
+    });
 }
 
 #[gpui::test]
@@ -428,6 +611,10 @@ fn publishes_fetches_and_pulls(cx: &mut TestAppContext) {
         .view
         .update_in(cx, |v, window, cx| v.commit(true, window, cx));
     wait(cx, "publication", |cx| {
+        // Du commit à la fin du push, aucune autre opération ne peut passer.
+        let busy = project.read_with(cx, |g, _| g.busy().is_some());
+        let refs = git(&remote, &["for-each-ref", "refs/heads/main"]);
+        assert!(busy || !refs.is_empty());
         project.read_with(cx, |g, _| {
             g.busy().is_none() && g.status().upstream.as_deref() == Some("origin/main")
         })
@@ -450,7 +637,11 @@ fn publishes_fetches_and_pulls(cx: &mut TestAppContext) {
         } else {
             project.update(cx, |g, cx| g.fetch_in_background(cx));
         }
-        wait(cx, key, |cx| gap(cx) == (0, 1));
+        // La surveillance voit la branche distante avancer avant la fin de la commande, qui seule
+        // note la récupération.
+        wait(cx, key, |cx| {
+            gap(cx) == (0, 1) && project.read_with(cx, |g, _| g.last_fetch().is_some())
+        });
         assert!(project.read_with(cx, |g, _| g.last_fetch().unwrap().error.is_none()));
         opened.act(cx, |v, window, cx| v.pull(window, cx));
         wait(cx, "à jour", |cx| gap(cx) == (0, 0));

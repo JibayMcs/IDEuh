@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,11 +17,49 @@ use crate::watch::{self, Watcher};
 
 const MAX_RECENTS: usize = 12;
 
+/// Travail à finir avant la fermeture d'un onglet, voir [`ProjectState::before_close`].
+type Hook = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default, Clone)]
 pub struct ProjectState {
     /// Watchers de chaque onglet : ils vivent tant que son projet est ouvert ; les remplacer
     /// arrête les anciens.
     watchers: Arc<Mutex<HashMap<WorkspaceId, Vec<Watcher>>>>,
+    before_close: Arc<Mutex<Vec<(u64, WorkspaceId, Hook)>>>,
+    next_hook: Arc<AtomicU64>,
+}
+
+impl ProjectState {
+    /// `hook` tourne avant que la fermeture de l'onglet `owner` ne tue ses processus : de quoi
+    /// arrêter proprement un programme débogué. La fermeture l'attend : il borne lui-même sa durée,
+    /// et peut être rappelé. À retirer avec [`Self::forget_before_close`].
+    pub fn before_close(&self, owner: WorkspaceId, hook: impl Fn() + Send + Sync + 'static) -> u64 {
+        let id = self.next_hook.fetch_add(1, Ordering::Relaxed);
+        self.before_close.lock().unwrap().push((id, owner, Arc::new(hook)));
+        id
+    }
+
+    pub fn forget_before_close(&self, id: u64) {
+        self.before_close.lock().unwrap().retain(|(known, ..)| *known != id);
+    }
+
+    /// Fait tourner ensemble les crochets d'un onglet, ou de tous (fermeture de l'application), et
+    /// attend leur fin. Bloquant.
+    pub fn run_before_close(&self, owner: Option<&WorkspaceId>) {
+        // Hors du verrou : un onglet peut se fermer, et retirer le sien, pendant ce temps.
+        let hooks: Vec<Hook> = {
+            let hooks = self.before_close.lock().unwrap();
+            let concerned = hooks.iter().filter(|(_, id, _)| owner.is_none_or(|owner| owner == id));
+            concerned.map(|(.., hook)| hook.clone()).collect()
+        };
+        std::thread::scope(|scope| {
+            let running: Vec<_> = hooks.iter().map(|hook| scope.spawn(|| hook())).collect();
+            for hook in running {
+                // Un crochet qui panique n'empêche pas de fermer.
+                let _ = hook.join();
+            }
+        });
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -426,8 +465,10 @@ pub fn is_cli_mode(args: &[String]) -> bool {
 }
 
 /// Onglet fermé : ses watchers et ses processus (terminaux, sessions, serveurs de langage,
-/// débogueurs) s'arrêtent ; l'index de son projet aussi s'il n'est ouvert nulle part ailleurs.
+/// débogueurs) s'arrêtent, après ses crochets ([`ProjectState::before_close`]) ; l'index de son
+/// projet aussi s'il n'est ouvert nulle part ailleurs.
 pub fn closed(core: &Core, label: &WorkspaceId, root: Option<&Path>) {
+    core.projects.run_before_close(Some(label));
     core.projects.watchers.lock().unwrap().remove(label);
     core.pty.kill_owned(label);
     core.lsp.kill_owned(label);
@@ -500,6 +541,38 @@ mod tests {
         if let Some(dir) = sessions_dir(&root) {
             let _ = std::fs::remove_dir(dir);
         }
+        crate::test_util::remove_dir(base);
+    }
+
+    /// Les crochets d'un onglet passent avant l'arrêt de ce qu'il surveille, et seulement les siens.
+    #[test]
+    fn hooks_run_before_the_tab_is_torn_down() {
+        let base = std::env::temp_dir().join(format!("ideuh-hooks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let (core, _) = crate::core::testing::core_in(&base);
+        let (one, two) = (WorkspaceId::tab(1), WorkspaceId::tab(2));
+        core.projects.watchers.lock().unwrap().insert(one.clone(), Vec::new());
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let hook = |name: &'static str| {
+            let (calls, state, tab) = (calls.clone(), core.projects.clone(), one.clone());
+            move || {
+                let watched = state.watchers.lock().unwrap().contains_key(&tab);
+                calls.lock().unwrap().push((name, watched));
+            }
+        };
+        let first = core.projects.before_close(one.clone(), hook("un"));
+        core.projects.before_close(one.clone(), || panic!("bogue"));
+        core.projects.before_close(two.clone(), hook("deux"));
+
+        closed(&core, &one, None);
+        assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), [("un", true)]);
+        assert!(!core.projects.watchers.lock().unwrap().contains_key(&one));
+
+        // Application fermée : tous, sauf ceux qui ont été retirés.
+        core.projects.forget_before_close(first);
+        core.projects.run_before_close(None);
+        assert_eq!(*calls.lock().unwrap(), [("deux", false)]);
         crate::test_util::remove_dir(base);
     }
 

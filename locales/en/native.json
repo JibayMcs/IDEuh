@@ -85,7 +85,13 @@
       }
     },
     "renamedFrom": "Renamed from {path}",
-    "stashMoved": "The stash list changed in the meantime: nothing was done."
+    "stashMoved": "The stash list changed in the meantime: nothing was done.",
+    "unsaved": {
+      "title": "Unsaved files",
+      "text": "These files have unsaved changes in the editor, which Git cannot see. Their text will not follow the changes made on disk:",
+      "ok": "Continue anyway",
+      "abort": "These conflicted files have unsaved changes in the editor; they will no longer match the restored file:"
+    }
   },
   "graph": {
     "notReady": "The project is not ready: the action was not started.",
