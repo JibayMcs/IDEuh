@@ -11,17 +11,17 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use ideuh_core::graph_model::layout::{MERGE, NODE_H, OBJECTIVE};
 use ideuh_core::graph_model::selection::{CardBox, rect_between};
-use ideuh_core::orchestrator::{NodeKind, NodeState};
+use ideuh_core::orchestrator::{GraphNode, NodeKind, NodeState};
 
 use super::media::Thumbs;
-use super::state::{Board, Camera, Gesture, HANDLE_R, Link, THUMB_H, THUMB_W, THUMBS, is_end};
+use super::state::{
+    At, Board, Camera, Gesture, HANDLE_R, Link, MIN_THUMB_ZOOM, THUMB_H, THUMB_W, THUMBS, is_end,
+};
 use crate::theme;
 use crate::ui::icons::IconName;
 
 /// Sous cette taille à l'écran (en pixels), un texte est illisible : il n'est pas dessiné.
 const MIN_FONT: f32 = 4.;
-/// Sous ce zoom, les vignettes ne se distinguent plus : elles ne sont ni chargées ni dessinées.
-const MIN_THUMB_ZOOM: f64 = 0.35;
 
 /// Ton d'un état : le même partout où un nœud est montré.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +158,8 @@ impl Brush<'_> {
         Bounds::new(self.at(x, y), size(self.len(w), self.len(h)))
     }
 
-    /// Une ligne de texte, coupée à `width`. La taille est arrondie au demi-pixel : un zoom
+    /// Une ligne de texte, coupée à `width`. gpui garde d'une image à l'autre la mise en forme d'un
+    /// texte inchangé : pas de second cache ici. La taille est arrondie au demi-pixel : un zoom
     /// continu réutilise ainsi les glyphes déjà tramés au lieu d'en créer à chaque image.
     #[allow(clippy::too_many_arguments)]
     fn text(
@@ -257,7 +258,7 @@ pub fn paint(
             let area = brush.block(card.x, card.y, card.w, card.h);
             // La poignée dépasse un peu de la carte.
             if area.dilate(brush.len(HANDLE_R)).intersects(&bounds) {
-                paint_card(scene, &card, &brush, &mut missing, window, cx);
+                paint_card(scene, card, &brush, &mut missing, window, cx);
             }
         }
         gesture(scene.board, &brush, window);
@@ -436,8 +437,11 @@ fn paint_card(
         let (font, bold) = (&brush.font, &brush.bold);
         line(&text.state, 30., 8., 110., 11., font, color, false);
         // Le point de pause prend le bout de la ligne.
-        let paused = node.is_some_and(|node| node.pause_after);
-        let model = if paused { 68. } else { 84. };
+        let model = if pause_at(node, card).is_some() {
+            68.
+        } else {
+            84.
+        };
         line(&text.model, 142., 8., model, 11., font, colors.dim, true);
         line(&text.title, 12., 26., 214., 13., bold, colors.text, false);
         // Un nœud au travail montre ce qu'il fait plutôt que sa consigne.
@@ -448,15 +452,20 @@ fn paint_card(
         line(detail, 12., 46., 214., 11., font, colors.dim, false);
         line(&text.foot, 12., 65., 214., 10., font, colors.dim, false);
     }
-    if node.is_some_and(|node| node.pause_after) {
+    if let Some((x, y)) = pause_at(node, card) {
         let mut drawing = Drawing { window, app: cx };
-        let (x, y) = (card.x + 214., card.y + 8.);
         brush.icon(IconName::Pause, x, y, 13., colors.wait, &mut drawing);
     }
     thumbs(scene, card, brush, missing, window, cx);
     if board.editing() && !end {
         handle(card, brush, window);
     }
+}
+
+/// Place de l'icône du point de pause, sur la carte d'un nœud qui en porte un.
+fn pause_at(node: Option<&GraphNode>, card: &CardBox) -> Option<At> {
+    let paused = node.is_some_and(|node| node.pause_after);
+    paused.then_some((card.x + 214., card.y + 8.))
 }
 
 /// Bande des vignettes : les médias les plus récents, et le nombre des autres.
@@ -586,6 +595,26 @@ mod tests {
         assert_eq!(tone(NodeState::Blocked), Tone::Wait);
         assert_eq!(tone(NodeState::Failed), Tone::Error);
         assert_eq!(tone(NodeState::Merged), Tone::Ok);
+    }
+
+    #[test]
+    fn a_pause_point_is_marked_on_its_card() {
+        let base = tempfile::tempdir().unwrap();
+        let mut node = super::super::state_tests::planned(base.path())
+            .graph
+            .nodes
+            .remove(0);
+        let card = CardBox {
+            id: node.id.clone(),
+            x: 10.,
+            y: 20.,
+            w: 236.,
+            h: 88.,
+        };
+        assert_eq!(pause_at(Some(&node), &card), None);
+        node.pause_after = true;
+        assert_eq!(pause_at(Some(&node), &card), Some((224., 28.)));
+        assert_eq!(pause_at(None, &card), None);
     }
 
     #[test]

@@ -21,6 +21,7 @@ use ideuh_core::{media, repos, scheduler};
 
 use super::GraphView;
 use super::state::{Board, Change};
+use crate::ui::i18n::t;
 
 /// Attente avant d'enregistrer : une suite de modifications part en une fois.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -58,6 +59,7 @@ pub struct Sync {
     /// Écriture (ou action) en cours.
     writing: bool,
     action: Option<Action>,
+    close_editing: bool,
     /// Lecture en cours ; `true` : à refaire à son arrivée.
     reading: Option<bool>,
     /// Une lecture a été écartée ou demandée pendant une écriture.
@@ -87,6 +89,26 @@ impl Sync {
 
     pub fn configure(&mut self) {
         self.pending.config = true;
+    }
+
+    /// Graphe en cours : les nœuds modifiés attendent « Appliquer ».
+    pub fn hold(&mut self) {
+        self.pending.structure = false;
+        self.close_editing = false;
+    }
+
+    /// « Appliquer » : les nœuds partent à la prochaine écriture.
+    pub fn apply(&mut self) {
+        self.pending.structure = true;
+    }
+
+    /// L'édition se referme une fois les modifications appliquées.
+    pub fn close_after_apply(&mut self) {
+        self.close_editing = true;
+    }
+
+    pub fn writing(&self) -> bool {
+        self.writing
     }
 
     /// Une action de l'utilisateur est en route.
@@ -324,13 +346,18 @@ impl GraphView {
             return;
         }
         let Some((core, root)) = self.project(cx) else {
-            self.sync.action = None;
+            if self.sync.action.take().is_some() {
+                let note = Notification::warning(t("native.graph.notReady"));
+                self.show(note, cx);
+                cx.notify();
+            }
             return;
         };
         let Some(board) = &self.board else { return };
         let pending = std::mem::take(&mut self.sync.pending);
         let write = Write::new(pending, action, board);
         let sent = write.nodes.as_ref().map(|(nodes, _)| nodes.clone());
+        let revision = board.revision();
         self.sync.begin_write();
         let id = self.id;
         let sending = executor::spawn(async move { write.send(&core, &root, id).await });
@@ -344,18 +371,30 @@ impl GraphView {
                     this.sync.action = None;
                 }
                 match result {
-                    Ok(Some(planned)) if !this.busy() => this.apply(planned, cx),
-                    Ok(Some(_)) => {
-                        // Modifié pendant l'écriture : la suite part de ce qui vient d'être écrit.
+                    Ok(saved) => {
                         if let (Some(board), Some(sent)) = (&mut this.board, sent) {
+                            // La suite part de ce qui vient d'être écrit.
                             board.rebase(sent);
+                            if board.revision() == revision {
+                                board.applied();
+                                if std::mem::take(&mut this.sync.close_editing) {
+                                    board.finish_editing();
+                                    this.names_stale = true;
+                                }
+                            }
                         }
-                        this.sync.stale = true;
+                        match saved {
+                            Some(planned) if !this.busy() => this.apply(planned, cx),
+                            // Modifié pendant l'écriture : relu ensuite.
+                            Some(_) => this.sync.stale = true,
+                            None => {}
+                        }
                     }
-                    Ok(None) => {}
                     Err(error) => {
                         this.show(Notification::error(error), cx);
-                        // L'affichage revient à ce qui est vraiment enregistré.
+                        this.sync.close_editing = false;
+                        // L'affichage revient à ce qui est vraiment enregistré ; les modifications
+                        // d'un graphe en cours restent, à corriger ou à abandonner.
                         this.sync.stale = true;
                     }
                 }

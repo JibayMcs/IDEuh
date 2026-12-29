@@ -314,6 +314,65 @@ pub fn edit_nodes(current: &[GraphNode], change: impl FnOnce(Vec<EditNode>) -> V
         .collect()
 }
 
+/// Graphe relu alors que des modifications ne sont pas appliquées (graphe en cours) : elles restent
+/// affichées, le reste (avancement, nœuds ajoutés ou supprimés ailleurs) suit le cœur. `local` :
+/// les nœuds affichés ; `base` : ceux d'où partent les modifications. Rend les nœuds à afficher et
+/// la nouvelle base. Même règle que `withLocalEdits` de la version Tauri.
+pub fn with_local_edits(
+    status: GraphStatus,
+    server: &[GraphNode],
+    local: &[GraphNode],
+    base: &[EditNode],
+) -> (Vec<GraphNode>, Vec<EditNode>) {
+    let mine = editable(local);
+    let find = |list: &'_ [EditNode], id: &str| list.iter().find(|n| n.task.id == id).cloned();
+    // Contenu sans la position, enregistrée à part et à tout moment.
+    let content = |n: &EditNode| EditNode {
+        x: None,
+        y: None,
+        ..n.clone()
+    };
+    let shown = |node: &GraphNode, mine: EditNode| GraphNode {
+        task: mine.task,
+        model: mine.model,
+        executor: mine.executor,
+        x: mine.x,
+        y: mine.y,
+        ..node.clone()
+    };
+    let (mut nodes, mut fresh) = (Vec::new(), Vec::new());
+    for node in server {
+        let read = EditNode::of(node);
+        let (before, now) = (find(base, &node.task.id), find(&mine, &node.task.id));
+        match now {
+            // Supprimé ici, pas encore appliqué.
+            None if before.is_some() && node_editable(status, node.state, node.launched) => {
+                fresh.extend(before);
+            }
+            Some(now) if before.as_ref().is_none_or(|b| content(b) != content(&now)) => {
+                nodes.push(shown(node, now));
+                fresh.extend(before);
+            }
+            // Pas modifié ici (ou supprimé ici mais démarré depuis) : version du cœur.
+            now => {
+                let mut node = node.clone();
+                if let Some(now) = now {
+                    (node.x, node.y) = (now.x, now.y);
+                }
+                nodes.push(node);
+                fresh.push(read);
+            }
+        }
+    }
+    // Ajoutés ici ; un nœud supprimé dans le cœur disparaît.
+    let added = |n: &&GraphNode| {
+        let id = &n.task.id;
+        !server.iter().any(|s| s.task.id == *id) && !base.iter().any(|b| b.task.id == *id)
+    };
+    nodes.extend(local.iter().filter(added).cloned());
+    (nodes, fresh)
+}
+
 /// Nouvelle position d'un nœud (déplacement au glisser), permise à tout moment. Rend ce qu'il
 /// faut enregistrer, ou `None` si le nœud n'existe pas.
 pub fn move_node(nodes: &mut [GraphNode], node: &str, x: f64, y: f64) -> Option<Positions> {

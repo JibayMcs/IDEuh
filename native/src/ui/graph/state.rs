@@ -37,6 +37,8 @@ const FIT_MARGIN: f64 = 40.;
 pub const THUMBS_H: f64 = 48.;
 pub const THUMB_W: f64 = 50.;
 pub const THUMB_H: f64 = 38.;
+/// Sous ce zoom, les vignettes ne se distinguent plus : ni dessinées, ni cliquables.
+pub const MIN_THUMB_ZOOM: f64 = 0.35;
 /// Vignettes montrées sur une carte ; les suivantes sont comptées.
 pub const THUMBS: usize = 4;
 /// Rayon de la poignée d'où se tire un lien.
@@ -183,6 +185,27 @@ pub struct Progress {
     pub blocked: usize,
 }
 
+/// Descend un nœud posé jusqu'à ce qu'il ne recouvre plus aucune carte, puis l'y compte.
+fn clear_of(node: &mut EditNode, taken: &mut Vec<CardBox>) {
+    let (Some(x), Some(mut y)) = (node.x, node.y) else {
+        return;
+    };
+    let over = |c: &&CardBox, y: f64| {
+        x < c.x + c.w && c.x < x + NODE_W && y < c.y + c.h && c.y < y + NODE_H
+    };
+    while let Some(card) = taken.iter().find(|c| over(c, y)) {
+        y = ((card.y + card.h + 2. * GRID) / GRID).ceil() * GRID;
+    }
+    node.y = Some(y);
+    taken.push(CardBox {
+        id: node.task.id.clone(),
+        x,
+        y,
+        w: NODE_W,
+        h: NODE_H,
+    });
+}
+
 pub fn is_end(id: &str) -> bool {
     id == OBJECTIVE || id == MERGE
 }
@@ -193,6 +216,14 @@ pub struct Board {
     index: HashMap<String, usize>,
     /// Nœuds tels que le cœur les a enregistrés : lui seul sait ce qui a changé ailleurs depuis.
     saved: Vec<EditNode>,
+    /// Nœuds à la dernière lecture : ce à quoi « Abandonner » revient.
+    server: Vec<GraphNode>,
+    /// Modifications d'un graphe en cours qui attendent « Appliquer ».
+    unapplied: bool,
+    /// Compte les modifications des nœuds : dit s'il y en a eu pendant un enregistrement.
+    revision: u64,
+    /// Cartes à dessiner, refaites quand la disposition ou la sélection change.
+    cards: Vec<CardBox>,
     errors: Vec<String>,
     warnings: Vec<NodeWarning>,
     invalid: BTreeSet<String>,
@@ -216,6 +247,10 @@ impl Board {
     pub fn new(planned: Planned) -> Self {
         let mut board = Self {
             saved: edit::editable(&planned.graph.nodes),
+            server: planned.graph.nodes.clone(),
+            unapplied: false,
+            revision: 0,
+            cards: Vec::new(),
             errors: planned.errors,
             warnings: planned.warnings,
             graph: planned.graph,
@@ -237,9 +272,17 @@ impl Board {
         board
     }
 
-    /// Reprend le graphe tel que le cœur l'a enregistré. Vue et sélection sont gardées.
-    pub fn apply(&mut self, planned: Planned) {
-        self.saved = edit::editable(&planned.graph.nodes);
+    /// Reprend le graphe tel que le cœur l'a enregistré. Vue, sélection et modifications pas encore
+    /// appliquées sont gardées.
+    pub fn apply(&mut self, mut planned: Planned) {
+        self.server = planned.graph.nodes.clone();
+        if self.unapplied {
+            let graph = &mut planned.graph;
+            (graph.nodes, self.saved) =
+                edit::with_local_edits(graph.status, &graph.nodes, &self.graph.nodes, &self.saved);
+        } else {
+            self.saved = edit::editable(&planned.graph.nodes);
+        }
         self.graph = planned.graph;
         self.errors = planned.errors;
         // Une simple relecture ne connaît pas les champs refusés au dernier enregistrement.
@@ -257,6 +300,31 @@ impl Board {
     /// Ces nœuds sont enregistrés, alors que d'autres modifications ont suivi.
     pub fn rebase(&mut self, saved: Vec<EditNode>) {
         self.saved = saved;
+    }
+
+    pub fn unapplied(&self) -> bool {
+        self.unapplied
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Tout ce qui était en attente est enregistré.
+    pub fn applied(&mut self) {
+        if std::mem::take(&mut self.unapplied) {
+            self.warnings.clear();
+        }
+    }
+
+    /// « Abandonner » : revient au graphe du cœur.
+    pub fn discard(&mut self) {
+        if std::mem::take(&mut self.unapplied) {
+            self.graph.nodes = self.server.clone();
+            self.saved = edit::editable(&self.server);
+            self.warnings.clear();
+            self.refresh();
+        }
     }
 
     /// À appeler après tout changement des nœuds.
@@ -312,6 +380,7 @@ impl Board {
         };
         self.layout = layout_graph(&input, &options);
         self.relink();
+        self.recard();
     }
 
     /// Attaches des liens : elles s'étalent sur le bord des cartes, dans l'ordre vertical de
@@ -419,12 +488,10 @@ impl Board {
         self.read_only
     }
 
-    /// Le cœur accepte de modifier ce graphe, et d'ici. Pas pendant qu'il tourne, ce que le cœur
-    /// permet pourtant : chaque modification est enregistrée aussitôt, un nœud ajouté partirait
-    /// avant d'avoir sa consigne.
+    /// Le cœur accepte de modifier ce graphe, et cette instance le pilote. Sur un graphe en cours,
+    /// les modifications attendent « Appliquer » (voir [`Board::unapplied`]).
     pub fn can_edit(&self) -> bool {
-        let running = self.graph.status == GraphStatus::Running;
-        !self.read_only && !running && edit::can_edit(self.graph.status)
+        !self.read_only && edit::can_edit(self.graph.status)
     }
 
     /// Ce nœud peut encore changer : ni démarré, ni lancé par l'ordonnanceur (règle du cœur).
@@ -470,15 +537,19 @@ impl Board {
         }
     }
 
-    /// Cartes à dessiner, dans le monde ; les sélectionnées à la fin, donc au-dessus. Pas de tri
-    /// à chaque image : un partage en deux suffit, avec la sélection en ensemble.
-    pub fn cards(&self) -> Vec<CardBox> {
+    /// Cartes à dessiner, dans le monde ; les sélectionnées à la fin, donc au-dessus.
+    pub fn cards(&self) -> &[CardBox] {
+        &self.cards
+    }
+
+    /// Pas de tri : un partage en deux suffit, avec la sélection en ensemble.
+    fn recard(&mut self) {
         let picked: HashSet<&str> = self.selected.iter().map(String::as_str).collect();
         let (others, picked): (Vec<CardBox>, Vec<CardBox>) = self
             .cards_unordered()
             .into_iter()
             .partition(|card| !picked.contains(card.id.as_str()));
-        others.into_iter().chain(picked).collect()
+        self.cards = others.into_iter().chain(picked).collect();
     }
 
     /// Partie du monde visible dans le canevas.
@@ -516,7 +587,12 @@ impl Board {
         }
         let inside = |c: &&CardBox| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
         if let Some(card) = cards.iter().rev().find(inside) {
-            let shown = self.media(&card.id).len().min(THUMBS);
+            // Les vignettes pas dessinées ne se cliquent pas.
+            let shown = if camera.zoom < MIN_THUMB_ZOOM {
+                0
+            } else {
+                self.media(&card.id).len().min(THUMBS)
+            };
             let (x, y) = (x - card.x, y - card.y);
             let thumb = (0..shown).find(|&rank| {
                 let (left, top) = Self::thumb_at(rank);
@@ -589,6 +665,12 @@ impl Board {
         self.warnings.clear();
     }
 
+    /// Referme l'édition en gardant les avertissements de l'enregistrement qui vient de finir.
+    pub fn finish_editing(&mut self) {
+        self.editing = false;
+        self.selected_link = None;
+    }
+
     /// Médias du graphe, les plus récents d'abord.
     pub fn set_media(&mut self, items: Vec<MediaItem>) {
         self.media.clear();
@@ -606,6 +688,7 @@ impl Board {
     pub fn select(&mut self, ids: Vec<String>) {
         self.selected = ids;
         self.selected_link = None;
+        self.recard();
     }
 
     pub fn select_all(&mut self) {
@@ -650,6 +733,7 @@ impl Board {
             }),
             Hit::Nothing => Some(pan),
         };
+        self.recard();
     }
 
     /// Prend une carte, avec le reste de la sélection dont elle fait partie.
@@ -727,6 +811,7 @@ impl Board {
                 }
             }
             self.relink();
+            self.recard();
         }
         true
     }
@@ -788,6 +873,8 @@ impl Board {
                 moves.push((id.clone(), at.0, at.1));
             }
         }
+        // Enregistrées aussitôt, même en cours : « Abandonner » ne les reprend pas.
+        edit::move_nodes(&mut self.server, &moves);
         let positions = edit::move_nodes(&mut self.graph.nodes, &moves);
         self.relayout();
         positions.map(Change::Positions)
@@ -818,6 +905,8 @@ impl Board {
             }
             change(nodes)
         });
+        self.unapplied |= self.graph.status == GraphStatus::Running;
+        self.revision += 1;
         self.refresh();
         Change::Structure
     }
@@ -858,9 +947,15 @@ impl Board {
             return None;
         }
         let before = self.graph.nodes.len();
-        let change = self.edit(|nodes| {
-            let copy = |nodes: Vec<EditNode>, id: &String| edit::duplicate_node(&nodes, id, suffix);
-            ids.iter().fold(nodes, copy)
+        let mut taken: Vec<CardBox> = self.cards.clone();
+        let change = self.edit(|mut nodes| {
+            for id in &ids {
+                nodes = edit::duplicate_node(&nodes, id, suffix);
+                if let Some(copy) = nodes.last_mut() {
+                    clear_of(copy, &mut taken);
+                }
+            }
+            nodes
         });
         let copies = self.graph.nodes.iter().skip(before);
         self.select(copies.map(|n| n.id.clone()).collect());
@@ -921,6 +1016,7 @@ impl Board {
             return None;
         }
         self.ends.clear();
+        edit::reset_layout(&mut self.server);
         let positions = edit::reset_layout(&mut self.graph.nodes);
         self.relayout();
         self.fit();

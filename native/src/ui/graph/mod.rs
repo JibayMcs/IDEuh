@@ -33,7 +33,7 @@ use ideuh_core::core::{Core, CoreEvent, ProjectEvent};
 use ideuh_core::graph_model::edit::LinkRefusal;
 use ideuh_core::graph_model::layout::{MERGE, OBJECTIVE};
 use ideuh_core::integration::MergeStep;
-use ideuh_core::orchestrator::{GraphNode, NodeKind, NodeState};
+use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState};
 use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
@@ -216,6 +216,18 @@ impl GraphView {
         }
     }
 
+    /// Une modification des réglages, comme depuis l'en-tête.
+    #[cfg(all(test, unix))]
+    fn configure_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(board) = &mut self.board else {
+            return false;
+        };
+        let changed = board.configure(|config| config.parallelism = config.parallelism % 8 + 1);
+        self.sync.configure();
+        self.schedule_save(cx);
+        changed
+    }
+
     /// Panneau du nœud sélectionné.
     pub fn panel(&self) -> Option<&Entity<NodePanel>> {
         self.panel.as_ref()
@@ -361,9 +373,14 @@ impl GraphView {
         match change(board) {
             Ok(None) => {}
             Ok(Some(change)) => {
-                self.sync.record(change);
+                let running = board.graph().status == GraphStatus::Running;
+                if running && change == Change::Structure {
+                    self.sync.hold();
+                } else {
+                    self.sync.record(change);
+                    self.schedule_save(cx);
+                }
                 self.rewrite();
-                self.schedule_save(cx);
             }
             Err(refusal) => {
                 let note = Notification::warning(refusal_text(&refusal));
@@ -376,9 +393,35 @@ impl GraphView {
     pub fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
         self.commit_names(cx);
         if let Some(board) = &mut self.board {
+            // « Terminer » applique d'abord ce qui attend ; refusé, l'édition reste ouverte.
+            if !editing && board.editing() && board.unapplied() {
+                self.sync.close_after_apply();
+                self.apply_edits(cx);
+                return;
+            }
             board.set_editing(editing);
         }
         self.names_stale = true;
+        cx.notify();
+    }
+
+    /// « Appliquer » : enregistre d'un coup les modifications d'un graphe en cours.
+    pub fn apply_edits(&mut self, cx: &mut Context<Self>) {
+        let ready = |board: &Board| board.unapplied() && !board.read_only();
+        if self.board.as_ref().is_some_and(ready) {
+            self.sync.apply();
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    /// « Abandonner » : revient au graphe du cœur.
+    pub fn discard_edits(&mut self, cx: &mut Context<Self>) {
+        let Some(board) = &mut self.board else { return };
+        board.discard();
+        self.sync.hold();
+        self.rewrite();
+        self.reload(cx);
         cx.notify();
     }
 
@@ -387,7 +430,8 @@ impl GraphView {
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         self.commit_names(cx);
         self.save(cx);
-        !self.sync.unsaved()
+        // Une écriture en cours garde la vue, et reprend le reste à sa fin.
+        self.sync.writing() || !self.sync.unsaved()
     }
 
     fn add(&mut self, kind: NodeKind, cx: &mut Context<Self>) {

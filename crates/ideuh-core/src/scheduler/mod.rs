@@ -84,6 +84,12 @@ fn existing_runner(root: &Path, id: i64) -> Option<Arc<Runner>> {
     RUNNERS.lock().unwrap().get(&(root.to_path_buf(), id)).cloned()
 }
 
+/// Test : un exécutant qui ne démarre rien (voir `store::test_set_status`).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn test_idle_runner(root: &Path, id: i64) {
+    runner(root, id);
+}
+
 /// Nœuds dont le fil est lancé : démarrés, même si leur état en base ne le dit pas encore.
 pub(crate) fn active_nodes(root: &Path, id: i64) -> HashSet<String> {
     existing_runner(root, id).map_or_else(HashSet::new, |r| r.active.lock().unwrap().clone())
