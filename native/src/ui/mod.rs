@@ -6,6 +6,7 @@ pub mod home;
 pub mod icons;
 pub mod main_window;
 pub mod settings;
+pub mod tabs;
 pub mod workspace;
 
 use gpui::{

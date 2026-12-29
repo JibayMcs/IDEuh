@@ -6,19 +6,21 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext};
+use gpui::{AppContext, Entity, TestAppContext};
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::{
     AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WebPageChange, WorkspaceId,
 };
 use ideuh_core::lease::{Acquired, Lease};
-use ideuh_core::platform::Canonicalize;
+use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::{project, tabs};
 use tempfile::TempDir;
 
+#[cfg(unix)]
+use super::HomeEvent;
 use super::instance::{self, Claim};
-use super::{AppState, Status, Workspace};
+use super::{AppState, Category, Home, Sort, Status, Workspace, home};
 
 /// Application sans fenêtre, dont tous les dossiers sont temporaires.
 struct Bench {
@@ -293,5 +295,222 @@ fn the_main_window_draws_home_then_the_project(cx: &mut TestAppContext) {
             .state
             .update(cx, |state, cx| state.show_settings(open, cx));
         cx.run_until_parked();
+    }
+}
+
+/// Projets des onglets, dans l'ordre de la barre (`None` : accueil).
+fn roots_of(core: &Core) -> Vec<Option<String>> {
+    tabs::list(core).tabs.into_iter().map(|t| t.root).collect()
+}
+
+/// Racine et onglet actif écrits dans `tabs.json`, le fichier partagé avec la version Tauri.
+fn saved(core: &Core) -> (Vec<String>, usize) {
+    let file = core.paths.config_dir().unwrap().join("tabs.json");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let roots = json["roots"].as_array().unwrap();
+    (
+        roots.iter().map(|r| r.as_str().unwrap().into()).collect(),
+        json["active"].as_u64().unwrap() as usize,
+    )
+}
+
+#[gpui::test]
+fn tabs_are_reordered_closed_and_restored(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let roots = [bench.folder("a"), bench.folder("b"), bench.folder("c")];
+    for root in &roots {
+        bench.open(root, cx);
+    }
+    let [a, b, c] = roots.map(|root| root.slash());
+    let order = |names: [&String; 3]| names.map(|n| Some(n.clone())).to_vec();
+    assert_eq!(roots_of(&bench.core), order([&a, &b, &c]));
+
+    // Le dernier onglet, actif, passe en tête : il le reste, et l'ordre est enregistré.
+    let active = tabs::list(&bench.core).active;
+    bench.state.update(cx, |s, cx| s.move_tab(2, 0, cx));
+    wait(cx, "onglet déplacé", |cx| {
+        let first = bench
+            .state
+            .read_with(cx, |s, _| s.tabs().tabs[0].label.clone());
+        (first == active).then_some(())
+    });
+    assert_eq!(roots_of(&bench.core), order([&c, &a, &b]));
+    assert_eq!(
+        saved(&bench.core),
+        (vec![c.clone(), a.clone(), b.clone()], 0)
+    );
+    // Hors limites : rien ne bouge.
+    bench.state.update(cx, |s, cx| s.move_tab(0, 9, cx));
+
+    let middle = tabs::list(&bench.core).tabs[1].label.clone();
+    bench.state.update(cx, |s, cx| s.close_tab(middle, cx));
+    wait(cx, "onglet fermé", |cx| {
+        let count = bench.state.read_with(cx, |s, _| s.tabs().tabs.len());
+        (count == 2).then_some(())
+    });
+    assert_eq!(saved(&bench.core), (vec![c.clone(), b.clone()], 0));
+
+    // Lancement suivant, sur les mêmes dossiers.
+    let paths = AppPaths::under(bench.base.path());
+    let (core, _requests) = super::core(paths, SettingsState::new(Settings::default()));
+    tabs::restore(&core).unwrap();
+    assert_eq!(roots_of(&core), [Some(c), Some(b)]);
+    let restored = tabs::list(&core);
+    assert_eq!(restored.active, restored.tabs[0].label);
+}
+
+#[gpui::test]
+fn opening_an_open_project_from_a_home_tab_closes_that_tab(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let root = bench.folder("projet");
+    let project = bench.open(&root, cx).read_with(cx, |w, _| w.id().clone());
+    tabs::open_folder(&bench.core, None).unwrap();
+    cx.run_until_parked();
+    bench.state.update(cx, |s, cx| s.open_folder(root, cx));
+    wait(cx, "retour au projet", |_| {
+        let tabs = tabs::list(&bench.core);
+        (tabs.tabs.len() == 1 && tabs.active == project).then_some(())
+    });
+}
+
+/// Attend une mesure : les relectures de l'accueil suivent une horloge que le test fait avancer.
+fn measured(home: &Entity<Home>, cx: &mut TestAppContext) {
+    wait(cx, "poids mesurés", |cx| {
+        cx.executor().advance_clock(home::POLL);
+        let done = home.read_with(cx, |h, _| {
+            let projects = h.projects();
+            !projects.is_empty() && !h.measuring() && projects.iter().all(|p| p.report.is_some())
+        });
+        done.then_some(())
+    });
+}
+
+#[gpui::test]
+fn home_measures_and_sorts_recent_projects(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let (heavy, light) = (bench.folder("lourd"), bench.folder("leger"));
+    std::fs::create_dir_all(heavy.join("node_modules")).unwrap();
+    std::fs::write(heavy.join("node_modules/a"), vec![0u8; 200_000]).unwrap();
+    std::fs::write(light.join("main.rs"), b"fn main() {}").unwrap();
+    // Le plus léger est le dernier ouvert.
+    project::push_recent(&bench.core, &heavy).unwrap();
+    project::push_recent(&bench.core, &light).unwrap();
+
+    let home = cx.new(|_| Home::new(bench.core.clone()));
+    home.update(cx, |h, cx| h.reload(false, cx));
+    measured(&home, cx);
+
+    let names = |cx: &mut TestAppContext| {
+        home.read_with(cx, |h, _| {
+            h.projects()
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    // Sans base ni dépôt Git, aucun n'a de dernier usage : l'ordre des récents reste.
+    assert_eq!(names(cx), ["leger", "lourd"]);
+    home.update(cx, |h, cx| h.set_sort(Sort::Weight, cx));
+    assert_eq!(names(cx), ["lourd", "leger"]);
+    home.read_with(cx, |h, _| {
+        let report = h.projects()[0].report.clone().unwrap();
+        assert!(Category::NodeModules.bytes(&report) >= 200_000);
+        let sum: u64 = Category::ALL.iter().map(|c| c.bytes(&report)).sum();
+        assert_eq!(sum, report.total);
+    });
+}
+
+/// Événements de l'accueil, dans l'ordre.
+#[cfg(unix)]
+fn home_events(home: &Entity<Home>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<Heard>>> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let heard = events.clone();
+    cx.update(|cx| {
+        cx.subscribe(home, move |_, event: &HomeEvent, _| {
+            heard.borrow_mut().push(match event {
+                HomeEvent::Planned(plan) => Heard::Planned(plan.clone()),
+                HomeEvent::NothingToClean(_) => Heard::Nothing,
+                HomeEvent::Cleaned { kept, .. } => Heard::Cleaned(kept.len()),
+                HomeEvent::Failed(message) => panic!("{message}"),
+            });
+        })
+        .detach();
+    });
+    events
+}
+
+#[cfg(unix)]
+enum Heard {
+    Planned(std::sync::Arc<super::CleanupPlan>),
+    Nothing,
+    Cleaned(usize),
+}
+
+/// Un dossier de worktree inconnu, assez ancien, est récupérable. Dater un dossier n'est possible
+/// que sous Unix.
+#[cfg(unix)]
+#[gpui::test]
+fn cleanup_lists_then_removes_what_was_confirmed(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let root = bench.folder("projet");
+    project::push_recent(&bench.core, &root).unwrap();
+    let home = cx.new(|_| Home::new(bench.core.clone()));
+    let events = home_events(&home, cx);
+    let plan = |cx: &mut TestAppContext| {
+        let root = root.slash();
+        home.update(cx, |h, cx| h.plan_cleanup(root, cx));
+        wait(cx, "plan de nettoyage", |_| events.borrow_mut().pop())
+    };
+    assert!(matches!(plan(cx), Heard::Nothing));
+
+    let orphan = root.join(".ideuh/worktrees/reste");
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("fichier"), vec![0u8; 10_000]).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::open(&orphan)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    let Heard::Planned(confirmed) = plan(cx) else {
+        panic!("rien à nettoyer");
+    };
+    assert_eq!(confirmed.items.len(), 1);
+    assert_eq!(confirmed.items[0].label, ".ideuh/worktrees/reste");
+    // Rien n'est supprimé avant la confirmation.
+    assert!(orphan.exists());
+
+    home.update(cx, |h, cx| h.cleanup(confirmed, cx));
+    let done = wait(cx, "nettoyage", |_| events.borrow_mut().pop());
+    assert!(matches!(done, Heard::Cleaned(0)));
+    assert!(!orphan.exists() && root.is_dir());
+}
+
+/// La barre des onglets, le dock d'un projet puis les cartes de l'accueil se dessinent.
+#[gpui::test]
+fn draws_the_dock_and_the_measured_projects(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let root = bench.folder("projet");
+    std::fs::write(root.join("main.rs"), b"fn main() {}").unwrap();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::ui::init(&bench.state, cx);
+        crate::ui::open_main_window(bench.state.clone(), Default::default(), cx);
+    });
+    wait(cx, "fenêtre", |cx| (cx.windows().len() == 1).then_some(()));
+    bench.open(&root, cx);
+    cx.run_until_parked();
+    bench.state.update(cx, |s, cx| s.new_tab(cx));
+    wait(cx, "accueil", |cx| {
+        cx.executor().advance_clock(home::POLL);
+        let count = bench.state.read_with(cx, |s, _| s.tabs().tabs.len());
+        (count == 2).then_some(())
+    });
+    // Le temps que les mesures arrivent et que les barres se dessinent.
+    for _ in 0..40 {
+        cx.executor().advance_clock(home::POLL);
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
     }
 }

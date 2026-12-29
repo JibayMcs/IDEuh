@@ -20,7 +20,9 @@ use std::sync::mpsc;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task,
 };
-use ideuh_core::core::{Confirm, Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor};
+use ideuh_core::core::{
+    Confirm, Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor, question,
+};
 use ideuh_core::error::Result;
 use ideuh_core::lease::{self, Holder};
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -235,9 +237,14 @@ impl AppState {
                 .tabs
                 .iter()
                 .find(|t| t.label == tabs.active && t.loaded && t.root.is_none());
-            match empty.filter(|_| !known) {
+            match empty {
                 // `project_open` rattache le dossier à l'onglet.
-                Some(tab) => Ok(Some((tab.label.clone(), root))),
+                Some(tab) if !known => Ok(Some((tab.label.clone(), root))),
+                // Déjà ouvert ailleurs : on y va, et l'accueil d'où l'on vient disparaît.
+                Some(tab) => {
+                    tabs::open_folder(core, Some(&root))?;
+                    tabs::close(core, &tab.label).map(|()| None)
+                }
                 None => tabs::open_folder(core, Some(&root)).map(|_| None),
             }
         })
@@ -272,6 +279,22 @@ impl AppState {
         self.show_settings(false, cx);
         self.background(cx, move |core| tabs::activate(core, &id))
             .on_done(cx, |_, _, _| {});
+    }
+
+    /// Déplace l'onglet de la position `from` à la position `to` (glisser-déposer).
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let mut labels: Vec<WorkspaceId> =
+            self.tabs.tabs.iter().map(|tab| tab.label.clone()).collect();
+        if from == to || from >= labels.len() || to >= labels.len() {
+            return;
+        }
+        let moved = labels.remove(from);
+        labels.insert(to, moved);
+        self.background(cx, move |core| {
+            tabs::reorder(core, &labels);
+            Ok(())
+        })
+        .on_done(cx, |_, _, _| {});
     }
 
     /// Ferme un onglet, après confirmation si quelque chose y tourne encore.
@@ -442,9 +465,7 @@ impl Workspace {
                 }
                 // Aucune vue ne pose encore ces questions : un refus immédiat, plutôt que de
                 // laisser l'agent attendre quinze minutes. À remplacer par le dialogue.
-                ProjectEvent::McpAsk(question) => {
-                    ideuh_core::core::question::reply(&self.core, question.id, false);
-                }
+                ProjectEvent::McpAsk(ask) => question::reply(&self.core, ask.id, false),
                 _ => {}
             }
         }
