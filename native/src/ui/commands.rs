@@ -77,7 +77,6 @@ actions!(
         ToggleRight,
         StartAnalysis,
         SleepServers,
-        // Pas encore portée : sans écouteur, son raccourci reste libre.
         Orchestrate,
     ]
 );

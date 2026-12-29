@@ -102,6 +102,7 @@ mod window {
     use crate::ui::graph::GraphView;
     use crate::ui::graph::state_tests::planned;
     use crate::ui::main_window::MainWindow;
+    use crate::ui::orchestrate::planner::Planner;
 
     /// Fait tourner gpui jusqu'à ce que `check` réponde.
     fn wait<T>(
@@ -204,7 +205,9 @@ mod window {
         let (_, cx) = cx.add_window_view({
             let (slot, workspace) = (slot.clone(), workspace.clone());
             move |window, cx| {
-                let view = cx.new(|cx| GraphView::new(workspace, id, window, cx));
+                let handle = window.window_handle();
+                let planner = cx.new(|_| Planner::new(workspace.clone(), handle));
+                let view = cx.new(|cx| GraphView::new(workspace, planner, id, window, cx));
                 *slot.borrow_mut() = Some(view.clone());
                 Root::new(view, window, cx)
             }

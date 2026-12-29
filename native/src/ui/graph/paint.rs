@@ -447,8 +447,9 @@ fn paint_card(
         // Un nœud au travail montre ce qu'il fait plutôt que sa consigne.
         let activity = node
             .filter(|node| node.state.is_active())
-            .and_then(|node| scene.activity.get(&node.id));
-        let detail = activity.unwrap_or(&text.detail);
+            .and_then(|node| scene.activity.get(&node.id))
+            .map(super::translate_wait);
+        let detail = activity.as_ref().unwrap_or(&text.detail);
         line(detail, 12., 46., 214., 11., font, colors.dim, false);
         line(&text.foot, 12., 65., 214., 10., font, colors.dim, false);
     }

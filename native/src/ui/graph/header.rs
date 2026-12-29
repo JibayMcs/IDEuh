@@ -3,18 +3,15 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::dialog::DialogButtonProps;
-use gpui_component::input::{Input, InputState, Textarea};
+use gpui_component::input::{Input, Textarea};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::switch::Switch;
-use gpui_component::{
-    ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::edit;
 use ideuh_core::graph_model::tab_status::GraphTabState;
@@ -25,7 +22,7 @@ use ideuh_core::tasks::Autonomy;
 use super::paint::{Tone, kind_icon, tone_color};
 use super::state::Board;
 use super::sync::Action;
-use super::{GraphView, kind_key};
+use super::{GraphView, kind_key, model_menu};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::run;
@@ -157,6 +154,8 @@ impl GraphView {
                 .child(self.title_row(board, cx))
                 .children(self.objective_row(board, cx))
                 .child(self.config_row(board, cx))
+                .children(self.stats_rows(board, cx))
+                .children(self.revision_rows(board, cx))
                 .children(self.notices(board, cx))
                 .when(board.editing(), |header| {
                     header
@@ -261,6 +260,7 @@ impl GraphView {
                         this.change(|board| Ok(board.reset_layout()), cx);
                     })),
             )
+            .children(self.revision_buttons(board, cx))
             .when(board.can_edit(), |bar| {
                 bar.child(
                     Button::new("modifier")
@@ -420,11 +420,6 @@ impl GraphView {
             .find(|a| a.id == config.executor.as_str())
             .map(|a| a.models.clone())
             .unwrap_or_default();
-        let default_model = t("orchestrator.executor.defaultModel");
-        let model_label = |model: &str| match model {
-            "" => default_model.clone(),
-            model => model.to_string().into(),
-        };
         let percent = |value: u32| SharedString::from(format!("{value} %"));
         let hint = |key: &str| t(key);
         h_flex()
@@ -452,7 +447,7 @@ impl GraphView {
                     }
                 },
             ))
-            .child(self.model_choice(&config, models, model_label(&config.agent_model), fixed, cx))
+            .child(self.model_choice(&config, models, fixed, cx))
             .child(choice(
                 "parallelisme",
                 "orchestrator.config.parallelism",
@@ -534,91 +529,23 @@ impl GraphView {
     fn model_choice(
         &self,
         config: &GraphConfig,
-        mut models: Vec<String>,
-        value: SharedString,
+        models: Vec<String>,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let current = config.agent_model.clone();
-        models.retain(|model| !model.is_empty());
-        models.insert(0, String::new());
-        if !models.contains(&current) {
-            models.push(current.clone());
-        }
+        let label = t("orchestrator.config.agentModel");
         let view = cx.weak_entity();
-        h_flex()
-            .gap_1()
-            .child(t("orchestrator.config.agentModel"))
-            .child(
-                Button::new("modele")
-                    .xsmall()
-                    .outline()
-                    .label(value)
-                    .tooltip(t("orchestrator.config.agentModelHint"))
-                    .disabled(disabled)
-                    .dropdown_menu(move |menu, _, _| {
-                        let menu = models.iter().fold(menu, |menu, model| {
-                            let label = match model.as_str() {
-                                "" => t("orchestrator.executor.defaultModel"),
-                                model => model.to_string().into(),
-                            };
-                            let (view, model) = (view.clone(), model.clone());
-                            menu.item(
-                                PopupMenuItem::new(label)
-                                    .checked(model == current)
-                                    .on_click(move |_, _, cx| {
-                                        let model = model.clone();
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.configure(|config| config.agent_model = model, cx);
-                                        });
-                                    }),
-                            )
-                        });
-                        let view = view.clone();
-                        menu.separator().item(
-                            PopupMenuItem::new(t("common.choice.other")).on_click(
-                                move |_, window, cx| {
-                                    let _ = view.update(cx, |this, cx| this.ask_model(window, cx));
-                                },
-                            ),
-                        )
-                    }),
-            )
-    }
-
-    /// Saisie d'un modèle que l'assistant ne propose pas.
-    fn ask_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(board) = &self.board else { return };
-        let current = board.graph().config.agent_model.clone();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t("orchestrator.executor.defaultModel"))
-                .default_value(current)
-        });
-        let view = cx.weak_entity();
-        let field = input.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (view, typed) = (view.clone(), field.clone());
-            alert
-                .title(t("orchestrator.config.agentModel"))
-                .child(Input::new(&field))
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(t("common.actions.save"))
-                        .cancel_text(t("common.actions.cancel")),
-                )
-                .confirm()
-                .on_ok(move |_, _, cx| {
-                    let model = typed.read(cx).value().trim().to_string();
+        h_flex().gap_1().child(label.clone()).child(
+            model_menu("modele", label, models, &config.agent_model, true, {
+                move |model, cx| {
                     let _ = view.update(cx, |this, cx| {
                         this.configure(|config| config.agent_model = model, cx);
                     });
-                    true
-                })
-        });
-        cx.defer_in(window, move |_, window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx));
-        });
+                }
+            })
+            .tooltip(t("orchestrator.config.agentModelHint"))
+            .disabled(disabled),
+        )
     }
 
     // -----------------------------------------------------------------------

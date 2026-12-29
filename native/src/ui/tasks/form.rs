@@ -155,13 +155,13 @@ impl Form {
 }
 
 /// Choix dans un menu : son texte, s'il est retenu, et ce qu'il change.
-fn select<T: Clone + 'static>(
+pub(in crate::ui) fn select<V: 'static, T: Clone + 'static>(
     id: &'static str,
     label: SharedString,
     value: SharedString,
     options: Vec<(SharedString, T)>,
-    view: WeakEntity<Form>,
-    set: fn(&mut Form, T),
+    view: WeakEntity<V>,
+    set: fn(&mut V, T),
 ) -> impl IntoElement {
     h_flex().gap_1().text_xs().child(label).child(
         Button::new(id)

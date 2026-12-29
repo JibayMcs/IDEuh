@@ -290,6 +290,9 @@
     "split": "Markdown : source et aperçu côte à côte",
     "preview": "Markdown : aperçu seul"
   },
+  "orchestrate": {
+    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : orchestrez depuis celle-ci."
+  },
   "web": {
     "open": "Ouvrir une URL dans le navigateur…",
     "accept": "Ouvrir"

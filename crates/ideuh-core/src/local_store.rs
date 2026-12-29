@@ -173,6 +173,20 @@ pub fn save_markdown_mode(core: &Core, mode: MarkdownMode) -> Result<()> {
     })
 }
 
+/// Dernier modèle choisi pour le Planner sous Claude ; `None` s'il n'a jamais été choisi.
+pub fn planner_model(core: &Core) -> Result<Option<String>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|store| store.planner_model))
+}
+
+/// Enregistre le modèle du Planner (`ideuh.plannerModel`), sans toucher aux autres clés.
+pub fn save_planner_model(core: &Core, model: &str) -> Result<()> {
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}plannerModel"), model.to_string());
+        Ok(())
+    })
+}
+
 /// Filtre « seulement cette conversation » des modifications ; `None` s'il n'a jamais été choisi.
 pub fn changes_filter(core: &Core) -> Result<Option<bool>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;

@@ -17,7 +17,8 @@ use ideuh_core::tasks::TaskInfo;
 
 use super::state::{Badge, Lists, cost, counts};
 use super::{Section, TasksView};
-use crate::ui::graph::{tab_icon, tone_color};
+use crate::ui::commands::Orchestrate;
+use crate::ui::graph::{tab_icon, tone_color, translate_wait};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::run;
@@ -42,6 +43,15 @@ impl TasksView {
                     .selected(self.form.is_some())
                     .disabled(locked)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_form(window, cx))),
+            )
+            .child(
+                Button::new("orchestrer")
+                    .small()
+                    .icon(IconName::Sparkles)
+                    .label(t("orchestrator.open"))
+                    .disabled(self.project(cx).is_none())
+                    .loading(self.center.read(cx).planner().read(cx).busy())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Orchestrate), cx)),
             )
             .child(
                 Button::new("graphe-vide")
@@ -269,7 +279,9 @@ impl TasksView {
         let busy = self.busy.contains(&task.id);
         let badges = self.lists.badges(task).into_iter().map(|(badge, tone)| {
             let text = match badge {
-                Badge::Gate(gate) => gate.into(),
+                // Vérification annoncée, pas encore commencée.
+                Badge::Gate(gate) if gate == "…" => t("tasks.verify.waiting"),
+                Badge::Gate(gate) => translate_wait(&gate.into()),
                 Badge::Key(key) => t(key),
                 Badge::Points(count) => {
                     t_with("tasks.review.points", &[("count", &count.to_string())])

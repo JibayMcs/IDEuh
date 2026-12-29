@@ -6,7 +6,7 @@
 
 mod actions;
 mod confirm;
-mod form;
+pub(super) mod form;
 mod rows;
 pub mod state;
 
@@ -102,6 +102,9 @@ impl TasksView {
                 }
             }),
         ];
+        // Planification en cours : le bouton « Orchestrer » le montre.
+        let planner = center.read(cx).planner().clone();
+        cx.observe(&planner, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             workspace,
             center,

@@ -24,6 +24,7 @@ use crate::ui::git::Question;
 use crate::ui::git::conflicts::ConflictsPage;
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
+use crate::ui::orchestrate::planner::Planner;
 
 /// Demande d'ouvrir un graphe du projet dans l'éditeur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,8 @@ impl Shown {
 pub struct CenterTabs {
     workspace: Entity<Workspace>,
     editor: Entity<EditorView>,
+    /// Planner du projet, commun à la boîte « Orchestrer » et aux graphes.
+    planner: Entity<Planner>,
     graphs: Vec<Opened>,
     /// Onglets fermés avec des modifications non appliquées : rouvrir le graphe les retrouve, comme
     /// dans la version Tauri.
@@ -116,15 +119,21 @@ impl CenterTabs {
                 cx.notify();
             }),
         ];
+        let planner = cx.new(|_| Planner::new(workspace.clone(), window.window_handle()));
         Self {
             workspace,
             editor,
+            planner,
             graphs: Vec::new(),
             kept: Vec::new(),
             pages: Vec::new(),
             shown: Shown::Editor,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn planner(&self) -> &Entity<Planner> {
+        &self.planner
     }
 
     /// Graphe affiché ; `None` quand c'est l'éditeur ou une page.
@@ -172,8 +181,8 @@ impl CenterTabs {
                 let opened = match self.kept.iter().position(known) {
                     Some(index) => self.kept.remove(index),
                     None => {
-                        let workspace = self.workspace.clone();
-                        let view = cx.new(|cx| GraphView::new(workspace, id, window, cx));
+                        let (workspace, planner) = (self.workspace.clone(), self.planner.clone());
+                        let view = cx.new(|cx| GraphView::new(workspace, planner, id, window, cx));
                         let changes = cx.observe(&view, |_, _, cx| cx.notify());
                         Opened {
                             view,
@@ -186,6 +195,14 @@ impl CenterTabs {
             }
         };
         self.show(Shown::Graph(index), window, cx);
+    }
+
+    /// Affiche un graphe tout juste créé, prêt à être modifié.
+    pub fn open_editing(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(id, window, cx);
+        if let Some(graph) = self.active().cloned() {
+            graph.update(cx, |graph, cx| graph.edit_once_read(cx));
+        }
     }
 
     /// Ferme l'onglet du graphe ou de la page affichés ; faux quand c'est l'éditeur.

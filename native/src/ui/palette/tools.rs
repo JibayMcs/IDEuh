@@ -12,8 +12,9 @@ use ideuh_core::core::{Core, WorkspaceId, executor};
 use ideuh_core::local_store;
 
 use super::super::commands::{
-    CloseTab, FileSymbols, NewConversation, NewTerminal, OpenUrl, QuickOpen, RenameSymbol,
-    SearchFiles, SearchSymbols, SendActiveFile, ShowPalette, ToggleBypass, UndoRefactor, keymap,
+    CloseTab, FileSymbols, NewConversation, NewTerminal, OpenUrl, Orchestrate, QuickOpen,
+    RenameSymbol, SearchFiles, SearchSymbols, SendActiveFile, ShowPalette, ToggleBypass,
+    UndoRefactor, keymap,
 };
 use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
@@ -362,6 +363,7 @@ pub fn listen<E: InteractiveElement>(
     let (outline, searched) = (project.clone(), project.clone());
     let (renaming, undoing) = (project.clone(), project.clone());
     let outlined = tools.clone();
+    let orchestrated = project.clone();
     // Un graphe ou une page à la place de l'éditeur : son fichier n'est pas celui que l'on voit.
     let sent = {
         let project = project.read(cx);
@@ -409,6 +411,10 @@ pub fn listen<E: InteractiveElement>(
         .on_action(move |_: &FileSymbols, window, cx| {
             let editor = outline.read(cx).editor().clone();
             outlined.update(cx, |tools, cx| tools.file_symbols(&editor, window, cx));
+        })
+        .on_action(move |_: &Orchestrate, window, cx| {
+            let dialog = orchestrated.read(cx).orchestrate().clone();
+            dialog.update(cx, |view, cx| view.open(window, cx));
         })
         .on_action(move |_: &RenameSymbol, window, cx| {
             let refactor = renaming.read(cx).refactor().clone();
