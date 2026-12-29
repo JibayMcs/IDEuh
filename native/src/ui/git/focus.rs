@@ -7,7 +7,6 @@ use std::path::Path;
 use gpui::{App, Context, Entity, IntoElement, ParentElement, Styled, div};
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
-use ideuh_core::git::GitStatus;
 use ideuh_core::repos::RepoRef;
 use ideuh_core::tasks::TaskInfo;
 
@@ -102,8 +101,10 @@ impl GitProject {
     /// Oublie l'état affiché, celui d'un autre dossier comme celui des lectures en cours, et lit
     /// le bon.
     pub(super) fn look_elsewhere(&mut self, cx: &mut Context<Self>) {
-        self.dir = None;
-        self.status = GitStatus::default();
+        let status = std::mem::take(&mut self.status);
+        if let Some(dir) = self.dir.take() {
+            self.left = Some((dir, status));
+        }
         self.error = None;
         self.loaded = false;
         self.applied = self.ticket;

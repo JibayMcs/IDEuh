@@ -279,19 +279,23 @@ impl RebaseView {
             run(&git, base, steps, window, cx);
             return;
         }
-        let view = cx.entity();
+        let (view, asked) = (cx.entity(), self.dir.clone());
         Question::new(
             t("native.git.rebase.confirm.title"),
             confirmation(&removed, &pushed, unsaved).into(),
             t("native.git.rebase.confirm.ok"),
         )
         .ask(window, cx, move |window, cx| {
+            // Autre dossier : c'est dit, et la boîte reste, sans pouvoir lancer.
+            if !git.update(cx, |git, cx| git.is_still_in(&asked, window, cx)) {
+                return;
+            }
             if view.read(cx).is_ready(cx) {
                 if let Some(own) = own {
                     window.close_dialog_by_id(own, cx);
                 }
             } else if git.read(cx).busy().is_none() {
-                // Autre dépôt, ou opération commencée ailleurs : la boîte reste, sans pouvoir lancer.
+                // Opération commencée ailleurs : la boîte reste, sans pouvoir lancer.
                 return;
             }
             // Occupé, `run` le dit et ne lance rien.

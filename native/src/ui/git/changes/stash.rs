@@ -162,24 +162,23 @@ impl StashView {
             GitOp::StashDrop => "drop",
             _ => "apply",
         };
-        let (git, dropping) = (self.git.clone(), op == GitOp::StashDrop);
+        let dropping = op == GitOp::StashDrop;
         let run = move |git: &mut GitProject, window: &mut Window, cx: &mut Context<GitProject>| {
             let seen = seen.clone();
             let work = move |core, dir| act(core, dir, seen, action);
             git.perform(op.clone(), work, window, cx);
         };
-        if dropping {
-            Question::new(
+        self.git.update(cx, |git, cx| {
+            if !dropping {
+                return git.warned(window, cx, run);
+            }
+            let question = Question::new(
                 t("git.stash.dropTitle"),
                 t("git.stash.dropMessage"),
                 t("common.actions.delete"),
-            )
-            .ask(window, cx, move |window, cx| {
-                git.update(cx, |git, cx| run(git, window, cx));
-            });
-        } else {
-            git.update(cx, |git, cx| git.warned(window, cx, run));
-        }
+            );
+            git.ask(question, window, cx, run);
+        });
     }
 
     fn row(

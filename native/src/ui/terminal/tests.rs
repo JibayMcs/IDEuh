@@ -232,6 +232,11 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     let (active, count, replaced) = state_of(cx);
     assert_eq!((active, count), (1, 2));
     assert_ne!(replaced, running);
+    // Son texte arrive avant la fin du shell ; encore ouverte, elle serait montrée, pas relancée.
+    let view = shown(&panel, cx);
+    wait(cx, "fin de la relance", |cx| {
+        view.read_with(cx, |v, _| v.is_stopped().then_some(()))
+    });
 
     // Relancée alors qu'elle tourne : à sa place, avec son nom, sans changer l'onglet affiché.
     ask(run("echo encore; read fin"), cx);
