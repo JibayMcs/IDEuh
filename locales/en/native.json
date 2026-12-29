@@ -45,6 +45,7 @@
     "handoff_no_session": "Open a conversation to hand it off"
   },
   "git": {
+    "abort": "Abort the current Git operation",
     "blameSaved": "Saved text: the changes being made in the editor are not included.",
     "conflicts": {
       "close": {
@@ -275,7 +276,8 @@
   "lsp": {
     "format": "Format document",
     "noFormatter": "No language server is ready to format this file.",
-    "stale": "The text changed in the meantime: nothing was modified."
+    "stale": "The text changed in the meantime: nothing was modified.",
+    "start": "Start analysis of the displayed file"
   },
   "markdown": {
     "source": "Markdown: source",
@@ -284,5 +286,12 @@
   },
   "orchestrate": {
     "readOnly": "Project open read-only (driven by another instance): orchestrate from that one."
+  },
+  "web": {
+    "open": "Open a URL in the browser…",
+    "accept": "Open"
+  },
+  "bypass": {
+    "toggle": "Turn Bypass mode on or off"
   }
 }

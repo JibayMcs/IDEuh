@@ -22,7 +22,7 @@ use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
 use super::status::system::{ShowNode, SystemView};
 use super::tabs::{ProjectIcons, tab_bar};
-use super::workspace::WorkspaceView;
+use super::workspace::{View, WorkspaceView};
 use crate::app::{AppState, AutoAccepted, CommandFailed, Status, host};
 use crate::theme;
 
@@ -199,6 +199,8 @@ impl MainWindow {
             return;
         };
         let center = project.read(cx).center().clone();
+        // Le graphe s'ouvre au centre, que l'utilisateur a pu masquer.
+        project.update(cx, |project, cx| project.show(View::Editor, window, cx));
         self.state
             .update(cx, |state, cx| state.show_settings(false, cx));
         center.update(cx, |center, cx| {
@@ -276,12 +278,12 @@ impl Render for MainWindow {
                 h_flex()
                     .w_full()
                     .bg(cx.theme().tab_bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tab_bar(&self.state, &self.icons, cx)),
-                    )
+                    .child(div().flex_1().min_w_0().child(tab_bar(
+                        &self.state,
+                        &self.icons,
+                        project,
+                        cx,
+                    )))
                     // Widgets d'état : ressources de la machine, puis serveurs MCP du projet.
                     .child(
                         h_flex()

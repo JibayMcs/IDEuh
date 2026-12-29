@@ -45,6 +45,7 @@
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "git": {
+    "abort": "Abandonner l'opération Git en cours",
     "blameSaved": "Texte enregistré : les modifications en cours dans l'éditeur n'y sont pas.",
     "conflicts": {
       "close": {
@@ -275,7 +276,8 @@
   "lsp": {
     "format": "Formater le document",
     "noFormatter": "Aucun serveur de langage prêt ne sait formater ce fichier.",
-    "stale": "Le texte a changé entre-temps : rien n'a été modifié."
+    "stale": "Le texte a changé entre-temps : rien n'a été modifié.",
+    "start": "Démarrer l'analyse du fichier affiché"
   },
   "markdown": {
     "source": "Markdown : source",
@@ -284,5 +286,12 @@
   },
   "orchestrate": {
     "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : orchestrez depuis celle-ci."
+  },
+  "web": {
+    "open": "Ouvrir une URL dans le navigateur…",
+    "accept": "Ouvrir"
+  },
+  "bypass": {
+    "toggle": "Activer ou désactiver le mode Bypass"
   }
 }

@@ -1204,6 +1204,16 @@ impl EditorView {
         }
     }
 
+    pub fn has_files(&self) -> bool {
+        self.tabs.iter().len() > 0
+    }
+
+    /// Ferme tous les fichiers.
+    pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.tabs.iter().map(|tab| tab.id).collect();
+        self.close(ids, window, cx);
+    }
+
     pub(super) fn close_beside(
         &mut self,
         id: u64,

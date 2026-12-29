@@ -4,7 +4,12 @@
 //! graphes ouverts. Chaque onglet a son dock :
 //! tailles, volets repliés et contenu survivent au changement d'onglet.
 
+pub mod arrangement;
+pub mod layout;
 mod panels;
+mod recents;
+#[cfg(test)]
+mod tests;
 
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -17,6 +22,7 @@ use ideuh_core::lease::Holder;
 use super::conversations::ConversationsView;
 use super::debug::{DebugView, StatusChanged};
 use super::explorer::ExplorerView;
+use super::git::changes::ChangesView;
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
@@ -28,16 +34,23 @@ use super::terminal::TerminalsPanel;
 use crate::app::Workspace;
 use crate::editor::EditorView;
 
+pub use arrangement::View;
+use layout::Layout;
+use recents::RecentFiles;
+
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     dock: Entity<DockArea>,
+    layout: Entity<Layout>,
     explorer: Entity<ExplorerView>,
     editor: Entity<EditorView>,
     center: Entity<CenterTabs>,
+    changes: Entity<ChangesView>,
     tasks: Entity<TasksView>,
     terminals: Entity<TerminalsPanel>,
     conversations: Entity<ConversationsView>,
     debug: Entity<DebugView>,
+    recents: Entity<RecentFiles>,
     /// Aperçu des refactorisations, par-dessus le dock.
     refactor: Entity<RefactorView>,
     /// Boîte « Orchestrer », par-dessus le dock.
@@ -51,9 +64,11 @@ impl WorkspaceView {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         let panels::Views {
             dock,
+            layout,
             explorer,
             editor,
             center,
+            changes,
             tasks,
             conversations,
             debug,
@@ -62,21 +77,27 @@ impl WorkspaceView {
         // Les commandes de débogage écoutées par la fenêtre dépendent de l'état de la session.
         cx.subscribe(&debug, |_, _, _: &StatusChanged, cx| cx.notify())
             .detach();
+        // Le menu Affichage et les bascules de zones montrent la disposition.
+        cx.observe(&layout, |_, _, cx| cx.notify()).detach();
         let refactor =
             cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
         cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
         let orchestrate =
             cx.new(|cx| OrchestrateView::new(workspace.clone(), center.clone(), window, cx));
+        let recents = cx.new(|cx| RecentFiles::new(workspace.clone(), &editor, window, cx));
         let mcp = cx.new(|cx| McpView::new(workspace.clone(), conversations.clone(), cx));
         Self {
             mcp,
             refactor,
             orchestrate,
+            recents,
             workspace,
             dock,
+            layout,
             explorer,
             editor,
             center,
+            changes,
             tasks,
             terminals,
             conversations,
@@ -129,9 +150,27 @@ impl WorkspaceView {
         &self.debug
     }
 
-    /// Affiche le volet Terminal, à la place de ceux qui partagent le bas du dock.
-    pub fn show_terminals(&self, window: &mut Window, cx: &mut App) {
-        panels::show_bottom(&self.dock, self.terminals.entity_id(), window, cx);
+    /// Où sont les panneaux, et ce qui les déplace.
+    pub fn layout(&self) -> &Entity<Layout> {
+        &self.layout
+    }
+
+    pub fn changes(&self) -> &Entity<ChangesView> {
+        &self.changes
+    }
+
+    pub fn recents(&self) -> &Entity<RecentFiles> {
+        &self.recents
+    }
+
+    pub fn workspace(&self) -> &Entity<Workspace> {
+        &self.workspace
+    }
+
+    /// Met un panneau à l'écran, où qu'il soit rangé.
+    pub fn show(&self, view: View, window: &mut Window, cx: &mut App) {
+        self.layout
+            .update(cx, |layout, cx| layout.show(view, window, cx));
     }
 }
 
@@ -183,21 +222,5 @@ impl Render for WorkspaceView {
             .child(div().flex_1().min_h_0().child(self.dock.clone()))
             .child(self.refactor.clone())
             .child(self.orchestrate.clone())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_holders_are_not_shown() {
-        let holder = |pid, app: &str| Holder {
-            pid,
-            app: app.into(),
-        };
-        assert_eq!(who(&holder(7, "IDEuh")), " (IDEuh, PID 7)");
-        assert_eq!(who(&holder(7, "")), " (PID 7)");
-        assert_eq!(who(&holder(0, "")), "");
     }
 }

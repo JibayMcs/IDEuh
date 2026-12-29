@@ -3,6 +3,8 @@
 //! liste filtrée par la saisie, au clavier ou à la souris. Une nouvelle à chaque ouverture ; ce
 //! qu'on y choisit est émis, [`tools::Tools`] s'en charge.
 
+mod offer;
+mod project;
 #[cfg(test)]
 mod tests;
 pub mod tools;
@@ -44,13 +46,20 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn new(command: &'static Command, shortcut: Option<&String>) -> Self {
+    /// `title` : celui du moment (voir [`offer`]).
+    pub fn new(command: &'static Command, title: SharedString, shortcut: Option<&String>) -> Self {
         Self {
             command,
             category: t(command.category.key()),
-            title: t(command.title),
+            title,
             shortcut: shortcut.map(|s| s.clone().into()),
         }
+    }
+
+    /// Cette commande est celle qu'un historique nomme : par son identifiant, ou à la façon de la
+    /// version Tauri.
+    fn is_named(&self, name: &str) -> bool {
+        self.command.id == name || format!("{}: {}", self.category, self.title) == name
     }
 }
 
@@ -58,7 +67,7 @@ pub enum Mode {
     Commands {
         entries: Vec<Entry>,
         /// Dernières commandes lancées, la plus récente en tête.
-        recent: Vec<&'static str>,
+        recent: Vec<String>,
     },
     Files {
         core: Core,
@@ -93,11 +102,7 @@ pub enum PickerEvent {
         id: &'static str,
         action: Box<dyn Action>,
     },
-    /// `recent` : chemin relatif d'un fichier choisi par Ctrl+P.
-    Open {
-        file: OpenFile,
-        recent: Option<String>,
-    },
+    Open(OpenFile),
 }
 
 pub struct Picker {
@@ -207,7 +212,12 @@ impl Picker {
                     .iter()
                     .map(|e| (e.command.id, e.category.as_ref(), e.title.as_ref()))
                     .collect();
-                let found = commands::filter(&texts, &query, recent);
+                let named = |name: &String| entries.iter().find(|e| e.is_named(name));
+                let recent: Vec<&str> = recent
+                    .iter()
+                    .filter_map(|name| Some(named(name)?.command.id))
+                    .collect();
+                let found = commands::filter(&texts, &query, &recent);
                 self.items = found.into_iter().map(Item::Command).collect();
                 self.hint = t("palette.empty");
             }
@@ -323,31 +333,24 @@ impl Picker {
                     action: command.action(),
                 }
             }
-            (Mode::Files { root, .. }, Some(Item::File { path, .. })) => PickerEvent::Open {
-                file: OpenFile {
+            (Mode::Files { root, .. }, Some(Item::File { path, .. })) => {
+                PickerEvent::Open(OpenFile {
                     path: root.join(path),
                     position: None,
-                },
-                recent: Some(path.clone()),
-            },
-            (_, Some(Item::Symbol(hit))) => PickerEvent::Open {
-                file: OpenFile {
-                    path: PathBuf::from(&hit.path),
-                    position: Some((hit.symbol.line, hit.symbol.col)),
-                },
-                recent: None,
-            },
+                })
+            }
+            (_, Some(Item::Symbol(hit))) => PickerEvent::Open(OpenFile {
+                path: PathBuf::from(&hit.path),
+                position: Some((hit.symbol.line, hit.symbol.col)),
+            }),
             (Mode::Outline { path, .. }, Some(&Item::Outline(i))) => {
                 let Some(symbol) = self.outline.as_ref().and_then(|s| s.get(i)) else {
                     return;
                 };
-                PickerEvent::Open {
-                    file: OpenFile {
-                        path: path.clone(),
-                        position: Some((symbol.line, symbol.col)),
-                    },
-                    recent: None,
-                }
+                PickerEvent::Open(OpenFile {
+                    path: path.clone(),
+                    position: Some((symbol.line, symbol.col)),
+                })
             }
             _ => return,
         };
@@ -356,7 +359,13 @@ impl Picker {
 
     fn row(&self, item: &Item, cx: &App) -> gpui::Div {
         let muted = cx.theme().muted_foreground;
-        let row = h_flex().w_full().gap_2().px_3().py_1().overflow_hidden();
+        let row = h_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .overflow_hidden();
         match (&self.mode, item) {
             (Mode::Commands { entries, .. }, &Item::Command(entry)) => {
                 let entry = &entries[entry];

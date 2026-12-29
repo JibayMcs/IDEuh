@@ -10,10 +10,13 @@ pub mod keymap;
 
 use std::path::PathBuf;
 
-use gpui::{Action, EventEmitter};
+use gpui::{Action, EventEmitter, SharedString};
+use ideuh_core::settings::{AnalysisMode, Theme};
 
 use crate::app::Workspace;
-use crate::ui::commands as ui;
+use crate::ui::commands::*;
+use crate::ui::i18n::{t, t_with};
+use crate::ui::workspace::View as Panel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
@@ -22,6 +25,8 @@ pub enum Category {
     Claude,
     Terminal,
     Debug,
+    Git,
+    Analysis,
 }
 
 impl Category {
@@ -33,6 +38,8 @@ impl Category {
             Self::Claude => "native.dock.claude",
             Self::Terminal => "native.dock.terminal",
             Self::Debug => "common.views.debug",
+            Self::Git => "prefs.sections.git",
+            Self::Analysis => "palette.category.analysis",
         }
     }
 }
@@ -41,6 +48,8 @@ pub struct Command {
     pub id: &'static str,
     /// Clé de traduction du titre.
     pub title: &'static str,
+    /// Valeur à insérer dans le titre : son nom, et la clé de sa traduction.
+    pub value: Option<(&'static str, &'static str)>,
     pub category: Category,
     /// Combinaisons par défaut (« Ctrl+Shift+P »).
     pub defaults: &'static [&'static str],
@@ -53,17 +62,27 @@ impl Command {
     pub fn action(&self) -> Box<dyn Action> {
         (self.action)()
     }
+
+    /// Titre traduit. La palette en montre un plus précis pour les commandes qui dépendent de
+    /// l'état (`ui/palette/offer.rs`).
+    pub fn label(&self) -> SharedString {
+        match self.value {
+            Some((name, key)) => t_with(self.title, &[(name, &t(key))]),
+            None => t(self.title),
+        }
+    }
 }
 
 macro_rules! commands {
-    ($($id:literal, $title:literal, $category:ident, $action:ident, $terminal:literal, $defaults:expr;)*) => {
+    ($($id:literal, $title:literal $({$name:ident: $value:literal})?, $category:ident, $action:expr, $terminal:literal, $defaults:expr;)*) => {
         &[$(Command {
             id: $id,
             title: $title,
+            value: [$((stringify!($name), $value),)?].first().copied(),
             category: Category::$category,
             defaults: &$defaults,
             terminal: $terminal,
-            action: || Box::new(ui::$action),
+            action: || Box::new($action),
         }),*]
     };
 }
@@ -100,8 +119,8 @@ pub static COMMANDS: &[Command] = commands![
     "tab.close", "prefs.keys.cmd.tab.close", File, CloseTab, false, ["Ctrl+W"];
     "project.open", "prefs.keys.cmd.project.open", File, OpenFolder, false, ["Ctrl+O"];
     "orchestrator.open", "prefs.keys.cmd.orchestrator.open", Claude, Orchestrate, false, ["Ctrl+Shift+O"];
-    "web.open", "prefs.keys.cmd.web.open", View, OpenWebPage, false, [];
-    "web.toggle", "prefs.keys.cmd.web.toggle", View, ToggleWebPage, false, ["Ctrl+Alt+B"];
+    // La version Tauri ouvre la page dans IDEuh ; ici, dans le navigateur du système.
+    "web.open", "native.web.open", View, OpenUrl, false, [];
     // Débogage, propre au natif : dans la version Tauri, seulement des boutons. F5 lance ou
     // continue ; les autres ne sont écoutées que lorsqu'elles ont un objet (`ui/debug`).
     "debug.show", "native.debug.show", Debug, ShowDebug, false, [];
@@ -118,6 +137,51 @@ pub static COMMANDS: &[Command] = commands![
     // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.
     "app.quit", "native.close.quit", File, Quit, true,
         [if cfg!(target_os = "macos") { "Meta+Q" } else { "Ctrl+Shift+Q" }];
+    // Sans raccourci par défaut, comme dans la version Tauri : à trouver dans la palette, qui ne
+    // propose que celles qui ont un objet.
+    "tab.closeAll", "palette.cmd.closeAllTabs", File, CloseAllTabs, false, [];
+    "task.new", "palette.cmd.newTask", Claude, NewTask, true, [];
+    "run.review", "palette.cmd.reviewRun", Claude, ReviewRun, true, [];
+    "claude.compact", "palette.cmd.compact", Claude, CompactConversation, true, [];
+    "claude.handoff", "palette.cmd.handoff", Claude, HandoffConversation, true, [];
+    "claude.recheckMcp", "palette.cmd.recheckMcp", Claude, RecheckMcp, true, [];
+    "claude.bypass", "native.bypass.toggle", Claude, ToggleBypass, true, [];
+    "git.commit", "palette.cmd.commit", Git, FocusCommit, true, [];
+    "git.generateMessage", "palette.cmd.generateMessage", Git, GenerateCommitMessage, true, [];
+    "git.commitAndPush", "palette.cmd.commitAndPush", Git, CommitAndPush, true, [];
+    "git.push", "git.branchMenu.push", Git, GitPush, true, [];
+    "git.pull", "git.branchMenu.pull", Git, GitPull, true, [];
+    "git.fetch", "git.branchMenu.fetch", Git, GitFetch, true, [];
+    "git.branches", "palette.cmd.branches", Git, ShowBranches, true, [];
+    "git.stash", "palette.cmd.stash", Git, StashChanges, true, [];
+    "git.history", "palette.cmd.showHistory", Git, ShowHistory, true, [];
+    "git.abort", "native.git.abort", Git, AbortGitOperation, true, [];
+    "view.changes", "palette.cmd.showView" {view: "common.views.changes"}, View, ToggleView(Panel::Changes), true, [];
+    "view.history", "palette.cmd.showView" {view: "common.views.history"}, View, ToggleView(Panel::History), true, [];
+    "view.tasks", "palette.cmd.showView" {view: "common.views.tasks"}, View, ToggleView(Panel::Tasks), true, [];
+    "view.problems", "palette.cmd.showView" {view: "common.views.problems"}, View, ToggleView(Panel::Problems), true, [];
+    "view.debug", "palette.cmd.showView" {view: "common.views.debug"}, View, ToggleView(Panel::Debug), true, [];
+    "view.files.hide", "palette.cmd.hideView" {view: "common.views.files"}, View, HideView(Panel::Files), true, [];
+    "view.changes.hide", "palette.cmd.hideView" {view: "common.views.changes"}, View, HideView(Panel::Changes), true, [];
+    "view.history.hide", "palette.cmd.hideView" {view: "common.views.history"}, View, HideView(Panel::History), true, [];
+    "view.tasks.hide", "palette.cmd.hideView" {view: "common.views.tasks"}, View, HideView(Panel::Tasks), true, [];
+    "view.claude.hide", "palette.cmd.hideView" {view: "common.views.claude"}, View, HideView(Panel::Claude), true, [];
+    "view.terminal.hide", "palette.cmd.hideView" {view: "common.views.terminal"}, View, HideView(Panel::Terminal), true, [];
+    "view.problems.hide", "palette.cmd.hideView" {view: "common.views.problems"}, View, HideView(Panel::Problems), true, [];
+    "view.debug.hide", "palette.cmd.hideView" {view: "common.views.debug"}, View, HideView(Panel::Debug), true, [];
+    "layout.reset", "palette.cmd.resetLayout", View, ResetLayout, true, [];
+    "layout.editor", "palette.cmd.toggleEditor", View, ToggleEditor, true, [];
+    "layout.left", "palette.cmd.toggleLeft", View, ToggleLeft, true, [];
+    "layout.bottom", "palette.cmd.toggleBottom", View, ToggleBottom, true, [];
+    "layout.right", "palette.cmd.toggleRight", View, ToggleRight, true, [];
+    "theme.dark", "palette.cmd.theme" {theme: "palette.theme.dark"}, View, SetTheme(Theme::Dark), true, [];
+    "theme.light", "palette.cmd.theme" {theme: "palette.theme.light"}, View, SetTheme(Theme::Light), true, [];
+    "theme.system", "palette.cmd.theme" {theme: "palette.theme.system"}, View, SetTheme(Theme::System), true, [];
+    "analysis.start", "native.lsp.start", Analysis, StartAnalysis, false, [];
+    "analysis.sleepAll", "palette.cmd.sleepAll", Analysis, SleepServers, true, [];
+    "analysis.onDemand", "palette.cmd.analysisMode" {mode: "palette.analysisMode.on-demand"}, Analysis, SetAnalysisMode(AnalysisMode::OnDemand), true, [];
+    "analysis.auto", "palette.cmd.analysisMode" {mode: "palette.analysisMode.auto"}, Analysis, SetAnalysisMode(AnalysisMode::Auto), true, [];
+    "analysis.off", "palette.cmd.analysisMode" {mode: "palette.analysisMode.off"}, Analysis, SetAnalysisMode(AnalysisMode::Off), true, [];
 ];
 
 /// Fichier à montrer dans l'éditeur, demandé par Ctrl+P ou la recherche : émis par le
@@ -182,9 +246,14 @@ mod tests {
     #[test]
     fn titles_are_translated() {
         for command in COMMANDS {
-            for key in [command.title, command.category.key()] {
-                assert_ne!(crate::ui::i18n::t(key).as_ref(), key, "{key}");
+            let value = command.value.map(|(_, key)| key);
+            let keys = [command.title, command.category.key()];
+            for key in keys.into_iter().chain(value) {
+                assert_ne!(t(key).as_ref(), key, "{key}");
             }
+            // Chaque valeur attendue par le titre est donnée.
+            let label = command.label();
+            assert!(!label.contains('{'), "{} : {label}", command.id);
         }
     }
 

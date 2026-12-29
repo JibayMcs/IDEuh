@@ -328,6 +328,14 @@ impl TasksView {
         cx.notify();
     }
 
+    /// Montre la création d'une tâche, là où elle en était si elle est déjà ouverte.
+    pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.form {
+            Some(form) => form.update(cx, |form, cx| form.focus_title(window, cx)),
+            None => self.toggle_form(window, cx),
+        }
+    }
+
     /// Ouvre ou referme la création d'une tâche.
     pub fn toggle_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = match self.form.take() {

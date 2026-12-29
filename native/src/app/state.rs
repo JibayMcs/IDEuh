@@ -31,6 +31,7 @@ use ideuh_core::tabs::{self, TabsInfo};
 use super::asks::{AutoAccepted, PendingAsk};
 use super::closing::Closing;
 use super::host::{self, Request, Requests, ViewRequest};
+use super::layout::LayoutFile;
 use crate::ui::i18n::t;
 
 /// L'état de l'application, retrouvé par [`super::state`].
@@ -55,6 +56,8 @@ pub struct AppState {
     edits: mpsc::Sender<Edit>,
     /// Fichier des réglages ; `None` si le système n'a pas de dossier de configuration.
     settings_file: Option<PathBuf>,
+    /// Disposition des panneaux (voir [`super::layout`]).
+    pub(super) layout: LayoutFile,
     /// Lecture du canal : s'arrête avec l'état.
     _requests: Task<()>,
 }
@@ -115,6 +118,7 @@ impl AppState {
                 settings_open: false,
                 edits: save_edits(core.clone()),
                 settings_file: settings_path().ok(),
+                layout: LayoutFile::of_user(),
                 tabs: tabs::list(&core),
                 core,
                 workspaces: HashMap::new(),
