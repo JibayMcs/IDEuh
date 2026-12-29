@@ -116,7 +116,15 @@
     "open": "Settings",
     "close": "Close (Esc)",
     "number": "Whole number between {min} and {max}",
-    "noFile": "No configuration folder: the settings cannot be saved."
+    "noFile": "No configuration folder: the settings cannot be saved.",
+    "claudePlugin": "Claude extension",
+    "claudePluginEnabled": "Enable IDEuh's Claude extension",
+    "context200k": "200k",
+    "context1m": "1M",
+    "handoffDocs": "Handoff documents",
+    "handoffDocsHint": "set per project, in the Claude extension section",
+    "keysIntro": "IDEuh shortcuts, applied immediately. Click \"Change\", then press the combination; Escape cancels. Saved in [keys] of settings.toml.",
+    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key."
   },
   "cleanup": {
     "accept": "Delete",

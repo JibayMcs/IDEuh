@@ -888,3 +888,26 @@ fn only_the_problems_around_the_shown_lines_are_underlined(cx: &mut TestAppConte
     });
     assert!(lines(cx).len() < 600 && !lines(cx).contains(&1_000));
 }
+
+/// Désinstallation depuis les réglages : le serveur s'arrête avant que ses fichiers partent.
+#[gpui::test]
+fn the_server_stops_before_it_is_uninstalled(cx: &mut TestAppContext) {
+    let _server = FakeServer::install(cx);
+    let (bench, cx) = Bench::open(&[("main.rs", MAIN)], "main.rs", cx);
+    let main = bench.at("main.rs");
+    let client = |cx: &mut VisualTestContext| {
+        bench
+            .lsp
+            .read_with(cx, |lsp, _| lsp.client_for(&main).is_some())
+    };
+    let (stopping, stopped) = smol::channel::bounded::<()>(1);
+    let state = cx.update(|_, cx| crate::app::state(cx));
+    state.update(cx, |_, cx| {
+        cx.emit(ToolchainChange::Removing("rust", stopping))
+    });
+    wait(cx, "arrêt terminé", |_| stopped.is_closed().then_some(()));
+    assert!(!client(cx));
+    // Toujours disponible pour ce faux serveur : il repart.
+    state.update(cx, |_, cx| cx.emit(ToolchainChange::Changed("rust")));
+    wait(cx, "serveur relancé", |cx| client(cx).then_some(()));
+}

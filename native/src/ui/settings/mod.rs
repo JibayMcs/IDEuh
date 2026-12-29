@@ -2,44 +2,52 @@
 //! chaque changement aussitôt (`AppState::update_settings`). Les champs saisis au clavier sont
 //! enregistrés à la sortie du champ, à Entrée et à la fermeture du panneau.
 
+mod claude_plugin;
 pub mod fields;
+pub(super) mod keys;
+mod ladder;
+mod languages;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use std::collections::HashMap;
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    AnyElement, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::{self, AssistantInfo};
 use ideuh_core::core::{CoreEvent, executor};
 use ideuh_core::settings::{Settings, settings_path};
+use ideuh_core::toolchain::LANGUAGES;
 
 use super::commands::CloseSettings;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
 use crate::app::AppState;
+use claude_plugin::ClaudePlugin;
 use fields::{FIELDS, Field, Kind, Section, field};
-
-/// Champ de saisie, et la valeur du réglage qu'il montre : tant que le texte n'en diffère pas, rien
-/// n'est à enregistrer.
-struct TextInput {
-    state: Entity<InputState>,
-    synced: String,
-}
+use keys::Capture;
+use ladder::Ladders;
+use languages::Languages;
+use text::TextField;
 
 pub struct SettingsView {
     state: Entity<AppState>,
     /// Réglages affichés : ceux du cœur, plus les changements d'ici pas encore revenus.
     settings: Settings,
     section: Section,
-    inputs: HashMap<&'static str, TextInput>,
+    inputs: HashMap<&'static str, TextField>,
+    /// Raccourci en cours de saisie.
+    capture: Option<Capture>,
+    ladders: Ladders,
+    languages: Languages,
+    plugin: ClaudePlugin,
     assistants: Vec<AssistantInfo>,
     focus: FocusHandle,
     _loading: Task<()>,
@@ -50,7 +58,7 @@ pub struct SettingsView {
 fn typed_value(field: &Field, settings: &Settings) -> Option<String> {
     match field.kind {
         Kind::Number { get, .. } => Some(get(settings).to_string()),
-        Kind::Text { get, .. } => Some(get(settings)),
+        Kind::Text { get, .. } | Kind::Area { get, .. } => Some(get(settings)),
         _ => None,
     }
 }
@@ -64,24 +72,26 @@ impl SettingsView {
             let Some(value) = typed_value(f, &settings) else {
                 continue;
             };
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(value.clone()));
+            let input = match f.kind {
+                Kind::Area {
+                    rows, placeholder, ..
+                } => TextField::area(value, rows, placeholder, window, cx),
+                _ => TextField::line(value, "", window, cx),
+            };
             let id = f.id;
-            subscriptions.push(cx.subscribe_in(
-                &input,
-                window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                        this.commit(id, window, cx);
-                    }
-                },
-            ));
-            inputs.insert(
-                id,
-                TextInput {
-                    state: input,
-                    synced: value,
-                },
+            subscriptions.push(
+                input.on_commit(window, cx, move |this: &mut Self, window, cx| {
+                    this.commit(id, window, cx);
+                }),
             );
+            inputs.insert(id, input);
+        }
+        let languages = Languages::new(&settings, &mut subscriptions, window, cx);
+        let plugin = ClaudePlugin::new(window, cx);
+        for field in [&plugin.handoff, &plugin.decisions] {
+            subscriptions.push(field.on_commit(window, cx, |this: &mut Self, window, cx| {
+                this.commit_handoff_paths(window, cx);
+            }));
         }
         // Fichier modifié à la main, ou enregistrement d'ici : les champs suivent.
         subscriptions.push(cx.subscribe_in(
@@ -98,13 +108,33 @@ impl SettingsView {
             settings,
             section: Section::General,
             inputs,
+            capture: None,
+            ladders: Ladders::default(),
+            languages,
+            plugin,
             assistants: Vec::new(),
             focus: cx.focus_handle(),
             _loading: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        view.sync_ladders(window, cx);
         view.load_assistants(cx);
         view
+    }
+
+    /// Montre une section, après avoir enregistré ce qui est saisi dans la précédente.
+    fn go_to(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_all(window, cx);
+        self.capture = None;
+        self.section = section;
+        // Le champ qui avait le focus n'est plus à l'écran.
+        self.focus.focus(window, cx);
+        match section {
+            Section::Languages => self.load_languages(cx),
+            Section::ClaudePlugin => self.load_plugin(window, cx),
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Liste du registre des assistants, relue avec les réglages (qui en déclarent).
@@ -128,13 +158,13 @@ impl SettingsView {
             let Some(value) = field(id).and_then(|f| typed_value(f, &self.settings)) else {
                 continue;
             };
-            // Valeur inchangée : une saisie en cours n'est pas écrasée.
-            if value != input.synced {
-                input.synced = value.clone();
-                input
-                    .state
-                    .update(cx, |state, cx| state.set_value(value, window, cx));
-            }
+            input.sync(value, window, cx);
+        }
+        self.sync_ladders(window, cx);
+        self.languages.sync(&self.settings, window, cx);
+        // Extension activée ou non : ses commandes et son dossier en dépendent.
+        if self.section == Section::ClaudePlugin {
+            self.load_plugin(window, cx);
         }
         self.load_assistants(cx);
         cx.notify();
@@ -153,10 +183,9 @@ impl SettingsView {
         let (Some(f), Some(input)) = (field(id), self.inputs.get(id)) else {
             return;
         };
-        let typed = input.state.read(cx).value().trim().to_string();
-        if typed == input.synced {
+        let Some(typed) = input.changed(cx) else {
             return;
-        }
+        };
         let accepted: Result<String, SharedString> = match f.kind {
             Kind::Number { min, max, set, .. } => match typed.parse::<u64>() {
                 Ok(n) => {
@@ -177,6 +206,10 @@ impl SettingsView {
                 }
                 Some(problem) => Err(t(problem)),
             },
+            Kind::Area { get, set, .. } => {
+                self.change(move |s| set(s, typed.clone()), cx);
+                Ok(get(&self.settings))
+            }
             _ => return,
         };
         let value = accepted.unwrap_or_else(|problem| {
@@ -185,11 +218,20 @@ impl SettingsView {
             typed_value(f, &self.settings).unwrap_or_default()
         });
         if let Some(input) = self.inputs.get_mut(id) {
-            input.synced = value.clone();
-            input
-                .state
-                .update(cx, |state, cx| state.set_value(value, window, cx));
+            input.show(value, window, cx);
         }
+    }
+
+    /// Remet la valeur par défaut d'un texte.
+    fn reset(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Kind::Area { get, set, .. }) = field(id).map(|f| &f.kind) else {
+            return;
+        };
+        let (set, value) = (*set, get(&Settings::default()));
+        if let Some(input) = self.inputs.get_mut(id) {
+            input.show(value.clone(), window, cx);
+        }
+        self.change(move |s| set(s, value.clone()), cx);
     }
 
     /// Enregistre ce qui est encore en cours de saisie (fermeture du panneau).
@@ -197,6 +239,11 @@ impl SettingsView {
         for f in FIELDS {
             self.commit(f.id, window, cx);
         }
+        self.commit_ladders(cx);
+        for language in LANGUAGES {
+            self.commit_system_path(language.id, cx);
+        }
+        self.commit_handoff_paths(window, cx);
     }
 
     /// Choix d'un assistant : ceux du registre qui conviennent au rôle, et la valeur en place.
@@ -240,7 +287,7 @@ impl SettingsView {
         div().flex().flex_wrap().gap_1().children(buttons)
     }
 
-    fn row(&self, f: &'static Field, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, f: &'static Field, cx: &mut Context<Self>) -> AnyElement {
         let control = match f.kind {
             Kind::Toggle(get, set) => Switch::new(f.id)
                 .checked(get(&self.settings))
@@ -273,10 +320,40 @@ impl SettingsView {
                 } else {
                     px(280.)
                 };
-                let input = self.inputs.get(f.id).map(|i| Input::new(&i.state).small());
+                let input = self.inputs.get(f.id).map(TextField::element);
                 div().w(width).children(input).into_any_element()
             }
+            Kind::Area { get, reset, .. } => {
+                let input = self.inputs.get(f.id);
+                let default = get(&Settings::default());
+                let is_default = input.is_some_and(|i| i.typed(cx) == default);
+                let reset = reset.map(|label| {
+                    Button::new(SharedString::from(format!("{}=defaut", f.id)))
+                        .xsmall()
+                        .ghost()
+                        .label(t(label))
+                        .disabled(is_default)
+                        .on_click(cx.listener(|this, _, window, cx| this.reset(f.id, window, cx)))
+                });
+                v_flex()
+                    .w(px(420.))
+                    .gap_1()
+                    .children(input.map(TextField::element))
+                    .child(h_flex().justify_end().children(reset))
+                    .into_any_element()
+            }
         };
+        self.labelled(t(f.label), f.hint.map(t), control, cx)
+    }
+
+    /// Une ligne : un titre et son explication à gauche, un contrôle à droite.
+    fn labelled(
+        &self,
+        label: SharedString,
+        hint: Option<SharedString>,
+        control: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         div()
             .flex()
@@ -292,15 +369,16 @@ impl SettingsView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(t(f.label))
-                    .children(f.hint.map(|hint| {
+                    .child(label)
+                    .children(hint.map(|hint| {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(t(hint))
+                            .child(hint)
                     })),
             )
             .child(div().flex_none().max_w(px(420.)).child(control))
+            .into_any_element()
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -364,10 +442,7 @@ impl Render for SettingsView {
             let button = Button::new(section.title())
                 .small()
                 .label(t(section.title()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.section = section;
-                    cx.notify();
-                }));
+                .on_click(cx.listener(move |this, _, window, cx| this.go_to(section, window, cx)));
             if section == self.section {
                 button.primary()
             } else {
@@ -377,8 +452,16 @@ impl Render for SettingsView {
         let mut rows: Vec<_> = FIELDS
             .iter()
             .filter(|f| f.section == self.section)
-            .map(|f| self.row(f, cx).into_any_element())
+            .map(|f| self.row(f, cx))
             .collect();
+        rows.extend(match self.section {
+            Section::Assistants => self.ladders_section(cx),
+            Section::Claude => self.claude_section(cx),
+            Section::ClaudePlugin => self.plugin_section(cx),
+            Section::Keys => self.keys_section(cx),
+            Section::Languages => self.languages_section(cx),
+            _ => Vec::new(),
+        });
         if self.section == Section::Assistants {
             // Déclarations refusées : montrées avec leur raison, pas proposées.
             for a in &self.assistants {
