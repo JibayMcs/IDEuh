@@ -194,6 +194,8 @@ pub struct GraphLink {
 }
 
 pub(crate) mod baseline;
+mod cargo_base;
+mod deps;
 pub(crate) mod lifecycle;
 #[cfg(test)]
 mod merge_tests;
@@ -230,6 +232,17 @@ pub(crate) fn repo_dir(root: &Path, repo: &str) -> PathBuf {
 pub(crate) fn repo_paths(root: &Path, repo: &str) -> Result<(PathBuf, PathBuf)> {
     let c = crate::repos::ctx(root, repo)?;
     Ok((c.workdir, c.sub))
+}
+
+/// Fichier servant de verrou, créé au besoin. Ouvert en lecture et en écriture : Windows refuse de
+/// verrouiller un fichier ouvert en ajout seul.
+fn open_lock(path: &Path) -> Result<std::fs::File> {
+    Ok(std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?)
 }
 
 /// Crée `.ideuh/` avec son `.gitignore` : tout y est local sauf `gates.toml`.

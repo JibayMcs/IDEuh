@@ -17,6 +17,9 @@ use super::*;
 /// ne commence jamais par un point).
 pub const SHARED_TARGET: &str = ".target";
 
+/// Dossier des bases de `target` des projets Cargo, dans `.ideuh/` (voir cargo_base.rs).
+pub const TARGET_BASES: &str = "target-base";
+
 pub fn shared_target(root: &Path) -> PathBuf {
     worktrees_dir(root).join(SHARED_TARGET)
 }
@@ -223,6 +226,7 @@ pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
     if let Err(e) = crate::scheduler::cleanup_logs(root) {
         eprintln!("[ideuh] journaux des agents : {e}");
     }
+    super::cargo_base::drop_if_disabled(root, &settings.tasks);
     let freed = trim_shared_target(root, &settings.tasks);
     if freed > 0 {
         eprintln!("[ideuh] dossier de build partagé vidé ({} Mio)", freed >> 20);
