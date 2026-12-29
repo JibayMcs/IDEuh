@@ -185,6 +185,8 @@ impl GraphView {
             return;
         };
         let (id, saved) = (self.id, name.clone());
+        // Retenues par un graphe en cours, elles ne sont pas dans ce que le cœur enregistre.
+        let unapplied = self.board.as_ref().is_some_and(Board::unapplied);
         let saving = executor::spawn(async move {
             template_save(&core, &root, id, name, description, scope).await
         });
@@ -196,8 +198,14 @@ impl GraphView {
                         if this.revision.form == Some(Form::Template) {
                             this.revision.form = None;
                         }
-                        let key = format!("orchestrator.templates.saved.{}", scope_key(scope));
-                        Notification::success(t_with(&key, &[("name", &saved)]))
+                        let name = [("name", saved.as_str())];
+                        if unapplied {
+                            Notification::warning(t_with("native.graph.templateWithout", &name))
+                        } else {
+                            let scope = scope_key(scope);
+                            let key = format!("orchestrator.templates.saved.{scope}");
+                            Notification::success(t_with(&key, &name))
+                        }
                     }
                     Err(error) => Notification::error(error),
                 };
@@ -326,11 +334,11 @@ impl GraphView {
                         .into_any_element(),
                 )
             }
-            Form::Template => Some(self.template_form(waiting, cx)),
+            Form::Template => Some(self.template_form(board, waiting, cx)),
         }
     }
 
-    fn template_form(&self, waiting: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn template_form(&self, board: &Board, waiting: bool, cx: &mut Context<Self>) -> AnyElement {
         let revision = &self.revision;
         let empty = revision.name.read(cx).value().trim().is_empty();
         let scope_name = |scope| {
@@ -340,7 +348,11 @@ impl GraphView {
             ))
         };
         let scopes = [Scope::Project, Scope::Global].map(|scope| (scope_name(scope), scope));
-        h_flex()
+        let warning = board.unapplied().then(|| {
+            let text = div().text_xs().text_color(cx.theme().warning);
+            text.child(t("native.graph.templateUnapplied"))
+        });
+        let row = h_flex()
             .gap_2()
             .text_color(cx.theme().foreground)
             .child(div().w(px(220.)).child(Input::new(&revision.name).small()))
@@ -380,7 +392,8 @@ impl GraphView {
                         cx.notify();
                     })),
             )
-            .when(waiting, |row| row.child(Spinner::new().small()))
-            .into_any_element()
+            .when(waiting, |row| row.child(Spinner::new().small()));
+        let form = v_flex().gap_1().children(warning).child(row);
+        form.into_any_element()
     }
 }

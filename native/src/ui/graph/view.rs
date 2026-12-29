@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ideuh_core::error::Result;
+use ideuh_core::fs;
 use ideuh_core::graph_model::layout::{Dir, EdgeStyle, Spacing};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -143,11 +144,8 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Remplacé d'un coup : un arrêt pendant l'écriture ne laisse pas un fichier tronqué.
-    let draft = file.with_extension("tmp");
-    std::fs::write(&draft, serde_json::to_string(value)?)?;
-    std::fs::rename(&draft, file)?;
-    Ok(())
+    // Remplacé d'un coup, par un fichier temporaire propre à cette écriture.
+    fs::write_text_atomic(file, &serde_json::to_string(value)?)
 }
 
 #[cfg(test)]

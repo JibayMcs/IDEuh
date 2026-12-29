@@ -36,7 +36,7 @@ impl NodeWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let own = window.window_handle();
+        let (own, id) = (window.window_handle(), cx.entity_id());
         // Différé : ces annonces arrivent pendant la fermeture d'une autre fenêtre ou vue.
         let close = move |cx: &mut gpui::App| {
             cx.defer(move |cx| {
@@ -56,10 +56,11 @@ impl NodeWindow {
                     close(cx);
                 }
             }),
-            cx.on_release(|this, cx| {
+            cx.on_release(move |this, cx| {
                 let view = this.view.clone();
+                let draft = this.panel.as_ref().map(|panel| panel.read(cx).draft(cx));
                 cx.defer(move |cx| {
-                    let _ = view.update(cx, |view, cx| view.window_closed(cx));
+                    let _ = view.update(cx, |view, cx| view.window_closed(id, draft, cx));
                 });
             }),
         ];
@@ -95,9 +96,13 @@ impl NodeWindow {
         };
         let Some(data) = data else { return };
         let (workspace, kind) = (self.workspace.clone(), data.node.kind);
+        let draft = view.update(cx, |view, _| view.take_draft(&node));
         self.panel = Some(cx.new(|cx| {
             let mut panel = NodePanel::new(workspace, &view, graph, node, kind, window, cx);
             panel.set_place(Place::Window, cx);
+            if let Some(draft) = draft {
+                panel.restore(draft, window, cx);
+            }
             panel
         }));
     }

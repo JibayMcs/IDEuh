@@ -81,6 +81,8 @@ pub struct OrchestrateView {
     templates: Vec<TemplateInfo>,
     /// Le projet a un dépôt Git ; `None` tant qu'on ne le sait pas.
     has_repo: Option<bool>,
+    /// Projet pas encore prêt à l'ouverture de la boîte : à relire quand il le devient.
+    unread: bool,
     /// Création d'un graphe vide ou depuis un modèle.
     creating: bool,
     focus: FocusHandle,
@@ -122,7 +124,12 @@ impl OrchestrateView {
                 },
             ),
             // Le bail décide des actions proposées.
-            cx.observe(&workspace, |_, _, cx| cx.notify()),
+            cx.observe(&workspace, |this, _, cx| {
+                if this.open && this.unread {
+                    this.load(cx);
+                }
+                cx.notify();
+            }),
         ];
         Self {
             workspace,
@@ -138,6 +145,7 @@ impl OrchestrateView {
             max_tasks: DEFAULT_TASKS,
             templates: Vec::new(),
             has_repo: None,
+            unread: false,
             creating: false,
             focus: cx.focus_handle(),
             previous: None,
@@ -197,7 +205,9 @@ impl OrchestrateView {
 
     /// Lit les modèles de graphe, le dernier modèle du Planner et la présence d'un dépôt.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let Some((core, root)) = project(&self.workspace, cx) else {
+        let project = project(&self.workspace, cx);
+        self.unread = project.is_none();
+        let Some((core, root)) = project else {
             return;
         };
         self.load_templates(cx);

@@ -1,10 +1,10 @@
 //! Planner : Claude en lecture seule, sortie imposée par `--json-schema`, produit le plan
 //! d'un graphe à partir des objectifs (ou le revoit d'après les remarques de l'utilisateur).
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::params;
 use serde::Deserialize;
@@ -212,7 +212,78 @@ fn parse_plan(stdout: &str) -> Result<Plan> {
     crate::claude_cli::reply_structured(stdout, "Planner")
 }
 
-static PLANNING: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<Cancel>>>> = LazyLock::new(Default::default);
+/// Planifications en cours, de leur demande à l'enregistrement du graphe.
+static PLANNING: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
+
+/// Entre deux demandes d'arrêt : un processus tout juste lancé peut manquer la première.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+struct Job {
+    root: PathBuf,
+    cancel: Cancel,
+    stopped: AtomicBool,
+}
+
+/// Planification annoncée ; elle ne l'est plus une fois ceci détruit.
+struct Planning(Arc<Job>);
+
+impl Planning {
+    fn start(root: &Path) -> Self {
+        let job = Arc::new(Job {
+            root: root.to_path_buf(),
+            cancel: Cancel::new(),
+            stopped: AtomicBool::new(false),
+        });
+        jobs().push(job.clone());
+        Self(job)
+    }
+
+    /// Échoue si l'arrêt a été demandé, même avant le lancement du Planner.
+    fn check(&self) -> Result<()> {
+        if self.0.stopped.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Planning {
+    fn drop(&mut self) {
+        jobs().retain(|job| !Arc::ptr_eq(job, &self.0));
+    }
+}
+
+fn jobs() -> MutexGuard<'static, Vec<Arc<Job>>> {
+    PLANNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Le Planner travaille pour ce projet.
+pub fn is_planning(root: &Path) -> bool {
+    jobs().iter().any(|job| job.root == root)
+}
+
+/// Demande l'arrêt du Planner de ce projet, sans l'attendre. Sans contrôle d'accès : le projet peut
+/// déjà avoir quitté les onglets.
+pub fn cancel_planning(root: &Path) {
+    for job in jobs().iter().filter(|job| job.root == root) {
+        job.stopped.store(true, Ordering::SeqCst);
+        job.cancel.cancel();
+    }
+}
+
+/// Arrête le Planner de ce projet et attend sa fin, `patience` au plus ; faux s'il tourne encore.
+/// Bloquant, et sans contrôle d'accès comme [`cancel_planning`].
+pub fn stop_planning(root: &Path, patience: Duration) -> bool {
+    let deadline = Instant::now() + patience;
+    while is_planning(root) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        cancel_planning(root);
+        std::thread::sleep(STOP_POLL);
+    }
+    true
+}
 
 /// `graph` : graphe replanifié (sinon l'appel lui sera rattaché à sa création).
 fn run_planner(
@@ -222,11 +293,11 @@ fn run_planner(
     model: &str,
     prompt: &str,
     graph: Option<i64>,
+    planning: &Planning,
 ) -> Result<Plan> {
     let mut turn = crate::turns::Turn::of_model(model);
     turn.graph = graph;
-    let cancel = Arc::new(Cancel::new());
-    PLANNING.lock().unwrap().insert(root.to_path_buf(), cancel.clone());
+    planning.check()?;
     let call = Oneshot {
         what: "Planner",
         engine,
@@ -235,12 +306,13 @@ fn run_planner(
         tools: Tools::ReadOnly,
         schema: Some(PLAN_SCHEMA),
         timeout: PLANNER_TIMEOUT,
-        cancel: Some(&cancel),
+        cancel: Some(&planning.0.cancel),
         record: Some((root, crate::turns::TurnKind::Planner, turn)),
     };
-    let out = engine.assistant().oneshot(&call, settings, root, prompt);
-    PLANNING.lock().unwrap().remove(root);
-    parse_plan(&out?)
+    let out = engine.assistant().oneshot(&call, settings, root, prompt)?;
+    // Arrêté trop tard pour l'interrompre : son plan n'est plus attendu.
+    planning.check()?;
+    parse_plan(&out)
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +333,7 @@ pub struct PlanRequest {
     pub max_tasks: Option<u32>,
 }
 
-pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings) -> Result<Planned> {
+fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings, planning: &Planning) -> Result<Planned> {
     let _lease = crate::lease::ensure(root)?;
     let objective = req.objective.trim();
     if objective.is_empty() {
@@ -286,6 +358,7 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
         &config.planner_model,
         &planner_prompt(root, objective, max, None),
         None,
+        planning,
     )?;
     default_repo(&mut plan.tasks, &repos);
     let errors = validate(&plan, root, &repos);
@@ -317,7 +390,13 @@ pub fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings
 }
 
 /// Nouvelle planification d'un brouillon, à partir du plan actuel et des remarques.
-pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::Settings) -> Result<Planned> {
+fn replan(
+    root: &Path,
+    id: i64,
+    feedback: &str,
+    settings: &crate::settings::Settings,
+    planning: &Planning,
+) -> Result<Planned> {
     let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
@@ -338,6 +417,7 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
         &graph.config.planner_model,
         &prompt,
         Some(id),
+        planning,
     )?;
     let repos = crate::repos::ids(root);
     default_repo(&mut plan.tasks, &repos);
@@ -355,23 +435,41 @@ pub fn replan(root: &Path, id: i64, feedback: &str, settings: &crate::settings::
     })
 }
 
-pub async fn graph_plan(core: &Core, root: &str, request: PlanRequest) -> Result<Planned> {
-    let root = guard::check(core, root)?;
-    let settings = core.settings.get();
-    blocking(move || plan(&root, &request, &settings)).await
-}
-
-pub async fn graph_replan(core: &Core, root: &str, id: i64, feedback: String) -> Result<Planned> {
-    let root = guard::check(core, root)?;
-    let settings = core.settings.get();
-    blocking(move || replan(&root, id, &feedback, &settings)).await
-}
-
-pub fn graph_plan_cancel(core: &Core, root: &str) -> Result<()> {
-    let root = guard::check(core, root)?;
-    if let Some(cancel) = PLANNING.lock().unwrap().get(&root) {
-        cancel.cancel();
+/// Planifie un nouveau graphe. Le travail compte ([`is_planning`]) et s'arrête ([`stop_planning`])
+/// dès cet appel, avant même que l'attente ne commence.
+pub fn graph_plan(
+    core: &Core,
+    root: &str,
+    request: PlanRequest,
+) -> impl Future<Output = Result<Planned>> + Send + use<> {
+    let planning = Planning::start(Path::new(root));
+    let (core, root) = (core.clone(), root.to_string());
+    async move {
+        let root = guard::check(&core, &root)?;
+        let settings = core.settings.get();
+        blocking(move || plan(&root, &request, &settings, &planning)).await
     }
+}
+
+/// Fait revoir un brouillon ; annoncé dès l'appel, comme [`graph_plan`].
+pub fn graph_replan(
+    core: &Core,
+    root: &str,
+    id: i64,
+    feedback: String,
+) -> impl Future<Output = Result<Planned>> + Send + use<> {
+    let planning = Planning::start(Path::new(root));
+    let (core, root) = (core.clone(), root.to_string());
+    async move {
+        let root = guard::check(&core, &root)?;
+        let settings = core.settings.get();
+        blocking(move || replan(&root, id, &feedback, &settings, &planning)).await
+    }
+}
+
+/// Annulation demandée par l'interface, pour un projet ouvert.
+pub fn graph_plan_cancel(core: &Core, root: &str) -> Result<()> {
+    cancel_planning(&guard::check(core, root)?);
     Ok(())
 }
 
@@ -387,6 +485,34 @@ mod tests {
         let p = parse_plan(out).unwrap();
         assert_eq!(p.tasks[0].locks[0].mode, LockMode::Exclusive);
         assert!(p.tasks[0].checks.is_empty() && p.tasks[0].command.is_none());
+    }
+
+    #[test]
+    fn a_planning_counts_until_it_ends_and_can_be_stopped_at_any_time() {
+        let root = std::env::temp_dir().join(format!("ideuh-planner-{}", uuid::Uuid::new_v4()));
+        assert!(!is_planning(&root) && stop_planning(&root, Duration::ZERO));
+
+        let planning = Planning::start(&root);
+        assert!(is_planning(&root));
+        assert!(planning.check().is_ok());
+        assert!(!stop_planning(&root, STOP_POLL), "encore en cours");
+        // Demandé avant le lancement du Planner : gardé.
+        assert!(planning.check().is_err_and(|e| e.is_cancelled()));
+        // Une autre planification n'est pas concernée par la fin de celle-ci.
+        let other = Planning::start(&root);
+        drop(planning);
+        assert!(is_planning(&root) && other.check().is_ok());
+
+        let stopping = std::thread::spawn({
+            let root = root.clone();
+            move || stop_planning(&root, Duration::from_secs(20))
+        });
+        while other.check().is_ok() {
+            std::thread::sleep(STOP_POLL);
+        }
+        drop(other);
+        assert!(stopping.join().unwrap());
+        assert!(!is_planning(&root));
     }
 
     /// Planner sous Codex (réseau, compte) : `cargo test planner_codex_live -- --ignored`.

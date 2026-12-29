@@ -12,6 +12,7 @@ mod links;
 mod look;
 mod media;
 mod models;
+mod node_work;
 pub mod pages;
 mod paint;
 mod panel;
@@ -50,6 +51,7 @@ use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
 pub(super) use self::models::model_menu;
+pub(super) use self::node_work::find_task;
 pub use self::paint::{Tone, kind_icon, tone, tone_color};
 use self::panel::{Detached, PanelState};
 use self::revision::Revision;
@@ -62,7 +64,7 @@ pub(super) use self::waiting::translate_wait;
 use super::i18n::{t, t_with};
 use super::media::lightbox::{self, Lightbox};
 use super::node::form::to_lines;
-use super::node::{NodeData, NodePanel, Place};
+use super::node::{Draft, NodeData, NodePanel, Place};
 use super::orchestrate::planner::Planner;
 use crate::app::{Status, Workspace};
 
@@ -108,6 +110,10 @@ pub struct GraphView {
     panel: Option<Entity<NodePanel>>,
     /// Fenêtre à part où ce panneau s'est ouvert.
     detached: Option<Detached>,
+    /// Saisie d'un panneau qui change de fenêtre, jusqu'à ce que le suivant la reprenne.
+    moving: Option<Draft>,
+    /// Nœuds dont une action est en route, une fois par action.
+    working: Vec<String>,
     /// Place du panneau flottant pendant qu'on le redimensionne : elle ne bouge plus.
     resizing: Option<Bounds<Pixels>>,
     /// Vue du graphe à enregistrer.
@@ -202,6 +208,8 @@ impl GraphView {
             focus: cx.focus_handle(),
             panel: None,
             detached: None,
+            moving: None,
+            working: Vec::new(),
             resizing: None,
             views: look::Views::default(),
             hint: None,
@@ -347,6 +355,7 @@ impl GraphView {
             .map(|message| translate_wait(&message.into()).to_string());
         Some(NodeData {
             applied: board.known(id),
+            busy: self.working(id),
             editable: board.editing() && board.node_editable(id),
             status: graph.status,
             config: graph.config.clone(),
@@ -403,7 +412,14 @@ impl GraphView {
             let view = cx.entity();
             self.panel = wanted.map(|(id, kind)| {
                 let (workspace, graph) = (self.workspace.clone(), self.id);
-                cx.new(|cx| NodePanel::new(workspace, &view, graph, id, kind, window, cx))
+                let draft = self.take_draft(&id);
+                cx.new(|cx| {
+                    let mut panel = NodePanel::new(workspace, &view, graph, id, kind, window, cx);
+                    if let Some(draft) = draft {
+                        panel.restore(draft, window, cx);
+                    }
+                    panel
+                })
             });
         }
         let place = if PanelState::prefs(cx).floating {

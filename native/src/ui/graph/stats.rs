@@ -11,8 +11,9 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Task, div, px,
 };
+use gpui_component::button::Button;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use ideuh_core::context::short_tokens;
 use ideuh_core::core::executor;
 use ideuh_core::orchestrator::GraphStatus;
@@ -32,6 +33,8 @@ const TICK: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub struct Stats {
     data: Option<GraphStats>,
+    /// Échec de la dernière lecture.
+    error: Option<SharedString>,
     /// Le graphe a changé depuis la dernière lecture.
     pub stale: bool,
     /// Début de la dernière lecture, réussie ou non.
@@ -94,8 +97,11 @@ impl GraphView {
             let _ = this.update(cx, |this, cx| {
                 this.stats.reading = false;
                 match result {
-                    Ok(data) => this.stats.data = Some(data),
-                    Err(error) => eprintln!("[ideuh] statistiques du graphe : {error}"),
+                    Ok(data) => {
+                        this.stats.data = Some(data);
+                        this.stats.error = None;
+                    }
+                    Err(error) => this.stats.error = Some(error.into()),
                 }
                 cx.notify();
             });
@@ -120,8 +126,44 @@ impl GraphView {
         cx.notify();
     }
 
-    /// Ligne de résumé et, dépliée, le détail ; rien tant que rien n'est lu.
+    /// Les statistiques, précédées de l'échec de leur dernière lecture ; rien tant que rien n'est
+    /// lu.
     pub(super) fn stats_rows(&self, board: &Board, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary = self.stats_summary(board, cx);
+        let Some(error) = &self.stats.error else {
+            return summary;
+        };
+        let failed = h_flex()
+            .gap_2()
+            .text_xs()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(cx.theme().warning),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(t_with("native.graph.statsFailed", &[("reason", error)])),
+            )
+            .child(
+                Button::new("relire-statistiques")
+                    .xsmall()
+                    .label(t("common.actions.retry"))
+                    .loading(self.stats.reading)
+                    .disabled(self.stats.reading)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.read_stats(cx);
+                        cx.notify();
+                    })),
+            );
+        let rows = v_flex().gap_1().child(failed).children(summary);
+        Some(rows.into_any_element())
+    }
+
+    /// Ligne de résumé et, dépliée, le détail.
+    fn stats_summary(&self, board: &Board, cx: &mut Context<Self>) -> Option<AnyElement> {
         let stats = self.stats.data.as_ref()?;
         let open = self.stats.open;
         let costs = {

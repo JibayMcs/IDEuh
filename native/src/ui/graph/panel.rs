@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext, Bounds, Context, DragMoveEvent, Empty, Global, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Size, StatefulInteractiveElement, Styled,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, div, point, px,
-    size,
+    App, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId, Global,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Size,
+    StatefulInteractiveElement, Styled, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, point, px, size,
 };
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
@@ -18,7 +18,7 @@ use super::GraphView;
 use super::view::{self, PanelPrefs};
 use crate::app::saver::Saver;
 use crate::ui::i18n::t;
-use crate::ui::node::NodeWindow;
+use crate::ui::node::{Draft, NodePanel, NodeWindow};
 
 /// Écart entre le panneau flottant et son nœud, et avec les bords du canevas.
 const GAP: Pixels = px(12.);
@@ -210,6 +210,7 @@ impl GraphView {
             }
             return;
         }
+        self.keep_draft(self.panel.clone(), cx);
         self.detached = Some(Detached {
             window: None,
             view: None,
@@ -267,6 +268,7 @@ impl GraphView {
 
     /// Ferme la fenêtre à part ; le panneau revient dans le graphe.
     pub(in crate::ui) fn close_window(&mut self, cx: &mut Context<Self>) {
+        self.keep_draft(self.detached_panel(cx), cx);
         if let Some(detached) = self.detached.take() {
             if let Some(window) = detached.window {
                 remove(window, cx);
@@ -282,10 +284,33 @@ impl GraphView {
         self.raise(cx);
     }
 
-    /// La fenêtre à part a été fermée.
-    pub(in crate::ui) fn window_closed(&mut self, cx: &mut Context<Self>) {
-        self.detached = None;
-        cx.notify();
+    /// La fenêtre à part `closed` a été fermée, avec cette saisie. Sans effet si le graphe l'a
+    /// fermée lui-même : il a déjà repris la saisie, et une autre a pu s'ouvrir depuis.
+    pub(in crate::ui) fn window_closed(
+        &mut self,
+        closed: EntityId,
+        draft: Option<Draft>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.detached.as_ref().and_then(|d| d.view.as_ref());
+        if view.is_some_and(|view| view.entity_id() == closed) {
+            self.detached = None;
+            self.moving = draft.or(self.moving.take());
+            cx.notify();
+        }
+    }
+
+    /// Panneau de la fenêtre à part.
+    pub(super) fn detached_panel(&self, cx: &App) -> Option<Entity<NodePanel>> {
+        let content = self.detached.as_ref()?.view.as_ref()?.upgrade()?;
+        content.read(cx).panel().cloned()
+    }
+
+    /// Garde la saisie d'un panneau qui va être remplacé.
+    fn keep_draft(&mut self, panel: Option<Entity<NodePanel>>, cx: &App) {
+        if let Some(panel) = panel {
+            self.moving = Some(panel.read(cx).draft(cx));
+        }
     }
 
     /// Met la fenêtre du projet au premier plan.
