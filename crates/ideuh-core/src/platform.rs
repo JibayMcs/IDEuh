@@ -2033,6 +2033,11 @@ fn copy_entry(
         return Ok(0);
     }
     if meta.is_symlink() {
+        // Lien absolu vers la racine déplacée : redirigé vers la racine de la copie. Lien relatif :
+        // recréé tel quel, sans réécriture. Il se résout depuis son nouvel emplacement : tant qu'il
+        // reste dans l'arbre copié, il vise l'équivalent dans la copie. Un lien relatif qui sort de
+        // l'arbre ne l'est pas : selon sa profondeur, il peut encore atteindre le projet d'origine
+        // (IDEuh ne le réécrit pas). Testé par `relative_links_are_recreated_as_they_are`.
         let target = std::fs::read_link(from)?;
         let target = match target.strip_prefix(moved.0) {
             Ok(inside) => moved.1.join(inside),
@@ -2146,6 +2151,28 @@ pub fn runtime_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lien relatif : recréé tel quel (cible inchangée), qu'il reste dans l'arbre ou en sorte.
+    #[cfg(unix)]
+    #[test]
+    fn relative_links_are_recreated_as_they_are() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-rel-{}", uuid::Uuid::new_v4()));
+        let (from, to) = (tmp.join("a/deps"), tmp.join("b/deps"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::write(from.join("sub/cible"), "x").unwrap();
+        std::os::unix::fs::symlink("sub/cible", from.join("interne")).unwrap();
+        std::os::unix::fs::symlink("../../../hors/projet", from.join("sub/sortie")).unwrap();
+        let how = |_: &Path, _: bool| Take::Link;
+        let moved = (tmp.join("a"), tmp.join("b"));
+        copy_tree(&from, &to, (&moved.0, &moved.1), &how).unwrap();
+        assert_eq!(std::fs::read_link(to.join("interne")).unwrap(), Path::new("sub/cible"));
+        assert_eq!(
+            std::fs::read_link(to.join("sub/sortie")).unwrap(),
+            Path::new("../../../hors/projet")
+        );
+        assert_eq!(std::fs::read_to_string(to.join("interne")).unwrap(), "x");
+        crate::test_util::remove_dir(tmp);
+    }
 
     #[test]
     fn copy_tree_links_copies_skips_and_redirects() {

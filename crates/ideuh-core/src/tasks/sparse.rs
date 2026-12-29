@@ -109,6 +109,35 @@ pub(crate) fn include(worktree: &Path, sub: &Path, config: &[String], paths: &[S
     Ok(absent)
 }
 
+/// Dossiers exclus du checkout partiel d'un worktree et encore absents du disque, chemins depuis
+/// la racine du dépôt, lus dans les motifs `!` de `git sparse-checkout list` (sans rien modifier).
+/// Vide hors checkout partiel. Sert aux sessions manuelles, qui ne reçoivent pas la note du nœud.
+pub(crate) fn excluded_dirs(worktree: &Path) -> Vec<String> {
+    if !is_sparse(worktree) {
+        return Vec::new();
+    }
+    let Ok(patterns) = git(worktree, &["sparse-checkout", "list"], LOCAL_TIMEOUT) else {
+        return Vec::new();
+    };
+    patterns
+        .lines()
+        .filter_map(|l| l.strip_prefix('!'))
+        .filter_map(|p| p.strip_prefix('/')?.strip_suffix('/'))
+        .map(unescape)
+        .filter(|d| !d.is_empty() && !worktree.join(d).exists())
+        .collect()
+}
+
+/// Inverse de [`pattern`] pour les caractères échappés.
+fn unescape(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+    }
+    out
+}
+
 /// Le worktree est-il en checkout partiel ? Demandé à `git` : le réglage est propre au worktree.
 pub(crate) fn is_sparse(worktree: &Path) -> bool {
     git(worktree, &["config", "--bool", "core.sparseCheckout"], LOCAL_TIMEOUT).is_ok_and(|v| v.trim() == "true")
@@ -221,6 +250,20 @@ mod tests {
             assert!(of(paths).is_empty(), "{paths:?}");
         }
         assert_eq!(pattern(Path::new("jeu"), "a[1]"), "/jeu/a\\[1]/");
+    }
+
+    /// Session manuelle : elle sait quels dossiers manquent, et plus dès qu'ils sont repris.
+    #[test]
+    fn a_manual_session_is_told_which_dirs_are_absent() {
+        let root = project();
+        let wt = task(&root, "Manuelle", &["main.txt"]);
+        assert_eq!(excluded_dirs(&wt), ["docs/captures"]);
+        git(&wt, &["sparse-checkout", "add", "/docs/captures/"], LOCAL_TIMEOUT).unwrap();
+        assert!(wt.join("docs/captures/a.png").is_file());
+        assert!(excluded_dirs(&wt).is_empty());
+        // Un worktree complet, ou le dépôt lui-même, n'a rien d'absent à signaler.
+        assert!(excluded_dirs(&root).is_empty());
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
