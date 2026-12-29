@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::platform::{Canonicalize, Slash};
-use crate::tasks::storage::SHARED_TARGET;
+use crate::tasks::storage::{SHARED_TARGET, TARGET_BASES};
 use crate::tasks::{CONVERSATIONS_DIR, LEGACY_CONVERSATIONS_DIR, LEGACY_WORKTREES_DIR, STATE_DIR};
 
 mod recover;
@@ -250,6 +250,7 @@ fn part_of(parent: &Path, name: &str, is_dir: bool, context: Part) -> Part {
             "worktrees" if is_dir => Part::Worktrees,
             "reports" | "logs" if is_dir => Part::Reports,
             "media" if is_dir => Part::Media,
+            TARGET_BASES if is_dir => Part::Targets,
             "conversations" if is_dir => Part::Conversations,
             _ if !is_dir && name.starts_with("ideuh.db") => Part::Database,
             _ => Part::Other,

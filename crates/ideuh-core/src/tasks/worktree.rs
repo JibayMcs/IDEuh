@@ -13,8 +13,6 @@ use crate::error::{Error, Result, blocking};
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
 use crate::platform::Slash;
-#[cfg(unix)]
-use crate::process::Run;
 
 // ---------------------------------------------------------------------------
 // Création
@@ -183,43 +181,19 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     })
 }
 
-/// Dépendances partagées quand c'est sûr : `node_modules` du projet repris (liens physiques,
-/// sans copie de données) tant que le fichier de verrou est identique ; sinon l'agent devra
-/// installer. Le cache de compilation Rust est partagé via sccache s'il est installé.
+/// Dépendances reprises dès la création du worktree quand c'est immédiat : `node_modules` et
+/// `vendor` du projet, par liens physiques, tant que le verrou est identique. Le reste
+/// (installation, base Rust, `setup`) attend `ensure_prepared`.
 pub(crate) fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> Vec<String> {
-    let mut notes = Vec::new();
     // Le projet peut être un sous-dossier du dépôt : même chemin relatif dans le worktree.
     let target = worktree.join(sub);
-    let modules = root.join("node_modules");
-    if modules.is_dir() {
-        let lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"]
-            .into_iter()
-            .find(|l| root.join(l).is_file());
-        let same = lock.is_some_and(|l| std::fs::read(root.join(l)).ok() == std::fs::read(target.join(l)).ok());
-        if same {
-            #[cfg(unix)]
-            let shared = {
-                let mut cmd = std::process::Command::new("cp");
-                cmd.args(["-al", &modules.to_string_lossy(), &target.to_string_lossy()]);
-                Run::new("cp", std::time::Duration::from_secs(300)).exec(cmd)
-            };
-            #[cfg(windows)]
-            let shared = crate::platform::copy_tree(&modules, &target.join("node_modules"), true)
-                .map_err(crate::error::Error::from);
-            match shared {
-                Ok(_) => notes.push("node_modules partagé (liens physiques)".into()),
-                Err(e) => notes.push(format!("node_modules non partagé : {e}")),
-            }
-        } else {
-            notes.push("node_modules à installer dans la tâche (fichier de verrou absent ou différent)".into());
+    let mut state = super::deps::State::load(worktree);
+    let mut notes = Vec::new();
+    for (dir, explicit) in super::deps::wanted(root, &[]) {
+        match super::deps::sync(root, &target, (&dir, explicit), &mut state, None) {
+            Ok(note) => notes.extend(note),
+            Err(e) => notes.push(format!("{dir} non partagé : {e}")),
         }
-    }
-    if root.join("Cargo.toml").is_file() || root.join("src-tauri/Cargo.toml").is_file() {
-        notes.push(if find_in_path("sccache").is_some() {
-            "Rust : cache de compilation partagé (sccache)".into()
-        } else {
-            "Rust : compilation complète dans la tâche (installer sccache pour partager le cache)".into()
-        });
     }
     notes
 }

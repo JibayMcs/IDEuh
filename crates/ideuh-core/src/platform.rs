@@ -1989,25 +1989,107 @@ pub fn shell_line_args(shell: &str, line: &str) -> Vec<String> {
     }
 }
 
-/// Sous Windows, pas de `cp` : copie récursive (`cp -a`), ou en liens physiques (`cp -al`).
-#[cfg(windows)]
-pub fn copy_tree(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
+/// Sort d'une entrée dans [`copy_tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    /// Lien physique (aucune donnée dupliquée) ; vraie copie si le système le refuse. Pour un
+    /// dossier : parcouru.
+    Link,
+    /// Vraie copie, date de modification comprise. Pour un dossier : parcouru.
+    Copy,
+    /// Laissée de côté, avec son contenu.
+    Skip,
+}
+
+/// Reprend `from` dans `to`, entrée par entrée, selon `how(chemin relatif, est un dossier)`. Même
+/// logique partout, sans `cp` : liens physiques d'ext4 comme de NTFS (même volume, sans droits
+/// d'administrateur), et vraie copie quand ils sont impossibles (autre volume, FAT, 1023 liens
+/// atteints sous NTFS). Renvoie le nombre de liens ainsi remplacés par des copies.
+///
+/// Un lien symbolique est recréé, jamais suivi ; absolu et menant dans `moved.0`, il est redirigé
+/// vers `moved.1` (sinon un worktree chargerait le code du projet principal).
+pub fn copy_tree(
+    from: &Path,
+    to: &Path,
+    moved: (&Path, &Path),
+    how: &dyn Fn(&Path, bool) -> Take,
+) -> std::io::Result<usize> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    copy_entry(from, to, Path::new(""), moved, how)
+}
+
+fn copy_entry(
+    from: &Path,
+    to: &Path,
+    rel: &Path,
+    moved: (&Path, &Path),
+    how: &dyn Fn(&Path, bool) -> Take,
+) -> std::io::Result<usize> {
     let meta = std::fs::symlink_metadata(from)?;
+    let take = how(rel, meta.is_dir());
+    if take == Take::Skip {
+        return Ok(0);
+    }
+    if meta.is_symlink() {
+        let target = std::fs::read_link(from)?;
+        let target = match target.strip_prefix(moved.0) {
+            Ok(inside) => moved.1.join(inside),
+            Err(_) => target,
+        };
+        symlink(&target, to, from)?;
+        return Ok(0);
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(to)?;
+        let mut replaced = 0;
         for e in std::fs::read_dir(from)? {
-            let e = e?;
-            copy_tree(&e.path(), &to.join(e.file_name()), link)?;
+            let name = e?.file_name();
+            replaced += copy_entry(&from.join(&name), &to.join(&name), &rel.join(&name), moved, how)?;
         }
-    } else {
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        if !(link && std::fs::hard_link(from, to).is_ok()) {
-            std::fs::copy(from, to)?;
-        }
+        // Droits en dernier : un dossier en lecture seule doit d'abord recevoir son contenu.
+        #[cfg(unix)]
+        std::fs::set_permissions(to, meta.permissions())?;
+        return Ok(replaced);
     }
-    Ok(())
+    // Socket, tube nommé… : rien à reprendre, et une copie resterait bloquée.
+    if !meta.is_file() {
+        return Ok(0);
+    }
+    if take == Take::Link && std::fs::hard_link(from, to).is_ok() {
+        return Ok(0);
+    }
+    std::fs::copy(from, to)?;
+    // Windows garde déjà la date en copiant ; un descripteur en lecture suffit sous Unix.
+    #[cfg(unix)]
+    std::fs::File::open(to)?.set_modified(meta.modified()?)?;
+    Ok(usize::from(take == Take::Link))
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path, _source: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Les liens symboliques de Windows demandent le mode développeur ou des droits : à défaut, une
+/// jonction pour un dossier (celles de pnpm), une copie pour un fichier.
+#[cfg(windows)]
+fn symlink(target: &Path, link: &Path, source: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    if !source.is_dir() {
+        return symlink_file(target, link).or_else(|_| std::fs::copy(source, link).map(|_| ()));
+    }
+    symlink_dir(target, link).or_else(|e| {
+        let absolute = link.parent().unwrap_or(link).join(target);
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "mklink", "/J"]).arg(link).arg(absolute);
+        no_window(&mut cmd);
+        match cmd.output() {
+            Ok(out) if out.status.success() => Ok(()),
+            _ => Err(e),
+        }
+    })
 }
 
 /// Chemin en texte, tel que l'interface et Claude Code l'attendent : sous Windows avec des `/`
@@ -2064,6 +2146,44 @@ pub fn runtime_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_tree_links_copies_skips_and_redirects() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-copie-{}", uuid::Uuid::new_v4()));
+        let (from, to) = (tmp.join("a/deps"), tmp.join("b/deps"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::create_dir_all(from.join("cache")).unwrap();
+        for f in ["lien", "copie", "sub/lien", "cache/x"] {
+            std::fs::write(from.join(f), f).unwrap();
+        }
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(from.join("copie"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(from.join("sub"), from.join("absolu")).unwrap();
+        let how = |rel: &Path, _: bool| match rel.to_str() {
+            Some("copie") => Take::Copy,
+            Some("cache") => Take::Skip,
+            _ => Take::Link,
+        };
+        let moved = (tmp.join("a"), tmp.join("b"));
+        assert_eq!(copy_tree(&from, &to, (&moved.0, &moved.1), &how).unwrap(), 0);
+        assert!(!to.join("cache").exists());
+        assert_eq!(std::fs::metadata(to.join("copie")).unwrap().modified().unwrap(), old);
+        // Écriture en place : visible à travers un lien physique, jamais à travers une copie.
+        for f in ["copie", "sub/lien"] {
+            std::fs::write(to.join(f), "change").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(from.join("copie")).unwrap(), "copie");
+        assert_eq!(std::fs::read_to_string(from.join("sub/lien")).unwrap(), "change");
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(to.join("absolu")).unwrap(), to.join("sub"));
+        crate::test_util::remove_dir(tmp);
+    }
 
     #[test]
     fn memory_scope_has_the_limit_and_no_swap() {

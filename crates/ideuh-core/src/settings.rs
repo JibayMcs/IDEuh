@@ -327,6 +327,9 @@ pub struct Tasks {
     /// Projets Cargo : compilations des agents et des vérifications sans informations de débogage
     /// ni compilation incrémentale (worktrees bien plus petits, artefacts communs aux deux).
     pub slim_rust_profile: bool,
+    /// Projets Cargo : `target/` d'un nouveau worktree amorcé, par liens physiques, avec les
+    /// dépendances externes déjà compilées d'une base du projet (`.ideuh/target-base/`).
+    pub rust_target_base: bool,
     /// `CARGO_BUILD_JOBS` des agents et des vérifications ; 0 = automatique (la moitié des
     /// cœurs, au plus 8).
     pub cargo_build_jobs: u32,
@@ -378,6 +381,7 @@ impl Default for Tasks {
             disk_budget_gb: 0,
             codex_binary: String::new(),
             slim_rust_profile: true,
+            rust_target_base: true,
             cargo_build_jobs: 0,
             rust_builds: 2,
             memory_max: String::new(),
@@ -1031,6 +1035,10 @@ disk_budget_gb = {disk_budget_gb}
 # (CARGO_INCREMENTAL, CARGO_PROFILE_DEV_DEBUG et CARGO_PROFILE_TEST_DEBUG à 0).
 # cargo_build_jobs : CARGO_BUILD_JOBS, 0 = la moitié des cœurs, au plus 8.
 slim_rust_profile = {slim_rust_profile}
+# Projets Cargo : les dépendances externes sont compilées une fois dans .ideuh/target-base/, puis
+# reprises par liens physiques dans le target/ de chaque nouveau worktree (sans effet avec
+# shared_build_dir). Refait quand Cargo.lock, rustc ou le profil changent ; false = supprimé.
+rust_target_base = {rust_target_base}
 cargo_build_jobs = {cargo_build_jobs}
 # Vérifications Rust qui compilent en même temps, toutes instances et tous projets confondus
 # (0 = sans limite)
@@ -1164,6 +1172,7 @@ claude_enabled = {plugins_claude}
         disk_budget_gb = s.tasks.disk_budget_gb,
         codex_binary = q(&s.tasks.codex_binary),
         slim_rust_profile = s.tasks.slim_rust_profile,
+        rust_target_base = s.tasks.rust_target_base,
         cargo_build_jobs = s.tasks.cargo_build_jobs,
         rust_builds = s.tasks.rust_builds,
         memory_max = q(&s.tasks.memory_max),
@@ -1615,7 +1624,7 @@ mod tests {
         let s = parse("[tasks]\nshared_build_dir = true\nmemory_max = \"8G\"\n").unwrap();
         assert!(s.tasks.shared_build_dir);
         assert_eq!(s.tasks.memory_max, "8G");
-        assert!(s.tasks.slim_rust_profile && !s.tasks.memory_swap);
+        assert!(s.tasks.slim_rust_profile && s.tasks.rust_target_base && !s.tasks.memory_swap);
         assert_eq!((s.tasks.cargo_build_jobs, s.tasks.rust_builds), (0, 2));
         assert_eq!(parse(&render(&s)).unwrap(), s);
         // Dossier commun : jamais par défaut, et le fichier dit le risque.

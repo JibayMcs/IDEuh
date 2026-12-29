@@ -11,8 +11,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::platform::Slash;
+use crate::platform::{Slash, Take};
 use crate::process::Run;
+
+use super::deps::State;
+use super::{cargo_base, deps};
 
 pub const WORKTREE_FILE: &str = "worktree.toml";
 /// Marque d'un worktree préparé, dans son dossier Git (hors de la copie de travail).
@@ -72,8 +75,9 @@ pub struct WorktreeConfig {
     /// Fichiers ou dossiers copiés du projet principal (`.env`…).
     #[serde(default)]
     pub copy: Vec<String>,
-    /// Dossiers repris en liens physiques (`vendor`…) : une vraie copie sans dupliquer les
+    /// Dossiers repris en liens physiques (`public/build`…) : une vraie copie sans dupliquer les
     /// données ; un lien symbolique ne suffit pas (l'autoload de Composer suit `__DIR__`).
+    /// `node_modules` et `vendor` le sont d'office, tant que leur verrou est identique (deps.rs).
     #[serde(default)]
     pub hardlink: Vec<String>,
     /// Variables d'environnement des agents, gates et de `setup` (`DB_DATABASE = "app_{slug}"`).
@@ -136,7 +140,8 @@ pub fn save(root: &Path, config: &WorktreeConfig) -> Result<PathBuf> {
 const HEADER: &str = "# Préparation des worktrees des tâches d'IDEuh (et du run d'intégration), à leur création.
 # setup    : commande lancée par sh -c dans le worktree (composer install, npm ci…)
 # copy     : fichiers ou dossiers copiés du projet principal (.env…)
-# hardlink : dossiers repris en liens physiques (vendor, public/build…)
+# hardlink : dossiers repris en liens physiques (public/build…) ; node_modules et vendor le sont
+#            d'office, tant que leur fichier de verrouillage est celui du projet
 # env      : variables d'environnement des agents, des gates et de setup
 # Variables : {worktree}, {slug}, {task_id}, {root} (aussi IDEUH_WORKTREE, IDEUH_SLUG…).
 # Exemple d'isolation : [worktree.env] DB_DATABASE = \"app_wt_{slug}\"";
@@ -154,34 +159,10 @@ pub fn worktree_env(root: &Path, cfg: &crate::settings::Tasks, vars: &WorktreeVa
     env
 }
 
-#[cfg(unix)]
-fn hardlink_copy(from: &Path, to: &Path) -> Result<()> {
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut cmd = std::process::Command::new("cp");
-    cmd.args(["-al", &from.to_string_lossy(), &to.to_string_lossy()]);
-    Run::new("cp", Duration::from_secs(600)).exec(cmd).map(|_| ())
-}
-
-#[cfg(unix)]
-fn copy_all(from: &Path, to: &Path) -> Result<()> {
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut cmd = std::process::Command::new("cp");
-    cmd.args(["-a", &from.to_string_lossy(), &to.to_string_lossy()]);
-    Run::new("cp", Duration::from_secs(600)).exec(cmd).map(|_| ())
-}
-
-#[cfg(windows)]
-fn hardlink_copy(from: &Path, to: &Path) -> Result<()> {
-    Ok(crate::platform::copy_tree(from, to, true)?)
-}
-
-#[cfg(windows)]
-fn copy_all(from: &Path, to: &Path) -> Result<()> {
-    Ok(crate::platform::copy_tree(from, to, false)?)
+fn copy_all(root: &Path, target: &Path, rel: &str) -> Result<()> {
+    let (from, to) = (root.join(rel), target.join(rel));
+    crate::platform::copy_tree(&from, &to, (root, target), &|_, _| Take::Copy)?;
+    Ok(())
 }
 
 /// Oublie qu'un worktree a été préparé (ses dépendances viennent d'être supprimées).
@@ -191,7 +172,9 @@ pub(crate) fn forget_prepared(git_root: &Path) {
     }
 }
 
-/// Prépare un worktree une fois (copies, liens physiques, `setup`) ; renvoie ce qui a été fait.
+/// Prépare un worktree : une fois pour les copies et `setup`, et à chaque appel pour ce qui peut
+/// périmer (`node_modules`, `vendor`, comparés au verrou qu'une fusion a pu changer, et `target/`
+/// supprimé entre-temps) ; renvoie ce qui a été fait.
 /// `git_root` : racine du worktree (son dossier Git garde la marque) ; `target` : le dossier du
 /// projet dans le worktree.
 pub fn ensure_prepared(
@@ -201,67 +184,122 @@ pub fn ensure_prepared(
     vars: &WorktreeVars,
     cfg: &crate::settings::Tasks,
 ) -> Result<Vec<String>> {
-    let marker = git2::Repository::open(git_root).ok().map(|r| r.path().join(PREPARED));
-    if marker.as_ref().is_some_and(|m| m.exists()) {
-        return Ok(vec![]);
+    prepare(root, git_root, target, vars, cfg, true)
+}
+
+/// Comme [`ensure_prepared`], pour une session que l'utilisateur attend : la base Rust, si elle
+/// manque, se compile en arrière-plan.
+pub fn ensure_prepared_for_session(
+    root: &Path,
+    git_root: &Path,
+    target: &Path,
+    vars: &WorktreeVars,
+    cfg: &crate::settings::Tasks,
+) -> Result<Vec<String>> {
+    prepare(root, git_root, target, vars, cfg, false)
+}
+
+fn prepare(
+    root: &Path,
+    git_root: &Path,
+    target: &Path,
+    vars: &WorktreeVars,
+    cfg: &crate::settings::Tasks,
+    wait: bool,
+) -> Result<Vec<String>> {
+    let git_dir = git2::Repository::open(git_root).ok().map(|r| r.path().to_path_buf());
+    // Une préparation à la fois par worktree (session ouverte pendant une vérification).
+    let _alone = match &git_dir {
+        Some(dir) => {
+            let lock = super::open_lock(&dir.join("ideuh-prepare.lock"))?;
+            lock.lock()?;
+            Some(lock)
+        }
+        None => None,
+    };
+    let marker = git_dir.map(|d| d.join(PREPARED));
+    let first = !marker.as_ref().is_some_and(|m| m.exists());
+    let config = load(root)?.unwrap_or_default();
+    let mut state = State::load(git_root);
+    let mut notes = Vec::new();
+    if first {
+        for p in config.copy.iter().filter(|p| relative_ok(p)) {
+            if root.join(p).exists() && !target.join(p).exists() {
+                copy_all(root, target, p).map_err(|e| Error::msg(format!("copie de {p} : {e}")))?;
+                notes.push(format!("{p} copié"));
+            }
+        }
     }
-    let notes = prepare(root, target, vars, cfg)?;
-    if let Some(m) = marker {
+    let env = worktree_env(root, cfg, vars);
+    let install = deps::Install {
+        env: &env,
+        // `setup` ne tourne qu'à la création : ensuite, c'est à nous d'installer.
+        setup: if first { &config.setup } else { "" },
+    };
+    let links = deps::wanted(root, &config.hardlink);
+    for (p, explicit) in links.iter().filter(|(p, _)| relative_ok(p)) {
+        match deps::sync(root, target, (p, *explicit), &mut state, Some(&install)) {
+            Ok(note) => notes.extend(note),
+            // Verrou incohérent, outil absent, réseau coupé… : les vérifications le diront à
+            // l'agent, qui peut y remédier ; nouvel essai à la prochaine préparation.
+            Err(e) => {
+                eprintln!("[ideuh] dépendances de {} : {e}", target.display());
+                notes.push(format!("{p} non installé : {e}"));
+            }
+        }
+    }
+    notes.extend(cargo_base::seed(
+        &cargo_base::Worktree {
+            root,
+            git_root,
+            cwd: target,
+            vars,
+            cfg,
+        },
+        &mut state,
+        wait,
+    ));
+    if first {
+        notes.extend(run_setup(&config, target, vars, &env)?);
+        for (p, _) in &links {
+            deps::adopt(root, target, p, &mut state)?;
+        }
+    }
+    if first && let Some(m) = marker {
         let _ = std::fs::write(m, chrono::Utc::now().to_rfc3339());
     }
     Ok(notes)
 }
 
-fn prepare(root: &Path, target: &Path, vars: &WorktreeVars, cfg: &crate::settings::Tasks) -> Result<Vec<String>> {
-    let mut notes = Vec::new();
-    let config = load(root)?;
-    let auto = config.is_none();
-    let config = config.unwrap_or_default();
-    for p in config.copy.iter().filter(|p| relative_ok(p)) {
-        let (from, to) = (root.join(p), target.join(p));
-        if from.exists() && !to.exists() {
-            copy_all(&from, &to).map_err(|e| Error::msg(format!("copie de {p} : {e}")))?;
-            notes.push(format!("{p} copié"));
-        }
-    }
-    let mut links: Vec<String> = config.hardlink.clone();
-    // Sans configuration : `vendor` de Composer repris tant que le verrou est identique.
-    if auto
-        && root.join("vendor").is_dir()
-        && std::fs::read(root.join("composer.lock"))
-            .is_ok_and(|l| std::fs::read(target.join("composer.lock")).ok() == Some(l))
-    {
-        links.push("vendor".into());
-    }
-    for p in links.iter().filter(|p| relative_ok(p)) {
-        let (from, to) = (root.join(p), target.join(p));
-        if from.exists() && !to.exists() {
-            hardlink_copy(&from, &to).map_err(|e| Error::msg(format!("liens physiques de {p} : {e}")))?;
-            notes.push(format!("{p} repris (liens physiques)"));
-        }
-    }
+/// Lance la commande `setup` du projet dans le worktree.
+fn run_setup(
+    config: &WorktreeConfig,
+    target: &Path,
+    vars: &WorktreeVars,
+    env: &[(String, String)],
+) -> Result<Option<String>> {
     let setup = vars.expand(config.setup.trim());
-    if !setup.is_empty() {
-        let mut cmd = crate::platform::sh();
-        cmd.args(["-c", &format!("exec 2>&1\n{setup}")]).current_dir(target);
-        crate::process::child_env(&mut cmd);
-        for (k, v) in worktree_env(root, cfg, vars) {
-            cmd.env(k, v);
-        }
-        let out = Run::new("setup", Duration::from_secs(config.timeout.max(1)))
-            .finish(cmd)
-            .map_err(|e| Error::msg(format!("préparation du worktree (setup) : {e}")))?;
-        if !out.success {
-            let tail: Vec<&str> = out.stdout.trim_end().lines().rev().take(20).collect();
-            return Err(Error::msg(format!(
-                "préparation du worktree en échec : `{setup}` (code {}) :\n{}",
-                out.code.map_or("?".into(), |c| c.to_string()),
-                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-            )));
-        }
-        notes.push(format!("setup : {setup}"));
+    if setup.is_empty() {
+        return Ok(None);
     }
-    Ok(notes)
+    let mut cmd = crate::platform::sh();
+    cmd.args(["-c", &format!("exec 2>&1\n{setup}")]).current_dir(target);
+    crate::process::child_env(&mut cmd);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = Run::new("setup", Duration::from_secs(config.timeout.max(1)))
+        .finish(cmd)
+        .map_err(|e| Error::msg(format!("préparation du worktree (setup) : {e}")))?;
+    if !out.success {
+        let tail: Vec<&str> = out.stdout.trim_end().lines().rev().take(20).collect();
+        return Err(Error::msg(format!(
+            "préparation du worktree en échec : `{setup}` (code {}) :\n{}",
+            out.code.map_or("?".into(), |c| c.to_string()),
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        )));
+    }
+    Ok(Some(format!("setup : {setup}")))
 }
 
 #[cfg(test)]
@@ -296,7 +334,7 @@ mod tests {
         save(&root, &config).unwrap();
         assert_eq!(load(&root).unwrap(), Some(config));
         let vars = WorktreeVars::new(&wt, "t1", "id", &root);
-        let notes = prepare(&root, &wt, &vars, &Default::default()).unwrap();
+        let notes = ensure_prepared(&root, &wt, &wt, &vars, &Default::default()).unwrap();
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "APP=1");
         assert_eq!(std::fs::read_to_string(wt.join("setup.txt")).unwrap().trim(), "t1");

@@ -89,7 +89,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         read_only: &read_only,
     })?;
     let vars = task_vars(root, &row, &task);
-    super::ensure_prepared(
+    super::setup::ensure_prepared_for_session(
         &super::repo_dir(root, &row.repo),
         Path::new(&task.worktree),
         Path::new(&task.cwd),
