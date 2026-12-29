@@ -12,6 +12,37 @@
     "sort_weight": "Poids",
     "warning": "Nettoyage indisponible : {reason}"
   },
+  "conversations": {
+    "activity": {
+      "done": "{name} a terminé",
+      "ready": "{name} attend une demande",
+      "starting": "Ouverture de la session",
+      "waiting": "{name} attend votre réponse",
+      "working": "{name} travaille",
+      "closed": "Session fermée : cliquer pour la reprendre"
+    },
+    "delete": "Supprimer la conversation",
+    "delete_accept": "Mettre à la corbeille",
+    "delete_message": "Les fichiers de ces sessions (messages, sous-agents, résultats d'outils) iront à la corbeille du système. Elles ne pourront plus être reprises, sauf à les restaurer depuis la corbeille.",
+    "delete_open": "Fermez d'abord le terminal de cette conversation",
+    "delete_selected": "Supprimer ({count})",
+    "delete_title_one": "Supprimer la conversation ?",
+    "delete_title_other": "Supprimer {count} conversations ?",
+    "deleted_one": "Conversation mise à la corbeille.",
+    "deleted_other": "{count} conversations mises à la corbeille.",
+    "hide": "Masquer (les fichiers sont conservés)",
+    "loading": "Lecture des conversations",
+    "new_default": "Nouvelle conversation {name}",
+    "new_other": "Choisir l'assistant",
+    "no_session": "Aucune session ouverte",
+    "refused": "« {title} » : {reason}",
+    "rename": "Renommer (vide : titre automatique)",
+    "resume": "Reprendre",
+    "select": "Sélectionner des conversations",
+    "show": "Aller au terminal",
+    "usage": "Quota {name}",
+    "usage_unavailable": "Quota {name} indisponible : {error}"
+  },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
     "unavailable": "Protection contre une autre instance indisponible : {reason}"

@@ -1,5 +1,6 @@
 //! Sessions interactives de Codex CLI (conversations du panneau, tâches) : lues dans ses
-//! journaux (`~/.codex/sessions/AAAA/MM/JJ/rollout-…-<id>.jsonl`), sans y écrire.
+//! journaux (`~/.codex/sessions/AAAA/MM/JJ/rollout-…-<id>.jsonl`), sans y écrire, sauf pour
+//! mettre une session à la corbeille à la demande de l'utilisateur.
 //!
 //! Codex choisit lui-même l'identifiant d'une session : une conversation d'IDEuh est rattachée
 //! à la première session ouverte dans son dossier après son lancement. Codex n'a pas de hooks
@@ -82,9 +83,12 @@ fn parse_header(line: &str, path: &Path) -> Option<Session> {
 
 /// Journaux de session, des plus récents aux plus anciens (`days` : jours parcourus au plus).
 fn journals(days: usize) -> Vec<PathBuf> {
-    let Some(root) = codex_home().map(|h| h.join("sessions")) else {
-        return vec![];
-    };
+    codex_home().map(|home| journals_of(&home, days)).unwrap_or_default()
+}
+
+/// [`journals`] pour ce dossier de données de Codex.
+fn journals_of(home: &Path, days: usize) -> Vec<PathBuf> {
+    let root = home.join("sessions");
     let sorted = |dir: &Path| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
             .map(|rd| rd.flatten().map(|e| e.path()).collect())
@@ -127,6 +131,17 @@ pub fn journal_of(id: &str) -> Option<PathBuf> {
     journals(120)
         .into_iter()
         .find(|p| p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(id)))
+}
+
+/// Met à la corbeille le journal de la session `id`, reconnu à son en-tête et non à son nom.
+pub(crate) fn delete_from(home: &Path, id: &str, trash: &crate::assistants::Trash) -> crate::error::Result<()> {
+    for path in journals_of(home, usize::MAX) {
+        if header(&path).is_some_and(|s| s.id == id) {
+            trash(&path)?;
+            HEADERS.lock().unwrap().remove(&path);
+        }
+    }
+    Ok(())
 }
 
 /// Message de l'utilisateur ajouté par Codex lui-même (consignes AGENTS.md, contexte).
@@ -411,6 +426,33 @@ mod tests {
         .unwrap();
         assert_eq!(working(&path), Some(false));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deletes_only_the_journal_of_the_session() {
+        let home = std::env::temp_dir().join(format!("ideuh-codex-home-{}", uuid::Uuid::new_v4()));
+        let day = home.join("sessions/2026/12/21");
+        std::fs::create_dir_all(&day).unwrap();
+        let write = |id: &str| {
+            let path = day.join(format!("rollout-2026-12-21T10-00-00-{id}.jsonl"));
+            let header = format!(r#"{{"type":"session_meta","payload":{{"id":"{id}","cwd":"/p","source":"cli"}}}}"#);
+            std::fs::write(&path, header + "\n").unwrap();
+            path
+        };
+        // Le second nom finit comme le premier : seul l'en-tête les distingue.
+        let (target, _other) = (write("abc"), write("1-abc"));
+        let removed = std::cell::RefCell::new(Vec::new());
+        let trash = |path: &Path| {
+            removed.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        };
+        for id in ["", "bc", "inconnue"] {
+            delete_from(&home, id, &trash).unwrap();
+        }
+        assert!(removed.borrow().is_empty());
+        delete_from(&home, "abc", &trash).unwrap();
+        assert_eq!(removed.take(), [target]);
+        crate::test_util::remove_dir(home);
     }
 
     #[test]

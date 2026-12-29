@@ -1,0 +1,422 @@
+//! Panneau des conversations d'un projet : la liste (état, jauge de contexte, poids), nouvelle
+//! conversation, reprise dans le volet terminal, renommage et suppression.
+//!
+//! Tout vient du cœur (`ideuh_core::conversations`, à travers le trait `Assistant`) : aucun
+//! assistant n'est distingué ici. Une session s'ouvre par [`crate::app::terminals`].
+
+mod actions;
+mod panel;
+mod row;
+#[cfg(test)]
+mod tests;
+mod usage;
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Escape, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::scroll::Scrollbar;
+use gpui_component::spinner::Spinner;
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use ideuh_core::assistants::{self, AssistantId};
+use ideuh_core::conversations::{self, Conversation, SessionStatus};
+use ideuh_core::core::{CoreEvent, ProjectEvent, executor};
+use ideuh_core::handoff::{self, Activity};
+use ideuh_core::hooks::HookEvent;
+
+use self::usage::Meters;
+use super::i18n::{t, t_with};
+use super::icons::IconName;
+use crate::app::{self, Workspace};
+
+pub struct ConversationsView {
+    workspace: Entity<Workspace>,
+    list: Vec<Conversation>,
+    /// La liste a été lue au moins une fois.
+    loaded: bool,
+    /// Dernière lecture en échec.
+    error: Option<SharedString>,
+    /// Lecture en cours ; `true` : à relancer à son arrivée.
+    reading: Option<bool>,
+    /// Sessions ouvertes dans un terminal d'IDEuh, tous projets confondus.
+    open: HashMap<String, Option<Activity>>,
+    /// État des sessions ouvertes, d'après leurs hooks.
+    statuses: HashMap<String, SessionStatus>,
+    /// Conversations en cours d'ouverture ou de suppression.
+    busy: HashSet<String>,
+    /// Sélection multiple, quand elle est active.
+    selection: Option<HashSet<String>>,
+    renaming: Option<String>,
+    input: Entity<InputState>,
+    meters: Entity<Meters>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    _subscriptions: [Subscription; 4],
+}
+
+impl ConversationsView {
+    pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let state = app::state(cx);
+        let subscriptions = [
+            cx.observe(&workspace, |this, _, cx| {
+                if !this.loaded && this.reading.is_none() {
+                    this.reload(cx);
+                }
+            }),
+            // Seulement les événements de ce projet : la portée est déjà respectée.
+            cx.subscribe(&workspace, |this, _, event: &CoreEvent, cx| {
+                let CoreEvent::Project { event, .. } = event else {
+                    return;
+                };
+                match event {
+                    ProjectEvent::ConversationsChanged => this.reload(cx),
+                    // Aussi annoncé quand un terminal s'ouvre ou se ferme.
+                    ProjectEvent::HandoffChanged(_) => this.refresh_open(cx),
+                    _ => {}
+                }
+            }),
+            // Les hooks ne disent pas de quel projet ils viennent.
+            cx.subscribe(&state, |this, _, event: &CoreEvent, cx| match event {
+                CoreEvent::ClaudeHook(hook) => this.hooked(hook, cx),
+                // Assistants déclarés, langue, fenêtre de contexte.
+                CoreEvent::SettingsChanged(_) => this.reload(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_rename(window, cx);
+                }
+            }),
+        ];
+        let meters = Meters::shared(cx);
+        let mut this = Self {
+            workspace,
+            list: Vec::new(),
+            loaded: false,
+            error: None,
+            reading: None,
+            open: HashMap::new(),
+            statuses: HashMap::new(),
+            busy: HashSet::new(),
+            selection: None,
+            renaming: None,
+            input,
+            meters,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        this.reload(cx);
+        this
+    }
+
+    /// Relit la liste. Une seule lecture à la fois : elle parcourt les transcripts, et la
+    /// surveillance parle à chaque message d'une session.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(again) = &mut self.reading {
+            *again = true;
+            return;
+        }
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
+        self.reading = Some(false);
+        let reading =
+            executor::spawn(async move { conversations::conversations(&core, &root).await });
+        cx.spawn(async move |this, cx| {
+            let result = match reading.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let again = this.reading.take() == Some(true);
+                this.loaded = true;
+                match result {
+                    Ok(list) => {
+                        this.list = list;
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(error.into()),
+                }
+                this.refresh_open(cx);
+                if again {
+                    this.reload(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Relit au cœur les sessions ouvertes.
+    fn refresh_open(&mut self, cx: &mut Context<Self>) {
+        self.open = handoff::open_sessions(self.workspace.read(cx).core());
+        let open = &self.open;
+        self.statuses.retain(|id, _| open.contains_key(id));
+        // Terminal ouvert : la ligne n'est plus occupée.
+        self.busy.retain(|id| !open.contains_key(id));
+        if let Some(selection) = &mut self.selection {
+            let list = &self.list;
+            selection.retain(|id| !open.contains_key(id) && list.iter().any(|c| c.id == *id));
+        }
+        cx.notify();
+    }
+
+    fn hooked(&mut self, hook: &HookEvent, cx: &mut Context<Self>) {
+        // Les agents des graphes passent aussi par ces hooks, sans terminal.
+        if !handoff::open_sessions(self.workspace.read(cx).core()).contains_key(&hook.session_id) {
+            return;
+        }
+        let previous = self.statuses.remove(&hook.session_id);
+        if let Some(status) = SessionStatus::after(previous, hook) {
+            self.statuses.insert(hook.session_id.clone(), status);
+        }
+        self.refresh_open(cx);
+    }
+
+    /// Conversations affichées : celles jamais utilisées sont masquées, sauf ouvertes.
+    fn visible(&self) -> Vec<&Conversation> {
+        let shown = |c: &&Conversation| {
+            !c.empty || self.open.contains_key(&c.id) || self.busy.contains(&c.id)
+        };
+        self.list.iter().filter(shown).collect()
+    }
+
+    /// Une conversation de ce projet est ouverte (ou s'ouvre).
+    fn has_session(&self) -> bool {
+        let live = |c: &Conversation| self.open.contains_key(&c.id) || self.busy.contains(&c.id);
+        self.list.iter().any(live)
+    }
+
+    fn toggle_selected(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.open.contains_key(id) || self.busy.contains(id) {
+            return;
+        }
+        let selection = self.selection.get_or_insert_default();
+        if !selection.remove(id) {
+            selection.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Identifiants sélectionnés, dans l'ordre de la liste.
+    fn selected(&self) -> Vec<String> {
+        let selected =
+            |c: &&Conversation| self.selection.as_ref().is_some_and(|s| s.contains(&c.id));
+        self.list
+            .iter()
+            .filter(selected)
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    // -----------------------------------------------------------------------
+    // Dessin
+    // -----------------------------------------------------------------------
+
+    fn toolbar(
+        &self,
+        engines: &[(AssistantId, String)],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let core = self.workspace.read(cx).core();
+        let favorite = core.settings.get().assistants.conversations;
+        let favorite = favorite.assistant().conversation_engine().assistant();
+        let view = cx.weak_entity();
+        let choices: Vec<_> = engines.to_vec();
+        let selected = self.selected();
+        let count = selected.len().to_string();
+        let selecting = self.selection.is_some();
+        h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .child(
+                Button::new("nouvelle-conversation")
+                    .small()
+                    .icon(IconName::Plus)
+                    .label(t("claude.newConversation"))
+                    .tooltip(t_with(
+                        "native.conversations.new_default",
+                        &[("name", favorite.name())],
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.create(None, window, cx))),
+            )
+            .child(
+                Button::new("choisir-assistant")
+                    .small()
+                    .ghost()
+                    .icon(IconName::ChevronDown)
+                    .tooltip(t("native.conversations.new_other"))
+                    .dropdown_menu(move |menu, _, _| {
+                        choices.iter().fold(menu, |menu, (id, name)| {
+                            let (view, id) = (view.clone(), *id);
+                            menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, window, cx| {
+                                    let _ = view
+                                        .update(cx, |this, cx| this.create(Some(id), window, cx));
+                                },
+                            ))
+                        })
+                    }),
+            )
+            .child(div().flex_1())
+            .when(selecting, |bar| {
+                bar.child(
+                    Button::new("supprimer-selection")
+                        .small()
+                        .danger()
+                        .icon(IconName::Trash)
+                        .label(t_with(
+                            "native.conversations.delete_selected",
+                            &[("count", &count)],
+                        ))
+                        .disabled(selected.is_empty())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_delete(selected.clone(), window, cx)
+                        })),
+                )
+            })
+            .child(
+                Button::new("selectionner")
+                    .small()
+                    .ghost()
+                    .icon(IconName::ListChecks)
+                    .selected(selecting)
+                    .tooltip(t("native.conversations.select"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selection = match this.selection {
+                            Some(_) => None,
+                            None => Some(HashSet::new()),
+                        };
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// Aucune session ouverte : un bouton par assistant, et la dernière conversation.
+    fn welcome(
+        &self,
+        engines: &[(AssistantId, String)],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let latest = self
+            .visible()
+            .first()
+            .map(|c| (c.id.clone(), c.title.clone()));
+        v_flex()
+            .items_center()
+            .gap_2()
+            .p_3()
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t("native.conversations.no_session")),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .children(engines.iter().map(|(id, name)| {
+                        let id = *id;
+                        Button::new(SharedString::from(format!("nouvelle-{id}")))
+                            .small()
+                            .primary()
+                            .label(t_with("claude.newWith", &[("name", name)]))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.create(Some(id), window, cx)
+                            }))
+                    })),
+            )
+            .children(latest.map(|(id, title)| {
+                Button::new("reprendre-derniere")
+                    .small()
+                    .max_w_full()
+                    .label(t_with("claude.empty.resume", &[("title", &title)]))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open(id.clone(), window, cx)),
+                    )
+            }))
+    }
+}
+
+impl Render for ConversationsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let registry = &self.workspace.read(cx).core().assistants;
+        let engines = assistants::for_conversations(registry);
+        let ready = self.project(cx).is_some();
+        let count = self.visible().len();
+        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let list = uniform_list(
+            "conversations",
+            count,
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                let visible = this.visible();
+                visible
+                    .get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|conversation| this.row(conversation, cx))
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        v_flex()
+            .id("panneau-conversations")
+            .track_focus(&self.focus)
+            // Échap dans la saisie d'un titre, que le champ laisse remonter.
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.renaming = None;
+                this.focus.focus(window, cx);
+                cx.notify();
+            }))
+            .size_full()
+            .text_sm()
+            .when(ready, |panel| {
+                panel
+                    .child(self.toolbar(&engines, cx))
+                    .when(self.loaded && !self.has_session(), |panel| {
+                        panel.child(self.welcome(&engines, cx))
+                    })
+            })
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| div().px_2().text_color(cx.theme().danger).child(error)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.scroll))
+                    .when(!self.loaded, |body| {
+                        body.child(
+                            h_flex()
+                                .absolute()
+                                .top_0()
+                                .gap_2()
+                                .p_2()
+                                .text_color(muted)
+                                .child(Spinner::new().small())
+                                .child(t("native.conversations.loading")),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(self.meters.clone()),
+            )
+    }
+}

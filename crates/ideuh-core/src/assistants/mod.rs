@@ -194,6 +194,14 @@ pub struct StoredSession {
     pub started: Option<DateTime<Utc>>,
 }
 
+/// Met un fichier ou un dossier à la corbeille.
+pub type Trash<'a> = dyn Fn(&Path) -> Result<()> + 'a;
+
+/// Identifiant de session utilisable dans un nom de fichier : ni vide, ni séparateur, ni `..`.
+fn valid_session(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Un assistant d'IA. Les méthodes sans implémentation par défaut suffisent à faire tourner les
 /// nœuds d'un graphe.
 pub trait Assistant: Send + Sync {
@@ -387,6 +395,17 @@ pub trait Assistant: Send + Sync {
         None
     }
 
+    /// Supprime une session et ses fichiers, et eux seuls, en les confiant à `trash` (la corbeille
+    /// du système). `id` : identifiant de l'outil, `None` si la conversation n'a jamais eu de
+    /// session. L'appelant a vérifié qu'elle n'est pas ouverte
+    /// ([`crate::conversations::delete`]). Par défaut : refus, rien n'est touché.
+    fn delete_session(&self, _root: &Path, _id: Option<&str>, _trash: &Trash) -> Result<()> {
+        Err(Error::msg(format!(
+            "{} : IDEuh ne sait pas supprimer les sessions de cet assistant",
+            self.name()
+        )))
+    }
+
     // -- Hooks et MCP -----------------------------------------------------------
 
     /// Installe les hooks qui annoncent l'activité d'une session : options à ajouter à sa
@@ -471,6 +490,16 @@ fn list_with(registry: &AssistantRegistry, settings: &Assistants) -> Vec<Assista
             problem: a.problem().map(String::from),
         })
         .chain(refused)
+        .collect()
+}
+
+/// Assistants proposés pour une nouvelle conversation, déclarés compris, avec leur nom. Sans ceux
+/// qui la confieraient à un autre (le modèle local, mené par Codex).
+pub fn for_conversations(registry: &AssistantRegistry) -> Vec<(AssistantId, String)> {
+    registry
+        .iter()
+        .filter(|a| a.interactive() && a.problem().is_none() && a.conversation_engine() == a.id())
+        .map(|a| (a.id(), a.name().to_string()))
         .collect()
 }
 

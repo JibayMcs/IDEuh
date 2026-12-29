@@ -6,6 +6,8 @@
 //! choisi d'après le paramètre numérique `count`, repli sur le français puis l'anglais, clé rendue
 //! telle quelle si elle manque, `{nom}` remplacé par le paramètre du même nom.
 
+pub mod dates;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;

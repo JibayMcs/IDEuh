@@ -241,6 +241,7 @@ mod tests {
             binary: "agent".into(),
             stream: stream.into(),
             command: vec!["{prompt}".into()],
+            interactive_command: vec!["{prompt}".into()],
             ..Default::default()
         };
         registry.declare(&[
@@ -269,6 +270,10 @@ mod tests {
             assert_eq!((r.id.as_str(), r.name.as_str()), (id, "Mon agent"));
             assert!(r.problem.contains(problem), "{r:?}");
         }
+        // Une conversation se propose aux déclarés valides, pas au modèle local, mené par Codex.
+        let offered = crate::assistants::for_conversations(registry);
+        let offered: Vec<_> = offered.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(offered, ["claude", "codex", "mon-agent"]);
         // La liste de l'interface les montre toutes avec leur erreur.
         let listed: Vec<_> = crate::assistants::list_with(registry, &Default::default())
             .into_iter()
