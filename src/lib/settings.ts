@@ -109,7 +109,14 @@ export interface Settings {
     loopThreshold: number;
   };
   /** Alertes de bureau : terminé, échec, action attendue ; seulement sans le focus. */
-  notifications: { desktop: boolean; onDone: boolean; onError: boolean; onAction: boolean; onlyUnfocused: boolean };
+  notifications: {
+    desktop: boolean;
+    onDone: boolean;
+    onError: boolean;
+    onAction: boolean;
+    onlyUnfocused: boolean;
+    sound: boolean;
+  };
   files: { watchExclude: string[] };
   /** Quand les serveurs de langage tournent ; arrêt après inactivité (0 = jamais). */
   analysis: { mode: AnalysisMode; idleStopMinutes: number; index: boolean; indexMaxFiles: number };
@@ -219,7 +226,7 @@ export const [settings, setSettingsStore] = createStore<Settings>({
     memorySwap: false,
     loopThreshold: 3,
   },
-  notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true },
+  notifications: { desktop: true, onDone: true, onError: true, onAction: true, onlyUnfocused: true, sound: false },
   files: { watchExclude: [] },
   analysis: { mode: "on-demand", idleStopMinutes: 15, index: true, indexMaxFiles: 20000 },
 });

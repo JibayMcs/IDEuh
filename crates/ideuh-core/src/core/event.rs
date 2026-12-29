@@ -7,13 +7,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::WorkspaceId;
+use super::question::{Ask, Question};
+use crate::handoff::{HandoffFailure, HandoffStatus};
 use crate::hooks::HookEvent;
 use crate::index::IndexStatus;
+use crate::integration::MergeStep;
 use crate::lease::Holder;
 use crate::project::FsChanged;
 use crate::resources::OrphanHold;
 use crate::settings::Settings;
 use crate::tabs::TabsInfo;
+use crate::tasks::TaskStep;
 
 /// Destinataire des événements : l'interface qui héberge le cœur. `send` ne bloque pas
 /// longtemps et s'appelle depuis n'importe quel fil.
@@ -86,6 +90,13 @@ pub enum CoreEvent {
 pub enum ProjectEvent {
     FsChanged(FsChanged),
     ConversationsChanged,
+    /// Ce qu'une session permet en matière de passation.
+    HandoffChanged(HandoffStatus),
+    /// Passation terminée : ouvrir la conversation de reprise, créée par le cœur.
+    HandoffResume {
+        session_id: String,
+    },
+    HandoffFailed(HandoffFailure),
     /// Détenteur du bail quand ce n'est pas cette instance.
     LeaseChanged(Option<Holder>),
     /// Raison pour laquelle le bail n'a pas pu être pris.
@@ -97,6 +108,8 @@ pub enum ProjectEvent {
         task_id: String,
         gate: Option<String>,
     },
+    /// Étape franchie par une tâche (vérification, réparation, relecture).
+    TasksStep(TaskStep),
     GraphChanged {
         graph_id: i64,
     },
@@ -113,8 +126,22 @@ pub enum ProjectEvent {
     GraphOpen {
         graph_id: i64,
     },
-    /// Question du MCP à l'utilisateur : `id`, `kind` (`run`, `merge`, `cleanup`) et les champs de ce genre.
-    McpAsk(Value),
+    /// L'utilisateur a rendu l'agent d'un nœud : le nœud reprend, sauf `error`.
+    GraphTakenBack {
+        graph_id: i64,
+        node_id: String,
+        error: Option<String>,
+    },
+    /// Étape de la fusion d'un run dans la branche de l'utilisateur.
+    RunMerge(MergeStep),
+    /// Question à l'utilisateur, à laquelle l'interface répond par `question::reply`.
+    McpAsk(Ask),
+    /// Question restée sans réponse : à refermer.
+    McpExpired {
+        id: u64,
+    },
+    /// Demande de Claude acceptée sans confirmation (bypass des permissions), à signaler.
+    McpAuto(Question),
     IndexStatus(IndexStatus),
 }
 
@@ -163,15 +190,23 @@ impl ProjectEvent {
         match self {
             Self::FsChanged(_) => "fs:changed",
             Self::ConversationsChanged => "conversations:changed",
+            Self::HandoffChanged(_) => "handoff:changed",
+            Self::HandoffResume { .. } => "handoff:resume",
+            Self::HandoffFailed(_) => "handoff:failed",
             Self::LeaseChanged(_) => "lease:changed",
             Self::LeaseWarning(_) => "lease:warning",
             Self::TasksQueue => "tasks:queue",
             Self::TasksGate { .. } => "tasks:gate",
+            Self::TasksStep(_) => "tasks:step",
             Self::GraphChanged { .. } => "graph:changed",
             Self::GraphMedia { .. } => "graph:media",
             Self::GraphActivity { .. } => "graph:activity",
             Self::GraphOpen { .. } => "graph:open",
+            Self::GraphTakenBack { .. } => "graph:takenBack",
+            Self::RunMerge(_) => "run:merge",
             Self::McpAsk(_) => "mcp:ask",
+            Self::McpExpired { .. } => "mcp:expired",
+            Self::McpAuto(_) => "mcp:auto",
             Self::IndexStatus(_) => "index:status",
         }
     }
@@ -180,9 +215,13 @@ impl ProjectEvent {
         match self {
             Self::FsChanged(change) => value(change),
             Self::ConversationsChanged | Self::TasksQueue => Value::Null,
+            Self::HandoffChanged(status) => value(status),
+            Self::HandoffResume { session_id } => json!({ "sessionId": session_id }),
+            Self::HandoffFailed(failure) => value(failure),
             Self::LeaseChanged(holder) => value(holder),
             Self::LeaseWarning(reason) => value(reason),
             Self::TasksGate { task_id, gate } => json!({ "taskId": task_id, "gate": gate }),
+            Self::TasksStep(step) => value(step),
             Self::GraphChanged { graph_id } | Self::GraphMedia { graph_id } | Self::GraphOpen { graph_id } => {
                 json!({ "graphId": graph_id })
             }
@@ -191,7 +230,15 @@ impl ProjectEvent {
                 node_id,
                 text,
             } => json!({ "graphId": graph_id, "nodeId": node_id, "text": text }),
-            Self::McpAsk(question) => question.clone(),
+            Self::GraphTakenBack {
+                graph_id,
+                node_id,
+                error,
+            } => json!({ "graphId": graph_id, "nodeId": node_id, "error": error }),
+            Self::RunMerge(step) => value(step),
+            Self::McpAsk(ask) => value(ask),
+            Self::McpExpired { id } => json!({ "id": id }),
+            Self::McpAuto(question) => value(question),
             Self::IndexStatus(status) => value(status),
         }
     }
@@ -205,12 +252,21 @@ fn value(payload: &impl Serialize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::Step;
 
     fn project(event: ProjectEvent) -> CoreEvent {
         CoreEvent::Project {
             root: "/p".into(),
             event,
         }
+    }
+
+    fn step(step: Step) -> CoreEvent {
+        project(ProjectEvent::TasksStep(TaskStep {
+            task_id: "t".into(),
+            title: "T".into(),
+            step,
+        }))
     }
 
     /// Noms et charges tels que `src/` les écoute (texte comparé : l'ordre des champs compte).
@@ -267,7 +323,41 @@ mod tests {
             git: true,
             tasks: false,
         };
+        let run = Question::Run {
+            graph_id: 3,
+            title: "G".into(),
+            nodes: 2,
+            parallelism: 2,
+            agent_model: "sonnet".into(),
+            autonomy: crate::tasks::Autonomy::Auto,
+            executor: crate::assistants::AssistantId::CLAUDE,
+        };
+        let handoff = HandoffStatus {
+            session_id: "s".into(),
+            blocker: Some(crate::handoff::Blocker::NotReady),
+            running: false,
+        };
+        let failure = HandoffFailure {
+            reason: crate::handoff::FailureReason::ResumeNotReady,
+            minutes: 15,
+            message: None,
+        };
         let cases = [
+            (
+                project(ProjectEvent::HandoffChanged(handoff)),
+                "handoff:changed",
+                r#"{"sessionId":"s","blocker":"notReady","running":false}"#,
+            ),
+            (
+                project(ProjectEvent::HandoffResume { session_id: "s".into() }),
+                "handoff:resume",
+                r#"{"sessionId":"s"}"#,
+            ),
+            (
+                project(ProjectEvent::HandoffFailed(failure)),
+                "handoff:failed",
+                r#"{"reason":"resumeNotReady","minutes":15,"message":null}"#,
+            ),
             (
                 CoreEvent::TabsChanged(tabs),
                 "tabs:changed",
@@ -324,6 +414,20 @@ mod tests {
                 r#"{"taskId":"t","gate":null}"#,
             ),
             (
+                step(Step::RepairSent {
+                    gates: vec!["tests".into()],
+                    attempt: 1,
+                    max: 3,
+                }),
+                "tasks:step",
+                r#"{"taskId":"t","title":"T","step":"repairSent","gates":["tests"],"attempt":1,"max":3}"#,
+            ),
+            (
+                step(Step::ReviewStarted),
+                "tasks:step",
+                r#"{"taskId":"t","title":"T","step":"reviewStarted"}"#,
+            ),
+            (
                 project(ProjectEvent::GraphChanged { graph_id: 3 }),
                 "graph:changed",
                 r#"{"graphId":3}"#,
@@ -348,9 +452,61 @@ mod tests {
                 r#"{"graphId":3,"nodeId":"n","text":"x"}"#,
             ),
             (
-                project(ProjectEvent::McpAsk(json!({ "kind": "run", "id": 1 }))),
+                project(ProjectEvent::GraphTakenBack {
+                    graph_id: 3,
+                    node_id: "n".into(),
+                    error: None,
+                }),
+                "graph:takenBack",
+                r#"{"graphId":3,"nodeId":"n","error":null}"#,
+            ),
+            (
+                project(ProjectEvent::RunMerge(MergeStep::Started {
+                    worktree: "/w".into(),
+                    tasks: vec!["t".into()],
+                })),
+                "run:merge",
+                r#"{"step":"started","worktree":"/w","tasks":["t"]}"#,
+            ),
+            (
+                project(ProjectEvent::RunMerge(MergeStep::Merged { message: "m".into() })),
+                "run:merge",
+                r#"{"step":"merged","message":"m"}"#,
+            ),
+            (
+                project(ProjectEvent::RunMerge(MergeStep::Declined)),
+                "run:merge",
+                r#"{"step":"declined"}"#,
+            ),
+            (
+                project(ProjectEvent::McpAsk(Ask {
+                    id: 1,
+                    question: run.clone(),
+                    timeout: 900,
+                })),
                 "mcp:ask",
-                r#"{"kind":"run","id":1}"#,
+                r#"{"id":1,"kind":"run","graphId":3,"title":"G","nodes":2,"parallelism":2,"agentModel":"sonnet","autonomy":"auto","executor":"claude","timeout":900}"#,
+            ),
+            (
+                project(ProjectEvent::McpAsk(Ask {
+                    id: 2,
+                    question: Question::LocalChanges {
+                        files: vec!["a.txt".into()],
+                    },
+                    timeout: 900,
+                })),
+                "mcp:ask",
+                r#"{"id":2,"kind":"localChanges","files":["a.txt"],"timeout":900}"#,
+            ),
+            (
+                project(ProjectEvent::McpExpired { id: 1 }),
+                "mcp:expired",
+                r#"{"id":1}"#,
+            ),
+            (
+                project(ProjectEvent::McpAuto(run)),
+                "mcp:auto",
+                r#"{"kind":"run","graphId":3,"title":"G","nodes":2,"parallelism":2,"agentModel":"sonnet","autonomy":"auto","executor":"claude"}"#,
             ),
             (
                 project(ProjectEvent::IndexStatus(index)),

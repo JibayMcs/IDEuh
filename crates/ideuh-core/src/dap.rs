@@ -1,6 +1,7 @@
 //! Débogueur : sessions DAP (Debug Adapter Protocol) avec les adaptateurs de la boîte à
-//! outils. Le backend ne fait que transporter les messages (encadrés par `Content-Length`,
-//! comme LSP) ; le protocole est mené par l'interface (src/lib/debug/).
+//! outils. Ce module transporte les messages (encadrés par `Content-Length`, comme LSP) ; le
+//! protocole est mené par l'interface Solid (src/lib/debug/) ou, pour l'interface native, par
+//! [`crate::dap_session`].
 //!
 //! - CodeLLDB (Rust, C, C++) : processus dialoguant sur stdin / stdout.
 //! - js-debug (JavaScript / TypeScript) : serveur TCP local ; chaque session enfant
@@ -374,7 +375,7 @@ fn dotnet_outputs(output: &str) -> Vec<DotnetOutput> {
         .collect()
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DotnetOutput {
     pub project: String,
     pub path: String,

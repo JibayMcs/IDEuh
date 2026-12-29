@@ -53,14 +53,16 @@ struct Launch {
 }
 
 struct Server {
-    stdin: ChildStdin,
+    /// Verrouillée pendant l'écriture, qui peut bloquer si le serveur ne lit plus : `pgid` reste
+    /// lisible à côté, pour l'arrêter quand même.
+    stdin: Mutex<ChildStdin>,
     pgid: i32,
 }
 
 #[derive(Default, Clone)]
 pub struct LspManager {
     next_id: Arc<AtomicU32>,
-    servers: Arc<Mutex<HashMap<u32, Arc<Mutex<Server>>>>>,
+    servers: Arc<Mutex<HashMap<u32, Arc<Server>>>>,
     owners: Arc<Mutex<HashMap<u32, WorkspaceId>>>,
 }
 
@@ -102,13 +104,13 @@ impl LspManager {
 
     fn kill_one(&self, id: u32) {
         if let Some(s) = self.servers.lock().unwrap().remove(&id) {
-            kill_group(s.lock().unwrap().pgid);
+            kill_group(s.pgid);
         }
     }
 
     pub fn kill_all(&self) {
         for (_, s) in self.servers.lock().unwrap().drain() {
-            kill_group(s.lock().unwrap().pgid);
+            kill_group(s.pgid);
         }
     }
 }
@@ -335,11 +337,11 @@ pub async fn start(
 
     let state = &core.lsp;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    state
-        .servers
-        .lock()
-        .unwrap()
-        .insert(id, Arc::new(Mutex::new(Server { stdin, pgid })));
+    let server = Server {
+        stdin: Mutex::new(stdin),
+        pgid,
+    };
+    state.servers.lock().unwrap().insert(id, Arc::new(server));
 
     let logs = on_event.clone();
     let shared = core.clone();
@@ -383,10 +385,10 @@ pub fn send(core: &Core, id: u32, message: &str) -> Result<()> {
         .cloned()
         .ok_or_else(|| Error::msg(format!("serveur de langage {id} arrêté")))?;
     trace(id, "->", message);
-    let mut s = server.lock().unwrap();
-    write!(s.stdin, "Content-Length: {}\r\n\r\n", message.len())?;
-    s.stdin.write_all(message.as_bytes())?;
-    s.stdin.flush()?;
+    let mut stdin = server.stdin.lock().unwrap();
+    write!(stdin, "Content-Length: {}\r\n\r\n", message.len())?;
+    stdin.write_all(message.as_bytes())?;
+    stdin.flush()?;
     Ok(())
 }
 

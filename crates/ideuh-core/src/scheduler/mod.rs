@@ -93,7 +93,12 @@ pub(crate) fn has_activity(root: &Path) -> bool {
 
 /// Graphes d'un projet qui tournent dans cette instance (titres).
 pub(crate) fn running_graphs(root: &Path) -> Vec<String> {
-    let ids: Vec<i64> = RUNNERS
+    running_graph_list(root).into_iter().map(|(_, title)| title).collect()
+}
+
+/// Graphes d'un projet qui tournent dans cette instance (identifiant et titre).
+pub(crate) fn running_graph_list(root: &Path) -> Vec<(i64, String)> {
+    let mut ids: Vec<i64> = RUNNERS
         .lock()
         .unwrap()
         .iter()
@@ -102,19 +107,38 @@ pub(crate) fn running_graphs(root: &Path) -> Vec<String> {
         })
         .map(|((_, id), _)| *id)
         .collect();
-    let Ok(db) = open_db(root) else { return vec![] };
-    ids.iter()
+    if ids.is_empty() {
+        return vec![];
+    }
+    ids.sort_unstable();
+    // Base illisible : le graphe tourne quand même, il est cité sous son numéro.
+    let db = open_db(root).ok();
+    ids.into_iter()
         .map(|id| {
-            db.query_row("SELECT title FROM graphs WHERE id = ?1", [id], |r| r.get(0))
-                .unwrap_or_else(|_| format!("graphe {id}"))
+            let title = db.as_ref().and_then(|db| {
+                db.query_row("SELECT title FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+                    .ok()
+            });
+            (id, title.unwrap_or_else(|| format!("graphe {id}")))
         })
         .collect()
 }
 
+/// Projets dont un graphe tourne dans cette instance, ouverts dans un onglet ou non.
+pub(crate) fn active_roots() -> Vec<PathBuf> {
+    RUNNERS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, run)| run.scheduling.load(Ordering::SeqCst) || !run.active.lock().unwrap().is_empty())
+        .map(|((root, _), _)| root.clone())
+        .collect()
+}
+
 /// Test : un graphe « tourne » dans ce projet tant que le garde vit.
-#[cfg(test)]
-pub(crate) fn test_running(root: &Path) -> impl Drop + use<> {
-    const ID: i64 = 987_654;
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_running(root: &Path) -> impl Drop + use<> {
+    const ID: i64 = TEST_GRAPH;
     runner(root, ID).scheduling.store(true, Ordering::SeqCst);
     struct Running(PathBuf);
     impl Drop for Running {
@@ -124,6 +148,10 @@ pub(crate) fn test_running(root: &Path) -> impl Drop + use<> {
     }
     Running(root.to_path_buf())
 }
+
+/// Numéro du graphe de [`test_running`].
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_GRAPH: i64 = 987_654;
 
 /// Libère l'exécution quand plus rien ne tourne.
 fn release(root: &Path, id: i64) {
@@ -1002,7 +1030,8 @@ const TAKEN_OVER: &str = "Vous avez pris la main sur la session de l'agent. Une 
 fermée, le nœud reprend : vérifications puis intégration du travail.";
 
 /// Prendre la main sur l'agent d'un nœud : son tour en cours est arrêté (le nœud attend
-/// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien.
+/// l'utilisateur) pour que sa session s'ouvre dans un terminal. Sans tour en cours : rien. La suite
+/// (attente de l'arrêt, reprise du nœud) est dans orchestrator/takeover.rs.
 pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
     let _lease = crate::lease::ensure(root)?;
     let Some(runner) = existing_runner(root, id) else {
@@ -1014,14 +1043,6 @@ pub(crate) fn take_over(root: &Path, id: i64, node: &str) -> Result<bool> {
     runner.taken.lock().unwrap().insert(node.to_string());
     crate::platform::stop_agent(pid);
     Ok(true)
-}
-
-pub async fn graph_node_takeover(core: &Core, root: &str, id: i64, node: String) -> Result<bool> {
-    let root = guard::check(core, root)?;
-    let target = root.clone();
-    let stopped = blocking(move || take_over(&root, id, &node)).await?;
-    crate::tabs::emit_project(core, &target, ProjectEvent::GraphChanged { graph_id: id });
-    Ok(stopped)
 }
 
 /// Fermeture d'IDEuh : les agents en cours sont arrêtés (leur travail reste dans les

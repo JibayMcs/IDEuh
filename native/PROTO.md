@@ -8,15 +8,19 @@ peut remplacer la version Tauri d'IDEuh. Le prototype est **éliminatoire** : un
 volets (éditeur, terminal avec Claude Code, graphe de 200 nœuds), puis des mesures comparées aux
 seuils ci-dessous. Ce n'est pas le début de l'application finale.
 
+Depuis J4, `native/` contient l'application (`ideuh-native`, voir `README.md`). Le prototype reste
+disponible, avec toutes ses options et ses bancs, sous son nom d'origine : le binaire
+`ideuh-native-proto`. Il n'utilise pas le cœur d'IDEuh.
+
 Aucun code des crates GPL de Zed (`editor`, `terminal_view`, etc.) n'est repris : IDEuh est MIT.
 
 ## Lancer
 
 ```sh
 cd native
-cargo run --release
+cargo run --release --bin ideuh-native-proto
 # Mesure de démarrage : imprime first_frame_ms=... puis quitte.
-cargo run --release -- --exit-after-first-frame
+cargo run --release --bin ideuh-native-proto -- --exit-after-first-frame
 ```
 
 La version de Rust est fixée par `rust-toolchain.toml` (1.101.0) : rustup l'installe au besoin.
@@ -28,8 +32,8 @@ sudo apt-get install build-essential pkg-config libxcb1-dev libx11-xcb-dev libxk
   libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
 ```
 
-La CI (job `native`) publie les exécutables Linux et Windows en artefacts
-`ideuh-native-proto-Linux` et `ideuh-native-proto-Windows`. Sous Linux, après téléchargement :
+La CI (job `native`) publie les exécutables Linux et Windows, avec ceux de l'application, dans les
+artefacts `ideuh-native-Linux` et `ideuh-native-Windows`. Sous Linux, après téléchargement :
 `chmod +x ideuh-native-proto`.
 
 ## Seuils de réussite
@@ -75,17 +79,17 @@ trancher.
 
 ## Organisation du code
 
-| Fichier           | Rôle                                               |
-| ----------------- | -------------------------------------------------- |
-| `src/main.rs`     | options de ligne de commande, application, fenêtre |
-| `src/shell.rs`    | onglets et volet affiché                           |
-| `src/editor.rs`   | volet Éditeur                                      |
-| `src/terminal.rs` | volet Terminal                                     |
-| `src/graph.rs`    | volet Graphe                                       |
+| Fichier                         | Rôle                                               |
+| ------------------------------- | -------------------------------------------------- |
+| `src/bin/ideuh-native-proto.rs` | options de ligne de commande, application, fenêtre |
+| `src/shell.rs`                  | onglets et volet affiché                           |
+| `src/editor.rs`                 | volet Éditeur                                      |
+| `src/terminal.rs`               | volet Terminal                                     |
+| `src/graph.rs`                  | volet Graphe                                       |
 
 Chaque volet expose `build(window, cx) -> shell::Pane` (sa vue et le `FocusHandle` à activer). Un
-volet se remplit dans son fichier, avec des sous-modules au besoin, sans toucher à `main.rs` ni à
-`shell.rs`. Les dépendances prévues sont déjà dans `Cargo.toml`.
+volet se remplit dans son fichier, avec des sous-modules au besoin, sans toucher à
+`ideuh-native-proto.rs` ni à `shell.rs`. Les dépendances prévues sont déjà dans `Cargo.toml`.
 
 ## Versions
 
@@ -94,7 +98,8 @@ crates.io et épinglées. Les montées de version se font ensemble.
 
 ## Licences
 
-Le détail par paquet est dans `THIRD_PARTY.md` (783 dépendances, généré depuis `Cargo.lock`).
+Le détail par paquet est dans `THIRD_PARTY.md` (879 dépendances depuis l'ajout du cœur, 783 à
+la fin de J1 ; généré depuis `Cargo.lock`).
 
 - Aucune dépendance n'impose une licence GPL, LGPL ou AGPL. Deux expressions à double licence
   offrent une option GPL ou LGPL ; le projet retient l'option permissive (`self_cell` : Apache-2.0 ;
@@ -294,8 +299,8 @@ n'est retirée pour la mesure, et certaines servent aussi à l'usage courant. Se
 
 | Option                               | Où                                     | Rôle                                                                         |
 | ------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------- |
-| `--exit-after-first-frame`           | `main.rs`                              | Mesure de démarrage : imprime `first_frame_ms=` puis quitte                  |
-| `--load-all-panes`                   | `shell.rs`, `main.rs`                  | Mesure des trois volets : affiche chaque volet une fois                      |
+| `--exit-after-first-frame`           | `ideuh-native-proto.rs`                | Mesure de démarrage : imprime `first_frame_ms=` puis quitte                  |
+| `--load-all-panes`                   | `shell.rs`, `ideuh-native-proto.rs`    | Mesure des trois volets : affiche chaque volet une fois                      |
 | `--open <chemin>`, `--open=<chemin>` | `editor/options.rs`                    | Ouvre un fichier dans le volet Éditeur (usage courant)                       |
 | `--bench-editor`                     | `editor/options.rs`, `editor/bench.rs` | Banc de frappe et de défilement sur un fichier de 10 000 lignes              |
 | `--term-cmd <commande>`              | `terminal.rs`                          | Lance une commande dans le terminal, par exemple Claude Code (usage courant) |

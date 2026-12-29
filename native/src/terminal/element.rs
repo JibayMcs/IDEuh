@@ -5,10 +5,8 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point as GridPoint};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::viewport_to_point;
 use alacritty_terminal::vte::ansi::CursorShape;
 use gpui::{
     App, BorderStyle, Bounds, CursorStyle, DispatchPhase, ElementInputHandler, Entity, Font,
@@ -19,8 +17,12 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 
+use super::colors::{self, Palette};
+use super::links::Link;
+use super::search::Search;
 use super::session::{GridSize, Session};
-use super::{TerminalView, colors, links};
+use super::view::TerminalView;
+use crate::fonts;
 
 /// Marge entre le bord du volet et la grille.
 const PADDING: f32 = 4.;
@@ -91,17 +93,18 @@ struct Snapshot {
     over_link: bool,
 }
 
-fn snapshot(session: &Session, hover: Option<Point<Pixels>>, geometry: Geometry) -> Snapshot {
+fn snapshot(
+    session: &Session,
+    link: Option<&Link>,
+    search: Option<&mut Search>,
+    palette: &Palette,
+) -> Snapshot {
     // Baissé avant de lire : une sortie arrivée ensuite redemandera une image.
     session.dirty.store(false, Ordering::Release);
     let emulator = session.emulator.lock();
     let term = &emulator.term;
     let display_offset = term.grid().display_offset();
-    let link = hover.and_then(|position| {
-        let (column, line, _) = geometry.cell_at(position);
-        let at = viewport_to_point(display_offset, GridPoint::new(line, Column(column)));
-        links::link_at(term, at)
-    });
+    let found = search.map_or_else(Vec::new, |search| search.visible(term));
 
     let content = term.renderable_content();
     let mut lines: Vec<Vec<SnapCell>> = (0..term.screen_lines())
@@ -119,13 +122,14 @@ fn snapshot(session: &Session, hover: Option<Point<Pixels>>, geometry: Geometry)
         let Some(row) = usize::try_from(line).ok().and_then(|l| lines.get_mut(l)) else {
             continue;
         };
-        let (fg, mut bg) = colors::cell_colors(cell.fg, cell.bg, cell.flags, content.colors);
+        let (fg, mut bg) =
+            colors::cell_colors(cell.fg, cell.bg, cell.flags, content.colors, palette);
         if content.selection.is_some_and(|s| s.contains(indexed.point)) {
-            bg = colors::SELECTION;
+            bg = palette.selection;
+        } else if found.iter().any(|found| found.contains(&indexed.point)) {
+            bg = palette.found;
         }
-        let hovered = link
-            .as_ref()
-            .is_some_and(|l| l.start <= indexed.point && indexed.point <= l.end);
+        let hovered = link.is_some_and(|l| l.start <= indexed.point && indexed.point <= l.end);
         row.push(SnapCell {
             column: indexed.point.column.0,
             c: if cell.flags.contains(Flags::HIDDEN) || cell.c == '\t' {
@@ -160,7 +164,7 @@ fn snapshot(session: &Session, hover: Option<Point<Pixels>>, geometry: Geometry)
                 .flags
                 .contains(Flags::WIDE_CHAR),
             color: content.colors[alacritty_terminal::vte::ansi::NamedColor::Cursor]
-                .map_or(colors::CURSOR, colors::pack),
+                .map_or(palette.cursor, colors::pack),
         });
 
     Snapshot {
@@ -210,6 +214,7 @@ fn shape(
 }
 
 struct Prepared {
+    palette: &'static Palette,
     started: Instant,
     geometry: Geometry,
     hitbox: Hitbox,
@@ -237,11 +242,21 @@ fn prepare(
     cx: &mut App,
 ) -> Prepared {
     let started = Instant::now();
+    let (style, light) = {
+        let view = view.read(cx);
+        (view.style.clone(), view.light(cx))
+    };
+    let palette = colors::palette(light);
+    let requested = style
+        .font_family
+        .unwrap_or_else(|| cx.theme().mono_font_family.clone());
+    // Famille absente : une autre police à chasse fixe, jamais le repli proportionnel de gpui.
+    let family = fonts::resolve(&requested, cx);
     let font = Font {
         features: FontFeatures::disable_ligatures(),
-        ..gpui::font(cx.theme().mono_font_family.clone())
+        ..gpui::font(family)
     };
-    let font_size = cx.theme().mono_font_size;
+    let font_size = style.font_size.map_or(cx.theme().mono_font_size, px);
     let text_system = window.text_system();
     let font_id = text_system.resolve_font(&font);
     let cell_width = text_system
@@ -272,15 +287,22 @@ fn prepare(
     let (snapshot, marked, focused) = view.update(cx, |view, cx| {
         view.geometry = geometry;
         view.ensure_session(grid_size, window, cx);
-        let snapshot = view.session.as_ref().map(|session| {
+        if let Some(session) = &view.session {
+            session.set_light(light);
             session.resize(grid_size);
-            snapshot(session, hover, geometry)
-        });
+        }
+        let link = hover.and_then(|position| view.link_under(position));
+        let search = view.search.as_mut();
+        let snapshot = view
+            .session
+            .as_ref()
+            .map(|session| snapshot(session, link.as_ref(), search, palette));
         (snapshot, view.marked.clone(), view.focus.is_focused(window))
     });
 
     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
     let mut prepared = Prepared {
+        palette,
         started,
         geometry,
         hitbox,
@@ -310,7 +332,7 @@ fn prepare(
                             .backgrounds
                             .push((geometry.cell(line, start, length), bg));
                     }
-                    if cell.bg != colors::BACKGROUND {
+                    if cell.bg != palette.background {
                         background = Some((cell.column, width, cell.bg));
                     }
                 }
@@ -377,7 +399,7 @@ fn prepare(
             .flatten()
             .map(|cell| {
                 let style = Style {
-                    fg: colors::BACKGROUND,
+                    fg: palette.background,
                     ..cell.style.clone()
                 };
                 shape(window, &font, font_size, cell.c.to_string(), &style, None)
@@ -392,7 +414,7 @@ fn prepare(
             .as_ref()
             .map_or((0, 0), |c| (c.line, c.column));
         let style = Style {
-            fg: colors::FOREGROUND,
+            fg: palette.foreground,
             bold: false,
             italic: false,
             underline: true,
@@ -427,7 +449,8 @@ fn paint(
     cx: &mut App,
 ) {
     let line_height = prepared.geometry.line_height;
-    window.paint_quad(fill(bounds, rgb(colors::BACKGROUND)));
+    let palette = prepared.palette;
+    window.paint_quad(fill(bounds, rgb(palette.background)));
     for (area, color) in prepared.backgrounds {
         window.paint_quad(fill(area, rgb(color)));
     }
@@ -461,11 +484,11 @@ fn paint(
     }
     if let Some((origin, text)) = prepared.preedit {
         let area = Bounds::new(origin, size(text.width, line_height));
-        window.paint_quad(fill(area, rgb(colors::BACKGROUND)));
+        window.paint_quad(fill(area, rgb(palette.background)));
         let _ = text.paint(origin, line_height, TextAlign::Left, None, window, cx);
     }
     if let Some(area) = prepared.scrollbar {
-        window.paint_quad(fill(area, rgb(0x6f737a)));
+        window.paint_quad(fill(area, rgb(palette.scrollbar)));
     }
 
     let focus = view.read(cx).focus.clone();

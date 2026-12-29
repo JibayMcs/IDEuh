@@ -4,9 +4,9 @@
 
 ```sh
 cd native
-cargo run --release -- --open src/main.rs
-cargo run --release -- --bench-editor                  # fichier de 10 000 lignes généré
-cargo run --release -- --bench-editor --open autre.rs  # sur un fichier choisi
+cargo run --release --bin ideuh-native-proto -- --open src/main.rs
+cargo run --release --bin ideuh-native-proto -- --bench-editor                  # fichier de 10 000 lignes généré
+cargo run --release --bin ideuh-native-proto -- --bench-editor --open autre.rs  # sur un fichier choisi
 ```
 
 La liste de gauche montre les fichiers du dossier courant (sans les sous-dossiers, lue au

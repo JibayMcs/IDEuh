@@ -106,12 +106,17 @@ impl Host for Recorder {
 
 /// Contexte complet dont les dossiers sont sous `base`, avec les réglages par défaut.
 pub(crate) fn core_in(base: &Path) -> (Core, Arc<Recorder>) {
+    core_with(base, Settings::default())
+}
+
+/// Comme [`core_in`], avec ces réglages.
+pub(crate) fn core_with(base: &Path, settings: Settings) -> (Core, Arc<Recorder>) {
     let recorder = Arc::new(Recorder::default());
     let core = Core::new(CoreParts {
         paths: AppPaths::under(base),
         host: recorder.clone(),
         events: recorder.clone(),
-        settings: SettingsState::new(Settings::default()),
+        settings: SettingsState::new(settings),
     });
     (core, recorder)
 }

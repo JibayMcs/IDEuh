@@ -1,0 +1,178 @@
+{
+  "wait": {
+    "resource": "en attente de la ressource {resource}",
+    "resources": "en attente des ressources {resource}",
+    "machine": "en attente de la machine entière (les autres vérifications doivent finir)",
+    "barrier": "en attente de la fin d’une vérification qui occupe toute la machine",
+    "queue": "en file d’attente, place occupée par {holders}",
+    "queueUnknown": "en file d’attente (une autre vérification tourne)"
+  },
+  "new": "Nouvelle tâche",
+  "empty": "Aucune tâche. Chaque tâche lance un Claude dans sa propre branche et son propre worktree : plusieurs peuvent travailler en même temps sans se gêner.",
+  "noRepo": "Les tâches parallèles demandent un dépôt Git.",
+  "form": {
+    "title": "Titre de la tâche",
+    "prompt": "Consigne pour Claude (premier message de la session)",
+    "base": "Base",
+    "baseHint": "Branche de départ de la tâche",
+    "baseCurrent": "{branch} (actuelle)",
+    "model": "Modèle",
+    "modelHint": "Modèle de la session (vide = celui par défaut de Claude)",
+    "modelDefault": "par défaut",
+    "create": "Créer et lancer",
+    "creating": "Création…"
+  },
+  "autonomy": {
+    "auto": "Auto + bac à sable",
+    "autoShort": "auto",
+    "autoHint": "Claude enchaîne seul, ses commandes tournent dans le bac à sable de Claude Code (écriture limitée au worktree).",
+    "edits": "Modifications seules",
+    "editsShort": "modifs",
+    "editsHint": "Les modifications de fichiers sont acceptées, chaque commande demande votre accord.",
+    "bypass": "Bypass",
+    "bypassShort": "bypass",
+    "bypassHint": "Aucune restriction (options du mode Bypass des préférences). À réserver aux projets de confiance."
+  },
+  "card": {
+    "filesTitle": "Fichiers modifiés par la tâche",
+    "noFiles": "Aucun fichier modifié",
+    "base": "Partie de {base}",
+    "gone": "worktree absent",
+    "merged": "fusionnée",
+    "commits_one": "{count} commit",
+    "commits_other": "{count} commits",
+    "uncommitted_one": "{count} fichier non commité",
+    "uncommitted_other": "{count} fichiers non commités",
+    "graph": "Pilotée par l'orchestrateur : nœud {node} ({state}). Clic : ouvrir le graphe."
+  },
+  "actions": {
+    "session": "Ouvrir la session Claude",
+    "terminal": "Terminal dans le worktree",
+    "merge": "Fusionner",
+    "remove": "Supprimer la tâche",
+    "copyBranch": "Copier le nom de la branche",
+    "copyPrompt": "Copier la consigne",
+    "verify": "Vérifier",
+    "retry": "Relancer une tentative",
+    "requestRepair": "Demander la correction à l'agent",
+    "review": "Relire",
+    "sendReview": "Transmettre la revue à l'agent",
+    "enqueue": "Mettre dans la file d'intégration",
+    "dequeue": "Retirer de la file",
+    "askIntegrate": "Demander à l'agent d'intégrer le run",
+    "mergeDirect": "Fusionner directement dans {branch}"
+  },
+  "merge": {
+    "title": "Fusionner la tâche",
+    "confirm": "Fusionner « {title} » ({branch}) dans {target} ?\n\nLe travail non commité de la tâche est d'abord commité sur sa branche.",
+    "confirmWorking": "Claude travaille encore sur « {title} ». Fusionner quand même {branch} dans {target} ?\n\nLe travail non commité de la tâche est d'abord commité sur sa branche.",
+    "done": "Tâche fusionnée : {summary}"
+  },
+  "remove": {
+    "title": "Supprimer la tâche",
+    "confirm": "Supprimer « {title} » ? Son worktree et la branche {branch} (déjà fusionnée ou vide) sont supprimés.",
+    "confirmUnmerged": "« {title} » contient du travail non fusionné ({commits} commit(s), {files} fichier(s) non commité(s)). Le supprimer définitivement ?"
+  },
+  "focus": {
+    "banner": "Tâche « {title} » ({branch}) : Git porte sur son worktree.",
+    "back": "Revenir au projet",
+    "follow": "Suivre la tâche"
+  },
+  "verify": {
+    "passed_one": "« {title} » vérifiée ({count} gate réussie).",
+    "passed_other": "« {title} » vérifiée ({count} gates réussies).",
+    "repairSent": "« {title} » : {gates} en échec, rapport transmis à l'agent (tentative {attempt}/{max}).",
+    "needsHuman": "« {title} » : vérifications toujours en échec après {max} tentatives, à vous de décider.",
+    "failed": "« {title} » : {gates} en échec.",
+    "runningTitle": "Vérification en cours (clic : détails)",
+    "waiting": "en attente",
+    "human": "à vous",
+    "needsHumanTitle": "Tentatives de réparation épuisées : relancez une tentative, corrigez vous-même ou abandonnez la tâche",
+    "ok": "vérifiée",
+    "detailsTitle": "Dernière vérification (clic : détails)",
+    "staleTitle": "Le travail a changé depuis cette vérification (clic : détails)",
+    "never": "Pas encore vérifiée.",
+    "code": "code {code}",
+    "noOutput": "(aucune sortie)",
+    "envError": "environnement",
+    "cause": {
+      "timeout": "délai dépassé",
+      "idle": "inactivité",
+      "cancelled": "annulée",
+      "crash": "plantage",
+      "cleanup_failed": "nettoyage non confirmé"
+    }
+  },
+  "gates": {
+    "title": "Vérifications (gates)",
+    "fromFile": "Gates de .ideuh/gates.toml",
+    "detected": "Gates détectées d'après le projet",
+    "none": "Aucune gate : rien ne sera vérifié",
+    "auto": "Lancées quand l'agent termine son tour ; en cas d'échec, le rapport lui est transmis ({max} tentatives au plus).",
+    "manual": "Lancées à la demande (vérification automatique désactivée dans les préférences).",
+    "edit": "Modifier .ideuh/gates.toml"
+  },
+  "review": {
+    "approved_one": "« {title} » relue : approuvée ({count} remarque mineure).",
+    "approved_other": "« {title} » relue : approuvée ({count} remarques mineures).",
+    "repairSent_one": "« {title} » : la relecture relève {count} point à corriger, rapport transmis à l'agent.",
+    "repairSent_other": "« {title} » : la relecture relève {count} points à corriger, rapport transmis à l'agent.",
+    "changes_one": "« {title} » : la relecture relève {count} point à corriger.",
+    "changes_other": "« {title} » : la relecture relève {count} points à corriger.",
+    "running": "relecture…",
+    "ok": "relue",
+    "points": "{count} à corriger",
+    "detailsTitle": "Dernière relecture (clic : détails)",
+    "staleTitle": "Le travail a changé depuis cette relecture (clic : détails)",
+    "never": "Pas encore relue.",
+    "by": "Relue par {model}",
+    "severity": {
+      "blocker": "bloquant",
+      "major": "majeur",
+      "minor": "mineur",
+      "external": "hors dépôt"
+    }
+  },
+  "run": {
+    "title": "File d'intégration",
+    "bar": "{branch} → {target}",
+    "counts": "{integrated} intégrée(s), {queued} en file, {problems} à reprendre",
+    "stop": "Arrêter",
+    "resume": "Reprendre",
+    "review": "Relire et fusionner",
+    "confirmWorking": "Claude travaille encore sur « {title} ». La mettre dans la file maintenant ? Son travail en cours sera commité tel quel.",
+    "localChanges_one": "Vous avez modifié localement un fichier que le run modifie aussi :\n\n{files}\n\nIDEuh peut mettre cette modification de côté (git stash), fusionner, puis la remettre en place. Si elle touche les mêmes lignes que le run, le fichier passera en conflit à résoudre dans Modifications.",
+    "localChanges_other": "Vous avez modifié localement {count} fichiers que le run modifie aussi :\n\n{files}\n\nIDEuh peut mettre ces modifications de côté (git stash), fusionner, puis les remettre en place. Si elles touchent les mêmes lignes que le run, les fichiers passeront en conflit à résoudre dans Modifications.",
+    "stashAndMerge": "Mettre de côté et fusionner",
+    "abandon": "Abandonner le run",
+    "abandonConfirm": "Abandonner {branch} ? La branche et son worktree sont supprimés ; les tâches restent intactes.",
+    "reviewTitle": "Run {number} : {branch} → {target}",
+    "integrated": "Intégrées ({count})",
+    "notIntegrated": "Pas intégrées ({count})",
+    "nothing": "Aucune tâche intégrée pour l'instant.",
+    "files": "Fichiers modifiés ({count})",
+    "noFiles": "Aucun fichier modifié.",
+    "gatesPassed_one": "{count} gate",
+    "gatesPassed_other": "{count} gates",
+    "cleanup": "Supprimer les tâches intégrées (worktree et branche)",
+    "switchFirst": "Basculez d'abord sur {target}",
+    "merge": "Fusionner dans {target}",
+    "status": {
+      "queued": "en file",
+      "merging": "fusion…",
+      "verifying": "vérification…",
+      "integrated": "intégrée",
+      "conflict": "conflit",
+      "failed": "échec",
+      "blocked": "relecture bloquante"
+    },
+    "markMerged": "Déjà fusionné",
+    "markMergedHint": "Le run a été fusionné dans {target} hors d’IDEuh (git, autre outil) : le clore comme fusionné, sans rien fusionner.",
+    "markMergedConfirm": "Clore le run {branch} comme déjà fusionné dans {target} ? Rien n’est fusionné ; sa branche et son worktree sont supprimés."
+  },
+  "graphBusy": "« {title} » est pilotée par l'orchestrateur, qui y travaille : sa session s'ouvrira une fois le nœud arrêté (suivi des modifications activé).",
+  "list": {
+    "title": "Tâches ({count})",
+    "waiting": "{count} à vous"
+  }
+}

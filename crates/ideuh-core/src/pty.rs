@@ -162,11 +162,21 @@ impl PtyManager {
         if std::env::var_os("IDEUH_TRACE_PTY").is_some() {
             eprintln!("[pty {id}] <- {data:?}");
         }
+        self.write_bytes(id, data.into_bytes())
+    }
+
+    /// Envoie des octets bruts : les anciens rapports de souris ne sont pas de l'UTF-8.
+    pub fn write_bytes(&self, id: u32, data: Vec<u8>) -> Result<()> {
         self.with_session(id, |s| {
-            s.input
-                .send(data.into_bytes())
-                .map_err(|_| Error::msg(format!("PTY {id} fermé")))
+            s.input.send(data).map_err(|_| Error::msg(format!("PTY {id} fermé")))
         })
+    }
+
+    /// Dossier courant du programme d'un terminal (un shell suit ses `cd`) ; `None` si le système
+    /// ne le dit pas (hors Linux).
+    pub fn cwd(&self, id: u32) -> Option<PathBuf> {
+        let pid = self.with_session(id, |s| Ok(s.pid)).ok()??;
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<()> {
@@ -314,6 +324,17 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         })),
     );
 
+    // Session d'agent (tâche ou conversation) : les rapports et les commandes de passation y sont
+    // tapés (tasks/auto.rs, handoff/live.rs).
+    let session = req.env.iter().find_map(|(k, session)| {
+        let task = k == crate::tasks::SESSION_VAR;
+        (task || k == crate::handoff::CONVERSATION_VAR).then(|| (core.clone(), session.clone(), task))
+    });
+    if let Some((core, session, task)) = &session {
+        core.auto.opened(session, id);
+        crate::handoff::opened(core, session, id, *task);
+    }
+
     // Un seul fil : lecture, puis fin du processus. `send` ne doit pas bloquer longtemps, sans
     // quoi la sortie du processus attend.
     let sessions = state.sessions.clone();
@@ -345,6 +366,10 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         }
         let code = child.wait().ok().map(|s| s.exit_code());
         sessions.lock().unwrap().remove(&id);
+        if let Some((core, session, _)) = session {
+            core.auto.closed(&session, id);
+            crate::handoff::closed(&core, &session, id);
+        }
         drop(watching);
         let oom = scope.as_ref().zip(pid).map_or(Oom::No, |(scope, pid)| {
             scope.watch(pid);

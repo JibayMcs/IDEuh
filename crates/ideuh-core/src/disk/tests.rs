@@ -123,6 +123,43 @@ fn hard_links_are_counted_once_and_ideuh_is_broken_down() {
 
 #[cfg(unix)]
 #[test]
+fn categories_split_the_whole_project() {
+    // Le disque compte des blocs alloués : des tailles multiples de 64 Kio.
+    const UNIT: usize = 64 * 1024;
+    let root = temp("categories");
+    let files = [
+        ("src/main.rs", 1),
+        ("target/CACHEDIR.TAG", 2),
+        ("web/node_modules/a/vendor/x", 3),
+        ("vendor/y", 4),
+        (".ideuh/worktrees/t/src/lib.rs", 5),
+        (".ideuh/worktrees/t/vendor/z", 6),
+        (".ideuh/reports/r", 7),
+    ];
+    for (path, units) in files {
+        write(&root.join(path), units * UNIT);
+    }
+
+    let report = compute(&root, SystemTime::now());
+    let units = |units: u64| units * UNIT as u64;
+    assert_eq!(
+        report.categories,
+        Categories {
+            project: units(1),
+            ideuh: units(7),
+            worktrees: units(5),
+            target: units(2),
+            // `vendor` à l'intérieur de `node_modules` compte avec lui.
+            node_modules: units(3),
+            vendor: units(4 + 6),
+        }
+    );
+    assert_eq!(report.total, units(28));
+    crate::test_util::remove_dir(root);
+}
+
+#[cfg(unix)]
+#[test]
 fn links_are_not_followed() {
     let root = temp("symlink");
     let outside = temp("dehors");

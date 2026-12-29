@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{
     Assistant, AssistantId, Capabilities, Chat, ConversationSession, HeadlessTurn, LogEntry, SessionCommand,
-    TaskSession, TurnEvent, TurnReader, claude, codex, first_line, some_model,
+    TaskSession, TurnEvent, TurnReader, claude, codex, first_line, some_model, valid_session,
 };
 use crate::claude_cli::Oneshot;
 use crate::core::Core;
@@ -72,11 +72,6 @@ pub(super) fn valid_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-}
-
-/// Identifiant de session utilisable dans un nom de fichier.
-fn valid_session(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Variables `{nom}` d'un argument (les accolades d'un JSON littéral n'en sont pas).

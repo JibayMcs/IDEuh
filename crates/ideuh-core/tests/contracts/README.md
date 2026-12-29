@@ -14,7 +14,7 @@ Les tests sont dans `crates/ideuh-core/src/contracts/mod.rs`, et non dans des fi
 | Schéma SQLite | `schema.sql` | Tables et index de `.ideuh/ideuh.db` après toutes les migrations (voir « Base SQLite »). |
 | Modes de lancement | aucun (assertions) | `--hook`, `--mcp` et `--install` en premier argument ne lancent jamais l'interface : les hooks et les configurations MCP déjà écrites en dépendent. |
 | Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `src-tauri/tests/hooks_contract.rs` (il lui faut le binaire), lancé par `cargo test -p ideuh --test hooks_contract`. |
-| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `crates/ideuh-core/src/updater.rs`. |
+| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `crates/ideuh-core/src/updater.rs` et `src-tauri/src/commands/updater.rs`. |
 
 Les descriptions des outils font partie du contrat : le modèle s'en sert pour les appeler. En
 revanche les `instructions` du serveur (réponse à `initialize`) ne sont pas figées.
@@ -106,6 +106,12 @@ Fichiers :
   les noms des fichiers publiés par plateforme (AppImage, installateur NSIS, signatures,
   `SHA256SUMS`), la forme de la réponse du serveur (exemple fictif), l'identifiant et la clé
   publique minisign, le mode d'installation Windows.
+- La configuration est fournie au cœur par l'application (`Shared::set_update_config`) : le cœur
+  ne lit pas `src-tauri`. Le test `contracts_mise_a_jour_configuration` de
+  `src-tauri/src/commands/updater.rs` vérifie que `tauri.conf.json` donne bien la configuration de
+  l'instantané (points d'accès, clé publique, mode d'installation) ;
+  `cargo test -p ideuh --lib contracts_mise_a_jour`. Après un changement voulu de l'un d'eux, les
+  reporter à la main dans `updater.json`.
 - Tests dans `crates/ideuh-core/src/updater.rs` :
   - `contracts_mise_a_jour_*` compare l'instantané et vérifie que le cœur accepte la clé et la
     réponse ; `cargo test --lib contracts_mise_a_jour` ;
@@ -154,6 +160,9 @@ localStorage telles quelles. Seules les clés `ideuh.*` sont copiées.
 - Le localStorage reste la source ; le fichier n'est qu'un miroir (`src/lib/localStoreMirror.ts`),
   réécrit en entier au démarrage, au plus 500 ms après une écriture, et à la fermeture de la
   fenêtre (au mieux : une fermeture par le système peut perdre la dernière demi-seconde).
+- L'application native y met à jour ce qu'elle gère, sans toucher au reste : `ideuh.breakpoints:*` et
+  le champ `terminals` de `ideuh.session:*`. La version Tauri ne relit pas ces changements et les
+  remplace à sa prochaine copie.
 - Écriture atomique par la commande `local_store_save` (`crates/ideuh-core/src/local_store.rs`).
 - Lecture typée : `local_store::read`, qui garde brutes les clés inconnues ou illisibles. Testée
   par `cargo test --lib local_store`.

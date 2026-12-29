@@ -1,0 +1,133 @@
+{
+  "home": {
+    "open_folder": "Open a folder",
+    "recent": "Recent projects",
+    "tab": "Home",
+    "clean": "Clean up",
+    "clean_size": "Clean up ({size})",
+    "measuring": "Measuring",
+    "no_recent": "No recent project.",
+    "refresh": "Measure again",
+    "sort_date": "Date",
+    "sort_weight": "Size",
+    "warning": "Cleanup unavailable: {reason}"
+  },
+  "conversations": {
+    "activity": {
+      "done": "{name} is done",
+      "ready": "{name} is waiting for a request",
+      "starting": "Opening the session",
+      "waiting": "{name} is waiting for your answer",
+      "working": "{name} is working",
+      "closed": "Session closed: click to resume it"
+    },
+    "delete": "Delete the conversation",
+    "delete_accept": "Move to trash",
+    "delete_message": "The files of these sessions (messages, subagents, tool results) will go to the system trash. They can no longer be resumed unless you restore them from the trash.",
+    "delete_open": "Close the terminal of this conversation first",
+    "delete_selected": "Delete ({count})",
+    "delete_title_one": "Delete the conversation?",
+    "delete_title_other": "Delete {count} conversations?",
+    "deleted_one": "Conversation moved to trash.",
+    "deleted_other": "{count} conversations moved to trash.",
+    "hide": "Hide (the files are kept)",
+    "loading": "Reading the conversations",
+    "new_default": "New {name} conversation",
+    "new_other": "Choose the assistant",
+    "no_session": "No open session",
+    "refused": "\"{title}\": {reason}",
+    "rename": "Rename (empty: automatic title)",
+    "resume": "Resume",
+    "select": "Select conversations",
+    "show": "Go to the terminal",
+    "usage": "{name} quota",
+    "usage_unavailable": "{name} quota unavailable: {error}",
+    "handoff_no_session": "Open a conversation to hand it off"
+  },
+  "lease": {
+    "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
+    "unavailable": "Protection against another instance unavailable: {reason}"
+  },
+  "tab": {
+    "close": "Close tab",
+    "close_busy": "Closing the tab stops what is still running in it",
+    "new": "New tab"
+  },
+  "workspace": {
+    "failed": "Could not open: {reason}",
+    "opening": "Opening the project"
+  },
+  "settings": {
+    "open": "Settings",
+    "close": "Close (Esc)",
+    "number": "Whole number between {min} and {max}",
+    "noFile": "No configuration folder: the settings cannot be saved."
+  },
+  "cleanup": {
+    "accept": "Delete",
+    "closed_run": "Worktree of a finished run",
+    "done": "{name}: {size} freed.",
+    "integrated_task": "Worktree of a merged task",
+    "nothing": "Nothing to clean up in {name}.",
+    "orphan": "Orphan worktree",
+    "partial": "{name}: {size} freed. Kept items:\n{kept}",
+    "stale_build": "Stale build folder",
+    "summary": "{count} item(s) will be permanently deleted, freeing {size}.",
+    "title": "Clean up {name}"
+  },
+  "close": {
+    "quit": "Quit IDEuh",
+    "back": "Back",
+    "confirm_force": "Force close",
+    "force": "Force...",
+    "force_app": "Running agents and checks will be interrupted; an integration or a merge cut off midway can leave the repository to repair.",
+    "force_tab": "The tab closes with its terminals and sessions. The project's graphs keep running in the background, without a tab.",
+    "force_title": "Force close?",
+    "go": "Go to tab",
+    "graph": "Graph “{name}”",
+    "integration": "Run integration",
+    "merge": "Run merge in progress",
+    "pause_app": "Pause, then quit",
+    "pause_tab": "Pause, then close",
+    "pausing": "Pausing: closing will follow as soon as nothing is running. Integration and merge run to completion.",
+    "terminal": "Stopped with the tab: {name}",
+    "title_app": "IDEuh stays open: work is in progress",
+    "title_tab": "The tab stays open: work is in progress",
+    "verification": "Check: {name}"
+  },
+  "disk": {
+    "ideuh": ".ideuh",
+    "node_modules": "node_modules",
+    "project": "Project",
+    "target": "target",
+    "vendor": "vendor",
+    "worktrees": "Worktrees"
+  },
+  "dock": {
+    "claude": "Claude",
+    "editor": "Editor",
+    "files": "Files",
+    "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "No file open",
+    "modified": "modified",
+    "position": "line {line}, column {column}",
+    "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
+    "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
+  },
+  "terminal": {
+    "newer": "Newer match (Shift+Enter)",
+    "older": "Older match (Enter)",
+    "search": "Search in terminal",
+    "searchPlaceholder": "Search in history"
+  },
+  "alerts": {
+    "quota_title": "IDEuh: {name} quota nearly reached",
+    "quota_body": "{limit}: {percent}% used."
+  },
+  "notifications": {
+    "sound": "Alert sound",
+    "sound_hint": "Plays the system sound with each desktop alert."
+  }
+}

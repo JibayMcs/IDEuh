@@ -5,8 +5,10 @@
 //! (barre de titre), puis IDEuh redémarre.
 //!
 //! La recherche, le téléchargement et la vérification de la signature sont ici, sans Tauri, avec
-//! les points d'accès et la clé publique de `tauri.conf.json` et le même comportement que le
-//! plugin de mise à jour. L'installation reste à l'adaptateur (`commands/updater.rs`).
+//! le même comportement que le plugin de mise à jour. La version installée, les points d'accès et
+//! la clé publique ([`UpdateConfig`]) sont fournis au cœur par l'interface qui l'héberge
+//! (`Shared::set_update_config`) ; sans eux, pas de mise à jour. L'installation reste à
+//! l'adaptateur.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,9 +30,6 @@ const ACCESS_KEY: Option<&str> = option_env!("IDEUH_UPDATE_KEY");
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const PERIOD: Duration = Duration::from_secs(6 * 3600);
 const USER_AGENT: &str = concat!("IDEuh/", env!("CARGO_PKG_VERSION"));
-/// Version installée, points d'accès et clé publique : la configuration de l'application.
-const CONFIG: &str = include_str!("../../../src-tauri/tauri.conf.json");
-
 /// En-tête qui porte la clé d'accès au serveur (contrat figé : `tests/contracts/updater.json`).
 const ACCESS_HEADER: &str = "Authorization";
 
@@ -41,6 +40,41 @@ fn access_header_value(key: &str) -> String {
 /// En-tête d'accès de ce build (nom, valeur), pour l'installation par le plugin.
 pub fn access_header() -> Option<(&'static str, String)> {
     ACCESS_KEY.map(|key| (ACCESS_HEADER, access_header_value(key)))
+}
+
+/// Ce que l'interface fournit au cœur pour les mises à jour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateConfig {
+    /// Version installée.
+    pub current_version: String,
+    /// Adresses interrogées dans l'ordre, avec les variables `{{target}}`, `{{arch}}` et
+    /// `{{current_version}}`.
+    pub endpoints: Vec<String>,
+    /// Fichier `.pub` minisign encodé en base64.
+    pub pubkey: String,
+    /// Refuser une signature qui ne porte pas de version.
+    pub require_signed_version: bool,
+}
+
+impl UpdateConfig {
+    /// Lit la configuration au format du plugin de mise à jour de Tauri (`plugins.updater`).
+    pub fn from_plugin(current_version: impl Into<String>, updater: &serde_json::Value) -> Result<Self> {
+        let invalid = invalid_config;
+        let endpoints = updater["endpoints"].as_array().ok_or_else(invalid)?;
+        Ok(Self {
+            current_version: current_version.into(),
+            endpoints: endpoints
+                .iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect(),
+            pubkey: updater["pubkey"].as_str().ok_or_else(invalid)?.to_string(),
+            require_signed_version: updater["requireSignedVersion"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+fn invalid_config() -> Error {
+    Error::msg("mises à jour : configuration invalide")
 }
 
 /// D'où viennent les mises à jour et comment les vérifier.
@@ -63,19 +97,16 @@ pub fn same_version(a: &str, b: &str) -> bool {
     matches!((version(a), version(b)), (Some(a), Some(b)) if a == b)
 }
 
-fn configured() -> Result<Source> {
-    let invalid = || Error::msg("mises à jour : configuration invalide");
-    let conf: serde_json::Value = serde_json::from_str(CONFIG).map_err(|_| invalid())?;
-    let updater = &conf["plugins"]["updater"];
-    let endpoints = updater["endpoints"].as_array().ok_or_else(invalid)?;
+fn configured(core: &Core) -> Result<Source> {
+    source(core.update_config().ok_or_else(invalid_config)?)
+}
+
+fn source(config: &UpdateConfig) -> Result<Source> {
     Ok(Source {
-        current: conf["version"].as_str().and_then(version).ok_or_else(invalid)?,
-        endpoints: endpoints
-            .iter()
-            .filter_map(|e| e.as_str().map(str::to_string))
-            .collect(),
-        pubkey: updater["pubkey"].as_str().ok_or_else(invalid)?.to_string(),
-        require_signed_version: updater["requireSignedVersion"].as_bool().unwrap_or(false),
+        current: version(&config.current_version).ok_or_else(invalid_config)?,
+        endpoints: config.endpoints.clone(),
+        pubkey: config.pubkey.clone(),
+        require_signed_version: config.require_signed_version,
         key: ACCESS_KEY.map(str::to_string),
     })
 }
@@ -270,8 +301,8 @@ async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateP
 }
 
 /// Télécharge une mise à jour ; ses octets ne sont rendus que si leur signature est valide.
-pub async fn download(release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
-    fetch(&configured()?, release, progress).await
+pub async fn download(core: &Core, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
+    fetch(&configured(core)?, release, progress).await
 }
 
 /// Mises à jour possibles : build de la CI (clé d'accès). Sous Linux, lancé depuis son AppImage
@@ -283,7 +314,7 @@ fn enabled() -> bool {
 
 /// Cherche une version plus récente, la garde et l'annonce.
 async fn check(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
-    let release = find(&configured()?)
+    let release = find(&configured(core)?)
         .await
         .map_err(|e| Error::msg(format!("mises à jour : {e}")))?;
     let info = release.as_ref().map(|r| r.info.clone());
@@ -296,7 +327,7 @@ async fn check(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
 
 /// Recherche au démarrage (après un délai, pour ne pas le ralentir) puis à intervalles.
 pub fn spawn_checks(core: Core, state: UpdateState) {
-    if !enabled() {
+    if !enabled() || core.update_config().is_none() {
         return;
     }
     std::thread::spawn(move || {
@@ -339,8 +370,11 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::{Value, json};
 
-    /// La CI de publication : les noms de fichiers qu'elle publie (la configuration lue par le
-    /// cœur et le plugin est `CONFIG`).
+    /// L'instantané : sa configuration est celle que `src-tauri` fournit au cœur, comme le vérifie
+    /// son test `contracts_mise_a_jour_configuration` (`src-tauri/src/commands/updater.rs`).
+    const INSTANTANE: &str = include_str!("../tests/contracts/updater.json");
+
+    /// La CI de publication : les noms de fichiers qu'elle publie.
     const RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
 
     /// Noms publiés par la CI (`{version}` est remplacé par la variable de la CI).
@@ -348,9 +382,14 @@ mod tests {
     const INSTALLEUR: &str = "IDEuh-{version}-x64-setup.exe";
     const SOMMES: &str = "SHA256SUMS";
 
+    /// La configuration figée, au format du plugin.
     fn updater_config() -> Value {
-        let conf: Value = serde_json::from_str(CONFIG).expect("tauri.conf.json");
-        conf["plugins"]["updater"].clone()
+        let figee: Value = serde_json::from_str(INSTANTANE).expect("updater.json");
+        json!({
+            "endpoints": figee["requete"]["points_d_acces"],
+            "pubkey": figee["cle_publique"]["base64"],
+            "windows": { "installMode": figee["installation_windows"] },
+        })
     }
 
     /// Variables `{{nom}}` d'un point d'accès, dans l'ordre où elles apparaissent.
@@ -422,6 +461,9 @@ mod tests {
     fn contracts_mise_a_jour_instantane() {
         let snap = snapshot();
         crate::contracts::check("updater.json", &snap);
+        let source = source(&UpdateConfig::from_plugin("0.4.37", &updater_config()).unwrap()).unwrap();
+        assert_eq!(source.endpoints.len(), 1);
+        assert!(!source.require_signed_version);
 
         // Le cœur doit accepter la clé publique et la réponse telles que figées.
         let cle = String::from_utf8(B64.decode(snap["cle_publique"]["base64"].as_str().unwrap()).unwrap()).unwrap();
@@ -616,9 +658,14 @@ mod tests {
     }
 
     #[test]
-    fn configuration_lisible() {
-        let source = configured().unwrap();
-        assert_eq!(source.current.to_string(), env!("CARGO_PKG_VERSION"));
-        assert_eq!(source.endpoints.len(), 1);
+    fn la_configuration_vient_de_l_interface() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-update-{}", uuid::Uuid::new_v4()));
+        let (core, _) = crate::core::testing::core_in(&tmp);
+        assert!(configured(&core).is_err(), "sans configuration, pas de mise à jour");
+        let config = UpdateConfig::from_plugin("v1.2.3", &updater_config()).unwrap();
+        core.set_update_config(config);
+        assert_eq!(configured(&core).unwrap().current, Version::new(1, 2, 3));
+        assert!(UpdateConfig::from_plugin("1.0.0", &json!({})).is_err());
+        crate::test_util::remove_dir(tmp);
     }
 }

@@ -1,0 +1,133 @@
+{
+  "home": {
+    "open_folder": "Ouvrir un dossier",
+    "recent": "Projets récents",
+    "tab": "Accueil",
+    "clean": "Nettoyer",
+    "clean_size": "Nettoyer ({size})",
+    "measuring": "Mesure en cours",
+    "no_recent": "Aucun projet récent.",
+    "refresh": "Mesurer à nouveau",
+    "sort_date": "Date",
+    "sort_weight": "Poids",
+    "warning": "Nettoyage indisponible : {reason}"
+  },
+  "conversations": {
+    "activity": {
+      "done": "{name} a terminé",
+      "ready": "{name} attend une demande",
+      "starting": "Ouverture de la session",
+      "waiting": "{name} attend votre réponse",
+      "working": "{name} travaille",
+      "closed": "Session fermée : cliquer pour la reprendre"
+    },
+    "delete": "Supprimer la conversation",
+    "delete_accept": "Mettre à la corbeille",
+    "delete_message": "Les fichiers de ces sessions (messages, sous-agents, résultats d'outils) iront à la corbeille du système. Elles ne pourront plus être reprises, sauf à les restaurer depuis la corbeille.",
+    "delete_open": "Fermez d'abord le terminal de cette conversation",
+    "delete_selected": "Supprimer ({count})",
+    "delete_title_one": "Supprimer la conversation ?",
+    "delete_title_other": "Supprimer {count} conversations ?",
+    "deleted_one": "Conversation mise à la corbeille.",
+    "deleted_other": "{count} conversations mises à la corbeille.",
+    "hide": "Masquer (les fichiers sont conservés)",
+    "loading": "Lecture des conversations",
+    "new_default": "Nouvelle conversation {name}",
+    "new_other": "Choisir l'assistant",
+    "no_session": "Aucune session ouverte",
+    "refused": "« {title} » : {reason}",
+    "rename": "Renommer (vide : titre automatique)",
+    "resume": "Reprendre",
+    "select": "Sélectionner des conversations",
+    "show": "Aller au terminal",
+    "usage": "Quota {name}",
+    "usage_unavailable": "Quota {name} indisponible : {error}",
+    "handoff_no_session": "Ouvrez une conversation pour faire la passation"
+  },
+  "lease": {
+    "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
+    "unavailable": "Protection contre une autre instance indisponible : {reason}"
+  },
+  "tab": {
+    "close": "Fermer l'onglet",
+    "close_busy": "Fermer l'onglet arrête ce qui y tourne encore",
+    "new": "Nouvel onglet"
+  },
+  "workspace": {
+    "failed": "Ouverture impossible : {reason}",
+    "opening": "Ouverture du projet"
+  },
+  "settings": {
+    "open": "Réglages",
+    "close": "Fermer (Échap)",
+    "number": "Nombre entier entre {min} et {max}",
+    "noFile": "Aucun dossier de configuration : les réglages ne peuvent pas être enregistrés."
+  },
+  "cleanup": {
+    "accept": "Supprimer",
+    "closed_run": "Worktree d'un run terminé",
+    "done": "{name} : {size} libérés.",
+    "integrated_task": "Worktree d'une tâche intégrée",
+    "nothing": "Rien à nettoyer dans {name}.",
+    "orphan": "Worktree orphelin",
+    "partial": "{name} : {size} libérés. Éléments gardés :\n{kept}",
+    "stale_build": "Dossier de build périmé",
+    "summary": "{count} élément(s) seront supprimés définitivement, soit {size}.",
+    "title": "Nettoyer {name}"
+  },
+  "close": {
+    "quit": "Quitter IDEuh",
+    "back": "Retour",
+    "confirm_force": "Forcer la fermeture",
+    "force": "Forcer...",
+    "force_app": "Les agents et les vérifications en cours seront interrompus ; une intégration ou une fusion coupée en plein travail peut laisser le dépôt à réparer.",
+    "force_tab": "L'onglet se ferme avec ses terminaux et ses sessions. Les graphes du projet continuent en arrière-plan, sans onglet.",
+    "force_title": "Forcer la fermeture ?",
+    "go": "Aller à l'onglet",
+    "graph": "Graphe « {name} »",
+    "integration": "Intégration du run",
+    "merge": "Fusion du run en cours",
+    "pause_app": "Mettre en pause puis quitter",
+    "pause_tab": "Mettre en pause puis fermer",
+    "pausing": "Mise en pause en cours : la fermeture suivra dès que plus rien ne tournera. L'intégration et la fusion vont jusqu'au bout.",
+    "terminal": "Arrêté avec l'onglet : {name}",
+    "title_app": "IDEuh reste ouvert : du travail est en cours",
+    "title_tab": "L'onglet reste ouvert : du travail est en cours",
+    "verification": "Vérification : {name}"
+  },
+  "disk": {
+    "ideuh": ".ideuh",
+    "node_modules": "node_modules",
+    "project": "Projet",
+    "target": "target",
+    "vendor": "vendor",
+    "worktrees": "Worktrees"
+  },
+  "dock": {
+    "claude": "Claude",
+    "editor": "Éditeur",
+    "files": "Fichiers",
+    "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "Aucun fichier ouvert",
+    "modified": "modifié",
+    "position": "ligne {line}, colonne {column}",
+    "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
+    "unsavedClose": "Modifications non enregistrées : Ctrl+S, ou Ctrl+W à nouveau pour les abandonner"
+  },
+  "terminal": {
+    "newer": "Occurrence plus récente (Maj+Entrée)",
+    "older": "Occurrence plus ancienne (Entrée)",
+    "search": "Rechercher dans le terminal",
+    "searchPlaceholder": "Rechercher dans l'historique"
+  },
+  "alerts": {
+    "quota_title": "IDEuh : quota {name} bientôt atteint",
+    "quota_body": "{limit} : {percent} % utilisés."
+  },
+  "notifications": {
+    "sound": "Son des alertes",
+    "sound_hint": "Joue le son du système avec chaque alerte de bureau."
+  }
+}

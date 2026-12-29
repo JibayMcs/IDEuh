@@ -67,17 +67,19 @@ jobs:
       - name: Tests (Rust)
         run: cargo test --workspace
 
-  # Prototype natif (gpui), projet Cargo indépendant : voir native/PROTO.md. Les exécutables sont
-  # publiés en artefact pour être essayés.
+  # Version native (gpui), projet Cargo indépendant branché sur crates/ideuh-core : voir
+  # native/README.md. Le job tourne à chaque push, sans filtre de chemins : un changement de
+  # crates/** ou de src-tauri/tauri.conf.json peut le casser autant qu'un changement de native/**.
+  # Les exécutables (application, et prototype avec ses bancs) sont publiés en artefact.
   native:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
-            binaire: ideuh-native-proto
+            ext: ""
           - os: windows-latest
-            binaire: ideuh-native-proto.exe
+            ext: .exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -94,9 +96,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+      # `--all` : le cœur, dépendance par chemin, est vérifié aussi.
       - name: Formatage
         working-directory: native
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Clippy
         working-directory: native
         run: cargo clippy --all-targets -- -D warnings
@@ -108,6 +111,8 @@ jobs:
         run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: ideuh-native-proto-${{ runner.os }}
-          path: native/target/release/${{ matrix.binaire }}
+          name: ideuh-native-${{ runner.os }}
+          path: |
+            native/target/release/ideuh-native${{ matrix.ext }}
+            native/target/release/ideuh-native-proto${{ matrix.ext }}
           if-no-files-found: error

@@ -295,10 +295,16 @@ fn file_uri(path: &Path) -> String {
     uri
 }
 
+/// Déplace un fichier ou un dossier dans la corbeille du système. Jamais de suppression définitive :
+/// sans corbeille, c'est une erreur.
+pub(crate) fn to_trash(path: &Path) -> Result<()> {
+    trash::delete(path).map_err(|e| Error::msg(format!("corbeille : {e}")))
+}
+
 /// Envoie à la corbeille (récupérable) plutôt que supprimer définitivement.
 pub async fn fs_trash(core: &Core, path: &str) -> Result<()> {
     let path = guard::check(core, path)?;
-    blocking(move || trash::delete(&path).map_err(|e| Error::msg(format!("corbeille : {e}")))).await
+    blocking(move || to_trash(&path)).await
 }
 
 /// Au-delà, la liste est tronquée (projets gigantesques) : la recherche reste utilisable.

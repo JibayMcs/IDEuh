@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Graph, GraphNode, Planned } from "./api";
 import { emit, mockBackend } from "../test/backend";
+import { answer } from "./dialogs";
+import { t } from "./i18n";
 import { setState, state } from "./store";
 import * as orch from "./orchestrator";
 
@@ -81,7 +83,7 @@ describe("onglets de graphe", () => {
     const backend = mockBackend({ graph_get: ({ id }) => planned(id as number, [node("t1")]) });
     orch.openGraph(7);
     orch.openGraph(7);
-    expect(state.tabs.map((t) => t.id)).toEqual(["graph:7"]);
+    expect(state.tabs.map((x) => x.id)).toEqual(["graph:7"]);
     expect(state.activeTab).toBe("graph:7");
     expect(orch.graphIdOf(orch.graphTabId(7))).toBe(7);
     await vi.waitFor(() => expect(orch.graphs[7]?.graph.nodes[0].id).toBe("t1"));
@@ -148,6 +150,38 @@ describe("exécution", () => {
     expect(backend.argsOf("graph_get")).toHaveLength(1);
     expect(orch.graphs[5].graph.nodes[0].state).toBe("running");
     expect(state.graphs.map((g) => g.id)).toEqual([5]);
+  });
+
+  it("prise en main : le cœur rend la session à ouvrir, puis annonce la reprise du nœud", async () => {
+    const backend = mockBackend({ graph_node_takeover: () => "s-1" });
+    setState({ claudeTabs: [], activeClaude: null, toast: null });
+    const taken = orch.takeOverAgent(6, "t1");
+    answer(true);
+    await taken;
+    expect(backend.argsOf("graph_node_takeover")).toEqual([{ root: "/p", id: 6, node: "t1" }]);
+    expect(state.activeClaude).toBe("s-1");
+    // Fermer la session ne relance rien d'ici : c'est le cœur qui le fait.
+    emit("claude:hook", { sessionId: "s-1", event: "SessionEnd" });
+    expect(backend.argsOf("graph_node_action")).toEqual([]);
+    emit("graph:takenBack", { graphId: 6, nodeId: "t1", error: null });
+    expect(state.toast).toBe(t("orchestrator.node.takenBack"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    emit("graph:takenBack", { graphId: 6, nodeId: "t1", error: "ce nœud est en cours d'exécution" });
+    expect(state.toast).toContain("en cours d'exécution");
+  });
+
+  it("prise en main refusée dans la boîte, ou impossible : aucune session ouverte", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const backend = mockBackend({ graph_node_takeover: () => Promise.reject("pas de session à reprendre") });
+    setState({ claudeTabs: [], activeClaude: null, toast: null });
+    for (const ok of [false, true]) {
+      const taken = orch.takeOverAgent(6, "t1");
+      answer(ok);
+      await taken;
+    }
+    expect(backend.argsOf("graph_node_takeover")).toHaveLength(1);
+    expect(state.toast).toContain("pas de session à reprendre");
+    expect(state.activeClaude).toBeNull();
   });
 
   it("décision sur un nœud : envoyée puis graphe rechargé", async () => {

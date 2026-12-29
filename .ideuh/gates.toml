@@ -61,3 +61,16 @@ command = "cargo test --workspace --lib --quiet"
 dir = ""
 timeout = 1800
 enabled = true
+
+# Version native (gpui, native/) : projet Cargo à part, avec son propre dossier native/target.
+# Lancée depuis native/, et non par --manifest-path : rustup choisit la version de Rust d'après le
+# dossier courant, et gpui ne compile pas avec une version antérieure à native/rust-toolchain.toml.
+# Les tests n'ouvrent aucune fenêtre. Clippy passe aussi pour Windows (cible GNU, à ajouter à
+# cette version : `rustup target add x86_64-pc-windows-gnu` depuis native/) ; la compilation MSVC
+# et les tests sous Windows sont faits par la CI. Huit travaux de compilation au plus.
+[[gate]]
+name = "natif"
+command = "export CARGO_BUILD_JOBS=8; cargo fmt --all --check && cargo clippy --all-targets --quiet -- -D warnings && cargo clippy --target x86_64-pc-windows-gnu --all-targets --quiet -- -D warnings && cargo test --quiet"
+dir = "native"
+timeout = 2400
+enabled = true

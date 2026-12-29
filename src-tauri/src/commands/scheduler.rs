@@ -4,6 +4,7 @@ use tauri::State;
 
 use ideuh_core::core::Core;
 use ideuh_core::error::Result;
+use ideuh_core::orchestrator::takeover;
 use ideuh_core::scheduler::{self, ChatEntry, FixRequest, LogEntry, NodeAction, interact};
 
 #[tauri::command]
@@ -12,8 +13,8 @@ pub async fn graph_node_stop(root: String, id: i64, node: String, core: State<'_
 }
 
 #[tauri::command]
-pub async fn graph_node_takeover(root: String, id: i64, node: String, core: State<'_, Core>) -> Result<bool> {
-    scheduler::graph_node_takeover(&core, &root, id, node).await
+pub async fn graph_node_takeover(root: String, id: i64, node: String, core: State<'_, Core>) -> Result<String> {
+    takeover::graph_node_takeover(&core, &root, id, node).await
 }
 
 #[tauri::command]

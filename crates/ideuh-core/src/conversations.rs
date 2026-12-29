@@ -2,8 +2,9 @@
 //!
 //! On ne touche pas au stockage interne des assistants : leurs transcripts et journaux sont
 //! seulement lus, à travers [`crate::assistants::Assistant`], pour retrouver les sessions et leur
-//! titre. Notre `.ideuh/conversations/index.json` ajoute ce qu'ils ne savent pas (titre choisi,
-//! branche de création, masquage…).
+//! titre. Seule exception : [`delete`], à la demande de l'utilisateur, par le même trait. Notre
+//! `.ideuh/conversations/index.json` ajoute ce qu'ils ne savent pas (titre choisi, branche de
+//! création, masquage…).
 //!
 //! L'UUID d'une conversation est choisi par IDEuh ; un outil qui choisit le sien
 //! ([`Assistant::tool_session`](crate::assistants::Assistant::tool_session)) a sa session
@@ -17,11 +18,13 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::assistants::{Assistant, AssistantId, AssistantRegistry, ConversationSession, StoredSession};
+use crate::assistants::{Assistant, AssistantId, AssistantRegistry, ConversationSession, StoredSession, Trash};
 use crate::context::{self, ContextCache, Turn};
-use crate::core::Core;
+use crate::core::{Core, ProjectEvent};
 use crate::error::{Error, Result};
 use crate::guard;
+use crate::handoff::Activity;
+use crate::hooks::HookEvent;
 use crate::settings::ContextWindow;
 
 const INDEX: &str = "index.json";
@@ -66,6 +69,16 @@ impl IndexEntry {
             engine: first_engine(),
             tool_id: None,
         }
+    }
+
+    /// Entrée d'une session absente de l'index : lancée hors de l'IDE, elle garde son assistant.
+    fn adopt(root: &Path, id: String) -> Self {
+        let mut entry = Self::new(id);
+        if let Some(engine) = external_engine(root, &entry.id) {
+            entry.engine = engine;
+            entry.tool_id = Some(entry.id.clone());
+        }
+        entry
     }
 
     /// Assistant qui mène la conversation.
@@ -113,6 +126,8 @@ pub struct Conversation {
     pub empty: bool,
     /// Assistant de la conversation.
     pub engine: AssistantId,
+    /// Commandes slash de l'assistant qui la mène ([`Capabilities::slash_commands`]).
+    pub slash_commands: bool,
     /// Taille du contexte au dernier tour ; absente si le transcript ne la donne pas.
     pub context: Option<context::ContextUsage>,
     /// Poids sur le disque : transcript (ou journal) plus son dossier compagnon, en octets.
@@ -128,6 +143,8 @@ pub struct LaunchSpec {
     pub bypass: bool,
     /// Plugin intégré d'IDEuh chargé au lancement (`/ideuh:handoff` disponible).
     pub plugin: bool,
+    /// Variables du terminal : elles le rattachent à la session ([`crate::handoff`]).
+    pub env: Vec<(String, String)>,
 }
 
 /// Titre extrait d'un transcript, avec la (mtime, taille) du fichier au moment de la lecture.
@@ -276,6 +293,16 @@ fn with_metadata(sessions: Vec<StoredSession>) -> Vec<(StoredSession, std::fs::M
         .collect()
 }
 
+/// Vrai si l'assistant qui mène une conversation de `engine` a des commandes slash.
+fn slash_commands(engine: AssistantId) -> bool {
+    engine
+        .assistant()
+        .conversation_engine()
+        .assistant()
+        .capabilities()
+        .slash_commands
+}
+
 fn list(root: &Path, cache: &TitleCache, ctx: &ContextCache, pref: ContextWindow) -> Result<Vec<Conversation>> {
     list_in(root, &stored_sessions(root), cache, ctx, pref)
 }
@@ -339,6 +366,7 @@ fn list_in(
             tracked: true,
             empty: transcript.is_none() && entry.title.is_none(),
             engine: entry.engine,
+            slash_commands: slash_commands(entry.engine),
             context: None,
             disk_bytes,
         });
@@ -372,6 +400,7 @@ fn list_in(
                 tracked: false,
                 empty: false,
                 engine: *engine,
+                slash_commands: slash_commands(*engine),
                 context: None,
                 disk_bytes,
             });
@@ -403,23 +432,46 @@ pub async fn conversations(core: &Core, root: &str) -> Result<Vec<Conversation>>
     list(&guard::check(core, root)?, &core.titles, &core.contexts, pref)
 }
 
+/// Titre affiché d'une conversation du projet ; `None` si elle n'est pas dans sa liste.
+pub(crate) fn title_of(core: &Core, root: &Path, id: &str) -> Option<String> {
+    let pref = core.settings.get().claude.context_window;
+    let all = list(root, &core.titles, &core.contexts, pref).ok()?;
+    all.into_iter().find(|c| c.id == id).map(|c| c.title)
+}
+
 pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Option<AssistantId>) -> Result<String> {
-    let root = guard::check(core, root)?;
+    create_in(core, &guard::check(core, root)?, title, engine)
+}
+
+/// [`create`] pour un projet déjà vérifié.
+pub(crate) fn create_in(
+    core: &Core,
+    root: &Path,
+    title: Option<String>,
+    engine: Option<AssistantId>,
+) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let entry = IndexEntry {
         title: title.filter(|t| !t.trim().is_empty()),
-        branch: crate::git::status(&root).ok().and_then(|s| s.branch),
+        branch: crate::git::status(root).ok().and_then(|s| s.branch),
         engine: engine
             .unwrap_or(core.settings.get().assistants.conversations)
             .assistant()
             .conversation_engine(),
         ..IndexEntry::new(id.clone())
     };
-    update_index(&root, |idx| {
+    update_index(root, |idx| {
         idx.sessions.push(entry);
         Ok(())
     })?;
     Ok(id)
+}
+
+/// Assistant d'une conversation du projet ; `None` si elle est inconnue.
+pub(crate) fn engine_of(root: &Path, id: &str) -> Option<AssistantId> {
+    let index = load_index(root).unwrap_or_default();
+    let known = index.sessions.iter().find(|s| s.id == id);
+    known.map(|s| s.engine).or_else(|| external_engine(root, id))
 }
 
 /// Session lancée hors de l'IDE par un outil qui choisit ses identifiants : son assistant. Les
@@ -437,8 +489,7 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
     let root = guard::check(core, root)?;
     uuid::Uuid::parse_str(&id).map_err(|_| Error::msg("identifiant de session invalide"))?;
     // Session lancée hors de l'IDE, ouverte depuis la liste : adoptée comme telle.
-    let external = external_engine(&root, &id);
-    let mut entry = IndexEntry::new(id.clone());
+    let mut entry = IndexEntry::adopt(&root, id.clone());
     update_index(&root, |idx| {
         let now = Utc::now();
         match idx.sessions.iter_mut().find(|s| s.id == id) {
@@ -450,10 +501,6 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
             // Session externe ouverte depuis l'IDE : on l'adopte dans l'index.
             None => {
                 entry.last_opened = Some(now);
-                if let Some(engine) = external {
-                    entry.engine = engine;
-                    entry.tool_id = Some(id.clone());
-                }
                 idx.sessions.push(entry.clone());
             }
         }
@@ -497,40 +544,194 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
             });
         }),
     );
+    crate::handoff::launched(core, &root, &entry.id, entry.engine, command.plugin);
+    let mut env = vec![(crate::handoff::CONVERSATION_VAR.into(), entry.id.clone())];
+    // Celles d'un assistant déclaré, comme pour la session d'une tâche.
+    env.extend(command.env);
     Ok(LaunchSpec {
         program: command.program,
         args: command.args,
         bypass,
         plugin: command.plugin,
+        env,
+    })
+}
+
+/// Modifie l'entrée d'une conversation, ajoutée à l'index si elle n'y est pas (session lancée hors
+/// de l'IDE).
+fn update_entry(root: &Path, id: String, f: impl FnOnce(&mut IndexEntry)) -> Result<()> {
+    update_index(root, |idx| {
+        match idx.sessions.iter_mut().find(|s| s.id == id) {
+            Some(s) => f(s),
+            None => {
+                let mut entry = IndexEntry::adopt(root, id);
+                f(&mut entry);
+                idx.sessions.push(entry);
+            }
+        }
+        Ok(())
     })
 }
 
 pub async fn rename(core: &Core, root: &str, id: String, title: String) -> Result<()> {
-    let title = title.trim().to_string();
-    update_index(&guard::check(core, root)?, |idx| {
-        match idx.sessions.iter_mut().find(|s| s.id == id) {
-            Some(s) => s.title = (!title.is_empty()).then_some(title),
-            None => idx.sessions.push(IndexEntry {
-                title: (!title.is_empty()).then_some(title),
-                ..IndexEntry::new(id)
-            }),
-        }
-        Ok(())
-    })
+    let title = Some(title.trim().to_string()).filter(|t| !t.is_empty());
+    update_entry(&guard::check(core, root)?, id, |s| s.title = title)
 }
 
 /// Masque une conversation de la liste. Le transcript n'est pas supprimé.
 pub async fn hide(core: &Core, root: &str, id: String) -> Result<()> {
-    update_index(&guard::check(core, root)?, |idx| {
-        match idx.sessions.iter_mut().find(|s| s.id == id) {
-            Some(s) => s.hidden = true,
-            None => idx.sessions.push(IndexEntry {
-                hidden: true,
-                ..IndexEntry::new(id)
+    update_entry(&guard::check(core, root)?, id, |s| s.hidden = true)
+}
+
+// ---------------------------------------------------------------------------
+// Suppression
+// ---------------------------------------------------------------------------
+
+/// Résultat d'une suppression, conversation par conversation.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Deletion {
+    pub deleted: Vec<String>,
+    pub refused: Vec<Refusal>,
+}
+
+/// Conversation gardée, et pourquoi.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Refusal {
+    pub id: String,
+    pub reason: String,
+}
+
+/// Supprime des conversations : leur session et ses fichiers vont à la corbeille du système, leur
+/// entrée quitte l'index. Chacune est traitée à part, et refusée si elle est ouverte dans un
+/// terminal. L'interface doit avoir demandé confirmation.
+pub async fn delete(core: &Core, root: &str, ids: Vec<String>) -> Result<Deletion> {
+    let root = guard::check(core, root)?;
+    let core = core.clone();
+    crate::error::blocking(move || {
+        let done = delete_in(&core, &root, ids, |assistant, session| {
+            assistant.delete_session(&root, session, &crate::fs::to_trash as &Trash)
+        });
+        if !done.deleted.is_empty() {
+            crate::tabs::emit_project(&core, &root, ProjectEvent::ConversationsChanged);
+        }
+        Ok(done)
+    })
+    .await
+}
+
+/// [`delete`] pour un projet déjà vérifié ; `remove` supprime la session de l'assistant.
+fn delete_in(
+    core: &Core,
+    root: &Path,
+    ids: Vec<String>,
+    remove: impl Fn(&dyn Assistant, Option<&str>) -> Result<()>,
+) -> Deletion {
+    let mut done = Deletion::default();
+    for id in ids {
+        match delete_one(core, root, &id, &remove) {
+            Ok(()) => done.deleted.push(id),
+            Err(e) => done.refused.push(Refusal {
+                id,
+                reason: e.to_string(),
             }),
         }
-        Ok(())
-    })
+    }
+    done
+}
+
+fn delete_one(
+    core: &Core,
+    root: &Path,
+    id: &str,
+    remove: impl Fn(&dyn Assistant, Option<&str>) -> Result<()>,
+) -> Result<()> {
+    let known = load_index(root)?.sessions.into_iter().find(|s| s.id == id);
+    let tracked = known.is_some();
+    let entry = known.unwrap_or_else(|| IndexEntry::adopt(root, id.to_string()));
+    // Le terminal d'une conversation porte son identifiant ; un autre programme, celui de l'outil.
+    let names = [Some(id), entry.session()];
+    // Vérifiée puis supprimée sous le verrou des sessions de l'instance : une session ne peut pas
+    // s'ouvrir entre les deux. Le verrou couvre la mise à la corbeille (le temps de la copie).
+    crate::handoff::with_open_sessions(core, |is_open| {
+        if names.iter().flatten().any(|name| is_open(name)) {
+            return Err(Error::msg(
+                "la conversation est ouverte dans un terminal : fermez-le d'abord",
+            ));
+        }
+        if let Some(pid) = names.iter().flatten().find_map(|name| used_by(name)) {
+            return Err(Error::msg(format!(
+                "la conversation est ouverte dans un autre programme (PID {pid}) : fermez-le d'abord"
+            )));
+        }
+        remove(entry.assistant().as_ref(), entry.session())
+    })?;
+    if tracked {
+        update_index(root, |idx| {
+            idx.sessions.retain(|s| s.id != id);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Programme lancé avec cette session en argument (`claude --resume <id>`), dans un terminal du
+/// système ou une autre instance d'IDEuh. Linux seulement : ailleurs, seuls les terminaux de cette
+/// instance sont connus.
+///
+/// Limite : ne voit qu'un identifiant passé sur la ligne de commande. Une session lancée autrement
+/// (`claude` puis `/resume`, par exemple) n'est pas vue : seul son terminal, s'il est dans cette
+/// instance, la protège.
+fn used_by(session: &str) -> Option<u32> {
+    // Un identifiant court se retrouverait dans n'importe quelle commande.
+    uuid::Uuid::parse_str(session).ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let args = std::fs::read(entry.path().join("cmdline")).ok()?;
+            args.split(|b| *b == 0)
+                .any(|arg| arg == session.as_bytes())
+                .then_some(pid)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+// ---------------------------------------------------------------------------
+// État d'une session ouverte
+// ---------------------------------------------------------------------------
+
+/// Ce qu'une session ouverte est en train de faire, d'après ses hooks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionStatus {
+    pub activity: Activity,
+    /// Au repos après avoir fini un tour, et non parce qu'elle vient de démarrer.
+    pub done: bool,
+    /// Ce que l'assistant demande, quand il attend une réponse.
+    pub message: Option<String>,
+}
+
+impl SessionStatus {
+    /// État après un événement ; `None` : inconnu, ou session terminée.
+    pub fn after(previous: Option<Self>, event: &HookEvent) -> Option<Self> {
+        let activity = crate::handoff::activity_after(previous.as_ref().map(|s| s.activity), event)?;
+        let done = match event.event.as_str() {
+            "SessionStart" => false,
+            "Stop" => true,
+            // Rappel d'inactivité : ne dit rien de neuf d'une session déjà au repos.
+            _ => previous.as_ref().is_none_or(|s| s.activity != Activity::Idle || s.done),
+        };
+        let message = match event.event.as_str() {
+            "Notification" => event.message.clone(),
+            _ => previous.and_then(|s| s.message),
+        };
+        Some(Self {
+            activity,
+            done: done && activity == Activity::Idle,
+            message: message.filter(|_| activity == Activity::Waiting),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -555,6 +756,126 @@ mod tests {
         let st = crate::git::status(&tmp).unwrap();
         assert!(st.changes.is_empty());
         crate::test_util::remove_dir(tmp);
+    }
+
+    const OPEN: &str = "11111111-1111-4111-8111-111111111111";
+
+    #[test]
+    fn slash_commands_follow_the_assistant_of_the_conversation() {
+        assert!(slash_commands(AssistantId::CLAUDE));
+        // Un assistant sans commandes slash, et le modèle local que mène Codex : rien n'est proposé.
+        assert!(!slash_commands(AssistantId::CODEX));
+        assert!(!slash_commands(AssistantId::LOCAL));
+    }
+
+    #[test]
+    fn deletes_closed_conversations_only() {
+        let root = std::env::temp_dir().join(format!("ideuh-delete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (core, _) = crate::core::testing::core_in(&root);
+        update_index(&root, |idx| {
+            for id in [OPEN, "a", "b", "vide", "garde"] {
+                idx.sessions.push(IndexEntry::new(id.into()));
+            }
+            let codex = |id: &str, tool: Option<&str>| IndexEntry {
+                engine: AssistantId::CODEX,
+                tool_id: tool.map(String::from),
+                ..IndexEntry::new(id.into())
+            };
+            idx.sessions.push(codex("codex", Some("fil-1")));
+            idx.sessions.push(codex("codex-vide", None));
+            Ok(())
+        })
+        .unwrap();
+        crate::handoff::opened(&core, OPEN, 1, false);
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ids = [OPEN, "a", "b", "codex", "codex-vide"].map(String::from).to_vec();
+        let done = delete_in(&core, &root, ids, |assistant, session| {
+            asked.borrow_mut().push((assistant.id(), session.map(String::from)));
+            if session == Some("b") {
+                return Err(Error::msg("corbeille pleine"));
+            }
+            Ok(())
+        });
+        assert_eq!(done.deleted, ["a", "codex", "codex-vide"]);
+        let refused: Vec<&str> = done.refused.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(refused, [OPEN, "b"]);
+        assert!(done.refused[0].reason.contains("ouverte"), "{done:?}");
+        // La session ouverte n'est jamais demandée à l'assistant ; celle de Codex l'est par l'identifiant
+        // de Codex.
+        let session = |s: &str| Some(s.to_string());
+        assert_eq!(
+            asked.take(),
+            [
+                (AssistantId::CLAUDE, session("a")),
+                (AssistantId::CLAUDE, session("b")),
+                (AssistantId::CODEX, session("fil-1")),
+                (AssistantId::CODEX, None),
+            ]
+        );
+        let left = || -> Vec<String> {
+            let index = load_index(&root).unwrap();
+            index.sessions.into_iter().map(|s| s.id).collect()
+        };
+        assert_eq!(left(), [OPEN, "b", "vide", "garde"]);
+
+        // Terminal fermé : la suppression passe.
+        crate::handoff::closed(&core, OPEN, 1);
+        let done = delete_in(&core, &root, vec![OPEN.into()], |_, _| Ok(()));
+        assert_eq!(done.deleted, [OPEN]);
+        assert_eq!(left(), ["b", "vide", "garde"]);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Un autre programme tient la session : son transcript ne part pas sous ses pieds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sees_sessions_open_in_another_program() {
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(used_by(&id), None);
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 30; :", "sh", "--resume", &id])
+            .spawn()
+            .unwrap();
+        assert_eq!(used_by(&id), Some(child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn follows_the_state_of_a_session() {
+        let event = |name: &str, message: Option<&str>, kind: Option<&str>| HookEvent {
+            session_id: "s".into(),
+            event: name.into(),
+            message: message.map(String::from),
+            notification_type: kind.map(String::from),
+        };
+        let mut state = None;
+        let mut step = |name: &str, message: Option<&str>, kind: Option<&str>| {
+            state = SessionStatus::after(state.take(), &event(name, message, kind));
+            state.clone().map(|s| (s.activity, s.done, s.message))
+        };
+        let reminder = Some("idle_prompt");
+        // Rappel d'inactivité d'une session inconnue : rien à montrer.
+        assert_eq!(step("Notification", None, reminder), None);
+        assert_eq!(step("SessionStart", None, None), Some((Activity::Idle, false, None)));
+        assert_eq!(
+            step("Notification", None, reminder),
+            Some((Activity::Idle, false, None))
+        );
+        assert_eq!(
+            step("UserPromptSubmit", None, None),
+            Some((Activity::Working, false, None))
+        );
+        let ask = Some((Activity::Waiting, false, Some("Bash ?".to_string())));
+        assert_eq!(step("Notification", Some("Bash ?"), None), ask);
+        // Événement sans rapport avec l'activité.
+        assert_eq!(step("PreCompact", None, None), ask);
+        assert_eq!(step("PreToolUse", None, None), Some((Activity::Working, false, None)));
+        assert_eq!(step("Stop", None, None), Some((Activity::Idle, true, None)));
+        assert_eq!(step("Notification", None, reminder), Some((Activity::Idle, true, None)));
+        assert_eq!(step("SessionEnd", None, None), None);
     }
 
     /// Migration reportée : l'ancien index reste lu et mis à jour, aucun index vide ne le masque.

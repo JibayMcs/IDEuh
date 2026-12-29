@@ -48,6 +48,24 @@ pub struct Breakdown {
     pub other: u64,
 }
 
+/// Tout le dossier du projet réparti en catégories disjointes, dont la somme est
+/// [`ProjectDisk::total`]. Les dossiers de build et de dépendances comptent dans leur catégorie
+/// où qu'ils soient, à la racine comme dans les worktrees.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Categories {
+    /// Le projet lui-même, sans ses builds ni ses dépendances.
+    pub project: u64,
+    /// Le reste de `.ideuh/` : base, rapports, médias, conversations…
+    pub ideuh: u64,
+    /// Worktrees des tâches et des runs, sans leurs builds ni leurs dépendances.
+    pub worktrees: u64,
+    /// Dossiers de build Rust (`target/`).
+    pub target: u64,
+    pub node_modules: u64,
+    pub vendor: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDisk {
@@ -56,6 +74,7 @@ pub struct ProjectDisk {
     /// Poids du dossier entier, `.ideuh/` compris.
     pub total: u64,
     pub ideuh: Breakdown,
+    pub categories: Categories,
     pub recoverable_bytes: u64,
     pub recoverable: Vec<Recoverable>,
     /// Dernier usage (secondes Unix) : base d'IDEuh, conversations ou dépôt Git.
@@ -258,7 +277,10 @@ enum Part {
     Task,
     Integration,
     Targets,
+    /// `node_modules` d'un worktree.
     Dependencies,
+    /// `vendor` d'un worktree.
+    Vendor,
     Database,
     Reports,
     Media,
@@ -283,10 +305,30 @@ fn part_of(parent: &Path, name: &str, is_dir: bool, context: Part) -> Part {
         Part::Worktrees => Part::Other,
         Part::Task | Part::Integration if is_dir => match name {
             "target" if parent.join(name).join("CACHEDIR.TAG").is_file() => Part::Targets,
-            "node_modules" | "vendor" => Part::Dependencies,
+            "node_modules" => Part::Dependencies,
+            "vendor" => Part::Vendor,
             "reports" if parent.ends_with(STATE_DIR) => Part::Reports,
             _ => context,
         },
+        _ => context,
+    }
+}
+
+/// Catégorie d'un fichier hors de `.ideuh/`, héritée du dossier qui le contient.
+#[derive(Clone, Copy, PartialEq)]
+enum Outside {
+    Project,
+    Target,
+    NodeModules,
+    Vendor,
+}
+
+fn outside_part(parent: &Path, name: &str, is_dir: bool, context: Outside) -> Outside {
+    match name {
+        _ if !is_dir || context != Outside::Project => context,
+        "node_modules" => Outside::NodeModules,
+        "vendor" => Outside::Vendor,
+        "target" if parent.join(name).join("CACHEDIR.TAG").is_file() => Outside::Target,
         _ => context,
     }
 }
@@ -295,11 +337,23 @@ fn compute(root: &Path, now: SystemTime) -> ProjectDisk {
     let mut seen = Seen::default();
     let ours = [STATE_DIR, LEGACY_WORKTREES_DIR, LEGACY_CONVERSATIONS_DIR];
     let mut outside = 0;
+    let mut categories = Categories::default();
     walk(
         root,
-        (),
-        &mut |parent, name, _, ()| (parent != root || !ours.contains(&name)).then_some(()),
-        &mut |(), f| outside += seen.count(&f),
+        Outside::Project,
+        &mut |parent, name, is_dir, context| {
+            (parent != root || !ours.contains(&name)).then(|| outside_part(parent, name, is_dir, context))
+        },
+        &mut |part, f| {
+            let bytes = seen.count(&f);
+            outside += bytes;
+            *match part {
+                Outside::Project => &mut categories.project,
+                Outside::Target => &mut categories.target,
+                Outside::NodeModules => &mut categories.node_modules,
+                Outside::Vendor => &mut categories.vendor,
+            } += bytes;
+        },
     );
     let mut ideuh = Breakdown::default();
     let areas = [
@@ -316,10 +370,17 @@ fn compute(root: &Path, now: SystemTime) -> ProjectDisk {
                 let bytes = seen.count(&f);
                 ideuh.total += bytes;
                 *match part {
+                    Part::Task | Part::Integration => &mut categories.worktrees,
+                    Part::Targets => &mut categories.target,
+                    Part::Dependencies => &mut categories.node_modules,
+                    Part::Vendor => &mut categories.vendor,
+                    _ => &mut categories.ideuh,
+                } += bytes;
+                *match part {
                     Part::Task => &mut ideuh.task_worktrees,
                     Part::Integration => &mut ideuh.integration_worktrees,
                     Part::Targets => &mut ideuh.targets,
-                    Part::Dependencies => &mut ideuh.dependencies,
+                    Part::Dependencies | Part::Vendor => &mut ideuh.dependencies,
                     Part::Database => &mut ideuh.database,
                     Part::Reports => &mut ideuh.reports,
                     Part::Media => &mut ideuh.media,
@@ -340,6 +401,7 @@ fn compute(root: &Path, now: SystemTime) -> ProjectDisk {
         name: name_of(root),
         total: outside + ideuh.total,
         ideuh,
+        categories,
         recoverable_bytes: recoverable.iter().map(|r| r.bytes).sum(),
         recoverable,
         last_used,

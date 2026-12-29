@@ -1,8 +1,9 @@
 /* @refresh reload */
 // Tâches parallèles (palier 1 de l'orchestrateur) : chacune a sa branche `agent/<slug>`, son
 // worktree dans `.ideuh/worktrees/` et sa session Claude, ouverte dans le panneau Claude.
-// Palier 2 : vérification par les gates quand l'agent termine son tour, et réparation (le
-// rapport lui est transmis, quelques tentatives, puis la main revient à l'utilisateur).
+// Palier 2 : vérification, réparation et relecture. Leur enchaînement automatique est mené par le
+// cœur (crates/ideuh-core/src/tasks/auto.rs) : ici, l'affichage de ses étapes et les actions
+// demandées à la main.
 import { createRoot, createEffect, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen } from "./events";
@@ -10,19 +11,19 @@ import { ask } from "./dialogs";
 import {
   ACTIVE_STATES,
   api,
-  type AlertKind,
   type Autonomy,
+  type MergeStep,
   type NewTask,
   type RepoRef,
   type RunItem,
   type TaskInfo,
+  type TaskStep,
 } from "./api";
-import { claudeStatus, isIdleReminder, submitToClaude } from "./claude";
-import { closeClaude, conversationTitle, openClaude, ownsSession } from "./conversations";
+import { claudeStatus } from "./claude";
+import { closeClaude, openClaude } from "./conversations";
 import { t } from "./i18n";
 import { revealEditor, showView } from "./layout";
 import { addTerminal, closeTerminal, refreshGit } from "./project";
-import { settings } from "./settings";
 import { multiRepo, notify, reportError, setState, state, tabId } from "./store";
 import { openFile } from "./tabs";
 import { isMainWindow } from "./windowRole";
@@ -285,7 +286,7 @@ export async function removeTask(task: TaskInfo) {
 }
 
 // ---------------------------------------------------------------------------
-// Vérification (gates) et réparation
+// Vérification (gates), réparation et relecture par un second Claude (lecture seule)
 // ---------------------------------------------------------------------------
 
 /** Vérifications en cours : gate qui tourne, par tâche. */
@@ -295,77 +296,68 @@ listen<{ taskId: string; gate: string | null }>("tasks:gate", ({ payload }) =>
   setGateRun(payload.taskId, payload.gate ?? undefined),
 );
 
-/**
- * Lance les gates dans le worktree de la tâche. `auto` : déclenchée par la fin d'un tour de
- * l'agent (sautée si rien n'a changé) ; `repair` : en cas d'échec, le rapport part à l'agent.
- */
-export async function verifyTask(task: TaskInfo, opts: { auto?: boolean; repair?: boolean } = {}) {
-  const root = state.project?.root;
-  if (!root || gateRun[task.id] !== undefined) return;
-  setGateRun(task.id, "…");
-  try {
-    const out = await api.taskVerify(root, task.id, { auto: !!opts.auto, repair: !!opts.repair });
-    // Vérification réussie (nouvelle ou inchangée) : relecture si elle est automatique.
-    if (out.passed && opts.auto) void autoReview(task);
-    if (out.skipped) return;
-    const failed = out.results.filter((r) => !r.passed).map((r) => r.name);
-    if (out.passed) {
-      notify(t("tasks.verify.passed", { title: task.title, count: out.results.length }), "info");
-      if (!opts.auto) void autoReview(task);
-    } else if (out.repair) {
-      submitToClaude(task.sessionId, out.repair);
-      notify(
-        t("tasks.verify.repairSent", {
-          title: task.title,
-          gates: failed.join(", "),
-          attempt: out.attempts,
-          max: out.maxAttempts,
-        }),
+/** Relectures en cours, par tâche. */
+export const [reviewRun, setReviewRun] = createStore<Record<string, boolean | undefined>>({});
+
+/** Étape franchie par une tâche, annoncée par le cœur : indicateur de relecture et message. */
+listen<TaskStep>("tasks:step", ({ payload }) => {
+  if (payload.step === "reviewStarted") setReviewRun(payload.taskId, true);
+  else if (payload.step === "reviewEnded") setReviewRun(payload.taskId, undefined);
+  else if (isMainWindow) showStep(payload);
+});
+
+function showStep(s: TaskStep) {
+  const { title } = s;
+  switch (s.step) {
+    case "verified":
+      return notify(t("tasks.verify.passed", { title, count: s.count }), "info");
+    case "verifyFailed":
+      return notify(t("tasks.verify.failed", { title, gates: s.gates.join(", ") }));
+    case "repairSent":
+      return notify(
+        t("tasks.verify.repairSent", { title, gates: s.gates.join(", "), attempt: s.attempt, max: s.max }),
         "info",
       );
-    } else if (out.needsHuman) {
-      notify(t("tasks.verify.needsHuman", { title: task.title, max: out.maxAttempts }));
-      desktopAlert(
-        "error",
-        t("alerts.taskBlocked"),
-        t("tasks.verify.needsHuman", { title: task.title, max: out.maxAttempts }),
-      );
-    } else {
-      notify(t("tasks.verify.failed", { title: task.title, gates: failed.join(", ") }));
-    }
-  } catch (e) {
-    if (String(e) !== "annulé") reportError(e);
-  } finally {
-    setGateRun(task.id, undefined);
-    await refreshTasks();
+    case "needsHuman":
+      return notify(t("tasks.verify.needsHuman", { title, max: s.max }));
+    case "approved":
+      return notify(t("tasks.review.approved", { title, count: s.count }), "info");
+    case "reviewRepairSent":
+      return notify(t("tasks.review.repairSent", { title, count: s.count }), "info");
+    case "reviewChanges":
+      return notify(t("tasks.review.changes", { title, count: s.count }));
+    case "failed":
+      return reportError(s.message);
   }
 }
+
+/** Action manuelle confiée au cœur, qui en annonce le résultat ; une annulation n'est pas une erreur. */
+async function taskAction(run: (root: string) => Promise<void>): Promise<boolean> {
+  const root = state.project?.root;
+  if (!root) return false;
+  try {
+    await run(root);
+    return true;
+  } catch (e) {
+    if (String(e) !== "annulé") reportError(e);
+    return false;
+  }
+}
+
+/** Lance les gates dans le worktree de la tâche ; `repair` : en cas d'échec, le rapport part à l'agent. */
+export const verifyTask = (task: TaskInfo, opts: { repair?: boolean } = {}) =>
+  taskAction((root) => api.taskVerify(root, task.id, { auto: false, repair: !!opts.repair }));
 
 export const cancelVerify = (task: TaskInfo) => void api.taskVerifyCancel(task.id);
 
 /** Transmet le rapport de la dernière vérification en échec à l'agent (à la demande). */
 export async function requestRepair(task: TaskInfo) {
-  const root = state.project?.root;
-  if (!root) return;
-  try {
-    const message = await api.taskRepairMessage(root, task.id);
-    openTaskSession(task);
-    submitToClaude(task.sessionId, message);
-  } catch (e) {
-    reportError(e);
-  }
+  if (await taskAction((root) => api.taskRequestRepair(root, task.id))) openTaskSession(task);
 }
 
 /** Décision humaine : tentatives remises à zéro, nouvelle vérification avec réparation. */
 export async function retryTask(task: TaskInfo) {
-  const root = state.project?.root;
-  if (!root) return;
-  try {
-    await api.taskRetry(root, task.id);
-    await verifyTask(task, { repair: true });
-  } catch (e) {
-    reportError(e);
-  }
+  if (await taskAction((root) => api.taskRetry(root, task.id))) await verifyTask(task, { repair: true });
 }
 
 /** Ouvre `.ideuh/gates.toml`, créé d'après la détection s'il n'existait pas. */
@@ -379,95 +371,15 @@ export async function editGates() {
   }
 }
 
-/** Alerte de bureau (le backend décide selon les réglages et le focus de la fenêtre). */
-export function desktopAlert(kind: AlertKind, title: string, body: string) {
-  void api.desktopAlert(kind, title, body).catch(() => {});
-}
-
-// Sessions Claude interactives : alerte quand Claude attend une réponse ou a fini son tour.
-// Les sessions pilotées par l'orchestrateur ont leurs propres alertes (côté backend).
-const working = new Set<string>();
-listen<{ sessionId: string; event: string; message?: string; notificationType?: string }>(
-  "claude:hook",
-  ({ payload }) => {
-    if (!isMainWindow || !ownsSession(payload.sessionId)) return;
-    const { sessionId: id, event, message } = payload;
-    if (taskBySession(id)?.graph || (event === "Notification" && isIdleReminder(payload))) return;
-    if (event === "UserPromptSubmit" || event === "PreToolUse") working.add(id);
-    else if (event === "Notification") {
-      desktopAlert("action", t("alerts.claudeWaiting", { title: conversationTitle(id) }), message ?? "");
-    } else if (event === "Stop" && working.delete(id)) {
-      desktopAlert("done", t("alerts.claudeDone", { title: conversationTitle(id) }), t("alerts.claudeDoneBody"));
-    } else if (event === "SessionEnd") working.delete(id);
-  },
-);
-
-// L'agent d'une tâche a fini son tour : vérification automatique (et réparation au besoin).
-listen<{ sessionId: string; event: string }>("claude:hook", ({ payload }) => {
-  if (!isMainWindow || payload.event !== "Stop" || !settings.tasks.autoVerify) return;
-  const task = taskBySession(payload.sessionId);
-  // Tâche d'un graphe : l'ordonnanceur vérifie et répare lui-même.
-  if (task?.exists && !task.graph) void verifyTask(task, { auto: true, repair: settings.tasks.autoRepair });
-});
-
-// ---------------------------------------------------------------------------
-// Relecture par un second Claude (lecture seule)
-// ---------------------------------------------------------------------------
-
-/** Relectures en cours, par tâche. */
-export const [reviewRun, setReviewRun] = createStore<Record<string, boolean | undefined>>({});
-
-const reviewAuto = () => settings.tasks.review === "advisory" || settings.tasks.review === "blocking";
-
-/** Après des vérifications réussies : relecture automatique selon les préférences. */
-function autoReview(task: TaskInfo) {
-  if (!reviewAuto()) return;
-  return reviewTask(task, { auto: true, repair: settings.tasks.review === "blocking" && settings.tasks.autoRepair });
-}
-
-/**
- * Lance la relecture. `auto` : sautée si le worktree n'a pas changé depuis la dernière ;
- * `repair` : points bloquants ou majeurs transmis à l'agent (dans la limite des tentatives).
- */
-export async function reviewTask(task: TaskInfo, opts: { auto?: boolean; repair?: boolean } = {}) {
-  const root = state.project?.root;
-  if (!root || reviewRun[task.id]) return;
-  setReviewRun(task.id, true);
-  try {
-    const out = await api.taskReview(root, task.id, { auto: !!opts.auto, repair: !!opts.repair });
-    if (out.skipped || !out.review) return;
-    const points = out.review.findings.filter((f) => f.severity !== "minor" && f.severity !== "external").length;
-    if (out.approved) {
-      notify(t("tasks.review.approved", { title: task.title, count: out.review.findings.length }), "info");
-    } else if (out.repair) {
-      submitToClaude(task.sessionId, out.repair);
-      notify(t("tasks.review.repairSent", { title: task.title, count: points }), "info");
-    } else if (out.needsHuman) {
-      notify(t("tasks.verify.needsHuman", { title: task.title, max: settings.tasks.maxAttempts }));
-    } else {
-      notify(t("tasks.review.changes", { title: task.title, count: points }));
-    }
-  } catch (e) {
-    if (String(e) !== "annulé") reportError(e);
-  } finally {
-    setReviewRun(task.id, undefined);
-    await refreshTasks();
-  }
-}
+/** Lance la relecture de la tâche. */
+export const reviewTask = (task: TaskInfo) =>
+  taskAction((root) => api.taskReview(root, task.id, { auto: false, repair: false }));
 
 export const cancelReview = (task: TaskInfo) => void api.taskReviewCancel(task.id);
 
 /** Transmet la dernière revue à l'agent (à la demande). */
 export async function sendReview(task: TaskInfo) {
-  const root = state.project?.root;
-  if (!root) return;
-  try {
-    const message = await api.taskReviewMessage(root, task.id);
-    openTaskSession(task);
-    submitToClaude(task.sessionId, message);
-  } catch (e) {
-    reportError(e);
-  }
+  if (await taskAction((root) => api.taskSendReview(root, task.id))) openTaskSession(task);
 }
 
 // ---------------------------------------------------------------------------
@@ -514,68 +426,42 @@ export async function dequeueTask(task: TaskInfo) {
 
 /** Conflit ou échec dans la file : l'agent intègre le run dans sa branche et corrige. */
 export async function askToIntegrate(task: TaskInfo) {
-  const root = state.project?.root;
-  if (!root) return;
-  try {
-    const message = await api.runItemMessage(root, task.id);
-    openTaskSession(task);
-    submitToClaude(task.sessionId, message);
-  } catch (e) {
-    reportError(e);
-  }
+  if (await taskAction((root) => api.taskAskIntegration(root, task.id))) openTaskSession(task);
 }
 
 export const cancelRun = () => state.project && void api.runCancel(state.project.root).catch(reportError);
 export const resumeRun = () => state.project && void api.runResume(state.project.root).catch(reportError);
 
-/** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. */
-export const mergeRun = async (repo: string, cleanup: boolean) => (await mergeRunResult(repo, cleanup)).ok;
-
-/** Fusion du run, avec ce qu'il en est (rendu à Claude quand il l'a demandée par le MCP). */
-export async function mergeRunResult(repo: string, cleanup: boolean): Promise<{ ok: boolean; message: string }> {
+/** Fusionne le run dans la branche de l'utilisateur ; `cleanup` supprime les tâches intégrées. Menée
+ *  par le cœur, qui en annonce les étapes et le résultat ; vrai si elle est faite. */
+export async function mergeRun(repo: string, cleanup: boolean): Promise<boolean> {
   const root = state.project?.root;
-  const run = runOf(repo);
-  if (!root || !run) return { ok: false, message: "" };
+  if (!root) return false;
   try {
-    if (cleanup)
-      for (const task of state.tasks.filter((x) =>
-        run.items.some((i) => i.taskId === x.id && i.status === "integrated"),
-      ))
-        closeTaskViews(task);
-    // Onglets ouverts sur le worktree du run, qui disparaît.
-    setState("tabs", (tabs) => tabs.filter((x) => x.wt !== run.worktree));
-    let outcome = await api.runMerge(root, repo, cleanup);
-    if (outcome.kind === "localChanges") {
-      const files = outcome.files;
-      const ok = await ask(t("tasks.run.localChanges", { count: files.length, files: files.slice(0, 10).join("\n") }), {
-        title: t("tasks.run.title"),
-        kind: "warning",
-        okLabel: t("tasks.run.stashAndMerge"),
-        cancelLabel: t("common.actions.cancel"),
-      });
-      if (!ok) return { ok: false, message: "" };
-      outcome = await api.runMerge(root, repo, cleanup, true);
-    }
-    let message = "";
-    if (outcome.kind === "conflicts") {
-      message = [
-        t("tasks.run.mergedConflicts", { summary: outcome.summary, files: outcome.files.join(", ") }),
-        ...(outcome.notes ?? []),
-      ].join(" ");
-      notify(message);
-      showView("changes");
-    } else if (outcome.kind === "merged") {
-      message = [t("tasks.run.merged", { summary: outcome.summary }), ...(outcome.notes ?? [])].join(" ");
-      notify(message, "info");
-    }
-    return { ok: outcome.kind !== "localChanges", message };
+    return await api.runMerge(root, repo, cleanup);
   } catch (e) {
     reportError(e);
-    return { ok: false, message: String(e) };
-  } finally {
-    await Promise.all([refreshGit(), refreshTasks()]);
+    return false;
   }
 }
+
+/** Fusion d'un run, demandée ici ou par Claude (MCP) : vues à fermer, puis résultat. */
+listen<MergeStep>("run:merge", ({ payload: s }) => {
+  if (!isMainWindow) return;
+  if (s.step === "started") {
+    for (const task of state.tasks.filter((x) => s.tasks.includes(x.id))) closeTaskViews(task);
+    // Onglets ouverts sur le worktree du run, qui disparaît.
+    setState("tabs", (tabs) => tabs.filter((x) => x.wt !== s.worktree));
+    return;
+  }
+  if (s.step === "merged") notify(s.message, "info");
+  else if (s.step === "failed") reportError(s.message);
+  else if (s.step === "conflicts") {
+    notify(s.message);
+    showView("changes");
+  }
+  void Promise.all([refreshGit(), refreshTasks()]);
+});
 
 export async function abandonRun(repo: string) {
   const root = state.project?.root;

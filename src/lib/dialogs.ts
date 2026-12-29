@@ -16,6 +16,8 @@ export interface AskOptions {
    * il faut choisir un bouton. Vrai par défaut.
    */
   dismissible?: boolean;
+  /** Retire la question, affichée ou en attente, avec un refus pour réponse. */
+  signal?: AbortSignal;
 }
 
 export interface OpenDialog extends AskOptions {
@@ -53,8 +55,16 @@ function next() {
 export function ask(message: string, options: AskOptions | string = {}): Promise<boolean> {
   const opts = typeof options === "string" ? { title: options } : options;
   return new Promise((resolve) => {
-    queue.push({ ...opts, message, resolve });
+    const d: OpenDialog = { ...opts, message, resolve };
+    queue.push(d);
     next();
+    opts.signal?.addEventListener("abort", () => {
+      if (dialog() === d) return answer(false);
+      const waiting = queue.indexOf(d);
+      if (waiting < 0) return;
+      queue.splice(waiting, 1);
+      resolve(false);
+    });
   });
 }
 

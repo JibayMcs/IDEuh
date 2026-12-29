@@ -1,6 +1,0 @@
-{
-  "taskBlocked": "IDEuh : tâche à reprendre",
-  "claudeWaiting": "Claude attend votre réponse : {title}",
-  "claudeDone": "Claude a terminé : {title}",
-  "claudeDoneBody": "Le tour est fini, la session attend la suite."
-}

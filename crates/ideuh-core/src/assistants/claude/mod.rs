@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantId, Capabilities, Chat, ConversationSession, HeadlessTurn, LogEntry, SessionCommand,
-    StoredSession, TaskSession, TurnEvent, TurnReader, first_line,
+    StoredSession, TaskSession, Trash, TurnEvent, TurnReader, first_line,
 };
 use crate::claude_cli::Oneshot;
 use crate::context;
@@ -61,6 +61,7 @@ impl Assistant for Claude {
             bubblewrap: true,
             reports_cost: true,
             write_locks: true,
+            slash_commands: true,
         }
     }
 
@@ -216,6 +217,13 @@ impl Assistant for Claude {
     /// Le dossier compagnon d'un transcript (`<id>/`) porte les sous-agents et résultats d'outils.
     fn session_companion(&self, path: &Path) -> Option<PathBuf> {
         Some(path.with_extension(""))
+    }
+
+    fn delete_session(&self, root: &Path, id: Option<&str>, trash: &Trash) -> Result<()> {
+        match id.zip(self.sessions_dir(root)) {
+            Some((id, dir)) => sessions::delete_from(&dir, id, trash),
+            None => Ok(()),
+        }
     }
 
     fn install_hooks(&self) -> Result<Vec<String>> {

@@ -193,6 +193,7 @@ pub struct GraphLink {
     pub state: crate::orchestrator::NodeState,
 }
 
+pub(crate) mod auto;
 pub(crate) mod baseline;
 mod cargo_base;
 mod deps;
@@ -207,6 +208,7 @@ pub(crate) mod storage;
 pub(crate) mod verify;
 pub(crate) mod worktree;
 
+pub use auto::*;
 pub use session::*;
 pub(crate) use setup::{WorktreeVars, ensure_prepared, worktree_env};
 pub(crate) use storage::build_env;

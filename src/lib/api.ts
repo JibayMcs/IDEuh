@@ -156,6 +156,8 @@ export interface LaunchSpec {
   bypass: boolean;
   /** Plugin intégré d'IDEuh chargé au lancement (commandes /ideuh:handoff et /ideuh:reprise). */
   plugin: boolean;
+  /** Variables du terminal (une tâche a les siennes, avec son dossier). */
+  env: [string, string][];
 }
 
 export type McpState = "connected" | "failed" | "needs-auth" | "unknown";
@@ -202,6 +204,23 @@ export interface SpawnRequest {
   shellCommand?: string;
   cols: number;
   rows: number;
+}
+
+/** Raison pour laquelle la passation est impossible (`Blocker`, handoff/machine.rs). */
+export type HandoffBlocker = "taskSession" | "notClaude" | "notReady" | "noPlugin" | "busy" | "inProgress";
+
+/** Ce que le cœur annonce d'une session (`handoff:changed`). */
+export interface HandoffStatus {
+  sessionId: string;
+  blocker: HandoffBlocker | null;
+  running: boolean;
+}
+
+/** Échec d'une passation (`handoff:failed`). */
+export interface HandoffFailure {
+  reason: "timeout" | "unrecognized" | "lost" | "resumeNotReady" | "error";
+  minutes: number;
+  message: string | null;
 }
 
 /** Documents de passation du projet (`.ideuh/handoff.toml`), relatifs à la racine. */
@@ -297,7 +316,6 @@ export interface TaskInfo {
 
 export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "test" | "review" | "explore" | "notify";
 export type NodeAction = "retry" | "done" | "skip" | "reject" | "reset" | "cancel_climb";
-export type AlertKind = "done" | "error" | "action";
 
 export interface PlannedTask {
   id: string;
@@ -514,12 +532,11 @@ export interface RunItem {
   sha: string | null;
 }
 
-/** Issue de la fusion d'un run : faite, refusée (fichiers locaux modifiés qui seraient
- *  écrasés), ou faite avec conflits entre le run et ces modifications remises en place. */
-export type MergeOutcome =
-  | { kind: "merged"; summary: string; notes?: string[] }
-  | { kind: "localChanges"; files: string[] }
-  | { kind: "conflicts"; summary: string; files: string[]; notes?: string[] };
+/** Étape de la fusion d'un run, annoncée par le cœur (`run:merge`). */
+export type MergeStep =
+  | { step: "started"; worktree: string; tasks: string[] }
+  | { step: "merged" | "conflicts" | "failed"; message: string }
+  | { step: "declined" };
 
 /** Run d'intégration ouvert : branche `ideuh/run-N` et sa file. */
 export interface RunInfo {
@@ -562,15 +579,6 @@ export interface Review {
   verdict: "approve" | "changes";
   summary: string;
   findings: Finding[];
-}
-
-export interface ReviewOutcome {
-  skipped: boolean;
-  review: Review | null;
-  approved: boolean;
-  repair: string | null;
-  needsHuman: boolean;
-  envError?: boolean;
 }
 
 export interface VerifySummary {
@@ -686,16 +694,15 @@ export interface GateResult {
   process?: GateProcess;
 }
 
-export interface VerifyOutcome {
-  skipped: boolean;
-  passed: boolean;
-  results: GateResult[];
-  attempts: number;
-  maxAttempts: number;
-  /** Message pour l'agent (rapport écrit dans son worktree). */
-  repair: string | null;
-  needsHuman: boolean;
-}
+/** Étape franchie par une tâche, annoncée par le cœur (`tasks:step`, voir `Step` dans tasks/auto.rs). */
+export type TaskStep = { taskId: string; title: string } & (
+  | { step: "verified" | "approved" | "reviewRepairSent" | "reviewChanges"; count: number }
+  | { step: "verifyFailed"; gates: string[] }
+  | { step: "repairSent"; gates: string[]; attempt: number; max: number }
+  | { step: "needsHuman"; max: number }
+  | { step: "reviewStarted" | "reviewEnded" }
+  | { step: "failed"; message: string }
+);
 
 export interface NewTask {
   title: string;
@@ -711,7 +718,6 @@ export interface NewTask {
 
 export interface TaskLaunch extends LaunchSpec {
   cwd: string;
-  env: [string, string][];
 }
 
 /** Genre d'une définition de l'index de projet. */
@@ -936,32 +942,32 @@ export const api = {
   taskMerge: (root: string, id: string) => invoke<string>("task_merge", { root, id }),
   taskRemove: (root: string, id: string, force: boolean) => invoke<void>("task_remove", { root, id, force }),
   taskVerify: (root: string, id: string, options: { auto: boolean; repair: boolean }) =>
-    invoke<VerifyOutcome>("task_verify", { root, id, options }),
+    invoke<void>("task_verify", { root, id, options }),
   taskVerifyCancel: (id: string) => invoke<void>("task_verify_cancel", { id }),
   taskVerification: (root: string, id: string) =>
     invoke<{ at: number; passed: boolean; results: GateResult[] } | null>("task_verification", { root, id }),
-  taskRepairMessage: (root: string, id: string) => invoke<string>("task_repair_message", { root, id }),
+  taskRequestRepair: (root: string, id: string) => invoke<void>("task_request_repair", { root, id }),
   taskRetry: (root: string, id: string) => invoke<void>("task_retry", { root, id }),
   taskReview: (root: string, id: string, options: { auto: boolean; repair: boolean }) =>
-    invoke<ReviewOutcome>("task_review", { root, id, options }),
+    invoke<void>("task_review", { root, id, options }),
   taskReviewCancel: (id: string) => invoke<void>("task_review_cancel", { id }),
   taskReviewDetails: (root: string, id: string) =>
     invoke<{ at: number; model: string; review: Review } | null>("task_review_details", { root, id }),
-  taskReviewMessage: (root: string, id: string) => invoke<string>("task_review_message", { root, id }),
+  taskSendReview: (root: string, id: string) => invoke<void>("task_send_review", { root, id }),
   taskEnqueue: (root: string, id: string) => invoke<void>("task_enqueue", { root, id }),
   taskDequeue: (root: string, id: string) => invoke<void>("task_dequeue", { root, id }),
   repoList: (root: string) => invoke<RepoRef[]>("repo_list", { root }),
   runList: (root: string) => invoke<RunInfo[]>("run_list", { root }),
   runFiles: (root: string, repo: string) => invoke<CommitFile[]>("run_files", { root, repo }),
-  runMerge: (root: string, repo: string, cleanup: boolean, stash = false) =>
-    invoke<MergeOutcome>("run_merge", { root, repo, cleanup, stash }),
+  /** Vrai si la fusion est faite ; son résultat est annoncé par `run:merge`. */
+  runMerge: (root: string, repo: string, cleanup: boolean) => invoke<boolean>("run_merge", { root, repo, cleanup }),
   /** Raison qui retient la fusion du run du dépôt (`null` : elle peut se faire). */
   runMergeBlocker: (root: string, repo: string) => invoke<string | null>("run_merge_blocker", { root, repo }),
   runAbandon: (root: string, repo: string) => invoke<void>("run_abandon", { root, repo }),
   runMarkMerged: (root: string, repo: string) => invoke<void>("run_mark_merged", { root, repo }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),
-  runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),
+  taskAskIntegration: (root: string, id: string) => invoke<void>("task_ask_integration", { root, id }),
   graphPlan: (
     root: string,
     request: {
@@ -994,7 +1000,7 @@ export const api = {
     nodes: (PlannedTask & { model: string | null; x: number | null; y: number | null })[],
   ) => invoke<Planned>("graph_save", { root, id, nodes }),
   mcpInstall: () => invoke<string>("mcp_install"),
-  mcpReply: (id: number, ok: boolean, message: string) => invoke<void>("mcp_reply", { id, ok, message }),
+  mcpReply: (id: number, ok: boolean) => invoke<void>("mcp_reply", { id, ok }),
   graphPositions: (root: string, id: number, positions: [string, number | null, number | null][]) =>
     invoke<void>("graph_positions", { root, id, positions }),
   graphRename: (root: string, id: number, title: string, objective: string) =>
@@ -1011,13 +1017,13 @@ export const api = {
   graphMediaDelete: (root: string, id: number, node: string | null, ids: number[]) =>
     invoke<number>("graph_media_delete", { root, id, node, ids }),
   graphMediaScan: (root: string, id: number) => invoke<number>("graph_media_scan", { root, id }),
+  /** Arrête le tour de l'agent et rend sa session, une fois libre. */
   graphNodeTakeover: (root: string, id: number, node: string) =>
-    invoke<boolean>("graph_node_takeover", { root, id, node }),
+    invoke<string>("graph_node_takeover", { root, id, node }),
   graphNodeStop: (root: string, id: number, node: string) => invoke<boolean>("graph_node_stop", { root, id, node }),
   graphNodeLive: (root: string, id: number, node: string) => invoke<string>("graph_node_live", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string, since = 0) =>
     invoke<ChatEntry[]>("graph_node_chat", { root, id, node, since }),
-  desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>
     invoke<string | null>("graph_node_fix", { root, id, node, request }),
   graphNodeInstruct: (root: string, id: number, node: string, text: string) =>
@@ -1028,6 +1034,10 @@ export const api = {
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
   claudePluginInfo: (root: string) => invoke<ClaudePluginInfo>("claude_plugin_info", { root }),
   claudePluginReveal: (root: string) => invoke<void>("claude_plugin_reveal", { root }),
+  handoffStart: (id: string) => invoke<void>("handoff_start", { id }),
+  handoffCancel: (id: string) => invoke<void>("handoff_cancel", { id }),
+  /** Demande l'état de la session : il arrive par `handoff:changed`. */
+  handoffRefresh: (root: string, id: string) => invoke<void>("handoff_refresh", { root, id }),
   handoffPathsSave: (root: string, paths: HandoffPaths) => invoke<HandoffPaths>("handoff_paths_save", { root, paths }),
 };
 
