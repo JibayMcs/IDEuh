@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, Context, Global, IntoElement, ParentElement, SharedString, Styled, WeakEntity,
-    div, px,
+    div, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -200,14 +200,19 @@ impl SettingsView {
                     .then(|| t_with("prefs.keys.conflict", &[("other", &others.join(", "))]))
             });
         h_flex()
+            .flex_wrap()
             .gap_4()
-            .py_1()
+            .py_2()
             .border_b_1()
             .border_color(theme.border)
             .child(
-                v_flex().flex_1().min_w_0().child(command.label()).children(
-                    problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w(rems(14.))
+                    .child(command.label())
+                    .children(
+                        problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
+                    ),
             )
             .child(
                 h_flex()
@@ -219,7 +224,7 @@ impl SettingsView {
             )
             .child(
                 h_flex()
-                    .w(px(260.))
+                    .w(rems(20.))
                     .flex_none()
                     .gap_1()
                     .child(change)

@@ -8,9 +8,13 @@
     "measuring": "Measuring",
     "no_recent": "No recent project.",
     "refresh": "Measure again",
-    "sort_date": "Date",
-    "sort_weight": "Size",
-    "warning": "Cleanup unavailable: {reason}"
+    "sort_date": "Last opened",
+    "sort_weight": "Weight",
+    "warning": "Cleanup unavailable: {reason}",
+    "sort": "Sort projects",
+    "summary": "{count} project(s) · {size}",
+    "summary_recoverable": "{size} recoverable",
+    "note": "All bars share the same scale. Cleanup lists what will be deleted before asking for confirmation."
   },
   "conversations": {
     "activity": {
