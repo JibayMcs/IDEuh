@@ -142,7 +142,10 @@ describe("éditeur", () => {
     let calls = 0;
     const backend = mockBackend({
       graph_get: () => planned(21, [node("a")]),
-      graph_save: () => (++calls === 1 ? new Promise((_, reject) => (refuse = reject)) : planned(21, [])),
+      graph_save: () =>
+        ++calls === 1
+          ? new Promise((_, reject) => (refuse = reject))
+          : planned(21, [node("a", { title: "Premier", goal: "second" })]),
     });
     await orch.loadGraph(21);
     orch.editNodes(21, (nodes) => [{ ...nodes[0], title: "Premier" }]);
@@ -357,5 +360,63 @@ describe("exécution", () => {
     await orch.nodeAction(6, "t1", "skip");
     expect(backend.argsOf("graph_node_action")[0]).toEqual({ root: "/p", id: 6, node: "t1", action: "skip" });
     expect(orch.graphs[6].graph.nodes[0].state).toBe("skipped");
+  });
+});
+
+describe("enregistrement des modifications", () => {
+  it("sans modification pendant l'envoi : le graphe renvoyé par le cœur remplace l'affichage", async () => {
+    vi.useFakeTimers();
+    mockBackend({
+      graph_get: () => planned(30, [node("a")]),
+      graph_save: () => planned(30, [node("a", { title: "Réaiguillé par le cœur" })]),
+    });
+    await orch.loadGraph(30);
+    orch.editNodes(30, (nodes) => [{ ...nodes[0], goal: "local" }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(orch.graphs[30].graph.nodes[0]).toMatchObject({ title: "Réaiguillé par le cœur" });
+    expect(orch.graphs[30].errors).toEqual([]);
+  });
+
+  it("modification arrivée pendant l'envoi : le cœur ne remplace pas la version locale, la base devient l'envoi", async () => {
+    vi.useFakeTimers();
+    let finish: (p: Planned) => void = () => {};
+    let calls = 0;
+    const backend = mockBackend({
+      graph_get: () => planned(31, [node("a")]),
+      graph_save: () =>
+        ++calls === 1
+          ? new Promise<Planned>((resolve) => (finish = resolve))
+          : planned(31, [node("a", { title: "Premier" })]),
+    });
+    await orch.loadGraph(31);
+    orch.editNodes(31, (nodes) => [{ ...nodes[0], title: "Premier" }]);
+    await vi.advanceTimersByTimeAsync(400);
+    orch.editNodes(31, (nodes) => [{ ...nodes[0], goal: "second" }]);
+    finish(planned(31, [node("a", { title: "Cœur" })]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orch.graphs[31].graph.nodes[0]).toMatchObject({ title: "Premier", goal: "second" });
+    await vi.advanceTimersByTimeAsync(500);
+    // Le second envoi repart de ce qui a été envoyé d'abord, pas de la version du cœur.
+    const sent = backend.argsOf("graph_save")[1] as {
+      nodes: { title: string; goal: string }[];
+      base: { title: string; goal: string }[];
+    };
+    expect(sent.nodes[0]).toMatchObject({ title: "Premier", goal: "second" });
+    expect(sent.base[0]).toMatchObject({ title: "Premier", goal: "faire" });
+  });
+
+  it("refus : le cœur est relu, sa version remplace la modification refusée", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let server = planned(32, [node("a")]);
+    mockBackend({
+      graph_get: () => structuredClone(server),
+      graph_save: () => Promise.reject("modification refusée"),
+    });
+    await orch.loadGraph(32);
+    server = planned(32, [node("a", { title: "Version du cœur" })]);
+    orch.editNodes(32, (nodes) => [{ ...nodes[0], title: "Refusé" }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(orch.graphs[32].graph.nodes[0].title).toBe("Version du cœur");
   });
 });

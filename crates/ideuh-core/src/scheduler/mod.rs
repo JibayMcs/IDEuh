@@ -429,21 +429,21 @@ impl Ctx {
     /// L'attente de la sortie réelle des vérifications se fait en arrière-plan : elle ne
     /// retient pas l'appelant ; non confirmée, elle est dite dans le message du graphe.
     fn pause_run(&self, message: String) -> Result<()> {
-        with_plan(&self.root, self.graph, || -> Result<()> {
+        let stopping = with_plan(&self.root, self.graph, || -> Result<Stopping> {
             set_status(&self.db()?, self.graph, GraphStatus::Paused, Some(&message))?;
             self.runner.halt();
-            Ok(())
+            // Compté sous le plan, comme [`pause_waiting`] : une reprise qui le prend voit l'arrêt.
+            Ok(Stopping::enter(&self.root, self.graph, self.runner.clone()))
         })?;
-        self.stop_paused(message);
+        self.stop_paused(stopping, message);
         Ok(())
     }
 
-    /// Arrête en arrière-plan ce qui tourne encore dans un graphe déjà en pause avec `message` et
-    /// déjà retenu ([`Runner::halt`]). Une reprise attend la fin de cet arrêt.
-    fn stop_paused(&self, message: String) {
+    /// Arrête en arrière-plan ce qui tourne encore dans un graphe déjà en pause avec `message`, déjà
+    /// retenu ([`Runner::halt`]) et compté par `stopping` (pris sous le plan). Une reprise attend la
+    /// fin de cet arrêt.
+    fn stop_paused(&self, stopping: Stopping, message: String) {
         let (root, id) = (self.root.clone(), self.graph);
-        // Compté avant de rendre la main, pas dans le fil : une reprise immédiate le voit.
-        let stopping = Stopping::enter(&root, id, self.runner.clone());
         std::thread::spawn(move || {
             let Ok(db) = open_db(&root) else { return };
             if !stop_halted(&db, stopping, VERIFY_STOP_WAIT) {
