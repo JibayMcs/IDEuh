@@ -32,6 +32,7 @@
     "deleted_other": "{count} conversations mises à la corbeille.",
     "hide": "Masquer (les fichiers sont conservés)",
     "loading": "Lecture des conversations",
+    "mention_held": "La session attend une autorisation : la mention sera envoyée ensuite.",
     "new_default": "Nouvelle conversation {name}",
     "new_other": "Choisir l'assistant",
     "no_session": "Aucune session ouverte",

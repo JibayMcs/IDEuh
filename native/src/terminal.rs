@@ -21,6 +21,7 @@ use gpui::{App, AppContext, KeyBinding, NoAction, Window};
 use portable_pty::CommandBuilder;
 
 use crate::shell::Pane;
+pub use session::{Ended, Prepared};
 pub use view::{Style, TerminalEvent, TerminalView};
 
 /// Contexte clavier d'un terminal : les raccourcis qui n'y valent pas le cherchent.

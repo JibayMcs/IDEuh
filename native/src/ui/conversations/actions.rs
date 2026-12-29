@@ -98,7 +98,7 @@ impl ConversationsView {
                 let at = cx.background_executor().now();
                 let launched = Launched::new(at, spec.bypass, &settings);
                 this.preparing.remove(&id);
-                this.launches.insert(id.clone(), launched);
+                this.opening(&id, launched, cx);
                 let command = TerminalCommand {
                     title: this.title_of(&id),
                     session: Some(id.clone()),
@@ -110,24 +110,30 @@ impl ConversationsView {
                     replace,
                 };
                 this.request(TerminalRequest::Run(command), cx);
-                // L'ouverture du terminal est annoncée par le cœur, qui libère la ligne.
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(OPENING).await;
-                    let _ = this.update(cx, |this, cx| {
-                        // Ouverte, ou relancée depuis : rien à défaire.
-                        let same = this.launches.get(&id).is_some_and(|l| l.at == at);
-                        if same && this.busy.contains(&id) && !this.preparing.contains(&id) {
-                            this.launches.remove(&id);
-                            this.abandoned(&id);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
                 this.reload(cx);
             },
             move |this| this.abandoned(&failed),
         );
+    }
+
+    /// La session s'ouvre avec ces options. L'ouverture de son terminal est annoncée par le cœur,
+    /// qui libère la ligne ; sans elle, la ligne se libère après un délai.
+    pub(super) fn opening(&mut self, id: &str, launched: Launched, cx: &mut Context<Self>) {
+        let (id, at) = (id.to_string(), launched.at);
+        self.launches.insert(id.clone(), launched);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OPENING).await;
+            let _ = this.update(cx, |this, cx| {
+                // Ouverte, ou relancée depuis : rien à défaire.
+                let same = this.launches.get(&id).is_some_and(|l| l.at == at);
+                if same && this.busy.contains(&id) && !this.preparing.contains(&id) {
+                    this.launches.remove(&id);
+                    this.abandoned(&id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Le terminal d'une session ne s'est pas ouvert.

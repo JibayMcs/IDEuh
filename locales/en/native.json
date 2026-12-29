@@ -32,6 +32,7 @@
     "deleted_other": "{count} conversations moved to trash.",
     "hide": "Hide (the files are kept)",
     "loading": "Reading the conversations",
+    "mention_held": "The session is waiting for a permission: the mention will be sent afterwards.",
     "new_default": "New {name} conversation",
     "new_other": "Choose the assistant",
     "no_session": "No open session",

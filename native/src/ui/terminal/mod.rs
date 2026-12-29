@@ -11,6 +11,7 @@ pub(super) mod tabs;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -33,7 +34,7 @@ use crate::app::commands::OpenFile;
 use crate::app::terminals::{SessionShown, TerminalCommand, TerminalRequest};
 use crate::app::{self, Status, Workspace};
 use crate::terminal::hosted::{self, Launch};
-use crate::terminal::{self, Style, TerminalEvent, TerminalView};
+use crate::terminal::{self, Ended, Prepared, Style, TerminalEvent, TerminalView};
 
 /// Terminaux rouverts au plus : un fichier abîmé ne doit pas en lancer des milliers.
 const RESTORED_MAX: u32 = 32;
@@ -47,6 +48,41 @@ pub fn init(cx: &mut App) {
 
 /// Le volet doit être montré : le dock le déplie.
 pub struct Reveal;
+
+/// Une conversation est repartie dans son terminal (Entrée après sa fin), avec ces options. Émis
+/// par le [`Workspace`] du projet, pour le panneau des conversations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionPrepared {
+    pub session: String,
+    pub prepared: Prepared,
+}
+
+/// Texte à coller dans le terminal d'une session, sans le montrer ni le valider. Demandé au
+/// [`Workspace`] du projet : seul le terminal sait si son programme accepte un collage encadré.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PasteInto {
+    pub session: String,
+    pub text: String,
+}
+
+impl EventEmitter<SessionPrepared> for Workspace {}
+impl EventEmitter<PasteInto> for Workspace {}
+
+/// Ce qu'un onglet lance, puis relance.
+struct Program {
+    /// Commande déjà préparée, pour le premier lancement seulement.
+    first: Option<Launch>,
+    launch: Launch,
+}
+
+impl From<Launch> for Program {
+    fn from(launch: Launch) -> Self {
+        Self {
+            first: None,
+            launch,
+        }
+    }
+}
 
 struct Tab {
     id: u64,
@@ -128,6 +164,10 @@ impl TerminalsPanel {
                 this.requested(request, window, cx);
             },
         )
+        .detach();
+        cx.subscribe(&workspace, |this, _, paste: &PasteInto, cx| {
+            this.paste_into(paste, cx);
+        })
         .detach();
         cx.subscribe(&app::state(cx), |this, _, event: &CoreEvent, cx| {
             if let CoreEvent::SettingsChanged(settings) = event {
@@ -249,12 +289,13 @@ impl TerminalsPanel {
 
     fn tab(
         &mut self,
-        launch: Launch,
+        program: impl Into<Program>,
         title: Option<SharedString>,
         session: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Tab {
+        let Program { first, launch } = program.into();
         self.next_id += 1;
         let id = self.next_id;
         let workspace = self.workspace.read(cx);
@@ -264,13 +305,18 @@ impl TerminalsPanel {
             Launch::Shell { cwd }
             | Launch::Command { cwd, .. }
             | Launch::Line { cwd, .. }
-            | Launch::Task { cwd, .. } => cwd,
+            | Launch::Task { cwd, .. }
+            | Launch::Conversation { root: cwd, .. } => cwd,
         };
         let shell = matches!(launch, Launch::Shell { .. });
         let mut dirs = vec![PathBuf::from(launched_in)];
         dirs.extend(workspace.root().map(PathBuf::from));
         dirs.dedup();
-        let start = Box::new(move |setup| Ok(hosted::spawn(&core, &owner, launch.clone(), setup)));
+        let first = Cell::new(first);
+        let start = Box::new(move |setup| {
+            let launch = first.take().unwrap_or_else(|| launch.clone());
+            Ok(hosted::spawn(&core, &owner, launch, setup))
+        });
         let style = self.style.clone();
         let view = cx.new(|cx| TerminalView::embedded(start, style, dirs, cx));
         let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
@@ -351,12 +397,13 @@ impl TerminalsPanel {
         let title = config.name.clone().into();
         let mut tab = self.tab(launch, Some(title), None, window, cx);
         tab.run = Some(config.id.clone());
+        let known = self.of_run(&config.id);
+        let replaced = known.and_then(|index| self.retire(index, cx));
         // Un projet en arrière-plan n'affiche pas l'onglet : le programme part quand même.
         tab.view
-            .update(cx, |view, cx| view.start_unseen(window, cx));
-        match self.of_run(&config.id) {
+            .update(cx, |view, cx| view.start_unseen(replaced, window, cx));
+        match known {
             Some(index) => {
-                // L'ancien programme s'arrête avec sa vue.
                 tab.name = self.tabs[index].name.take();
                 self.tabs[index] = tab;
                 self.drop_search(cx);
@@ -365,6 +412,12 @@ impl TerminalsPanel {
             }
             None => self.push(tab, window, cx),
         }
+    }
+
+    /// Arrête le programme d'un onglet qui va être remplacé. Le nouveau attendra sa fin : il
+    /// reprend peut-être son port, ou sa conversation.
+    fn retire(&self, index: usize, cx: &mut Context<Self>) -> Option<Ended> {
+        self.tabs[index].view.update(cx, |view, cx| view.retire(cx))
     }
 
     fn of_run(&self, id: &str) -> Option<usize> {
@@ -443,11 +496,24 @@ impl TerminalsPanel {
                 bypass,
                 replace,
             }) => {
-                let launch = Launch::Command {
+                // Une commande préparée ne vaut que pour un lancement : la relance d'une
+                // conversation la redemande au cœur.
+                let again = session.clone().map(|id| Launch::Conversation {
+                    root: cwd.clone(),
+                    id,
+                });
+                let command = Launch::Command {
                     program,
                     args,
                     cwd,
                     env,
+                };
+                let launch = match again {
+                    Some(launch) => Program {
+                        first: Some(command),
+                        launch,
+                    },
+                    None => command.into(),
                 };
                 let running = session.as_deref().and_then(|s| self.of_session(s));
                 match running.filter(|_| replace) {
@@ -482,7 +548,7 @@ impl TerminalsPanel {
     /// remplacé.
     fn open_session(
         &mut self,
-        launch: Launch,
+        launch: impl Into<Program>,
         title: SharedString,
         session: Option<String>,
         bypass: bool,
@@ -500,7 +566,7 @@ impl TerminalsPanel {
         tab.bypass = bypass;
         // Une passation ouvre sa reprise sans que le projet soit forcément affiché.
         tab.view
-            .update(cx, |view, cx| view.start_unseen(window, cx));
+            .update(cx, |view, cx| view.start_unseen(None, window, cx));
         match known {
             Some(index) => {
                 self.tabs[index] = tab;
@@ -516,7 +582,7 @@ impl TerminalsPanel {
     fn replace(
         &mut self,
         index: usize,
-        launch: Launch,
+        launch: Program,
         title: SharedString,
         bypass: bool,
         window: &mut Window,
@@ -533,9 +599,10 @@ impl TerminalsPanel {
         let mut tab = self.tab(launch, Some(title), session, window, cx);
         tab.bypass = bypass;
         tab.name = self.tabs[index].name.take();
-        // Son terminal n'est peut-être pas affiché ; le délai laisse l'ancien programme s'arrêter.
+        // Affiché ou non, il démarre une fois l'ancien programme fini.
+        let replaced = self.retire(index, cx);
         tab.view
-            .update(cx, |view, cx| view.start_unseen(window, cx));
+            .update(cx, |view, cx| view.start_unseen(replaced, window, cx));
         self.tabs[index] = tab;
         if focused {
             self.focus_active(window, cx);
@@ -799,6 +866,7 @@ impl TerminalsPanel {
     ) {
         match event {
             TerminalEvent::Started | TerminalEvent::Stopped => cx.notify(),
+            TerminalEvent::Prepared(prepared) => self.prepared(id, prepared, cx),
             TerminalEvent::Bell => self.bell(id, window, cx),
             TerminalEvent::OpenUrl(url) => {
                 let core = self.workspace.read(cx).core().clone();
@@ -829,6 +897,34 @@ impl TerminalsPanel {
                     }
                 }
             }
+        }
+    }
+
+    /// Une conversation repart avec les réglages du moment : son onglet et le panneau des
+    /// conversations le disent.
+    fn prepared(&mut self, id: u64, prepared: &Prepared, cx: &mut Context<Self>) {
+        let Some(index) = self.position(id) else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        tab.bypass = prepared.bypass;
+        if let Some(session) = tab.session.clone() {
+            let event = SessionPrepared {
+                session,
+                prepared: prepared.clone(),
+            };
+            self.workspace.update(cx, |_, cx| cx.emit(event));
+        }
+        cx.notify();
+    }
+
+    fn paste_into(&mut self, paste: &PasteInto, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_session(&paste.session) {
+            // Un retour à la ligne validerait la saisie si le collage n'est pas encadré.
+            let text = paste.text.replace(['\r', '\n'], " ");
+            self.tabs[index]
+                .view
+                .update(cx, |view, cx| view.paste_text(&text, cx));
         }
     }
 

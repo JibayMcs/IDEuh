@@ -10,8 +10,10 @@ use ideuh_core::assistants::AssistantId;
 use ideuh_core::settings::Settings;
 
 use super::ConversationsView;
+use crate::terminal::Prepared;
 use crate::ui::i18n::{t, t_count};
 use crate::ui::icons::IconName;
+use crate::ui::terminal::SessionPrepared;
 
 /// Une session lancée d'ici.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +31,15 @@ impl Launched {
             at,
             bypass,
             options: settings.claude.args.clone(),
+        }
+    }
+
+    /// Session repartie d'elle-même dans son terminal.
+    pub fn again(at: Instant, prepared: &Prepared) -> Self {
+        Self {
+            at,
+            bypass: prepared.bypass,
+            options: prepared.options.clone(),
         }
     }
 
@@ -54,13 +65,26 @@ impl ConversationsView {
         launched || self.preparing.contains(id)
     }
 
-    pub(super) fn is_bypass(&self, id: &str) -> bool {
+    /// Une conversation est repartie dans son terminal, sans passer par ce panneau.
+    pub(super) fn prepared(&mut self, event: &SessionPrepared, cx: &mut Context<Self>) {
+        let at = cx.background_executor().now();
+        self.busy.insert(event.session.clone());
+        self.opening(&event.session, Launched::again(at, &event.prepared), cx);
+        // Son terminal est peut-être déjà ouvert, et déjà annoncé.
+        self.refresh_open(cx);
+        self.reload(cx);
+    }
+
+    pub(in crate::ui) fn is_bypass(&self, id: &str) -> bool {
         self.launches.get(id).is_some_and(|l| l.bypass)
     }
 
     /// Sessions ouvertes que les réglages ne décrivent plus, et la raison à donner : le bypass
     /// d'abord.
-    pub(super) fn outdated(&self, cx: &Context<Self>) -> Option<(&'static str, Vec<String>)> {
+    pub(in crate::ui) fn outdated(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(&'static str, Vec<String>)> {
         let settings = self.workspace.read(cx).core().settings.get();
         let found: Vec<(&'static str, String)> = self
             .list

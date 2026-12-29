@@ -53,6 +53,7 @@ use super::git::changes::ChangesView;
 use super::handoff::HandoffBoard;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
+use super::terminal::SessionPrepared;
 use crate::app::terminals::SessionShown;
 use crate::app::{self, Workspace};
 
@@ -103,7 +104,7 @@ pub struct ConversationsView {
     meters: Entity<Meters>,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl ConversationsView {
@@ -160,6 +161,9 @@ impl ConversationsView {
                 window,
                 |this, _, mention: &Mention, window, cx| this.mention(mention, window, cx),
             ),
+            cx.subscribe(&workspace, |this, _, event: &SessionPrepared, cx| {
+                this.prepared(event, cx)
+            }),
             cx.subscribe(&workspace, |this, _, shown: &SessionShown, cx| {
                 this.active = Some(shown.session.clone());
                 this.titles
