@@ -17,7 +17,9 @@ use super::area::EditorView;
 use crate::ui::commands::{MarkdownPreview, MarkdownSource, MarkdownSplit};
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
-use crate::ui::markdown::{self, Followed, Mode, Preview, is_markdown, links::Place};
+use crate::ui::markdown::{
+    self, Followed, Mode, Preview, images::Images, is_markdown, links::Place,
+};
 
 /// Écart de défilement ignoré, en lignes.
 const SCROLL_STEP: f32 = 0.02;
@@ -37,8 +39,8 @@ pub(super) struct Pane {
     pub leader: Leader,
     /// Haut du texte dans la fenêtre, au dernier dessin côte à côte.
     top: Pixels,
-    /// L'aperçu était seul au dernier dessin.
-    alone: bool,
+    /// Présentation du dernier dessin : la position de lecture passe de celle-ci à la suivante.
+    shown: Mode,
     /// Ligne du haut du côté qui mène et version de l'aperçu, au dernier alignement.
     seen: Option<(Leader, f32, usize)>,
     _followed: Subscription,
@@ -101,14 +103,7 @@ impl EditorView {
         if text || self.focus.contains_focused(window, cx) {
             self.focus_active(window, cx);
         }
-        if let Some(pane) = self.pane() {
-            // L'éditeur rejoint l'endroit lu dans l'aperçu seul.
-            let leader = match pane.alone {
-                true => Leader::Preview,
-                false => Leader::Source,
-            };
-            pane.restart(leader);
-        }
+        // La position de lecture suit au prochain dessin, voir `carry_line`.
         cx.notify();
     }
 
@@ -130,19 +125,67 @@ impl EditorView {
         }
     }
 
-    /// Avant le dessin : l'aperçu montré reçoit le dernier texte.
+    /// La présentation de l'onglet n'est plus celle du dernier dessin : la ligne du haut est
+    /// reportée sur ce qui va être montré.
+    fn carry_line(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let line_height = self.options.line_height;
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let (id, state) = (tab.id, tab.data.state.clone());
+        // Une position demandée l'emporte.
+        let asked = tab.data.reveal.is_some();
+        let Some(pane) = self.pane().filter(|pane| pane.shown != mode) else {
+            return;
+        };
+        let read = match std::mem::replace(&mut pane.shown, mode) {
+            Mode::Source => Leader::Source,
+            Mode::Preview => Leader::Preview,
+            Mode::Split => pane.leader,
+        };
+        pane.restart(read);
+        let preview = pane.preview.clone();
+        let line = match read {
+            Leader::Source => Some(scrolled_line(state.read(cx), line_height)),
+            Leader::Preview => preview.read(cx).top_line(),
+        };
+        let Some(line) = line.filter(|_| !asked) else {
+            return;
+        };
+        if mode != Mode::Source {
+            preview.update(cx, |preview, cx| preview.restore_line(line, cx));
+        }
+        // Côte à côte, l'éditeur mené par l'aperçu est placé par `align`.
+        if mode == Mode::Source || (mode == Mode::Split && read == Leader::Source) {
+            state.update(cx, |state, cx| scroll_source(state, line, line_height, cx));
+            // Une fois dessiné à sa nouvelle largeur, ses retours à la ligne ont changé.
+            cx.defer_in(window, move |this, _, cx| {
+                let shown = this.tabs.active().is_some_and(|tab| tab.id == id);
+                if shown && this.markdown_mode(cx) == mode {
+                    state.update(cx, |state, cx| scroll_source(state, line, line_height, cx));
+                }
+            });
+        }
+    }
+
+    /// Avant le dessin : l'aperçu montré reçoit le dernier texte, et la position de lecture suit un
+    /// changement de présentation.
     pub(super) fn feed_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = self.markdown_mode(cx);
         if mode == Mode::Source {
+            self.carry_line(mode, window, cx);
             return;
         }
+        let workspace = self.workspace.clone();
         let root = self.workspace.read(cx).root().map(Path::to_path_buf);
         let id = self.tabs.active().map(|tab| tab.id);
         let Some(tab) = id.and_then(|id| self.tabs.get_mut(id)) else {
             return;
         };
         let pane = tab.data.markdown.get_or_insert_with(|| {
-            let preview = cx.new(|_| Preview::new(Place::of(&tab.path, root.as_deref())));
+            let images = cx.new(|cx| Images::of(&workspace, cx));
+            let place = Place::of(&tab.path, root.as_deref());
+            let preview = cx.new(|_| Preview::new(place, images));
             let followed = |this: &mut Self,
                             _: &Entity<Preview>,
                             Followed(link): &Followed,
@@ -156,11 +199,10 @@ impl EditorView {
                 stale: true,
                 leader: Leader::Source,
                 top: px(0.),
-                alone: false,
+                shown: Mode::Source,
                 seen: None,
             }
         });
-        pane.alone = mode == Mode::Preview;
         let text = std::mem::take(&mut pane.stale).then(|| tab.data.state.read(cx).text().clone());
         pane.preview.update(cx, |preview, cx| {
             preview.set_place(&tab.path, root.as_deref(), cx);
@@ -168,6 +210,7 @@ impl EditorView {
                 preview.set_text(text, cx);
             }
         });
+        self.carry_line(mode, window, cx);
     }
 
     /// L'aperçu est seul : une position demandée s'y montre, faute d'éditeur dessiné.
@@ -328,19 +371,44 @@ impl EditorView {
         pane.seen = Some((leader, line, revision));
         match leader {
             Leader::Source => preview.update(cx, |preview, cx| preview.scroll_to_line(line, cx)),
-            Leader::Preview => state.update(cx, |state, cx| {
-                let row = (line as usize).min(state.text().lines_len().saturating_sub(1));
-                // Rangées à l'écran : retours à la ligne et plis compris.
-                let map = state.display_map();
-                let first = map.buffer_line_to_display_row(row) as f32;
-                let count = map
-                    .buffer_line_to_display_row_range(row)
-                    .map_or(0, |rows| rows.len()) as f32;
-                let y = (first + line.fract() * count) * line_height;
-                state.set_scroll_y_f64(-f64::from(y), cx);
-            }),
+            Leader::Preview => {
+                state.update(cx, |state, cx| scroll_source(state, line, line_height, cx))
+            }
         }
     }
+}
+
+/// Met une ligne (fractionnaire, à partir de 0) en haut de l'éditeur.
+fn scroll_source(
+    state: &mut EditorState,
+    line: f32,
+    line_height: f32,
+    cx: &mut Context<EditorState>,
+) {
+    let row = (line as usize).min(state.text().lines_len().saturating_sub(1));
+    // Rangées à l'écran : retours à la ligne et plis compris.
+    let map = state.display_map();
+    let first = map.buffer_line_to_display_row(row) as f32;
+    let count = map
+        .buffer_line_to_display_row_range(row)
+        .map_or(0, |rows| rows.len()) as f32;
+    let y = (first + line.fract() * count) * line_height;
+    state.set_scroll_y_f64(-f64::from(y), cx);
+}
+
+/// Ligne en haut de l'éditeur, qu'il soit dessiné ou non ; inverse de [`scroll_source`].
+fn scrolled_line(state: &EditorState, line_height: f32) -> f32 {
+    let map = state.display_map();
+    let last = map.display_row_count().saturating_sub(1);
+    let row = (-state.scroll_y_f64() as f32 / line_height).clamp(0., last as f32);
+    let line = map.display_row_to_buffer_line(row as usize);
+    let part = map
+        .buffer_line_to_display_row_range(line)
+        .map_or(0., |rows| {
+            (row - rows.start as f32) / rows.len().max(1) as f32
+        });
+    // Moins d'une ligne : la partie entière reste celle de la ligne trouvée.
+    line as f32 + part.clamp(0., 0.99)
 }
 
 /// Ligne (fractionnaire, à partir de 0) à la hauteur `top` de la fenêtre.

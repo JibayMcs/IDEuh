@@ -9,16 +9,23 @@ use crate::guard;
 /// Documents, PDF, images, vidéos, sons et archives (en lecture) : ce que le système affiche sans
 /// les exécuter. Tout autre fichier est refusé : un projet peut contenir n'importe quel fichier, et
 /// une liste de refus oublie toujours un format qui s'exécute (scripts, lanceurs, paquets, formats
-/// propres à un système).
+/// propres à un système). HTML et SVG en sont exclus : un navigateur exécute les scripts qu'ils
+/// contiennent.
 const OPENABLE: &[&str] = &[
     "7z", "aac", "avi", "avif", "bmp", "bz2", "csv", "doc", "docx", "epub", "flac", "gif", "gz", "jpeg", "jpg", "m4a",
     "m4v", "md", "mkv", "mov", "mp3", "mp4", "ogg", "oga", "odp", "ods", "odt", "ogv", "opus", "pdf", "png", "ppt",
-    "pptx", "rtf", "svg", "tar", "tgz", "tif", "tiff", "txt", "wav", "webm", "webp", "xls", "xlsx", "xz", "zip",
+    "pptx", "rtf", "tar", "tgz", "tif", "tiff", "txt", "wav", "webm", "webp", "xls", "xlsx", "xz", "zip",
 ];
 
 /// Ouvrir ce fichier par le système est permis (d'après son extension, en minuscules).
 pub fn is_openable(path: &Path) -> bool {
-    extension(path).is_some_and(|e| OPENABLE.contains(&e.as_str()))
+    openable(path, cfg!(windows))
+}
+
+fn openable(path: &Path, windows: bool) -> bool {
+    // Flux alternatif de NTFS : `x.exe:flux.png` désigne `x.exe`.
+    let stream = windows && path.file_name().unwrap_or_default().to_string_lossy().contains(':');
+    !stream && extension(path).is_some_and(|e| OPENABLE.contains(&e.as_str()))
 }
 
 /// Extension du nom de fichier, en minuscules.
@@ -176,6 +183,8 @@ mod tests {
             "a.scptd",
             "a.terminal",
             "a.html",
+            "a.svg",
+            "A.SVG",
             "a.js",
             "a.xyz",
             "exe",
@@ -184,6 +193,12 @@ mod tests {
         ] {
             assert!(!is_openable(Path::new(name)), "{name}");
         }
+        // Ailleurs que sous Windows, `:` est un caractère comme un autre.
+        for name in ["x.exe:flux.png", "a.png:b.png", "a.png::$DATA"] {
+            assert!(!openable(Path::new(name), true), "{name}");
+        }
+        assert!(openable(Path::new("vue 12:30.png"), false));
+        assert!(openable(Path::new("vue.png"), true));
         let base = folder();
         let script = base.join("piège.desktop");
         std::fs::write(&script, "").unwrap();

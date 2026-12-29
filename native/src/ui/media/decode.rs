@@ -1,4 +1,4 @@
-//! Décodage d'une image pour la visionneuse. Tout ici est bloquant : hors du fil principal.
+//! Décodage d'une image pour la visionneuse et les textes Markdown. Tout ici est bloquant : hors du fil principal.
 //!
 //! La carte graphique n'interpole qu'entre pixels voisins : très réduite, une grande image
 //! scintillerait. Des moitiés successives sont donc préparées, et la visionneuse dessine la plus
@@ -12,7 +12,12 @@ use std::time::Duration;
 use gpui::{RenderImage, SvgRenderer};
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, RgbaImage};
+use image::{
+    AnimationDecoder, ColorType, DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat,
+    RgbaImage,
+};
+
+use crate::ui::i18n::{t, t_with};
 
 /// Au-delà, le fichier n'est pas lu.
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -88,7 +93,7 @@ fn read(source: &Source) -> Result<Vec<u8>, Failure> {
         .len();
     if size > MAX_BYTES {
         let limit = (MAX_BYTES / 1024 / 1024).to_string();
-        return Err(super::super::i18n::t_with("editor.mediaTooLarge", &[("size", &limit)]).into());
+        return Err(t_with("editor.mediaTooLarge", &[("size", &limit)]).into());
     }
     std::fs::read(source.path).map_err(|e| e.to_string())
 }
@@ -101,15 +106,36 @@ fn limits() -> image::Limits {
     limits
 }
 
+fn failure(error: ImageError) -> Failure {
+    match error {
+        ImageError::Limits(_) => {
+            let limit = (MAX_ALLOC / 1024 / 1024).to_string();
+            t_with("native.media.tooHeavy", &[("size", &limit)]).into()
+        }
+        error => error.to_string(),
+    }
+}
+
 /// Première image du fichier, tournée comme l'appareil photo l'indique.
 fn still(bytes: &[u8]) -> Result<RgbaImage, Failure> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
-    reader.limits(limits());
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    let turned = decoder.orientation().map_err(|e| e.to_string())?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    let mut limits = limits();
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(failure)?;
+    // `into_decoder` ne compte pas l'image produite : la réserver avant de l'allouer, avec la copie
+    // que demande la conversion en RGBA.
+    limits.reserve(decoder.total_bytes()).map_err(failure)?;
+    if decoder.color_type() != ColorType::Rgba8 {
+        let (width, height) = decoder.dimensions();
+        limits
+            .reserve_buffer(width, height, ColorType::Rgba8)
+            .map_err(failure)?;
+    }
+    decoder.set_limits(limits).map_err(failure)?;
+    let turned = decoder.orientation().map_err(failure)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(failure)?;
     image.apply_orientation(turned);
     Ok(image.into_rgba8())
 }
@@ -117,16 +143,21 @@ fn still(bytes: &[u8]) -> Result<RgbaImage, Failure> {
 /// Images d'un GIF ou d'un WebP animé ; `None` s'il n'en a qu'une, ou s'il prendrait trop de
 /// mémoire.
 fn animation(bytes: &[u8]) -> Option<Vec<Frame>> {
+    // Vérifié avant de décoder : chaque image de l'animation en a la taille.
+    let small = |(width, height): (u32, u32)| width.max(height) <= MAX_TEXTURE;
     let frames = match image::guess_format(bytes).ok()? {
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
             decoder.set_limits(limits()).ok()?;
+            if !small(decoder.dimensions()) {
+                return None;
+            }
             decoder.into_frames()
         }
         ImageFormat::WebP => {
             let mut decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
             decoder.set_limits(limits()).ok()?;
-            if !decoder.has_animation() {
+            if !decoder.has_animation() || !small(decoder.dimensions()) {
                 return None;
             }
             decoder.into_frames()
@@ -136,9 +167,8 @@ fn animation(bytes: &[u8]) -> Option<Vec<Frame>> {
     let (mut kept, mut memory) = (Vec::new(), 0);
     // Une image abîmée arrête l'animation : ce qui précède reste.
     for frame in frames.map_while(Result::ok) {
-        let (width, height) = frame.buffer().dimensions();
         memory += frame.buffer().as_raw().len();
-        if memory > MAX_ANIMATION || width.max(height) > MAX_TEXTURE {
+        if memory > MAX_ANIMATION || !small(frame.buffer().dimensions()) {
             return None;
         }
         kept.push(frame);
@@ -208,7 +238,8 @@ fn draw_svg(
         let size = image.size(0);
         let (width, height) = (size.width.0.unsigned_abs(), size.height.0.unsigned_abs());
         let bytes = image.as_bytes(0).unwrap_or_default().to_vec();
-        let mut image = RgbaImage::from_raw(width, height, bytes).ok_or("SVG vide")?;
+        let image = RgbaImage::from_raw(width, height, bytes);
+        let mut image = image.ok_or_else(|| t("native.media.emptySvg"))?;
         swap(&mut image);
         Ok::<_, Failure>(image)
     };
@@ -244,6 +275,35 @@ pub fn picture(source: &Source, renderer: &SvgRenderer) -> Result<Picture, Failu
         size: image.dimensions(),
         levels: levels(image),
     })
+}
+
+/// Image d'un fichier pour un texte Markdown, voir [`document`].
+pub fn file(path: &Path, renderer: &SvgRenderer) -> Result<Arc<RenderImage>, Failure> {
+    document(&read(&Source { path, text: None })?, renderer)
+}
+
+/// Image d'un texte Markdown : une seule version, à sa taille réelle, ou réduite à la plus grande
+/// texture admise. Le format se lit dans le contenu ; ce qui n'en a pas de connu est un SVG.
+pub fn document(bytes: &[u8], renderer: &SvgRenderer) -> Result<Arc<RenderImage>, Failure> {
+    if image::guess_format(bytes).is_err() {
+        // gpui le borne à la même taille.
+        let image = renderer.render_single_frame(bytes, 1.);
+        return image.map_err(|e| e.to_string());
+    }
+    let mut frames = match animation(bytes) {
+        Some(frames) => frames,
+        None => {
+            let mut image = still(bytes)?;
+            while image.width().max(image.height()) > MAX_TEXTURE {
+                image = half(&image);
+            }
+            vec![Frame::new(image)]
+        }
+    };
+    for frame in &mut frames {
+        swap(frame.buffer_mut());
+    }
+    Ok(Arc::new(RenderImage::new(frames)))
 }
 
 /// Pixels RGBA à la taille réelle, pour le presse-papiers.
@@ -296,6 +356,42 @@ mod tests {
         std::fs::write(base.path().join("b.png"), "pas une image").unwrap();
         assert!(open(&base.path().join("b.png")).is_err());
         assert!(open(&base.path().join("absent.png")).is_err());
+    }
+
+    /// En-tête d'un BMP de 24 bits par pixel, sans aucun pixel.
+    fn bmp(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"BM".to_vec();
+        for value in [54, 0, 54, 40, width, height, 1 | 24 << 16, 0, 0, 0, 0, 0, 0] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Le fichier n'a pas de pixels : une image dont le décodage commence échoue autrement. Le
+    /// message de la borne prouve donc que rien n'a été alloué ni lu.
+    #[test]
+    fn an_image_over_the_limit_is_refused_before_decoding() {
+        let refused = t_with("native.media.tooHeavy", &[("size", "512")]);
+        // 768 Mo produits ; puis 412 Mo, mais 549 de plus pour la conversion en RGBA.
+        for side in [16000, 12000] {
+            let error = still(&bmp(side, side)).unwrap_err();
+            assert_eq!(error, refused, "{side}");
+            assert_eq!(document(&bmp(side, side), &renderer()).unwrap_err(), error);
+        }
+        // Côté trop grand.
+        assert_eq!(still(&bmp(MAX_SIDE + 1, 1)).unwrap_err(), refused);
+        assert_ne!(still(&bmp(100, 100)).unwrap_err(), refused);
+    }
+
+    #[test]
+    fn a_document_image_fits_in_a_texture() {
+        let mut bytes = Cursor::new(Vec::new());
+        let image = RgbaImage::from_pixel(MAX_TEXTURE + 2, 4, Rgba([200, 40, 10, 255]));
+        image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let image = document(bytes.get_ref(), &renderer()).unwrap();
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (4097, 2));
+        assert_eq!(image.as_bytes(0).unwrap()[..4], [10, 40, 200, 255]);
     }
 
     #[test]
