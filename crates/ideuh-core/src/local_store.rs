@@ -126,6 +126,36 @@ pub fn save_selected_run(core: &Core, root: &str, id: &str) -> Result<()> {
     })
 }
 
+/// Commandes récentes de la palette, la dernière lancée d'abord : `catégorie: titre` pour celles de
+/// la version Tauri, l'identifiant pour celles de la version native, dont les titres changent.
+pub fn recent_commands(core: &Core) -> Result<Vec<String>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.map(|store| store.recent_commands).unwrap_or_default())
+}
+
+/// Enregistre les commandes récentes (`ideuh.recentCommands`), sans toucher aux autres clés.
+pub fn save_recent_commands(core: &Core, recent: &[String]) -> Result<()> {
+    let value = serde_json::to_string(recent)?;
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}recentCommands"), value);
+        Ok(())
+    })
+}
+
+/// Derniers fichiers ouverts d'un projet, le plus récent d'abord : chemins complets.
+pub fn recent_files(core: &Core, root: &str) -> Result<Vec<String>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    let session = store.and_then(|mut store| store.sessions.remove(root));
+    Ok(session.map(|session| session.recent_files).unwrap_or_default())
+}
+
+/// Enregistre les derniers fichiers ouverts dans la session d'un projet, le reste gardé tel quel.
+pub fn save_recent_files(core: &Core, root: &str, recent: &[String]) -> Result<()> {
+    change_session(&core.paths.data_dir()?.join(FILE), root, |session| {
+        session.insert("recentFiles".into(), recent.into());
+    })
+}
+
 /// Présentation des fichiers Markdown ; `None` si elle n'a jamais été choisie.
 pub fn markdown_mode(core: &Core) -> Result<Option<MarkdownMode>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;
@@ -665,6 +695,23 @@ mod tests {
     }
 
     /// Seul le nombre de terminaux change : le reste de la session et les autres clés restent.
+    #[test]
+    fn recent_commands_and_files_are_kept_beside_the_rest() {
+        let base = temp_dir();
+        let (core, _) = crate::core::testing::core_in(&base);
+        assert!(recent_commands(&core).unwrap().is_empty());
+        assert!(recent_files(&core, "/p").unwrap().is_empty());
+        save_terminals(&core, "/p", 2).unwrap();
+        let (commands, files) = (["view.files".to_string()], ["/p/a".to_string(), "/p/b".to_string()]);
+        save_recent_commands(&core, &commands).unwrap();
+        save_recent_files(&core, "/p", &files).unwrap();
+        let found = (recent_commands(&core).unwrap(), recent_files(&core, "/p").unwrap());
+        let count = terminals(&core, "/p").unwrap();
+        crate::test_util::remove_dir(&base);
+        assert_eq!(found, (commands.to_vec(), files.to_vec()));
+        assert_eq!(count, Some(2));
+    }
+
     #[test]
     fn the_markdown_mode_is_kept_as_the_interface_writes_it() {
         let base = temp_dir();

@@ -21,7 +21,7 @@ use crate::ui::icons::IconName;
 
 impl ConversationsView {
     /// Conversation visée : la dernière ouverte ou montrée d'ici, sinon la seule ouverte.
-    pub(super) fn target(&self) -> Option<String> {
+    pub fn target(&self) -> Option<String> {
         let open = |id: &&str| self.open.contains_key(*id);
         if let Some(active) = self.active.as_deref().filter(open) {
             return Some(active.to_string());
@@ -32,11 +32,11 @@ impl ConversationsView {
     }
 
     /// Pourquoi la passation de `id` est impossible maintenant ; `None` : elle peut démarrer.
-    pub(super) fn handoff_blocked(&self, id: &str) -> Option<SharedString> {
+    pub fn handoff_blocked(&self, id: &str) -> Option<SharedString> {
         self.handoffs.blocked(id)
     }
 
-    pub(super) fn start_handoff(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn start_handoff(&mut self, id: &str, cx: &mut Context<Self>) {
         self.active = Some(id.to_string());
         handoff::start(self.workspace.read(cx).core(), id);
         // La commande se suit dans le terminal de la session.
@@ -92,6 +92,13 @@ impl ConversationsView {
         );
         self.slash = Some((sheet, subscription));
         cx.notify();
+    }
+
+    /// Écrit `/compact` dans la session visée, à valider par l'utilisateur.
+    pub fn compact(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.target() {
+            self.insert_command(&id, "/compact", cx);
+        }
     }
 
     fn insert_command(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {

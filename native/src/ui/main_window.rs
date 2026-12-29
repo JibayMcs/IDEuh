@@ -205,7 +205,7 @@ impl Render for MainWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(tab_bar(&self.state, cx))
+            .child(tab_bar(&self.state, project, cx))
             .child(
                 div()
                     .flex_1()

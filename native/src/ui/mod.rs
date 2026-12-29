@@ -26,6 +26,8 @@ pub mod symbols;
 pub mod tabs;
 pub mod tasks;
 pub mod terminal;
+pub mod titlebar;
+pub mod web;
 pub mod workspace;
 
 use gpui::{

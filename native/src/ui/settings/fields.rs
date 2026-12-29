@@ -273,7 +273,6 @@ pub static FIELDS: &[Field] = &[
         Some("prefs.editor.tabSizeHint")
     ),
     toggle!(Editor, editor.word_wrap, "prefs.editor.wordWrap", None),
-    toggle!(Editor, editor.minimap, "prefs.editor.minimap", None),
     // Terminal
     number!(
         Terminal,
@@ -294,12 +293,6 @@ pub static FIELDS: &[Field] = &[
         1000..=1000000,
         "prefs.terminal.scrollback",
         Some("prefs.terminal.scrollbackHint")
-    ),
-    toggle!(
-        Terminal,
-        terminal.webgl_renderer,
-        "prefs.terminal.webgl",
-        Some("prefs.terminal.webglHint")
     ),
     // Assistants
     assistant!(

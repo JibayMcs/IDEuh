@@ -33,6 +33,8 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/closing.rs`    | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
 | `src/app/state.rs`      | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/commands/`     | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/layout.rs`     | disposition des panneaux : lecture au démarrage, écriture différée        |
+| `src/app/saver.rs`      | `Saver` : écritures hors du fil principal, la plus récente en dernier     |
 | `src/app/alerts/`       | alerte de quota proche, son des alertes                                   |
 | `src/app/terminals.rs`  | demandes adressées au volet terminal (`TerminalRequest`)                  |
 | `src/app/asks.rs`       | questions du cœur en attente (confirmations MCP)                          |
@@ -42,8 +44,10 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/main_window.rs` | barre des onglets et contenu de l'onglet actif                            |
 | `src/ui/close/`         | boîte de la fermeture refusée                                             |
 | `src/ui/tabs/`          | barre des onglets de projet                                               |
+| `src/ui/titlebar.rs`    | à droite des onglets : bypass, zones, menu Affichage                      |
+| `src/ui/web.rs`         | ouvrir une URL dans le navigateur du système                              |
 | `src/ui/home/`          | accueil : cartes, graphique des poids, confirmation du nettoyage          |
-| `src/ui/workspace/`     | projet d'un onglet et son dock à trois volets                             |
+| `src/ui/workspace/`     | projet d'un onglet, son dock et sa disposition (`arrangement`, `layout`)  |
 | `src/ui/commands.rs`    | actions et routage des raccourcis                                         |
 | `src/ui/palette/`       | palette, recherche de fichier et de symbole, plan du fichier              |
 | `src/ui/search/`        | recherche et remplacement dans les fichiers                               |
@@ -144,9 +148,27 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `orchestrator.open` et `web.*` tant que
-leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
+raccourci n'est pas intercepté. C'est le cas de `orchestrator.open` tant que
+sa fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
 réglages ne la verraient pas.
+
+Une action peut porter une valeur (`ToggleView(View::Changes)`) ; le titre reçoit alors la sienne
+entre accolades au registre, et `Command::label()` donne le titre complet. Les commandes d'un projet
+sont écoutées dans `ui/palette/project.rs`. `ui/palette/offer.rs` retire de la palette celles qui
+n'auraient rien à faire (aucun dépôt, thème déjà actif…) et donne leur titre à celles qui basculent.
+
+### La disposition des panneaux
+
+`WorkspaceView::layout()` place les panneaux : `show`, `hide`, `toggle`, `toggle_zone`, `reset`. Ne
+pas agir sur le `DockArea` directement : `ui/workspace/layout.rs` y applique la disposition
+(`arrangement.rs`, un modèle sans affichage) et la relit après chaque geste de l'utilisateur. Un
+panneau masqué quitte le dock sans perdre son état. L'éditeur masqué laisse sa place à la zone de
+droite, sinon de gauche, sinon du bas ; ouvrir un fichier, un graphe ou une page le réaffiche.
+
+La disposition est commune à tous les projets et enregistrée sous la clé `native` de
+`~/.config/ideuh/layout.json` ; le reste du fichier appartient à la version Tauri, et sert de
+disposition de départ tant que la clé n'existe pas. Un nouveau panneau s'ajoute à `View` et à la liste
+de `panels.rs` : les dispositions déjà enregistrées le reçoivent dans sa zone par défaut.
 
 ### Ouvrir un fichier
 
@@ -544,7 +566,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
   prototype lit et écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus
   refusé).
-  Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
+  Minimap (gpui-component n'en a pas ; son réglage n'est pas montré), complétions des fichiers `.env`, « Sélectionner dans
   l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
 - Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas

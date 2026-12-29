@@ -186,8 +186,8 @@ Toute nouvelle clé doit commencer par `ideuh.`, être ajoutée ici et à `Local
 | `ideuh.activeRepo:<racine>` | `src/lib/tasks.ts` | Dépôt du panneau Git | identifiant du dépôt (texte, vide pour la racine) |
 | `ideuh.commit:<racine du dépôt>` | `src/lib/git.ts` | Brouillon de commit (racine Git affichée : dépôt ou worktree) | JSON `{message, excluded: {chemin: true}}` |
 | `ideuh.breakpoints:<racine>` | `src/lib/debug/breakpoints.ts` | Points d'arrêt du débogueur | JSON `{fichier: [lignes]}` |
-| `ideuh.recentCommands` | `src/components/CommandPalette.tsx` | 12 dernières commandes de la palette | JSON `["catégorie: titre"]` |
-| `ideuh.layout` | `src/lib/layout.ts`, `src/lib/layoutModel.ts` | Disposition des panneaux (aussi enregistrée par `layout_save`) | JSON `{left, right, bottom, showLeft, showRight, showBottom, showCenter, zones, hidden, collapsed, weights, conversationsHeight, conversationsOpen}` |
+| `ideuh.recentCommands` | `src/components/CommandPalette.tsx` | 12 dernières commandes de la palette | JSON `["catégorie: titre"]`, ou l'identifiant de la commande si la version native l'a lancée |
+| `ideuh.layout` | `src/lib/layout.ts`, `src/lib/layoutModel.ts` | Disposition des panneaux (aussi enregistrée par `layout_save`) | JSON `{left, right, bottom, showLeft, showRight, showBottom, showCenter, zones, hidden, collapsed, weights, conversationsHeight, conversationsOpen}` ; la version native ajoute `native` au fichier `layout.json` |
 | `ideuh.lang` | `src/lib/monacoLocale.ts` | Langue de Monaco au dernier lancement | `fr` ou `en` |
 | `ideuh.plannerModel` | `src/components/OrchestrateDialog.tsx` | Dernier modèle choisi pour le Planner | nom du modèle (texte) |
 | `ideuh.taskAutonomy` | `src/lib/tasks.ts` | Dernière autonomie choisie pour une tâche | `auto`, `edits` ou `bypass` |

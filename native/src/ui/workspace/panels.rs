@@ -1,28 +1,30 @@
 //! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux, les problèmes et le débogage.
 
 use gpui::{
-    App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::dock::{
-    BasePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent, panel_handle,
-};
+use gpui_component::dock::{BasePanel, DockArea, DockSkin, Panel, PanelEvent, panel_handle};
+use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::super::conversations::ConversationsView;
 use super::super::debug::{DebugView, ShowPanel};
 use super::super::explorer::ExplorerView;
 use super::super::git::changes::ChangesView;
 use super::super::git::history::HistoryView;
-use super::super::graph::tabs::CenterTabs;
+use super::super::graph::pages::OpenPage;
+use super::super::graph::tabs::{CenterTabs, OpenGraph};
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
 use super::super::problems::ProblemsView;
 use super::super::tasks::TasksView;
 use super::super::terminal::{Reveal, TerminalsPanel};
+use super::arrangement::View;
+use super::layout::{Layout, Panels};
 use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
-use crate::editor::EditorView;
+use crate::editor::{EditorView, Requested};
 
 /// Volet central : l'éditeur et les graphes ouverts, une fois le projet ouvert.
 struct Center {
@@ -109,28 +111,43 @@ fn open_requested(
         .detach();
 }
 
-/// Déplie le bas du dock et y affiche un volet.
-pub fn show_bottom(area: &Entity<DockArea>, panel: EntityId, window: &mut Window, cx: &mut App) {
-    area.update(cx, |area, cx| {
-        if !area.is_dock_open(DockPlacement::Bottom) {
-            area.toggle_dock(DockPlacement::Bottom, window, cx);
-        }
-        area.select_panel(panel.into(), window, cx);
-    });
-}
-
-/// Affiche un volet du bas quand il demande à être vu, par l'événement `E`.
-fn reveal_requested<P: Panel + EventEmitter<E>, E: 'static>(
-    area: &Entity<DockArea>,
-    panel: &Entity<P>,
+/// Affiche un panneau quand il demande à être vu, par l'événement `E` de `from`.
+fn reveal_requested<P: 'static + EventEmitter<E>, E: 'static>(
+    layout: &Entity<Layout>,
+    from: &Entity<P>,
+    view: View,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let area = area.downgrade();
+    let layout = layout.downgrade();
     window
-        .subscribe(panel, cx, move |panel, _: &E, window, cx| {
-            if let Some(area) = area.upgrade() {
-                show_bottom(&area, panel.entity_id(), window, cx);
+        .subscribe(from, cx, move |_, _: &E, window, cx| {
+            let _ = layout.update(cx, |layout, cx| layout.show(view, window, cx));
+        })
+        .detach();
+}
+
+/// Ce qui s'ouvre au centre (fichier, graphe, page) réaffiche l'éditeur masqué, comme dans la
+/// version Tauri.
+fn reveal_center(
+    layout: &Entity<Layout>,
+    workspace: &Entity<Workspace>,
+    editor: &Entity<EditorView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    reveal_requested::<_, Requested>(layout, editor, View::Editor, window, cx);
+    reveal_requested::<_, OpenGraph>(layout, workspace, View::Editor, window, cx);
+    reveal_requested::<_, OpenPage>(layout, workspace, View::Editor, window, cx);
+    let layout = layout.downgrade();
+    window
+        .subscribe(workspace, cx, move |_, event: &CoreEvent, window, cx| {
+            if let CoreEvent::Project {
+                event: ProjectEvent::GraphOpen { .. },
+                ..
+            } = event
+            {
+                let _ = layout.update(cx, |layout, cx| layout.show(View::Editor, window, cx));
             }
         })
         .detach();
@@ -139,15 +156,17 @@ fn reveal_requested<P: Panel + EventEmitter<E>, E: 'static>(
 /// Le dock d'un projet et les vues de ses volets que le reste de la fenêtre commande.
 pub struct Views {
     pub dock: Entity<DockArea>,
+    pub layout: Entity<Layout>,
     pub editor: Entity<EditorView>,
     pub center: Entity<CenterTabs>,
+    pub changes: Entity<ChangesView>,
     pub tasks: Entity<TasksView>,
     pub conversations: Entity<ConversationsView>,
     pub debug: Entity<DebugView>,
     pub terminals: Entity<TerminalsPanel>,
 }
 
-/// Le dock d'un projet : l'éditeur au centre, et ses trois volets.
+/// Le dock d'un projet, dans la disposition enregistrée.
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
@@ -162,8 +181,6 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         cx.new(|cx| HistoryView::new(git, editor.clone(), window, cx))
     };
     let debug = cx.new(|cx| DebugView::new(workspace.clone(), editor.clone(), window, cx));
-    reveal_requested::<_, Reveal>(&area, &terminals, window, cx);
-    reveal_requested::<_, ShowPanel>(&area, &debug, window, cx);
     let tabs = cx.new(|cx| CenterTabs::new(workspace.clone(), editor.clone(), window, cx));
     let tasks = {
         let (tabs, terminals) = (tabs.clone(), terminals.clone());
@@ -177,34 +194,31 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
             focus: cx.focus_handle(),
         }
     });
-    let center = DockLayout::tabs().panel_view(panel_handle(center), cx);
-    let files = DockLayout::tabs()
-        .panel_view(panel_handle(explorer), cx)
-        .panel_view(panel_handle(changes), cx)
-        .panel_view(panel_handle(history), cx)
-        .panel_view(panel_handle(tasks.clone()), cx);
-    let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
     let problems = cx.new(|cx| ProblemsView::new(workspace.clone(), editor.clone(), cx));
-    let bottom = DockLayout::tabs()
-        .panel_view(panel_handle(terminals.clone()), cx)
-        .panel_view(panel_handle(problems), cx)
-        .panel_view(panel_handle(debug.clone()), cx);
-    let docks = [
-        (DockPlacement::Left, files, 260.),
-        (DockPlacement::Right, right, 360.),
-        (DockPlacement::Bottom, bottom, 220.),
-    ];
-    area.update(cx, |area, cx| {
-        area.set_center(DockLayout::h_split().child(center, None), window, cx);
-        for (placement, layout, size) in docks {
-            area.set_dock(placement, layout, window, cx);
-            area.set_dock_size(placement, px(size), window, cx);
-        }
-    });
+    let panels: Panels = [
+        panel_handle(center),
+        panel_handle(explorer),
+        panel_handle(changes.clone()),
+        panel_handle(history),
+        panel_handle(tasks.clone()),
+        panel_handle(conversations.clone()),
+        panel_handle(terminals.clone()),
+        panel_handle(problems),
+        panel_handle(debug.clone()),
+    ]
+    .into_iter()
+    .filter_map(|panel| Some((View::from_panel(panel.panel_name(cx))?, panel)))
+    .collect();
+    let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
+    reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
+    reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
+    reveal_center(&layout, workspace, &editor, window, cx);
     Views {
         dock: area,
+        layout,
         editor,
         center: tabs,
+        changes,
         tasks,
         conversations,
         debug,

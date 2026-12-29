@@ -16,6 +16,8 @@ use super::commands::{NewTab, OpenSettings};
 use super::i18n::t;
 use super::icons::IconName;
 use super::main_window::project_name;
+use super::titlebar;
+use super::workspace::WorkspaceView;
 use crate::app::AppState;
 
 /// Nom d'un onglet : le dossier du projet, ou l'accueil.
@@ -26,7 +28,12 @@ fn title(root: Option<&str>) -> SharedString {
     }
 }
 
-pub fn tab_bar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
+/// `project` : le projet à l'écran, dont les panneaux ont leurs commandes à droite.
+pub fn tab_bar(
+    state: &Entity<AppState>,
+    project: Option<&Entity<WorkspaceView>>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let tabs = state.read(cx).tabs();
     let ids: Vec<WorkspaceId> = tabs.tabs.iter().map(|tab| tab.label.clone()).collect();
     let active = ids.iter().position(|id| *id == tabs.active).unwrap_or(0);
@@ -73,6 +80,7 @@ pub fn tab_bar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
         .suffix(
             h_flex()
                 .px_1()
+                .child(titlebar::controls(project, cx))
                 .child(
                     Button::new("reglages")
                         .ghost()
