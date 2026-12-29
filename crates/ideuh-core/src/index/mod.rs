@@ -26,7 +26,7 @@ use tree_sitter_tags::TagsContext;
 
 use crate::error::{Error, Result, blocking};
 use crate::guard;
-pub use parse::Symbol;
+pub use parse::{Kind, Symbol};
 
 /// À changer quand les requêtes ou le format changent : l'instantané est alors refait.
 const VERSION: u32 = 1;

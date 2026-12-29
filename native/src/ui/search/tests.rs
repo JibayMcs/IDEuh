@@ -1,0 +1,183 @@
+//! La recherche et le remplacement dans une fenêtre sans affichage ; son décor sert aussi aux tests
+//! des symboles et des refactorisations.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui_component::Root;
+use ideuh_core::assistants::AssistantRegistry;
+use ideuh_core::core::AppPaths;
+use ideuh_core::platform::Canonicalize;
+use ideuh_core::settings::{Settings, SettingsState};
+use ideuh_core::tabs;
+
+use crate::app::{self, AppState, Status, Workspace};
+use crate::ui;
+use crate::ui::main_window::MainWindow;
+use crate::ui::workspace::WorkspaceView;
+
+/// Dessine et fait tourner gpui jusqu'à ce que `check` réponde.
+pub(crate) fn wait<T>(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut check: impl FnMut(&mut VisualTestContext) -> Option<T>,
+) -> T {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if let Some(value) = check(cx) {
+            return value;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "attente : {what}"
+        );
+        cx.executor().advance_clock(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Un projet temporaire ouvert dans la fenêtre principale.
+pub(crate) struct Project {
+    _base: tempfile::TempDir,
+    pub root: PathBuf,
+    pub main: Entity<MainWindow>,
+    pub workspace: Entity<Workspace>,
+    pub view: Entity<WorkspaceView>,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        for assistant in AssistantRegistry::shared().iter() {
+            if let Some(dir) = assistant.sessions_dir(&self.root) {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+}
+
+pub(crate) fn open_project<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[(&str, &str)],
+) -> (Project, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let root = root.canonical().unwrap();
+    let mut settings = Settings::default();
+    // L'index écrirait son instantané dans le cache de l'utilisateur.
+    settings.analysis.index = false;
+    // Pas le shell de l'utilisateur, ni ses fichiers de démarrage.
+    if cfg!(unix) {
+        settings.terminal.shell = "/bin/sh".into();
+    }
+    let (core, requests) = app::core(AppPaths::under(base.path()), SettingsState::new(settings));
+    let state = cx.update(|cx| {
+        gpui_component::init(cx);
+        let state = AppState::start(core.clone(), requests, cx);
+        // Jamais le fichier de l'utilisateur.
+        state.update(cx, |state, _| {
+            state.set_settings_file(base.path().join("settings.toml"))
+        });
+        ui::init(&state, cx);
+        state
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let (state, slot) = (state.clone(), slot.clone());
+        move |window, cx| {
+            let view = cx.new(|cx| MainWindow::new(state, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        }
+    });
+    let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
+    let id = tabs::open_folder(&core, Some(&root)).unwrap();
+    let workspace = wait(cx, "projet ouvert", |cx| {
+        let workspace = state.read_with(cx, |s, _| s.workspace(&id).cloned())?;
+        let ready = workspace.read_with(cx, |w, _| *w.status() == Status::Ready);
+        ready.then_some(workspace)
+    });
+    let view = wait(cx, "volets", |cx| {
+        main.read_with(cx, |main, _| main.project_view(&id))
+    });
+    let project = Project {
+        _base: base,
+        root,
+        main,
+        workspace,
+        view,
+    };
+    (project, cx)
+}
+
+/// Ouvre `name` dans l'éditeur, qui prend le focus.
+pub(crate) fn open_in_editor(project: &Project, name: &str, cx: &mut VisualTestContext) {
+    let path = project.root.join(name);
+    let editor = project.view.read_with(cx, |view, _| view.editor().clone());
+    editor.update_in(cx, |editor, window, cx| {
+        editor.request_open(path, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+fn read(root: &Path, name: &str) -> String {
+    std::fs::read_to_string(root.join(name)).unwrap()
+}
+
+#[gpui::test]
+fn replace_keeps_excluded_matches_and_unsaved_files(cx: &mut TestAppContext) {
+    let (project, cx) = open_project(cx, &[("a.txt", "alpha\nalpha\n"), ("b.txt", "alpha\n")]);
+    open_in_editor(&project, "b.txt", cx);
+    let editor = project.view.read_with(cx, |view, _| view.editor().clone());
+    let state = editor.read_with(cx, |editor, _| editor.state().clone());
+    state.update_in(cx, |state, window, cx| {
+        state.replace_all("alpha non enregistré\n", window, cx)
+    });
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |editor, _| editor.is_modified()));
+
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.run_until_parked();
+    let tools = project.main.read_with(cx, |main, _| main.tools());
+    let search = tools
+        .read_with(cx, |tools, cx| tools.search_panel(cx))
+        .expect("panneau de recherche");
+    search.update_in(cx, |search, window, cx| {
+        search.set_query("alpha".into(), window, cx);
+        search.toggle_replace(cx);
+        search
+            .replace
+            .update(cx, |input, cx| input.set_value("beta", window, cx));
+        search.run(Duration::ZERO, cx);
+    });
+    wait(cx, "aperçu", |cx| {
+        search.read_with(cx, |search, _| {
+            let result = search.result()?;
+            let found = result.files.first()?.matches.first()?;
+            (result.total == 3 && found.replacement.as_deref() == Some("beta")).then_some(())
+        })
+    });
+    // La seconde occurrence de a.txt est écartée.
+    search.update(cx, |search, cx| search.toggle_excluded(0, 1, cx));
+    // Sans confirmation, rien n'est écrit.
+    search.update_in(cx, |search, window, cx| search.replace_all(window, cx));
+    cx.run_until_parked();
+    assert_eq!(read(&project.root, "a.txt"), "alpha\nalpha\n");
+    search.update(cx, |search, cx| search.ask_replace_all(cx));
+    search.update_in(cx, |search, window, cx| search.replace_all(window, cx));
+    let notice = wait(cx, "remplacement", |cx| {
+        search.read_with(cx, |search, _| search.notice().cloned())
+    });
+    assert!(notice.contains("b.txt"), "{notice}");
+    assert_eq!(read(&project.root, "a.txt"), "beta\nalpha\n");
+    assert_eq!(read(&project.root, "b.txt"), "alpha\n");
+}

@@ -79,6 +79,10 @@ pub static COMMANDS: &[Command] = commands![
     "search.files", "prefs.keys.cmd.search.files", File, SearchFiles, true, ["Ctrl+Shift+F"];
     "palette", "prefs.keys.cmd.palette", View, ShowPalette, true, ["Ctrl+Shift+P"];
     "terminal.new", "prefs.keys.cmd.terminal.new", Terminal, NewTerminal, true, ["Ctrl+Shift+T"];
+    // Sans raccourci au registre : F2 est lié au seul éditeur (`ui/refactor`), pour laisser à
+    // l'explorateur le sien.
+    "refactor.rename", "refactor.renameAction", File, RenameSymbol, false, [];
+    "refactor.undo", "refactor.undoCommand", File, UndoRefactor, false, [];
     // Propre au natif : la version Tauri ne cherche pas dans ses terminaux.
     "terminal.search", "native.terminal.search", Terminal, SearchTerminal, true, ["Ctrl+Alt+F"];
     "file.save", "prefs.keys.cmd.file.save", File, SaveFile, false, ["Ctrl+S"];

@@ -45,8 +45,10 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/home/`              | accueil : cartes, graphique des poids, confirmation du nettoyage          |
 | `src/ui/workspace/`         | projet d'un onglet et son dock à trois volets                             |
 | `src/ui/commands.rs`        | actions et routage des raccourcis                                         |
-| `src/ui/palette/`           | palette, recherche de fichier et de symbole                               |
-| `src/ui/search/`            | recherche dans les fichiers                                               |
+| `src/ui/palette/`           | palette, recherche de fichier et de symbole, plan du fichier              |
+| `src/ui/search/`            | recherche et remplacement dans les fichiers                               |
+| `src/ui/symbols/`           | état de l'index, icônes par genre, filtre du plan du fichier              |
+| `src/ui/refactor/`          | aperçu, application et annulation des refactorisations ; renommage        |
 | `src/ui/explorer/`          | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
 | `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`           | passation : état, blocages, échecs, bandeau                               |
@@ -137,7 +139,7 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `symbol.file`, `orchestrator.open` et `web.*` tant que
+raccourci n'est pas intercepté. C'est le cas de `orchestrator.open` et `web.*` tant que
 leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
 réglages ne la verraient pas.
 
@@ -146,6 +148,33 @@ réglages ne la verraient pas.
 Ctrl+P, Ctrl+T et la recherche (Ctrl+Maj+F) émettent `app::commands::OpenFile` sur le `Workspace`
 du projet ; l'éditeur du projet l'ouvre (`ui/workspace/panels.rs`). Ctrl+W referme le fichier ouvert,
 et ferme l'onglet du projet quand il n'y en a pas.
+
+### Recherche et remplacement
+
+Ctrl+Maj+F (la sélection de l'éditeur, sur une ligne, devient la recherche) : texte ou expression
+régulière, casse, mot entier, filtres inclure et exclure, par `ideuh_core::search`. Le chevron ouvre
+le remplacement : chaque occurrence montre l'ancien et le nouveau texte, se remplace seule, par
+fichier ou toutes (Ctrl+Entrée, avec confirmation), et peut être écartée. C'est la demande qui a donné
+les résultats affichés qui est écrite, et le fichier ouvert dans l'éditeur avec des modifications non
+enregistrées est laissé de côté.
+
+### Symboles
+
+Ctrl+T cherche dans l'index du cœur, Ctrl+F12 liste les symboles du fichier ouvert (texte de
+l'éditeur, enregistré ou non, sans index). L'état de l'index (`index:status`) est au pied de Ctrl+T :
+`ui::symbols::IndexIndicator` s'abonne au `Workspace`.
+
+### Refactorisations
+
+Une vue qui produit un plan (`ideuh_core::refactor::Plan`, depuis un `WorkspaceEdit` de serveur de
+langage par exemple) émet `ui::refactor::PreviewRefactor` sur le `Workspace`. L'aperçu lit les
+fichiers, coche tout, puis applique les changements retenus en entier ou pas du tout ; un fichier
+changé depuis l'aperçu fait tout refuser. Le document ouvert est modifié dans l'éditeur
+(`EditorBuffers`, à enregistrer, annulable), les autres sur le disque. « Annuler le dernier
+refactoring » est dans la notification et la palette.
+
+F2 dans l'éditeur fait un renommage textuel (mot entier, même casse, fichiers du même langage), montré
+dans ce même aperçu.
 
 ### Un graphe
 
@@ -293,8 +322,12 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.
-- Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée),
-  `web:changed` (pas de pages web ici) et `index:status` (aucune vue d'avancement de l'index).
+- Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée) et
+  `web:changed` (pas de pages web ici).
+- Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient
+  toujours de tree-sitter.
+- Refactorisations : pas de renommage par serveur de langage (F2 est textuel) ; déplacer un fichier
+  dans l'explorateur ne propose pas de mettre à jour les imports.
 - Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
   repli et redimensionnement des cartes.
 - Médias : seules les vignettes des cartes ; ni galerie, ni nettoyage, ni recherche de fichiers.
@@ -308,7 +341,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - X11 : gpui demande l'activation de la fenêtre sans horodatage ; GNOME peut la signaler au lieu de la
   mettre au premier plan.
 
-Seuls `tabs:changed`, `settings:changed`, `settings:error`, `gates:orphan`, `fs:changed`
+Seuls `index:status` (symboles), `tabs:changed`, `settings:changed`, `settings:error`, `gates:orphan`, `fs:changed`
 (explorateur), `lease:changed`, `lease:warning`, `mcp:ask`, `mcp:expired`, `mcp:auto`,
 `conversations:changed`, `handoff:changed`, `handoff:resume`, `handoff:failed` et `claude:hook`
 (conversations), `graph:changed`, `graph:media`, `graph:activity`, `graph:pauseAfter` (par la
