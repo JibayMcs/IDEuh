@@ -1,0 +1,394 @@
+//! Lecture et enregistrement d'un graphe par le cœur, hors du fil principal.
+//!
+//! Une seule écriture à la fois, et jamais de lecture appliquée par-dessus une modification pas
+//! encore enregistrée ou un geste en cours : elle ferait revenir l'affichage en arrière. Elle est
+//! alors refaite ensuite.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::{Context, Task};
+use gpui_component::notification::Notification;
+use ideuh_core::core::{Core, executor};
+use ideuh_core::error::Result;
+use ideuh_core::graph_model::edit::{self, Positions};
+use ideuh_core::orchestrator::store::{
+    graph_get, graph_positions, graph_rename, graph_save, graph_set_config,
+};
+use ideuh_core::orchestrator::{GraphConfig, NodeEdit, Planned};
+use ideuh_core::{media, repos, scheduler};
+
+use super::GraphView;
+use super::state::{Board, Change};
+
+/// Attente avant d'enregistrer : une suite de modifications part en une fois.
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// Attente avant de relire : un graphe qui tourne s'annonce souvent plusieurs fois de suite.
+const RELOAD_DELAY: Duration = Duration::from_millis(150);
+const MEDIA_DELAY: Duration = Duration::from_millis(300);
+
+/// Actions sur l'exécution. Elles partent après les modifications en attente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Exécuter, ou reprendre.
+    Run,
+    Pause,
+    Cancel,
+}
+
+/// Modifications pas encore enregistrées.
+#[derive(Default)]
+struct Pending {
+    structure: bool,
+    positions: HashMap<String, (Option<f64>, Option<f64>)>,
+    config: bool,
+    names: bool,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        !self.structure && self.positions.is_empty() && !self.config && !self.names
+    }
+}
+
+#[derive(Default)]
+pub struct Sync {
+    pending: Pending,
+    /// Écriture (ou action) en cours.
+    writing: bool,
+    action: Option<Action>,
+    /// Lecture en cours ; `true` : à refaire à son arrivée.
+    reading: Option<bool>,
+    /// Une lecture a été écartée ou demandée pendant une écriture.
+    stale: bool,
+    reading_media: Option<bool>,
+    save_timer: Option<Task<()>>,
+    reload_timer: Option<Task<()>>,
+    media_timer: Option<Task<()>>,
+}
+
+impl Sync {
+    pub fn record(&mut self, change: Change) {
+        match change {
+            Change::Structure => self.pending.structure = true,
+            Change::Positions(positions) => {
+                let positions = positions.into_iter().map(|(id, x, y)| (id, (x, y)));
+                self.pending.positions.extend(positions);
+            }
+        }
+    }
+
+    pub fn rename(&mut self) {
+        self.pending.names = true;
+    }
+
+    pub fn configure(&mut self) {
+        self.pending.config = true;
+    }
+
+    /// Une action de l'utilisateur est en route.
+    pub fn acting(&self) -> bool {
+        self.action.is_some()
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn idle(&self) -> bool {
+        self.pending.is_empty() && !self.writing && self.reading.is_none() && !self.stale
+    }
+}
+
+/// Ce qu'une écriture envoie au cœur.
+struct Write {
+    names: Option<(String, String)>,
+    config: Option<GraphConfig>,
+    /// Nœuds affichés, et ceux d'où partent leurs modifications.
+    nodes: Option<(Vec<NodeEdit>, Vec<NodeEdit>)>,
+    positions: Positions,
+    action: Option<Action>,
+}
+
+impl Write {
+    fn new(pending: Pending, action: Option<Action>, board: &Board) -> Self {
+        let graph = board.graph();
+        Self {
+            names: pending
+                .names
+                .then(|| (graph.title.clone(), graph.objective.clone())),
+            config: pending.config.then(|| graph.config.clone()),
+            nodes: pending
+                .structure
+                .then(|| (edit::editable(&graph.nodes), board.saved().to_vec())),
+            // Le graphe entier contient déjà les positions.
+            positions: if pending.structure {
+                Vec::new()
+            } else {
+                let positions = pending.positions.into_iter();
+                positions.map(|(id, (x, y))| (id, x, y)).collect()
+            },
+            action,
+        }
+    }
+
+    /// Le graphe tel qu'enregistré, si ses nœuds l'ont été.
+    async fn send(self, core: &Core, root: &str, id: i64) -> Result<Option<Planned>> {
+        if let Some((title, objective)) = self.names {
+            graph_rename(core, root, id, title, objective).await?;
+        }
+        if let Some(config) = self.config {
+            graph_set_config(core, root, id, config).await?;
+        }
+        let saved = match self.nodes {
+            Some((nodes, base)) => Some(graph_save(core, root, id, nodes, Some(base)).await?),
+            None => None,
+        };
+        if !self.positions.is_empty() {
+            graph_positions(core, root, id, self.positions).await?;
+        }
+        match self.action {
+            Some(Action::Run) => scheduler::graph_run(core, root, id).await?,
+            Some(Action::Pause) => scheduler::graph_pause(core, root, id).await?,
+            Some(Action::Cancel) => scheduler::graph_cancel(core, root, id, None).await?,
+            None => {}
+        }
+        Ok(saved)
+    }
+}
+
+impl GraphView {
+    pub(super) fn schedule_reload(&mut self, cx: &mut Context<Self>) {
+        self.sync.reload_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RELOAD_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.reload(cx));
+        }));
+    }
+
+    pub(super) fn schedule_media(&mut self, cx: &mut Context<Self>) {
+        self.sync.media_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MEDIA_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.reload_media(cx));
+        }));
+    }
+
+    pub(super) fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.sync.save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.save(cx));
+        }));
+    }
+
+    /// Une relecture effacerait ce que l'utilisateur est en train de changer.
+    fn busy(&self) -> bool {
+        let gesture = self.board.as_ref().is_some_and(|b| b.gesture().is_some());
+        gesture || self.sync.writing || !self.sync.pending.is_empty()
+    }
+
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(again) = &mut self.sync.reading {
+            *again = true;
+            return;
+        }
+        if self.busy() {
+            self.sync.stale = true;
+            return;
+        }
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
+        self.sync.stale = false;
+        self.sync.reading = Some(false);
+        let id = self.id;
+        let reading = executor::spawn(async move { graph_get(&core, &root, id).await });
+        cx.spawn(async move |this, cx| {
+            let result = flatten(reading.await);
+            let _ = this.update(cx, |this, cx| {
+                let again = this.sync.reading.take() == Some(true);
+                match result {
+                    // Modifié pendant la lecture : elle est déjà périmée.
+                    Ok(_) if this.busy() => this.sync.stale = true,
+                    Ok(planned) => this.apply(planned, cx),
+                    Err(error) => this.error = Some(error.into()),
+                }
+                if again {
+                    this.reload(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply(&mut self, planned: Planned, cx: &mut Context<Self>) {
+        match &mut self.board {
+            Some(board) => board.apply(planned),
+            None => {
+                let mut board = Board::new(planned);
+                board.set_read_only(self.workspace.read(cx).driven_elsewhere().is_some());
+                self.board = Some(board);
+                // Arrivés avant le graphe, les médias n'avaient pas où se poser.
+                self.reload_media(cx);
+            }
+        }
+        self.error = None;
+        self.names_stale = true;
+        self.rewrite();
+        cx.notify();
+    }
+
+    /// Reprend la relecture que le geste ou l'écriture qui vient de finir avait repoussée.
+    pub(super) fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if self.sync.stale && !self.busy() {
+            self.reload(cx);
+        }
+    }
+
+    pub(super) fn reload_media(&mut self, cx: &mut Context<Self>) {
+        if let Some(again) = &mut self.sync.reading_media {
+            *again = true;
+            return;
+        }
+        let Some((core, root)) = self.project(cx).filter(|_| self.board.is_some()) else {
+            return;
+        };
+        self.sync.reading_media = Some(false);
+        let id = self.id;
+        let reading = executor::spawn(async move { media::graph_media(&core, &root, id).await });
+        cx.spawn(async move |this, cx| {
+            let result = flatten(reading.await);
+            let _ = this.update(cx, |this, cx| {
+                let again = this.sync.reading_media.take() == Some(true);
+                match (result, &mut this.board) {
+                    (Ok(items), Some(board)) => {
+                        let paths = items.iter().filter_map(|item| item.thumb.as_deref());
+                        this.thumbs.retain(&paths.collect(), cx);
+                        board.set_media(items);
+                    }
+                    (Err(error), _) => eprintln!("[ideuh] médias du graphe : {error}"),
+                    _ => {}
+                }
+                if again {
+                    this.reload_media(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Lance une action, après ce qui reste à enregistrer.
+    pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.sync.action.is_none() {
+            self.sync.action = Some(action);
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Enregistre tout de suite ce qui attend.
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        self.sync.save_timer = None;
+        if self.sync.writing {
+            // Repris à la fin de l'écriture en cours.
+            return;
+        }
+        let action = self.sync.action;
+        if self.sync.pending.is_empty() && action.is_none() {
+            return;
+        }
+        let Some((core, root)) = self.project(cx) else {
+            self.sync.action = None;
+            return;
+        };
+        let Some(board) = &self.board else { return };
+        let pending = std::mem::take(&mut self.sync.pending);
+        let write = Write::new(pending, action, board);
+        let sent = write.nodes.as_ref().map(|(nodes, _)| nodes.clone());
+        self.sync.writing = true;
+        let id = self.id;
+        let sending = executor::spawn(async move { write.send(&core, &root, id).await });
+        // Onglet fermé entre-temps : la vue vit jusqu'à ce que tout soit enregistré.
+        let view = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = flatten(sending.await);
+            view.update(cx, |this, cx| {
+                this.sync.writing = false;
+                if action.is_some() {
+                    this.sync.action = None;
+                }
+                match result {
+                    Ok(Some(planned)) if !this.busy() => this.apply(planned, cx),
+                    Ok(Some(_)) => {
+                        // Modifié pendant l'écriture : la suite part de ce qui vient d'être écrit.
+                        if let (Some(board), Some(sent)) = (&mut this.board, sent) {
+                            board.rebase(sent);
+                        }
+                        this.sync.stale = true;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.show(Notification::error(error), cx);
+                        // L'affichage revient à ce qui est vraiment enregistré.
+                        this.sync.stale = true;
+                    }
+                }
+                if !this.sync.pending.is_empty() || this.sync.action.is_some() {
+                    this.save(cx);
+                }
+                this.catch_up(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Dépôt des nouveaux nœuds : celui de la racine, sinon le premier du projet.
+    pub(super) fn find_repo(&mut self, cx: &mut Context<Self>) {
+        let Some((_, root)) = self.project(cx) else {
+            return;
+        };
+        let finding = executor::spawn_blocking(move || repos::ids(Path::new(&root)));
+        cx.spawn(async move |this, cx| {
+            let ids = finding.await.unwrap_or_default();
+            let _ = this.update(cx, |this, _| {
+                if !ids.iter().any(String::is_empty) {
+                    this.repo = ids.into_iter().next().unwrap_or_default();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Les médias de ce nœud ont été regardés.
+    pub(super) fn seen(&mut self, node: String, cx: &mut Context<Self>) {
+        let fresh = |board: &Board| board.media(&node).iter().any(|item| !item.seen);
+        let read_only = self
+            .board
+            .as_ref()
+            .is_none_or(|b| b.read_only() || !fresh(b));
+        let Some((core, root)) = self.project(cx).filter(|_| !read_only) else {
+            return;
+        };
+        let id = self.id;
+        let marking =
+            executor::spawn(
+                async move { media::graph_media_seen(&core, &root, id, Some(node)).await },
+            );
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = flatten(marking.await) {
+                eprintln!("[ideuh] médias vus : {error}");
+            }
+            let _ = this.update(cx, |this, cx| this.reload_media(cx));
+        })
+        .detach();
+    }
+}
+
+/// Un travail qui panique est un échec comme un autre.
+pub(in crate::ui) fn flatten<T, E: std::fmt::Display>(
+    joined: std::result::Result<Result<T>, E>,
+) -> std::result::Result<T, String> {
+    match joined {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}

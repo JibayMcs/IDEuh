@@ -1,4 +1,4 @@
-//! Volets du dock d'un projet : l'explorateur, l'éditeur, les conversations et les terminaux.
+//! Volets du dock d'un projet : l'explorateur, les tâches, l'éditeur, les conversations et les terminaux.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -11,17 +11,19 @@ use gpui_component::dock::{
 
 use super::super::conversations::ConversationsView;
 use super::super::explorer::ExplorerView;
+use super::super::graph::tabs::CenterTabs;
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
+use super::super::tasks::TasksView;
 use super::super::terminal::{Reveal, TerminalsPanel};
 use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 
-/// Volet central : l'éditeur, une fois le projet ouvert.
+/// Volet central : l'éditeur et les graphes ouverts, une fois le projet ouvert.
 struct Center {
     workspace: Entity<Workspace>,
-    editor: Entity<EditorView>,
+    tabs: Entity<CenterTabs>,
     focus: FocusHandle,
 }
 
@@ -64,7 +66,7 @@ impl Render for Center {
             .text_color(muted);
         let workspace = self.workspace.read(cx);
         if *workspace.status() == Status::Ready {
-            return body.items_stretch().child(self.editor.clone());
+            return body.items_stretch().child(self.tabs.clone());
         }
         // Projet pas encore ouvert : son nom et la raison, à la place de l'éditeur.
         let name = workspace.root().map(project_name).unwrap_or_default();
@@ -131,6 +133,8 @@ fn reveal_requested(
 pub struct Views {
     pub dock: Entity<DockArea>,
     pub editor: Entity<EditorView>,
+    pub center: Entity<CenterTabs>,
+    pub tasks: Entity<TasksView>,
     pub conversations: Entity<ConversationsView>,
     pub terminals: Entity<TerminalsPanel>,
 }
@@ -145,16 +149,23 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
     reveal_requested(&area, &terminals, window, cx);
+    let tabs = cx.new(|cx| CenterTabs::new(workspace.clone(), editor.clone(), window, cx));
+    let tasks = {
+        let (tabs, terminals) = (tabs.clone(), terminals.clone());
+        cx.new(|cx| TasksView::new(workspace.clone(), tabs, terminals, window, cx))
+    };
     let center = cx.new(|cx: &mut Context<Center>| {
         cx.observe(workspace, |_, _, cx| cx.notify()).detach();
         Center {
             workspace: workspace.clone(),
-            editor: editor.clone(),
+            tabs: tabs.clone(),
             focus: cx.focus_handle(),
         }
     });
     let center = DockLayout::tabs().panel_view(panel_handle(center), cx);
-    let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
+    let files = DockLayout::tabs()
+        .panel_view(panel_handle(explorer), cx)
+        .panel_view(panel_handle(tasks.clone()), cx);
     let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
     let bottom = DockLayout::tabs().panel_view(panel_handle(terminals.clone()), cx);
     let docks = [
@@ -172,6 +183,8 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     Views {
         dock: area,
         editor,
+        center: tabs,
+        tasks,
         conversations,
         terminals,
     }

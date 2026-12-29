@@ -1,26 +1,57 @@
 //! Langue courante de l'interface. Les textes (`locales/`, partagés avec la version Tauri) et les
 //! règles de repli, d'interpolation et de pluriel sont dans le cœur (`ideuh_core::i18n`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use gpui::SharedString;
 use ideuh_core::i18n::{Lang, Param, catalog};
 use ideuh_core::settings::Language;
 
-static FRENCH: AtomicBool = AtomicBool::new(true);
+/// Langue commune à tout le processus.
+#[cfg(not(test))]
+mod current {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FRENCH: AtomicBool = AtomicBool::new(true);
+
+    pub fn set(french: bool) {
+        FRENCH.store(french, Ordering::Relaxed);
+    }
+
+    pub fn french() -> bool {
+        FRENCH.load(Ordering::Relaxed)
+    }
+}
+
+/// Dans les tests, une langue par fil : ils tournent en parallèle, et chaque test de fenêtre pose
+/// la sienne (`ui::init`) sans changer celle des autres.
+#[cfg(test)]
+mod current {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FRENCH: Cell<bool> = const { Cell::new(true) };
+    }
+
+    pub fn set(french: bool) {
+        FRENCH.set(french);
+    }
+
+    pub fn french() -> bool {
+        FRENCH.get()
+    }
+}
 
 /// Langue de l'interface, d'après les réglages ; « auto » suit la langue du système.
 pub fn set_language(language: Language) {
     let locale = sys_locale::get_locale().unwrap_or_default();
     let lang = Lang::from_setting(language, &locale);
-    FRENCH.store(lang == Lang::Fr, Ordering::Relaxed);
+    current::set(lang == Lang::Fr);
     // Textes des composants de gpui-component.
     gpui_component::set_locale(lang.code());
 }
 
 /// Langue affichée.
 pub fn lang() -> Lang {
-    if FRENCH.load(Ordering::Relaxed) {
+    if current::french() {
         Lang::Fr
     } else {
         Lang::En
@@ -56,12 +87,20 @@ mod tests {
 
     #[test]
     fn follows_the_chosen_language() {
-        // La langue est commune au processus : ce test est le seul à la changer sans fenêtre.
         set_language(Language::En);
         assert_eq!(t("common.views.changes"), "Changes");
         assert_eq!(t_with("common.time.minutesAgo", &[("n", "5")]), "5 min ago");
         assert_eq!(t("cle.inconnue"), "cle.inconnue");
         set_language(Language::Fr);
         assert_eq!(t("common.views.changes"), "Modifications");
+    }
+
+    #[test]
+    fn a_test_keeps_its_language_while_another_changes_it() {
+        set_language(Language::Fr);
+        std::thread::spawn(|| set_language(Language::En))
+            .join()
+            .unwrap();
+        assert_eq!(lang(), Lang::Fr);
     }
 }

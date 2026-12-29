@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
@@ -641,9 +642,17 @@ fn closing_is_refused_only_while_a_project_works() {
     assert_eq!(closing.projects.len(), 1);
 }
 
+/// Fermer l'application regarde les graphes de tout le processus : les tests qui en font tourner
+/// un passent l'un après l'autre, sinon chacun verrait celui de l'autre.
+fn one_running_graph_at_a_time() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Le cas visé : le projet affiché n'a rien en cours, un autre onglet fait tourner un graphe.
 #[gpui::test]
 fn the_window_stays_open_while_a_hidden_tab_runs_a_graph(cx: &mut TestAppContext) {
+    let _alone = one_running_graph_at_a_time();
     let mut bench = Bench::new(cx);
     let (busy, shown) = (bench.folder("occupe"), bench.folder("affiche"));
     cx.update(|cx| {
@@ -704,6 +713,7 @@ fn the_window_stays_open_while_a_hidden_tab_runs_a_graph(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
+    let _alone = one_running_graph_at_a_time();
     let mut bench = Bench::new(cx);
     let (busy, shown) = (bench.folder("occupe"), bench.folder("affiche"));
     let hidden = bench.open(&busy, cx).read_with(cx, |w, _| w.id().clone());

@@ -50,6 +50,8 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`           | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`          | volet Terminal : onglets, recherche, cloche, persistance                  |
+| `src/ui/tasks/`             | panneau Tâches : graphes, tâches manuelles, run, relecture et fusion      |
+| `src/ui/graph/`             | onglets de graphes, en-tête et canevas ; `state` : état sans affichage    |
 | `src/terminal/`             | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
 | `src/ui/settings/`          | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`                 | langue courante ; textes dans `../locales/`                               |
@@ -140,6 +142,20 @@ réglages ne la verraient pas.
 Ctrl+P, Ctrl+T et la recherche (Ctrl+Maj+F) émettent `app::commands::OpenFile` sur le `Workspace`
 du projet ; l'éditeur du projet l'ouvre (`ui/workspace/panels.rs`). Ctrl+W referme le fichier ouvert,
 et ferme l'onglet du projet quand il n'y en a pas.
+
+### Un graphe
+
+`ui::graph::tabs::open_graph` (ou l'événement `OpenGraph` sur le `Workspace`) ouvre un graphe dans un
+onglet du centre, à côté de l'éditeur (`CenterTabs`) ; `graph:open` du cœur fait de même. Ctrl+W ferme
+d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché, et
+`GraphView::board()` son état : `selected()` pour les nœuds choisis.
+
+- **État** (`state.rs`, `Board`) : caméra, sélection, gestes et édition, sans affichage. Les règles
+  (ce qui se modifie, cycles, disposition) sont celles de `ideuh_core::graph_model`.
+- **Dessin** (`paint.rs`) : direct, limité aux cartes visibles. Pendant un déplacement, seules les
+  cartes déplacées et leurs arêtes sont recalculées.
+- **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
+  pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 
 ### Un terminal
 
@@ -238,11 +254,10 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   `AppState::distribute`, onglet ouvert ou non, au lieu de laisser l'agent attendre. À remplacer par un
   dialogue (J6).
 - Événements du cœur reçus mais ignorés (ni vue, ni dialogue) :
-  - graphes : `graph:changed`, `graph:media`, `graph:activity`, `graph:open`, `graph:takenBack` ;
-  - tâches : `tasks:queue`, `tasks:gate`, `tasks:step` ;
-  - fusion de run : `run:merge` ;
   - questions : `mcp:expired` (à refermer), `mcp:auto` (à signaler) ;
   - divers : `update:available`, `web:changed`, `index:status`, `gates:orphan`.
+- Graphes : panneau de nœud (consigne, relecture, journal), vue du run, modèles de graphe, Planner,
+  statistiques, options d'apparence et export en image.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.
@@ -252,7 +267,9 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 Seuls `tabs:changed`, `settings:changed`, `settings:error`, `fs:changed` (explorateur),
 `lease:changed`, `lease:warning`, `mcp:ask`, `conversations:changed`, `handoff:changed`,
-`handoff:resume`, `handoff:failed` et `claude:hook` (conversations) sont traités.
+`handoff:resume`, `handoff:failed` et `claude:hook` (conversations), `graph:changed`, `graph:media`,
+`graph:activity`, `graph:open`, `graph:takenBack`, `tasks:queue`, `tasks:gate`, `tasks:step` et
+`run:merge` (graphes et tâches) sont traités.
 
 ## Vérifications
 
