@@ -297,7 +297,6 @@ export interface TaskInfo {
 
 export type NodeKind = "agent" | "shell" | "human" | "approval" | "check" | "test" | "review" | "explore" | "notify";
 export type NodeAction = "retry" | "done" | "skip" | "reject" | "reset" | "cancel_climb";
-export type AlertKind = "done" | "error" | "action";
 
 export interface PlannedTask {
   id: string;
@@ -564,15 +563,6 @@ export interface Review {
   findings: Finding[];
 }
 
-export interface ReviewOutcome {
-  skipped: boolean;
-  review: Review | null;
-  approved: boolean;
-  repair: string | null;
-  needsHuman: boolean;
-  envError?: boolean;
-}
-
 export interface VerifySummary {
   at: number;
   passed: boolean;
@@ -686,16 +676,15 @@ export interface GateResult {
   process?: GateProcess;
 }
 
-export interface VerifyOutcome {
-  skipped: boolean;
-  passed: boolean;
-  results: GateResult[];
-  attempts: number;
-  maxAttempts: number;
-  /** Message pour l'agent (rapport écrit dans son worktree). */
-  repair: string | null;
-  needsHuman: boolean;
-}
+/** Étape franchie par une tâche, annoncée par le cœur (`tasks:step`, voir `Step` dans tasks/auto.rs). */
+export type TaskStep = { taskId: string; title: string } & (
+  | { step: "verified" | "approved" | "reviewRepairSent" | "reviewChanges"; count: number }
+  | { step: "verifyFailed"; gates: string[] }
+  | { step: "repairSent"; gates: string[]; attempt: number; max: number }
+  | { step: "needsHuman"; max: number }
+  | { step: "reviewStarted" | "reviewEnded" }
+  | { step: "failed"; message: string }
+);
 
 export interface NewTask {
   title: string;
@@ -936,18 +925,18 @@ export const api = {
   taskMerge: (root: string, id: string) => invoke<string>("task_merge", { root, id }),
   taskRemove: (root: string, id: string, force: boolean) => invoke<void>("task_remove", { root, id, force }),
   taskVerify: (root: string, id: string, options: { auto: boolean; repair: boolean }) =>
-    invoke<VerifyOutcome>("task_verify", { root, id, options }),
+    invoke<void>("task_verify", { root, id, options }),
   taskVerifyCancel: (id: string) => invoke<void>("task_verify_cancel", { id }),
   taskVerification: (root: string, id: string) =>
     invoke<{ at: number; passed: boolean; results: GateResult[] } | null>("task_verification", { root, id }),
-  taskRepairMessage: (root: string, id: string) => invoke<string>("task_repair_message", { root, id }),
+  taskRequestRepair: (root: string, id: string) => invoke<void>("task_request_repair", { root, id }),
   taskRetry: (root: string, id: string) => invoke<void>("task_retry", { root, id }),
   taskReview: (root: string, id: string, options: { auto: boolean; repair: boolean }) =>
-    invoke<ReviewOutcome>("task_review", { root, id, options }),
+    invoke<void>("task_review", { root, id, options }),
   taskReviewCancel: (id: string) => invoke<void>("task_review_cancel", { id }),
   taskReviewDetails: (root: string, id: string) =>
     invoke<{ at: number; model: string; review: Review } | null>("task_review_details", { root, id }),
-  taskReviewMessage: (root: string, id: string) => invoke<string>("task_review_message", { root, id }),
+  taskSendReview: (root: string, id: string) => invoke<void>("task_send_review", { root, id }),
   taskEnqueue: (root: string, id: string) => invoke<void>("task_enqueue", { root, id }),
   taskDequeue: (root: string, id: string) => invoke<void>("task_dequeue", { root, id }),
   repoList: (root: string) => invoke<RepoRef[]>("repo_list", { root }),
@@ -961,7 +950,7 @@ export const api = {
   runMarkMerged: (root: string, repo: string) => invoke<void>("run_mark_merged", { root, repo }),
   runResume: (root: string) => invoke<void>("run_resume", { root }),
   runCancel: (root: string) => invoke<void>("run_cancel", { root }),
-  runItemMessage: (root: string, id: string) => invoke<string>("run_item_message", { root, id }),
+  taskAskIntegration: (root: string, id: string) => invoke<void>("task_ask_integration", { root, id }),
   graphPlan: (
     root: string,
     request: {
@@ -1017,7 +1006,6 @@ export const api = {
   graphNodeLive: (root: string, id: number, node: string) => invoke<string>("graph_node_live", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string, since = 0) =>
     invoke<ChatEntry[]>("graph_node_chat", { root, id, node, since }),
-  desktopAlert: (kind: AlertKind, title: string, body: string) => invoke<void>("desktop_alert", { kind, title, body }),
   graphNodeFix: (root: string, id: number, node: string, request: FixRequest) =>
     invoke<string | null>("graph_node_fix", { root, id, node, request }),
   graphNodeInstruct: (root: string, id: number, node: string, text: string) =>

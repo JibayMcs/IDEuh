@@ -82,6 +82,10 @@ note les appels à `Host` et `Views` et les événements émis.
   les décode en UTF-8 pour l'interface (`pty::PtyMessage`), pour toutes les interfaces.
 - Une commande de lancement de tâche Codex n'a rien à suivre elle-même : `tasks::task_launch` lance
   le suivi de la session (`codex_sessions::follow`) avant de rendre la commande.
+- Après le tour d'un agent, vérification, réparation et relecture s'enchaînent dans `tasks/auto.rs`,
+  sans interface. Un seul point d'entrée : `hooks::announce` (hooks de Claude, journal de Codex), qui
+  émet aussi `ClaudeHook`. L'interface affiche `tasks:gate` et `tasks:step`, et ne décide de rien. Les
+  rapports sont tapés dans le terminal lancé avec `IDEUH_TASK_SESSION` (donné par `task_launch`).
 - `tabs.rs` appelle `Views` en tenant le verrou des onglets : une implémentation ne doit pas revenir
   vers `tabs` pendant l'appel.
 - `EventSink::send` (donc `core.emit` et `tabs::emit_project`) ne doit jamais être appelé en tenant

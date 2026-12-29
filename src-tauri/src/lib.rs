@@ -77,8 +77,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             // Rangées par module.
-            // commands::alerts
-            commands::alerts::desktop_alert,
             // commands::tabs
             commands::tabs::tabs_list,
             commands::tabs::tab_new,
@@ -198,7 +196,7 @@ pub fn run() {
             commands::integration::run_abandon,
             commands::integration::run_resume,
             commands::integration::run_cancel,
-            commands::integration::run_item_message,
+            commands::integration::task_ask_integration,
             // commands::lease
             commands::lease::project_lease,
             commands::lease::project_lease_warning,
@@ -254,7 +252,7 @@ pub fn run() {
             commands::reviewer::task_review,
             commands::reviewer::task_review_cancel,
             commands::reviewer::task_review_details,
-            commands::reviewer::task_review_message,
+            commands::reviewer::task_send_review,
             // commands::run
             commands::run::run_configs,
             commands::run::run_configs_save,
@@ -296,7 +294,7 @@ pub fn run() {
             commands::tasks::task_verify,
             commands::tasks::task_verify_cancel,
             commands::tasks::task_verification,
-            commands::tasks::task_repair_message,
+            commands::tasks::task_request_repair,
             commands::tasks::task_retry,
             commands::tasks::gates_config,
             commands::tasks::gates_edit,

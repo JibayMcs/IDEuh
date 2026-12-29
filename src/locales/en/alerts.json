@@ -1,6 +1,0 @@
-{
-  "taskBlocked": "IDEuh: task needs you",
-  "claudeWaiting": "Claude is waiting for you: {title}",
-  "claudeDone": "Claude is done: {title}",
-  "claudeDoneBody": "The turn is over, the session is waiting for what's next."
-}

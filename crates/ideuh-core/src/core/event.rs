@@ -14,6 +14,7 @@ use crate::project::FsChanged;
 use crate::resources::OrphanHold;
 use crate::settings::Settings;
 use crate::tabs::TabsInfo;
+use crate::tasks::TaskStep;
 
 /// Destinataire des événements : l'interface qui héberge le cœur. `send` ne bloque pas
 /// longtemps et s'appelle depuis n'importe quel fil.
@@ -97,6 +98,8 @@ pub enum ProjectEvent {
         task_id: String,
         gate: Option<String>,
     },
+    /// Étape franchie par une tâche (vérification, réparation, relecture).
+    TasksStep(TaskStep),
     GraphChanged {
         graph_id: i64,
     },
@@ -167,6 +170,7 @@ impl ProjectEvent {
             Self::LeaseWarning(_) => "lease:warning",
             Self::TasksQueue => "tasks:queue",
             Self::TasksGate { .. } => "tasks:gate",
+            Self::TasksStep(_) => "tasks:step",
             Self::GraphChanged { .. } => "graph:changed",
             Self::GraphMedia { .. } => "graph:media",
             Self::GraphActivity { .. } => "graph:activity",
@@ -183,6 +187,7 @@ impl ProjectEvent {
             Self::LeaseChanged(holder) => value(holder),
             Self::LeaseWarning(reason) => value(reason),
             Self::TasksGate { task_id, gate } => json!({ "taskId": task_id, "gate": gate }),
+            Self::TasksStep(step) => value(step),
             Self::GraphChanged { graph_id } | Self::GraphMedia { graph_id } | Self::GraphOpen { graph_id } => {
                 json!({ "graphId": graph_id })
             }
@@ -205,12 +210,21 @@ fn value(payload: &impl Serialize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::Step;
 
     fn project(event: ProjectEvent) -> CoreEvent {
         CoreEvent::Project {
             root: "/p".into(),
             event,
         }
+    }
+
+    fn step(step: Step) -> CoreEvent {
+        project(ProjectEvent::TasksStep(TaskStep {
+            task_id: "t".into(),
+            title: "T".into(),
+            step,
+        }))
     }
 
     /// Noms et charges tels que `src/` les écoute (texte comparé : l'ordre des champs compte).
@@ -322,6 +336,20 @@ mod tests {
                 }),
                 "tasks:gate",
                 r#"{"taskId":"t","gate":null}"#,
+            ),
+            (
+                step(Step::RepairSent {
+                    gates: vec!["tests".into()],
+                    attempt: 1,
+                    max: 3,
+                }),
+                "tasks:step",
+                r#"{"taskId":"t","title":"T","step":"repairSent","gates":["tests"],"attempt":1,"max":3}"#,
+            ),
+            (
+                step(Step::ReviewStarted),
+                "tasks:step",
+                r#"{"taskId":"t","title":"T","step":"reviewStarted"}"#,
             ),
             (
                 project(ProjectEvent::GraphChanged { graph_id: 3 }),

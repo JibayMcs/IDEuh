@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::core::{Core, CoreEvent};
+use crate::core::Core;
 
 use crate::conversations::TailMessage;
 
@@ -310,12 +310,13 @@ pub fn follow(core: &Core, id: &str, cwd: &Path, known: Option<String>, bind: im
     let launched = Utc::now() - chrono::Duration::seconds(5);
     std::thread::spawn(move || {
         let emit = |event: &str| {
-            core.emit(CoreEvent::ClaudeHook(crate::hooks::HookEvent {
+            let event = crate::hooks::HookEvent {
                 session_id: id.clone(),
                 event: event.into(),
                 message: None,
                 notification_type: None,
-            }));
+            };
+            crate::hooks::announce(&core, event);
         };
         // L'interface de Codex s'affiche : la session peut recevoir du texte.
         std::thread::sleep(Duration::from_millis(1500));

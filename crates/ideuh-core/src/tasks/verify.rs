@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::core::{Core, ProjectEvent};
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::gates::{self, GateCause, GateResult, Slots};
 use crate::guard;
@@ -265,29 +265,6 @@ pub struct VerifyOutcome {
     /// Une gate n'a pas pu tourner (commande introuvable…) : pas de réparation par l'agent.
     #[serde(default)]
     pub env_error: bool,
-}
-
-/// Progression envoyée à l'interface : gate qui démarre, `None` à la fin.
-pub async fn task_verify(core: &Core, root: &str, id: String, options: VerifyOptions) -> Result<VerifyOutcome> {
-    let root = guard::check(core, root)?;
-    let cfg = core.settings.get().tasks;
-    let core = core.clone();
-    blocking(move || {
-        let emit = |gate: Option<&str>| {
-            crate::tabs::emit_project(
-                &core,
-                &root,
-                ProjectEvent::TasksGate {
-                    task_id: id.clone(),
-                    gate: gate.map(String::from),
-                },
-            );
-        };
-        let out = verify(&root, &id, &options, &cfg, |g| emit(Some(g)));
-        emit(None);
-        out
-    })
-    .await
 }
 
 /// Annule toutes les vérifications inscrites sous `id` (tâche ou nœud), y compris celles qui
