@@ -1,0 +1,115 @@
+{
+  "kinds": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify"],
+  "states": [
+    "pending",
+    "ready",
+    "running",
+    "verifying",
+    "repairing",
+    "reviewing",
+    "queued",
+    "integrating",
+    "merged",
+    "failed",
+    "blocked",
+    "skipped",
+    "escalated"
+  ],
+  "cases": [
+    { "kind": "agent", "state": "running", "talk": "busy" },
+    { "kind": "agent", "state": "verifying", "talk": "busy" },
+    { "kind": "agent", "state": "repairing", "talk": "busy" },
+    { "kind": "agent", "state": "reviewing", "talk": "busy" },
+    { "kind": "agent", "state": "queued", "talk": "busy" },
+    { "kind": "agent", "state": "integrating", "talk": "busy" },
+    { "kind": "agent", "state": "failed", "decisions": ["retry", "reset", "skip"] },
+    {
+      "kind": "agent",
+      "state": "blocked",
+      "decisions": ["instruct", "retry", "reset", "markDone", "skip"],
+      "talk": "instruct"
+    },
+    { "kind": "shell", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    {
+      "kind": "shell",
+      "state": "blocked",
+      "decisions": ["fix", "retry", "markDone", "skip"],
+      "canFix": true,
+      "talk": "fix"
+    },
+    { "kind": "human", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    { "kind": "human", "state": "blocked", "decisions": ["done", "skip"] },
+    { "kind": "approval", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    {
+      "kind": "approval",
+      "state": "blocked",
+      "decisions": ["fix", "approve", "seeChanges", "skip"],
+      "canFix": true,
+      "talk": "fix"
+    },
+    { "kind": "check", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    {
+      "kind": "check",
+      "state": "blocked",
+      "decisions": ["fix", "retry", "markDone", "skip"],
+      "canFix": true,
+      "talk": "fix"
+    },
+    { "kind": "test", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    {
+      "kind": "test",
+      "state": "blocked",
+      "decisions": ["fix", "retry", "markDone", "skip"],
+      "canFix": true,
+      "talk": "fix"
+    },
+    { "kind": "review", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    {
+      "kind": "review",
+      "state": "blocked",
+      "decisions": ["fix", "retry", "markDone", "skip"],
+      "canFix": true,
+      "talk": "fix"
+    },
+    { "kind": "explore", "state": "running", "talk": "busy" },
+    { "kind": "explore", "state": "verifying", "talk": "busy" },
+    { "kind": "explore", "state": "repairing", "talk": "busy" },
+    { "kind": "explore", "state": "reviewing", "talk": "busy" },
+    { "kind": "explore", "state": "queued", "talk": "busy" },
+    { "kind": "explore", "state": "integrating", "talk": "busy" },
+    { "kind": "explore", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    { "kind": "explore", "state": "blocked", "decisions": ["retry", "markDone", "skip"] },
+    { "kind": "notify", "state": "failed", "decisions": ["fix", "retry", "skip"], "canFix": true, "talk": "fix" },
+    { "kind": "notify", "state": "blocked", "decisions": ["retry", "markDone", "skip"] }
+  ],
+  "variants": [
+    {
+      "kind": "agent",
+      "state": "blocked",
+      "task": false,
+      "climbPending": false,
+      "run": false,
+      "decisions": ["instruct", "retry", "markDone", "skip"],
+      "talk": "instruct"
+    },
+    {
+      "kind": "agent",
+      "state": "blocked",
+      "task": false,
+      "climbPending": true,
+      "run": false,
+      "decisions": ["instruct", "retry", "markDone", "cancelClimb", "skip"],
+      "talk": "instruct"
+    },
+    {
+      "kind": "approval",
+      "state": "blocked",
+      "task": false,
+      "climbPending": false,
+      "run": false,
+      "decisions": ["fix", "approve", "skip"],
+      "canFix": true,
+      "talk": "fix"
+    }
+  ]
+}

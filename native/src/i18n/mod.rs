@@ -98,9 +98,8 @@ mod tests {
     #[test]
     fn a_test_keeps_its_language_while_another_changes_it() {
         set_language(Language::Fr);
-        std::thread::spawn(|| set_language(Language::En))
-            .join()
-            .unwrap();
+        // Pas `set_language` : la langue des composants de gpui-component est globale.
+        std::thread::spawn(|| current::set(false)).join().unwrap();
         assert_eq!(lang(), Lang::Fr);
     }
 }

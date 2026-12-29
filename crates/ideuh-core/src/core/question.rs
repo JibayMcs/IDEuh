@@ -168,6 +168,13 @@ pub(crate) fn ask(core: &Core, root: &Path, question: &Question, deadline: Insta
     Ok(if accepted { Answer::Accepted } else { Answer::Refused })
 }
 
+/// Test : pose une question comme le cœur, et rend vrai si elle est acceptée. Bloquant.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_ask(core: &Core, root: &Path, question: &Question) -> Result<bool> {
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    Ok(ask(core, root, question, deadline)? != Answer::Refused)
+}
+
 /// Réponse de l'utilisateur à la question `id` ; sans effet si elle n'attend plus.
 pub fn reply(core: &Core, id: u64, accepted: bool) {
     let mut state = core.questions.lock();

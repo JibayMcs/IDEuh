@@ -28,6 +28,9 @@ use crate::ui::i18n::{t, t_count, t_with};
 use crate::ui::tasks::confirm_then;
 use crate::ui::tasks::state::{item_tone, status_key};
 
+#[cfg(test)]
+mod tests;
+
 /// Un run, et ce qui décide de sa fusion.
 struct Review {
     run: RunInfo,
@@ -54,24 +57,43 @@ async fn read(core: Core, root: String, repo: String, read_only: bool) -> Result
         executor::spawn_blocking(branch).await.ok().flatten()
     };
     let integrated = run.items.iter().any(|i| i.status == ItemStatus::Integrated);
-    let refusal = if let Some(blocker) = blocker {
-        Some(blocker.into())
-    } else if !integrated {
-        Some(t("tasks.run.nothing"))
-    } else if branch.as_ref() != Some(&run.target) {
-        Some(t_with("tasks.run.switchFirst", &[("target", &run.target)]))
-    } else if run.processing || read_only {
-        // La file finit d'abord ; en lecture seule, le bandeau du projet dit pourquoi.
-        Some(SharedString::default())
-    } else {
-        None
-    };
+    let on_target = branch.as_ref() == Some(&run.target);
+    let refusal = refusal(
+        blocker,
+        integrated,
+        (on_target, &run.target),
+        run.processing,
+        read_only,
+    );
     Ok(Some(Review {
         closable: !run.processing && !read_only,
         run,
         files: files.into_iter().map(|file| file.rel_path).collect(),
         refusal,
     }))
+}
+
+/// Pourquoi la fusion est impossible pour l'instant, le cas échéant.
+fn refusal(
+    blocker: Option<String>,
+    integrated: bool,
+    (on_target, target): (bool, &str),
+    processing: bool,
+    read_only: bool,
+) -> Option<SharedString> {
+    if let Some(blocker) = blocker {
+        Some(blocker.into())
+    } else if !integrated {
+        Some(t("tasks.run.nothing"))
+    } else if !on_target {
+        Some(t_with("tasks.run.switchFirst", &[("target", target)]))
+    } else if read_only {
+        Some(t("native.run.readOnly"))
+    } else if processing {
+        Some(t("native.run.processing"))
+    } else {
+        None
+    }
 }
 
 /// Montre le run du dépôt `repo` et propose sa fusion.

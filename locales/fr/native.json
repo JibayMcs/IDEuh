@@ -148,14 +148,18 @@
     "noDiff": "Aucune modification.",
     "truncated": "Diff trop long : la suite n'est pas montrée.",
     "sessionMissing": "La tâche de ce nœud n'existe plus.",
-    "point": "Point {number}",
     "severity": {
       "blocker": "BLOQUANT",
       "major": "MAJEUR",
       "minor": "mineur"
-    }
+    },
+    "attempts": "Tentatives : {count}",
+    "dismissed": "{title} ({file})",
+    "dismissedReason": "{title} ({file}) : {reason}"
   },
   "run": {
-    "gatesFailed": "Vérifications en échec : {gates}"
+    "gatesFailed": "Vérifications en échec : {gates}",
+    "processing": "La file d'intégration est en cours : la fusion sera possible quand elle aura fini.",
+    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci."
   }
 }
