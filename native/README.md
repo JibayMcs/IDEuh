@@ -30,11 +30,13 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/mod.rs`                     | démarrage, services du cœur, arrêt                                        |
 | `src/app/instance.rs`                | instance unique                                                           |
 | `src/app/host.rs`                    | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
+| `src/app/closing.rs`                 | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
 | `src/app/state.rs`                   | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/home.rs`                    | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`                   | tests de l'application sans affichage                                     |
 | `src/ui/mod.rs`                      | initialisation des vues, ouverture de la fenêtre principale               |
 | `src/ui/main_window.rs`              | barre des onglets et contenu de l'onglet actif                            |
+| `src/ui/close/`                      | boîte de la fermeture refusée                                             |
 | `src/ui/tabs/`                       | barre des onglets de projet                                               |
 | `src/ui/home/`                       | accueil : cartes, graphique des poids, confirmation du nettoyage          |
 | `src/ui/workspace/`                  | projet d'un onglet et son dock à trois volets                             |
@@ -65,6 +67,15 @@ fils du cœur ──(Host, Views, EventSink)──> canal ──> AppState (fil 
 - **`Workspace`** est le projet d'un onglet : racine, état de l'ouverture, bail. Son `id()` est le
   propriétaire à donner au cœur pour un terminal, un serveur de langage ou un débogueur, qui
   s'arrêtent alors avec l'onglet.
+
+## Fermeture protégée
+
+La croix de la fenêtre, la commande `Quit` et la fermeture d'un onglet passent par
+`AppState::request_close`. `orchestrator::activity` du cœur interroge les projets (graphes,
+vérifications, intégration, fusion), quel que soit l'onglet actif, projets encore actifs sans onglet
+compris. Si quelque chose tourne, rien ne se ferme : aller à l'onglet, mettre en pause puis fermer
+(la fermeture attend que plus rien ne tourne), ou forcer après confirmation. Une nouvelle façon de
+quitter doit passer par `request_close`, jamais par `cx.quit()`.
 
 ## Ajouter
 
@@ -160,7 +171,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt, au lieu de laisser
   l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
-- Fermeture de la fenêtre : elle ne demande pas confirmation (fermer un onglet occupé, si).
+- Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
+  passe pas par la fenêtre et n'est pas protégée.
 - Dialogue d'enregistrement : gpui ne permet ni titre ni filtre par type de fichier.
 - X11 : gpui demande l'activation de la fenêtre sans horodatage ; GNOME peut la signaler au lieu de la
   mettre au premier plan.

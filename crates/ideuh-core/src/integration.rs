@@ -574,6 +574,42 @@ pub(crate) fn is_processing(root: &Path) -> bool {
     WORKERS.lock().unwrap().contains_key(root)
 }
 
+/// Projets dont la file d'intégration est en cours de traitement.
+pub(crate) fn processing_roots() -> Vec<PathBuf> {
+    WORKERS.lock().unwrap().keys().cloned().collect()
+}
+
+/// Fusions de run en cours, par projet (plusieurs dépôts possibles).
+static MERGING: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
+
+/// Fusion d'un run en cours tant que le garde vit : la fermeture d'IDEuh est refusée
+/// (voir `orchestrator::activity`).
+pub(crate) struct Merging(PathBuf);
+
+impl Merging {
+    pub(crate) fn start(root: &Path) -> Self {
+        *MERGING.lock().unwrap().entry(root.to_path_buf()).or_default() += 1;
+        Self(root.to_path_buf())
+    }
+}
+
+impl Drop for Merging {
+    fn drop(&mut self) {
+        let mut merging = MERGING.lock().unwrap();
+        if let Some(count) = merging.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                merging.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Projets dont un run est en cours de fusion.
+pub(crate) fn merging_roots() -> Vec<PathBuf> {
+    MERGING.lock().unwrap().keys().cloned().collect()
+}
+
 fn has_queued(root: &Path) -> bool {
     open_db(root)
         .and_then(|db| {
@@ -1178,6 +1214,7 @@ pub(crate) fn merge_for_user(
     cleanup: bool,
     deadline: Instant,
 ) -> Result<Option<String>> {
+    let _merging = Merging::start(root);
     let emit = |step| crate::tabs::emit_project(core, root, ProjectEvent::RunMerge(step));
     let merge = || -> Result<MergeOutcome> {
         let run = run_info(root, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;

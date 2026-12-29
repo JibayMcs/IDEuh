@@ -61,6 +61,7 @@ libc = "0.2"
 [dev-dependencies]
 # Contexte gpui sans affichage (`TestAppContext`).
 gpui = { version = "=0.3.0", features = ["test-support"] }
+ideuh-core = { path = "../crates/ideuh-core", features = ["test-support"] }
 tempfile = "3"
 
 # Mêmes profils que src-tauri, pour comparer les deux versions à armes égales.

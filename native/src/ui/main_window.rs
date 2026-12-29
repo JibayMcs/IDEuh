@@ -12,6 +12,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId};
 
+use super::close;
 use super::home::HomeView;
 use super::settings::SettingsView;
 use super::tabs::tab_bar;
@@ -144,6 +145,7 @@ impl Render for MainWindow {
         let content = self.content(window, cx);
         div()
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -151,5 +153,7 @@ impl Render for MainWindow {
             .text_color(cx.theme().foreground)
             .child(tab_bar(&self.state, cx))
             .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+            // Par-dessus tout le reste : la fermeture refusée attend un choix.
+            .children(close::overlay(&self.state, cx))
     }
 }
