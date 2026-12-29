@@ -161,7 +161,13 @@ donnée. Ctrl+W referme le fichier affiché, et ferme l'onglet du projet quand i
 
 - **Disque** : à chaque `fs:changed`, et quand on revient sur un onglet, le fichier est relu. Sans
   modification locale il est rechargé (annulable, curseur et défilement gardés) ; sinon un bandeau
-  propose de recharger ou de garder. Un fichier supprimé garde son tampon.
+  propose de recharger ou de garder. Un fichier modifié supprimé ou déplacé reste ouvert, marqué «
+  supprimé sur le disque » : « Enregistrer » le recrée, « Fermer » demande confirmation
+  (`removed`, `is_gone`). Un renommage suit le tampon. Si le nouveau nom est déjà pris par un tampon
+  modifié d'un fichier disparu, ce tampon reste à son ancien chemin, marqué.
+- **Longueurs** : `ideuh_core::documents` reçoit la longueur en octets avec chaque texte (`edited`,
+  `saved`). Deux textes de longueurs différentes ne sont pas comparés caractère par caractère : la
+  frappe ne coûte pas une comparaison de tout le fichier.
 - **Fermeture** : un fichier modifié demande confirmation, y compris quand on ferme l'onglet du
   projet ou l'application (`Workspace::unsaved`, `app/closing.rs`).
 - **Session** : onglets et fichier affiché sont dans `ideuh.session:<racine>`
@@ -169,9 +175,11 @@ donnée. Ctrl+W referme le fichier affiché, et ferme l'onglet du projet quand i
   n'est lu que lorsqu'on l'affiche.
 - **Recherche** : Ctrl+F et Ctrl+H ouvrent le panneau de gpui-component, Ctrl+G va à une `ligne` ou
   `ligne:colonne`.
-- **Langages** (`languages.rs`) : les grammaires de gpui-component. Go, JavaScript, Kotlin, Python et
-  GDScript viennent du cœur : deux versions d'une grammaire auraient les mêmes symboles C. Ne pas
-  activer leurs features ni `tree-sitter-languages`. Les requêtes de Kotlin et de GDScript sont
+- **Langages** (`languages.rs`) : les grammaires de gpui-component. Go, Kotlin, Python et GDScript
+  viennent du cœur : deux versions d'une grammaire auraient les mêmes symboles C. JavaScript est
+  la version 0.23 de gpui-component, aussi celle du cœur (un seul symbole `tree_sitter_javascript`
+  dans le binaire, testé par `javascript_and_typescript_files_are_colored`). Ne pas activer leurs
+  features ni `tree-sitter-languages`. Les requêtes de Kotlin et de GDScript sont
   écrites ici. `.env`, INI et fichiers de scène Godot sont coloriés ligne par ligne (`lines.rs`). XML
   et Vue empruntent la grammaire HTML, SCSS et Less celle de CSS ; les autres restent en texte.
 
@@ -459,9 +467,15 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
-- Éditeur : minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
-  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts, les onglets
-  de fichiers restent sous les leurs au lieu de partager leur barre.
+- Éditeur : mesure de la frappe sur 10 Mo non faite. Sous un écran virtuel (xvfb), le banc
+  `--bench-editor` (build release) tient sur un fichier de 56 Ko, mais le thread de travail
+  déborde sa pile dès 1 Mo (fichier synthétique de même longueur de lignes), et à 10 Mo. Non vérifié
+  sur le code d'avant cette correction : la cause reste à trouver. Le banc garde son fichier de
+  10 000 lignes. Le coût de la frappe dans un onglet, lui, n'est pas mesuré. Le prototype lit et
+  écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus refusé).
+  Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
+  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts,
+  les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
 - Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
   encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
   conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction. Historique :

@@ -14,6 +14,11 @@
     "reload": "Reload from Disk",
     "keep": "Keep My Changes"
   },
+  "gone": {
+    "message": "This file was deleted or moved on disk. “Save” recreates it; “Close” asks for confirmation.",
+    "save": "Save",
+    "close": "Close"
+  },
   "diffUnavailable": "Diff unavailable (binary or too large file)",
   "mediaError": "This media can't be played: format or codec not supported by the web engine.",
   "mediaFit": "Fit to view",

@@ -1,9 +1,10 @@
 //! Langage de chaque fichier, et grammaires que gpui-component n'apporte pas.
 //!
-//! Go, JavaScript, Kotlin et Python existent dans gpui-component, mais dans d'autres versions que
-//! celles du cœur, aux mêmes symboles C : ce sont celles du cœur qui servent ici. GDScript vient
-//! aussi du cœur. `gdscript.scm` et `kotlin.scm` sont écrits pour IDEuh, leurs crates n'ayant pas
-//! de requête de coloration.
+//! Go, Kotlin et Python existent dans gpui-component, mais dans d'autres versions que celles du
+//! cœur, aux mêmes symboles C : ce sont celles du cœur qui servent ici. GDScript vient aussi du
+//! cœur. JavaScript est la même version dans les deux : une seule grammaire dans le binaire.
+//! `gdscript.scm` et `kotlin.scm` sont écrits pour IDEuh, leurs crates n'ayant pas de requête de
+//! coloration.
 
 use std::path::Path;
 use std::sync::Once;
@@ -209,6 +210,43 @@ mod tests {
             }
             assert!(count > 2, "{name}");
         }
+    }
+
+    /// Un petit fichier JavaScript et un petit fichier TypeScript s'analysent sans erreur, et leur
+    /// requête de coloration trouve des captures. Le symbole C de la grammaire JavaScript est unique
+    /// dans le binaire (une seule version de la crate), sans quoi ce test ne lierait pas.
+    #[test]
+    fn javascript_and_typescript_files_are_colored() {
+        fn captures(language: &tree_sitter::Language, query: &str, source: &str) -> usize {
+            let query = tree_sitter::Query::new(language, query).unwrap();
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(language).unwrap();
+            let tree = parser.parse(source, None).unwrap();
+            assert!(!tree.root_node().has_error(), "{source}");
+            let mut cursor = tree_sitter::QueryCursor::new();
+            let mut found = cursor.matches(&query, tree.root_node(), source.as_bytes());
+            let mut count = 0;
+            while tree_sitter::StreamingIterator::next(&mut found).is_some() {
+                count += 1;
+            }
+            count
+        }
+        let javascript = grammars().into_iter().nth(4).unwrap();
+        let language = javascript.language.clone().unwrap();
+        let source = "import { f } from './f.js';\nconst a = f(1, `x${2}`);\n\
+                      class B { m() { return a > 1; } }\n";
+        assert!(captures(&language, &javascript.highlights, source) > 5);
+
+        let typescript: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        let source = "interface A { x: number }\nconst b: A = { x: 1 };\n\
+                      export function f(a: string): A { return b; }\n";
+        assert!(
+            captures(
+                &typescript,
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                source
+            ) > 5
+        );
     }
 
     /// Tout langage rendu par [`of`] a une grammaire (ou une coloration par ligne) dans ce binaire.

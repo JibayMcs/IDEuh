@@ -17,6 +17,7 @@
   "nothingToUndo": "No refactoring to undo.",
   "exists": "{path} already exists",
   "notText": "{path} is not a text file",
+  "notOpen": "“{path}” is not open",
   "ops": {
     "create": "Create {path}",
     "rename": "Rename {from} → {to}",
