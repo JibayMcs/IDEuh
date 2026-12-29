@@ -130,10 +130,22 @@ const END_POLL: Duration = Duration::from_millis(20);
 /// avant la récolte et sous le même verrou que les signaux, garantit donc leur cible.
 #[cfg(unix)]
 impl PtySession {
-    /// Le groupe appartient à la session de ce terminal.
+    /// Le groupe appartient à la session de ce terminal. Son chef peut être déjà récolté (première
+    /// commande d'un tuyau) : tant que le groupe a des membres, son numéro ne peut pas être repris.
     fn owns(&self, group: i32) -> bool {
+        let Some(pid) = self.pid.map(|pid| pid as i32) else {
+            return false;
+        };
         // SAFETY: simple appel système.
-        self.pid.is_some_and(|pid| unsafe { libc::getsid(group) } == pid as i32)
+        let session = unsafe { libc::getsid(group) };
+        if session != -1 {
+            return session == pid;
+        }
+        // Plus aucun processus ne porte ce numéro, mais le groupe n'est pas vide.
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            // SAFETY: signal 0 = simple test d'existence du groupe.
+            && unsafe { libc::kill(-group, 0) } == 0
+            && member_in_session(group, pid)
     }
 
     fn note_foreground(&mut self) {
@@ -165,6 +177,38 @@ impl PtySession {
             }
         }
     }
+}
+
+/// Un membre vivant du groupe `group` est dans la session `session` (lu dans `/proc`).
+#[cfg(target_os = "linux")]
+fn member_in_session(group: i32, session: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            return false;
+        }
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+            return false;
+        };
+        // Après le nom, entre parenthèses : état, parent, groupe, session.
+        let stat = String::from_utf8_lossy(&stat);
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let mut fields = rest.split_whitespace();
+        let alive = !matches!(fields.next(), Some("Z" | "X") | None);
+        let mut ids = fields.skip(1).map(str::parse::<i32>);
+        alive && ids.next() == Some(Ok(group)) && ids.next() == Some(Ok(session))
+    })
+}
+
+/// Sans `/proc`, l'existence du groupe suffit.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn member_in_session(_group: i32, _session: i32) -> bool {
+    true
 }
 
 /// Force l'arrêt d'un programme qui survit à SIGHUP : SIGTERM, puis SIGKILL.
@@ -384,7 +428,12 @@ impl PtyManager {
                 session.lock().unwrap().stop();
             }
             let deadline = Instant::now() + SHUTDOWN_PATIENCE;
-            while Instant::now() < deadline && sessions.iter().any(|s| !s.lock().unwrap().ended) {
+            // Sans PID, la fin d'un programme ne se voit pas : rien à attendre.
+            let running = |s: &Arc<Mutex<PtySession>>| {
+                let session = s.lock().unwrap();
+                session.pid.is_some() && !session.ended
+            };
+            while Instant::now() < deadline && sessions.iter().any(running) {
                 std::thread::sleep(END_POLL);
             }
             for session in &sessions {
@@ -886,8 +935,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Un programme qui ignore SIGHUP (et SIGTERM) finit quand même, lancé directement ou au
-    /// premier plan d'un shell qui, lui, s'arrête aussitôt. La session est suivie jusque-là.
+    /// Un programme qui ignore SIGHUP (et SIGTERM) finit quand même, lancé directement, au
+    /// premier plan d'un shell qui, lui, s'arrête aussitôt, ou en fin d'un tuyau dont la première
+    /// commande (chef du groupe) est déjà récoltée. La session est suivie jusque-là.
     #[cfg(unix)]
     #[test]
     fn a_program_that_ignores_sighup_is_stopped() {
@@ -903,7 +953,11 @@ mod tests {
             settings: SettingsState::new(settings),
         });
         let stubborn = r#"trap "" HUP TERM; echo pid=$$; while :; do sleep 0.1; done"#;
-        let scripts = [stubborn.to_string(), format!("set -m; sh -c '{stubborn}'; exit 0")];
+        let scripts = [
+            stubborn.to_string(),
+            format!("set -m; sh -c '{stubborn}'; exit 0"),
+            format!("set -m; true | sh -c '{stubborn}'; exit 0"),
+        ];
         let started = scripts.map(|script| {
             let req = SpawnRequest {
                 program: Some("/bin/sh".into()),
@@ -929,6 +983,15 @@ mod tests {
             };
             (id, pid, rx)
         });
+        // Le tuyau : attendre que le chef de son groupe soit récolté.
+        // SAFETY: simple appel système.
+        let leader = unsafe { libc::getpgid(started[2].1 as i32) };
+        assert!(leader > 0 && leader as u32 != started[2].1, "pas un tuyau : {leader}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::platform::alive(leader as u32) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!crate::platform::alive(leader as u32), "chef du groupe non récolté");
         for (id, pid, _) in &started {
             let asked = Instant::now();
             core.pty.kill(*id);
@@ -938,7 +1001,12 @@ mod tests {
             assert!(crate::platform::alive(*pid));
         }
         for (id, pid, rx) in started {
-            while !matches!(rx.recv_timeout(Duration::from_secs(30)), Ok(PtyEvent::Exit { .. })) {}
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !matches!(
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("fin attendue du PTY"),
+                PtyEvent::Exit { .. }
+            ) {}
             let deadline = Instant::now() + Duration::from_secs(5);
             while crate::platform::alive(pid) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));

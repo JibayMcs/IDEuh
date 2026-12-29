@@ -4,6 +4,8 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection;
@@ -103,7 +105,8 @@ fn set_wayland(offers: &[Offer]) -> std::result::Result<(), wl_clipboard_rs::cop
 }
 
 /// Contenu du presse-papiers de Wayland dans un format, ou la liste des formats (`None`).
-/// `None` : le compositeur ne laisse pas le lire ainsi ; `Some(None)` : rien dans ce format.
+/// `None` : le compositeur ne laisse pas le lire ainsi, ou rien n'a répondu à temps ;
+/// `Some(None)` : rien dans ce format.
 pub fn get_wayland(target: Option<&str>) -> Option<Option<String>> {
     use wl_clipboard_rs::paste::{ClipboardType, Error, MimeType, Seat, get_contents, get_mime_types};
     let target = target.map(str::to_owned);
@@ -127,8 +130,12 @@ pub fn get_wayland(target: Option<&str>) -> Option<Option<String>> {
             Err(_) => None,
         });
     });
-    let timeout = std::time::Duration::from_secs(1);
-    answer.recv_timeout(timeout).unwrap_or(Some(None))
+    within(&answer, std::time::Duration::from_secs(1))
+}
+
+/// La réponse du fil de lecture ; `None` (repli sur `wl-paste`) passé le délai.
+fn within(answer: &Receiver<Option<Option<String>>>, timeout: Duration) -> Option<Option<String>> {
+    answer.recv_timeout(timeout).ok().flatten()
 }
 
 type X11Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -282,5 +289,18 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.connection.destroy_window(self.window);
         let _ = self.connection.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_wayland_owner_falls_back_instead_of_reading_empty() {
+        let (sender, answer) = std::sync::mpsc::channel();
+        assert_eq!(within(&answer, Duration::from_millis(10)), None);
+        sender.send(Some(None)).unwrap();
+        assert_eq!(within(&answer, Duration::from_millis(10)), Some(None));
     }
 }
