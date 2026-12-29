@@ -102,7 +102,8 @@ impl Sync {
 struct Write {
     names: Option<(String, String)>,
     config: Option<GraphConfig>,
-    nodes: Option<Vec<NodeEdit>>,
+    /// Nœuds affichés, et ceux d'où partent leurs modifications.
+    nodes: Option<(Vec<NodeEdit>, Vec<NodeEdit>)>,
     positions: Positions,
     action: Option<Action>,
 }
@@ -115,7 +116,9 @@ impl Write {
                 .names
                 .then(|| (graph.title.clone(), graph.objective.clone())),
             config: pending.config.then(|| graph.config.clone()),
-            nodes: pending.structure.then(|| edit::editable(&graph.nodes)),
+            nodes: pending
+                .structure
+                .then(|| (edit::editable(&graph.nodes), board.saved().to_vec())),
             // Le graphe entier contient déjà les positions.
             positions: if pending.structure {
                 Vec::new()
@@ -136,7 +139,7 @@ impl Write {
             graph_set_config(core, root, id, config).await?;
         }
         let saved = match self.nodes {
-            Some(nodes) => Some(graph_save(core, root, id, nodes).await?),
+            Some((nodes, base)) => Some(graph_save(core, root, id, nodes, Some(base)).await?),
             None => None,
         };
         if !self.positions.is_empty() {
@@ -299,6 +302,7 @@ impl GraphView {
         let Some(board) = &self.board else { return };
         let pending = std::mem::take(&mut self.sync.pending);
         let write = Write::new(pending, action, board);
+        let sent = write.nodes.as_ref().map(|(nodes, _)| nodes.clone());
         self.sync.writing = true;
         let id = self.id;
         let sending = executor::spawn(async move { write.send(&core, &root, id).await });
@@ -313,7 +317,13 @@ impl GraphView {
                 }
                 match result {
                     Ok(Some(planned)) if !this.busy() => this.apply(planned, cx),
-                    Ok(Some(_)) => this.sync.stale = true,
+                    Ok(Some(_)) => {
+                        // Modifié pendant l'écriture : la suite part de ce qui vient d'être écrit.
+                        if let (Some(board), Some(sent)) = (&mut this.board, sent) {
+                            board.rebase(sent);
+                        }
+                        this.sync.stale = true;
+                    }
                     Ok(None) => {}
                     Err(error) => {
                         this.show(Notification::error(error), cx);

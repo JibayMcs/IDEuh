@@ -376,6 +376,8 @@ export interface GraphNode extends PlannedTask {
   review: Review | null;
   /** Consigne de l'utilisateur en attente pour l'agent. */
   instruction: string | null;
+  /** Le graphe se met en pause à la fin de ce nœud. */
+  pauseAfter?: boolean;
   /** Dernier changement d'état (secondes Unix). */
   since?: number | null;
 }
@@ -998,7 +1000,9 @@ export const api = {
     root: string,
     id: number,
     nodes: (PlannedTask & { model: string | null; x: number | null; y: number | null })[],
-  ) => invoke<Planned>("graph_save", { root, id, nodes }),
+    /** Nœuds tels qu'ils ont été lus avant modification : seules les différences sont reportées. */
+    base: (PlannedTask & { model: string | null; x: number | null; y: number | null })[] | null = null,
+  ) => invoke<Planned>("graph_save", { root, id, nodes, base }),
   mcpInstall: () => invoke<string>("mcp_install"),
   mcpReply: (id: number, ok: boolean) => invoke<void>("mcp_reply", { id, ok }),
   graphPositions: (root: string, id: number, positions: [string, number | null, number | null][]) =>
@@ -1021,6 +1025,8 @@ export const api = {
   graphNodeTakeover: (root: string, id: number, node: string) =>
     invoke<string>("graph_node_takeover", { root, id, node }),
   graphNodeStop: (root: string, id: number, node: string) => invoke<boolean>("graph_node_stop", { root, id, node }),
+  graphNodePauseAfter: (root: string, id: number, node: string, enabled: boolean) =>
+    invoke<void>("graph_node_pause_after", { root, id, node, enabled }),
   graphNodeLive: (root: string, id: number, node: string) => invoke<string>("graph_node_live", { root, id, node }),
   graphNodeChat: (root: string, id: number, node: string, since = 0) =>
     invoke<ChatEntry[]>("graph_node_chat", { root, id, node, since }),

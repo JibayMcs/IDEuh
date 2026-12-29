@@ -19,7 +19,7 @@ use ideuh_core::graph_model::tab_status::{GraphTabState, graph_tab_state};
 use ideuh_core::integration::RunStatus;
 use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::{
-    Graph, GraphNode, Landing, NodeKind, NodeState, NodeWarning, Planned,
+    Graph, GraphNode, GraphStatus, Landing, NodeKind, NodeState, NodeWarning, Planned,
 };
 
 pub const ZOOM_MIN: f64 = 0.2;
@@ -189,6 +189,8 @@ pub fn is_end(id: &str) -> bool {
 
 pub struct Board {
     graph: Graph,
+    /// Nœuds tels que le cœur les a enregistrés : lui seul sait ce qui a changé ailleurs depuis.
+    saved: Vec<EditNode>,
     errors: Vec<String>,
     warnings: Vec<NodeWarning>,
     invalid: BTreeSet<String>,
@@ -211,6 +213,7 @@ pub struct Board {
 impl Board {
     pub fn new(planned: Planned) -> Self {
         let mut board = Self {
+            saved: edit::editable(&planned.graph.nodes),
             errors: planned.errors,
             warnings: planned.warnings,
             graph: planned.graph,
@@ -233,6 +236,7 @@ impl Board {
 
     /// Reprend le graphe tel que le cœur l'a enregistré. Vue et sélection sont gardées.
     pub fn apply(&mut self, planned: Planned) {
+        self.saved = edit::editable(&planned.graph.nodes);
         self.graph = planned.graph;
         self.errors = planned.errors;
         // Une simple relecture ne connaît pas les champs refusés au dernier enregistrement.
@@ -240,6 +244,16 @@ impl Board {
             self.warnings = planned.warnings;
         }
         self.refresh();
+    }
+
+    /// Nœuds d'où partent les modifications pas encore enregistrées.
+    pub fn saved(&self) -> &[EditNode] {
+        &self.saved
+    }
+
+    /// Ces nœuds sont enregistrés, alors que d'autres modifications ont suivi.
+    pub fn rebase(&mut self, saved: Vec<EditNode>) {
+        self.saved = saved;
     }
 
     /// À appeler après tout changement des nœuds.
@@ -394,9 +408,12 @@ impl Board {
         self.read_only
     }
 
-    /// Le cœur accepte de modifier ce graphe, et d'ici.
+    /// Le cœur accepte de modifier ce graphe, et d'ici. Pas pendant qu'il tourne, ce que le cœur
+    /// permet pourtant : chaque modification est enregistrée aussitôt, un nœud ajouté partirait
+    /// avant d'avoir sa consigne.
     pub fn can_edit(&self) -> bool {
-        !self.read_only && edit::can_edit(self.graph.status)
+        let running = self.graph.status == GraphStatus::Running;
+        !self.read_only && !running && edit::can_edit(self.graph.status)
     }
 
     /// Ce nœud peut encore changer.

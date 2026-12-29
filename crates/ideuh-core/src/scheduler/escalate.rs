@@ -54,6 +54,11 @@ pub(super) fn origin<'a>(graph: &'a Graph, node: &'a GraphNode) -> &'a GraphNode
 /// (le nœud s'arrête alors comme avant). `reason` : ce qui a buté ; `report` : le rapport
 /// transmis à l'agent du palier suivant.
 pub(super) fn escalate(ctx: &Ctx, node_id: &str, reason: &str, report: &str) -> Result<bool> {
+    with_plan(&ctx.root, ctx.graph, || escalate_held(ctx, node_id, reason, report))
+}
+
+/// [`escalate`], plan tenu par l'appelant.
+fn escalate_held(ctx: &Ctx, node_id: &str, reason: &str, report: &str) -> Result<bool> {
     let graph = ctx.graph()?;
     let node = node_of(&graph, node_id)?;
     let Some((_, target)) = graft(&ctx.db()?, &graph, &node, &ctx.settings.assistants, reason, report)? else {
@@ -148,6 +153,8 @@ fn graft(
         ],
     )
     .map_err(sql)?;
+    // Un point de pause suit la tâche : elle se terminera avec son relais.
+    pause_point::hand_over(db, graph.id, &node.id, &id)?;
     // Montée à valider : une décision à consigner, que graph_wait relève.
     if target.confirm {
         log_event(db, graph.id, Some(&id), "blocked", message.as_deref().unwrap_or(""))?;
@@ -234,6 +241,9 @@ pub(super) fn detach(db: &rusqlite::Connection, graph: &Graph, relays: &[&GraphN
             params![serde_json::to_string(&s)?, graph.id, other.id],
         )
         .map_err(sql)?;
+    }
+    if relays.iter().any(|r| r.pause_after) {
+        pause_point::give_back(db, graph.id, keep)?;
     }
     for r in relays {
         db.execute(

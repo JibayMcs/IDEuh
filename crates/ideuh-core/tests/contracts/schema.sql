@@ -1,4 +1,4 @@
--- Schéma de .ideuh/ideuh.db, user_version = 12
+-- Schéma de .ideuh/ideuh.db, user_version = 13
 
 CREATE INDEX graph_events_graph ON graph_events (graph_id, id);
 
@@ -58,7 +58,7 @@ CREATE TABLE graph_nodes (
          state TEXT NOT NULL,
          attempts INTEGER NOT NULL DEFAULT 0,
          message TEXT,
-         task_id TEXT, output TEXT, x REAL, y REAL, pid INTEGER, executor TEXT, review TEXT, instruction TEXT,
+         task_id TEXT, output TEXT, x REAL, y REAL, pid INTEGER, executor TEXT, review TEXT, instruction TEXT, pause_after INTEGER NOT NULL DEFAULT 0,
          PRIMARY KEY (graph_id, node_id)
      );
 

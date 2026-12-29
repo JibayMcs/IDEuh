@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::Root;
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::{AppPaths, ProjectEvent};
-use ideuh_core::graph_model::edit::editable;
+use ideuh_core::graph_model::edit::{blank_node, editable};
 use ideuh_core::orchestrator::store::{create_graph, graph_get, save_graph};
 use ideuh_core::orchestrator::{GraphStatus, NodeKind, Planned};
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -110,8 +110,14 @@ fn a_graph_is_opened_edited_and_followed(cx: &mut TestAppContext) {
         view.set_editing(true, cx);
         view.add(NodeKind::Check, cx);
     });
+    // Un nœud ajouté ailleurs, que la vue n'a pas encore lu, n'est pas effacé.
+    let mut nodes = editable(&stored().graph.nodes);
+    let elsewhere = blank_node(NodeKind::Check, "ailleurs", "Ailleurs", None, "");
+    nodes.push(elsewhere);
+    save_graph(&root, id, &nodes).unwrap();
     wait(cx, "nœud enregistré", |cx| {
-        let saved = stored().graph.nodes.iter().any(|n| n.id == "n1");
+        let nodes = stored().graph.nodes;
+        let saved = ["n1", "ailleurs"].map(|id| nodes.iter().any(|n| n.id == id)) == [true; 2];
         (saved && graph.read_with(cx, |v, _| v.sync.idle())).then_some(())
     });
 

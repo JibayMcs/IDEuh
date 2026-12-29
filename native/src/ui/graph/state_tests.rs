@@ -286,6 +286,19 @@ fn a_started_graph_is_protected() {
     assert_eq!(board.reset_layout(), None);
 }
 
+/// L'éditeur natif enregistre aussitôt : il se referme tant que le graphe tourne.
+#[test]
+fn a_running_graph_is_not_edited_here() {
+    let base = tempfile::tempdir().unwrap();
+    let mut board = Board::new(planned(base.path()));
+    board.set_editing(true);
+    assert!(board.editing());
+    let mut running = planned(base.path());
+    running.graph.status = GraphStatus::Running;
+    board.apply(running);
+    assert!(!board.editing() && !board.can_edit() && !board.node_editable("d"));
+}
+
 #[test]
 fn a_reload_keeps_the_view_and_what_still_exists() {
     let base = tempfile::tempdir().unwrap();

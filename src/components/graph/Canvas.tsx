@@ -46,7 +46,9 @@ import {
   toggleNodeOpen,
 } from "../../lib/nodeView";
 import { mediaCount, unseenCount } from "../../lib/graphMedia";
-import { moveNodes, nodeEditable, nodeActivity } from "../../lib/orchestrator";
+import { canPauseAfter, moveNodes, nodeEditable, nodeActivity, setPauseAfter } from "../../lib/orchestrator";
+import { readOnly } from "../../lib/lease";
+import { showContextMenu } from "../ContextMenu";
 import { movedGroup, nodesInRect, rectBetween, snappedOffset, toggleId, type Rect } from "../../lib/graphSelection";
 import { sampleFrames } from "../../lib/perf";
 import { plainText } from "../../lib/inlineMarkdown";
@@ -65,6 +67,7 @@ import {
   Fit,
   GitMerge,
   Lock,
+  Pause,
   Retry,
   Target,
 } from "../Icon";
@@ -115,6 +118,7 @@ function NodeCard(props: {
   locked: boolean;
   editing: boolean;
   config: GraphConfig;
+  status: Graph["status"];
   onPointerDown: (e: PointerEvent) => void;
   onDoubleClick: () => void;
   onLinkStart: (e: PointerEvent) => void;
@@ -126,6 +130,17 @@ function NodeCard(props: {
   const fresh = () => unseenCount(props.graph, n().id);
   const live = () => (ACTIVE_STATES.includes(n().state) ? nodeActivity(props.graph, n().id) : undefined);
   const open = () => nodeOpen(props.graph, n().id);
+  /** Menu du nœud : point de pause à sa fin. */
+  const nodeMenu = (e: MouseEvent) => {
+    const on = !!n().pauseAfter;
+    showContextMenu(e, [
+      {
+        label: t(on ? "orchestrator.node.pauseAfterOff" : "orchestrator.node.pauseAfter"),
+        disabled: readOnly() || (!on && !canPauseAfter(props.status, n().state)),
+        action: () => void setPauseAfter(props.graph, n().id, !on),
+      },
+    ]);
+  };
   return (
     <div
       class={`graph-node kind-${n().kind} state-${n().state} tone-${stateTone(n().state)} risk-${n().risk}`}
@@ -137,6 +152,7 @@ function NodeCard(props: {
       }}
       data-node={n().id}
       onPointerDown={(e) => props.onPointerDown(e)}
+      onContextMenu={nodeMenu}
       onDblClick={(e) => {
         e.stopPropagation();
         props.onDoubleClick();
@@ -148,6 +164,11 @@ function NodeCard(props: {
         </span>
         <span class="graph-node-id">{n().id}</span>
         <span class={`graph-state state-${n().state}`}>{t(`orchestrator.state.${n().state}`)}</span>
+        <Show when={n().pauseAfter}>
+          <span class="graph-node-pause" title={t("orchestrator.node.pauseAfterHint")}>
+            <Pause size={12} />
+          </span>
+        </Show>
         <Show when={nodeTimer(n(), true)}>{(time) => <span class="graph-node-timer">{time()}</span>}</Show>
         <Show when={media()}>
           <button
@@ -1125,6 +1146,7 @@ export default function Canvas(props: {
                     node={node()}
                     selected={props.selected === node().id || group().has(node().id)}
                     invalid={props.invalid.has(node().id)}
+                    status={props.status}
                     locked={!nodeEditable(props.status, node().state)}
                     editing={props.editing}
                     config={props.config}

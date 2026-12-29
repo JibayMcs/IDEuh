@@ -67,14 +67,17 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("édition permise", () => {
-  it("brouillon en entier, pause pour les nœuds pas encore démarrés", () => {
+  it("brouillon en entier, en cours et en pause pour les nœuds pas encore démarrés", () => {
     expect(orch.canEdit("draft")).toBe(true);
     expect(orch.canEdit("paused")).toBe(true);
-    expect(orch.canEdit("running")).toBe(false);
+    expect(orch.canEdit("running")).toBe(true);
+    expect(orch.canEdit("done")).toBe(false);
     expect(orch.nodeEditable("draft", "merged")).toBe(true);
     expect(orch.nodeEditable("paused", "ready")).toBe(true);
     expect(orch.nodeEditable("paused", "blocked")).toBe(false);
-    expect(orch.nodeEditable("running", "pending")).toBe(false);
+    expect(orch.nodeEditable("running", "pending")).toBe(true);
+    expect(orch.nodeEditable("running", "running")).toBe(false);
+    expect(orch.nodeEditable("done", "pending")).toBe(false);
   });
 });
 
@@ -124,6 +127,85 @@ describe("éditeur", () => {
     expect(backend.argsOf("graph_positions")[0]).toEqual({ root: "/p", id: 2, positions: [["b", 40, 80]] });
     orch.resetLayout(2);
     expect(orch.graphs[2].graph.nodes.every((n) => n.x === null && n.y === null)).toBe(true);
+  });
+});
+
+describe("graphe en cours", () => {
+  const ids = (id: number) => orch.graphs[id].graph.nodes.map((n) => n.id);
+
+  it("les modifications attendent « Appliquer » et suivent l'avancement du cœur", async () => {
+    vi.useFakeTimers();
+    let server = planned(11, [node("a", { state: "running" }), node("b", { depends: ["a"] })], "running");
+    const backend = mockBackend({ graph_get: () => structuredClone(server), graph_save: () => server });
+    await orch.loadGraph(11);
+    orch.editNodes(11, (nodes) => [
+      ...nodes.map((n) => (n.id === "b" ? { ...n, title: "Changé" } : n)),
+      { ...nodes[1], id: "n", title: "Nouveau" },
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(orch.unapplied[11]).toBe(true);
+    expect(backend.argsOf("graph_save")).toHaveLength(0);
+
+    // Le cœur avance et greffe un relais : rien de ce qui est modifié ici n'est perdu.
+    server = planned(
+      11,
+      [node("a", { state: "merged" }), node("r", { depends: ["a"] }), node("b", { depends: ["r"], state: "ready" })],
+      "running",
+    );
+    await orch.loadGraph(11);
+    expect(ids(11)).toEqual(["a", "r", "b", "n"]);
+    expect(orch.graphs[11].graph.nodes[0].state).toBe("merged");
+    expect(orch.graphs[11].graph.nodes[2]).toMatchObject({ title: "Changé", state: "ready" });
+
+    expect(await orch.applyEdits(11)).toBe(true);
+    const sent = backend.argsOf("graph_save")[0] as { nodes: { id: string }[]; base: { id: string; title: string }[] };
+    expect(sent.nodes.map((n) => n.id)).toEqual(["a", "r", "b", "n"]);
+    expect(sent.base.map((n) => n.title)).toEqual(["Nœud a", "Nœud r", "Nœud b"]);
+    expect(orch.unapplied[11]).toBe(false);
+  });
+
+  it("refus du cœur : les modifications restent, « Abandonner » les retire", async () => {
+    mockBackend({
+      graph_get: () => planned(12, [node("a")], "running"),
+      graph_save: () => Promise.reject("modification refusée"),
+    });
+    await orch.loadGraph(12);
+    orch.editNodes(12, (nodes) => [...nodes, { ...nodes[0], id: "n" }]);
+    expect(await orch.applyEdits(12)).toBe(false);
+    expect(ids(12)).toEqual(["a", "n"]);
+    expect(orch.unapplied[12]).toBe(true);
+    await orch.discardEdits(12);
+    expect(ids(12)).toEqual(["a"]);
+    expect(orch.unapplied[12]).toBe(false);
+  });
+
+  it("nœud supprimé ici mais démarré entre-temps : il revient", async () => {
+    let server = planned(13, [node("a"), node("b")], "running");
+    mockBackend({ graph_get: () => structuredClone(server) });
+    await orch.loadGraph(13);
+    orch.editNodes(13, (nodes) => nodes.filter((n) => n.id === "a"));
+    await orch.loadGraph(13);
+    expect(ids(13)).toEqual(["a"]);
+    server = planned(13, [node("a"), node("b", { state: "running" })], "running");
+    await orch.loadGraph(13);
+    expect(ids(13)).toEqual(["a", "b"]);
+    await orch.discardEdits(13);
+  });
+
+  it("point de pause : envoyé au cœur, icône mise à jour par son événement", async () => {
+    const backend = mockBackend({
+      graph_get: () => planned(14, [node("a", { state: "running" })], "running"),
+      graph_list: () => [],
+      graph_node_pause_after: () => undefined,
+    });
+    await orch.loadGraph(14);
+    expect(orch.canPauseAfter("running", "running")).toBe(true);
+    expect(orch.canPauseAfter("running", "merged")).toBe(false);
+    expect(orch.canPauseAfter("done", "pending")).toBe(false);
+    await orch.setPauseAfter(14, "a", true);
+    expect(backend.argsOf("graph_node_pause_after")[0]).toMatchObject({ id: 14, node: "a", enabled: true });
+    emit("graph:pauseAfter", { graphId: 14, nodeId: "a", enabled: true });
+    expect(orch.graphs[14].graph.nodes[0].pauseAfter).toBe(true);
   });
 });
 

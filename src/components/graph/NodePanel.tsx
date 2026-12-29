@@ -17,7 +17,15 @@ import LoadMore, { MEDIA_PAGE } from "./LoadMore";
 import { loadMedia, markSeen, mediaByGraph, nodeMedia, setViewer, unseenCount } from "../../lib/graphMedia";
 import MediaThumb from "./MediaThumb";
 import { translateWait } from "../../lib/waiting";
-import { graphs, nodeAction, nodeActivity, stopAgent, takeOverAgent } from "../../lib/orchestrator";
+import {
+  canPauseAfter,
+  graphs,
+  nodeAction,
+  nodeActivity,
+  setPauseAfter,
+  stopAgent,
+  takeOverAgent,
+} from "../../lib/orchestrator";
 import { notify, state } from "../../lib/store";
 import { readOnly } from "../../lib/lease";
 import { askMainWindow } from "../../lib/nodeWindow";
@@ -41,6 +49,7 @@ import {
   Expand,
   Eye,
   Lock,
+  Pause,
   Retry,
 } from "../Icon";
 
@@ -475,6 +484,18 @@ export default function NodePanel(props: {
                 </Show>
               </>
             )}
+          </Show>
+          <Show when={n().pauseAfter || canPauseAfter(graphs[props.graph]?.graph.status ?? "done", n().state)}>
+            <button
+              classList={{ on: !!n().pauseAfter }}
+              aria-pressed={!!n().pauseAfter}
+              disabled={readOnly()}
+              onClick={() => void setPauseAfter(props.graph, n().id, !n().pauseAfter)}
+              title={t("orchestrator.node.pauseAfterHint")}
+            >
+              <Pause size={12} />{" "}
+              {t(n().pauseAfter ? "orchestrator.node.pauseAfterOff" : "orchestrator.node.pauseAfter")}
+            </button>
           </Show>
           <Show when={["pending", "ready"].includes(n().state)}>
             <button

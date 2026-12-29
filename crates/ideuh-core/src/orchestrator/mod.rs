@@ -23,7 +23,7 @@ pub mod store;
 pub mod takeover;
 
 pub use store::{NodeEdit, NodeWarning, Planned};
-pub(crate) use store::{create_graph, load_graph, save_graph};
+pub(crate) use store::{create_graph, load_graph, save_graph, save_held};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -582,8 +582,15 @@ crate::sql_enum::sql_enum! {
 }
 
 impl GraphStatus {
-    /// Le graphe se modifie (en entier en brouillon, ses nœuds pas encore démarrés en pause).
+    /// Le graphe se modifie : en entier en brouillon, ses nœuds pas encore démarrés quand il
+    /// tourne ou qu'il est en pause.
     pub fn is_editable(self) -> bool {
+        matches!(self, GraphStatus::Draft | GraphStatus::Running | GraphStatus::Paused)
+    }
+
+    /// Le plan peut avoir des problèmes à montrer. Un graphe qui tourne n'en a pas : le lancement
+    /// et chaque modification à chaud les refusent.
+    pub fn may_be_invalid(self) -> bool {
         matches!(self, GraphStatus::Draft | GraphStatus::Paused)
     }
 }
@@ -612,6 +619,8 @@ pub struct GraphNode {
     pub review: Option<crate::reviewer::Review>,
     /// Consigne de l'utilisateur, transmise à l'agent au prochain lancement du nœud.
     pub instruction: Option<String>,
+    /// Point de pause : le graphe se met en pause quand ce nœud se termine.
+    pub pause_after: bool,
     /// Dernier changement d'état (secondes Unix) : chronos de l'interface.
     pub since: Option<i64>,
 }
@@ -774,6 +783,7 @@ pub(super) mod tests {
             y: None,
             review: None,
             instruction: None,
+            pause_after: false,
             since: None,
         };
         let config = GraphConfig {
