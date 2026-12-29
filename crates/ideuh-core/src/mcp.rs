@@ -160,8 +160,9 @@ GPU, port fixe, appareil). Sans fichier, IDEuh les détecte \
 - `.ideuh/worktree.toml`, table `[worktree]` : préparation d'un worktree neuf (qui n'a que les \
 fichiers suivis par Git) : setup (commande à la création : composer install, npm ci…), copy \
 (fichiers copiés du projet : .env…), hardlink (dossiers repris en liens physiques : vendor, \
-public/build… ; un lien symbolique ne suffit pas pour l'autoload de Composer), env (variables \
-d'environnement des agents, gates et setup), timeout. Sans fichier : node_modules et vendor sont \
+public/build… ; un lien symbolique ne suffit pas pour l'autoload de Composer), sparse_exclude \
+(gros dossiers versionnés non extraits dans les worktrees de tâche, sauf si les paths du nœud les \
+touchent), env (variables d'environnement des agents, gates et setup), timeout. Sans fichier : node_modules et vendor sont \
 repris tant que leur fichier de verrou est identique.
 - Variables dans les commandes des gates, setup et env : {{worktree}}, {{slug}}, {{task_id}}, {{root}} \
 (aussi IDEUH_WORKTREE, IDEUH_SLUG…). Isolez les ressources partagées : une base de données par \
@@ -417,6 +418,7 @@ fn tools() -> Value {
                     "setup": { "type": "string" },
                     "copy": { "type": "array", "items": { "type": "string" } },
                     "hardlink": { "type": "array", "items": { "type": "string" } },
+                    "sparse_exclude": { "type": "array", "items": { "type": "string" }, "description": "Dossiers versionnés non extraits dans les worktrees de tâche, sauf si les paths du nœud les touchent." },
                     "env": { "type": "object", "additionalProperties": { "type": "string" } },
                     "timeout": { "type": "integer" }
                 } },

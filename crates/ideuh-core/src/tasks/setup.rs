@@ -80,6 +80,10 @@ pub struct WorktreeConfig {
     /// `node_modules` et `vendor` le sont d'office, tant que leur verrou est identique (deps.rs).
     #[serde(default)]
     pub hardlink: Vec<String>,
+    /// Dossiers versionnés non extraits dans les worktrees de tâche (`docs/captures`…), sauf si
+    /// les chemins prévus par la tâche les touchent (sparse.rs).
+    #[serde(default)]
+    pub sparse_exclude: Vec<String>,
     /// Variables d'environnement des agents, gates et de `setup` (`DB_DATABASE = "app_{slug}"`).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -127,6 +131,13 @@ pub fn save(root: &Path, config: &WorktreeConfig) -> Result<PathBuf> {
             return Err(Error::msg(format!("« {p} » : chemin relatif au projet attendu")));
         }
     }
+    if let Some(p) = config
+        .sparse_exclude
+        .iter()
+        .find(|p| super::sparse::normalize(p).is_none())
+    {
+        return Err(Error::msg(format!("« {p} » : sous-dossier du projet attendu")));
+    }
     super::ensure_state_dir(root)?;
     let path = worktree_path(root);
     let body = toml::to_string_pretty(&WorktreeFile {
@@ -142,6 +153,9 @@ const HEADER: &str = "# Préparation des worktrees des tâches d'IDEuh (et du ru
 # copy     : fichiers ou dossiers copiés du projet principal (.env…)
 # hardlink : dossiers repris en liens physiques (public/build…) ; node_modules et vendor le sont
 #            d'office, tant que leur fichier de verrouillage est celui du projet
+# sparse_exclude : dossiers versionnés non extraits dans les worktrees de tâche (checkout
+#            partiel, ex. [\"docs/captures\"]), sauf si les paths du nœud les touchent ; rien n'est
+#            supprimé par les commits ni les fusions ; le run d'intégration reste complet
 # env      : variables d'environnement des agents, des gates et de setup
 # Variables : {worktree}, {slug}, {task_id}, {root} (aussi IDEUH_WORKTREE, IDEUH_SLUG…).
 # Exemple d'isolation : [worktree.env] DB_DATABASE = \"app_wt_{slug}\"";
@@ -329,6 +343,7 @@ mod tests {
             copy: vec![".env".into()],
             hardlink: vec!["vendor".into()],
             env: BTreeMap::from([("DB".into(), "app_{slug}".into())]),
+            sparse_exclude: vec!["docs/captures".into()],
             timeout: 60,
         };
         save(&root, &config).unwrap();

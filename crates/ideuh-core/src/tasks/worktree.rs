@@ -10,9 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
-use crate::git_cli::{LOCAL_TIMEOUT, git};
+use crate::git_cli::{LOCAL_TIMEOUT, add_all, git};
 use crate::guard;
-use crate::platform::Slash;
 
 // ---------------------------------------------------------------------------
 // Création
@@ -86,6 +85,10 @@ pub struct NewTask {
     /// Dépôt visé, relatif à la racine du projet (absent : le dépôt racine).
     #[serde(default)]
     pub repo: Option<String>,
+    /// Fichiers ou motifs prévus (nœud de graphe) : un dossier de `sparse_exclude` qu'ils
+    /// touchent est extrait avec le reste.
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,14 +133,20 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     let branch = format!("{BRANCH_PREFIX}{slug}");
     let worktree = worktrees_dir(root).join(&slug);
     std::fs::create_dir_all(worktrees_dir(root))?;
-    let wt = worktree.slash();
-    git(
+    let dir = super::repo_dir(root, &repo_id);
+    let config = super::setup::load(&dir)?.unwrap_or_default();
+    let excluded = super::sparse::add_worktree(
         &workdir,
-        &["worktree", "add", "-b", &branch, &wt, &base_sha.to_string()],
-        LOCAL_TIMEOUT,
+        &worktree,
+        &branch,
+        &base_sha.to_string(),
+        &sub,
+        &config.sparse_exclude,
+        &new.paths,
     )?;
 
-    let notes = prepare_dependencies(&super::repo_dir(root, &repo_id), &worktree, &sub);
+    let mut notes = prepare_dependencies(&dir, &worktree, &sub);
+    notes.extend(excluded.iter().map(|d| format!("{d} non extrait (sparse_exclude)")));
     let row = TaskRow {
         id: uuid::Uuid::new_v4().to_string(),
         slug,
@@ -238,7 +247,7 @@ fn conflicts_left(wt: &Path) -> Vec<String> {
     // ne lit que l'index, et c'est le contenu indexé qui serait commité. Indexer le worktree
     // permet donc de voir les marqueurs exactement là où ils seraient commités. Rien n'est
     // commité ni résolu pour autant : MERGE_HEAD reste en place et la fusion reste en cours.
-    if files.is_empty() && git(wt, &["add", "-A"], LOCAL_TIMEOUT).is_ok() {
+    if files.is_empty() && add_all(wt).is_ok() {
         // Seuls les fichiers que la fusion apporte (du point de départ commun à MERGE_HEAD)
         // peuvent porter un marqueur de conflit : un fichier sans rapport avec elle (exemple de
         // conflit dans une documentation, fixture) ne doit jamais bloquer la tâche.
@@ -287,14 +296,14 @@ pub(crate) fn commit_work(wt: &Path, msg: &str) -> Result<WorkCommit> {
                 left.join(", ")
             )));
         }
-        git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+        add_all(wt)?;
         git(wt, &["commit", "-q", "--no-edit"], LOCAL_TIMEOUT)?;
         return Ok(WorkCommit::MergeFinished);
     }
     if git(wt, &["status", "--porcelain"], LOCAL_TIMEOUT)?.trim().is_empty() {
         return Ok(WorkCommit::Clean);
     }
-    git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+    add_all(wt)?;
     git(wt, &["commit", "-q", "-m", msg], LOCAL_TIMEOUT)?;
     Ok(WorkCommit::Committed)
 }

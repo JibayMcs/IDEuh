@@ -459,7 +459,7 @@ fn segments(pattern: &str) -> Vec<String> {
 /// Deux motifs peuvent-ils désigner un même chemin ? Comparaison segment par segment, `**`
 /// valant zéro ou plusieurs segments ; un motif qui désigne un dossier recouvre son contenu.
 /// Prudent en cas de doute.
-fn overlap(a: &str, b: &str) -> bool {
+pub(crate) fn overlap(a: &str, b: &str) -> bool {
     fn go(a: &[String], b: &[String], i: usize, j: usize, seen: &mut HashSet<(usize, usize)>) -> bool {
         if i == a.len() || j == b.len() {
             return true;
@@ -2171,6 +2171,7 @@ mod tests {
                 autonomy: crate::tasks::Autonomy::Auto,
                 executor: None,
                 repo: Some(String::new()),
+                paths: Vec::new(),
             },
         )
         .unwrap();
