@@ -1,12 +1,16 @@
 //! Panneau des conversations d'un projet : la liste (état, jauge de contexte, poids), nouvelle
-//! conversation, reprise dans le volet terminal, renommage, suppression, passation et commandes
-//! slash.
+//! conversation, reprise dans le volet terminal, renommage, suppression, passation, commandes
+//! slash, fichiers modifiés, aperçu au survol, relance et mentions de fichiers.
 //!
 //! Tout vient du cœur (`ideuh_core::conversations`, à travers le trait `Assistant`) : aucun
 //! assistant n'est distingué ici. Une session s'ouvre par [`crate::app::terminals`].
 
 mod actions;
+mod files;
+pub mod mention;
 mod panel;
+mod preview;
+mod relaunch;
 mod row;
 mod session;
 mod slash;
@@ -15,29 +19,41 @@ mod tests;
 mod usage;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, UniformListScrollHandle, Window, div, uniform_list,
+    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Selectable, Sizable, VirtualListScrollHandle, h_flex, v_flex,
+    v_virtual_list,
+};
 use ideuh_core::assistants::{self, AssistantId};
 use ideuh_core::conversations::{self, Conversation, SessionStatus};
 use ideuh_core::core::{CoreEvent, ProjectEvent, executor};
 use ideuh_core::handoff::{self, Activity};
 use ideuh_core::hooks::HookEvent;
 
+use self::files::{FILE_HEIGHT, Files, Line};
+use self::mention::Mention;
+use self::preview::Preview;
+use self::relaunch::Launched;
+use self::row::ROW_HEIGHT;
 use self::slash::SlashSheet;
 use self::usage::Meters;
+use super::git::changes::ChangesView;
 use super::handoff::HandoffBoard;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
+use crate::app::terminals::SessionShown;
 use crate::app::{self, Workspace};
 
 pub struct ConversationsView {
@@ -53,21 +69,41 @@ pub struct ConversationsView {
     open: HashMap<String, Option<Activity>>,
     /// État des sessions ouvertes, d'après leurs hooks.
     statuses: HashMap<String, SessionStatus>,
+    /// Depuis quand chaque session est vue ouverte.
+    opened_at: HashMap<String, Instant>,
     /// Conversations en cours d'ouverture ou de suppression.
     busy: HashSet<String>,
+    /// Parmi elles, celles dont le cœur prépare la commande : l'ancien terminal d'une relance est
+    /// encore ouvert.
+    preparing: HashSet<String>,
+    /// Comment les sessions ouvertes d'ici ont été lancées.
+    launches: HashMap<String, Launched>,
+    /// Mentions à taper dans les sessions qui s'ouvrent.
+    pending: HashMap<String, String>,
+    /// Mentions destinées à la conversation en cours de création.
+    creating: Option<String>,
     /// Sélection multiple, quand elle est active.
     selection: Option<HashSet<String>>,
     renaming: Option<String>,
-    /// Dernière conversation ouverte ou montrée d'ici.
+    /// Dernière session ouverte ou montrée, d'ici ou du volet terminal.
     active: Option<String>,
+    /// Titres des sessions montrées par le volet terminal, dont celles des tâches.
+    titles: HashMap<String, SharedString>,
+    /// Conversations dont les fichiers modifiés sont dépliés.
+    expanded: HashSet<String>,
+    files: HashMap<String, Files>,
+    /// Le panneau des modifications filtre sur les fichiers d'une conversation.
+    followed: bool,
+    changes: Option<WeakEntity<ChangesView>>,
+    preview: Entity<Preview>,
     handoffs: HandoffBoard,
     /// Liste des commandes slash, quand elle est ouverte à la place des conversations.
     slash: Option<(Entity<SlashSheet>, Subscription)>,
     input: Entity<InputState>,
     meters: Entity<Meters>,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
-    _subscriptions: [Subscription; 4],
+    scroll: VirtualListScrollHandle,
+    _subscriptions: [Subscription; 6],
 }
 
 impl ConversationsView {
@@ -119,7 +155,20 @@ impl ConversationsView {
                     this.commit_rename(window, cx);
                 }
             }),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, mention: &Mention, window, cx| this.mention(mention, window, cx),
+            ),
+            cx.subscribe(&workspace, |this, _, shown: &SessionShown, cx| {
+                this.active = Some(shown.session.clone());
+                this.titles
+                    .insert(shown.session.clone(), shown.title.clone());
+                this.refresh_files(cx);
+                cx.notify();
+            }),
         ];
+        let preview = Preview::new(workspace.clone(), cx);
         let meters = Meters::shared(cx);
         let mut this = Self {
             workspace,
@@ -129,16 +178,27 @@ impl ConversationsView {
             reading: None,
             open: HashMap::new(),
             statuses: HashMap::new(),
+            opened_at: HashMap::new(),
             busy: HashSet::new(),
+            preparing: HashSet::new(),
+            launches: HashMap::new(),
+            pending: HashMap::new(),
+            creating: None,
             selection: None,
             renaming: None,
             active: None,
+            titles: HashMap::new(),
+            expanded: HashSet::new(),
+            files: HashMap::new(),
+            followed: false,
+            changes: None,
+            preview,
             handoffs: HandoffBoard::default(),
             slash: None,
             input,
             meters,
             focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -170,6 +230,7 @@ impl ConversationsView {
                     Ok(list) => {
                         this.list = list;
                         this.error = None;
+                        this.refresh_files(cx);
                     }
                     Err(error) => this.error = Some(error.into()),
                 }
@@ -188,11 +249,28 @@ impl ConversationsView {
         let open = &self.open;
         self.statuses.retain(|id, _| open.contains_key(id));
         // Terminal ouvert : la ligne n'est plus occupée.
-        self.busy.retain(|id| !open.contains_key(id));
+        let preparing = &self.preparing;
+        self.busy
+            .retain(|id| !open.contains_key(id) || preparing.contains(id));
+        let busy = &self.busy;
+        self.launches
+            .retain(|id, _| open.contains_key(id) || busy.contains(id));
+        // La session montrée n'a pas forcément encore son terminal.
+        let active = self.active.as_deref();
+        self.titles
+            .retain(|id, _| open.contains_key(id) || active == Some(id.as_str()));
+        let now = cx.background_executor().now();
+        self.opened_at.retain(|id, _| open.contains_key(id));
+        for id in open.keys() {
+            self.opened_at.entry(id.clone()).or_insert(now);
+        }
+        self.pending
+            .retain(|id, _| open.contains_key(id) || busy.contains(id));
         if let Some(selection) = &mut self.selection {
             let list = &self.list;
             selection.retain(|id| !open.contains_key(id) && list.iter().any(|c| c.id == *id));
         }
+        self.settle(cx);
         cx.notify();
     }
 
@@ -384,21 +462,23 @@ impl Render for ConversationsView {
         let registry = &self.workspace.read(cx).core().assistants;
         let engines = assistants::for_conversations(registry);
         let ready = self.project(cx).is_some();
-        let count = self.visible().len();
+        let lines = self.lines().into_iter().map(|line| match line {
+            Line::Conversation(_) => size(px(0.), px(ROW_HEIGHT)),
+            Line::File(..) | Line::Note(_) => size(px(0.), px(FILE_HEIGHT)),
+        });
+        let lines = Rc::new(lines.collect::<Vec<_>>());
         let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-        let list = uniform_list(
-            "conversations",
-            count,
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                let visible = this.visible();
-                visible
-                    .get(range)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|conversation| this.row(conversation, cx))
-                    .collect()
-            }),
-        )
+        let list = v_virtual_list(cx.entity(), "conversations", lines, |this, range, _, cx| {
+            let (visible, lines) = (this.visible(), this.lines());
+            let shown = lines.get(range).unwrap_or_default().iter();
+            shown
+                .map(|line| match line {
+                    Line::Conversation(index) => this.row(visible[*index], cx),
+                    Line::File(id, index) => this.file_line(id, *index, cx),
+                    Line::Note(id) => this.note_line(id, cx),
+                })
+                .collect()
+        })
         .track_scroll(&self.scroll)
         .size_full();
         v_flex()
@@ -419,6 +499,7 @@ impl Render for ConversationsView {
                         panel.child(self.welcome(&engines, cx))
                     })
             })
+            .children(self.outdated_banner(cx))
             .children(self.handoff_banners(cx))
             .children(
                 self.error

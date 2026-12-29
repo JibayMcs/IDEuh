@@ -17,6 +17,7 @@ use ideuh_core::{clipboard, fs, guard};
 
 use super::tree::{Edit, can_move, file_name, is_under, parent};
 use super::{ExplorerView, IgnoreChanged};
+use crate::ui::conversations::mention::Mention;
 use crate::ui::git::changes::ignored_notice;
 use crate::ui::i18n::{t, t_count, t_with};
 use crate::ui::refactor::MovePath;
@@ -444,6 +445,7 @@ pub(super) fn entry_menu(
     let own = || path.to_string();
     let extension = Path::new(path).extension().unwrap_or_default();
     let is_image = !is_dir && IMAGES.iter().any(|e| extension.eq_ignore_ascii_case(e));
+    let mentioned = PathBuf::from(path);
     let (renamed, revealed, copied, relative, trashed) = (own(), own(), own(), own(), own());
     let reveal = if is_dir {
         "files.menu.openInSystem"
@@ -451,6 +453,11 @@ pub(super) fn entry_menu(
         "files.menu.revealInSystem"
     };
     creation_items(menu, view, dir)
+        .separator()
+        .item(item("files.menu.mention", view, move |this, _, cx| {
+            let mention = Mention::file(mentioned.clone());
+            this.workspace.update(cx, |_, cx| cx.emit(mention));
+        }))
         .separator()
         .item(item("files.menu.rename", view, move |this, window, cx| {
             this.start_rename(&renamed, window, cx)

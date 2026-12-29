@@ -137,6 +137,10 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
 
     // La palette, au clavier : la commande choisie s'exécute.
     cx.simulate_keystrokes("ctrl-shift-p");
+    let palette = picker(cx).expect("palette");
+    let labels = palette.read_with(cx, |p, _| p.labels());
+    let sends = |id: &String| id == "claude.sendActiveFile";
+    assert!(labels.iter().any(sends), "{labels:?}");
     cx.simulate_input("claude");
     cx.simulate_keystrokes("down up enter");
     cx.run_until_parked();

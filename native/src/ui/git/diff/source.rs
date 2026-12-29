@@ -10,6 +10,7 @@ use ideuh_core::fs::{FileContent, read_file};
 use ideuh_core::git::git_file_at;
 use ideuh_core::git_cli::{Hunk, git_hunks};
 use ideuh_core::git_model::file_diff::{full_patch, hunks, unix_lines};
+use ideuh_core::review::conversation_baseline;
 
 use crate::editor::language_of;
 use crate::ui::i18n::t;
@@ -26,6 +27,11 @@ pub enum Rev {
         id: String,
         label: String,
     },
+    /// Le fichier tel que la conversation `id` du projet `root` l'a trouvé.
+    Conversation {
+        root: String,
+        id: String,
+    },
 }
 
 impl Rev {
@@ -34,12 +40,13 @@ impl Rev {
             Self::Disk => t("native.git.diff.disk"),
             Self::Head => "HEAD".into(),
             Self::Commit { label, .. } => label.clone().into(),
+            Self::Conversation { .. } => t("native.git.diff.conversation"),
         }
     }
 
-    /// Un commit ne change plus ; les autres versions sont à relire quand l'état Git change.
+    /// Un commit ne change plus, ni le début d'une conversation ; les autres versions sont à relire quand l'état Git change.
     pub(super) fn is_fixed(&self) -> bool {
-        matches!(self, Self::Commit { .. })
+        matches!(self, Self::Commit { .. } | Self::Conversation { .. })
     }
 }
 
@@ -88,6 +95,18 @@ impl Source {
         }
     }
 
+    /// Ce qui a changé depuis le début d'une conversation. `dir` : dépôt du fichier, dont les
+    /// versions restent proposées.
+    pub fn conversation(dir: String, root: String, id: String, path: String) -> Self {
+        Self {
+            dir,
+            path,
+            old_path: None,
+            from: Rev::Conversation { root, id },
+            to: Rev::Disk,
+        }
+    }
+
     pub(super) fn is_working(&self) -> bool {
         self.from == Rev::Head && self.to == Rev::Disk
     }
@@ -127,6 +146,11 @@ async fn text(
         let exists = executor::spawn_blocking(move || Path::new(&file).is_file()).await;
         if exists.unwrap_or(false) {
             content = Some(read_file(core, path).await?);
+        }
+    } else if let Rev::Conversation { root, id } = rev {
+        content = conversation_baseline(core, root, id, path).await?;
+        if content.is_none() {
+            return Err(Error::msg(t("native.git.diff.untouched")));
         }
     } else {
         let id = match rev {

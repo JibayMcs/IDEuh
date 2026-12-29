@@ -201,6 +201,8 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         .detach();
     }
     let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
+    conversations.update(cx, |view, _| view.set_changes(changes.downgrade()));
+    changes.update(cx, |view, cx| view.set_conversations(&conversations, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
     let history = {
         let git = changes.read(cx).git().clone();

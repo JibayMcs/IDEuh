@@ -19,6 +19,8 @@ pub enum TerminalRequest {
         cwd: String,
         title: SharedString,
         session: String,
+        /// Lancée sans demande de permissions.
+        bypass: bool,
     },
     /// Ferme l'onglet d'une session : l'utilisateur rend la main à l'agent.
     Close { session: String },
@@ -38,6 +40,18 @@ pub struct TerminalCommand {
     pub cwd: String,
     /// Variables en plus de celles du terminal ; elles rattachent le terminal à sa session.
     pub env: Vec<(String, String)>,
+    /// Session lancée sans demande de permissions.
+    pub bypass: bool,
+    /// Relance : l'onglet de la session est remplacé même si elle tourne encore.
+    pub replace: bool,
+}
+
+/// L'onglet d'une session vient d'être affiché : elle devient la session active du projet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionShown {
+    pub session: String,
+    pub title: SharedString,
 }
 
 impl EventEmitter<TerminalRequest> for Workspace {}
+impl EventEmitter<SessionShown> for Workspace {}

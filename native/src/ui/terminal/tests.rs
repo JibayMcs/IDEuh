@@ -16,7 +16,7 @@ use ideuh_core::{local_store, tabs};
 
 use super::TerminalsPanel;
 use crate::app::commands::OpenFile;
-use crate::app::terminals::{TerminalCommand, TerminalRequest};
+use crate::app::terminals::{SessionShown, TerminalCommand, TerminalRequest};
 use crate::app::{self, AppState};
 use crate::terminal::TerminalView;
 use crate::ui;
@@ -191,6 +191,8 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
             args: vec!["-c".into(), script.into()],
             cwd: name.clone(),
             env: vec![("ESSAI".into(), "transmis".into())],
+            bypass: false,
+            replace: false,
         })
     };
     let ask = |request: TerminalRequest, cx: &mut VisualTestContext| {
@@ -203,7 +205,19 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     panel.update_in(cx, |p, window, cx| p.activate(0, window, cx));
     // Encore ouverte : montrée, pas relancée.
     let running = panel.read_with(cx, |p, _| p.tabs[1].id);
+    let titles: Rc<RefCell<Vec<SessionShown>>> = Rc::default();
+    let _shown = cx.update(|_, cx| {
+        let titles = titles.clone();
+        cx.subscribe(&workspace, move |_, shown: &SessionShown, _| {
+            titles.borrow_mut().push(shown.clone())
+        })
+    });
     ask(run("echo doublon"), cx);
+    let expected = SessionShown {
+        session: "s-1".into(),
+        title: "Conversation".into(),
+    };
+    assert_eq!(titles.take(), [expected]);
     let state_of = |cx: &mut VisualTestContext| {
         panel.read_with(cx, |p, _| (p.active, p.tabs.len(), p.tabs[1].id))
     };
@@ -218,6 +232,29 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
     let (active, count, replaced) = state_of(cx);
     assert_eq!((active, count), (1, 2));
     assert_ne!(replaced, running);
+
+    // Relancée alors qu'elle tourne : à sa place, avec son nom, sans changer l'onglet affiché.
+    ask(run("echo encore; read fin"), cx);
+    reads(&panel, "encore", cx);
+    let running = state_of(cx).2;
+    panel.update(cx, |p, cx| p.rename(1, "revue", cx));
+    panel.update_in(cx, |p, window, cx| p.activate(0, window, cx));
+    let TerminalRequest::Run(command) = run("echo bis; read fin") else {
+        unreachable!()
+    };
+    let again = TerminalCommand {
+        bypass: true,
+        replace: true,
+        ..command
+    };
+    ask(TerminalRequest::Run(again), cx);
+    let (active, count, replaced) = state_of(cx);
+    assert_eq!((active, count), (0, 2));
+    assert_ne!(replaced, running);
+    assert_eq!(labels(&panel, cx)[1], "revue");
+    assert!(panel.read_with(cx, |p, _| p.tabs[1].bypass));
+    panel.update_in(cx, |p, window, cx| p.activate(1, window, cx));
+    reads(&panel, "bis", cx);
     // Seuls les simples shells reviendront à la réouverture.
     saved(&core, &name, 1, cx);
 
@@ -233,6 +270,8 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
         args: vec!["-c".into(), "echo cachée; read fin".into()],
         cwd: name.clone(),
         env: Vec::new(),
+        bypass: false,
+        replace: false,
     });
     ask(hidden, cx);
     reads(&panel, "cachée", cx);
