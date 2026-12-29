@@ -109,6 +109,15 @@ fn globs(list: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchResult> {
+    search_while(root, q, || GENERATION.load(Ordering::SeqCst) == generation)
+}
+
+/// Recherche qu'aucune autre n'annule et qui n'en annule aucune (renommage textuel).
+pub(crate) fn search_alone(root: &Path, q: &SearchQuery) -> Result<SearchResult> {
+    search_while(root, q, || true)
+}
+
+fn search_while(root: &Path, q: &SearchQuery, wanted: impl Fn() -> bool + Sync) -> Result<SearchResult> {
     if q.query.is_empty() {
         return Ok(SearchResult::default());
     }
@@ -136,9 +145,9 @@ pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchRes
         .build_parallel()
         .run(|| {
             let re = re.clone();
-            let (found, total, stop) = (&found, &total, &stop);
+            let (found, total, stop, wanted) = (&found, &total, &stop, &wanted);
             Box::new(move |entry| {
-                if stop.load(Ordering::Relaxed) || GENERATION.load(Ordering::Relaxed) != generation {
+                if stop.load(Ordering::Relaxed) || !wanted() {
                     stop.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
@@ -172,7 +181,7 @@ pub fn search(root: &Path, q: &SearchQuery, generation: u64) -> Result<SearchRes
             })
         });
 
-    let cancelled = GENERATION.load(Ordering::SeqCst) != generation;
+    let cancelled = !wanted();
     let mut files = found.into_inner().unwrap();
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     let total = files.iter().map(|f| f.matches.len()).sum();

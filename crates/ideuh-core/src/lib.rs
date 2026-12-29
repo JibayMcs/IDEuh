@@ -43,6 +43,7 @@ pub mod plugins;
 pub mod process;
 pub mod project;
 pub mod pty;
+pub mod refactor;
 pub mod repos;
 pub mod resources;
 pub mod review;
