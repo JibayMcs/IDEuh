@@ -96,6 +96,13 @@ image = { version = "0.25", default-features = false, features = [
     "png",
     "webp",
 ] }
+# Export d'un graphe en PNG (tiny-skia, sans affichage) : la version de gpui, déjà dans le binaire.
+resvg = { version = "=0.49.0", default-features = false, features = [
+    "memmap-fonts",
+    "raster-images",
+    "system-fonts",
+    "text",
+] }
 anyhow = "1"
 # Découpage en blocs de l'aperçu Markdown, et chemins encodés de ses liens (déjà dans le binaire).
 percent-encoding = "2"

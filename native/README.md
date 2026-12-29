@@ -440,9 +440,23 @@ d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en ém
 
 - **État** (`state.rs`, `Board`) : caméra, sélection, gestes et édition, sans affichage. Les règles
   (ce qui se modifie, cycles, disposition) sont celles de `ideuh_core::graph_model`.
-- **Dessin** (`paint.rs`) : direct, limité aux cartes visibles. Pendant un déplacement, seules les
+- **Dessin** (`scene.rs`, `paint.rs`) : `Scene::items` décrit cartes, liens et textes en coordonnées
+  du monde ; `paint.rs` les peint sur le canevas, limités à ce qui est visible. Pendant un déplacement, seules les
   cartes tenues changent de place ; tous les liens sont reconstruits à chaque mouvement, ce qui reste
   peu coûteux. La disposition entière n'est refaite qu'au relâchement.
+- **Export en PNG** (`export.rs`) : la même liste d'éléments, pour tout le graphe et sans sélection ni
+  poignées, dessinée par resvg sur le processeur. Trois pixels par unité au moins, moins pour un
+  graphe immense (16 000 px de côté, 90 Mpx au plus). Le fichier vient du dialogue du système.
+- **Présentation** (`look.rs`) : sens, liens courbes ou à angles droits, espacement, ajustement des
+  cartes à leur titre, copie du numéro. Changer de sens oublie les positions des nœuds, enregistrées
+  dans le graphe : refusé quand une autre instance pilote le projet. Une carte se déplie par son
+  chevron et se redimensionne par son coin bas droit.
+- **Liens de fichiers** (`links.rs`) : entre deux nœuds que leurs verrous empêchent de tourner
+  ensemble, par la règle du planificateur (`scheduler::overlap`), sauf s'ils dépendent directement
+  l'un de l'autre. La légende les explique et les masque.
+- **Vue gardée** (`view.rs`) : caméra, présentation, tailles et dépliage des cartes, un fichier par
+  graphe dans `graph-views/`, à côté de la configuration de l'application. Elle ne vaut que pour le
+  graphe créé à la même date : un numéro réutilisé ne la reprend pas.
 - **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
   pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 
@@ -465,7 +479,11 @@ d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en ém
 - **Nœud pas encore enregistré** : les actions qui le demandent au cœur (point de pause, ignorer)
   sont désactivées, et il ne compte pas dans « x/y intégrées ».
 
-Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas :
+Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas. Ses boutons le font
+flotter à côté du nœud (redimensionnable par son coin) ou l'ouvrent dans sa propre fenêtre
+(`ui/node/window.rs`), qui suit la sélection ou reste sur son nœud. `ui/graph/panel.rs` gère ces
+places ; le choix et la taille du panneau flottant sont gardés pour tous les graphes. La fenêtre à part
+se ferme avec l'onglet du graphe et avec la fenêtre du projet. Le panneau montre :
 
 - **Détail** : décision attendue (points de relecture numérotés à corriger, écarter avec une raison
   ou laisser, consigne libre, actions), consigne, critères, résultat et verrous ;
@@ -616,11 +634,9 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
   définitions (F12 ouvre la première). L'import d'un symbole n'est ajouté que pour les 12 premières
   propositions de la complétion.
-- Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
-  repli et redimensionnement des cartes.
 - Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
 - Panneau de nœud : suivi en direct de l'agent, anciens messages de la conversation,
-  panneau détachable, ancré ou redimensionnable, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
+  et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.

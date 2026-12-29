@@ -3355,6 +3355,7 @@ dependencies = [
  "portable-pty",
  "pulldown-cmark",
  "regex",
+ "resvg",
  "serde",
  "serde_json",
  "smol",
