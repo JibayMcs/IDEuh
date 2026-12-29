@@ -487,8 +487,17 @@ impl GitProject {
         let (Some((core, _)), Some(dir)) = (self.project(cx), self.dir.clone()) else {
             return;
         };
+        // Une seule opération à la fois : la récupération prend son tour dans la file, et passe
+        // après une écriture qui tourne (elle reprendra à l'échéance suivante).
+        let Ok(running) = self.queue.start(GitOp::Fetch) else {
+            return;
+        };
         self.fetched = Instant::now();
-        let work = executor::spawn(async move { git_fetch_background(&core, &dir).await });
+        let work = executor::spawn(async move {
+            // Tenue jusqu'à la fin de la récupération.
+            let _running = running;
+            git_fetch_background(&core, &dir).await
+        });
         cx.spawn(async move |this, cx| {
             let result = flatten(work.await);
             let _ = this.update(cx, |this, cx| match result {

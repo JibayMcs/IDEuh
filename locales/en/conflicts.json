@@ -21,5 +21,9 @@
   "takeAllConfirm": {
     "ours": "Replace {name} with the current version (HEAD) and mark the conflict resolved?",
     "theirs": "Replace {name} with the incoming version and mark the conflict resolved?"
+  },
+  "takeAllDelete": {
+    "ours": "The current version (HEAD) deleted {name}. The file will be removed from disk and the conflict marked resolved?",
+    "theirs": "The incoming version deleted {name}. The file will be removed from disk and the conflict marked resolved?"
   }
 }

@@ -67,6 +67,13 @@ impl Breakpoints {
         self.shown.clear();
     }
 
+    /// Bascule un point d'arrêt. Sur un tampon modifié, rien n'est transmis : les lignes affichées
+    /// ne correspondent pas encore au disque, et partiront à l'enregistrement.
+    pub fn toggle_sent(&mut self, path: &str, line: u32, dirty: bool) -> Option<Vec<u32>> {
+        self.toggle(path, line);
+        if dirty { None } else { self.commit(path) }
+    }
+
     /// Lignes à transmettre au cœur pour un fichier, si elles ont changé.
     pub fn commit(&mut self, path: &str) -> Option<Vec<u32>> {
         let lines = self.lines(path).to_vec();
@@ -99,6 +106,21 @@ impl Breakpoints {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toggle_on_a_modified_buffer_waits_for_the_save() {
+        let mut points = Breakpoints::new([("/a".to_string(), vec![2, 5])].into());
+        // Une ligne ajoutée au-dessus : les points suivent dans le texte non enregistré.
+        points.moved("/a", vec![3, 6]);
+        assert_eq!(points.toggle_sent("/a", 4, true), None);
+        assert_eq!(points.lines("/a"), [3, 4, 6]);
+        // Rien n'est parti : le programme et le store gardent les lignes du disque.
+        assert_eq!(points.sent(), ["/a"]);
+        assert_eq!(points.commit("/a"), Some(vec![3, 4, 6]));
+
+        // Sur un tampon propre, la bascule est transmise tout de suite.
+        assert_eq!(points.toggle_sent("/a", 4, false), Some(vec![3, 6]));
+    }
 
     #[test]
     fn moves_wait_for_the_file_to_be_saved() {

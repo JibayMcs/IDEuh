@@ -106,6 +106,11 @@ impl DebugView {
 
     /// Débogue la configuration choisie, une fois les configurations lues.
     pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Sans projet lu, il n'y a ni configuration ni session : le dire plutôt que rien faire.
+        if self.project.is_none() {
+            window.push_notification(Notification::warning(t("native.debug.notReady")), cx);
+            return;
+        }
         if self.configs.list.is_none() {
             self.load_configs(window, cx);
             self.configs.start = self.configs.loading;

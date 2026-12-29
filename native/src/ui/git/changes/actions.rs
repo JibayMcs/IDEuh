@@ -297,6 +297,10 @@ impl ChangesView {
 
     /// Ramène un fichier à HEAD, après confirmation ; un nouveau fichier va à la corbeille.
     pub fn rollback(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Comme pour un bloc : le texte non enregistré ne doit pas survivre à l'annulation.
+        if self.has_unsaved_text(path, cx) {
+            return self.refuse(Refusal::Unsaved, window, cx);
+        }
         let Some(change) = self.git.read(cx).change(path) else {
             return;
         };

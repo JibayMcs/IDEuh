@@ -597,6 +597,20 @@ pub async fn git_branch_delete(core: &Core, root: &str, name: String, force: boo
     .await
 }
 
+/// Vrai si la pointe de la branche `name` n'est pas atteinte depuis HEAD : `git branch -d` la
+/// refuse, et seul ce cas justifie de proposer de la supprimer quand même.
+pub async fn git_branch_unmerged(core: &Core, root: &str, name: String) -> Result<bool> {
+    let root = guard::check(core, root)?;
+    blocking(move || unmerged(&workdir(&root)?, &name)).await
+}
+
+fn unmerged(dir: &Path, name: &str) -> Result<bool> {
+    let repo = Repository::open(dir)?;
+    let tip = repo.find_branch(name, BranchType::Local)?.get().peel_to_commit()?.id();
+    let head = repo.head()?.peel_to_commit()?.id();
+    Ok(tip != head && !repo.graph_descendant_of(head, tip)?)
+}
+
 /// Fusionne une branche dans la branche courante. En cas de conflit, la fusion reste en
 /// cours (fichiers en conflit dans Changes) : à terminer par un commit ou à abandonner.
 pub async fn git_merge(core: &Core, root: &str, name: String) -> Result<String> {
@@ -1048,6 +1062,25 @@ mod tests {
         assert_eq!(log[0].summary, "Deuxième, revu");
         assert_eq!(log[0].message, "Deuxième, revu");
         assert!(commit(&tmp, "x", &[], false).is_err());
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn a_branch_with_commits_missing_from_head_is_unmerged() {
+        let (tmp, _repo) = repo();
+        let p = |n: &str| tmp.join(n).slash();
+        std::fs::write(tmp.join("a.txt"), "a").unwrap();
+        commit(&tmp, "init", &[p("a.txt")], false).unwrap();
+        git(&tmp, &["branch", "fusionnee"], LOCAL_TIMEOUT).unwrap();
+        // « perdue » porte un commit que HEAD n'a pas.
+        git(&tmp, &["checkout", "-q", "-b", "perdue"], LOCAL_TIMEOUT).unwrap();
+        std::fs::write(tmp.join("b.txt"), "b").unwrap();
+        commit(&tmp, "sur perdue", &[p("b.txt")], false).unwrap();
+        git(&tmp, &["checkout", "-q", "-"], LOCAL_TIMEOUT).unwrap();
+
+        assert!(unmerged(&tmp, "perdue").unwrap());
+        assert!(!unmerged(&tmp, "fusionnee").unwrap());
+        assert!(unmerged(&tmp, "absente").is_err());
         crate::test_util::remove_dir(tmp);
     }
 

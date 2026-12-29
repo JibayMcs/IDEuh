@@ -148,12 +148,13 @@ pub fn ask_abort(git: &Entity<GitProject>, window: &mut Window, cx: &mut App) {
 }
 
 /// Prend tout un côté d'un fichier, après confirmation ; refusé tant que l'éditeur a un texte que
-/// Git ne voit pas.
+/// Git ne voit pas. `deleted` : ce côté a supprimé le fichier, qui sera retiré du disque.
 pub(super) fn ask_side(
     git: &Entity<GitProject>,
     editor: &Entity<EditorView>,
     path: &str,
     side: Side,
+    deleted: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -165,7 +166,12 @@ pub(super) fn ask_side(
     let side_text = |group: &str| format!("conflicts.{group}.{}", side.name());
     let title = t(&side_text("takeAll"));
     let name = [("name", file_name(path))];
-    let text = t_with(&side_text("takeAllConfirm"), &name);
+    let key = if deleted {
+        "takeAllDelete"
+    } else {
+        "takeAllConfirm"
+    };
+    let text = t_with(&side_text(key), &name);
     let (git, path) = (git.clone(), path.to_string());
     Question::new(title.clone(), text, title).ask(window, cx, move |window, cx| {
         let path = path.clone();

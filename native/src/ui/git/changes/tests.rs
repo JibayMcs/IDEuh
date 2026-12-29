@@ -367,6 +367,41 @@ fn follows_the_disk_and_undoes_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rollback_refuses_a_file_with_unsaved_text(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", repository);
+    let file = root.join("a.txt");
+    let path = file.slash();
+    std::fs::write(&file, lines(&[(2, "deux")])).unwrap();
+    wait(cx, "modification vue", |cx| opened.changes(cx) == ["a.txt"]);
+
+    // Une ligne ajoutée dans l'éditeur, sans enregistrer : le texte n'est pas sur le disque.
+    let editor = opened.editor(cx);
+    editor.update_in(cx, |e, window, cx| {
+        e.open_at(file.clone(), None, window, cx);
+    });
+    wait(cx, "fichier ouvert", |cx| {
+        editor.read_with(cx, |e, _| e.state(&file).is_some())
+    });
+    editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&file, &lines(&[(1, "nouveau"), (2, "deux")]), window, cx);
+    });
+    wait(cx, "tampon modifié", |cx| {
+        editor.read_with(cx, |e, _| e.is_dirty(&file))
+    });
+
+    // L'annulation est refusée : aucune question, et le fichier garde sa version.
+    opened
+        .view
+        .update_in(cx, |v, window, cx| v.rollback(&path, window, cx));
+    frame(cx);
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        lines(&[(2, "deux")])
+    );
+}
+
+#[gpui::test]
 fn publishes_fetches_and_pulls(cx: &mut TestAppContext) {
     let elsewhere = tempfile::tempdir().unwrap();
     let (remote, other) = (

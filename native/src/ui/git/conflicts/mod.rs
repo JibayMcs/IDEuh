@@ -376,7 +376,20 @@ impl ConflictsPage {
 
     fn take_all(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = &self.shown {
-            ask_side(&self.git, &self.editor, &shown.path, side, window, cx);
+            // Un côté absent n'a pas de version du fichier : il le supprime.
+            let deleted = shown.sides.as_ref().is_some_and(|sides| match side {
+                Side::Ours => sides.ours.is_none(),
+                Side::Theirs => sides.theirs.is_none(),
+            });
+            ask_side(
+                &self.git,
+                &self.editor,
+                &shown.path,
+                side,
+                deleted,
+                window,
+                cx,
+            );
         }
     }
 

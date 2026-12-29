@@ -23,9 +23,9 @@ use ideuh_core::git_model::messages::GitOp;
 use ideuh_core::git_rebase::{Action, Step, git_rebase_interactive};
 use ideuh_core::i18n::dates::relative_time;
 
-use self::plan::{ACTIONS, action_key, chain, depth, is_valid};
-use super::GitProject;
+use self::plan::{ACTIONS, action_key, at_risk, chain, depth, is_valid};
 use super::conflicts::announce;
+use super::{GitProject, Question};
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
@@ -84,6 +84,45 @@ pub fn open(git: &Entity<GitProject>, upto: Option<String>, window: &mut Window,
         let title = t_with("git.rebase.title", &[("count", &count)]);
         dialog.title(title).w(width).child(view.clone())
     });
+}
+
+/// Lance le rebase de la liste sur le dépôt, et annonce son résultat.
+fn run(
+    git: &Entity<GitProject>,
+    base: Option<String>,
+    steps: Vec<Step>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let running = git.update(cx, |git, cx| {
+        let work = |core, dir: String| async move {
+            git_rebase_interactive(&core, &dir, base, steps).await
+        };
+        git.run(GitOp::Rebase, work, window, cx)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            if let Some(outcome) = running.await {
+                let _ = cx.update(|window, cx| announce(&GitOp::Rebase, &outcome, window, cx));
+            }
+        })
+        .detach();
+}
+
+/// Texte de la confirmation : les commits supprimés ou fondus, puis ceux déjà poussés.
+fn confirmation(removed: &[String], pushed: &[String]) -> String {
+    let section = |heading: &str, commits: &[String]| {
+        let list: Vec<String> = commits.iter().map(|commit| format!("- {commit}")).collect();
+        format!("{heading}\n{}", list.join("\n"))
+    };
+    let mut parts = Vec::new();
+    if !removed.is_empty() {
+        parts.push(section(&t("native.git.rebase.confirm.removed"), removed));
+    }
+    if !pushed.is_empty() {
+        parts.push(section(&t("native.git.rebase.confirm.pushed"), pushed));
+    }
+    parts.join("\n\n")
 }
 
 impl RebaseView {
@@ -194,7 +233,28 @@ impl RebaseView {
             && git.dir() == Some(self.dir.as_str())
     }
 
-    /// Ferme la boîte et lance le rebase.
+    /// Commits que la liste supprime ou réécrit, en libellés : (supprimés, déjà poussés).
+    fn risks(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let tracked = self.git.read(cx).status().upstream.is_some();
+        let labels: Vec<String> = self
+            .rows
+            .iter()
+            .map(|row| format!("{} {}", row.commit.short, row.commit.summary))
+            .collect();
+        let rows = self
+            .rows
+            .iter()
+            .zip(&labels)
+            .map(|(row, label)| (row.action, row.commit.unpushed, label.as_str()));
+        let (removed, pushed) = at_risk(rows, tracked);
+        (
+            removed.into_iter().map(String::from).collect(),
+            pushed.into_iter().map(String::from).collect(),
+        )
+    }
+
+    /// Ferme la boîte et lance le rebase. Si la liste supprime ou réécrit des commits, il faut
+    /// d'abord le confirmer, avec ces commits.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_valid(cx) || !self.is_ready(cx) {
             return;
@@ -204,22 +264,24 @@ impl RebaseView {
             id: row.commit.id.clone(),
             message: row.text(cx).map(|text| text.to_string()),
         };
-        let steps = self.rows.iter().map(step).collect();
+        let steps: Vec<Step> = self.rows.iter().map(step).collect();
         let base = self.base.clone();
-        let running = self.git.update(cx, |git, cx| {
-            let work = |core, dir: String| async move {
-                git_rebase_interactive(&core, &dir, base, steps).await
-            };
-            git.run(GitOp::Rebase, work, window, cx)
-        });
-        window
-            .spawn(cx, async move |cx| {
-                if let Some(outcome) = running.await {
-                    let _ = cx.update(|window, cx| announce(&GitOp::Rebase, &outcome, window, cx));
-                }
-            })
-            .detach();
+        let git = self.git.clone();
+        let (removed, pushed) = self.risks(cx);
+        // La boîte se ferme ici : sans confirmation requise, le rebase part tout de suite.
         window.close_dialog(cx);
+        if removed.is_empty() && pushed.is_empty() {
+            run(&git, base, steps, window, cx);
+            return;
+        }
+        Question::new(
+            t("native.git.rebase.confirm.title"),
+            confirmation(&removed, &pushed).into(),
+            t("native.git.rebase.confirm.ok"),
+        )
+        .ask(window, cx, move |window, cx| {
+            run(&git, base.clone(), steps.clone(), window, cx);
+        });
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
