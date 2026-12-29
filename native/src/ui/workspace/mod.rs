@@ -1,6 +1,7 @@
 //! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche, Claude à
 //! droite, terminal en bas) autour de l'éditeur. Chaque onglet a son dock : tailles, volets
-//! repliés et contenu survivent au changement d'onglet. Les volets sont vides pour l'instant.
+//! repliés et contenu survivent au changement d'onglet. Les volets Claude et terminal sont vides pour
+//! l'instant.
 
 mod panels;
 

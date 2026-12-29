@@ -39,6 +39,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/home/`                       | accueil : cartes, graphique des poids, confirmation du nettoyage          |
 | `src/ui/workspace/`                  | projet d'un onglet et son dock à trois volets                             |
 | `src/ui/commands.rs`                 | commandes globales et raccourcis                                          |
+| `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
 | `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
 | `src/theme/`                         | thèmes clair et sombre                                                    |
@@ -137,7 +138,8 @@ reste (états Git, Claude…). Ne pas écrire de couleur dans une vue.
 
 ### Une icône
 
-Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji. Ajouter son nom à `icon_assets!` dans
+Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji (les icônes de fichiers par type
+sont à part : celles de JetBrains, `assets/icons/files/`, comme la version Tauri). Ajouter son nom à `icon_assets!` dans
 `src/ui/icons.rs` (`folder-open.svg` devient `FolderOpen`), l'ajouter au test du même fichier, puis
 `IconName::FolderOpen`.
 
@@ -157,6 +159,9 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
+- Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
+  Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
+  déplier les relit.
 - Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt, au lieu de laisser
   l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.

@@ -1,5 +1,5 @@
-//! Volets du dock d'un projet. Chacun n'est qu'un emplacement : l'explorateur, l'éditeur, les
-//! conversations et les terminaux y prendront la place du titre.
+//! Volets du dock d'un projet : l'explorateur et l'éditeur. Les conversations et les terminaux ne
+//! sont encore que des emplacements.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -10,15 +10,16 @@ use gpui_component::dock::{
 };
 use gpui_component::{ActiveTheme, Icon};
 
+use super::super::explorer::ExplorerView;
 use super::super::i18n::{t, t_with};
 use super::super::icons::IconName;
 use super::super::main_window::project_name;
 use crate::app::{Status, Workspace};
+use crate::editor::EditorView;
 
 #[derive(Clone, Copy)]
 enum Kind {
     Editor,
-    Files,
     Claude,
     Terminal,
 }
@@ -28,7 +29,6 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Editor => "ideuh.editor",
-            Self::Files => "ideuh.files",
             Self::Claude => "ideuh.claude",
             Self::Terminal => "ideuh.terminal",
         }
@@ -37,7 +37,6 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Self::Editor => "native.dock.editor",
-            Self::Files => "native.dock.files",
             Self::Claude => "native.dock.claude",
             Self::Terminal => "native.dock.terminal",
         }
@@ -46,7 +45,6 @@ impl Kind {
     fn icon(self) -> IconName {
         match self {
             Self::Editor => IconName::Folder,
-            Self::Files => IconName::Files,
             Self::Claude => IconName::Bot,
             Self::Terminal => IconName::SquareTerminal,
         }
@@ -56,6 +54,8 @@ impl Kind {
 struct Placeholder {
     kind: Kind,
     workspace: Entity<Workspace>,
+    /// L'éditeur, dans le volet central seulement.
+    editor: Option<Entity<EditorView>>,
     focus: FocusHandle,
 }
 
@@ -98,8 +98,13 @@ impl Render for Placeholder {
         if !matches!(self.kind, Kind::Editor) {
             return body.child(Icon::new(self.kind.icon()));
         }
-        // Au centre, faute d'éditeur : le nom du projet et l'état de son ouverture.
         let workspace = self.workspace.read(cx);
+        if let Some(editor) = &self.editor
+            && *workspace.status() == Status::Ready
+        {
+            return body.items_stretch().child(editor.clone());
+        }
+        // Projet pas encore ouvert : son nom et la raison, à la place de l'éditeur.
         let name = workspace.root().map(project_name).unwrap_or_default();
         let state = match workspace.status() {
             Status::Opening => Some(t("native.workspace.opening")),
@@ -122,12 +127,16 @@ impl Render for Placeholder {
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
+    let editor = cx.new(|cx| EditorView::embedded(window, cx));
+    let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
+    let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
     let layout = |kind: Kind, cx: &mut App| {
         let panel = cx.new(|cx: &mut Context<Placeholder>| {
             cx.observe(workspace, |_, _, cx| cx.notify()).detach();
             Placeholder {
                 kind,
                 workspace: workspace.clone(),
+                editor: matches!(kind, Kind::Editor).then(|| editor.clone()),
                 focus: cx.focus_handle(),
             }
         });
@@ -135,7 +144,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     };
     let center = layout(Kind::Editor, cx);
     let docks = [
-        (DockPlacement::Left, layout(Kind::Files, cx), 240.),
+        (DockPlacement::Left, files, 260.),
         (DockPlacement::Right, layout(Kind::Claude, cx), 360.),
         (DockPlacement::Bottom, layout(Kind::Terminal, cx), 220.),
     ];
