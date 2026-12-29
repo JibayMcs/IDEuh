@@ -216,9 +216,7 @@ fn dismiss(db: &Connection, graph: &Graph, node: &GraphNode, dismiss: &[(usize, 
 
 /// Nœud que l'utilisateur peut corriger : arrêté (ou refusé), pas en cours.
 fn correctable(root: &Path, graph: &Graph, node: &GraphNode) -> Result<()> {
-    if existing_runner(root, graph.id).is_some_and(|run| run.active.lock().unwrap().contains(&node.id)) {
-        return Err(Error::msg("ce nœud est en cours d'exécution"));
-    }
+    refuse_active(root, graph.id, &node.id)?;
     if !matches!(node.state, NodeState::Blocked | NodeState::Failed) {
         return Err(Error::msg("seul un nœud arrêté se corrige"));
     }
@@ -229,6 +227,7 @@ fn correctable(root: &Path, graph: &Graph, node: &GraphNode) -> Result<()> {
 /// des points écartés, le nœud est relancé tel quel).
 pub fn fix(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32]) -> Result<Option<String>> {
     let _lease = crate::lease::ensure(root)?;
+    wait_finishing(root, id, node);
     with_plan(root, id, || fix_held(root, id, node, request, rungs))
 }
 
@@ -284,6 +283,7 @@ pub fn instruct(root: &Path, id: i64, node: &str, text: &str) -> Result<()> {
     if text.is_empty() {
         return Err(Error::msg("consigne vide"));
     }
+    wait_finishing(root, id, node);
     with_plan(root, id, || instruct_held(root, id, node, text))
 }
 
