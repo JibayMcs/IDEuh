@@ -171,9 +171,18 @@ impl Keymap {
         found.map_or(&[], |(_, combos)| combos)
     }
 
-    /// Commande déclenchée par une combinaison.
-    pub fn command_for(&self, combo: &str) -> Option<&'static Command> {
-        let found = self.0.iter().find(|(_, c)| c.iter().any(|c| c == combo));
+    /// Commande déclenchée par une combinaison ; `inside` dit si le focus est dans un contexte.
+    pub fn command_for(
+        &self,
+        combo: &str,
+        inside: impl Fn(&str) -> bool,
+    ) -> Option<&'static Command> {
+        let heard = |command: &Command| {
+            let scope = command.scope();
+            !command.defaults.contains(&combo) || scope.is_none_or(&inside)
+        };
+        let mut commands = self.0.iter();
+        let found = commands.find(|(command, c)| c.iter().any(|c| c == combo) && heard(command));
         found.map(|(command, _)| *command)
     }
 
@@ -250,7 +259,7 @@ mod tests {
         ];
         let overrides = overrides.map(|(k, v)| (k.to_string(), v.to_string()));
         let map = Keymap::new(&overrides.into_iter().collect());
-        let id = |combo| map.command_for(combo).map(|c| c.id);
+        let id = |combo| map.command_for(combo, |_| false).map(|c| c.id);
         assert_eq!(map.combos("file.save"), ["Ctrl+Alt+S", "Ctrl+S"]);
         assert!(map.combos("palette").is_empty());
         assert_eq!(map.combos("app.preferences"), ["Ctrl+,", "Alt+P"]);
@@ -259,5 +268,28 @@ mod tests {
         assert_eq!(id("Alt+1"), Some("view.files"));
         assert_eq!(map.conflicts()["Ctrl+P"], ["file.quickOpen", "tab.close"]);
         assert!(Keymap::new(&BTreeMap::new()).conflicts().is_empty());
+    }
+
+    /// Commit et push part du message de commit ; un raccourci choisi vaut partout, et celui par
+    /// défaut reste libre ailleurs.
+    #[test]
+    fn a_scoped_default_is_heard_in_its_context_only() {
+        let command = COMMANDS.iter().find(|c| c.id == "git.commitAndPush");
+        let default = command.unwrap().defaults[0];
+        let found = |keys: &[(&str, &str)], combo: &str, inside: bool| {
+            let keys = keys.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            let map = Keymap::new(&keys.collect());
+            map.command_for(combo, |_| inside).map(|c| c.id)
+        };
+        assert_eq!(found(&[], default, true), Some("git.commitAndPush"));
+        assert_eq!(found(&[], default, false), None);
+        let moved = [("git.commitAndPush", "Ctrl+Alt+P")];
+        assert_eq!(
+            found(&moved, "Ctrl+Alt+P", false),
+            Some("git.commitAndPush")
+        );
+        assert_eq!(found(&moved, default, true), None);
+        let other = [("view.history", default)];
+        assert_eq!(found(&other, default, false), Some("view.history"));
     }
 }

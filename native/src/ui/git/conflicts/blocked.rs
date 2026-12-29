@@ -17,16 +17,17 @@ use super::ops::{abort_button, continue_button, file_name, operation_title};
 use crate::editor::EditorView;
 use crate::theme::{self, color};
 use crate::ui::git::GitProject;
-use crate::ui::graph::pages::OpenPage;
+use crate::ui::graph::pages::{OpenPage, RenamePage};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::style::{SPACE_LG, SPACE_SM, SPACE_XL};
 
+const KEY: &str = "commit-bloque";
 /// Largeur de lecture.
 const WIDTH: f32 = 480.;
 
 /// Titre de la page, d'après l'état Git.
-fn title(git: &GitProject) -> SharedString {
+pub(super) fn title(git: &GitProject) -> SharedString {
     match git.status().operation.as_deref() {
         Some(operation) => operation_title(operation),
         None if git.conflicted().next().is_some() => t("conflicts.title"),
@@ -66,7 +67,7 @@ pub fn explain(git: &Entity<GitProject>, editor: &Entity<EditorView>, cx: &mut A
     let workspace = git.read(cx).workspace().clone();
     let (git, editor) = (git.clone(), editor.clone());
     let page = OpenPage {
-        key: "commit-bloque".into(),
+        key: KEY.into(),
         title,
         icon: IconName::GitMerge,
         build: Rc::new(move |_, cx| {
@@ -83,6 +84,8 @@ pub fn explain(git: &Entity<GitProject>, editor: &Entity<EditorView>, cx: &mut A
 pub struct BlockedPage {
     git: Entity<GitProject>,
     editor: Entity<EditorView>,
+    /// Titre de son onglet.
+    title: SharedString,
     focus: FocusHandle,
     _changes: Subscription,
 }
@@ -93,8 +96,18 @@ impl BlockedPage {
         editor: Entity<EditorView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let changes = cx.observe(&git, |_, _, cx| cx.notify());
+        let changes = cx.observe(&git, |this, git, cx| {
+            let title = title(git.read(cx));
+            if this.title != title {
+                this.title = title.clone();
+                let key = KEY.into();
+                let workspace = git.read(cx).workspace().clone();
+                workspace.update(cx, |_, cx| cx.emit(RenamePage { key, title }));
+            }
+            cx.notify();
+        });
         Self {
+            title: title(git.read(cx)),
             git,
             editor,
             focus: cx.focus_handle(),
