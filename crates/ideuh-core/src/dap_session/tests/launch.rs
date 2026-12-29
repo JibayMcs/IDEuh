@@ -101,6 +101,21 @@ fn prepares_the_rust_build() {
             args: words(&["parse"]),
         })
     );
+    // `--message-format` saisi par l'utilisateur est retiré : IDEuh ajoute le sien à la compilation.
+    assert_eq!(
+        cargo_plan("cargo run --message-format=short --bin outil --message-format json -- --verbose"),
+        Some(CargoPlan {
+            build: words(&["build", "--bin", "outil"]),
+            args: words(&["--verbose"]),
+        })
+    );
+    assert_eq!(
+        cargo_plan("cargo test --message-format=human parse"),
+        Some(CargoPlan {
+            build: words(&["test", "--no-run"]),
+            args: words(&["parse"]),
+        })
+    );
 }
 
 #[test]

@@ -58,6 +58,8 @@ pub struct Capabilities {
     /// Applique les verrous d'écriture des autres tâches ([`HeadlessTurn::denied`]). Limites :
     /// `README.md`, « Verrous des autres tâches ».
     pub write_locks: bool,
+    /// Commandes slash de l'outil : listées et insérées dans le terminal d'une conversation.
+    pub slash_commands: bool,
 }
 
 /// Un tour d'agent sans interface, dans le worktree d'une tâche.

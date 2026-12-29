@@ -194,7 +194,7 @@ pub fn cargo_plan(command: &str) -> Option<CargoPlan> {
         return None;
     }
     let dash = words.iter().position(|w| w == "--");
-    let own = &words[1..dash.unwrap_or(words.len())];
+    let own = without_message_format(&words[1..dash.unwrap_or(words.len())]);
     let mut args = dash.map(|i| words[i + 1..].to_vec()).unwrap_or_default();
     let (sub, rest) = own.split_first()?;
     let build = match sub.as_str() {
@@ -215,6 +215,24 @@ pub fn cargo_plan(command: &str) -> Option<CargoPlan> {
         _ => return None,
     };
     Some(CargoPlan { build, args })
+}
+
+/// Retire `--message-format`, sous les deux formes (`--message-format=x`, `--message-format x`) : IDEuh
+/// fixe le sien pour lire les exécutables produits par la compilation.
+fn without_message_format(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(words.len());
+    let mut value_next = false;
+    for word in words {
+        if std::mem::take(&mut value_next) {
+            continue;
+        }
+        match word.as_str() {
+            "--message-format" => value_next = true,
+            w if w.starts_with("--message-format=") => {}
+            _ => kept.push(word.clone()),
+        }
+    }
+    kept
 }
 
 #[derive(Debug, Default, Clone)]

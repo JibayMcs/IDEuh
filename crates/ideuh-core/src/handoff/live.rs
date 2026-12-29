@@ -290,6 +290,15 @@ pub fn open_sessions(core: &Core) -> HashMap<String, Option<Activity>> {
         .collect()
 }
 
+/// Lit les sessions ouvertes sous leur verrou, et exécute `f` avant de le relâcher : aucune session
+/// ne s'ouvre ni ne change d'état pendant `f`. `f` reçoit le test « ouverte dans un terminal de cette
+/// instance » et ne doit pas toucher aux sessions (le verrou n'est pas réentrant).
+pub fn with_open_sessions<T>(core: &Core, f: impl FnOnce(&dyn Fn(&str) -> bool) -> T) -> T {
+    let sessions = core.handoffs.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let is_open = |name: &str| sessions.get(name).is_some_and(|s| s.pty.is_some());
+    f(&is_open)
+}
+
 /// Tape `text` dans le terminal de la session, sans valider (commande slash à compléter). Faux si
 /// elle n'est pas ouverte.
 pub fn insert(core: &Core, id: &str, text: &str) -> bool {
