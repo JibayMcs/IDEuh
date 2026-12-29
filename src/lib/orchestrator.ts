@@ -369,7 +369,7 @@ export const nodeEditable = (graphStatus: Graph["status"], node: Pick<GraphNode,
   graphStatus === "draft" ||
   (canEdit(graphStatus) && (node.state === "pending" || node.state === "ready") && !node.launched);
 
-/** Un point de pause se pose sur un nœud qui a encore une fin devant lui. */
+/** Un point de pause se pose sur un nœud qui a encore une fin devant lui. Même règle que le cœur (`pause_point::allowed`). */
 export const canPauseAfter = (graphStatus: Graph["status"], nodeState: NodeState) =>
   canEdit(graphStatus) && !["merged", "skipped", "escalated"].includes(nodeState);
 

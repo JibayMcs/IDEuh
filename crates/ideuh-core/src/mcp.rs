@@ -376,7 +376,7 @@ fn tools() -> Value {
         ),
         tool(
             "node_pause_after",
-            "Pose (`enabled: true`) ou retire (`false`) un point de pause à la fin d'un nœud, graphe en cours ou non : quand ce nœud se termine (intégré, ignoré, ou arrêté en attente d'une décision), le graphe se met en pause comme avec graph_pause, avant qu'aucun de ses dépendants ne démarre ; graph_run le reprend. Ne sert qu'une fois. Sur un nœud déjà arrêté, il attend sa prochaine fin ; si le nœud escalade, son relais en hérite. Refusé sur un nœud déjà terminé. Visible dans le résumé du graphe (`pauseAfter`).",
+            "Pose (`enabled: true`) ou retire (`false`) un point de pause à la fin d'un nœud, graphe en cours ou non : quand ce nœud se termine (intégré, ignoré, ou arrêté en attente d'une décision), le graphe se met en pause comme avec graph_pause, avant qu'aucun de ses dépendants ne démarre ; graph_run le reprend. Ne sert qu'une fois. Si le nœud se termine pendant une pause manuelle, graph_run pose aussitôt ce point de pause, avant tout démarrage. Sur un nœud déjà arrêté, il attend sa prochaine fin ; si le nœud escalade, son relais en hérite. Refusé sur un graphe terminé et sur un nœud déjà terminé (intégré, ignoré, ou relayé par une montée). Visible dans le résumé du graphe (`pauseAfter`).",
             json!({
                 "graphId": graph_id,
                 "nodeId": node_id,

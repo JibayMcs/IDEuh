@@ -3,6 +3,10 @@
 //!
 //! La marque est dans `graph_nodes.pause_after`. L'ordonnanceur la lit à chaque passage, avant de
 //! libérer les dépendants du nœud : rien ne démarre après lui. Elle ne sert qu'une fois.
+//!
+//! Une marque survit à une pause manuelle : si le nœud se termine pendant qu'elle dure, la reprise
+//! pose aussitôt la pause de point. Seul un nœud terminé avant la pose de la marque ne la porte
+//! pas, et la pose elle-même le refuse ([`allowed`]).
 
 use super::nodes::node_of;
 use super::*;
@@ -14,7 +18,20 @@ const ARMED: i64 = 1;
 const STOPPED: i64 = 2;
 
 /// États où un nœud est terminé pour son point de pause.
+///
+/// `blocked` et `failed` comptent comme une fin : chacun attend une décision de l'utilisateur
+/// (reprise, validation, relais à valider…) et aucun ne repart seul. Un relais d'escalade ne passe
+/// pas par là : le point de pause du nœud qui a buté est déplacé sur le relais avant que le nœud
+/// d'origine ne passe `escalated` ([`super::escalate`]).
 const ENDED: &str = "'merged', 'skipped', 'blocked', 'failed'";
+
+/// Règle de pose d'un point de pause, la même que `canPauseAfter` côté interface
+/// (src/lib/orchestrator.ts) et que la doc MCP de `node_pause_after` : graphe modifiable (brouillon,
+/// en cours, en pause) et nœud pas encore terminé. Terminé : intégré, ignoré, ou relayé par une
+/// montée (`escalated`). Un nœud arrêté en attente d'une décision reste permis.
+pub(crate) fn allowed(status: GraphStatus, state: NodeState) -> bool {
+    status.is_editable() && !state.is_done()
+}
 
 /// Pose ou retire le point de pause d'un nœud, graphe en brouillon, en cours ou en pause.
 pub(crate) fn set(root: &Path, id: i64, node: &str, enabled: bool) -> Result<()> {
@@ -23,10 +40,10 @@ pub(crate) fn set(root: &Path, id: i64, node: &str, enabled: bool) -> Result<()>
         let db = open_db(root)?;
         let graph = load_graph(&db, id)?;
         let n = node_of(&graph, node)?;
-        if enabled && !graph.status.is_editable() {
-            return Err(Error::msg("ce graphe est terminé : plus de point de pause possible"));
-        }
-        if enabled && n.state.is_done() {
+        if enabled && !allowed(graph.status, n.state) {
+            if !graph.status.is_editable() {
+                return Err(Error::msg("ce graphe est terminé : plus de point de pause possible"));
+            }
             let relay = graph
                 .nodes
                 .iter()
@@ -110,6 +127,11 @@ pub(super) struct Reached {
 /// décision est prise ici, la pause et le retrait des marques atteintes dans une même transaction
 /// (déclenchée une fois, même après un plantage). Le reste est fait par [`announce`].
 pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Result<Option<Reached>> {
+    // Pause de quota en cours : elle garde son message et son état. La pause de point attend la
+    // reprise du quota, qui la pose avant tout lancement ([`super::schedule`]).
+    if ctx.runner.quota_paused.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let nodes = reached(db, ctx.graph)?;
     if nodes.is_empty() {
         return Ok(None);
@@ -126,10 +148,11 @@ pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Res
         titles.join(", ")
     );
     let tx = db.unchecked_transaction().map_err(sql)?;
-    // Annulé depuis la lecture (l'annulation ne prend pas le plan) : il le reste.
+    // Annulé ou mis en pause depuis la lecture (ni l'annulation ni la pause manuelle ne prennent le
+    // plan) : rien n'est écrit, la marque reste pour la reprise.
     let live = tx
         .execute(
-            "UPDATE graphs SET status = 'paused' WHERE id = ?1 AND status IN ('running', 'paused')",
+            "UPDATE graphs SET status = 'paused' WHERE id = ?1 AND status = 'running'",
             [ctx.graph],
         )
         .map_err(sql)?;
@@ -175,8 +198,8 @@ pub(super) fn announce(ctx: &Ctx, reached: Reached) {
     ctx.alert(AlertKind::Action, &format!("IDEuh : graphe en pause ({title})"), &noted);
 }
 
-/// Marques des nœuds terminés pendant que le graphe était déjà arrêté : plus d'objet, la
-/// reprise ne doit pas se remettre aussitôt en pause.
+/// Graphe terminé : les marques restantes n'ont plus d'objet. Pas à la reprise : une marque posée
+/// avant une pause manuelle doit survivre à celle-ci (voir le haut du module).
 pub(super) fn forget_ended(db: &Connection, id: i64) -> Result<()> {
     db.execute(
         &format!(
@@ -203,4 +226,29 @@ pub(super) fn hand_over(db: &Connection, id: i64, from: &str, to: &str) -> Resul
 /// Relais retiré : son point de pause revient au nœud `keep`, arrêté, pour quand il repartira.
 pub(super) fn give_back(db: &Connection, id: i64, keep: &str) -> Result<()> {
     write(db, id, keep, STOPPED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La règle de pose est celle de l'interface : graphe modifiable, nœud pas encore terminé.
+    #[test]
+    fn a_pause_point_is_allowed_only_before_the_node_ends() {
+        use GraphStatus::{Done, Draft, Paused, Running};
+        use NodeState::{Blocked, Escalated, Failed, Merged, Pending, Ready, Skipped};
+        for (status, state, expected) in [
+            (Draft, Pending, true),
+            (Running, Ready, true),
+            (Paused, Ready, true),
+            (Running, Blocked, true),
+            (Running, Failed, true),
+            (Running, Merged, false),
+            (Running, Skipped, false),
+            (Running, Escalated, false),
+            (Done, Pending, false),
+        ] {
+            assert_eq!(allowed(status, state), expected, "{status:?} / {state:?}");
+        }
+    }
 }

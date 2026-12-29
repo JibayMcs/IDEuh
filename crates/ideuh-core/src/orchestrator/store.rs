@@ -800,10 +800,16 @@ fn rename_held(root: &Path, id: i64, title: &str, objective: &str) -> Result<()>
         params![title, objective.trim(), id],
     )
     .map_err(sql)?;
-    // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}.
+    // Graphe issu d'un modèle : l'objectif saisi prend la place de {objectif}. Mêmes nœuds
+    // modifiables que pour un enregistrement : un fil lancé ne change plus, même « prêt » en base.
     if !objective.trim().is_empty() {
         let graph = load_graph(&db, id)?;
-        for n in graph.nodes.iter().filter(|n| n.state.is_editable()) {
+        let active = crate::scheduler::active_nodes(root, id);
+        for n in graph
+            .nodes
+            .iter()
+            .filter(|n| node_editable(graph.status, n.state, active.contains(&n.id)))
+        {
             let spec = serde_json::to_string(&n.task)?;
             if spec.contains(crate::templates::PLACEHOLDER) {
                 let mut task = n.task.clone();
