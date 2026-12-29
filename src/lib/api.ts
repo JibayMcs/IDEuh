@@ -873,8 +873,9 @@ export const api = {
   ) => invoke<string>("git_commit", { root, message, paths, amend, partial }),
   gitHunks: (root: string, path: string) => invoke<Hunk[]>("git_hunks", { root, path }),
   gitConflictSides: (root: string, path: string) => invoke<ConflictSides>("git_conflict_sides", { root, path }),
-  gitTakeSide: (root: string, path: string, side: "ours" | "theirs") =>
-    invoke<void>("git_take_side", { root, path, side }),
+  /** `allowDelete` : l'utilisateur a accepté que ce côté, qui a supprimé le fichier, le retire du disque. */
+  gitTakeSide: (root: string, path: string, side: "ours" | "theirs", allowDelete = false) =>
+    invoke<void>("git_take_side", { root, path, side, allowDelete }),
   gitMarkResolved: (root: string, path: string) => invoke<void>("git_mark_resolved", { root, path }),
   gitRevertHunk: (root: string, path: string, hunk: Hunk) => invoke<void>("git_revert_hunk", { root, path, hunk }),
   gitLastMessage: (root: string) => invoke<string>("git_last_message", { root }),
@@ -907,7 +908,7 @@ export const api = {
     invoke<void>("git_stash_action", { root, index, action }),
   gitGenerateMessage: (root: string, paths: string[], amend: boolean) =>
     invoke<{ message: string; truncated: boolean }>("git_generate_message", { root, paths, amend }),
-  gitGenerateCancel: () => invoke<void>("git_generate_cancel"),
+  gitGenerateCancel: (root: string) => invoke<void>("git_generate_cancel", { root }),
 
   ptySpawn: (req: SpawnRequest, onEvent: (e: PtyEvent) => void) => {
     const channel = new Channel<PtyEvent>();

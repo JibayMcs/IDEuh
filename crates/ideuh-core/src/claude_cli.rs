@@ -137,7 +137,7 @@ impl Oneshot<'_> {
                     let outcome = if failed { Outcome::Error } else { Outcome::Done };
                     (outcome, Usage::from_reply_text(stdout))
                 }
-                Err(e) if e.to_string() == "annulé" => (Outcome::Cancelled, Usage::default()),
+                Err(e) if e.is_cancelled() => (Outcome::Cancelled, Usage::default()),
                 Err(_) => (Outcome::Error, Usage::default()),
             };
             let turn = crate::turns::Turn {

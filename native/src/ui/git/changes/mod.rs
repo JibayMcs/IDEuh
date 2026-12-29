@@ -47,8 +47,9 @@ pub struct ChangesView {
     unsaved: bool,
     saving: Option<Task<()>>,
     message: Entity<TextareaState>,
-    /// Rédaction du message en cours ; son numéro écarte le résultat d'une rédaction annulée.
-    generating: Option<u64>,
+    /// Rédaction du message en cours, et son dépôt ; son numéro écarte le résultat d'une rédaction
+    /// annulée.
+    generating: Option<(u64, String)>,
     generations: u64,
     branches: Entity<BranchButton>,
     /// Mises de côté, quand elles sont affichées.
@@ -194,8 +195,8 @@ impl ChangesView {
             save(draft, &self.git.read(cx).core(cx));
             self.unsaved = false;
         }
-        if self.generating.take().is_some() {
-            git_generate_cancel();
+        if let Some((_, root)) = self.generating.take() {
+            git_generate_cancel(&root);
         }
     }
 

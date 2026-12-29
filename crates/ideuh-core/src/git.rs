@@ -115,15 +115,7 @@ pub fn status(root: &Path) -> Result<GitStatus> {
             (ahead, behind) = repo.graph_ahead_behind(local, remote).unwrap_or((0, 0));
         }
     }
-    let operation = match repo.state() {
-        RepositoryState::Clean => None,
-        RepositoryState::Merge => Some("merge"),
-        RepositoryState::Revert | RepositoryState::RevertSequence => Some("revert"),
-        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => Some("cherry-pick"),
-        RepositoryState::Bisect => Some("bisect"),
-        _ => Some("rebase"),
-    }
-    .map(String::from);
+    let operation = pending_operation(&repo).map(String::from);
     let has_commits = head.as_ref().and_then(|h| h.target()).is_some();
     let branch = branch_name(&repo);
     drop(head);
@@ -145,6 +137,19 @@ pub fn status(root: &Path) -> Result<GitStatus> {
         stashes,
         has_commits,
     })
+}
+
+/// Opération que Git a laissée en cours (`MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
+/// `rebase-merge`, `rebase-apply`…) : voir [`GitStatus::operation`].
+pub(crate) fn pending_operation(repo: &Repository) -> Option<&'static str> {
+    match repo.state() {
+        RepositoryState::Clean => None,
+        RepositoryState::Merge => Some("merge"),
+        RepositoryState::Revert | RepositoryState::RevertSequence => Some("revert"),
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => Some("cherry-pick"),
+        RepositoryState::Bisect => Some("bisect"),
+        _ => Some("rebase"),
+    }
 }
 
 /// Réduit les drapeaux index + arbre de travail à un seul état, vu depuis HEAD.
@@ -608,7 +613,7 @@ pub fn file_at(root: &Path, rev: &str, path: &Path) -> Result<Option<FileContent
     Ok(Some(decode_text(blob.content().to_vec())))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StashInfo {
     pub index: usize,

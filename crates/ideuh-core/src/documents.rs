@@ -13,9 +13,11 @@
 //!    [`Documents::keep`].
 //!
 //! `T` est le texte de l'éditeur : `String`, ou une corde (« rope ») dont la copie et la
-//! comparaison sont peu coûteuses. Chaque texte donné ici vient avec sa longueur en octets : deux
-//! textes de longueurs différentes ne sont jamais comparés caractère par caractère, ce qui garde le
-//! coût d'une frappe indépendant de la taille du fichier (sauf quand la longueur ne change pas).
+//! comparaison sont peu coûteuses. Chaque texte donné ici vient avec sa longueur en octets, qui lui
+//! sert d'empreinte : deux textes de longueurs différentes ne sont jamais comparés caractère par
+//! caractère, ce qui garde le coût d'une frappe indépendant de la taille du fichier. À longueur
+//! égale, la comparaison s'arrête à la première différence. Un compteur de modifications évite aussi
+//! de comparer le tampon au texte qui vient d'être enregistré quand rien n'a été tapé entre-temps.
 
 use std::collections::HashMap;
 
@@ -98,9 +100,26 @@ fn version<T: for<'a> From<&'a str>>(text: &str) -> Version<T> {
     }
 }
 
+/// Version du disque qui diffère du tampon, à trancher par l'utilisateur.
+#[derive(Debug)]
+struct Conflict<T> {
+    disk: Version<T>,
+    format: Format,
+    /// L'écriture en cours remplace cette version en connaissance de cause : elle était déjà signalée
+    /// quand l'utilisateur a enregistré.
+    overwritten: bool,
+    /// Le disque a changé pendant une écriture, réussie depuis : on ne sait pas laquelle des deux
+    /// versions y est restée. Le document compte comme modifié jusqu'à la relecture suivante.
+    raced: bool,
+}
+
 #[derive(Debug)]
 struct Buffer<T> {
     text: Version<T>,
+    /// Nombre de modifications du texte, pour savoir s'il a changé sans le comparer.
+    edits: u64,
+    /// `edits` au dernier [`Documents::to_save`].
+    saving: Option<u64>,
     /// Dernière version lue ou écrite sur le disque.
     saved: Version<T>,
     /// `text` diffère de `saved`. Recalculé à chaque changement, pas à chaque lecture.
@@ -108,7 +127,7 @@ struct Buffer<T> {
     format: Format,
     /// Version du disque, quand il a changé alors que le tampon a des modifications non
     /// enregistrées.
-    conflict: Option<(Version<T>, Format)>,
+    conflict: Option<Conflict<T>>,
 }
 
 impl<T: Clone + PartialEq> Buffer<T> {
@@ -116,6 +135,8 @@ impl<T: Clone + PartialEq> Buffer<T> {
         Self {
             saved: version.clone(),
             text: version,
+            edits: 0,
+            saving: None,
             dirty: false,
             format,
             conflict: None,
@@ -124,6 +145,10 @@ impl<T: Clone + PartialEq> Buffer<T> {
 
     fn settle(&mut self) {
         self.dirty = self.text.differs(&self.saved);
+    }
+
+    fn raced(&self) -> bool {
+        self.conflict.as_ref().is_some_and(|c| c.raced)
     }
 }
 
@@ -154,6 +179,9 @@ pub enum DiskChange<T> {
     Reloaded(T),
     /// Le disque a changé et le tampon aussi : le tampon est gardé, à l'utilisateur de trancher.
     Conflict,
+    /// Version du disque demandée ([`Documents::discard`]), mais le fichier est devenu binaire ou trop
+    /// gros : le tampon et le conflit restent tels quels, et c'est à dire.
+    Unreadable,
 }
 
 /// Documents ouverts, par chemin absolu.
@@ -238,13 +266,14 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     /// Le tampon a des modifications non enregistrées. Revenir au texte enregistré (annulation)
     /// les efface.
     pub fn is_dirty(&self, path: &str) -> bool {
-        self.buffer(path).is_some_and(|b| b.dirty)
+        self.buffer(path).is_some_and(|b| b.dirty || b.raced())
     }
 
     /// Le disque a changé alors que le tampon a des modifications non enregistrées. Le conflit
     /// n'est plus signalé quand le texte revient à la version enregistrée : rien n'est à trancher.
     pub fn has_conflict(&self, path: &str) -> bool {
-        self.buffer(path).is_some_and(|b| b.dirty && b.conflict.is_some())
+        self.buffer(path)
+            .is_some_and(|b| b.raced() || (b.dirty && b.conflict.is_some()))
     }
 
     /// Les fins de ligne du fichier sont des CRLF.
@@ -256,30 +285,48 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     pub fn edited(&mut self, path: &str, text: T, len: usize) {
         if let Some(buffer) = self.buffer_mut(path) {
             buffer.text = Version { text, len };
+            buffer.edits += 1;
             buffer.settle();
         }
     }
 
     /// Contenu à écrire, dans la forme d'origine du fichier. Un conflit n'empêche pas
-    /// d'enregistrer : le tampon remplace alors la version du disque.
-    pub fn to_save(&self, path: &str) -> Option<Save<T>>
+    /// d'enregistrer : le tampon remplace alors la version du disque qui a été signalée.
+    pub fn to_save(&mut self, path: &str) -> Option<Save<T>>
     where
         T: ToString,
     {
-        self.buffer(path).map(|b| Save {
-            text: b.text.text.clone(),
-            len: b.text.len,
-            content: b.format.encode(&b.text.text.to_string()),
+        let buffer = self.buffer_mut(path)?;
+        buffer.saving = Some(buffer.edits);
+        if let Some(conflict) = &mut buffer.conflict {
+            conflict.overwritten = true;
+        }
+        Some(Save {
+            text: buffer.text.text.clone(),
+            len: buffer.text.len,
+            content: buffer.format.encode(&buffer.text.text.to_string()),
         })
     }
 
     /// Écriture réussie de `text` (de longueur `len`, ceux de [`Save`]) : ce qui a été tapé
     /// pendant l'écriture reste à enregistrer.
+    ///
+    /// Le conflit signalé avant l'enregistrement est tranché. Celui d'une version arrivée sur le
+    /// disque pendant l'écriture reste, sauf si c'est le texte écrit : personne n'a choisi de la
+    /// remplacer, et elle a pu passer après. La relecture qui suit une écriture tranche : elle retrouve
+    /// le texte écrit, ou confirme le conflit.
     pub fn saved(&mut self, path: &str, text: T, len: usize) {
         if let Some(buffer) = self.buffer_mut(path) {
             buffer.saved = Version { text, len };
-            buffer.conflict = None;
-            buffer.settle();
+            let conflict = buffer.conflict.take();
+            buffer.conflict = conflict
+                .filter(|c| !c.overwritten && c.disk.differs(&buffer.saved))
+                .map(|c| Conflict { raced: true, ..c });
+            if buffer.saving.take() == Some(buffer.edits) {
+                buffer.dirty = false;
+            } else {
+                buffer.settle();
+            }
         }
     }
 
@@ -291,8 +338,12 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
         self.reread(path, content, false)
     }
 
-    /// Conflit tranché pour le disque : les modifications locales sont abandonnées.
+    /// Conflit tranché pour le disque : les modifications locales sont abandonnées, sauf si le fichier
+    /// n'est plus du texte à éditer ([`DiskChange::Unreadable`]).
     pub fn discard(&mut self, path: &str, content: &FileContent) -> DiskChange<T> {
+        if self.buffer(path).is_some() && !matches!(content, FileContent::Text { .. }) {
+            return DiskChange::Unreadable;
+        }
         self.reread(path, content, true)
     }
 
@@ -300,10 +351,10 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     /// Le tampon reste à enregistrer.
     pub fn keep(&mut self, path: &str) {
         if let Some(buffer) = self.buffer_mut(path)
-            && let Some((disk, format)) = buffer.conflict.take()
+            && let Some(conflict) = buffer.conflict.take()
         {
-            buffer.saved = disk;
-            buffer.format = format;
+            buffer.saved = conflict.disk;
+            buffer.format = conflict.format;
             buffer.settle();
         }
     }
@@ -332,13 +383,21 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
             buffer.settle();
             return DiskChange::Unchanged;
         }
-        if !discard && buffer.dirty {
+        let raced = buffer.raced();
+        if !discard && (buffer.dirty || raced) {
             // Fichier réécrit à l'identique, ou revenu à la version connue : rien à trancher.
             if !disk.differs(&buffer.saved) {
                 buffer.conflict = None;
                 return DiskChange::Unchanged;
             }
-            buffer.conflict = Some((disk, format));
+            // Même version relue pendant l'écriture qui la remplace : rien de nouveau.
+            let overwritten = matches!(&buffer.conflict, Some(c) if c.overwritten && !disk.differs(&c.disk));
+            buffer.conflict = Some(Conflict {
+                disk,
+                format,
+                overwritten,
+                raced,
+            });
             return DiskChange::Conflict;
         }
         let reloaded = disk.text.clone();
@@ -508,6 +567,107 @@ mod tests {
         assert_eq!(docs.text(P).unwrap(), "local");
     }
 
+    /// Un autre programme écrit le fichier entre la demande d'enregistrement et sa fin.
+    #[test]
+    fn a_change_during_a_save_is_still_a_conflict() {
+        let race = |disk: &str| {
+            let mut docs = open("a");
+            edit(&mut docs, "local");
+            let save = docs.to_save(P).unwrap();
+            docs.disk_changed(P, &file(disk));
+            docs.saved(P, save.text, save.len);
+            docs
+        };
+        // Le disque avait déjà le texte écrit.
+        let docs = race("local");
+        assert!(!docs.has_conflict(P) && !docs.is_dirty(P));
+
+        let mut docs = race("disque");
+        assert!(docs.has_conflict(P) && docs.is_dirty(P));
+        // Relecture : l'autre version est restée, l'enregistrement est perdu et à trancher.
+        assert_eq!(docs.disk_changed(P, &file("disque")), DiskChange::Conflict);
+        assert!(docs.has_conflict(P) && docs.is_dirty(P));
+        assert_eq!(docs.text(P).unwrap(), "local");
+        // Enregistrer de nouveau la remplace, cette fois en connaissance de cause.
+        let save = docs.to_save(P).unwrap();
+        docs.disk_changed(P, &file("disque"));
+        docs.saved(P, save.text, save.len);
+        assert!(!docs.has_conflict(P) && !docs.is_dirty(P));
+
+        // Relecture : c'est notre texte qui est resté.
+        let mut docs = race("disque");
+        assert_eq!(docs.disk_changed(P, &file("local")), DiskChange::Unchanged);
+        assert!(!docs.has_conflict(P) && !docs.is_dirty(P));
+
+        // Le même, avec une frappe pendant l'écriture.
+        let mut docs = race("disque");
+        edit(&mut docs, "local2");
+        assert_eq!(docs.disk_changed(P, &file("local")), DiskChange::Unchanged);
+        assert!(!docs.has_conflict(P) && docs.is_dirty(P));
+
+        // L'utilisateur garde son texte, ou reprend le disque.
+        let mut docs = race("disque");
+        docs.keep(P);
+        assert!(!docs.has_conflict(P) && docs.is_dirty(P));
+        let mut docs = race("disque");
+        assert_eq!(docs.discard(P, &file("disque")), DiskChange::Reloaded("disque".into()));
+        assert!(!docs.has_conflict(P) && !docs.is_dirty(P));
+    }
+
+    #[test]
+    fn discarding_for_a_file_that_is_no_longer_text_is_reported() {
+        let mut docs = open("a");
+        edit(&mut docs, "local");
+        docs.disk_changed(P, &file("disque"));
+        for content in [FileContent::Binary, FileContent::TooLarge { size: 9 }] {
+            assert_eq!(docs.discard(P, &content), DiskChange::Unreadable);
+            assert!(docs.has_conflict(P));
+            assert_eq!(docs.text(P).unwrap(), "local");
+        }
+        assert_eq!(docs.discard("/autre", &FileContent::Binary), DiskChange::Unchanged);
+    }
+
+    /// Texte dont les comparaisons sont comptées.
+    #[derive(Debug, Clone)]
+    struct Counted(String);
+
+    thread_local! {
+        static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.set(COMPARED.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    impl From<&str> for Counted {
+        fn from(text: &str) -> Self {
+            Self(text.into())
+        }
+    }
+
+    impl std::fmt::Display for Counted {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    #[test]
+    fn typing_and_saving_do_not_compare_the_whole_text() {
+        let mut docs = Documents::<Counted>::default();
+        docs.opening(P);
+        docs.opened(P, Ok(file("a")));
+        for text in ["ab", "abc", "abcd"] {
+            docs.edited(P, text.into(), text.len());
+        }
+        let save = docs.to_save(P).unwrap();
+        docs.saved(P, save.text, save.len);
+        assert!(!docs.is_dirty(P));
+        assert_eq!(COMPARED.get(), 0);
+    }
+
     #[test]
     fn a_renamed_file_keeps_its_buffer() {
         let mut docs = open("a");
@@ -529,7 +689,7 @@ mod tests {
         assert_eq!(docs.disk_changed(P, &file("é\nà\n")), DiskChange::Unchanged);
         assert_eq!(docs.to_save(P).unwrap().content, "é\nà\n");
         // Fins de ligne mélangées : gardées telles quelles.
-        let docs = open("a\r\nb\n");
+        let mut docs = open("a\r\nb\n");
         assert_eq!(docs.to_save(P).unwrap().content, "a\r\nb\n");
     }
 

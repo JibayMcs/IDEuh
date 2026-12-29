@@ -74,17 +74,19 @@ impl GitProject {
         .detach();
     }
 
-    /// Prend tout un côté d'un fichier en conflit, et le marque résolu.
+    /// Prend tout un côté d'un fichier en conflit, et le marque résolu. `allow_delete` : la question
+    /// posée annonçait que ce côté retire le fichier du disque.
     pub fn take_side(
         &mut self,
         path: String,
         side: Side,
+        allow_delete: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let name = file_name(&path).to_string();
         let work = move |core, dir: String| async move {
-            git_take_side(&core, &dir, path, side.name().into()).await?;
+            git_take_side(&core, &dir, path, side.name().into(), allow_delete).await?;
             Ok(String::new())
         };
         self.perform(GitOp::Resolve { name }, work, window, cx);
@@ -175,7 +177,7 @@ pub(super) fn ask_side(
     let (git, path) = (git.clone(), path.to_string());
     Question::new(title.clone(), text, title).ask(window, cx, move |window, cx| {
         let path = path.clone();
-        git.update(cx, |git, cx| git.take_side(path, side, window, cx));
+        git.update(cx, |git, cx| git.take_side(path, side, deleted, window, cx));
     });
 }
 

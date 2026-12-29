@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::messages::GitOp;
+use crate::core::executor;
 use crate::error::{Error, Result};
 
 /// File des opérations d'un projet ; les clones partagent le même état.
@@ -47,9 +48,21 @@ impl GitQueue {
 
     /// Mène une opération : `work` n'est pas commencé si la file est occupée. L'état Git est à
     /// relire ensuite, réussite ou échec.
-    pub async fn run<T>(&self, op: GitOp, work: impl Future<Output = Result<T>>) -> std::result::Result<T, Failure> {
-        let _running = self.start(op).map_err(Failure::Busy)?;
-        work.await.map_err(Failure::Failed)
+    ///
+    /// `work` tourne dans l'exécuteur du cœur et va au bout même si l'appelant abandonne l'attente :
+    /// la file n'est libérée qu'une fois Git terminé, jamais pendant qu'il écrit encore.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        op: GitOp,
+        work: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> std::result::Result<T, Failure> {
+        let running = self.start(op).map_err(Failure::Busy)?;
+        let work = executor::spawn(async move {
+            let _running = running;
+            work.await
+        });
+        let done = work.await.unwrap_or_else(|e| Err(Error::msg(e.to_string())));
+        done.map_err(Failure::Failed)
     }
 }
 
@@ -69,13 +82,14 @@ mod tests {
         let queue = GitQueue::default();
         let push = queue.start(GitOp::Push).unwrap();
         assert_eq!(queue.busy(), Some(GitOp::Push));
-        let mut started = false;
-        let refused = block_on(queue.clone().run(GitOp::Pull, async {
-            started = true;
+        let started = Arc::new(Mutex::new(false));
+        let seen = started.clone();
+        let refused = block_on(queue.run(GitOp::Pull, async move {
+            *seen.lock().unwrap() = true;
             Ok(())
         }));
         assert!(matches!(refused, Err(Failure::Busy(GitOp::Push))));
-        assert!(!started);
+        assert!(!*started.lock().unwrap());
         drop(push);
         assert_eq!(queue.busy(), None);
     }
@@ -83,10 +97,41 @@ mod tests {
     #[test]
     fn the_queue_is_free_after_a_success_or_a_failure() {
         let queue = GitQueue::default();
-        let seen = block_on(queue.run(GitOp::Fetch, async { Ok(queue.busy()) }));
+        let inside = queue.clone();
+        let seen = block_on(queue.run(GitOp::Fetch, async move { Ok(inside.busy()) }));
         assert_eq!(seen.unwrap(), Some(GitOp::Fetch));
         let failed = block_on(queue.run(GitOp::Fetch, async { Err::<(), _>(Error::msg("réseau")) }));
         assert!(matches!(failed, Err(Failure::Failed(e)) if e.to_string() == "réseau"));
         assert_eq!(queue.busy(), None);
+    }
+
+    #[test]
+    fn an_abandoned_operation_keeps_the_queue_until_git_is_done() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+
+        let queue = GitQueue::default();
+        let (started, is_started) = channel();
+        let (finish, finished) = channel::<()>();
+        let inside = queue.clone();
+        let waiting = executor::spawn(async move {
+            let work = crate::error::blocking(move || {
+                started.send(()).unwrap();
+                finished.recv().unwrap();
+                Ok(())
+            });
+            inside.run(GitOp::Push, work).await
+        });
+        is_started.recv().unwrap();
+        // L'appelant n'attend plus ; la commande, elle, tourne encore.
+        waiting.abort();
+        assert!(block_on(waiting).unwrap_err().is_cancelled());
+        assert_eq!(queue.busy(), Some(GitOp::Push));
+        finish.send(()).unwrap();
+        let limit = Instant::now() + Duration::from_secs(10);
+        while queue.busy().is_some() {
+            assert!(Instant::now() < limit, "file jamais libérée");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

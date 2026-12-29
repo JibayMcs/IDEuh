@@ -13,6 +13,10 @@ pub enum Error {
     /// Erreur de la base d'un projet : le code SQLite reste lisible ([`Error::is_busy`]).
     #[error("base des tâches : {0}")]
     Db(rusqlite::Error),
+    /// Arrêt demandé par l'utilisateur : rien à signaler ([`Error::is_cancelled`]). L'interface web
+    /// reconnaît ce texte.
+    #[error("annulé")]
+    Cancelled,
     #[error("{0}")]
     Msg(String),
 }
@@ -20,6 +24,11 @@ pub enum Error {
 impl Error {
     pub fn msg(m: impl Into<String>) -> Self {
         Self::Msg(m.into())
+    }
+
+    /// Travail arrêté à la demande de l'utilisateur, et non un échec.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
     }
 
     /// Base occupée par une autre écriture (`SQLITE_BUSY`, `SQLITE_LOCKED`) : à refaire plus tard.
@@ -48,6 +57,14 @@ pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 
 mod tests {
     use super::*;
     use crate::tasks::sql;
+
+    #[test]
+    fn a_cancellation_is_known_by_its_variant() {
+        assert!(Error::Cancelled.is_cancelled());
+        assert!(!Error::msg("annulé").is_cancelled());
+        // Texte attendu par l'interface web.
+        assert_eq!(serde_json::to_string(&Error::Cancelled).unwrap(), "\"annulé\"");
+    }
 
     /// Le code SQLite décide, pas le texte ; le texte affiché ne change pas.
     #[test]

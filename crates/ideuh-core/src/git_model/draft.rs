@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::messages::Refusal;
+use super::messages::{Refusal, is_resumable};
 use crate::core::Core;
 use crate::error::Result;
-use crate::git::FileChange;
+use crate::git::{ChangeKind, FileChange, GitStatus};
 use crate::git_cli::{Hunk, PartialFile};
 use crate::local_store::{self, CommitDraft};
 
@@ -156,12 +156,29 @@ impl Draft {
         Ok(paths)
     }
 
-    /// Commit à lancer : fichiers cochés, en partie pour ceux dont des blocs sont écartés.
-    pub fn commit_request(&self, changes: &[FileChange]) -> std::result::Result<CommitRequest, Refusal> {
+    /// L'état du dépôt permet un commit : aucune opération en cours (la conclure passe par
+    /// [`crate::git_rebase::git_continue`], un commit partiel fausserait l'index et perdrait le second
+    /// parent d'une fusion), et aucun fichier coché en conflit. Une bissection n'empêche rien. Les
+    /// commandes de [`crate::git_cli`] refusent aussi ces cas.
+    pub fn can_commit(&self, status: &GitStatus) -> std::result::Result<(), Refusal> {
+        if status.operation.as_deref().is_some_and(is_resumable) {
+            return Err(Refusal::OperationPending);
+        }
+        let conflicted = |c: &FileChange| c.kind == ChangeKind::Conflicted && self.is_checked(&c.path);
+        if status.changes.iter().any(conflicted) {
+            return Err(Refusal::Conflicted);
+        }
+        Ok(())
+    }
+
+    /// Commit à lancer : fichiers cochés, en partie pour ceux dont des blocs sont écartés. Refusé
+    /// quand l'état du dépôt ne le permet pas ([`Self::can_commit`]).
+    pub fn commit_request(&self, status: &GitStatus) -> std::result::Result<CommitRequest, Refusal> {
+        self.can_commit(status)?;
         if self.message.trim().is_empty() {
             return Err(Refusal::NoMessage);
         }
-        let paths = self.checked_paths(changes);
+        let paths = self.checked_paths(&status.changes);
         if paths.is_empty() && !self.amend {
             return Err(Refusal::NoFiles);
         }
@@ -180,10 +197,13 @@ impl Draft {
         })
     }
 
-    /// Après un commit réussi. Les fichiers décochés le restent ; on oublie ceux qui n'ont plus de
-    /// modification. `changes` : l'état relu après le commit.
-    pub fn committed(&mut self, changes: &[FileChange]) {
-        self.message.clear();
+    /// Après un commit réussi, dont le message était `sent` : celui écrit entre-temps est gardé. Les
+    /// fichiers décochés le restent ; on oublie ceux qui n'ont plus de modification. `changes` :
+    /// l'état relu après le commit.
+    pub fn committed(&mut self, sent: &str, changes: &[FileChange]) {
+        if self.message == sent {
+            self.message.clear();
+        }
         self.amend = false;
         self.hunks.clear();
         let remaining: HashSet<&str> = changes.iter().map(|c| c.path.as_str()).collect();
@@ -204,6 +224,15 @@ mod tests {
             kind: ChangeKind::Modified,
             staged: false,
             old_path: old_path.map(String::from),
+        }
+    }
+
+    fn status(changes: Vec<FileChange>, operation: Option<&str>) -> GitStatus {
+        GitStatus {
+            is_repo: true,
+            changes,
+            operation: operation.map(String::from),
+            ..Default::default()
         }
     }
 
@@ -242,7 +271,10 @@ mod tests {
 
     #[test]
     fn a_commit_takes_the_checked_files_and_hunks() {
-        let changes = [change("a", None), change("b", Some("vieux")), change("c", None)];
+        let changes = status(
+            vec![change("a", None), change("b", Some("vieux")), change("c", None)],
+            None,
+        );
         let mut draft = Draft::default();
         assert_eq!(draft.commit_request(&changes), Err(Refusal::NoMessage));
         draft.message = "m".into();
@@ -281,10 +313,11 @@ mod tests {
             message: "m".into(),
             ..Default::default()
         };
-        assert_eq!(draft.commit_request(&[]), Err(Refusal::NoFiles));
+        let clean = status(vec![], None);
+        assert_eq!(draft.commit_request(&clean), Err(Refusal::NoFiles));
         assert_eq!(draft.paths_to_describe(&[]), Err(Refusal::NothingToDescribe));
         draft.set_amend(true);
-        assert!(draft.commit_request(&[]).unwrap().amend);
+        assert!(draft.commit_request(&clean).unwrap().amend);
         assert_eq!(draft.paths_to_describe(&[]), Ok(vec![]));
     }
 
@@ -319,9 +352,47 @@ mod tests {
         draft.set_checked("parti", false);
         draft.toggle_hunk("c", hunk(1));
         draft.set_amend(true);
-        draft.committed(&[change("a", None)]);
+        draft.committed("m", &[change("a", None)]);
         assert_eq!((draft.message.as_str(), draft.amend()), ("", false));
         assert!(!draft.is_checked("a") && draft.is_checked("parti"));
         assert!(draft.excluded_hunks("c").is_empty());
+    }
+
+    #[test]
+    fn a_message_written_during_the_commit_is_kept() {
+        let mut draft = Draft {
+            message: "suivant".into(),
+            ..Default::default()
+        };
+        draft.committed("envoyé", &[]);
+        assert_eq!(draft.message, "suivant");
+        draft.committed("suivant", &[]);
+        assert_eq!(draft.message, "");
+    }
+
+    #[test]
+    fn no_commit_during_an_operation_or_with_a_checked_conflict() {
+        let mut draft = Draft {
+            message: "m".into(),
+            ..Default::default()
+        };
+        let modified = || vec![change("a", None)];
+        for operation in ["merge", "rebase", "cherry-pick", "revert"] {
+            let pending = status(modified(), Some(operation));
+            assert_eq!(draft.can_commit(&pending), Err(Refusal::OperationPending));
+            assert_eq!(draft.commit_request(&pending), Err(Refusal::OperationPending));
+        }
+        assert!(draft.commit_request(&status(modified(), Some("bisect"))).is_ok());
+
+        // Mise de côté réappliquée : un conflit, sans opération en cours.
+        let conflicted = FileChange {
+            kind: ChangeKind::Conflicted,
+            ..change("b", None)
+        };
+        let status = status(vec![change("a", None), conflicted], None);
+        assert_eq!(draft.can_commit(&status), Err(Refusal::Conflicted));
+        assert_eq!(draft.commit_request(&status), Err(Refusal::Conflicted));
+        draft.set_checked("b", false);
+        assert_eq!(draft.commit_request(&status).unwrap().paths, ["a"]);
     }
 }

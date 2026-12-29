@@ -80,7 +80,7 @@ impl ChangesView {
         let git = self.git.read(cx);
         let ready = self.generating.is_none() && git.busy().is_none();
         let draft = self.draft.as_ref();
-        ready && draft.is_some_and(|d| d.commit_request(git.changes()).is_ok())
+        ready && draft.is_some_and(|d| d.commit_request(git.status()).is_ok())
     }
 
     /// Commit des fichiers cochés, suivi d'un push si `push`.
@@ -91,11 +91,12 @@ impl ChangesView {
         let Some(draft) = &self.draft else {
             return;
         };
-        let request = match draft.commit_request(self.git.read(cx).changes()) {
+        let request = match draft.commit_request(self.git.read(cx).status()) {
             Ok(request) => request,
             Err(refusal) => return self.refuse(refusal, window, cx),
         };
         let root = draft.root().to_string();
+        let sent = request.message.clone();
         let op = if request.amend {
             GitOp::Amend
         } else {
@@ -122,7 +123,7 @@ impl ChangesView {
                 return;
             };
             let pushing = this.update_in(cx, |this, window, cx| {
-                this.committed(&root, window, cx);
+                this.committed(&root, &sent, window, cx);
                 push.then(|| {
                     this.git.update(cx, |git, cx| {
                         let work =
@@ -150,7 +151,7 @@ impl ChangesView {
         .detach();
     }
 
-    fn committed(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn committed(&mut self, root: &str, sent: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft.as_ref().map(Draft::root) != Some(root) {
             return;
         }
@@ -158,7 +159,7 @@ impl ChangesView {
         let changes = git.read(cx);
         // L'état relu est celui du dépôt du commit : on n'en change pas pendant une opération.
         if let Some(draft) = &mut self.draft {
-            draft.committed(changes.changes());
+            draft.committed(sent, changes.changes());
         }
         self.edit(|_| {}, cx);
         self.show_message(window, cx);
@@ -214,7 +215,7 @@ impl ChangesView {
         let root = draft.root().to_string();
         self.generations += 1;
         let number = self.generations;
-        self.generating = Some(number);
+        self.generating = Some((number, root.clone()));
         self.show_placeholder(window, cx);
         cx.notify();
         let dir = root.clone();
@@ -224,7 +225,7 @@ impl ChangesView {
             let result = flatten(writing.await);
             let _ = this.update_in(cx, |this, window, cx| {
                 // Annulée : son résultat n'intéresse plus personne.
-                if this.generating != Some(number) {
+                if this.generating.as_ref().map(|(n, _)| *n) != Some(number) {
                     return;
                 }
                 this.generating = None;
@@ -249,8 +250,8 @@ impl ChangesView {
     }
 
     pub fn cancel_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generating.take().is_some() {
-            git_generate_cancel();
+        if let Some((_, root)) = self.generating.take() {
+            git_generate_cancel(&root);
             self.show_placeholder(window, cx);
             cx.notify();
         }

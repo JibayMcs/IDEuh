@@ -39,8 +39,6 @@ pub const SESSION_VAR: &str = "IDEUH_TASK_SESSION";
 
 /// Gate affichée tant qu'aucune n'a démarré.
 const STARTING: &str = "…";
-/// Message d'une vérification ou d'une relecture annulée par l'utilisateur : rien à signaler.
-const CANCELLED: &str = "annulé";
 /// La session vient de démarrer : son interface finit de s'afficher avant qu'on y tape.
 const SETTLE: Duration = Duration::from_millis(400);
 /// Entrée part un peu après le texte, sinon Claude la prendrait pour une partie d'un collage.
@@ -145,9 +143,8 @@ impl Target {
 
     /// Erreur d'une étape que personne n'attend ; une annulation ne se signale pas.
     fn failed(&self, e: &crate::error::Error) {
-        let message = e.to_string();
-        if message != CANCELLED {
-            self.step(Step::Failed { message });
+        if !e.is_cancelled() {
+            self.step(Step::Failed { message: e.to_string() });
         }
     }
 }

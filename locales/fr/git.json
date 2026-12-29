@@ -1,7 +1,7 @@
 {
   "notRepo": "Pas un dépôt Git",
   "busyOperation": "Opération Git en cours : {op}",
-  "conflictsToResolve": "Conflits à résoudre : fichiers marqués C dans {view}, puis Commit.",
+  "conflictsToResolve": "Conflits à résoudre : fichiers marqués C dans {view}, puis Continuer.",
   "busy": {
     "commit": "Commit…",
     "amend": "Amend…",
@@ -39,7 +39,7 @@
     "revert": "le revert"
   },
   "banner": {
-    "merge": "Fusion en cours : résolvez les conflits (C), puis committez.",
+    "merge": "Fusion en cours : résolvez les conflits (C), puis Continuer.",
     "rebase": "Le rebase en cours.",
     "cherry-pick": "Le cherry-pick en cours.",
     "revert": "Le revert en cours.",
@@ -68,6 +68,8 @@
   "commit": {
     "noMessage": "Écrivez (ou générez) d'abord un message de commit.",
     "noFiles": "Cochez au moins un fichier à committer.",
+    "operationPending": "Une opération Git est en cours : terminez-la avec Continuer, ou abandonnez-la, avant de committer.",
+    "conflicted": "Un fichier coché est en conflit : résolvez-le ou décochez-le avant de committer.",
     "created": "Commit créé : {summary}",
     "amended": "Commit modifié : {summary}",
     "pushPrefix": "Commit {summary}",

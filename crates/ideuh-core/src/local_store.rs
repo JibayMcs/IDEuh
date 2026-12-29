@@ -6,7 +6,7 @@
 //! du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
 //! « Données de l'interface ». La lecture typée ([`read`]) ne dépend que de serde.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
+use crate::platform::Canonicalize;
 
 pub const FILE: &str = "local-storage.json";
 const PREFIX: &str = "ideuh.";
@@ -148,7 +149,9 @@ pub struct EditorTabs {
 /// Onglet de fichier dans une session.
 const FILE_TAB: &str = "file";
 
-/// Onglets de fichiers de la session d'un projet, sans les fichiers disparus.
+/// Onglets de fichiers de la session d'un projet, sans les fichiers disparus. Le projet peut ne pas
+/// être ouvert dans un onglet encore : ses propres fichiers sont gardés, sans quoi la session serait
+/// perdue à l'enregistrement suivant.
 pub fn editor_tabs(core: &Core, root: &str) -> Result<EditorTabs> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;
     let Some(session) = store.and_then(|mut store| store.sessions.remove(root)) else {
@@ -156,11 +159,13 @@ pub fn editor_tabs(core: &Core, root: &str) -> Result<EditorTabs> {
     };
     let active = session.active_tab;
     let tabs: Vec<SessionTab> = session.tabs.into_iter().filter(|t| t.kind == FILE_TAB).collect();
-    let files: Vec<String> = tabs.iter().map(|tab| tab.path.clone()).collect();
-    let alive = crate::fs::paths_exist(core, &files);
-    let tabs = tabs.into_iter().zip(alive).filter(|(_, alive)| *alive);
+    let own: Vec<PathBuf> = Path::new(root).canonical().into_iter().collect();
+    let alive = |file: &str| {
+        let path = crate::guard::check(core, file).or_else(|_| crate::guard::authorize(Path::new(file), &own));
+        path.is_ok_and(|path| path.exists())
+    };
     let mut found = EditorTabs::default();
-    for (tab, _) in tabs {
+    for tab in tabs.into_iter().filter(|tab| alive(&tab.path)) {
         if active.as_ref() == Some(&tab.id) {
             found.active = Some(tab.path.clone());
         }
@@ -172,13 +177,18 @@ pub fn editor_tabs(core: &Core, root: &str) -> Result<EditorTabs> {
 }
 
 /// Enregistre les onglets de fichiers dans la session d'un projet. Les onglets d'une autre sorte
-/// (diff, graphe, page web…) gardent leur place, comme le reste de la session.
+/// (diff, graphe, page web…) gardent leur place, comme le reste de la session. Un fichier donné deux
+/// fois n'a qu'un onglet ; un fichier affiché qui n'est pas parmi eux est refusé.
 pub fn save_editor_tabs(core: &Core, root: &str, tabs: &EditorTabs) -> Result<()> {
     set_editor_tabs(&core.paths.data_dir()?.join(FILE), root, tabs)
 }
 
 fn set_editor_tabs(path: &Path, root: &str, tabs: &EditorTabs) -> Result<()> {
     let id = |file: &String| format!("{FILE_TAB}:{file}");
+    if let Some(active) = tabs.active.as_ref().filter(|active| !tabs.files.contains(active)) {
+        return Err(Error::msg(format!("onglet affiché absent de la session : {active}")));
+    }
+    let mut seen = HashSet::new();
     change_session(path, root, |session| {
         let known = match session.remove("tabs") {
             Some(Value::Array(known)) => known,
@@ -187,6 +197,7 @@ fn set_editor_tabs(path: &Path, root: &str, tabs: &EditorTabs) -> Result<()> {
         let mut files = tabs
             .files
             .iter()
+            .filter(|file| seen.insert(file.as_str()))
             .map(|file| serde_json::json!({ "id": id(file), "kind": FILE_TAB, "path": file }));
         // Chaque place d'un fichier reçoit le suivant ; les places en trop disparaissent.
         let mut list: Vec<Value> = known
@@ -686,9 +697,48 @@ mod tests {
         );
         let active = Some("file:/p/c".to_string());
         assert_eq!(save(&["/p/c"], Some("/p/c")), ("file:/p/c graph:1".into(), active, 2));
+        // Un seul onglet par fichier.
+        let active = Some("file:/p/a".to_string());
+        assert_eq!(
+            save(&["/p/a", "/p/b", "/p/a"], Some("/p/a")),
+            ("file:/p/a graph:1 file:/p/b".into(), active, 2)
+        );
+        // Fichier affiché absent de la liste : refusé, rien n'est écrit.
+        let wrong = EditorTabs {
+            files: vec!["/p/a".into()],
+            active: Some("/p/z".into()),
+        };
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(set_editor_tabs(&path, "/p", &wrong).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         // L'onglet actif a disparu.
         assert_eq!(save(&[], None), ("graph:1".into(), None, 2));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// La session se lit parfois avant que le projet soit ouvert dans un onglet.
+    #[test]
+    fn editor_tabs_are_found_before_the_project_is_authorized() {
+        let base = temp_dir();
+        std::fs::create_dir_all(base.join("projet")).unwrap();
+        let base = base.canonical().unwrap();
+        let root = base.join("projet");
+        for file in [root.join("a"), base.join("dehors")] {
+            std::fs::write(file, "").unwrap();
+        }
+        let (core, _) = crate::core::testing::core_in(&base);
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let tabs = EditorTabs {
+            files: vec![path("a"), path("disparu"), path("../dehors")],
+            active: Some(path("a")),
+        };
+        let root = root.to_string_lossy();
+        save_editor_tabs(&core, &root, &tabs).unwrap();
+        assert!(crate::guard::check(&core, path("a")).is_err());
+        let found = editor_tabs(&core, &root).unwrap();
+        crate::test_util::remove_dir(&base);
+        assert_eq!(found.files, [path("a")]);
+        assert_eq!(found.active, Some(path("a")));
     }
 
     #[test]
