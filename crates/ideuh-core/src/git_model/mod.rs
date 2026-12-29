@@ -4,6 +4,7 @@
 //!
 //! - [`commit_graph`] : voies du graphe des commits ;
 //! - [`conflicts`] : blocs de conflit d'un texte et leur résolution ;
+//! - [`file_diff`] : blocs et patch entre deux textes ;
 //! - [`blame`] : annotations regroupées par commit ;
 //! - [`queue`] : une opération Git à la fois ;
 //! - [`draft`] : brouillon de commit d'un dépôt ;
@@ -17,5 +18,6 @@ pub mod blame;
 pub mod commit_graph;
 pub mod conflicts;
 pub mod draft;
+pub mod file_diff;
 pub mod messages;
 pub mod queue;

@@ -1,0 +1,182 @@
+use std::path::Path;
+use std::process::Command;
+
+use gpui::{AppContext, Entity, ParentElement, Styled, TestAppContext, VisualTestContext, div, px};
+use gpui_component::WindowExt;
+use ideuh_core::git_model::conflicts::{Choice, RegionKind, parse_conflicts};
+use ideuh_core::platform::Slash;
+
+use super::{ConflictsPage, Side, ask_abort, side_lines};
+use crate::editor::Layer;
+use crate::ui::git::changes::tests::{
+    Opened, accept, frame, git, idle, lines, open, press, repository, wait,
+};
+
+/// Fusion arrêtée : `a.txt` change des deux côtés aux lignes 2 et 8, `b.txt` est supprimé par la
+/// branche fusionnée.
+fn stopped_merge(root: &Path) {
+    repository(root);
+    let write = |name: &str, text: String| std::fs::write(root.join(name), text).unwrap();
+    write("b.txt", "b\n".into());
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "b"]);
+    git(root, &["checkout", "-q", "-b", "autre"]);
+    write("a.txt", lines(&[(2, "eux"), (8, "eux aussi")]));
+    git(root, &["rm", "-q", "b.txt"]);
+    git(root, &["commit", "-q", "-am", "eux"]);
+    git(root, &["checkout", "-q", "main"]);
+    write("a.txt", lines(&[(2, "nous"), (8, "nous aussi")]));
+    write("b.txt", "b modifié\n".into());
+    git(root, &["commit", "-q", "-am", "nous"]);
+    let merge = Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["merge", "autre"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "la fusion s'arrête");
+}
+
+fn shown(opened: &Opened, path: &str, cx: &mut VisualTestContext) -> Entity<ConflictsPage> {
+    let (project, editor) = (opened.git.clone(), opened.editor(cx));
+    let path = Some(path.to_string());
+    let page = cx.update(|window, cx| {
+        let page = cx.new(|cx| ConflictsPage::new(project, editor, path, window, cx));
+        let view = page.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.child(div().w(px(900.)).h(px(400.)).child(view.clone()))
+        });
+        page
+    });
+    wait(cx, "versions lues", |cx| {
+        page.read_with(cx, |p, _| {
+            p.shown.as_ref().is_some_and(|s| s.sides.is_some())
+        })
+    });
+    page
+}
+
+fn operation(opened: &Opened, cx: &mut VisualTestContext) -> Option<String> {
+    opened
+        .git
+        .read_with(cx, |g, _| g.status().operation.clone())
+}
+
+#[test]
+fn a_side_shows_the_same_lines_as_the_conflict() {
+    let text = "a\n<<<<<<< HEAD\nnous\n=======\neux\neux 2\n>>>>>>> autre\nb\nb\n<<<<<<< HEAD\n=======\nnous\n>>>>>>> autre\nc";
+    let blocks = parse_conflicts(text);
+    let text: Vec<&str> = text.split('\n').collect();
+    let find = |index, kind, side: &str| {
+        let side: Vec<&str> = side.split('\n').collect();
+        side_lines(&text, &blocks, index, kind, &side)
+    };
+    let (ours, theirs) = ("a\nnous\nb\nb\nc", "a\neux\neux 2\nb\nb\nnous\nc");
+    assert_eq!(find(0, RegionKind::Ours, ours), 2..3);
+    assert_eq!(find(0, RegionKind::Theirs, theirs), 2..4);
+    // Rien de notre côté : la place, après la ligne qui précède.
+    assert_eq!(find(1, RegionKind::Ours, ours), 5..5);
+    assert_eq!(find(1, RegionKind::Theirs, theirs), 6..7);
+}
+
+#[gpui::test]
+fn a_merge_is_resolved_then_continued(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", stopped_merge);
+    let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+    let project = &opened.git;
+    let conflicted = |cx: &mut VisualTestContext| -> Vec<String> {
+        project.read_with(cx, |g, _| {
+            g.conflicted().map(|c| c.rel_path.clone()).collect()
+        })
+    };
+    assert_eq!(operation(&opened, cx).as_deref(), Some("merge"));
+    assert_eq!(conflicted(cx), ["a.txt", "b.txt"]);
+
+    let page = shown(&opened, &a.slash(), cx);
+    let left = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| p.shown.as_ref().unwrap().blocks.len())
+    };
+    wait(cx, "conflits comptés", |cx| left(cx) == 2);
+    // Une fois dessinés, les trois textes montrent le conflit.
+    wait(cx, "conflit montré", |cx| {
+        frame(cx);
+        page.read_with(cx, |p, _| !p.shown.as_ref().unwrap().reveal)
+    });
+    let colored = page.read_with(cx, |p, _| {
+        let shown = p.shown.as_ref().unwrap();
+        [&shown.ours, &shown.theirs].map(|side| side.marks(Layer::Conflicts)[0].line)
+    });
+    assert_eq!(colored, [2, 2]);
+    let editor = opened.editor(cx);
+    wait(cx, "conflits colorés", |cx| {
+        !editor.read_with(cx, |e, _| e.marks(&a, Layer::Conflicts).is_empty())
+    });
+
+    // Reprendre est refusé tant qu'il reste des conflits, marquer résolu aussi.
+    project.update_in(cx, |g, window, cx| g.resume(window, cx));
+    assert!(project.read_with(cx, |g, _| g.busy().is_none()));
+    assert!(!page.read_with(cx, |p, cx| p.can_resolve(cx)));
+
+    // Le second d'abord, puis le premier ; rien n'est écrit avant « marquer résolu ».
+    page.update(cx, |p, cx| p.go(true, cx));
+    page.update_in(cx, |p, window, cx| p.accept(Choice::Both, window, cx));
+    assert_eq!(left(cx), 1);
+    page.update_in(cx, |p, window, cx| p.accept(Choice::Theirs, window, cx));
+    assert_eq!(left(cx), 0);
+    assert!(std::fs::read_to_string(&a).unwrap().contains("<<<<<<<"));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.mark_resolved(window, cx));
+    wait(cx, "a.txt résolu", |cx| conflicted(cx) == ["b.txt"]);
+    let resolved = lines(&[(2, "eux"), (8, "nous aussi\neux aussi")]);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), resolved);
+
+    // Le suivant est montré ; la branche fusionnée l'a supprimé.
+    wait(cx, "fichier suivant", |cx| {
+        page.read_with(cx, |p, _| {
+            let shown = p.shown.as_ref().unwrap();
+            shown.path == b.slash() && shown.sides.as_ref().is_some_and(|s| s.theirs.is_none())
+        })
+    });
+    frame(cx);
+    page.update_in(cx, |p, window, cx| p.take_all(Side::Theirs, window, cx));
+    accept(cx);
+    wait(cx, "b.txt résolu", |cx| conflicted(cx).is_empty());
+    assert!(!b.exists());
+
+    wait(cx, "dépôt libre", |cx| {
+        project.read_with(cx, |g, _| g.busy().is_none())
+    });
+    project.update_in(cx, |g, window, cx| g.resume(window, cx));
+    wait(cx, "fusion terminée", |cx| {
+        operation(&opened, cx).is_none()
+    });
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%P"]).split(' ').count(),
+        2
+    );
+    assert_eq!(git(&root, &["status", "--porcelain"]), "");
+    frame(cx);
+}
+
+#[gpui::test]
+fn an_operation_is_abandoned_after_a_question(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", stopped_merge);
+    let project = opened.git.clone();
+    let ask = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| ask_abort(&project, window, cx));
+    };
+    // Entrée seule garde l'opération.
+    ask(cx);
+    frame(cx);
+    frame(cx);
+    press(cx, "enter");
+    assert_eq!(operation(&opened, cx).as_deref(), Some("merge"));
+
+    let before = opened.revision(cx);
+    ask(cx);
+    accept(cx);
+    idle(cx, &opened.git, before);
+    assert_eq!(operation(&opened, cx), None);
+    let text = std::fs::read_to_string(root.join("a.txt")).unwrap();
+    assert_eq!(text, lines(&[(2, "nous"), (8, "nous aussi")]));
+}

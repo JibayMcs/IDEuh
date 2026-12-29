@@ -46,6 +46,33 @@
   },
   "git": {
     "blameSaved": "Texte enregistré : les modifications en cours dans l'éditeur n'y sont pas.",
+    "conflicts": {
+      "deletedSide": "Fichier supprimé dans cette version",
+      "edit": "Éditer",
+      "files_one": "{count} fichier en conflit",
+      "files_other": "{count} fichiers en conflit",
+      "next": "Conflit suivant",
+      "none": "Aucun fichier en conflit.",
+      "notOpen": "Ce fichier n'est pas ouvert dans l'éditeur.",
+      "position": "Conflit {index} sur {count}",
+      "previous": "Conflit précédent"
+    },
+    "diff": {
+      "disk": "Disque",
+      "from": "Version de départ",
+      "inCommit": "Dans le prochain commit",
+      "nextBlock": "Bloc suivant (F7)",
+      "previousBlock": "Bloc précédent (Maj+F7)",
+      "split": "Deux colonnes",
+      "to": "Version d'arrivée",
+      "unified": "En ligne",
+      "versus": "vers",
+      "wholeFile": "Fichier entier"
+    },
+    "rebase": {
+      "older": "Inclure le commit précédent",
+      "open": "Rebase interactif"
+    },
     "renamedFrom": "Renommé depuis {path}",
     "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait."
   },
@@ -129,6 +156,16 @@
     "find": "Rechercher dans le fichier",
     "replace": "Remplacer dans le fichier",
     "unsavedFiles": "Fermer sans enregistrer ces fichiers ? Leurs modifications seront perdues."
+  },
+  "debug": {
+    "show": "Afficher le débogage",
+    "start": "Déboguer ou continuer",
+    "restart": "Relancer le débogage",
+    "toggleBreakpoint": "Poser ou retirer un point d'arrêt",
+    "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
+    "copyConsole": "Copier la console",
+    "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
+    "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9."
   },
   "terminal": {
     "newer": "Occurrence plus récente (Maj+Entrée)",

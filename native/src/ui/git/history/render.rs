@@ -62,6 +62,8 @@ struct Menu {
     tags: Vec<String>,
     /// La liste est celle de la branche courante.
     current: bool,
+    /// Elle ne montre que l'historique d'un fichier.
+    file: bool,
 }
 
 impl Menu {
@@ -90,6 +92,11 @@ impl Menu {
             menu.item(item(t("history.revert"), HistoryView::revert))
         } else {
             menu.item(item(t("history.cherryPick"), HistoryView::cherry_pick))
+        };
+        let menu = if self.current && !self.file {
+            menu.item(item(t("history.rebaseFromHere"), HistoryView::rebase))
+        } else {
+            menu
         };
         self.tags.iter().fold(menu, |menu, name| {
             let values = [("name", name.as_str())];
@@ -199,6 +206,7 @@ impl HistoryView {
             id: commit.id.clone(),
             tags: commit.tags.clone(),
             current: self.rev.is_none(),
+            file: self.file.is_some(),
         };
         let at = DateTime::from_timestamp(commit.time, 0).unwrap_or_default();
         let id = commit.id.clone();
@@ -304,7 +312,7 @@ impl HistoryView {
                     .text_color(muted)
                     .child(dir.to_string()),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.show_diff(index, window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_diff(index, cx)))
             .into_any_element()
     }
 

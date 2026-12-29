@@ -1,16 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use git2::{
-    BranchType, Delta, DiffFindOptions, DiffOptions, Oid, Patch, Repository, RepositoryState, Sort, Status,
-    StatusOptions,
-};
+use git2::{BranchType, Delta, DiffFindOptions, Oid, Repository, RepositoryState, Sort, Status, StatusOptions};
 use serde::Serialize;
 
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::fs::{FileContent, decode_text};
-use crate::git_cli::Hunk;
 use crate::guard;
 use crate::platform::Canonicalize;
 use crate::platform::Slash;
@@ -612,65 +608,6 @@ pub fn file_at(root: &Path, rev: &str, path: &Path) -> Result<Option<FileContent
     Ok(Some(decode_text(blob.content().to_vec())))
 }
 
-/// Un fichier avant et après un commit. `None` : il n'existait pas, ou n'existe plus.
-#[derive(Debug)]
-pub struct CommitFileDiff {
-    pub old: Option<FileContent>,
-    pub new: Option<FileContent>,
-    /// Blocs modifiés, sans contexte ; aucun si le fichier n'est pas du texte.
-    pub hunks: Vec<Hunk>,
-}
-
-/// Ce qu'un commit change dans un fichier, par rapport à son premier parent. `old_path` : ancien
-/// chemin d'un fichier renommé.
-pub async fn git_commit_file_diff(
-    core: &Core,
-    root: &str,
-    id: String,
-    path: String,
-    old_path: Option<String>,
-) -> Result<CommitFileDiff> {
-    let root = guard::check(core, root)?;
-    blocking(move || {
-        let old_path = old_path.as_deref().unwrap_or(&path);
-        commit_file_diff(&root, &id, Path::new(&path), Path::new(old_path))
-    })
-    .await
-}
-
-fn commit_file_diff(root: &Path, id: &str, path: &Path, old_path: &Path) -> Result<CommitFileDiff> {
-    let old = file_at(root, &format!("{id}^"), old_path)?;
-    let new = file_at(root, id, path)?;
-    let text = |side: &Option<FileContent>| match side {
-        None => Some(String::new()),
-        Some(FileContent::Text { content }) => Some(content.clone()),
-        Some(_) => None,
-    };
-    let hunks = match (text(&old), text(&new)) {
-        (Some(old), Some(new)) => text_hunks(&old, &new)?,
-        _ => Vec::new(),
-    };
-    Ok(CommitFileDiff { old, new, hunks })
-}
-
-/// Blocs modifiés entre deux textes, comme `git diff -U0`.
-fn text_hunks(old: &str, new: &str) -> Result<Vec<Hunk>> {
-    let mut options = DiffOptions::new();
-    options.context_lines(0).force_text(true);
-    let patch = Patch::from_buffers(old.as_bytes(), None, new.as_bytes(), None, Some(&mut options))?;
-    (0..patch.num_hunks())
-        .map(|index| {
-            let (hunk, _) = patch.hunk(index)?;
-            Ok(Hunk {
-                old_start: hunk.old_start(),
-                old_lines: hunk.old_lines(),
-                new_start: hunk.new_start(),
-                new_lines: hunk.new_lines(),
-            })
-        })
-        .collect()
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StashInfo {
@@ -781,20 +718,6 @@ fn parse_blame(out: &str) -> Blame {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hunks_of_two_texts() {
-        let hunks = |old, new| -> Vec<_> {
-            let found = text_hunks(old, new).unwrap();
-            let sides = |h: &Hunk| (h.old_start, h.old_lines, h.new_start, h.new_lines);
-            found.iter().map(sides).collect()
-        };
-        assert_eq!(hunks("a\nb\nc\n", "a\nB\nc\nd\n"), [(2, 1, 2, 1), (3, 0, 4, 1)]);
-        // Fichier créé, puis supprimé.
-        assert_eq!(hunks("", "a\nb\n"), [(0, 0, 1, 2)]);
-        assert_eq!(hunks("a\nb\n", ""), [(1, 2, 0, 0)]);
-        assert!(hunks("a\n", "a\n").is_empty());
-    }
 
     #[test]
     fn status_of_fresh_repo() {

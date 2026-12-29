@@ -20,6 +20,8 @@ use gpui_component::input::{
 pub enum Layer {
     /// Lignes ajoutées, modifiées ou supprimées depuis le dernier commit.
     Git,
+    /// Blocs de conflit d'une fusion.
+    Conflicts,
     Diagnostics,
     Breakpoints,
     /// Ligne où l'exécution est arrêtée.

@@ -1,9 +1,11 @@
 //! Le panneau sur de vrais dépôts temporaires et le `git` du système.
 #![cfg(unix)]
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 use gpui::{
     AppContext, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
@@ -11,13 +13,11 @@ use gpui::{
 };
 use gpui_component::WindowExt;
 use ideuh_core::git::ALL_BRANCHES;
-use ideuh_core::platform::Slash;
 
-use super::commit_diff::{CommitDiff, Source};
 use super::{HistoryView, New, PAGE, Row};
 use crate::editor::{EditorEvent, GutterArea};
-use crate::ui::git::changes::diff;
 use crate::ui::git::changes::tests::{Opened, accept, confirm, git, open, repository, wait};
+use crate::ui::graph::pages::OpenPage;
 
 fn commit(root: &Path, file: &str, text: &str, message: &str) {
     std::fs::write(root.join(file), text).unwrap();
@@ -225,6 +225,10 @@ fn acts_on_a_commit(cx: &mut TestAppContext) {
     confirm(cx);
     wait(cx, "revert", |_| head(&root) == "Revert \"f1\"");
     wait(cx, "journal à jour", |cx| titles(&view, cx).len() == 3);
+
+    // Rebase interactif depuis un commit.
+    view.update_in(cx, |v, window, cx| v.rebase(&last, window, cx));
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
 }
 
 /// Dépôt de `count` commits vides, écrits d'un seul coup.
@@ -287,34 +291,27 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
         commit(root, "z.txt", &text.replace("2\n", "deux\n"), "renommé");
         std::fs::write(root.join("z.txt"), format!("{text}onze\n")).unwrap();
     });
-    let dir = root.slash();
-    let path = root.join("z.txt").slash();
+    let view = history(&opened, cx);
 
-    // Renommé et modifié : seul le bloc changé est montré.
-    let source = Source {
-        dir: dir.clone(),
-        commit: id(&root, "HEAD"),
-        path: path.clone(),
-        old_path: Some(root.join("a.txt").slash()),
-    };
-    let core = opened.core.clone();
-    let shown = cx.update(|_, cx| cx.new(|cx| CommitDiff::new(core, source, cx)));
-    wait(cx, "diff du commit", |cx| {
-        shown.read_with(cx, |d, _| d.content.is_some())
+    // Le diff d'un fichier s'ouvre dans un onglet du centre.
+    let head = id(&root, "HEAD");
+    view.update(cx, |v, cx| v.toggle(&head, cx));
+    wait(cx, "fichiers", |cx| {
+        view.read_with(cx, |v, _| v.rows.iter().any(|r| matches!(r, Row::File(..))))
     });
-    draw(&shown, cx);
-    let line = |added, text: &'static str| diff::Row::Line {
-        added,
-        number: 2,
-        text: text.into(),
-    };
-    shown.read_with(cx, |d, _| {
-        let rows = &d.content.as_ref().unwrap().rows;
-        assert_eq!(
-            *rows,
-            [diff::Row::Hunk(0), line(false, "2"), line(true, "deux")]
-        );
+    let titles = Rc::<RefCell<Vec<String>>>::default();
+    let (seen, workspace) = (
+        titles.clone(),
+        opened.git.read_with(cx, |g, _| g.workspace().clone()),
+    );
+    let _pages = cx.update(|_, cx| {
+        cx.subscribe(&workspace, move |_, page: &OpenPage, _| {
+            seen.borrow_mut().push(page.title.to_string());
+        })
     });
+    view.update(cx, |v, cx| v.show_diff(0, cx));
+    assert_eq!(titles.borrow().len(), 1);
+    assert!(titles.borrow()[0].contains("z.txt"));
 
     // Annotations du fichier sur le disque, lignes non commitées comprises, dans la marge.
     let file = root.join("z.txt");
@@ -325,7 +322,6 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
     wait(cx, "fichier ouvert", |cx| {
         editor.read_with(cx, |e, _| e.active_state().is_some())
     });
-    let view = history(&opened, cx);
     let blame = view.read_with(cx, |v, _| v.blame.clone());
     let toggle = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| view.update(cx, |v, cx| v.annotate(&file, window, cx)));
