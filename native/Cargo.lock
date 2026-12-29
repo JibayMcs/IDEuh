@@ -3347,6 +3347,7 @@ dependencies = [
  "ideuh-core",
  "image",
  "libc",
+ "lsp-types",
  "portable-pty",
  "regex",
  "serde",

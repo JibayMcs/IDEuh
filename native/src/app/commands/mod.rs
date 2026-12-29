@@ -88,10 +88,11 @@ pub static COMMANDS: &[Command] = commands![
     // Propre au natif : la version Tauri ne cherche pas dans ses terminaux.
     "terminal.search", "native.terminal.search", Terminal, SearchTerminal, true, ["Ctrl+Alt+F"];
     "file.save", "prefs.keys.cmd.file.save", File, SaveFile, false, ["Ctrl+S"];
-    // Propres au natif : dans la version Tauri, ces trois-là appartiennent à Monaco.
+    // Propres au natif : dans la version Tauri, ceux-là appartiennent à Monaco.
     "editor.goToLine", "native.editor.goToLine", File, GoToLine, false, ["Ctrl+G"];
     "editor.find", "native.editor.find", File, FindInFile, false, ["Ctrl+F"];
     "editor.replace", "native.editor.replace", File, ReplaceInFile, false, ["Ctrl+H"];
+    "editor.format", "native.lsp.format", File, FormatDocument, false, ["Alt+Shift+F"];
     "tab.close", "prefs.keys.cmd.tab.close", File, CloseTab, false, ["Ctrl+W"];
     "project.open", "prefs.keys.cmd.project.open", File, OpenFolder, false, ["Ctrl+O"];
     "orchestrator.open", "prefs.keys.cmd.orchestrator.open", Claude, Orchestrate, false, ["Ctrl+Shift+O"];

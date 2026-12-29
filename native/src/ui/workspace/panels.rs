@@ -1,4 +1,4 @@
-//! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux et le débogage.
+//! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux, les problèmes et le débogage.
 
 use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
@@ -17,6 +17,7 @@ use super::super::git::history::HistoryView;
 use super::super::graph::tabs::CenterTabs;
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
+use super::super::problems::ProblemsView;
 use super::super::tasks::TasksView;
 use super::super::terminal::{Reveal, TerminalsPanel};
 use crate::app::commands::OpenFile;
@@ -183,8 +184,10 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         .panel_view(panel_handle(history), cx)
         .panel_view(panel_handle(tasks.clone()), cx);
     let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
+    let problems = cx.new(|cx| ProblemsView::new(workspace.clone(), editor.clone(), cx));
     let bottom = DockLayout::tabs()
         .panel_view(panel_handle(terminals.clone()), cx)
+        .panel_view(panel_handle(problems), cx)
         .panel_view(panel_handle(debug.clone()), cx);
     let docks = [
         (DockPlacement::Left, files, 260.),

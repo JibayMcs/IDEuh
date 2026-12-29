@@ -192,5 +192,10 @@
   },
   "refactor": {
     "stale": "Files changed since the preview: nothing was modified."
+  },
+  "lsp": {
+    "format": "Format document",
+    "noFormatter": "No language server is ready to format this file.",
+    "stale": "The text changed in the meantime: nothing was modified."
   }
 }

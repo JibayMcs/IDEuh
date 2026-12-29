@@ -66,6 +66,8 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/theme/`            | thèmes clair et sombre                                                    |
 | `src/ui/icons.rs`       | icônes Lucide embarquées                                                  |
 | `src/editor/`           | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
+| `src/ui/lsp/`           | serveurs de langage : état, pastille, journal, installation               |
+| `src/ui/problems/`      | panneau Problèmes, en bas à côté des terminaux                            |
 | `src/{shell,graph}*`    | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
 `app/` ne dessine rien ; `ui/` n'a pas d'état métier et ne parle pas au cœur sur le fil principal.
@@ -189,6 +191,31 @@ Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une li
 viennent de la dernière couche qui en a. Les marques valent aussi pour un fichier fermé et suivent
 leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregistrer.
 
+### Serveurs de langage
+
+`ui::lsp::LspProject` (`EditorView::lsp()`) porte les serveurs d'un projet : ceux de
+`ideuh_core::lsp_client`, avec les réglages et la boîte à outils de la version Tauri. L'éditeur lui
+transmet la vie des fichiers (`editor/lsp.rs`) ; il annonce en retour `LspUpdate`, sur le fil
+principal. `client_for(path)` donne le client prêt d'un fichier, à appeler depuis `cx.spawn`.
+
+- **Démarrage** : au premier clic, à la première frappe ou à l'ouverture d'un fichier par un geste
+  (mode « à la demande ») ; les onglets rouverts par la session n'en lancent aucun.
+- **Au fil de la frappe** (`editor/providers.rs`) : complétion (Ctrl+Espace), survol, définition (F12,
+  Ctrl+clic ; l'index du projet sans serveur), signature (Ctrl+Maj+Espace), correctifs (Ctrl+.).
+  La requête part de la tâche rendue, jamais de l'appel : l'éditeur appelle avant que la frappe ne
+  soit transmise au serveur.
+- **Colonnes** : octets dans le cœur, caractères dans gpui-component, UTF-16 pour la recherche et
+  l'index (`editor/columns.rs`, `Target::unit`).
+- **Diagnostics** : gpui-component efface les siens à chaque modification. Ils sont gardés par
+  fichier, déplacés avec le texte et reposés ; la marge est la couche `Layer::Diagnostics`.
+- **Éditions d'un serveur** : `EditorView::apply_edits` pour un fichier ouvert (une étape
+  d'annulation), `RefactorView` pour le reste. Formater : Alt+Maj+F.
+- **État** : pastille en bas de l'éditeur (veille, démarrage, mode d'analyse, journal) et bandeau
+  d'installation.
+
+Dans les tests, aucun serveur de la machine n'est lancé (`ui/lsp/tests.rs` en fournit un factice).
+Avec les vrais, s'ils sont installés : `cargo test --lib real_servers -- --ignored --nocapture`.
+
 ### Recherche et remplacement
 
 Ctrl+Maj+F (la sélection de l'éditeur, sur une ligne, devient la recherche) : texte ou expression
@@ -213,8 +240,9 @@ changé depuis l'aperçu fait tout refuser. Les fichiers ouverts, affichés ou n
 dans l'éditeur (`EditorBuffers`, à enregistrer, annulable), les autres sur le disque. « Annuler le dernier
 refactoring » est dans la notification et la palette.
 
-F2 dans l'éditeur fait un renommage textuel (mot entier, même casse, fichiers du même langage), montré
-dans ce même aperçu.
+F2 dans l'éditeur renomme avec le serveur de langage s'il est prêt : aussitôt si seul le fichier affiché
+change, après l'aperçu sinon. Sans serveur, c'est un renommage textuel (mot entier, même casse, fichiers
+du même langage), toujours montré avant.
 
 ### Git
 
@@ -433,8 +461,11 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   `web:changed` (pas de pages web ici).
 - Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient
   toujours de tree-sitter.
-- Refactorisations : pas de renommage par serveur de langage (F2 est textuel) ; déplacer un fichier
-  dans l'explorateur ne propose pas de mettre à jour les imports.
+- Refactorisations : déplacer un fichier dans l'explorateur ne propose pas de mettre à jour les imports.
+- Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
+  définitions (F12 ouvre la première). L'import d'un symbole n'est ajouté que pour les 12 premières
+  propositions de la complétion. Les réglages par langage (serveur du système) restent à modifier dans
+  `settings.toml`.
 - Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
   repli et redimensionnement des cartes.
 - Médias : seules les vignettes des cartes ; ni galerie, ni nettoyage, ni recherche de fichiers.
