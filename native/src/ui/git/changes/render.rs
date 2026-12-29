@@ -24,7 +24,7 @@ use crate::theme::{self, Palette};
 use crate::ui::conversations::mention::Mention;
 use crate::ui::explorer::file_icon;
 use crate::ui::git::repo_switch::repo_switch;
-use crate::ui::git::{LastFetch, conflicts};
+use crate::ui::git::{LastFetch, conflicts, focus};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 
@@ -36,7 +36,7 @@ fn count(n: usize) -> i64 {
 }
 
 /// Lettre, clé du nom et couleur d'un état.
-pub(in crate::ui::git) fn kind(
+pub(in crate::ui) fn kind(
     kind: ChangeKind,
     colors: &Palette,
 ) -> (&'static str, &'static str, Hsla) {
@@ -544,6 +544,7 @@ impl Render for ChangesView {
         if !git.status().is_repo {
             let muted = theme.muted_foreground;
             return body
+                .children(focus::banner(&self.git, cx))
                 .child(
                     h_flex()
                         .px_2()
@@ -554,6 +555,7 @@ impl Render for ChangesView {
         }
         let banner = conflicts::banner(&self.git, Some(&self.editor), cx);
         body.child(self.toolbar(cx))
+            .children(focus::banner(&self.git, cx))
             .children(self.stash.clone())
             .children(banner)
             .child(self.files(cx))

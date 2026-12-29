@@ -14,7 +14,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 
 use super::{BranchMenu, Form, Row};
-use crate::ui::git::{CloseForm, FORM_CONTEXT};
+use crate::ui::git::{CloseForm, FORM_CONTEXT, focus};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 
@@ -122,9 +122,13 @@ impl BranchMenu {
         let button = |id: &'static str, label: SharedString| {
             Button::new(id).ghost().xsmall().label(label).disabled(busy)
         };
-        let checkout = (!current).then(|| {
+        let task = !remote && git.task_of_branch(&name).is_some();
+        // Le worktree d'une tâche suivie garde sa branche.
+        let checkout = (!current && (task || git.focused().is_none())).then(|| {
             let name = name.clone();
-            let label = if remote {
+            let label = if task {
+                "tasks.focus.follow"
+            } else if remote {
                 "git.branchMenu.checkoutTrack"
             } else {
                 "git.branchMenu.checkout"
@@ -290,6 +294,7 @@ impl Render for BranchMenu {
             .w(px(440.))
             .gap_2()
             .text_sm()
+            .children(focus::banner(&self.git, cx))
             .child(
                 h_flex()
                     .gap_1()

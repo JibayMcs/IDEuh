@@ -107,6 +107,21 @@ impl Source {
         }
     }
 
+    /// Ce qu'une tâche a changé depuis sa base, travail non commité compris. `dir` : son worktree.
+    pub fn task(dir: String, base: &str, path: String, old_path: Option<String>) -> Self {
+        let label = base.chars().take(7).collect();
+        Self {
+            dir,
+            path,
+            old_path,
+            from: Rev::Commit {
+                id: base.to_string(),
+                label,
+            },
+            to: Rev::Disk,
+        }
+    }
+
     pub(super) fn is_working(&self) -> bool {
         self.from == Rev::Head && self.to == Rev::Disk
     }

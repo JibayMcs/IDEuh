@@ -8,7 +8,7 @@
 
 mod actions;
 mod filter;
-pub(super) mod render;
+pub(in crate::ui) mod render;
 mod stash;
 #[cfg(test)]
 pub(super) mod tests;

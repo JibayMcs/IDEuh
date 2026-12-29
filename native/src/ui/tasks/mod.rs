@@ -6,11 +6,15 @@
 
 mod actions;
 mod confirm;
+mod details;
 pub(super) mod form;
+mod gates;
 mod rows;
 pub mod state;
+#[cfg(all(test, unix))]
+mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
@@ -27,12 +31,17 @@ use ideuh_core::platform::Slash;
 use ideuh_core::tasks::{Step, TaskStep, task_list};
 
 pub use self::confirm::{confirm, confirm_as, confirm_then};
+use self::details::Opened;
 use self::form::Form;
-use self::state::Lists;
+use self::gates::GatesMenu;
+use self::state::{Detail, Lists};
+use super::git::GitProject;
+use super::git::focus::TaskTree;
 use super::graph::flatten;
 use super::graph::tabs::CenterTabs;
 use super::i18n::{t, t_count, t_with};
 use super::terminal::TerminalsPanel;
+use crate::app::terminals::SessionShown;
 use crate::app::{self, Status, Workspace};
 
 /// Attente avant de relire : un graphe qui tourne s'annonce souvent plusieurs fois de suite.
@@ -47,10 +56,15 @@ enum Section {
     Graph(i64),
 }
 
+/// Le panneau des modifications doit être montré : il porte sur ce qui vient d'être demandé.
+pub struct ShowChanges;
+
 pub struct TasksView {
     workspace: Entity<Workspace>,
     center: Entity<CenterTabs>,
     terminals: Entity<TerminalsPanel>,
+    /// Suit le worktree d'une tâche à la demande.
+    git: Entity<GitProject>,
     lists: Lists,
     /// Les listes ont été lues au moins une fois.
     loaded: bool,
@@ -64,8 +78,19 @@ pub struct TasksView {
     busy: HashSet<String>,
     /// Création d'une tâche, quand elle est ouverte.
     form: Option<Entity<Form>>,
+    /// Détails dépliés, par tâche.
+    details: HashMap<(String, Detail), Opened>,
+    /// Gates (tâche, nom) dont la sortie n'est pas dans son état par défaut.
+    unfolded: HashSet<(String, String)>,
+    /// Lectures des listes faites jusqu'ici.
+    reads: i64,
+    /// Vérifications du projet, quand elles sont affichées.
+    gates: Option<GatesMenu>,
+    /// Session affichée d'aucune tâche connue : une conversation, ou une tâche qui vient d'être
+    /// créée et n'est pas encore dans la liste.
+    unknown_session: Option<String>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl TasksView {
@@ -73,6 +98,7 @@ impl TasksView {
         workspace: Entity<Workspace>,
         center: Entity<CenterTabs>,
         terminals: Entity<TerminalsPanel>,
+        git: Entity<GitProject>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -95,6 +121,11 @@ impl TasksView {
                     }
                 },
             ),
+            // Tâche suivie, branche où fusionner.
+            cx.observe(&git, |_, _, cx| cx.notify()),
+            cx.subscribe(&workspace, |this, _, shown: &SessionShown, cx| {
+                this.session_shown(&shown.session, cx);
+            }),
             // Langue, affichage des coûts.
             cx.subscribe(&state, |_, _, event: &CoreEvent, cx| {
                 if matches!(event, CoreEvent::SettingsChanged(_)) {
@@ -109,6 +140,7 @@ impl TasksView {
             workspace,
             center,
             terminals,
+            git,
             lists: Lists::default(),
             loaded: false,
             error: None,
@@ -117,6 +149,11 @@ impl TasksView {
             toggled: HashSet::new(),
             busy: HashSet::new(),
             form: None,
+            details: HashMap::new(),
+            unfolded: HashSet::new(),
+            reads: 0,
+            gates: None,
+            unknown_session: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -240,11 +277,7 @@ impl TasksView {
         match step {
             MergeStep::Started { tasks, .. } => {
                 // Leur dossier va disparaître : les terminaux qui y sont ouverts se ferment.
-                let sessions: Vec<String> = tasks
-                    .iter()
-                    .filter_map(|id| Some(self.lists.task(id)?.session_id.clone()))
-                    .collect();
-                self.close_sessions(&sessions, window, cx);
+                self.close_views(tasks, window, cx);
             }
             MergeStep::Merged { message } => {
                 window.push_notification(Notification::success(message.clone()), cx);
@@ -252,6 +285,9 @@ impl TasksView {
             MergeStep::Conflicts { message } => {
                 let note = Notification::warning(message.clone()).autohide(false);
                 window.push_notification(note, cx);
+                // Les conflits sont dans le projet, pas dans le worktree d'une tâche.
+                self.git.update(cx, |git, cx| git.focus_task(None, cx));
+                cx.emit(ShowChanges);
             }
             MergeStep::Failed { message } => {
                 window.push_notification(Notification::error(message.clone()), cx);
@@ -261,12 +297,45 @@ impl TasksView {
         self.schedule_reload(cx);
     }
 
-    fn close_sessions(&self, sessions: &[String], window: &mut Window, cx: &mut Context<Self>) {
-        self.terminals.update(cx, |terminals, cx| {
-            for session in sessions {
-                terminals.close_session(session, window, cx);
-            }
-        });
+    /// Ferme ce qui est ouvert dans le worktree de ces tâches, avant sa suppression : session de
+    /// l'agent, terminal, suivi par les vues Git.
+    fn close_views(&self, tasks: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        for task in tasks.iter().filter_map(|id| self.lists.task(id)) {
+            self.git.update(cx, |git, cx| {
+                if git.focused().is_some_and(|tree| tree.task == task.id) {
+                    git.focus_task(None, cx);
+                }
+            });
+            self.terminals.update(cx, |terminals, cx| {
+                terminals.close_session(&task.session_id, window, cx);
+                terminals.close_worktree(&task.cwd, window, cx);
+            });
+        }
+    }
+
+    /// La tâche suivie accompagne la session affichée ; une conversation ordinaire ramène au
+    /// projet.
+    fn session_shown(&mut self, session: &str, cx: &mut Context<Self>) {
+        let task = self.lists.tasks.iter().find(|t| t.session_id == session);
+        let task = task.map(|task| task.id.clone());
+        self.unknown_session = task.is_none().then(|| session.to_string());
+        self.git
+            .update(cx, |git, cx| git.focus_task(task.as_deref(), cx));
+    }
+
+    /// Les tâches viennent d'être relues : les vues Git, la session affichée et les détails
+    /// suivent.
+    fn follow_lists(&mut self, cx: &mut Context<Self>) {
+        self.reads += 1;
+        let trees = self.lists.tasks.iter().filter_map(TaskTree::of).collect();
+        self.git.update(cx, |git, cx| git.set_tasks(trees, cx));
+        let mut sessions = self.lists.tasks.iter().map(|task| &task.session_id);
+        if let Some(session) = self.unknown_session.clone()
+            && sessions.any(|known| *known == session)
+        {
+            self.session_shown(&session, cx);
+        }
+        self.refresh_details(cx);
     }
 
     fn schedule_reload(&mut self, cx: &mut Context<Self>) {
@@ -304,6 +373,7 @@ impl TasksView {
                         this.lists.tasks = tasks;
                         this.lists.runs = runs;
                         this.error = None;
+                        this.follow_lists(cx);
                     }
                     Err(error) => this.error = Some(error.into()),
                 }
@@ -352,6 +422,7 @@ impl TasksView {
 }
 
 impl EventEmitter<PanelEvent> for TasksView {}
+impl EventEmitter<ShowChanges> for TasksView {}
 
 impl Focusable for TasksView {
     fn focus_handle(&self, _: &App) -> FocusHandle {

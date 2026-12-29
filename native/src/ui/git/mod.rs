@@ -10,6 +10,7 @@ pub mod branches;
 pub mod changes;
 pub mod conflicts;
 pub mod diff;
+pub mod focus;
 pub mod history;
 mod ops;
 pub mod rebase;
@@ -37,6 +38,7 @@ use ideuh_core::platform::Slash;
 use ideuh_core::repos::{self, RepoRef};
 use smol::lock::Mutex;
 
+use self::focus::TaskTree;
 use super::graph::flatten;
 use super::i18n::{lang, t, t_count};
 use crate::app::{Status, Workspace};
@@ -76,7 +78,11 @@ pub struct GitProject {
     repos: Vec<RepoRef>,
     /// Dépôt affiché ; `None` avant la première lecture, ou sans dépôt.
     active: Option<String>,
-    /// Dossier du dépôt dont `status` est l'état.
+    /// Worktrees des tâches du projet, et tâche suivie : son worktree est affiché à la place du
+    /// dépôt.
+    trees: Vec<TaskTree>,
+    focus: Option<String>,
+    /// Dossier du dépôt (ou du worktree suivi) dont `status` est l'état.
     dir: Option<String>,
     status: GitStatus,
     error: Option<SharedString>,
@@ -107,6 +113,8 @@ struct Snapshot {
     repos: Vec<RepoRef>,
     active: Option<String>,
     dir: Option<String>,
+    /// Le worktree demandé n'existe plus : c'est le dépôt qui a été lu.
+    lost: bool,
     status: Result<GitStatus>,
 }
 
@@ -119,21 +127,27 @@ fn choose<'a>(repos: &'a [RepoRef], wanted: Option<&str>) -> Option<&'a RepoRef>
         .or_else(|| repos.first())
 }
 
-/// Dépôts du projet et état de celui à afficher. Bloquant.
-fn read(core: &Core, root: &str, wanted: Option<String>) -> Snapshot {
+/// Dépôts du projet et état de celui à afficher, ou du worktree `tree`. Bloquant.
+fn read(core: &Core, root: &str, wanted: Option<String>, tree: Option<String>) -> Snapshot {
     let repos = repos::discover(Path::new(root));
     // Un choix enregistré illisible ne prive pas du panneau : dépôt par défaut.
     let wanted = wanted.or_else(|| local_store::active_repo(core, root).ok().flatten());
     let chosen = choose(&repos, wanted.as_deref()).cloned();
-    let status = match &chosen {
-        Some(repo) => git::status(Path::new(&repo.dir)),
+    let (active, dir) = chosen.map(|repo| (repo.id, repo.dir)).unzip();
+    let (tree, lost) = match tree {
+        Some(tree) if Path::new(&tree).is_dir() => (Some(tree), false),
+        tree => (None, tree.is_some()),
+    };
+    let dir = tree.or(dir);
+    let status = match &dir {
+        Some(dir) => git::status(Path::new(dir)),
         None => Ok(GitStatus::default()),
     };
-    let (active, dir) = chosen.map(|repo| (repo.id, repo.dir)).unzip();
     Snapshot {
         repos,
         active,
         dir,
+        lost,
         status,
     }
 }
@@ -153,7 +167,9 @@ impl GitProject {
                     event: ProjectEvent::FsChanged(change),
                     ..
                 } = event
-                    && (change.git || !change.paths.is_empty())
+                    && (change.git
+                        || !change.paths.is_empty()
+                        || (change.tasks && this.focus.is_some()))
                 {
                     this.schedule_refresh(cx);
                 }
@@ -171,6 +187,8 @@ impl GitProject {
             workspace,
             repos: Vec::new(),
             active: None,
+            trees: Vec::new(),
+            focus: None,
             dir: None,
             status: GitStatus::default(),
             error: None,
@@ -200,10 +218,12 @@ impl GitProject {
         self.active.as_deref()
     }
 
-    /// Dépôt qui contient ce fichier : le plus profond, si l'un est dans l'autre.
+    /// Dépôt qui contient ce fichier, ou worktree d'une tâche : le plus profond, si l'un est dans
+    /// l'autre.
     pub fn repo_of(&self, path: &Path) -> Option<&RepoRef> {
         let holds = |repo: &&RepoRef| path.starts_with(&repo.dir);
-        let repos = self.repos.iter().filter(holds);
+        let trees = self.trees.iter().map(|tree| &tree.tree);
+        let repos = self.repos.iter().chain(trees).filter(holds);
         repos.max_by_key(|repo| repo.dir.len())
     }
 
@@ -262,29 +282,28 @@ impl GitProject {
         Some((workspace.core().clone(), root))
     }
 
-    /// Affiche un autre dépôt du projet ; le choix est gardé, comme dans la version Tauri. Refusé
-    /// pendant une opération, qui porte sur le dépôt affiché.
+    /// Affiche un dépôt du projet, et ne suit plus de tâche ; le choix est gardé, comme dans la
+    /// version Tauri. Refusé pendant une opération, qui porte sur le dépôt affiché.
     pub fn select(&mut self, repo: &str, cx: &mut Context<Self>) {
-        if self.active.as_deref() == Some(repo) || self.busy().is_some() {
+        if self.active.as_deref() == Some(repo) {
+            self.focus_task(None, cx);
+            return;
+        }
+        if self.busy().is_some() {
             return;
         }
         let Some((core, root)) = self.project(cx) else {
             return;
         };
         self.active = Some(repo.to_string());
-        // L'état affiché était celui de l'autre dépôt, comme celui des lectures en cours.
-        self.dir = None;
-        self.status = GitStatus::default();
-        self.loaded = false;
-        self.applied = self.ticket;
+        self.focus = None;
         let repo = repo.to_string();
         executor::spawn_blocking(move || {
             if let Err(e) = local_store::save_active_repo(&core, &root, &repo) {
                 eprintln!("[ideuh] dépôt choisi non enregistré : {e}");
             }
         });
-        self.read_now(cx).detach();
-        cx.notify();
+        self.look_elsewhere(cx);
     }
 
     fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
@@ -326,7 +345,8 @@ impl GitProject {
         self.ticket += 1;
         let ticket = self.ticket;
         let wanted = self.active.clone();
-        let reading = executor::spawn_blocking(move || read(&core, &root, wanted));
+        let tree = self.focused().map(|focused| focused.tree.dir.clone());
+        let reading = executor::spawn_blocking(move || read(&core, &root, wanted, tree));
         cx.spawn(async move |this, cx| {
             let Ok(snapshot) = reading.await else {
                 return;
@@ -353,6 +373,9 @@ impl GitProject {
                 }
                 self.error = Some(error.to_string().into());
             }
+        }
+        if read.lost {
+            self.focus = None;
         }
         self.active = read.active;
         self.dir = read.dir;

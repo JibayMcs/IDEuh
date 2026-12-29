@@ -268,12 +268,25 @@ impl BranchMenu {
         self.git.update(cx, |git, cx| action(git, window, cx));
     }
 
-    /// Bascule sur une branche ; rien si c'est la courante.
+    /// Bascule sur une branche, ou suit la tâche dont c'est la branche ; rien si c'est la courante.
+    /// Le worktree d'une tâche suivie garde sa branche.
     fn checkout(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(branch) = self.branches.iter().find(|b| b.name == name && !b.current) else {
             return;
         };
         let (name, remote) = (branch.name.clone(), branch.remote);
+        let git = self.git.read(cx);
+        let task = git.task_of_branch(&name).filter(|_| !remote);
+        if let Some(task) = task.map(|task| task.task.clone()) {
+            let follow =
+                move |git: &mut GitProject, _: &mut Window, cx: &mut Context<GitProject>| {
+                    git.focus_task(Some(&task), cx);
+                };
+            return self.act(follow, window, cx);
+        }
+        if git.focused().is_some() {
+            return;
+        }
         self.act(
             move |git, window, cx| git.checkout(name, remote, window, cx),
             window,

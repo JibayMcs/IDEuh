@@ -18,7 +18,7 @@ use super::super::graph::tabs::{CenterTabs, OpenGraph};
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
 use super::super::problems::ProblemsView;
-use super::super::tasks::TasksView;
+use super::super::tasks::{ShowChanges, TasksView};
 use super::super::terminal::{Reveal, TerminalsPanel};
 use super::arrangement::View;
 use super::layout::{Layout, Panels};
@@ -215,7 +215,8 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let tabs = cx.new(|cx| CenterTabs::new(workspace.clone(), editor.clone(), window, cx));
     let tasks = {
         let (tabs, terminals) = (tabs.clone(), terminals.clone());
-        cx.new(|cx| TasksView::new(workspace.clone(), tabs, terminals, window, cx))
+        let git = changes.read(cx).git().clone();
+        cx.new(|cx| TasksView::new(workspace.clone(), tabs, terminals, git, window, cx))
     };
     let center = cx.new(|cx: &mut Context<Center>| {
         cx.observe(workspace, |_, _, cx| cx.notify()).detach();
@@ -243,6 +244,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
+    reveal_requested::<_, ShowChanges>(&layout, &tasks, View::Changes, window, cx);
     reveal_in_tree(&layout, workspace, &explorer, window, cx);
     reveal_center(&layout, workspace, &editor, window, cx);
     Views {
