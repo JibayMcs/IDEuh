@@ -434,6 +434,13 @@ impl TerminalsPanel {
         self.close(index..index + 1, window, cx);
     }
 
+    /// Ferme l'onglet d'une session : son dossier va être supprimé.
+    pub fn close_session(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_session(session) {
+            self.close_tab(index, window, cx);
+        }
+    }
+
     fn close_others(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close(index + 1..self.tabs.len(), window, cx);
         self.close(0..index, window, cx);

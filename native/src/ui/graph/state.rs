@@ -1,0 +1,922 @@
+//! État d'un graphe ouvert, sans affichage : disposition, caméra, sélection, gestes et édition.
+//! Les règles (qui se modifie, quel lien est permis, où se placent les cartes) sont celles du
+//! cœur, `ideuh_core::graph_model` ; ici, elles sont appliquées aux gestes de l'utilisateur.
+//!
+//! Trois repères : l'écran (relatif au coin haut gauche du canevas, en pixels), le monde
+//! (coordonnées enregistrées des cartes) et la carte.
+
+use std::collections::{BTreeSet, HashMap};
+
+use ideuh_core::graph_model::edit::{self, EditNode, LinkRefusal, Positions};
+use ideuh_core::graph_model::layout::{
+    Dir, EdgeEnds, EdgePorts, Endpoint, Endpoints, Layout, LayoutInput, LayoutOptions, MERGE,
+    NODE_H, NODE_W, OBJECTIVE, edge_ends, layout_graph,
+};
+use ideuh_core::graph_model::selection::{
+    CardBox, Rect, moved_group, nodes_in_rect, rect_between, snap_to, snapped_offset, toggle_id,
+};
+use ideuh_core::graph_model::tab_status::{GraphTabState, graph_tab_state};
+use ideuh_core::integration::RunStatus;
+use ideuh_core::media::MediaItem;
+use ideuh_core::orchestrator::{
+    Graph, GraphNode, Landing, NodeKind, NodeState, NodeWarning, Planned,
+};
+
+pub const ZOOM_MIN: f64 = 0.2;
+pub const ZOOM_MAX: f64 = 2.;
+/// Pas de la grille sur laquelle une carte déplacée s'aligne.
+const GRID: f64 = 8.;
+/// Déplacement, en pixels, au-delà duquel un appui sur une carte la déplace.
+const DRAG_THRESHOLD: f64 = 3.;
+/// Distance, en pixels, à laquelle un clic attrape un lien.
+const LINK_REACH: f64 = 7.;
+/// Marge laissée autour du graphe par « Tout afficher ».
+const FIT_MARGIN: f64 = 40.;
+
+/// Hauteur que la bande de vignettes ajoute à une carte.
+pub const THUMBS_H: f64 = 48.;
+pub const THUMB_W: f64 = 50.;
+pub const THUMB_H: f64 = 38.;
+/// Vignettes montrées sur une carte ; les suivantes sont comptées.
+pub const THUMBS: usize = 4;
+/// Rayon de la poignée d'où se tire un lien.
+pub const HANDLE_R: f64 = 6.;
+
+pub type At = (f64, f64);
+
+/// Position et zoom de la vue : écran = (x, y) + monde * zoom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+}
+
+impl Camera {
+    pub fn to_screen(self, (x, y): At) -> At {
+        (self.x + x * self.zoom, self.y + y * self.zoom)
+    }
+
+    pub fn to_world(self, (x, y): At) -> At {
+        ((x - self.x) / self.zoom, (y - self.y) / self.zoom)
+    }
+
+    /// Zoom qui laisse immobile le point `at` de l'écran.
+    fn zoomed(self, factor: f64, at: At) -> Self {
+        let zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        let (x, y) = self.to_world(at);
+        Self {
+            x: at.0 - x * zoom,
+            y: at.1 - y * zoom,
+            zoom,
+        }
+    }
+}
+
+/// Lien entre deux cartes, prêt à dessiner (coordonnées du monde).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub ends: EdgeEnds,
+}
+
+impl Link {
+    /// Écart horizontal des points de contrôle de la courbe.
+    pub fn reach(&self) -> f64 {
+        ((self.ends.x2 - self.ends.x1) / 2.).max(30.)
+    }
+
+    /// Point de la courbe, `t` de 0 à 1.
+    fn point(&self, t: f64) -> At {
+        let EdgeEnds { x1, y1, x2, y2 } = self.ends;
+        let (reach, s) = (self.reach(), 1. - t);
+        let (a, b, c, d) = (s * s * s, 3. * s * s * t, 3. * s * t * t, t * t * t);
+        (
+            a * x1 + b * (x1 + reach) + c * (x2 - reach) + d * x2,
+            a * y1 + b * y1 + c * y2 + d * y2,
+        )
+    }
+
+    fn distance(&self, at: At) -> f64 {
+        const STEPS: u32 = 24;
+        let mut best = f64::MAX;
+        let mut from = self.point(0.);
+        for step in 1..=STEPS {
+            let to = self.point(f64::from(step) / f64::from(STEPS));
+            best = best.min(segment_distance(at, from, to));
+            from = to;
+        }
+        best
+    }
+}
+
+fn segment_distance(p: At, a: At, b: At) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let t = if length == 0. {
+        0.
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length).clamp(0., 1.)
+    };
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+/// Ce qui se trouve sous le pointeur.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hit {
+    /// Poignée d'où se tire un lien.
+    Handle(String),
+    /// Vignette d'une carte, par son rang.
+    Thumb(String, usize),
+    /// Carte d'un nœud, de l'objectif ou de la fusion.
+    Card(String),
+    Link(String, String),
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gesture {
+    /// Défilement : position du pointeur au dernier mouvement.
+    Pan { last: At, moved: bool },
+    Cards {
+        grabbed: String,
+        /// Position du pointeur à l'appui, à l'écran.
+        from: At,
+        /// Positions de départ, la carte saisie en premier.
+        starts: Vec<(String, f64, f64)>,
+        moved: bool,
+    },
+    /// Rectangle de sélection, dans le monde.
+    Band { from: At, to: At, base: Vec<String> },
+    /// Lien tiré depuis une poignée jusqu'au pointeur, dans le monde.
+    Link { from: String, to: At },
+}
+
+/// Ce que l'utilisateur a changé et qu'il faut enregistrer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Positions(Positions),
+    /// Nœuds ou liens : le graphe entier est enregistré.
+    Structure,
+}
+
+/// Pourquoi une modification est refusée.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    Link {
+        reason: LinkRefusal,
+        from: String,
+        to: String,
+    },
+    /// Nœud déjà démarré.
+    Locked(String),
+}
+
+/// Avancement d'un graphe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub merged: usize,
+    pub total: usize,
+    pub active: usize,
+    /// Nœuds qui attendent l'utilisateur.
+    pub blocked: usize,
+}
+
+pub fn is_end(id: &str) -> bool {
+    id == OBJECTIVE || id == MERGE
+}
+
+pub struct Board {
+    graph: Graph,
+    errors: Vec<String>,
+    warnings: Vec<NodeWarning>,
+    invalid: BTreeSet<String>,
+    media: HashMap<String, Vec<MediaItem>>,
+    /// Places choisies pour l'objectif et la fusion, propres à cet affichage.
+    ends: HashMap<String, At>,
+    layout: Layout,
+    links: Vec<Link>,
+    camera: Option<Camera>,
+    /// Taille du canevas, en pixels.
+    size: At,
+    selected: Vec<String>,
+    selected_link: Option<(String, String)>,
+    gesture: Option<Gesture>,
+    editing: bool,
+    /// Projet piloté par une autre instance : on regarde, sans rien changer.
+    read_only: bool,
+}
+
+impl Board {
+    pub fn new(planned: Planned) -> Self {
+        let mut board = Self {
+            errors: planned.errors,
+            warnings: planned.warnings,
+            graph: planned.graph,
+            invalid: BTreeSet::new(),
+            media: HashMap::new(),
+            ends: HashMap::new(),
+            layout: layout_graph(&[], &LayoutOptions::default()),
+            links: Vec::new(),
+            camera: None,
+            size: (0., 0.),
+            selected: Vec::new(),
+            selected_link: None,
+            gesture: None,
+            editing: false,
+            read_only: false,
+        };
+        board.refresh();
+        board
+    }
+
+    /// Reprend le graphe tel que le cœur l'a enregistré. Vue et sélection sont gardées.
+    pub fn apply(&mut self, planned: Planned) {
+        self.graph = planned.graph;
+        self.errors = planned.errors;
+        // Une simple relecture ne connaît pas les champs refusés au dernier enregistrement.
+        if !planned.warnings.is_empty() {
+            self.warnings = planned.warnings;
+        }
+        self.refresh();
+    }
+
+    /// À appeler après tout changement des nœuds.
+    fn refresh(&mut self) {
+        let ids: Vec<String> = self.graph.nodes.iter().map(|n| n.id.clone()).collect();
+        self.invalid = edit::invalid_nodes(&self.errors, &ids);
+        self.selected.retain(|id| is_end(id) || ids.contains(id));
+        let linked = |(from, to): &(String, String)| {
+            let target = self.graph.nodes.iter().find(|n| n.id == *to);
+            target.is_some_and(|n| n.depends.contains(from))
+        };
+        self.selected_link = self.selected_link.take().filter(linked);
+        self.editing &= self.can_edit();
+        self.relayout();
+    }
+
+    fn relayout(&mut self) {
+        let input: Vec<LayoutInput> = self
+            .graph
+            .nodes
+            .iter()
+            .map(|n| LayoutInput {
+                id: n.id.clone(),
+                depends: n.depends.clone(),
+                x: n.x,
+                y: n.y,
+                w: Some(NODE_W),
+                h: Some(self.height(&n.id)),
+            })
+            .collect();
+        let end = |id: &str| {
+            let at = self.ends.get(id);
+            Some(Endpoint {
+                w: NODE_W,
+                h: NODE_H,
+                x: at.map(|at| at.0),
+                y: at.map(|at| at.1),
+            })
+        };
+        let options = LayoutOptions {
+            endpoints: Endpoints {
+                objective: end(OBJECTIVE),
+                merge: end(MERGE),
+            },
+            ..Default::default()
+        };
+        self.layout = layout_graph(&input, &options);
+        self.relink();
+    }
+
+    /// Attaches des liens : elles s'étalent sur le bord des cartes, dans l'ordre vertical de
+    /// l'autre bout, pour que les liens se croisent le moins possible.
+    fn relink(&mut self) {
+        let edges = &self.layout.edges;
+        let mut outs: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut ins: HashMap<&str, Vec<&str>> = HashMap::new();
+        for edge in edges {
+            outs.entry(&edge.from).or_default().push(&edge.to);
+            ins.entry(&edge.to).or_default().push(&edge.from);
+        }
+        let top = |id: &str| self.layout.nodes.get(id).map_or(0., |p| p.y);
+        for list in outs.values_mut().chain(ins.values_mut()) {
+            list.sort_by(|a, b| top(a).total_cmp(&top(b)));
+        }
+        let rank = |list: &[&str], id: &str| {
+            let at = list.iter().position(|other| *other == id).unwrap_or(0);
+            u32::try_from(at).unwrap_or(0)
+        };
+        let count = |list: &[&str]| u32::try_from(list.len()).unwrap_or(1);
+        self.links = edges
+            .iter()
+            .filter_map(|edge| {
+                let a = self.layout.nodes.get(&edge.from)?;
+                let b = self.layout.nodes.get(&edge.to)?;
+                let (o, i) = (&outs[edge.from.as_str()], &ins[edge.to.as_str()]);
+                let ports = EdgePorts {
+                    out: rank(o, &edge.to),
+                    outs: count(o),
+                    input: rank(i, &edge.from),
+                    ins: count(i),
+                };
+                Some(Link {
+                    from: edge.from.clone(),
+                    to: edge.to.clone(),
+                    ends: edge_ends(
+                        (a.x, a.y),
+                        (NODE_W, self.height(&edge.from)),
+                        (b.x, b.y),
+                        (NODE_W, self.height(&edge.to)),
+                        ports,
+                        Dir::Lr,
+                    ),
+                })
+            })
+            .collect();
+    }
+
+    // -----------------------------------------------------------------------
+    // Lecture
+    // -----------------------------------------------------------------------
+
+    pub fn graph(&self) -> &Graph {
+        &self.graph
+    }
+
+    pub fn node(&self, id: &str) -> Option<&GraphNode> {
+        self.graph.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+
+    pub fn warnings(&self) -> &[NodeWarning] {
+        &self.warnings
+    }
+
+    pub fn forget_warnings(&mut self) {
+        self.warnings.clear();
+    }
+
+    pub fn is_invalid(&self, id: &str) -> bool {
+        self.invalid.contains(id)
+    }
+
+    pub fn links(&self) -> &[Link] {
+        &self.links
+    }
+
+    pub fn camera(&self) -> Option<Camera> {
+        self.camera
+    }
+
+    pub fn gesture(&self) -> Option<&Gesture> {
+        self.gesture.as_ref()
+    }
+
+    /// Nœuds sélectionnés, dans l'ordre où ils l'ont été.
+    pub fn selected(&self) -> &[String] {
+        &self.selected
+    }
+
+    pub fn selected_link(&self) -> Option<&(String, String)> {
+        self.selected_link.as_ref()
+    }
+
+    pub fn editing(&self) -> bool {
+        self.editing
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Le cœur accepte de modifier ce graphe, et d'ici.
+    pub fn can_edit(&self) -> bool {
+        !self.read_only && edit::can_edit(self.graph.status)
+    }
+
+    /// Ce nœud peut encore changer.
+    pub fn node_editable(&self, id: &str) -> bool {
+        let editable = |n: &GraphNode| edit::node_editable(self.graph.status, n.state);
+        self.can_edit() && self.node(id).is_some_and(editable)
+    }
+
+    pub fn media(&self, node: &str) -> &[MediaItem] {
+        self.media.get(node).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn tab_state(&self) -> GraphTabState {
+        let states: Vec<NodeState> = self.graph.nodes.iter().map(|n| n.state).collect();
+        graph_tab_state(Some(self.graph.status), &states)
+    }
+
+    pub fn progress(&self) -> Progress {
+        let count = |check: fn(NodeState) -> bool| {
+            let nodes = self.graph.nodes.iter();
+            nodes.filter(|n| check(n.state)).count()
+        };
+        Progress {
+            // Comme la liste des graphes : un nœud ignoré ne retient plus rien.
+            merged: count(|s| matches!(s, NodeState::Merged | NodeState::Skipped)),
+            total: self.graph.nodes.len(),
+            active: count(NodeState::is_active),
+            blocked: count(|s| matches!(s, NodeState::Blocked | NodeState::Failed)),
+        }
+    }
+
+    /// Runs du graphe encore à relire et à fusionner.
+    pub fn open_landings(&self) -> impl Iterator<Item = &Landing> {
+        let landings = self.graph.landings.iter();
+        landings.filter(|landing| landing.status == RunStatus::Open)
+    }
+
+    pub fn height(&self, id: &str) -> f64 {
+        if self.media.get(id).is_some_and(|list| !list.is_empty()) {
+            NODE_H + THUMBS_H
+        } else {
+            NODE_H
+        }
+    }
+
+    /// Cartes à dessiner, dans le monde ; les sélectionnées à la fin, donc au-dessus.
+    pub fn cards(&self) -> Vec<CardBox> {
+        let mut cards = self.cards_unordered();
+        cards.sort_by_key(|card| self.selected.contains(&card.id));
+        cards
+    }
+
+    /// Partie du monde visible dans le canevas.
+    pub fn view(&self) -> Option<Rect> {
+        let camera = self.camera?;
+        Some(rect_between(
+            camera.to_world((0., 0.)),
+            camera.to_world(self.size),
+        ))
+    }
+
+    /// Place d'une vignette dans sa carte.
+    pub fn thumb_at(rank: usize) -> At {
+        #[allow(clippy::cast_precision_loss)]
+        let rank = rank as f64;
+        (12. + rank * (THUMB_W + 4.), NODE_H)
+    }
+
+    pub fn hit(&self, at: At) -> Hit {
+        let Some(camera) = self.camera else {
+            return Hit::Nothing;
+        };
+        let (x, y) = camera.to_world(at);
+        let cards = self.cards();
+        if self.editing {
+            // Une poignée reste facile à saisir quand le graphe est petit à l'écran.
+            let reach = (HANDLE_R + 3.).max(8. / camera.zoom);
+            let handle = cards
+                .iter()
+                .rev()
+                .find(|c| !is_end(&c.id) && (x - c.x - c.w).hypot(y - c.y - NODE_H / 2.) <= reach);
+            if let Some(card) = handle {
+                return Hit::Handle(card.id.clone());
+            }
+        }
+        let inside = |c: &&CardBox| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
+        if let Some(card) = cards.iter().rev().find(inside) {
+            let shown = self.media(&card.id).len().min(THUMBS);
+            let (x, y) = (x - card.x, y - card.y);
+            let thumb = (0..shown).find(|&rank| {
+                let (left, top) = Self::thumb_at(rank);
+                x >= left && x <= left + THUMB_W && y >= top && y <= top + THUMB_H
+            });
+            return match thumb {
+                Some(rank) => Hit::Thumb(card.id.clone(), rank),
+                None => Hit::Card(card.id.clone()),
+            };
+        }
+        let reach = LINK_REACH / camera.zoom;
+        let near = |link: &&Link| self.editing && link.distance((x, y)) <= reach;
+        match self.links.iter().find(near) {
+            Some(link) if !is_end(&link.from) && !is_end(&link.to) => {
+                Hit::Link(link.from.clone(), link.to.clone())
+            }
+            _ => Hit::Nothing,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Vue
+    // -----------------------------------------------------------------------
+
+    /// Taille du canevas ; la première cadre tout le graphe.
+    pub fn resize(&mut self, size: At) {
+        self.size = size;
+        if self.camera.is_none() && size.0 > 0. && size.1 > 0. {
+            self.fit();
+        }
+    }
+
+    pub fn fit(&mut self) {
+        let layout = &self.layout;
+        let (width, height) = (layout.width.max(1.), layout.height.max(1.));
+        let zoom = ((self.size.0 - 2. * FIT_MARGIN) / width)
+            .min((self.size.1 - 2. * FIT_MARGIN) / height)
+            .clamp(ZOOM_MIN, 1.);
+        self.camera = Some(Camera {
+            x: self.size.0 / 2. - (layout.min_x + width / 2.) * zoom,
+            y: self.size.1 / 2. - (layout.min_y + height / 2.) * zoom,
+            zoom,
+        });
+    }
+
+    pub fn center_on(&mut self, id: &str) {
+        let zoom = self.camera.map_or(1., |c| c.zoom);
+        let (Some(at), h) = (self.layout.nodes.get(id), self.height(id)) else {
+            return;
+        };
+        self.camera = Some(Camera {
+            x: self.size.0 / 2. - (at.x + NODE_W / 2.) * zoom,
+            y: self.size.1 / 2. - (at.y + h / 2.) * zoom,
+            zoom,
+        });
+    }
+
+    pub fn zoom(&mut self, factor: f64, at: At) {
+        self.camera = self.camera.map(|camera| camera.zoomed(factor, at));
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+        self.editing &= self.can_edit();
+    }
+
+    pub fn set_editing(&mut self, editing: bool) {
+        self.editing = editing && self.can_edit();
+        self.selected_link = None;
+        self.warnings.clear();
+    }
+
+    /// Médias du graphe, les plus récents d'abord.
+    pub fn set_media(&mut self, items: Vec<MediaItem>) {
+        self.media.clear();
+        for item in items {
+            let list = self.media.entry(item.node_id.clone()).or_default();
+            list.push(item);
+        }
+        self.relayout();
+    }
+
+    // -----------------------------------------------------------------------
+    // Sélection et gestes
+    // -----------------------------------------------------------------------
+
+    pub fn select(&mut self, ids: Vec<String>) {
+        self.selected = ids;
+        self.selected_link = None;
+    }
+
+    pub fn select_all(&mut self) {
+        self.select(self.graph.nodes.iter().map(|n| n.id.clone()).collect());
+    }
+
+    /// Appui du bouton gauche. `toggle` : Ctrl ou Maj sur une carte ; `band` : Maj sur le fond.
+    pub fn press(&mut self, at: At, toggle: bool, band: bool) {
+        let Some(camera) = self.camera else { return };
+        let world = camera.to_world(at);
+        let pan = Gesture::Pan {
+            last: at,
+            moved: false,
+        };
+        self.gesture = match self.hit(at) {
+            Hit::Handle(from) => Some(Gesture::Link { from, to: world }),
+            Hit::Card(id) | Hit::Thumb(id, _) => {
+                self.selected_link = None;
+                if toggle && !is_end(&id) {
+                    self.selected = toggle_id(&self.selected, &id);
+                    None
+                } else {
+                    if !self.selected.contains(&id) {
+                        self.selected = vec![id.clone()];
+                    }
+                    self.grab(id, at)
+                }
+            }
+            Hit::Link(from, to) => {
+                self.selected.clear();
+                self.selected_link = Some((from, to));
+                Some(pan)
+            }
+            Hit::Nothing if band => Some(Gesture::Band {
+                from: world,
+                to: world,
+                base: if toggle {
+                    self.selected.clone()
+                } else {
+                    Vec::new()
+                },
+            }),
+            Hit::Nothing => Some(pan),
+        };
+    }
+
+    /// Prend une carte, avec le reste de la sélection dont elle fait partie.
+    fn grab(&self, id: String, from: At) -> Option<Gesture> {
+        if self.read_only {
+            return None;
+        }
+        let others = self.selected.iter().filter(|other| **other != id);
+        let starts = std::iter::once(&id)
+            .chain(others)
+            .filter_map(|id| self.layout.nodes.get(id))
+            .map(|p| (p.id.clone(), p.x, p.y))
+            .collect();
+        Some(Gesture::Cards {
+            grabbed: id,
+            from,
+            starts,
+            moved: false,
+        })
+    }
+
+    /// Mouvement du pointeur, bouton enfoncé. Vrai s'il y a quelque chose à redessiner.
+    pub fn drag(&mut self, at: At) -> bool {
+        let Some(camera) = self.camera else {
+            return false;
+        };
+        let mut placed = Vec::new();
+        match &mut self.gesture {
+            None => return false,
+            Some(Gesture::Pan { last, moved }) => {
+                if at == *last {
+                    return false;
+                }
+                *moved = true;
+                self.camera = Some(Camera {
+                    x: camera.x + at.0 - last.0,
+                    y: camera.y + at.1 - last.1,
+                    ..camera
+                });
+                *last = at;
+            }
+            Some(Gesture::Cards {
+                from,
+                starts,
+                moved,
+                ..
+            }) => {
+                let (dx, dy) = (at.0 - from.0, at.1 - from.1);
+                *moved |= dx.hypot(dy) > DRAG_THRESHOLD;
+                let Some((_, x, y)) = starts.first().filter(|_| *moved) else {
+                    return false;
+                };
+                let offset = snapped_offset((*x, *y), dx / camera.zoom, dy / camera.zoom, GRID);
+                placed = moved_group(starts, offset);
+            }
+            Some(Gesture::Band { from, to, base }) => {
+                *to = camera.to_world(at);
+                let rect = rect_between(*from, *to);
+                let mut selected = base.clone();
+                for id in nodes_in_rect(rect, &self.cards_unordered()) {
+                    if !is_end(&id) && !selected.contains(&id) {
+                        selected.push(id);
+                    }
+                }
+                self.select(selected);
+            }
+            Some(Gesture::Link { to, .. }) => *to = camera.to_world(at),
+        }
+        // La disposition entière n'est refaite qu'au relâchement : seules bougent les cartes
+        // tenues et leurs liens.
+        if !placed.is_empty() {
+            for (id, x, y) in placed {
+                if let Some(card) = self.layout.nodes.get_mut(&id) {
+                    (card.x, card.y) = (x, y);
+                }
+            }
+            self.relink();
+        }
+        true
+    }
+
+    fn cards_unordered(&self) -> Vec<CardBox> {
+        let boxed = |p: &ideuh_core::graph_model::layout::Placed| CardBox {
+            id: p.id.clone(),
+            x: p.x,
+            y: p.y,
+            w: NODE_W,
+            h: self.height(&p.id),
+        };
+        self.layout.nodes.values().map(boxed).collect()
+    }
+
+    /// Bouton relâché : ce qu'il faut enregistrer, ou le refus à expliquer.
+    pub fn release(&mut self, at: At) -> Result<Option<Change>, Refusal> {
+        match self.gesture.take() {
+            None | Some(Gesture::Band { .. }) => Ok(None),
+            Some(Gesture::Pan { moved, .. }) => {
+                // Un clic sur le fond, sans glisser, désélectionne.
+                if !moved && self.hit(at) == Hit::Nothing {
+                    self.select(Vec::new());
+                }
+                Ok(None)
+            }
+            Some(Gesture::Cards {
+                grabbed,
+                moved: false,
+                ..
+            }) => {
+                // Un clic sur une carte d'un groupe ne garde qu'elle.
+                self.select(vec![grabbed]);
+                Ok(None)
+            }
+            Some(Gesture::Cards { starts, .. }) => Ok(self.drop_cards(&starts)),
+            Some(Gesture::Link { from, .. }) => match self.hit(at) {
+                Hit::Card(to) | Hit::Thumb(to, _) | Hit::Handle(to) if !is_end(&to) => {
+                    // Relâché sur la poignée d'où il part : ce n'était qu'un clic.
+                    if to == from {
+                        return Ok(None);
+                    }
+                    self.link(&from, &to).map(Some)
+                }
+                _ => Ok(None),
+            },
+        }
+    }
+
+    fn drop_cards(&mut self, starts: &[(String, f64, f64)]) -> Option<Change> {
+        let mut moves = Vec::new();
+        for (id, _, _) in starts {
+            let Some(at) = self.layout.nodes.get(id).map(|p| (p.x, p.y)) else {
+                continue;
+            };
+            if is_end(id) {
+                self.ends.insert(id.clone(), at);
+            } else {
+                moves.push((id.clone(), at.0, at.1));
+            }
+        }
+        let positions = edit::move_nodes(&mut self.graph.nodes, &moves);
+        self.relayout();
+        positions.map(Change::Positions)
+    }
+
+    /// Abandonne le geste en cours : les cartes reviennent à leur place.
+    pub fn abort(&mut self) -> bool {
+        let gesture = self.gesture.take();
+        if matches!(gesture, Some(Gesture::Cards { .. })) {
+            self.relayout();
+        }
+        gesture.is_some()
+    }
+
+    // -----------------------------------------------------------------------
+    // Édition
+    // -----------------------------------------------------------------------
+
+    /// Change les nœuds par une fonction du cœur. Les cartes sont d'abord fixées où elles sont :
+    /// la disposition automatique ne les fait pas sauter à chaque modification.
+    fn edit(&mut self, change: impl FnOnce(Vec<EditNode>) -> Vec<EditNode>) -> Change {
+        let placed = &self.layout.nodes;
+        self.graph.nodes = edit::edit_nodes(&self.graph.nodes, |mut nodes| {
+            for node in &mut nodes {
+                if let Some(at) = placed.get(&node.task.id) {
+                    (node.x, node.y) = (Some(at.x), Some(at.y));
+                }
+            }
+            change(nodes)
+        });
+        self.refresh();
+        Change::Structure
+    }
+
+    /// Nouveau nœud au milieu de la vue, sélectionné. `None` hors de l'édition.
+    pub fn add(&mut self, kind: NodeKind, title: &str, repo: &str) -> Option<Change> {
+        if !self.editing {
+            return None;
+        }
+        let camera = self.camera?;
+        let (x, y) = camera.to_world((self.size.0 / 2., self.size.1 / 2.));
+        let mut at = (
+            snap_to(x - NODE_W / 2., GRID),
+            snap_to(y - NODE_H / 2., GRID),
+        );
+        // Pas exactement sur une carte déjà là.
+        let placed = &self.layout.nodes;
+        while placed
+            .values()
+            .any(|p| (p.x - at.0).abs() < 2. * GRID && (p.y - at.1).abs() < 2. * GRID)
+        {
+            at = (at.0 + 3. * GRID, at.1 + 3. * GRID);
+        }
+        let id = edit::new_node_id(self.graph.nodes.iter().map(|n| n.id.as_str()));
+        let node = edit::blank_node(kind, &id, title, Some(at), repo);
+        let change = self.edit(|mut nodes| {
+            nodes.push(node);
+            nodes
+        });
+        self.select(vec![id]);
+        Some(change)
+    }
+
+    /// Copie les nœuds sélectionnés ; les copies deviennent la sélection.
+    pub fn duplicate(&mut self, suffix: &str) -> Option<Change> {
+        let ids: Vec<String> = self.selected_nodes();
+        if !self.editing || ids.is_empty() {
+            return None;
+        }
+        let before = self.graph.nodes.len();
+        let change = self.edit(|nodes| {
+            let copy = |nodes: Vec<EditNode>, id: &String| edit::duplicate_node(&nodes, id, suffix);
+            ids.iter().fold(nodes, copy)
+        });
+        let copies = self.graph.nodes.iter().skip(before);
+        self.select(copies.map(|n| n.id.clone()).collect());
+        Some(change)
+    }
+
+    /// Nœuds sélectionnés, sans l'objectif ni la fusion.
+    pub fn selected_nodes(&self) -> Vec<String> {
+        let ids = self.selected.iter().filter(|id| !is_end(id));
+        ids.cloned().collect()
+    }
+
+    /// Supprime ces nœuds et leurs liens. Un seul déjà démarré, et rien n'est supprimé.
+    pub fn remove(&mut self, ids: &[String]) -> Result<Option<Change>, Refusal> {
+        if !self.editing || ids.is_empty() {
+            return Ok(None);
+        }
+        self.editable(ids)?;
+        let remove = |nodes: Vec<EditNode>, id: &String| edit::remove_node(&nodes, id);
+        Ok(Some(self.edit(|nodes| ids.iter().fold(nodes, remove))))
+    }
+
+    /// Le premier de ces nœuds à ne plus pouvoir changer est refusé.
+    pub fn editable(&self, ids: &[String]) -> Result<(), Refusal> {
+        match ids.iter().find(|id| !self.node_editable(id)) {
+            Some(id) => Err(Refusal::Locked(id.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Fait dépendre `to` de `from`.
+    fn link(&mut self, from: &str, to: &str) -> Result<Change, Refusal> {
+        self.editable(&[to.to_string()])?;
+        if let Some(reason) = edit::link_refusal(&edit::editable(&self.graph.nodes), from, to) {
+            return Err(Refusal::Link {
+                reason,
+                from: from.into(),
+                to: to.into(),
+            });
+        }
+        Ok(self.edit(|nodes| edit::add_link(&nodes, from, to)))
+    }
+
+    /// Retire le lien sélectionné.
+    pub fn unlink(&mut self) -> Result<Option<Change>, Refusal> {
+        let Some((from, to)) = self.selected_link.clone().filter(|_| self.editing) else {
+            return Ok(None);
+        };
+        self.editable(std::slice::from_ref(&to))?;
+        Ok(Some(
+            self.edit(|nodes| edit::remove_link(&nodes, &from, &to)),
+        ))
+    }
+
+    /// Toutes les cartes reviennent à la disposition automatique.
+    pub fn reset_layout(&mut self) -> Option<Change> {
+        if self.read_only {
+            return None;
+        }
+        self.ends.clear();
+        let positions = edit::reset_layout(&mut self.graph.nodes);
+        self.relayout();
+        self.fit();
+        Some(Change::Positions(positions))
+    }
+
+    /// Change les réglages ; vrai s'ils ont changé.
+    pub fn configure(
+        &mut self,
+        change: impl FnOnce(&mut ideuh_core::orchestrator::GraphConfig),
+    ) -> bool {
+        let before = self.graph.config.clone();
+        change(&mut self.graph.config);
+        before != self.graph.config
+    }
+
+    /// Change le titre et l'objectif ; vrai s'ils ont changé. Un titre vide est ignoré.
+    pub fn rename(&mut self, title: &str, objective: &str) -> bool {
+        let title = match title.trim() {
+            "" => self.graph.title.clone(),
+            title => title.to_string(),
+        };
+        let objective = objective.trim();
+        if title == self.graph.title && objective == self.graph.objective {
+            return false;
+        }
+        self.graph.title = title;
+        self.graph.objective = objective.into();
+        true
+    }
+}
