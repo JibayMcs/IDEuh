@@ -72,12 +72,15 @@ describe("édition permise", () => {
     expect(orch.canEdit("paused")).toBe(true);
     expect(orch.canEdit("running")).toBe(true);
     expect(orch.canEdit("done")).toBe(false);
-    expect(orch.nodeEditable("draft", "merged")).toBe(true);
-    expect(orch.nodeEditable("paused", "ready")).toBe(true);
-    expect(orch.nodeEditable("paused", "blocked")).toBe(false);
-    expect(orch.nodeEditable("running", "pending")).toBe(true);
-    expect(orch.nodeEditable("running", "running")).toBe(false);
-    expect(orch.nodeEditable("done", "pending")).toBe(false);
+    expect(orch.nodeEditable("draft", node("a", { state: "merged" }))).toBe(true);
+    expect(orch.nodeEditable("paused", node("a", { state: "ready" }))).toBe(true);
+    expect(orch.nodeEditable("paused", node("a", { state: "blocked" }))).toBe(false);
+    expect(orch.nodeEditable("running", node("a", { state: "pending" }))).toBe(true);
+    expect(orch.nodeEditable("running", node("a", { state: "running" }))).toBe(false);
+    expect(orch.nodeEditable("done", node("a", { state: "pending" }))).toBe(false);
+    // Prêt, mais l'ordonnanceur l'a déjà lancé : le cœur refuserait la modification.
+    expect(orch.nodeEditable("running", node("a", { state: "ready", launched: true }))).toBe(false);
+    expect(orch.nodeEditable("paused", node("a", { state: "ready", launched: true }))).toBe(false);
   });
 });
 

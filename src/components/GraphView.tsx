@@ -188,7 +188,7 @@ export default function GraphView(props: { id: number }) {
   /** Nœud modifiable en édition : formulaire sur le côté, sinon panneau accroché au nœud. */
   const formNode = () => {
     const n = node();
-    return n && editing() && nodeEditable(g().status, n.state) ? n : undefined;
+    return n && editing() && nodeEditable(g().status, n) ? n : undefined;
   };
   const panelNode = () => (formNode() || isDetached(props.id) || docked() ? undefined : node());
   const expanded = () => sectionOpen("panel:expanded", false);
@@ -255,7 +255,7 @@ export default function GraphView(props: { id: number }) {
   /** Le nœud peut-il encore changer ? Sinon, le dire. */
   const changeable = (id: string) => {
     const n = g().nodes.find((x) => x.id === id);
-    if (n && nodeEditable(g().status, n.state)) return true;
+    if (n && nodeEditable(g().status, n)) return true;
     notify(t("orchestrator.form.lockedNode", { id }));
     return false;
   };
@@ -307,7 +307,7 @@ export default function GraphView(props: { id: number }) {
     if (ids.length === 1) return deleteNode(ids[0]);
     const editableIds = ids.filter((id) => {
       const n = g().nodes.find((x) => x.id === id);
-      return n && nodeEditable(g().status, n.state);
+      return n && nodeEditable(g().status, n);
     });
     if (!editableIds.length) return notify(t("orchestrator.form.lockedNode", { id: ids[0] }));
     const ok = await ask(t("orchestrator.form.deleteManyConfirm", { count: editableIds.length }), {

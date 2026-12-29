@@ -378,6 +378,8 @@ export interface GraphNode extends PlannedTask {
   instruction: string | null;
   /** Le graphe se met en pause à la fin de ce nœud. */
   pauseAfter?: boolean;
+  /** L'ordonnanceur l'a lancé : démarré, même si `state` est encore « ready ». */
+  launched?: boolean;
   /** Dernier changement d'état (secondes Unix). */
   since?: number | null;
 }

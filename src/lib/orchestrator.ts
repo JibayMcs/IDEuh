@@ -364,9 +364,10 @@ export const [editingGraph, setEditingGraph] = createSignal<number | null>(null)
 
 /** Un graphe se modifie en brouillon, ou en cours et en pause pour ses nœuds pas encore démarrés. */
 export const canEdit = (status: Graph["status"]) => status === "draft" || status === "running" || status === "paused";
-/** États d'un nœud encore modifiable. */
-export const nodeEditable = (graphStatus: Graph["status"], nodeState: NodeState) =>
-  graphStatus === "draft" || (canEdit(graphStatus) && (nodeState === "pending" || nodeState === "ready"));
+/** Nœud encore modifiable : pas démarré, ni lancé par l'ordonnanceur (même règle que le cœur). */
+export const nodeEditable = (graphStatus: Graph["status"], node: Pick<GraphNode, "state" | "launched">) =>
+  graphStatus === "draft" ||
+  (canEdit(graphStatus) && (node.state === "pending" || node.state === "ready") && !node.launched);
 
 /** Un point de pause se pose sur un nœud qui a encore une fin devant lui. */
 export const canPauseAfter = (graphStatus: Graph["status"], nodeState: NodeState) =>
@@ -407,6 +408,7 @@ const runFields = (old?: GraphNode) => ({
   instruction: old?.instruction ?? null,
   output: old?.output ?? null,
   pauseAfter: old?.pauseAfter ?? false,
+  launched: old?.launched ?? false,
   since: old?.since ?? null,
 });
 
@@ -425,7 +427,7 @@ function withLocalEdits(id: number, planned: Planned): Planned {
     const [read] = plainEdits([server]);
     const before = base.get(server.id);
     const now = mine.get(server.id);
-    if (before && !now && nodeEditable(planned.graph.status, server.state)) {
+    if (before && !now && nodeEditable(planned.graph.status, server)) {
       // Supprimé ici, pas encore enregistré.
       fresh.push(before);
     } else if (now && (!before || contentOf(now) !== contentOf(before))) {

@@ -1260,7 +1260,7 @@ impl Detail {
 /// Graphe lisible par Claude : champs vides omis, selon `detail` (résumé par défaut).
 fn view(root: &Path, id: i64, detail: &Detail) -> Result<Value> {
     crate::scheduler::recover(root)?;
-    let graph = load_graph(&open_db(root)?, id)?;
+    let graph = store::load_live(root, id)?;
     if let Some(missing) = detail.nodes.iter().find(|n| !graph.nodes.iter().any(|g| g.id == **n)) {
         return Err(Error::msg(format!("nœud inconnu : {missing}")));
     }
@@ -1517,6 +1517,7 @@ fn new_graph(root: &Path, a: &Value) -> Result<i64> {
 /// Ajouts, modifications partielles et suppressions de nœuds, enregistrés comme depuis
 /// l'éditeur (mêmes règles : seuls les nœuds pas encore démarrés changent).
 fn update_nodes(root: &Path, id: i64, upsert: &[Value], remove: &[String]) -> Result<Vec<String>> {
+    let _lease = crate::lease::ensure(root)?;
     // Lecture et enregistrement d'un seul tenant : rien ne démarre ni ne change entre les deux.
     crate::scheduler::with_plan(root, id, || update_nodes_held(root, id, upsert, remove))
 }

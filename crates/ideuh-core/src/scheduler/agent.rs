@@ -915,6 +915,7 @@ mod tests {
             review: None,
             instruction: None,
             pause_after: false,
+            launched: false,
             since: None,
         }
     }

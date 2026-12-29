@@ -96,11 +96,23 @@ pub(super) fn reached(db: &Connection, id: i64) -> Result<Vec<String>> {
     .map_err(sql)
 }
 
-/// Met le graphe en pause si un nœud marqué s'est terminé ; ses marques atteintes sont retirées.
-pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Result<bool> {
+/// Point de pause atteint et enregistré, à annoncer hors du plan ([`announce`]).
+pub(super) struct Reached {
+    /// Titre du graphe.
+    title: String,
+    /// Nœuds dont la marque a été retirée.
+    nodes: Vec<String>,
+    /// Message enregistré sur le graphe.
+    message: String,
+}
+
+/// Met le graphe en pause si un nœud marqué s'est terminé. Plan tenu par l'appelant : seule la
+/// décision est prise ici, la pause et le retrait des marques atteintes dans une même transaction
+/// (déclenchée une fois, même après un plantage). Le reste est fait par [`announce`].
+pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Result<Option<Reached>> {
     let nodes = reached(db, ctx.graph)?;
     if nodes.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let titles: Vec<String> = graph
         .nodes
@@ -113,18 +125,54 @@ pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Res
          reprendront là où ils en étaient.",
         titles.join(", ")
     );
-    let message = with_integration_note(&ctx.root, ctx.graph, &message);
-    ctx.pause_run(message.clone())?;
+    let tx = db.unchecked_transaction().map_err(sql)?;
+    // Annulé depuis la lecture (l'annulation ne prend pas le plan) : il le reste.
+    let live = tx
+        .execute(
+            "UPDATE graphs SET status = 'paused' WHERE id = ?1 AND status IN ('running', 'paused')",
+            [ctx.graph],
+        )
+        .map_err(sql)?;
+    if live == 0 {
+        return Ok(None);
+    }
+    set_status(&tx, ctx.graph, GraphStatus::Paused, Some(&message))?;
     for node in &nodes {
-        write(db, ctx.graph, node, 0)?;
+        write(&tx, ctx.graph, node, 0)?;
+    }
+    tx.commit().map_err(sql)?;
+    // Encore sous le plan : une reprise, qui le prend, attend alors la fin de cette pause.
+    ctx.halt();
+    Ok(Some(Reached {
+        title: graph.title.clone(),
+        nodes,
+        message,
+    }))
+}
+
+/// Suites d'une pause déjà enregistrée, hors du plan : note d'intégration (qui attend le
+/// registre des vérifications), arrêt des nœuds lancés, interface et alerte. Rien ici ne peut défaire la pause.
+pub(super) fn announce(ctx: &Ctx, reached: Reached) {
+    let Reached { title, nodes, message } = reached;
+    let noted = with_integration_note(&ctx.root, ctx.graph, &message);
+    if noted != message {
+        // Seulement si la pause est toujours celle-ci : une reprise a pu passer.
+        let updated = ctx.db().and_then(|db| {
+            db.execute(
+                "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'paused' AND message = ?3",
+                params![noted, ctx.graph, message],
+            )
+            .map_err(sql)
+        });
+        if let Err(e) = updated {
+            eprintln!("[ideuh] graphe {} : message de pause : {e}", ctx.graph);
+        }
+    }
+    ctx.stop_paused(noted.clone());
+    for node in &nodes {
         emit(&ctx.core, &ctx.root, ctx.graph, node, false);
     }
-    ctx.alert(
-        AlertKind::Action,
-        &format!("IDEuh : graphe en pause ({})", graph.title),
-        &message,
-    );
-    Ok(true)
+    ctx.alert(AlertKind::Action, &format!("IDEuh : graphe en pause ({title})"), &noted);
 }
 
 /// Marques des nœuds terminés pendant que le graphe était déjà arrêté : plus d'objet, la

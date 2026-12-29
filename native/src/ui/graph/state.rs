@@ -416,9 +416,9 @@ impl Board {
         !self.read_only && !running && edit::can_edit(self.graph.status)
     }
 
-    /// Ce nœud peut encore changer.
+    /// Ce nœud peut encore changer : ni démarré, ni lancé par l'ordonnanceur (règle du cœur).
     pub fn node_editable(&self, id: &str) -> bool {
-        let editable = |n: &GraphNode| edit::node_editable(self.graph.status, n.state);
+        let editable = |n: &GraphNode| edit::node_editable(self.graph.status, n.state, n.launched);
         self.can_edit() && self.node(id).is_some_and(editable)
     }
 

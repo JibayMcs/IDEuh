@@ -286,6 +286,27 @@ fn a_started_graph_is_protected() {
     assert_eq!(board.reset_layout(), None);
 }
 
+/// Prêt, mais son fil est déjà lancé : le cœur refuserait la modification, elle n'est pas proposée.
+#[test]
+fn a_launched_node_is_not_edited() {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    planned.graph.status = GraphStatus::Paused;
+    planned.graph.nodes[0].state = NodeState::Ready;
+    planned.graph.nodes[3].state = NodeState::Ready;
+    planned.graph.nodes[3].launched = true;
+    let mut board = Board::new(planned);
+    board.set_editing(true);
+    assert!(board.node_editable("a") && !board.node_editable("d"));
+    assert_eq!(
+        board.remove(&["d".into()]),
+        Err(Refusal::Locked("d".into()))
+    );
+    // Une modification affichée aussitôt ne fait pas oublier qu'il est lancé.
+    assert!(board.remove(&["a".into()]).unwrap().is_some());
+    assert!(!board.node_editable("d"));
+}
+
 /// L'éditeur natif enregistre aussitôt : il se referme tant que le graphe tourne.
 #[test]
 fn a_running_graph_is_not_edited_here() {

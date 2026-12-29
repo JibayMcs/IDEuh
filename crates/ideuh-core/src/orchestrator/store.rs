@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
+use crate::graph_model::edit::node_editable;
 use crate::guard;
 use crate::scheduler::with_plan;
 use crate::tasks::{open_db, sql};
@@ -187,6 +188,7 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
                     review,
                     instruction,
                     pause_after,
+                    launched: false,
                 })
             },
         )
@@ -226,6 +228,20 @@ pub(crate) fn load_graph(db: &Connection, id: i64) -> Result<Graph> {
         dismissed: serde_json::from_str(&dismissed).unwrap_or_default(),
         landings,
     })
+}
+
+/// Graphe avec ses nœuds lancés ([`GraphNode::launched`]), pour l'interface et le MCP.
+pub(crate) fn load_live(root: &Path, id: i64) -> Result<Graph> {
+    Ok(with_launched(root, load_graph(&open_db(root)?, id)?))
+}
+
+/// Marque les nœuds dont l'ordonnanceur a lancé le fil : la base ne le sait pas.
+fn with_launched(root: &Path, mut graph: Graph) -> Graph {
+    let active = crate::scheduler::active_nodes(root, graph.id);
+    for n in &mut graph.nodes {
+        n.launched = active.contains(&n.id);
+    }
+    graph
 }
 
 pub(super) fn save_nodes(db: &Connection, id: i64, plan: &Plan) -> Result<()> {
@@ -286,7 +302,7 @@ pub async fn graph_get(core: &Core, root: &str, id: i64) -> Result<Planned> {
     let root = guard::check(core, root)?;
     blocking(move || {
         crate::scheduler::recover(&root)?;
-        let graph = load_graph(&open_db(&root)?, id)?;
+        let graph = load_live(&root, id)?;
         let errors = if graph.status.may_be_invalid() {
             validate(&plan_of(&graph), &root, &crate::repos::ids(&root))
         } else {
@@ -379,6 +395,7 @@ pub struct NodeEdit {
 /// Graphe en cours : une modification qui créerait un problème (cycle, dépendance inconnue…) est
 /// refusée en entier, et l'ordonnanceur prend les nœuds ajoutés à son passage suivant.
 pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
+    let _lease = crate::lease::ensure(root)?;
     with_plan(root, id, || save_held(root, id, edits))
 }
 
@@ -386,6 +403,7 @@ pub fn save_graph(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
 /// Ce qui a bougé entre-temps est gardé : relais ou correction ajoutés par l'ordonnanceur,
 /// dépendances rebranchées, nœuds ajoutés par Claude.
 pub fn save_changes(root: &Path, id: i64, base: &[NodeEdit], edits: &[NodeEdit]) -> Result<Planned> {
+    let _lease = crate::lease::ensure(root)?;
     with_plan(root, id, || {
         let graph = load_graph(&open_db(root)?, id)?;
         let (merged, mut lost) = merge_edits(&graph.nodes, base, edits)?;
@@ -480,9 +498,8 @@ fn merge_node(current: &NodeEdit, base: &NodeEdit, edit: &NodeEdit) -> Result<No
     Ok(node)
 }
 
-/// [`save_graph`], plan tenu par l'appelant ([`with_plan`]).
+/// [`save_graph`], bail puis plan tenus par l'appelant ([`with_plan`]).
 pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
-    let _lease = crate::lease::ensure(root)?;
     let mut db = open_db(root)?;
     let graph = load_graph(&db, id)?;
     if !graph.status.is_editable() {
@@ -490,11 +507,10 @@ pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Plan
             "seul un graphe en brouillon, en cours ou en pause se modifie : celui-ci est terminé",
         ));
     }
-    let draft = graph.status == GraphStatus::Draft;
     // Fils déjà lancés : démarrés, même quand leur état en base est encore « prêt ».
     let active = crate::scheduler::active_nodes(root, id);
     let current: HashMap<&str, &GraphNode> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let locked = |n: &GraphNode| !draft && (!n.state.is_editable() || active.contains(&n.id));
+    let locked = |n: &GraphNode| !node_editable(graph.status, n.state, active.contains(&n.id));
     let kept: HashSet<&str> = edits.iter().map(|e| e.task.id.as_str()).collect();
     if let Some(n) = graph.nodes.iter().find(|n| locked(n) && !kept.contains(n.id.as_str())) {
         return Err(Error::msg(format!(
@@ -661,7 +677,7 @@ pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Plan
     }
     tx.commit().map_err(sql)?;
     Ok(Planned {
-        graph: saved,
+        graph: with_launched(root, saved),
         errors,
         warnings,
     })
