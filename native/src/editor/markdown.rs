@@ -233,8 +233,8 @@ impl EditorView {
             .update(cx, |preview, cx| preview.scroll_to_line(line as f32, cx));
     }
 
-    /// Les trois boutons de l'en-tête.
-    pub(super) fn mode_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// La bascule Source, Côte à côte, Aperçu de l'en-tête d'un fichier Markdown.
+    pub(super) fn mode_switch(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.active_state()?;
         self.path().filter(|path| is_markdown(path))?;
         let current = markdown::mode(cx);
@@ -244,18 +244,20 @@ impl EditorView {
             (Mode::Preview, "markdown-preview", IconName::Eye, "preview"),
         ];
         let buttons = modes.map(|(mode, id, icon, key)| {
-            Button::new(id)
+            let button = Button::new(id)
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(icon)
+                .label(t(&format!("editor.markdown.{key}Label")))
                 .selected(mode == current)
                 .tooltip(t(&format!("editor.markdown.{key}")))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_markdown_mode(mode, cx);
                     this.focus_active(window, cx);
-                }))
+                }));
+            div().debug_selector(move || id.to_string()).child(button)
         });
-        Some(h_flex().flex_none().gap_0p5().px_1().children(buttons))
+        Some(h_flex().flex_none().gap_0p5().children(buttons))
     }
 
     /// Commandes de palette, proposées sur un fichier Markdown seulement.

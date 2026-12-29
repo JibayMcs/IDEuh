@@ -50,6 +50,15 @@
   "markdown": {
     "source": "Source Markdown",
     "split": "Source et aperçu côte à côte (défilement suivi)",
-    "preview": "Aperçu seul"
+    "preview": "Aperçu seul",
+    "sourceLabel": "Source",
+    "splitLabel": "Côte à côte",
+    "previewLabel": "Aperçu"
+  },
+  "header": {
+    "changes": "Changements",
+    "modified": "modifié",
+    "gone": "supprimé du disque",
+    "conflict": "modifié aussi sur le disque"
   }
 }

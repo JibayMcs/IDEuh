@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use gpui::{Context, Entity, SharedString, Subscription, Task, WeakEntity};
 use ideuh_core::core::executor;
-use ideuh_core::git::FileChange;
+use ideuh_core::git::{ChangeKind, FileChange};
 use ideuh_core::local_store;
 use ideuh_core::platform::Slash;
 
@@ -129,12 +129,15 @@ impl ChangesView {
         }
     }
 
-    /// Fichiers affichés, par leur rang parmi les modifications.
+    /// Fichiers affichés, par leur rang parmi les modifications : ceux en conflit d'abord.
     pub(super) fn shown(&self, cx: &Context<Self>) -> Vec<usize> {
         let kept = self.kept(cx);
         let changes = self.git.read(cx).changes().iter().enumerate();
         let shown = changes.filter(|(_, change)| kept.keeps(change));
-        shown.map(|(index, _)| index).collect()
+        let (mut conflicted, others): (Vec<_>, Vec<_>) =
+            shown.partition(|(_, change)| change.kind == ChangeKind::Conflicted);
+        conflicted.extend(others);
+        conflicted.into_iter().map(|(index, _)| index).collect()
     }
 
     /// Diff d'un fichier entre le début d'une conversation et maintenant.

@@ -5,6 +5,8 @@
 use ideuh_core::platform::memory_max_valid;
 use ideuh_core::settings::Settings;
 
+use crate::ui::icons::IconName;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     General,
@@ -36,6 +38,24 @@ impl Section {
         Section::Keys,
         Section::Languages,
     ];
+
+    /// Icône de la section dans la navigation.
+    pub fn icon(self) -> IconName {
+        match self {
+            Section::General => IconName::Settings,
+            Section::Appearance => IconName::Eye,
+            Section::Editor => IconName::CodeXml,
+            Section::Terminal => IconName::SquareTerminal,
+            Section::Assistants => IconName::Bot,
+            Section::Claude => IconName::Sparkles,
+            Section::ClaudePlugin => IconName::Puzzle,
+            Section::Git => IconName::GitBranch,
+            Section::Tasks => IconName::ListChecks,
+            Section::Files => IconName::Files,
+            Section::Keys => IconName::Zap,
+            Section::Languages => IconName::Braces,
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {

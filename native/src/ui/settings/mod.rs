@@ -14,13 +14,13 @@ mod text;
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::{self, AssistantInfo};
 use ideuh_core::core::{CoreEvent, executor};
 use ideuh_core::settings::{Settings, settings_path};
@@ -36,6 +36,12 @@ use keys::Capture;
 use ladder::Ladders;
 use languages::Languages;
 use text::TextField;
+
+/// Largeur de la colonne de lecture.
+const COLUMN: Pixels = px(720.);
+
+/// Taille du texte à partir de laquelle chaque contrôle passe sous son texte.
+const LARGE_TEXT: Pixels = px(17.);
 
 pub struct SettingsView {
     state: Entity<AppState>,
@@ -288,6 +294,8 @@ impl SettingsView {
     }
 
     fn row(&self, f: &'static Field, cx: &mut Context<Self>) -> AnyElement {
+        // Un texte sur plusieurs lignes prend toute la colonne.
+        let below = matches!(f.kind, Kind::Area { .. });
         let control = match f.kind {
             Kind::Toggle(get, set) => Switch::new(f.id)
                 .checked(get(&self.settings))
@@ -316,12 +324,16 @@ impl SettingsView {
             }
             Kind::Number { .. } | Kind::Text { .. } => {
                 let width = if matches!(f.kind, Kind::Number { .. }) {
-                    px(110.)
+                    rems(8.5)
                 } else {
-                    px(280.)
+                    rems(22.)
                 };
                 let input = self.inputs.get(f.id).map(TextField::element);
-                div().w(width).children(input).into_any_element()
+                div()
+                    .w(width)
+                    .max_w_full()
+                    .children(input)
+                    .into_any_element()
             }
             Kind::Area { get, reset, .. } => {
                 let input = self.inputs.get(f.id);
@@ -336,17 +348,17 @@ impl SettingsView {
                         .on_click(cx.listener(|this, _, window, cx| this.reset(f.id, window, cx)))
                 });
                 v_flex()
-                    .w(px(420.))
+                    .w_full()
                     .gap_1()
                     .children(input.map(TextField::element))
                     .child(h_flex().justify_end().children(reset))
                     .into_any_element()
             }
         };
-        self.labelled(t(f.label), f.hint.map(t), control, cx)
+        self.entry(t(f.label), f.hint.map(t), control, below, cx)
     }
 
-    /// Une ligne : un titre et son explication à gauche, un contrôle à droite.
+    /// Un réglage : son titre et son explication, et le contrôle à côté.
     fn labelled(
         &self,
         label: SharedString,
@@ -354,31 +366,44 @@ impl SettingsView {
         control: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.entry(label, hint, control, false, cx)
+    }
+
+    /// Le contrôle passe sous le texte avec `below`, à grande police, ou faute de place.
+    fn entry(
+        &self,
+        label: SharedString,
+        hint: Option<SharedString>,
+        control: impl IntoElement,
+        below: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
-        div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_4()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
+        let below = below || theme.font_size >= LARGE_TEXT;
+        let text = v_flex()
+            .min_w_0()
+            .child(div().font_weight(FontWeight::MEDIUM).child(label))
+            .children(hint.map(|hint| {
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(label)
-                    .children(hint.map(|hint| {
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(hint)
-                    })),
-            )
-            .child(div().flex_none().max_w(px(420.)).child(control))
-            .into_any_element()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(hint)
+            }));
+        let row = div().flex().py_3().border_b_1().border_color(theme.border);
+        if below {
+            row.flex_col()
+                .gap_2()
+                .child(text)
+                .child(div().w_full().child(control))
+        } else {
+            // La largeur minimale du texte fait passer un contrôle trop large à la ligne.
+            row.flex_wrap()
+                .items_center()
+                .gap_4()
+                .child(text.flex_1().min_w(rems(16.)))
+                .child(div().flex_none().max_w_full().child(control))
+        }
+        .into_any_element()
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -386,11 +411,18 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
+            .px_4()
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().flex_1().child(t("prefs.title")))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t("prefs.title")),
+            )
             .child(
                 Button::new("ouvrir-settings-toml")
                     .ghost()
@@ -440,8 +472,17 @@ impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nav = Section::ALL.map(|section| {
             let button = Button::new(section.title())
-                .small()
-                .label(t(section.title()))
+                .w_full()
+                .flex_none()
+                .accessibility_label(t(section.title()))
+                // Le contenu d'un bouton est centré : une ligne pleine largeur l'aligne à gauche.
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Icon::new(section.icon()).small())
+                        .child(t(section.title())),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| this.go_to(section, window, cx)));
             if section == self.section {
                 button.primary()
@@ -491,14 +532,17 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .justify_center()
+                    .gap_4()
+                    .px_4()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
+                            .id("sections-des-reglages")
+                            .flex_none()
+                            .w(rems(15.))
                             .gap_1()
-                            .p_2()
-                            .w(px(180.))
-                            .bg(cx.theme().muted)
+                            .py_4()
+                            .overflow_y_scroll()
                             .children(nav),
                     )
                     .child(
@@ -507,8 +551,17 @@ impl Render for SettingsView {
                             .id(self.section.title())
                             .flex_1()
                             .min_w_0()
+                            .max_w(COLUMN)
                             .overflow_y_scroll()
-                            .px_4()
+                            .px_2()
+                            .py_4()
+                            .child(
+                                div()
+                                    .pb_2()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(self.section.title())),
+                            )
                             .children(rows),
                     ),
             )

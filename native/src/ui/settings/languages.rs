@@ -278,7 +278,7 @@ impl SettingsView {
             .paths
             .get(id)
             .filter(|_| language.use_system)
-            .map(|field| div().w(px(420.)).child(field.element()));
+            .map(|field| div().w_full().max_w(px(420.)).child(field.element()));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let title = |key: &str| div().pt_1().text_color(muted).child(t(key));
@@ -365,6 +365,7 @@ fn component_row(
         (false, None) => Some(t("prefs.languages.viaNpm")),
     };
     h_flex()
+        .flex_wrap()
         .gap_2()
         .child(Icon::new(icon).xsmall().text_color(color))
         .child(component.name)

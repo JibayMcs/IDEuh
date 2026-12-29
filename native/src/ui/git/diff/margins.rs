@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Hsla, Subscription, Task, Window};
-use gpui_component::{ActiveTheme, Colorize, Theme};
+use gpui_component::{Colorize, Theme};
 use ideuh_core::core::{Core, executor};
 use ideuh_core::fs::FileContent;
 use ideuh_core::git::{ChangeKind, git_file_at};
@@ -18,7 +18,7 @@ use ideuh_core::git_model::file_diff::{hunks, unix_lines};
 use ideuh_core::platform::Slash;
 
 use crate::editor::{EditorEvent, EditorView, Layer, LineMark, Notice};
-use crate::theme::palette;
+use crate::theme::{color, palette, roles};
 use crate::ui::git::{GitProject, conflicts};
 use crate::ui::i18n::t;
 
@@ -236,9 +236,9 @@ impl Margins {
                 let marks = marks.collect();
                 let regions = blocks.iter().flat_map(|block| block.regions());
                 let conflicts = regions.flat_map(|region| {
-                    let color = region_color(region.kind, cx);
+                    let background = region_color(region.kind, cx);
                     let lines = region.lines.start as u32..region.lines.end as u32;
-                    lines.map(move |line| LineMark::new(line).background(color))
+                    lines.map(move |line| LineMark::new(line).background(background))
                 });
                 let conflicts = conflicts.collect();
                 this.editor.update(cx, |editor, cx| {
@@ -250,16 +250,17 @@ impl Margins {
     }
 }
 
-/// Fond d'une partie d'un bloc de conflit : le nôtre en vert, le leur en bleu.
+/// Fond d'une partie d'un bloc de conflit : le nôtre en vert, le leur en violet, les marqueurs dans
+/// la couleur de la sélection.
 pub(in crate::ui::git) fn region_color(kind: RegionKind, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match kind {
-        RegionKind::OursMarker => theme.success.opacity(0.3),
-        RegionKind::Ours => theme.success.opacity(0.14),
-        RegionKind::Theirs => theme.info.opacity(0.14),
-        RegionKind::TheirsMarker => theme.info.opacity(0.3),
-        RegionKind::BaseMarker | RegionKind::Base | RegionKind::Separator => {
-            theme.muted_foreground.opacity(0.15)
-        }
-    }
+    let roles = roles(cx);
+    color(match kind {
+        RegionKind::Ours => roles.success_bg,
+        RegionKind::Theirs => roles.check_bg,
+        RegionKind::Base => roles.hover,
+        RegionKind::OursMarker
+        | RegionKind::BaseMarker
+        | RegionKind::Separator
+        | RegionKind::TheirsMarker => roles.selection,
+    })
 }

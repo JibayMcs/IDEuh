@@ -120,6 +120,8 @@ pub struct DiffPage {
     /// Numéro de la dernière lecture : une plus ancienne est ignorée.
     ticket: u64,
     content: Option<Content>,
+    /// Contenu pas encore dessiné : ses colonnes prennent la largeur mesurée à l'image précédente.
+    fresh: bool,
     diff: Entity<DiffState>,
     commits: Vec<CommitInfo>,
     _subscriptions: Vec<Subscription>,
@@ -141,6 +143,12 @@ impl DiffPage {
             cx.observe(&git, |this, _, cx| this.git_changed(cx)),
             cx.observe(&diff, |_, _, cx| cx.notify()),
         ];
+        subscriptions.push(cx.on_release(|this, cx| {
+            if this.source.is_working() {
+                let path = this.source.path.clone();
+                this.git.update(cx, |git, cx| git.unview(&path, cx));
+            }
+        }));
         // Blocs écartés.
         let shown = panel.as_ref().and_then(WeakEntity::upgrade);
         subscriptions.extend(shown.map(|panel| cx.observe(&panel, |_, _, cx| cx.notify())));
@@ -153,6 +161,7 @@ impl DiffPage {
             revision,
             ticket: 0,
             content: None,
+            fresh: false,
             diff,
             commits: Vec::new(),
             _subscriptions: subscriptions,
@@ -223,6 +232,7 @@ impl DiffPage {
             });
         }
         self.content = Some(content);
+        self.fresh = true;
         cx.notify();
     }
 

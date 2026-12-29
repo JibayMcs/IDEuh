@@ -8,9 +8,13 @@
     "measuring": "Measuring",
     "no_recent": "No recent project.",
     "refresh": "Measure again",
-    "sort_date": "Date",
-    "sort_weight": "Size",
-    "warning": "Cleanup unavailable: {reason}"
+    "sort_date": "Last opened",
+    "sort_weight": "Weight",
+    "warning": "Cleanup unavailable: {reason}",
+    "sort": "Sort projects",
+    "summary": "{count} project(s) · {size}",
+    "summary_recoverable": "{size} recoverable",
+    "note": "All bars share the same scale. Cleanup lists what will be deleted before asking for confirmation."
   },
   "conversations": {
     "activity": {
@@ -62,11 +66,32 @@
       "none": "No conflicted file.",
       "notOpen": "This file is not open in the editor.",
       "position": "Conflict {index} of {count}",
-      "previous": "Previous conflict"
+      "previous": "Previous conflict",
+      "count_one": "{count} conflict",
+      "count_other": "{count} conflicts",
+      "toConfirm": "Result to confirm",
+      "settled": "File resolved",
+      "markResolved": "Mark resolved",
+      "ours": "Current · HEAD",
+      "result": "Result",
+      "editable": "editable",
+      "theirs": "Incoming",
+      "theirsOf": "Incoming · {name}",
+      "hint": {
+        "choose": "Choose a version, or edit the result in the middle.",
+        "confirm": "Check the result before marking the file resolved.",
+        "continue": "No conflicted file left: \"Continue\" is available.",
+        "others": "Other files are still in conflict."
+      }
     },
     "changes": {
       "hidden_one": "{count} checked file hidden by the filter: the commit will include it too.",
-      "hidden_other": "{count} checked files hidden by the filter: the commit will include them too."
+      "hidden_other": "{count} checked files hidden by the filter: the commit will include them too.",
+      "title": "Changes",
+      "conflict": "Conflict",
+      "staged": "staged",
+      "create": "Create commit",
+      "amend": "Amend last commit"
     },
     "diff": {
       "conversation": "Before the conversation",
@@ -102,6 +127,43 @@
       "text": "These files have unsaved changes in the editor, which Git cannot see. Their text will not follow the changes made on disk:",
       "ok": "Continue anyway",
       "abort": "These conflicted files have unsaved changes in the editor; they will no longer match the restored file:"
+    },
+    "operation": {
+      "title": {
+        "merge": "Merge in progress",
+        "rebase": "Rebase in progress",
+        "cherry-pick": "Cherry-pick in progress",
+        "revert": "Revert in progress"
+      },
+      "label": "Git operation",
+      "resolveIn": "Resolve the conflict in {name} before continuing.",
+      "resolveFiles_one": "Resolve the conflicts in {count} file before continuing.",
+      "resolveFiles_other": "Resolve the conflicts in {count} files before continuing.",
+      "ready": "No conflicted file left: you can continue {op}.",
+      "resolve_one": "Resolve conflict",
+      "resolve_other": "Resolve conflicts",
+      "resolveFile": "Resolve {name}",
+      "abort": "Abort {op}",
+      "commitLocked": "Commit unavailable during {op}.",
+      "why": "Why is this blocked?",
+      "blockedBy": "A conflict in {name} prevents finishing {op}.",
+      "blockedByFiles_one": "{count} conflicted file prevents finishing {op}.",
+      "blockedByFiles_other": "{count} conflicted files prevent finishing {op}.",
+      "toFinish": "No conflicted file left. Finish {op} before creating a commit.",
+      "reason": "A commit created now would record an incomplete state: \"Continue\" is what concludes the operation.",
+      "messageKept": "The commit message is kept.",
+      "none": "No Git operation in progress",
+      "noneText": "Nothing prevents creating a commit from Changes any more."
+    },
+    "history": {
+      "allBranches": "All branches",
+      "local": "Local branches",
+      "remote": "Remote",
+      "tags": "Tags",
+      "tagsRead": "Tags of the commits read so far",
+      "openDiff": "Open the diff in a tab",
+      "files_one": "{count} file",
+      "files_other": "{count} files"
     }
   },
   "graph": {

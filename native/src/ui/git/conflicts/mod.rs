@@ -6,6 +6,7 @@
 //! Le découpage et la résolution des blocs sont ceux du cœur (`git_model::conflicts`), le texte est
 //! celui de l'éditeur : annulable, et enregistré avant d'être marqué résolu.
 
+mod blocked;
 mod ops;
 mod render;
 #[cfg(all(test, unix))]
@@ -16,7 +17,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, Window,
+};
 use gpui_component::WindowExt;
 use gpui_component::input::{EditorState, RopeExt};
 use gpui_component::notification::Notification;
@@ -27,9 +30,10 @@ use ideuh_core::git_model::conflicts::{
 };
 use ideuh_core::git_model::file_diff::unix_lines;
 
+pub use self::blocked::explain;
 use self::ops::ask_side;
 pub use self::ops::{Side, ask_abort};
-pub(in crate::ui::git) use self::ops::{announce, banner};
+pub(in crate::ui::git) use self::ops::{announce, banner, commit_locked};
 use super::GitProject;
 use crate::editor::{EditorEvent, EditorView, Layer, LineMark, SideText};
 use crate::ui::git::diff::margins::region_color;
@@ -84,6 +88,8 @@ struct Shown {
     sides: Option<ConflictSides>,
     ours: SideText,
     theirs: SideText,
+    /// Nom de la version entrante, lu sur un marqueur.
+    incoming: Option<SharedString>,
     /// Conflits qui restent dans le texte de l'éditeur.
     blocks: Vec<ConflictBlock>,
     /// Conflit montré, parmi `blocks`.
@@ -103,7 +109,7 @@ pub struct ConflictsPage {
     conflicted: HashMap<String, Vec<PathBuf>>,
     revision: u64,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl ConflictsPage {
@@ -119,6 +125,11 @@ impl ConflictsPage {
                 this.git_changed(window, cx);
             }),
             cx.subscribe_in(&editor, window, Self::editor_event),
+            cx.on_release(|this, cx| {
+                if let Some(shown) = &this.shown {
+                    this.git.update(cx, |git, cx| git.unview(&shown.path, cx));
+                }
+            }),
         ];
         let revision = git.read(cx).revision();
         let mut this = Self {
@@ -170,6 +181,15 @@ impl ConflictsPage {
 
     pub fn select(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        let left = self.shown.as_ref().filter(|shown| shown.path != path);
+        let left = left.map(|shown| shown.path.clone());
+        self.git.update(cx, |git, cx| {
+            // Passage au suivant : le précédent n'est plus montré.
+            if let Some(left) = left {
+                git.unview(&left, cx);
+            }
+            git.view(&path, cx);
+        });
         if self.shown.as_ref().is_some_and(|shown| shown.path == path) {
             // Son onglet a pu être fermé entre-temps.
             return self.load(window, cx);
@@ -186,6 +206,7 @@ impl ConflictsPage {
             sides: None,
             ours,
             theirs,
+            incoming: None,
             blocks: Vec::new(),
             current: 0,
             reveal: true,
@@ -313,7 +334,12 @@ impl ConflictsPage {
     fn count(&mut self, cx: &mut Context<Self>) {
         let text = self.result(cx).map(|state| state.read(cx).value());
         if let Some(shown) = &mut self.shown {
-            shown.blocks = text.map_or_else(Vec::new, |text| parse_conflicts(&text));
+            let text = text.unwrap_or_default();
+            shown.blocks = parse_conflicts(&text);
+            // Gardé une fois le dernier marqueur parti.
+            if let Some(name) = incoming(&text, &shown.blocks) {
+                shown.incoming = Some(name.into());
+            }
             shown.current = shown.current.min(shown.blocks.len().saturating_sub(1));
             // Plus rien à montrer : les deux autres versions perdent leurs couleurs.
             shown.reveal |= shown.blocks.is_empty();
@@ -490,6 +516,13 @@ impl ConflictsPage {
             });
         });
     }
+}
+
+/// Nom que Git donne à la version entrante, après le marqueur de fin d'un conflit.
+fn incoming(text: &str, blocks: &[ConflictBlock]) -> Option<String> {
+    let line = text.split('\n').nth(blocks.first()?.end.checked_sub(1)?)?;
+    let name = line.trim_start_matches('>').trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Sélectionne des lignes (à partir de 1, fin exclue), ce qui les montre.
