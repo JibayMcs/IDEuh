@@ -37,6 +37,11 @@ use crate::theme::{self, Palette};
 
 pub use icons::load as load_icon;
 
+/// Icône d'un fichier d'après son nom, à donner à `img`.
+pub fn file_icon(name: &str, dark: bool) -> &'static str {
+    icons::asset_path(name, false, false, dark)
+}
+
 const KEY_CONTEXT: &str = "IdeuhExplorer";
 /// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
 const ROW_HEIGHT: f32 = 24.;

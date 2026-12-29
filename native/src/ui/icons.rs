@@ -13,7 +13,10 @@ pub use gpui_kit_assets::IconName;
 gpui_kit_assets::icon_assets!(
     AppIcons,
     [
+        Archive,
+        ArrowDown,
         ArrowRightLeft,
+        ArrowUp,
         BadgeCheck,
         Ban,
         Bell,
@@ -137,6 +140,9 @@ mod tests {
             IconName::Workflow,
             IconName::ArrowRightLeft,
             IconName::SquareSlash,
+            IconName::Archive,
+            IconName::ArrowDown,
+            IconName::ArrowUp,
             IconName::Bot,
             IconName::CaseSensitive,
             IconName::ChevronDown,

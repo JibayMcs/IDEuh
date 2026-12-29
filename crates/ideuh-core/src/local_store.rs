@@ -96,6 +96,20 @@ pub fn save_commit_draft(core: &Core, root: &str, draft: &CommitDraft) -> Result
     })
 }
 
+/// Dépôt du panneau Git d'un projet (`""` : la racine) ; `None` s'il n'a jamais été choisi.
+pub fn active_repo(core: &Core, root: &str) -> Result<Option<String>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|mut store| store.active_repo.remove(root)))
+}
+
+/// Enregistre le dépôt du panneau Git (`ideuh.activeRepo:<racine>`), sans toucher aux autres clés.
+pub fn save_active_repo(core: &Core, root: &str, repo: &str) -> Result<()> {
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}activeRepo:{root}"), repo.to_string());
+        Ok(())
+    })
+}
+
 /// Nombre de terminaux de la session d'un projet ; `None` si elle n'a jamais été enregistrée.
 pub fn terminals(core: &Core, root: &str) -> Result<Option<u32>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;
@@ -513,6 +527,18 @@ mod tests {
     }
 
     /// Seul le nombre de terminaux change : le reste de la session et les autres clés restent.
+    #[test]
+    fn the_repository_of_the_git_panel_is_kept_by_project() {
+        let base = std::env::temp_dir().join(format!("ideuh-depot-{}", uuid::Uuid::new_v4()));
+        let (core, _) = crate::core::testing::core_in(&base);
+        assert_eq!(active_repo(&core, "/p").unwrap(), None);
+        save_active_repo(&core, "/p", "api").unwrap();
+        save_active_repo(&core, "/q", "").unwrap();
+        let found = ["/p", "/q", "/r"].map(|root| active_repo(&core, root).unwrap());
+        crate::test_util::remove_dir(&base);
+        assert_eq!(found, [Some("api".into()), Some(String::new()), None]);
+    }
+
     #[test]
     fn terminals_are_saved_inside_the_session_of_the_project() {
         let dir = temp_dir();

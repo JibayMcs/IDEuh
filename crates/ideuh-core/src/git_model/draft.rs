@@ -35,6 +35,14 @@ pub struct CommitRequest {
 }
 
 impl Draft {
+    /// Brouillon vide du dépôt `root`.
+    pub fn empty(root: &str) -> Self {
+        Self {
+            root: root.to_string(),
+            ..Self::default()
+        }
+    }
+
     /// Brouillon enregistré du dépôt `root`, vide s'il n'y en a pas.
     pub fn load(core: &Core, root: &str) -> Result<Self> {
         let saved = local_store::commit_draft(core, root)?.unwrap_or_default();
@@ -88,6 +96,17 @@ impl Draft {
     /// Blocs écartés d'un fichier.
     pub fn excluded_hunks(&self, path: &str) -> &[Hunk] {
         self.hunks.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// Oublie les blocs écartés d'un fichier qui n'existent plus dans `current`, ses blocs relus :
+    /// le commit serait refusé, sans moyen de les inclure de nouveau.
+    pub fn retain_hunks(&mut self, path: &str, current: &[Hunk]) {
+        if let Some(hunks) = self.hunks.get_mut(path) {
+            hunks.retain(|hunk| current.contains(hunk));
+            if hunks.is_empty() {
+                self.hunks.remove(path);
+            }
+        }
     }
 
     /// Inclut ou écarte un bloc du prochain commit.
@@ -243,6 +262,17 @@ mod tests {
         // Tous les blocs de nouveau inclus : le fichier part en entier.
         draft.toggle_hunk("c", hunk(5));
         assert_eq!(draft.commit_request(&changes).unwrap().paths, ["b", "vieux", "c"]);
+    }
+
+    #[test]
+    fn excluded_hunks_that_no_longer_exist_are_forgotten() {
+        let mut draft = Draft::empty("/p");
+        draft.toggle_hunk("c", hunk(1));
+        draft.toggle_hunk("c", hunk(5));
+        draft.retain_hunks("c", &[hunk(5), hunk(9)]);
+        assert_eq!(draft.excluded_hunks("c"), [hunk(5)]);
+        draft.retain_hunks("c", &[]);
+        assert!(draft.hunks.is_empty());
     }
 
     #[test]

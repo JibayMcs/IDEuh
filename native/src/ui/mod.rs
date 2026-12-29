@@ -6,6 +6,7 @@ pub mod close;
 pub mod commands;
 pub mod conversations;
 pub mod explorer;
+pub mod git;
 pub mod graph;
 pub mod handoff;
 pub mod home;
