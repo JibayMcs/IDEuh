@@ -343,7 +343,7 @@ impl SettingsView {
 }
 
 /// Nom affiché d'un assistant : traduit pour les intégrés, sinon celui de sa déclaration.
-fn assistant_name(id: &str, name: &str) -> SharedString {
+pub(in crate::ui) fn assistant_name(id: &str, name: &str) -> SharedString {
     match id {
         "claude" => t("orchestrator.executor.claude"),
         "codex" => t("orchestrator.executor.codex"),

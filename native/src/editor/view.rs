@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions, div,
-    px,
+    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    actions, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{Editor, EditorState, InputEvent, Position, Rope};
@@ -34,6 +34,11 @@ struct Document {
     format: Format,
     saved: Rope,
 }
+
+/// Un fichier a été demandé à l'éditeur : ce qui l'affiche le montre, même s'il était déjà ouvert.
+pub struct Requested;
+
+impl EventEmitter<Requested> for EditorView {}
 
 pub struct EditorView {
     state: Entity<EditorState>,
@@ -220,6 +225,7 @@ impl EditorView {
             self.open(&path, window, cx);
         }
         self.state.update(cx, |state, cx| state.focus(window, cx));
+        cx.emit(Requested);
     }
 
     /// Le fichier sur le disque n'est plus celui qui a été lu.

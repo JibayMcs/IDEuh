@@ -5,6 +5,7 @@ pub mod close;
 pub mod commands;
 pub mod conversations;
 pub mod explorer;
+pub mod graph;
 pub mod handoff;
 pub mod home;
 pub mod icons;
@@ -13,6 +14,7 @@ pub mod palette;
 pub mod search;
 pub mod settings;
 pub mod tabs;
+pub mod tasks;
 pub mod terminal;
 pub mod workspace;
 
