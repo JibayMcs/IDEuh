@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::diff::Diff;
 use gpui_component::spinner::Spinner;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use ideuh_core::scheduler::ChatEntry;
 
@@ -32,6 +33,38 @@ fn tail(text: &str, lines: usize) -> String {
 /// `m:ss`.
 fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Heure locale d'une étape, `hh:mm:ss` ; rien si le journal ne la donne pas.
+fn time_of_day(ms: u64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?;
+    (ms > 0).then(|| {
+        at.with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string()
+    })
+}
+
+/// Processus de la gate (PID, scope ou groupe) et état de son nettoyage.
+fn process_title(gate: &LiveGate) -> Option<String> {
+    let pid = gate.pid?.to_string();
+    let place = match &gate.scope {
+        Some(scope) => t_with(
+            "orchestrator.checks.scope",
+            &[("pid", &pid), ("scope", scope)],
+        ),
+        None => t_with("orchestrator.checks.group", &[("pid", &pid)]),
+    };
+    Some(match gate.cleanup_confirmed {
+        None => place.to_string(),
+        Some(true) => format!("{place}\n{}", t("orchestrator.checks.cleaned")),
+        Some(false) => format!("{place}\n{}", t("orchestrator.checks.notCleaned")),
+    })
+}
+
+/// Sortie dépliée d'office quand la gate tourne ou a échoué ; un clic inverse ce choix.
+fn output_open(gate: &LiveGate, running: bool, toggled: bool) -> bool {
+    (running || gate.passed == Some(false)) != toggled
 }
 
 fn block(text: String, cx: &Context<NodePanel>) -> gpui::Div {
@@ -150,7 +183,13 @@ impl NodePanel {
             .into_any_element()
     }
 
-    fn gate(&self, gate: &LiveGate, running: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn gate(
+        &self,
+        key: usize,
+        gate: &LiveGate,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let failed = gate.passed == Some(false);
@@ -162,9 +201,10 @@ impl NodePanel {
                 .text_color(theme.success)
                 .into_any_element()
         } else {
+            // Interrompue (sans résultat) : ni réussie ni en échec.
             Icon::new(IconName::CircleX)
                 .xsmall()
-                .text_color(theme.danger)
+                .text_color(if failed { theme.danger } else { muted })
                 .into_any_element()
         };
         let duration = match gate.ms {
@@ -188,24 +228,39 @@ impl NodePanel {
             .filter(|_| failed)
             .map(|code| t_with("orchestrator.checks.code", &[("code", &code.to_string())]));
         let output = gate.error.clone().unwrap_or_else(|| gate.output.clone());
-        // Sortie montrée tant que la gate tourne, et quand elle a échoué.
-        let output =
-            (!output.is_empty() && (running || failed)).then(|| tail(&output, OUTPUT_LINES));
+        let id = (gate.start, gate.name.clone());
+        let open = output_open(gate, running, self.toggled.contains(&id));
+        let output = (!output.is_empty() && open).then(|| tail(&output, OUTPUT_LINES));
+        let process = process_title(gate);
         v_flex()
             .gap_1()
             .child(
                 h_flex()
+                    .id(("gate", key))
                     .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.toggled.remove(&id) {
+                            this.toggled.insert(id.clone());
+                        }
+                        cx.notify();
+                    }))
                     .child(icon)
                     .child(div().flex_none().child(gate.name.clone()))
                     .child(
                         div()
+                            .id(("commande", key))
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_xs()
                             .text_color(muted)
-                            .child(gate.command.clone()),
+                            .child(gate.command.clone())
+                            .when_some(process, |command, text| {
+                                command.tooltip(move |window, cx| {
+                                    Tooltip::new(text.clone()).build(window, cx)
+                                })
+                            }),
                     )
                     .children(cause.map(|c| div().text_xs().text_color(theme.warning).child(c)))
                     .children(code.map(|c| div().text_xs().text_color(muted).child(c)))
@@ -214,7 +269,13 @@ impl NodePanel {
             .children(output.map(|output| block(output, cx)))
     }
 
-    fn phase(&self, phase: &LivePhase, active: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn phase(
+        &self,
+        rank: usize,
+        phase: &LivePhase,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let muted = cx.theme().muted_foreground;
         let notes = phase.notes.iter().map(|note| {
             let resource = note.resource.as_deref().unwrap_or_default();
@@ -239,15 +300,24 @@ impl NodePanel {
             .enumerate()
             .map(|(i, gate)| {
                 let running = active && gate.end.is_none() && i + 1 == last;
-                self.gate(gate, running, cx)
+                // Clé unique dans le journal : rang de l'étape puis de la gate.
+                self.gate((rank << 16) | i, gate, running, cx)
             })
             .collect();
         v_flex()
             .gap_2()
             .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(phase_label(&phase.kind)),
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(phase_label(&phase.kind)),
+                    )
+                    .children(
+                        time_of_day(phase.at).map(|at| div().text_xs().text_color(muted).child(at)),
+                    ),
             )
             .children(notes)
             .children(gates)
@@ -262,7 +332,10 @@ impl NodePanel {
             .iter()
             .enumerate()
             // Seule la dernière étape peut encore tourner.
-            .map(|(i, phase)| self.phase(phase, active && skipped + i + 1 == count, cx))
+            .map(|(i, phase)| {
+                let rank = skipped + i;
+                self.phase(rank, phase, active && rank + 1 == count, cx)
+            })
             .collect();
         let empty = phases.is_empty();
         v_flex()
@@ -331,4 +404,36 @@ fn section_text(title: SharedString, text: String, cx: &Context<NodePanel>) -> g
         .gap_1()
         .child(div().text_xs().text_color(muted).child(title))
         .child(div().line_clamp(4).child(SharedString::from(text)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_output_and_process() {
+        let mut gate = LiveGate {
+            passed: Some(true),
+            ..Default::default()
+        };
+        // Réussie : repliée, dépliable à la main.
+        assert!(!output_open(&gate, false, false));
+        assert!(output_open(&gate, false, true));
+        assert!(output_open(&gate, true, false));
+        gate.passed = Some(false);
+        assert!(output_open(&gate, false, false));
+        assert!(!output_open(&gate, false, true));
+
+        assert_eq!(process_title(&gate), None);
+        gate.pid = Some(42);
+        gate.cleanup_confirmed = Some(true);
+        let title = process_title(&gate).unwrap();
+        assert!(title.contains("42") && title.contains('\n'), "{title}");
+    }
+
+    #[test]
+    fn phase_time() {
+        assert_eq!(time_of_day(0), None);
+        assert_eq!(time_of_day(1_000).map(|t| t.len()), Some(8));
+    }
 }

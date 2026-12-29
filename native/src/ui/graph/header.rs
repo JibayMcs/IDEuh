@@ -18,7 +18,7 @@ use gpui_component::{
 use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::integration::RunStatus;
-use ideuh_core::orchestrator::{GraphConfig, GraphStatus, NodeKind};
+use ideuh_core::orchestrator::{Graph, GraphConfig, GraphStatus, Landing, NodeKind};
 use ideuh_core::tasks::Autonomy;
 
 use super::paint::{Tone, kind_icon, tone_color};
@@ -68,6 +68,30 @@ pub(in crate::ui) fn tab_icon(state: GraphTabState) -> Option<(IconName, Tone, &
         GraphTabState::Done => Some((IconName::CircleCheck, Tone::Ok, "done")),
         GraphTabState::None => None,
     }
+}
+
+/// Ce que dit le bandeau d'un graphe.
+#[derive(Debug)]
+enum Banner<'a> {
+    Message(&'a str),
+    Closed(&'a Landing),
+}
+
+/// Devenir du travail une fois le graphe terminé (fusionné, run abandonné), sinon le message du
+/// graphe : un run clos n'invite plus à fusionner. Comme `banner` de `GraphView.tsx`.
+fn banner(graph: &Graph) -> Vec<Banner<'_>> {
+    let done = graph.status == GraphStatus::Done;
+    let closed: Vec<Banner> = graph
+        .landings
+        .iter()
+        .filter(|landing| done && landing.status != RunStatus::Open)
+        .map(Banner::Closed)
+        .collect();
+    if !closed.is_empty() {
+        return closed;
+    }
+    let message = graph.message.as_deref().filter(|m| !m.trim().is_empty());
+    message.map(Banner::Message).into_iter().collect()
 }
 
 /// Une ligne de menu : son texte, si elle est cochée, et ce qu'elle change.
@@ -670,26 +694,39 @@ impl GraphView {
                     .into_any_element(),
             );
         }
-        if let Some(message) = graph.message.as_ref().filter(|m| !m.trim().is_empty()) {
-            let message = message.clone().into();
-            out.push(line(IconName::CircleAlert, theme.warning, message));
-        }
-        for landing in &graph.landings {
+        // Plusieurs dépôts : chaque run est nommé par son dépôt.
+        let named = graph
+            .landings
+            .iter()
+            .any(|landing| !landing.repo.is_empty());
+        for banner in banner(graph) {
+            let landing = match banner {
+                Banner::Message(message) => {
+                    let message = message.to_string().into();
+                    out.push(line(IconName::CircleAlert, theme.warning, message));
+                    continue;
+                }
+                Banner::Closed(landing) => landing,
+            };
             let run = landing.run.to_string();
             let values = [("target", landing.target.as_str()), ("run", run.as_str())];
-            match landing.status {
-                RunStatus::Merged => out.push(line(
-                    IconName::GitMerge,
-                    tone_color(Tone::Ok, cx),
-                    t_with("orchestrator.landing.merged", &values),
-                )),
-                RunStatus::Abandoned => out.push(line(
-                    IconName::Ban,
-                    theme.muted_foreground,
-                    t_with("orchestrator.landing.abandoned", &values),
-                )),
-                RunStatus::Open => {}
+            let (icon, color, key) = if landing.status == RunStatus::Merged {
+                let color = tone_color(Tone::Ok, cx);
+                (IconName::GitMerge, color, "orchestrator.landing.merged")
+            } else {
+                let key = "orchestrator.landing.abandoned";
+                (IconName::Ban, theme.muted_foreground, key)
+            };
+            let mut text = t_with(key, &values);
+            if named {
+                let repo = if landing.repo.is_empty() {
+                    "."
+                } else {
+                    &landing.repo
+                };
+                text = format!("{repo} : {text}").into();
             }
+            out.push(line(icon, color, text));
         }
         out
     }
@@ -743,5 +780,36 @@ impl GraphView {
                     .text_color(cx.theme().muted_foreground)
                     .child(t("orchestrator.editTips")),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::graph::state_tests::planned;
+
+    #[test]
+    fn a_closed_run_replaces_the_invitation_to_merge() {
+        let base = tempfile::tempdir().unwrap();
+        let mut graph = planned(base.path()).graph;
+        let invite = "Toutes les tâches sont intégrées : relisez puis fusionnez le run.";
+        graph.message = Some(invite.into());
+        graph.status = GraphStatus::Done;
+        let landing = |status| Landing {
+            repo: String::new(),
+            run: 1,
+            status,
+            target: "master".into(),
+        };
+        // Run ouvert : le message du cœur reste.
+        graph.landings = vec![landing(RunStatus::Open)];
+        assert!(matches!(banner(&graph)[..], [Banner::Message(m)] if m == invite));
+        for status in [RunStatus::Merged, RunStatus::Abandoned] {
+            graph.landings = vec![landing(status)];
+            assert!(matches!(banner(&graph)[..], [Banner::Closed(l)] if l.status == status));
+        }
+        // Graphe relancé : son message d'abord, comme la version Tauri.
+        graph.status = GraphStatus::Running;
+        assert!(matches!(banner(&graph)[..], [Banner::Message(m)] if m == invite));
     }
 }
