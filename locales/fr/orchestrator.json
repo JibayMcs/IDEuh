@@ -170,6 +170,8 @@
   "edit": "Modifier",
   "editDone": "Terminer",
   "editHint": "Modifier le graphe : nœuds, liens, consignes, positions (même en cours, pour les nœuds pas encore démarrés)",
+  "editHintStopped": "Modifier le graphe : nœuds, liens, consignes, positions. Pas pendant qu'il tourne : un nœud ajouté partirait sans consigne.",
+  "unsavedOnClose": "Des modifications de ce graphe n'ont pas été enregistrées : le projet n'était pas prêt à la fermeture de l'onglet. Rouvrez le graphe pour les refaire.",
   "editTips": "Glisser un nœud : le déplacer · poignée ronde : tirer un lien · clic sur un lien puis Suppr : le retirer",
   "add": "Ajouter :",
   "relayout": "Réorganiser",
@@ -426,6 +428,7 @@
   },
   "runShort": "Exécuter",
   "landing": {
+    "named": "{repo}\u00a0: {text}",
     "merged": "Fusionné dans {target} (run {run}).",
     "abandoned": "Le run {run} où ce travail était intégré a été abandonné."
   },

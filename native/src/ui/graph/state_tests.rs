@@ -352,3 +352,14 @@ fn settings_and_names_only_change_when_different() {
     assert!(board.rename("Autre", "Un objectif"));
     assert_eq!(board.graph().title, "Autre");
 }
+
+#[test]
+fn the_selected_cards_are_drawn_last_and_nodes_are_found_by_id() {
+    let mut board = board();
+    board.select(vec!["a".into(), "c".into()]);
+    let ids: Vec<String> = board.cards().into_iter().map(|c| c.id).collect();
+    let last = &ids[ids.len() - 2..];
+    assert!(last.contains(&"a".to_string()) && last.contains(&"c".to_string()));
+    assert_eq!(board.node("b").map(|n| n.id.as_str()), Some("b"));
+    assert!(board.node("absent").is_none());
+}

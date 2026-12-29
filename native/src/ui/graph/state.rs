@@ -5,7 +5,7 @@
 //! Trois repères : l'écran (relatif au coin haut gauche du canevas, en pixels), le monde
 //! (coordonnées enregistrées des cartes) et la carte.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ideuh_core::graph_model::edit::{self, EditNode, LinkRefusal, Positions};
 use ideuh_core::graph_model::layout::{
@@ -189,6 +189,8 @@ pub fn is_end(id: &str) -> bool {
 
 pub struct Board {
     graph: Graph,
+    /// Rang de chaque nœud dans `graph.nodes`, reconstruit à chaque changement du graphe.
+    index: HashMap<String, usize>,
     /// Nœuds tels que le cœur les a enregistrés : lui seul sait ce qui a changé ailleurs depuis.
     saved: Vec<EditNode>,
     errors: Vec<String>,
@@ -217,6 +219,7 @@ impl Board {
             errors: planned.errors,
             warnings: planned.warnings,
             graph: planned.graph,
+            index: HashMap::new(),
             invalid: BTreeSet::new(),
             media: HashMap::new(),
             ends: HashMap::new(),
@@ -258,6 +261,13 @@ impl Board {
 
     /// À appeler après tout changement des nœuds.
     fn refresh(&mut self) {
+        self.index = self
+            .graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(rank, node)| (node.id.clone(), rank))
+            .collect();
         let ids: Vec<String> = self.graph.nodes.iter().map(|n| n.id.clone()).collect();
         self.invalid = edit::invalid_nodes(&self.errors, &ids);
         self.selected.retain(|id| is_end(id) || ids.contains(id));
@@ -360,7 +370,8 @@ impl Board {
     }
 
     pub fn node(&self, id: &str) -> Option<&GraphNode> {
-        self.graph.nodes.iter().find(|n| n.id == id)
+        let rank = *self.index.get(id)?;
+        self.graph.nodes.get(rank).filter(|n| n.id == id)
     }
 
     pub fn errors(&self) -> &[String] {
@@ -437,8 +448,8 @@ impl Board {
             nodes.filter(|n| check(n.state)).count()
         };
         Progress {
-            // Comme la liste des graphes : un nœud ignoré ne retient plus rien.
-            merged: count(|s| matches!(s, NodeState::Merged | NodeState::Skipped)),
+            // La règle du cœur, comme dans la liste des graphes.
+            merged: count(NodeState::counts_as_merged),
             total: self.graph.nodes.len(),
             active: count(NodeState::is_active),
             blocked: count(|s| matches!(s, NodeState::Blocked | NodeState::Failed)),
@@ -459,11 +470,15 @@ impl Board {
         }
     }
 
-    /// Cartes à dessiner, dans le monde ; les sélectionnées à la fin, donc au-dessus.
+    /// Cartes à dessiner, dans le monde ; les sélectionnées à la fin, donc au-dessus. Pas de tri
+    /// à chaque image : un partage en deux suffit, avec la sélection en ensemble.
     pub fn cards(&self) -> Vec<CardBox> {
-        let mut cards = self.cards_unordered();
-        cards.sort_by_key(|card| self.selected.contains(&card.id));
-        cards
+        let picked: HashSet<&str> = self.selected.iter().map(String::as_str).collect();
+        let (others, picked): (Vec<CardBox>, Vec<CardBox>) = self
+            .cards_unordered()
+            .into_iter()
+            .partition(|card| !picked.contains(card.id.as_str()));
+        others.into_iter().chain(picked).collect()
     }
 
     /// Partie du monde visible dans le canevas.

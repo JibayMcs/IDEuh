@@ -9,8 +9,9 @@ use gpui::{
     div,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::notification::Notification;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{Icon, Sizable, h_flex, v_flex};
+use gpui_component::{Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
@@ -132,8 +133,12 @@ impl CenterTabs {
             return;
         }
         let closed = self.graphs.remove(index);
-        // Rien n'est perdu : ce qui attendait d'être enregistré part maintenant.
-        closed.view.update(cx, |view, cx| view.flush(cx));
+        // Ce qui attendait d'être enregistré part maintenant. Sans projet prêt, ça ne peut pas
+        // partir : c'est dit, plutôt que de le perdre en silence.
+        if !closed.view.update(cx, |view, cx| view.flush(cx)) {
+            let note = Notification::warning(t("orchestrator.unsavedOnClose"));
+            window.push_notification(note, cx);
+        }
         let next = match self.active {
             Some(active) if active > index => Some(active - 1),
             // Le voisin de gauche, puis l'éditeur.

@@ -170,6 +170,8 @@
   "edit": "Edit",
   "editDone": "Done",
   "editHint": "Edit the graph: nodes, links, instructions, positions (even while running, for nodes that have not started)",
+  "editHintStopped": "Edit the graph: nodes, links, instructions, positions. Not while it runs: a node added then would start without instructions.",
+  "unsavedOnClose": "Some changes to this graph were not saved: the project was not ready when the tab closed. Reopen the graph to redo them.",
   "editTips": "Drag a node: move it · round handle: draw a link · click a link then Del: remove it",
   "add": "Add:",
   "relayout": "Re-layout",
@@ -426,6 +428,7 @@
   },
   "runShort": "Run",
   "landing": {
+    "named": "{repo}: {text}",
     "merged": "Merged into {target} (run {run}).",
     "abandoned": "Run {run}, where this work was integrated, was abandoned."
   },

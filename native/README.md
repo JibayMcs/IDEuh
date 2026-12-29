@@ -157,7 +157,8 @@ d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché
 - **État** (`state.rs`, `Board`) : caméra, sélection, gestes et édition, sans affichage. Les règles
   (ce qui se modifie, cycles, disposition) sont celles de `ideuh_core::graph_model`.
 - **Dessin** (`paint.rs`) : direct, limité aux cartes visibles. Pendant un déplacement, seules les
-  cartes déplacées et leurs arêtes sont recalculées.
+  cartes tenues changent de place ; tous les liens sont reconstruits à chaque mouvement, ce qui reste
+  peu coûteux. La disposition entière n'est refaite qu'au relâchement.
 - **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
   pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 

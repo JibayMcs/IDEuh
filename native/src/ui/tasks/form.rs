@@ -18,7 +18,7 @@ use ideuh_core::platform::Slash;
 use ideuh_core::repos::{self, RepoRef};
 use ideuh_core::tasks::{Autonomy, Created, NewTask, task_create};
 
-use crate::app::Workspace;
+use crate::app::{Status, Workspace};
 use crate::ui::graph::{AUTONOMIES, autonomy_key, flatten};
 use crate::ui::i18n::t;
 use crate::ui::settings::assistant_name;
@@ -108,7 +108,9 @@ impl Form {
 
     fn create(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace.read(cx);
-        let Some(root) = workspace.root().map(Slash::slash) else {
+        // Comme les graphes : rien ne part tant que le projet n'est pas prêt.
+        let ready = *workspace.status() == Status::Ready;
+        let Some(root) = workspace.root().filter(|_| ready).map(Slash::slash) else {
             return;
         };
         let core = workspace.core().clone();
