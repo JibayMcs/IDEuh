@@ -28,6 +28,7 @@ pub mod search;
 pub mod settings;
 pub mod state_style;
 pub mod status;
+pub mod statusbar;
 pub mod style;
 pub mod symbols;
 pub mod tabs;

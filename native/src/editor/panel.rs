@@ -605,7 +605,6 @@ impl EditorView {
         let text = self
             .active_state()
             .filter(|_| self.active_media().is_none());
-        let server = self.path().and_then(|path| lsp::chip(&self.lsp, path, cx));
         let mut parts: Vec<String> = Vec::new();
         if let (Some(tab), Some(state)) = (self.tabs.active(), text) {
             let cursor = state.read(cx).cursor_position();
@@ -632,7 +631,6 @@ impl EditorView {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .children(choice)
-            .children(server)
             .children(parts.into_iter().map(|part| div().flex_none().child(part)))
     }
 }

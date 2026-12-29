@@ -6,19 +6,20 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Anchor, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use ideuh_core::claude_cli::{self, McpServer, McpState};
 use ideuh_core::core::executor;
 
 use crate::app::{Status, Workspace};
 use crate::ui::conversations::ConversationsView;
 use crate::ui::i18n::{t, t_with};
+use crate::ui::icons::IconName;
 
 pub struct McpView {
     workspace: Entity<Workspace>,
@@ -49,7 +50,7 @@ fn sort(servers: &mut [McpServer]) {
     });
 }
 
-fn ago(at: Instant) -> SharedString {
+pub fn ago(at: Instant) -> SharedString {
     let seconds = at.elapsed().as_secs();
     let count = |key, n: u64| t_with(key, &[("n", &n.to_string())]);
     match seconds {
@@ -125,6 +126,16 @@ impl McpView {
             // La dernière liste reste affichée.
             Err(error) => self.error = Some(error.into()),
         }
+        cx.notify();
+    }
+
+    /// Le détail est affiché.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
         cx.notify();
     }
 
@@ -266,6 +277,14 @@ impl McpView {
     }
 }
 
+/// Une icône et un nombre : la couleur ne dit rien à elle seule.
+fn mark(icon: IconName, color: Hsla, count: usize) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .child(Icon::new(icon).xsmall().text_color(color))
+        .child(count.to_string())
+}
+
 impl Render for McpView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -274,19 +293,24 @@ impl Render for McpView {
         let content = h_flex()
             .gap_1p5()
             .child("MCP")
+            .text_sm()
             .when(self.checking, |row| {
-                row.child(div().size(px(7.)).rounded_full().bg(theme.warning))
+                row.child(Icon::new(IconName::LoaderCircle).xsmall())
+            })
+            .when(!self.checking && self.error.is_some(), |row| {
+                let icon = Icon::new(IconName::TriangleAlert).xsmall();
+                row.child(icon.text_color(theme.warning))
             })
             .when(counted, |row| {
-                row.child(div().text_color(theme.success).child(ok.to_string()))
+                row.child(mark(IconName::CircleCheck, theme.success, ok))
             })
             .when(counted && ko > 0, |row| {
-                row.child(div().text_color(theme.danger).child(ko.to_string()))
+                row.child(mark(IconName::CircleX, theme.danger, ko))
             });
         let view = cx.weak_entity();
         let menu = self.open.then(|| self.menu(cx));
         Popover::new("serveurs-mcp")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::BottomRight)
             .open(self.open)
             .on_open_change(move |open, _, cx| {
                 let _ = view.update(cx, |this, cx| {

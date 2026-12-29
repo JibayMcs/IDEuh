@@ -455,5 +455,28 @@
     "tabState": "{name} : {state}",
     "bypassOn": "Bypass actif",
     "bypassOff": "Bypass désactivé"
+  },
+  "status": {
+    "bar": "Barre d'état",
+    "branch": "Branche {name} : ouvrir les branches",
+    "detached": "HEAD détachée ({name}) : ouvrir les branches",
+    "problems": "{errors} erreur(s), {warnings} avertissement(s) : afficher les problèmes",
+    "server": "{name} : {state}",
+    "serverMissing": "serveur absent",
+    "serverFailed": "indisponible",
+    "serverIdle": "en veille",
+    "offer": "Voir la proposition d'installation",
+    "quotas": "Quotas des assistants",
+    "quotaNote": "Part de l'abonnement déjà utilisée. Le coût des graphes est compté à part.",
+    "quotaUsed": "{percent} % utilisés",
+    "quotaPending": "mesure en cours",
+    "quotaMissing": "non mesuré",
+    "quotaEmpty": "Aucune limite relevée : la mesure manque, le quota n'est pas à zéro.",
+    "quotaNever": "L'assistant ne publie pas de quota.",
+    "quotaStale": "Dernière mesure : {ago}",
+    "resetUnknown": "Réinitialisation inconnue",
+    "cost": "Coût des graphes du projet : {cost} (équivalent API, distinct des quotas)",
+    "costShort": "Coût des graphes : {cost}",
+    "more": "Autres informations"
   }
 }

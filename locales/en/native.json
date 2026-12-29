@@ -455,5 +455,28 @@
     "tabState": "{name}: {state}",
     "bypassOn": "Bypass on",
     "bypassOff": "Bypass off"
+  },
+  "status": {
+    "bar": "Status bar",
+    "branch": "Branch {name}: open the branches",
+    "detached": "Detached HEAD ({name}): open the branches",
+    "problems": "{errors} error(s), {warnings} warning(s): show the problems",
+    "server": "{name}: {state}",
+    "serverMissing": "server missing",
+    "serverFailed": "unavailable",
+    "serverIdle": "idle",
+    "offer": "Show the installation offer",
+    "quotas": "Assistant quotas",
+    "quotaNote": "Share of the subscription already used. The cost of graphs is counted separately.",
+    "quotaUsed": "{percent}% used",
+    "quotaPending": "measuring",
+    "quotaMissing": "not measured",
+    "quotaEmpty": "No limit reported: the reading is missing, the quota is not at zero.",
+    "quotaNever": "This assistant does not report a quota.",
+    "quotaStale": "Last reading: {ago}",
+    "resetUnknown": "Reset time unknown",
+    "cost": "Cost of the project's graphs: {cost} (API equivalent, separate from quotas)",
+    "costShort": "Cost of graphs: {cost}",
+    "more": "More information"
   }
 }

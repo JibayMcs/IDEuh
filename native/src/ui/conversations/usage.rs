@@ -1,46 +1,78 @@
-//! Quotas des abonnements, communs à tous les onglets : mesurés au premier affichage, toutes les
-//! cinq minutes, et peu après la fin d'une réponse. La mesure et sa mise en forme sont dans le
-//! cœur (`assistants::usage`, `quota`).
+//! Quotas des abonnements, communs à tous les onglets : mesurés à l'ouverture de la fenêtre, toutes
+//! les cinq minutes, et peu après la fin d'une réponse, jamais depuis un dessin. La mesure et sa mise
+//! en forme sont dans le cœur (`assistants::usage`, `quota`) ; la barre d'état les affiche
+//! (`ui::statusbar`).
 
 use std::time::{Duration, Instant};
 
-use gpui::prelude::FluentBuilder;
-use gpui::{
-    App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
-};
-use gpui_component::progress::Progress;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui::{App, AppContext, Context, Entity, Global, SharedString, Subscription};
 use ideuh_core::assistants::{self, AssistantId};
 use ideuh_core::claude_cli::{Usage, UsageLimit};
 use ideuh_core::core::{Core, CoreEvent, executor};
-use ideuh_core::quota::{self, Level};
+use ideuh_core::quota;
 
 use crate::app;
 use crate::app::alerts::QuotaWatch;
-use crate::ui::i18n::{lang, t_with};
 
 const PERIOD: Duration = Duration::from_secs(5 * 60);
 /// Fins de réponse en rafale : pas plus d'une mesure par minute.
 const MIN_GAP: Duration = Duration::from_secs(60);
+/// À l'ouverture du détail, une mesure plus récente suffit.
+const ON_DEMAND: Duration = Duration::from_secs(30);
 /// Laisse à l'outil le temps de noter la réponse qui vient de finir.
 const AFTER_STOP: Duration = Duration::from_secs(3);
 
-struct Meter {
-    id: AssistantId,
-    name: SharedString,
+/// Dernière tentative (`checked`) et dernière réussite (`measured`) : un échec garde la mesure
+/// d'avant.
+pub struct Meter {
+    pub id: AssistantId,
+    pub name: SharedString,
     usage: Option<Usage>,
     error: Option<SharedString>,
     loading: bool,
     checked: Option<Instant>,
+    measured: Option<Instant>,
+}
+
+/// Ce qu'on sait d'un quota. Une mesure manquante n'est pas un quota à zéro.
+#[derive(Debug, PartialEq)]
+pub enum Reading<'a> {
+    /// Pas encore de réponse.
+    Pending,
+    /// L'assistant n'a rien donné.
+    Missing,
+    /// Sa limite la plus entamée.
+    Used(&'a UsageLimit),
+}
+
+impl Meter {
+    pub fn reading(&self) -> Reading<'_> {
+        match self.usage.as_ref().and_then(quota::worst) {
+            Some(limit) => Reading::Used(limit),
+            None if self.checked.is_none() => Reading::Pending,
+            None => Reading::Missing,
+        }
+    }
+
+    pub fn limits(&self) -> &[UsageLimit] {
+        self.usage.as_ref().map_or(&[], |usage| &usage.limits)
+    }
+
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    /// Heure de la mesure affichée.
+    pub fn measured(&self) -> Option<Instant> {
+        self.measured
+    }
 }
 
 pub struct Meters {
     core: Core,
     meters: Vec<Meter>,
-    /// Assistant dont le détail est déplié.
-    detailed: Option<AssistantId>,
+    /// Assistants du registre qui ne publient pas de quota.
+    unmetered: Vec<SharedString>,
     alerts: QuotaWatch,
     _hooks: Subscription,
 }
@@ -86,9 +118,12 @@ impl Meters {
             })
             .detach();
         }
-        let meters = assistants::list(&core)
+        let (metered, unmetered): (Vec<_>, Vec<_>) = assistants::list(&core)
             .into_iter()
-            .filter(|assistant| assistant.quotas)
+            .filter(|assistant| assistant.problem.is_none())
+            .partition(|assistant| assistant.quotas);
+        let meters = metered
+            .into_iter()
             .filter_map(|assistant| {
                 Some(Meter {
                     id: AssistantId::parse(&assistant.id)?,
@@ -97,16 +132,34 @@ impl Meters {
                     error: None,
                     loading: false,
                     checked: None,
+                    measured: None,
                 })
             })
             .collect();
         Self {
             core,
             meters,
-            detailed: None,
+            unmetered: unmetered.into_iter().map(|a| a.name.into()).collect(),
             alerts: QuotaWatch::default(),
             _hooks: hooks,
         }
+    }
+
+    pub fn list(&self) -> &[Meter] {
+        &self.meters
+    }
+
+    pub fn unmetered(&self) -> &[SharedString] {
+        &self.unmetered
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.meters.iter().any(|meter| meter.loading)
+    }
+
+    /// Mesure à nouveau, à la demande de l'utilisateur ; pas deux fois de suite.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_older(ON_DEMAND, cx);
     }
 
     /// Relance les mesures de plus de `age`.
@@ -133,7 +186,12 @@ impl Meters {
         cx.notify();
     }
 
-    fn measured(&mut self, id: AssistantId, result: Result<Usage, String>, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn measured(
+        &mut self,
+        id: AssistantId,
+        result: Result<Usage, String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(meter) = self.meters.iter_mut().find(|meter| meter.id == id) else {
             return;
         };
@@ -142,6 +200,7 @@ impl Meters {
         match result {
             Ok(usage) => {
                 self.alerts.check(&self.core, id, &meter.name, &usage);
+                meter.measured = meter.checked;
                 meter.usage = Some(usage);
                 meter.error = None;
             }
@@ -149,101 +208,5 @@ impl Meters {
             Err(error) => meter.error = Some(error.into()),
         }
         cx.notify();
-    }
-
-    fn toggle(&mut self, id: AssistantId, cx: &mut Context<Self>) {
-        self.detailed = (self.detailed != Some(id)).then_some(id);
-        self.refresh_older(Duration::from_secs(30), cx);
-        cx.notify();
-    }
-}
-
-fn percent(limit: &UsageLimit) -> SharedString {
-    t_with("usage.percent", &[("percent", &limit.percent.to_string())])
-}
-
-fn bar(id: SharedString, limit: &UsageLimit, cx: &App) -> Progress {
-    let theme = cx.theme();
-    let color = match quota::level(limit.percent) {
-        Level::Low => theme.success,
-        Level::Mid => theme.warning,
-        Level::High => theme.danger,
-    };
-    Progress::new(id)
-        .xsmall()
-        .color(color)
-        .value(limit.percent.min(100) as f32)
-}
-
-/// Chaque limite, son échéance et sa jauge.
-fn details(meter: &Meter, cx: &App) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground;
-    let limits = meter.usage.iter().flat_map(|usage| &usage.limits);
-    let rows = limits.enumerate().map(|(index, limit)| {
-        let resets = limit.resets.as_deref().map(|resets| {
-            let when = quota::resets_label(resets, lang());
-            div()
-                .text_color(muted)
-                .child(t_with("usage.resets", &[("when", &when)]))
-        });
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(quota::limit_label(&limit.label, lang()))
-                    .child(percent(limit)),
-            )
-            .child(bar(
-                format!("limite-{}-{index}", meter.id).into(),
-                limit,
-                cx,
-            ))
-            .children(resets)
-    });
-    v_flex()
-        .gap_2()
-        .pb_2()
-        .children(rows)
-        .children(meter.error.clone().map(|error| {
-            let values = [("name", meter.name.as_ref()), ("error", error.as_ref())];
-            div()
-                .text_color(cx.theme().danger)
-                .child(t_with("native.conversations.usage_unavailable", &values))
-        }))
-}
-
-impl Render for Meters {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
-            .meters
-            .iter()
-            // Outil absent ou jamais utilisé : rien à montrer.
-            .filter_map(|meter| Some((meter, quota::worst(meter.usage.as_ref()?)?)))
-            .map(|(meter, worst)| {
-                let id = meter.id;
-                let hint = t_with("native.conversations.usage", &[("name", &meter.name)]);
-                let hover = cx.theme().list_hover;
-                let line = h_flex()
-                    .id(SharedString::from(format!("quota-{id}")))
-                    .gap_2()
-                    .py_1()
-                    .cursor_pointer()
-                    .hover(move |line| line.bg(hover))
-                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
-                    .child(div().w(px(56.)).truncate().child(meter.name.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(bar(format!("jauge-{id}").into(), worst, cx)),
-                    )
-                    .child(percent(worst));
-                v_flex().child(line).when(self.detailed == Some(id), |row| {
-                    row.child(details(meter, cx))
-                })
-            });
-        v_flex().px_2().text_xs().children(rows)
     }
 }

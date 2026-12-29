@@ -36,6 +36,7 @@ gpui_kit_assets::icon_assets!(
         Circle,
         CircleAlert,
         CircleCheck,
+        CircleDollarSign,
         CircleDot,
         CirclePlay,
         CircleQuestionMark,
@@ -46,6 +47,7 @@ gpui_kit_assets::icon_assets!(
         Columns2,
         Copy,
         Cpu,
+        Ellipsis,
         ExternalLink,
         Eye,
         EyeOff,
@@ -297,6 +299,8 @@ mod tests {
             IconName::PanelBottomOpen,
             IconName::PanelLeftClose,
             IconName::PanelRightClose,
+            IconName::CircleDollarSign,
+            IconName::Ellipsis,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
