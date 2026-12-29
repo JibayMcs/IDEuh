@@ -136,6 +136,20 @@
     "tools": "Display and tools",
     "changed": "The graph is no longer running: nothing was cancelled."
   },
+  "graphView": {
+    "canvas": "Graph \"{title}\"",
+    "integration": "Integration",
+    "zoomBar": "Graph zoom",
+    "zoomOut": "Zoom out (-)",
+    "zoomIn": "Zoom in (+)",
+    "zoom": "{value}%",
+    "all": "Show all",
+    "read": "Read",
+    "readHint": "Reading size, around the selection or what awaits a decision (L); once more: the previous view",
+    "nodes": "Nodes",
+    "satisfied": "satisfied dependency",
+    "waiting": "waiting dependency: starts after"
+  },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
     "unavailable": "Protection against another instance unavailable: {reason}"

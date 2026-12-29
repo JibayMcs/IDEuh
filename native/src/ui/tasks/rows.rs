@@ -1,4 +1,4 @@
-//! Dessin du panneau : barre d'outils, runs, graphes et tâches.
+//! Dessin du panneau : barre d'outils, runs, graphes et tâches (les nœuds sont dans [`super::nodes`]).
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -68,7 +68,7 @@ impl TasksView {
     }
 
     /// Titre d'une section repliable, et ce qu'il faut savoir quand elle est repliée.
-    fn heading(
+    pub(super) fn heading(
         &self,
         id: &'static str,
         section: Section,
@@ -633,7 +633,7 @@ impl TaskMenu {
 }
 
 impl Render for TasksView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let runs: Vec<AnyElement> = self
             .lists
@@ -641,7 +641,9 @@ impl Render for TasksView {
             .iter()
             .map(|run| self.run_bar(run, cx).into_any_element())
             .collect();
-        let rows: Vec<AnyElement> = self.graphs(cx).into_iter().chain(self.tasks(cx)).collect();
+        let mut rows = self.graphs(cx);
+        rows.extend(self.nodes(window, cx));
+        rows.extend(self.tasks(cx));
         let empty = self.loaded && self.error.is_none() && rows.is_empty();
         v_flex()
             .id("panneau-taches")

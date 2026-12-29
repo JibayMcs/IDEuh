@@ -2,18 +2,21 @@
 //!
 //! Glisser le fond pour défiler, molette pour zoomer autour du pointeur, clic pour sélectionner
 //! (Ctrl ou Maj pour ajouter), Maj-glisser le fond pour un rectangle de sélection, glisser une
-//! carte pour la déplacer avec sa sélection, double-clic pour la centrer. F cadre tout, Échap
-//! abandonne puis désélectionne. En édition : poignée pour tirer un lien, Suppr pour supprimer.
+//! carte pour la déplacer avec sa sélection, double-clic pour la centrer. F cadre tout, L ramène à la
+//! taille de lecture, + et - changent le zoom, Échap abandonne puis désélectionne. En édition : poignée pour tirer un lien, Suppr pour supprimer.
 
 use gpui::{
     Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled, Window, canvas, div, px,
+    MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, StatefulInteractiveElement,
+    Styled, Window, canvas, div, px,
 };
+use gpui_component::ActiveTheme;
 
 use super::GraphView;
 use super::paint::{Drawn, paint};
 use super::state::{At, Gesture, Hit};
+use crate::ui::i18n::t_with;
 
 /// Facteur de zoom par pixel de molette, comme la version Tauri.
 const ZOOM_SPEED: f64 = 0.0009;
@@ -29,8 +32,18 @@ impl GraphView {
     pub(super) fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let painted = view.clone();
+        let title = self
+            .board
+            .as_ref()
+            .map(|board| board.graph().title.as_str());
+        let name = t_with(
+            "native.graphView.canvas",
+            &[("title", title.unwrap_or_default())],
+        );
         div()
             .id("canevas-graphe")
+            .role(Role::Group)
+            .aria_label(name)
             .track_focus(&self.focus)
             .size_full()
             .on_key_down(cx.listener(Self::key_down))
@@ -48,7 +61,16 @@ impl GraphView {
                             }
                             if let Some(board) = &mut view.board {
                                 let (w, h) = (f32::from(size.width), f32::from(size.height));
+                                let before = board.camera();
+                                board.set_text_size(f64::from(f32::from(cx.theme().font_size)));
                                 board.resize((f64::from(w), f64::from(h)));
+                                // La barre de zoom est déjà dessinée, avec l'ancienne valeur.
+                                if board.camera() != before {
+                                    let view = cx.weak_entity();
+                                    cx.defer(move |cx| {
+                                        let _ = view.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
                             }
                         });
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -72,6 +94,7 @@ impl GraphView {
             activity: &self.activity,
             thumbs: &self.thumbs,
             wraps: &self.wraps,
+            hovered: self.hovered_card.as_deref(),
         };
         let missing = paint(&drawn, bounds, window, cx);
         self.load_thumbs(missing, cx);
@@ -104,6 +127,9 @@ impl GraphView {
         let plain = !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform;
         match key.key.as_str() {
             "f" if plain => board.fit(),
+            "l" if plain => board.read(),
+            "+" | "=" if plain => board.zoom_step(true),
+            "-" if plain => board.zoom_step(false),
             "a" if key.modifiers.control && !key.modifiers.alt && !key.modifiers.shift => {
                 board.select_all();
             }
@@ -130,7 +156,8 @@ impl GraphView {
     ) {
         let Some(board) = &mut self.board else { return };
         if event.click_count == 2 {
-            match board.hit(at) {
+            // Le premier clic a pu ouvrir le panneau du nœud, et donc déplacer le graphe.
+            match self.pressed.take().unwrap_or_else(|| board.hit(at)) {
                 Hit::Thumb(node, rank) => {
                     let item = board.media(&node).get(rank).map(|item| item.id);
                     if let Some(item) = item {
@@ -147,6 +174,7 @@ impl GraphView {
         }
         let keys = event.modifiers;
         let toggle = keys.control || keys.platform || keys.shift;
+        self.pressed = Some(board.hit(at));
         board.press(at, toggle, keys.shift);
         cx.notify();
     }
@@ -200,17 +228,29 @@ fn listen(view: &Entity<GraphView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, win
         if entity.read(cx).dragging() {
             let at = local(event.position, bounds);
             entity.update(cx, |view, cx| view.mouse_move(event, at, cx));
-        } else if area.is_hovered(window) {
+        } else {
+            let inside = area.is_hovered(window);
             // Le pointeur change au-dessus d'une carte, d'une poignée ou d'un lien.
-            let cursor = entity.read(cx).cursor(bounds, &area, window);
-            let hint = entity.read(cx).link_hint(local(event.position, bounds));
-            entity.update(cx, |view, cx| {
-                if view.hovered != Some(cursor) || view.hint != hint {
-                    view.hovered = Some(cursor);
+            let (cursor, hint, card) = if inside {
+                let (view, at) = (entity.read(cx), local(event.position, bounds));
+                let card = view.board.as_ref().and_then(|board| board.card_at(at));
+                (
+                    Some(view.cursor(bounds, &area, window)),
+                    view.link_hint(at),
+                    card,
+                )
+            } else {
+                Default::default()
+            };
+            let view = entity.read(cx);
+            if view.hovered != cursor || view.hint != hint || view.hovered_card != card {
+                entity.update(cx, |view, cx| {
+                    view.hovered = cursor;
                     view.hint = hint;
+                    view.hovered_card = card;
                     cx.notify();
-                }
-            });
+                });
+            }
         }
     });
     let entity = view.clone();

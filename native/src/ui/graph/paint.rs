@@ -15,7 +15,7 @@ use ideuh_core::orchestrator::NodeKind;
 
 use super::links::Step;
 use super::media::Thumbs;
-use super::scene::{Area, CardText, Item, Scene, Text, Wraps, tile_icon};
+use super::scene::{Align, Area, CardText, Item, Scene, Text, Wraps, tile_icon};
 use super::state::{At, Board, Camera, Gesture};
 use crate::theme::{self, color};
 use crate::ui::icons::IconName;
@@ -46,16 +46,18 @@ pub struct Colors {
     /// Points du fond.
     pub dots: Hsla,
     pub panel: Hsla,
+    pub raised: Hsla,
+    pub selection: Hsla,
     pub hover: Hsla,
     pub border: Hsla,
     pub text: Hsla,
+    pub soft: Hsla,
     pub dim: Hsla,
     pub accent: Hsla,
     pub ok: Hsla,
     pub wait: Hsla,
     pub danger: Hsla,
     tones: [(Tone, Hsla); Tone::ALL.len()],
-    pub shadow: Hsla,
 }
 
 impl Colors {
@@ -65,16 +67,18 @@ impl Colors {
             bg: color(r.canvas),
             dots: color(r.canvas_dots),
             panel: color(r.panel),
+            raised: color(r.raised),
+            selection: color(r.selection),
             hover: color(r.hover),
             border: color(r.outline),
             text: color(r.text),
+            soft: color(r.text_soft),
             dim: color(r.text_dim),
             accent: color(r.focus),
             ok: Tone::Ok.color(cx),
             wait: Tone::Wait.color(cx),
             danger: Tone::Error.color(cx),
             tones: Tone::ALL.map(|tone| (tone, tone.color(cx))),
-            shadow: color(theme::palette(cx).shadow),
         }
     }
 
@@ -92,50 +96,50 @@ struct Brush<'a> {
     fonts: Fonts,
 }
 
-/// Police de l'interface, ordinaire et grasse.
+/// Polices de l'interface : ordinaire, grasse, à chasse fixe.
 pub(super) struct Fonts {
     plain: Font,
     bold: Font,
+    mono: Font,
 }
 
 impl Fonts {
     pub fn new(cx: &App) -> Self {
         let plain = gpui::font(cx.theme().font_family.clone());
+        let mono = gpui::font(cx.theme().mono_font_family.clone());
         let mut bold = plain.clone();
         bold.weight = FontWeight::SEMIBOLD;
-        Self { plain, bold }
+        Self { plain, bold, mono }
     }
 
-    /// Famille réellement employée, celles de remplacement comprises.
-    pub fn family(&self, window: &Window) -> String {
+    /// Familles réellement employées, celles de remplacement comprises : ordinaire, chasse fixe.
+    pub fn families(&self, window: &Window) -> (String, String) {
         let system = window.text_system();
-        let used = system.get_font_for_id(system.resolve_font(&self.plain));
-        let family = used.map_or_else(|| self.plain.family.clone(), |font| font.family);
-        // Nom de gpui pour la police du système.
-        if family.as_ref() != ".SystemUIFont" {
-            family.to_string()
-        } else if cfg!(target_os = "linux") {
-            "IBM Plex Sans".into()
-        } else {
-            String::new()
-        }
-    }
-
-    fn get(&self, bold: bool) -> &Font {
-        if bold { &self.bold } else { &self.plain }
+        let family = |font: &Font| {
+            let used = system.get_font_for_id(system.resolve_font(font));
+            let family = used.map_or_else(|| font.family.clone(), |font| font.family);
+            // Nom de gpui pour la police du système.
+            if family.as_ref() != ".SystemUIFont" {
+                family.to_string()
+            } else if cfg!(target_os = "linux") {
+                "IBM Plex Sans".into()
+            } else {
+                String::new()
+            }
+        };
+        (family(&self.plain), family(&self.mono))
     }
 
     fn shape(
-        &self,
         text: SharedString,
         size: Pixels,
-        bold: bool,
+        font: &Font,
         color: Hsla,
         window: &Window,
     ) -> ShapedLine {
         let run = TextRun {
             len: text.len(),
-            font: self.get(bold).clone(),
+            font: font.clone(),
             color,
             background_color: None,
             underline: None,
@@ -146,21 +150,27 @@ impl Fonts {
 
     /// Largeur d'un texte, dans le monde.
     pub fn measure(&self, text: &SharedString, size: f64, bold: bool, window: &Window) -> f64 {
+        let font = if bold { &self.bold } else { &self.plain };
         let color = gpui::transparent_black();
-        let line = self.shape(text.clone(), pixels(size), bold, color, window);
+        let line = Self::shape(text.clone(), pixels(size), font, color, window);
         f64::from(f32::from(line.width()))
     }
 
     /// Une ligne coupée à `room`, avec des points de suspension.
     pub fn cut(&self, text: &Text, size: Pixels, room: Pixels, window: &Window) -> ShapedLine {
-        let line = self.shape(text.content.clone(), size, text.bold, text.color, window);
+        let font = match (text.mono, text.bold) {
+            (true, _) => &self.mono,
+            (false, true) => &self.bold,
+            (false, false) => &self.plain,
+        };
+        let line = Self::shape(text.content.clone(), size, font, text.color, window);
         if line.width() <= room {
             return line;
         }
         let cut = line.closest_index_for_x((room - size).max(px(0.)));
         let kept = text.content.get(..cut).unwrap_or_default().trim_end();
         let kept = format!("{kept}…").into();
-        self.shape(kept, size, text.bold, text.color, window)
+        Self::shape(kept, size, font, text.color, window)
     }
 }
 
@@ -194,9 +204,12 @@ impl Brush<'_> {
         let room = self.len(text.width);
         let line = self.fonts.cut(text, size, room, window);
         let mut origin = self.at(text.at.0, text.at.1);
-        if text.right {
-            origin.x += (room - line.width()).max(px(0.));
-        }
+        let left = (room - line.width()).max(px(0.));
+        origin.x += match text.align {
+            Align::Left => px(0.),
+            Align::Center => left / 2.,
+            Align::Right => left,
+        };
         let height = size * LINE_HEIGHT;
         if let Err(error) = line.paint(origin, height, TextAlign::Left, None, window, cx) {
             eprintln!("[ideuh] graphe : texte impossible : {error:#}");
@@ -264,20 +277,6 @@ impl Brush<'_> {
                     None => fill(area, *color).corner_radii(radius),
                 });
             }
-            Item::Edge {
-                area,
-                radius,
-                width,
-                color,
-            } => {
-                let radius = self.len(*radius);
-                let edge = self.block(area.x, area.y, *width, area.h);
-                window.paint_quad(fill(edge, *color).corner_radii(Corners {
-                    top_left: radius,
-                    bottom_left: radius,
-                    ..Default::default()
-                }));
-            }
             Item::Stroke {
                 steps,
                 width,
@@ -341,6 +340,8 @@ pub struct Drawn<'a> {
     pub activity: &'a HashMap<String, SharedString>,
     pub thumbs: &'a Thumbs,
     pub wraps: &'a Wraps,
+    /// Carte sous le pointeur.
+    pub hovered: Option<&'a str>,
 }
 
 /// Dessine le graphe et rend les miniatures visibles qui restent à charger.
@@ -375,6 +376,7 @@ pub fn paint(
             view.x2 - view.x1,
             view.y2 - view.y1,
         )),
+        hovered: drawn.hovered,
     };
     let measured: &Window = window;
     let items =
