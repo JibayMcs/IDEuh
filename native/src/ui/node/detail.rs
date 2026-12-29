@@ -20,8 +20,9 @@ use super::actions::{
     ActionNode, Arranged, NodeActionId, TalkMode, arrange, has_report, talk_mode,
 };
 use super::fix::{FindingChoice, FixMode, fix_mode};
+use super::work_diff::Work;
 use super::{NodeData, NodePanel};
-use crate::ui::i18n::{t, t_with};
+use crate::ui::i18n::{t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::state_style;
 use crate::ui::style::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
@@ -211,6 +212,7 @@ impl NodePanel {
             // Ce qu'il faut savoir et faire d'abord ; le reste défile dessous.
             .children(goal)
             .children(block)
+            .children(self.review(data, cx))
             .children(findings)
             .children(help)
             .children(message)
@@ -297,6 +299,49 @@ impl NodePanel {
     }
 
     /// Nœuds dont celui-ci dépend, avec leur état ; un clic y mène.
+    /// Ce qu'une validation doit examiner : fichiers, lignes et branche du run. Ce qui n'est pas
+    /// (encore) lu s'affiche « ? », sans valeur inventée.
+    fn review(&self, data: &NodeData, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if data.node.kind != NodeKind::Approval || !matches!(data.work(), Some(Work::Run(_))) {
+            return None;
+        }
+        let theme = cx.theme();
+        let (success, danger, muted) = (theme.success, theme.danger, theme.muted_foreground);
+        let known = self.review.as_ref();
+        let files = match known.and_then(|review| review.files) {
+            Some(count) => t_count(
+                "native.node.reviewFiles",
+                i64::try_from(count).unwrap_or(0),
+                &[],
+            ),
+            None => "?".into(),
+        };
+        let number = |value: Option<usize>, sign: &str, color| {
+            let (text, color) = match value {
+                Some(value) => (format!("{sign}{value}"), color),
+                None => ("?".to_string(), muted),
+            };
+            div().text_color(color).child(text)
+        };
+        let lines = h_flex()
+            .gap_2()
+            .child(number(known.and_then(|r| r.additions), "+", success))
+            .child(number(known.and_then(|r| r.deletions), "-", danger));
+        let branch = known.map_or_else(|| "?".to_string(), |review| review.branch.clone());
+        let rows = v_flex()
+            .gap_1()
+            .child(div().child(files))
+            .child(lines)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(Icon::new(IconName::GitBranch).small().text_color(muted))
+                    .child(div().min_w_0().truncate().child(branch)),
+            );
+        Some(section(t("native.node.review"), cx).child(rows))
+    }
+
     fn depends(&self, data: &NodeData, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if data.depends.is_empty() {
             return None;

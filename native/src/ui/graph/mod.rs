@@ -114,7 +114,7 @@ pub struct GraphView {
     hovered_card: Option<String>,
     /// Ce que le dernier clic a touché : le suivant d'un double-clic vise la même chose, même si le
     /// canevas a bougé entre les deux.
-    pressed: Option<state::Hit>,
+    pressed: Option<canvas::Press>,
     focus: FocusHandle,
     /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
     panel: Option<Entity<NodePanel>>,
@@ -589,7 +589,7 @@ impl GraphView {
         CardText {
             kind: capitalized(&kind),
             id: node.id.clone().into(),
-            state: capitalized(&state_style::node(node.state).label()),
+            state: capitalized(&state_style::node_of(node.kind, node.state).label()),
             title: one_line(&node.title),
             detail: excerpt(&detail, 2000),
             foot: one_line(&foot),

@@ -8,7 +8,7 @@ use gpui::{App, Hsla, SharedString, Styled};
 use gpui_component::Icon;
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::integration::{ItemStatus, RunStatus};
-use ideuh_core::orchestrator::{GraphStatus, NodeState};
+use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState};
 
 use crate::theme::{self, Roles, color};
 use crate::ui::i18n::t;
@@ -141,6 +141,17 @@ pub fn node(state: NodeState) -> StateStyle {
         ),
     };
     StateStyle::new(key, icon, tone)
+}
+
+/// État d'un nœud pour son type : une validation qui attend son accord dit « À valider », les autres
+/// décisions « À vous ». Le mot change, pas l'icône ni le ton.
+pub fn node_of(kind: NodeKind, state: NodeState) -> StateStyle {
+    let style = node(state);
+    if kind == NodeKind::Approval && state == NodeState::Blocked {
+        StateStyle::new("orchestrator.state.toValidate", style.icon, style.tone)
+    } else {
+        style
+    }
 }
 
 /// Statut d'un graphe.
@@ -296,6 +307,8 @@ mod tests {
     fn all() -> Vec<StateStyle> {
         use {GraphStatus as G, GraphTabState as T, ItemStatus as I, RunStatus as R};
         let mut all: Vec<StateStyle> = NODES.map(node).to_vec();
+        // La validation qui attend son accord a son propre mot.
+        all.push(node_of(NodeKind::Approval, NodeState::Blocked));
         all.extend([G::Draft, G::Running, G::Paused, G::Done, G::Cancelled].map(graph));
         let tabs = [T::Decision, T::Running, T::Paused, T::Cancelled, T::Done];
         all.extend(tabs.into_iter().filter_map(graph_tab));
@@ -403,5 +416,22 @@ mod tests {
         let old = fresh.faded();
         assert_eq!((old.key, old.icon), (fresh.key, fresh.icon));
         assert_eq!(old.tone, Tone::Idle);
+    }
+
+    #[test]
+    fn a_waiting_validation_says_to_validate_and_other_decisions_your_call() {
+        let key = |kind, state| node_of(kind, state).key;
+        assert_eq!(
+            key(NodeKind::Approval, NodeState::Blocked),
+            "orchestrator.state.toValidate"
+        );
+        assert_eq!(
+            key(NodeKind::Human, NodeState::Blocked),
+            "orchestrator.state.blocked"
+        );
+        assert_eq!(
+            key(NodeKind::Approval, NodeState::Merged),
+            "orchestrator.state.merged"
+        );
     }
 }

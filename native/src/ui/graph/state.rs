@@ -23,7 +23,7 @@ use ideuh_core::orchestrator::{
 };
 
 pub use super::camera::{At, Camera};
-use super::camera::{TITLE_SIZE, ZOOM_MAX, ZOOM_MIN, read_zoom, readable_zoom, touches};
+use super::camera::{FIT_MIN, TITLE_SIZE, ZOOM_MAX, read_zoom, readable_zoom, touches};
 use super::links::{self, Anchor, FileLink, Step, Zones};
 use super::view::{CardView, Look, SavedView};
 
@@ -1014,7 +1014,7 @@ impl Board {
             view.h = view.h.map(|h| allowed(id, (0., h)).1);
         }
         self.camera = saved.camera.map(|camera| Camera {
-            zoom: camera.zoom.clamp(ZOOM_MIN, ZOOM_MAX),
+            zoom: camera.zoom.clamp(FIT_MIN, ZOOM_MAX),
             ..camera
         });
         self.size = saved.size.unwrap_or_default();

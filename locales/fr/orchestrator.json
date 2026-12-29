@@ -71,7 +71,8 @@
     "integrating": "intégration",
     "merged": "intégrée",
     "failed": "échec",
-    "blocked": "à vous",
+    "blocked": "À vous",
+    "toValidate": "À valider",
     "skipped": "ignorée",
     "escalated": "relayée"
   },

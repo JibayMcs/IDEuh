@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Sizable, h_flex};
-use ideuh_core::orchestrator::NodeState;
+use ideuh_core::orchestrator::{NodeKind, NodeState};
 
 use super::{Section, TasksView};
 use crate::theme::{self, color};
@@ -17,9 +17,12 @@ use crate::ui::graph::GraphView;
 use crate::ui::i18n::t;
 use crate::ui::state_style;
 
-/// Hauteur d'une ligne, et lignes montrées sans défiler.
+/// Hauteur d'une ligne, et lignes montrées par page au clavier.
 const ROW: f32 = 2.;
 const SHOWN: usize = 12;
+/// Lignes gardées même quand le volet manque de place : les sections suivantes restent à portée
+/// de défilement.
+const FLOOR: f32 = 4.;
 
 /// Ce que la liste montre : redessinée seulement quand cela change.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -33,6 +36,7 @@ struct Key {
 struct Node {
     id: String,
     title: SharedString,
+    kind: NodeKind,
     state: NodeState,
 }
 
@@ -109,6 +113,7 @@ impl TasksView {
                     "" => node.id.clone().into(),
                     title => title.to_string().into(),
                 },
+                kind: node.kind,
                 state: node.state,
             });
             self.nodes.list = list.collect();
@@ -186,8 +191,6 @@ impl TasksView {
             return out;
         }
         let focused = self.nodes.focus.is_focused(window);
-        #[allow(clippy::cast_precision_loss)]
-        let height = rems(ROW * count.min(SHOWN) as f32);
         let rows = uniform_list(
             "noeuds",
             count,
@@ -215,9 +218,12 @@ impl TasksView {
                 .border_1()
                 .border_color(ring)
                 .rounded(cx.theme().radius)
+                // Toute la hauteur libre du volet ; au-delà, la liste défile.
+                .flex_1()
+                .min_h(rems(ROW * FLOOR))
                 .child(
                     div()
-                        .h(height)
+                        .size_full()
                         .child(rows.size_full().track_scroll(&self.nodes.scroll)),
                 )
                 .into_any_element(),
@@ -228,7 +234,7 @@ impl TasksView {
     fn node_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let node = self.nodes.list.get(row)?.clone();
         let selected = self.nodes.current() == Some(row);
-        let state = state_style::node(node.state);
+        let state = state_style::node_of(node.kind, node.state);
         let label = state.label();
         let roles = theme::roles(cx);
         let hover = color(roles.hover);

@@ -71,7 +71,8 @@
     "integrating": "integrating",
     "merged": "integrated",
     "failed": "failed",
-    "blocked": "your call",
+    "blocked": "Your call",
+    "toValidate": "To validate",
     "skipped": "skipped",
     "escalated": "escalated"
   },
