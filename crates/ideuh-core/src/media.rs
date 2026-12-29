@@ -342,7 +342,7 @@ pub async fn graph_media_scan(core: &Core, root: &str, id: i64) -> Result<usize>
     blocking(move || scan(&root, id)).await
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaItem {
     pub id: i64,

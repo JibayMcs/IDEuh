@@ -102,7 +102,7 @@ pub fn offer(command: &Command, project: Option<&WorkspaceView>, cx: &App) -> Op
     } else if action.is::<ReviewRun>() {
         !project.tasks().read(cx).lists().runs.is_empty()
     } else if action.is::<CompactConversation>() {
-        conversations.target().is_some()
+        conversations.command_session().is_some()
     } else if action.is::<HandoffConversation>() {
         let target = conversations.target();
         target.is_some_and(|id| conversations.handoff_blocked(&id).is_none())

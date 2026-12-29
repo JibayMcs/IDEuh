@@ -61,6 +61,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/debug/`         | débogage : configurations, points d'arrêt, pile, variables, console       |
 | `src/ui/tasks/`         | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
 | `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
+| `src/ui/media/`         | visionneuse d'images, fiche des autres fichiers, visionneuse d'un nœud    |
 | `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
 | `src/ui/ask/`           | boîte des questions du cœur                                               |
 | `src/ui/graph/`         | onglets du centre (graphes, pages), canevas ; `state` : sans affichage    |
@@ -270,6 +271,13 @@ machine occupée par d'autres compilations), en millisecondes, du clavier à l'i
 | 1 Mo, 19 700 lignes, avec analyse   | 59        | 19 / 58              | 15 / 39                  |
 | 10 Mo, 114 857 lignes, gros fichier | 53        | 15 / 28              | 14 / 18                  |
 
+### Images et autres fichiers
+
+`ui::media::MediaView` remplace le texte pour les images (ajuster, taille réelle, zoom, déplacement,
+copie) et affiche une fiche pour les vidéos, sons, PDF et autres binaires connus. « Ouvrir avec
+l'application par défaut » passe par `ideuh_core::open::open_file`, qui refuse les programmes et les
+fichiers hors des dossiers autorisés.
+
 ### Serveurs de langage
 
 `ui::lsp::LspProject` (`EditorView::lsp()`) porte les serveurs d'un projet : ceux de
@@ -460,7 +468,10 @@ Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas
   ou laisser, consigne libre, actions), consigne, critères, résultat et verrous ;
 - **Conversation** : le journal de l'agent, relu à chaque action ;
 - **Vérifications** : la sortie des gates, relue chaque seconde tant que le nœud est en cours ;
-- **Fichiers** : le diff du worktree de la tâche depuis sa base (`reviewer::task_diff`).
+- **Fichiers** : le diff du worktree de la tâche depuis sa base (`reviewer::task_diff`) ;
+- **Médias** : ceux de l'agent, marqués vus à l'ouverture de l'onglet. Un clic ouvre la visionneuse
+  plein écran (`ui/media/lightbox.rs`) : flèches pour naviguer, Suppr pour supprimer après
+  confirmation, Échap pour fermer.
 
 Le pied porte la session (ouvrir, prendre la main, rendre la main, arrêter) et le point de pause en
 fin de nœud, montré aussi par une icône sur la carte. Prendre la main arrête le tour de l'agent et
@@ -527,7 +538,10 @@ dans `ideuh_core::i18n`, comme dans `src/lib/i18n.ts`. Le module est dans le cœ
 ### Un réglage
 
 Une ligne dans `FIELDS` (`ui/settings/fields.rs`) : section, clés du libellé et de l'aide, lecture et
-écriture. La vue suit. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
+écriture. La vue suit. Ce qui n'est pas une simple valeur a son fichier dans `ui/settings/` : raccourcis
+(`keys.rs`), paliers (`ladder.rs`), serveurs de langage (`languages.rs`), extension Claude et MCP
+(`claude_plugin.rs`). Pendant la saisie d'un raccourci, `ui::commands` donne chaque combinaison aux
+réglages au lieu de la commande. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
 `render`. Hors de ce panneau, `AppState::update_settings` enregistre un changement ; les vues
 apprennent le résultat par `CoreEvent::SettingsChanged`.
 
@@ -566,8 +580,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
   prototype lit et écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus
   refusé).
-  Minimap (gpui-component n'en a pas ; son réglage n'est pas montré), complétions des fichiers `.env`, « Sélectionner dans
-  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts,
+  Minimap (gpui-component n'en a pas ; son réglage n'est pas montré), complétions des fichiers
+  `.env`, « Sélectionner dans l'arborescence » depuis un onglet. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.
 - Git : commits à glisser dans le rebase interactif (deux flèches les déplacent), diff d'un texte pas
   encore enregistré (la marge, elle, le suit). Panneau Modifications : filtre sur la
@@ -586,14 +600,12 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Refactorisations : déplacer un fichier dans l'explorateur ne propose pas de mettre à jour les imports.
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
   définitions (F12 ouvre la première). L'import d'un symbole n'est ajouté que pour les 12 premières
-  propositions de la complétion. Les réglages par langage (serveur du système) restent à modifier dans
-  `settings.toml`.
+  propositions de la complétion.
 - Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
   repli et redimensionnement des cartes.
-- Médias : seules les vignettes des cartes ; ni galerie, ni nettoyage, ni recherche de fichiers.
-- Panneau de nœud : médias du nœud, suivi en direct de l'agent, anciens messages de la conversation,
-  panneau détachable, ancré ou redimensionnable, rendu Markdown du
-  journal, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
+- Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
+- Panneau de nœud : suivi en direct de l'agent, anciens messages de la conversation,
+  panneau détachable, ancré ou redimensionnable, et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.

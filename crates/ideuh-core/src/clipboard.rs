@@ -1,7 +1,11 @@
 //! Presse-papiers riche (fichiers, images) : le module Tauri ne connaît que le texte et le
 //! moteur web ne lit rien sous Linux. On passe par `arboard` (X11 ou Wayland), gardé ouvert
 //! pour toute la vie de l'application : sous X11, c'est le propriétaire du presse-papiers qui
-//! sert les données copiées, il doit survivre à la commande.
+//! sert les données copiées, il doit survivre à la commande. Les fichiers copiés sous Linux sont
+//! proposés par `linux`, dans les formats des gestionnaires de fichiers.
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -127,6 +131,10 @@ fn file_manager_files() -> Option<(Vec<String>, bool)> {
     if cfg!(windows) {
         return None;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(own) = linux::own_files() {
+        return Some(own);
+    }
     let targets = clip_get(None)?;
     let has = |t: &str| targets.lines().any(|l| l.trim() == t);
     let (uris, cut) = if has("x-special/gnome-copied-files") {
@@ -152,19 +160,42 @@ fn file_manager_files() -> Option<(Vec<String>, bool)> {
     (!paths.is_empty()).then_some((paths, cut))
 }
 
+/// Fichiers copiés, et s'ils sont coupés.
+fn files() -> Option<(Vec<String>, bool)> {
+    file_manager_files().or_else(|| {
+        let paths = with(|c| c.get().file_list()).ok().filter(|paths| !paths.is_empty())?;
+        Some((paths.iter().map(|p| p.slash()).collect(), windows_cut()))
+    })
+}
+
+/// Format par lequel l'Explorateur dit ce qu'il faut faire des fichiers copiés.
+#[cfg(windows)]
+const DROP_EFFECT: &str = "Preferred DropEffect";
+#[cfg(windows)]
+const DROP_MOVE: u8 = 2;
+
+/// Les fichiers du presse-papiers de Windows sont coupés.
+fn windows_cut() -> bool {
+    #[cfg(windows)]
+    {
+        let read = || {
+            let format = clipboard_win::raw::register_format(DROP_EFFECT)?.get();
+            let _open = clipboard_win::Clipboard::new_attempts(5).ok()?;
+            let mut effect = Vec::new();
+            clipboard_win::raw::get_vec(format, &mut effect).ok()?;
+            effect.first().copied()
+        };
+        read() == Some(DROP_MOVE)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Contenu du presse-papiers, par ordre de préférence : fichiers copiés (gestionnaire de
 /// fichiers), image (capture, navigateur), texte.
 pub fn read() -> Result<ClipboardData> {
-    if let Some((paths, cut)) = file_manager_files() {
+    if let Some((paths, cut)) = files() {
         return Ok(ClipboardData::Files { paths, cut });
-    }
-    if let Ok(paths) = with(|c| c.get().file_list())
-        && !paths.is_empty()
-    {
-        return Ok(ClipboardData::Files {
-            paths: paths.iter().map(|p| p.slash()).collect(),
-            cut: false,
-        });
     }
     if let Ok(image) = with(|c| c.get_image()) {
         let dir = std::env::temp_dir().join(PASTE_DIR);
@@ -201,9 +232,61 @@ fn save_png(image: &ImageData, path: &Path) -> Result<()> {
         .map_err(|e| Error::msg(format!("enregistrement de l'image : {e}")))
 }
 
-/// Copie des fichiers ou dossiers, à coller dans le gestionnaire de fichiers.
-pub async fn copy_files(paths: Vec<String>) -> Result<()> {
-    blocking(move || with(|c| c.set().file_list(&paths))).await
+/// Copie ou coupe des fichiers ou dossiers, à coller ici ou dans le gestionnaire de fichiers.
+pub async fn copy_files(paths: Vec<String>, cut: bool) -> Result<()> {
+    blocking(move || set_files(&paths, cut)).await
+}
+
+#[cfg(target_os = "linux")]
+fn set_files(paths: &[String], cut: bool) -> Result<()> {
+    linux::set_files(paths, cut)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_files(paths: &[String], cut: bool) -> Result<()> {
+    with(|c| c.set().file_list(paths))?;
+    #[cfg(windows)]
+    if cut {
+        let failed = || Error::msg("presse-papiers : fichiers copiés, mais pas coupés");
+        let format = clipboard_win::raw::register_format(DROP_EFFECT)
+            .ok_or_else(failed)?
+            .get();
+        let _open = clipboard_win::Clipboard::new_attempts(5).map_err(|_| failed())?;
+        clipboard_win::raw::set_without_clear(format, &[DROP_MOVE, 0, 0, 0]).map_err(|_| failed())?;
+    }
+    // Ailleurs, rien ne dit que les fichiers sont coupés : ils seront copiés.
+    #[cfg(not(windows))]
+    let _ = cut;
+    Ok(())
+}
+
+/// Le seul fichier ou dossier coupé, s'il n'y en a qu'un : son déplacement peut alors mettre à jour
+/// les imports.
+pub async fn single_cut() -> Result<Option<String>> {
+    blocking(|| {
+        Ok(match files() {
+            Some((mut paths, true)) if paths.len() == 1 => paths.pop(),
+            _ => None,
+        })
+    })
+    .await
+}
+
+/// Le fichier coupé `path` a été déplacé : il n'est plus à coller. Ce qui a été copié depuis reste.
+pub async fn cut_done(path: String) -> Result<()> {
+    blocking(move || {
+        if files().is_some_and(|(paths, cut)| cut && paths == [path]) {
+            clear();
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn clear() {
+    #[cfg(target_os = "linux")]
+    linux::forget();
+    let _ = with(|c| c.clear());
 }
 
 /// Copie le contenu d'une image (et non son chemin), à coller dans un navigateur, une
@@ -226,6 +309,20 @@ pub async fn copy_image(core: &Core, path: &str) -> Result<()> {
     .await
 }
 
+/// Copie une image déjà décodée : pixels RGBA, ligne par ligne (SVG, icônes…). Bloquant.
+pub fn copy_pixels(width: u32, height: u32, rgba: Vec<u8>) -> Result<()> {
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(Error::msg("image invalide"));
+    }
+    with(|c| {
+        c.set_image(ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: rgba.into(),
+        })
+    })
+}
+
 /// Colle dans `dir` les fichiers copiés ou l'image du presse-papiers ; jamais par-dessus un
 /// fichier existant (« nom (2).ext »). Des fichiers coupés sont déplacés, puis le
 /// presse-papiers est vidé (comme dans le gestionnaire de fichiers). Renvoie les chemins créés.
@@ -234,31 +331,10 @@ pub async fn paste_into(core: &Core, dir: &str) -> Result<Vec<String>> {
     blocking(move || {
         let created = match read()? {
             ClipboardData::Files { paths, cut } => {
-                let created = paths
-                    .iter()
-                    .map(|p| {
-                        let from = Path::new(p);
-                        let name = from
-                            .file_name()
-                            .ok_or_else(|| Error::msg(format!("chemin invalide : {p}")))?;
-                        if from.is_dir() && dir.starts_with(from) {
-                            return Err(Error::msg(format!("impossible de copier « {p} » dans lui-même")));
-                        }
-                        // Coupé puis collé à sa place : rien à faire.
-                        if cut && from.parent() == Some(dir.as_path()) {
-                            return Ok(from.to_path_buf());
-                        }
-                        let to = free_name(&dir, Path::new(name));
-                        if cut {
-                            move_to(from, &to)?;
-                        } else {
-                            copy_all(from, &to)?;
-                        }
-                        Ok(to)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+                let created = place(&paths, &dir, cut)?;
                 if cut {
-                    let _ = with(|c| c.clear());
+                    clear();
                 }
                 created
             }
@@ -277,8 +353,42 @@ pub async fn paste_into(core: &Core, dir: &str) -> Result<Vec<String>> {
     .await
 }
 
+/// Copie dans `dir` des fichiers ou dossiers déposés depuis un autre programme, sans jamais écraser.
+/// Renvoie les chemins créés.
+pub async fn copy_into(core: &Core, dir: &str, paths: Vec<PathBuf>) -> Result<Vec<String>> {
+    let dir = guard::check(core, dir)?;
+    blocking(move || Ok(place(&paths, &dir, false)?.iter().map(|p| p.slash()).collect())).await
+}
+
+/// Copie ou déplace (`cut`) des fichiers et dossiers dans `dir`, sous un nom libre.
+fn place(paths: &[PathBuf], dir: &Path, cut: bool) -> Result<Vec<PathBuf>> {
+    paths
+        .iter()
+        .map(|from| {
+            let name = from
+                .file_name()
+                .ok_or_else(|| Error::msg(format!("chemin invalide : {}", from.display())))?;
+            if from.is_dir() && dir.starts_with(from) {
+                let from = from.display();
+                return Err(Error::msg(format!("impossible de copier « {from} » dans lui-même")));
+            }
+            // Coupé puis collé à sa place : rien à faire.
+            if cut && from.parent() == Some(dir) {
+                return Ok(from.clone());
+            }
+            let to = free_name(dir, Path::new(name));
+            if cut {
+                move_to(from, &to)?;
+            } else {
+                copy_all(from, &to)?;
+            }
+            Ok(to)
+        })
+        .collect()
+}
+
 /// `dir/name`, ou `dir/stem (2).ext`, `(3)`… s'il est déjà pris.
-fn free_name(dir: &Path, name: &Path) -> PathBuf {
+pub fn free_name(dir: &Path, name: &Path) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
         return first;
@@ -346,6 +456,88 @@ mod tests {
         );
         assert_eq!(file_uri("file:///tmp/%C3%A9t%C3%A9").as_deref(), Some("/tmp/été"));
         assert_eq!(file_uri("https://exemple.fr"), None);
+    }
+
+    #[test]
+    fn places_files_without_overwriting() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-clip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("src/sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("dst")).unwrap();
+        std::fs::write(tmp.join("src/a.txt"), "neuf").unwrap();
+        std::fs::write(tmp.join("dst/a.txt"), "ancien").unwrap();
+        let (a, dst) = (tmp.join("src/a.txt"), tmp.join("dst"));
+        let text = |path: &str| std::fs::read_to_string(tmp.join(path)).unwrap();
+
+        let copied = place(std::slice::from_ref(&a), &dst, false).unwrap();
+        assert_eq!(copied, [dst.join("a (2).txt")]);
+        assert_eq!(
+            (text("dst/a.txt"), text("dst/a (2).txt")),
+            ("ancien".into(), "neuf".into())
+        );
+        assert!(a.exists());
+        // Coupé : l'original part ; collé à sa place, il ne bouge pas.
+        let stayed = place(std::slice::from_ref(&a), &tmp.join("src"), true).unwrap();
+        assert_eq!(stayed, std::slice::from_ref(&a));
+        assert_eq!(
+            place(std::slice::from_ref(&a), &dst, true).unwrap(),
+            [dst.join("a (3).txt")]
+        );
+        assert!(!a.exists());
+        // Un dossier n'entre pas en lui-même.
+        assert!(place(&[tmp.join("src")], &tmp.join("src/sub"), true).is_err());
+        assert!(tmp.join("src/sub").is_dir());
+        crate::test_util::remove_dir(&tmp);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn offers_what_file_managers_read() {
+        let paths = ["/tmp/mon été.txt".to_string(), "/tmp/b".to_string()];
+        let data = |cut, format: &str| {
+            let offers = linux::offers(&paths, cut);
+            offers.into_iter().find(|o| o.format == format).map(|o| o.data)
+        };
+        let (first, second) = ("file:///tmp/mon%20%C3%A9t%C3%A9.txt", "file:///tmp/b");
+        assert_eq!(data(false, linux::GNOME), Some(format!("copy\n{first}\n{second}")));
+        assert_eq!(data(true, linux::GNOME), Some(format!("cut\n{first}\n{second}")));
+        assert_eq!(data(true, linux::URI_LIST), Some(format!("{first}\r\n{second}\r\n")));
+        assert_eq!(data(false, linux::KDE_CUT), None);
+        assert_eq!(data(true, linux::KDE_CUT).as_deref(), Some("1"));
+        assert_eq!(data(false, "text/plain"), Some(paths.join("\n")));
+        // Relu tel quel.
+        assert_eq!(file_uri(first).as_deref(), Some(paths[0].as_str()));
+    }
+
+    /// Prend le presse-papiers du bureau : à lancer sur un affichage à part.
+    ///
+    /// ```sh
+    /// env -u WAYLAND_DISPLAY xvfb-run -a cargo test -p ideuh-core --lib x11_clipboard -- --ignored
+    /// ```
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "remplace le contenu du presse-papiers"]
+    fn x11_clipboard_is_shared() {
+        let paths = vec!["/tmp/mon été.txt".to_string()];
+        let asked = |format| clip_get(Some(format));
+        for cut in [false, true] {
+            set_files(&paths, cut).unwrap();
+            let formats = clip_get(None).unwrap();
+            assert!(formats.lines().any(|f| f == linux::GNOME), "{formats}");
+            assert_eq!(formats.contains(linux::KDE_CUT), cut);
+            let word = if cut { "cut" } else { "copy" };
+            let gnome = asked(linux::GNOME).unwrap();
+            assert_eq!(gnome, format!("{word}\nfile:///tmp/mon%20%C3%A9t%C3%A9.txt"));
+            assert_eq!(files(), Some((paths.clone(), cut)));
+            // Comme si un autre programme les proposait.
+            linux::forget();
+            assert_eq!(files(), Some((paths.clone(), cut)));
+        }
+        // Un autre programme copie : ce ne sont plus nos fichiers.
+        set_files(&paths, true).unwrap();
+        with(|c| c.set_text("texte")).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(files(), None);
+        assert!(matches!(read().unwrap(), ClipboardData::Text { text } if text == "texte"));
     }
 
     #[test]

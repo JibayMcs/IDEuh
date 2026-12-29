@@ -21,11 +21,13 @@ use ideuh_core::lease::Holder;
 
 use super::conversations::ConversationsView;
 use super::debug::{DebugView, StatusChanged};
+use super::explorer::ExplorerView;
 use super::git::changes::ChangesView;
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
 use super::refactor::RefactorView;
+use super::status::mcp::McpView;
 use super::tasks::TasksView;
 use super::terminal::TerminalsPanel;
 use crate::app::Workspace;
@@ -39,6 +41,7 @@ pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     dock: Entity<DockArea>,
     layout: Entity<Layout>,
+    explorer: Entity<ExplorerView>,
     editor: Entity<EditorView>,
     center: Entity<CenterTabs>,
     changes: Entity<ChangesView>,
@@ -49,6 +52,8 @@ pub struct WorkspaceView {
     recents: Entity<RecentFiles>,
     /// Aperçu des refactorisations, par-dessus le dock.
     refactor: Entity<RefactorView>,
+    /// Serveurs MCP du projet, affichés dans la barre des onglets.
+    mcp: Entity<McpView>,
 }
 
 impl WorkspaceView {
@@ -57,6 +62,7 @@ impl WorkspaceView {
         let panels::Views {
             dock,
             layout,
+            explorer,
             editor,
             center,
             changes,
@@ -74,12 +80,15 @@ impl WorkspaceView {
             cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
         cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
         let recents = cx.new(|cx| RecentFiles::new(workspace.clone(), &editor, window, cx));
+        let mcp = cx.new(|cx| McpView::new(workspace.clone(), conversations.clone(), cx));
         Self {
+            mcp,
             refactor,
             recents,
             workspace,
             dock,
             layout,
+            explorer,
             editor,
             center,
             changes,
@@ -90,12 +99,20 @@ impl WorkspaceView {
         }
     }
 
+    pub fn mcp(&self) -> &Entity<McpView> {
+        &self.mcp
+    }
+
     pub fn refactor(&self) -> &Entity<RefactorView> {
         &self.refactor
     }
 
     pub fn dock(&self) -> &Entity<DockArea> {
         &self.dock
+    }
+
+    pub fn explorer(&self) -> &Entity<ExplorerView> {
+        &self.explorer
     }
 
     pub fn editor(&self) -> &Entity<EditorView> {

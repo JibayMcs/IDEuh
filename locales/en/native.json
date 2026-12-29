@@ -117,7 +117,15 @@
     "open": "Settings",
     "close": "Close (Esc)",
     "number": "Whole number between {min} and {max}",
-    "noFile": "No configuration folder: the settings cannot be saved."
+    "noFile": "No configuration folder: the settings cannot be saved.",
+    "claudePlugin": "Claude extension",
+    "claudePluginEnabled": "Enable IDEuh's Claude extension",
+    "context200k": "200k",
+    "context1m": "1M",
+    "handoffDocs": "Handoff documents",
+    "handoffDocsHint": "set per project, in the Claude extension section",
+    "keysIntro": "IDEuh shortcuts, applied immediately. Click \"Change\", then press the combination; Escape cancels. Saved in [keys] of settings.toml.",
+    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key."
   },
   "cleanup": {
     "accept": "Delete",
@@ -177,6 +185,26 @@
     "find": "Find in file",
     "replace": "Replace in file",
     "unsavedFiles": "Close without saving these files? Their changes will be lost."
+  },
+  "media": {
+    "open": "Open with the default app",
+    "reveal": "Show in the file manager",
+    "unreadable": "This image can't be read.",
+    "showSource": "Show source",
+    "showPreview": "Show preview",
+    "next": "Next (right arrow)",
+    "previous": "Previous (left arrow)",
+    "deleteConfirm": "Delete “{name}”? The file copied to .ideuh/media is erased.",
+    "kind": {
+      "image": "Image",
+      "video": "Video",
+      "audio": "Audio",
+      "pdf": "PDF document",
+      "document": "Document",
+      "archive": "Archive",
+      "font": "Font",
+      "unknown": "Binary file"
+    }
   },
   "debug": {
     "show": "Show debugger",
@@ -240,6 +268,7 @@
     "parsing": "Analyzing the file…"
   },
   "refactor": {
+    "importsNotUpdated": "File moved without updating imports: {{error}}",
     "stale": "Files changed since the preview: nothing was modified.",
     "busy": "A refactoring is already running.",
     "changed": "“{{path}}” changed during the operation: it was cancelled."

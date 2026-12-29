@@ -25,6 +25,7 @@ use ideuh_core::core::{CoreEvent, executor};
 use ideuh_core::git_cli::git_generate_cancel;
 use ideuh_core::git_model::draft::Draft;
 
+pub use self::actions::ignored_notice;
 use self::stash::StashView;
 use super::GitProject;
 use super::branches::BranchButton;

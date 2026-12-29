@@ -25,7 +25,7 @@ use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
 use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
-use crate::ui::explorer::file_icon;
+use crate::ui::explorer::{RevealInTree, file_icon};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::lsp;
@@ -64,7 +64,9 @@ impl EditorView {
     // -----------------------------------------------------------------------
 
     /// Ouvre la recherche du fichier affiché, avec ou sans remplacement.
-    pub fn find(&mut self, replace: bool, cx: &mut Context<Self>) {
+    pub fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // La recherche porte sur le texte, pas sur son aperçu.
+        self.show_source(true, window, cx);
         if let Some(state) = self.active_state() {
             state.update(cx, |state, cx| state.open_search(replace, cx));
         }
@@ -75,6 +77,7 @@ impl EditorView {
         if self.active_state().is_none() {
             return;
         }
+        self.show_source(true, window, cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t("native.editor.goToLinePlaceholder"))
         });
@@ -196,7 +199,7 @@ impl EditorView {
                 }
             })
             .context_menu(move |index, popup, _, cx| match menu.upgrade() {
-                Some(view) => tab_menu(popup, view.read(cx), &menu, index),
+                Some(view) => tab_menu(popup, view.read(cx), &menu, index, cx),
                 None => popup,
             })
     }
@@ -329,6 +332,9 @@ impl EditorView {
         let Some(tab) = self.tabs.active() else {
             return welcome(cx).into_any_element();
         };
+        if let Some(media) = self.active_media() {
+            return media.element();
+        }
         let message = match self.docs.status(&tab.path.slash()) {
             Some(DocStatus::Ready) => {
                 return self.with_preview(|cx| self.text(&tab.data.state, window, cx), cx);
@@ -537,7 +543,24 @@ impl EditorView {
         });
     }
 
-    fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choice = self.source_choice().map(|source| {
+            let label = match source {
+                true => "native.media.showPreview",
+                false => "native.media.showSource",
+            };
+            Button::new("source-ou-apercu")
+                .ghost()
+                .xsmall()
+                .label(t(label))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_source(!source, window, cx);
+                }))
+        });
+        // Un aperçu n'a ni curseur ni fins de ligne.
+        let text = self
+            .active_state()
+            .filter(|_| self.active_media().is_none());
         let server = self.path().and_then(|path| lsp::chip(&self.lsp, path, cx));
         let mut parts = Vec::new();
         if let Some(tab) = self.tabs.active() {
@@ -547,7 +570,7 @@ impl EditorView {
             };
             parts.push(format!("{}{modified}", self.relative(&tab.path, cx)));
         }
-        if let (Some(tab), Some(state)) = (self.tabs.active(), self.active_state()) {
+        if let (Some(tab), Some(state)) = (self.tabs.active(), text) {
             let cursor = state.read(cx).cursor_position();
             let line = (cursor.line + 1).to_string();
             let column = (cursor.character + 1).to_string();
@@ -572,6 +595,7 @@ impl EditorView {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(path))
+            .children(choice)
             .children(server)
             .children(parts.map(|part| div().flex_none().child(part)))
     }
@@ -656,11 +680,13 @@ fn tab_menu(
     view: &EditorView,
     this: &WeakEntity<EditorView>,
     index: usize,
+    cx: &App,
 ) -> PopupMenu {
     type Act = fn(&mut EditorView, u64, &mut Window, &mut Context<EditorView>);
-    let Some(id) = view.tabs.at(index).map(|tab| tab.id) else {
+    let Some(tab) = view.tabs.at(index) else {
         return menu;
     };
+    let (id, gone, changed) = (tab.id, tab.data.gone, view.has_diff(&tab.path, cx));
     let count = view.tabs.iter().len();
     let item = |label: &str, act: Act| {
         let this = this.clone();
@@ -698,6 +724,23 @@ fn tab_menu(
         let ids = this.tabs.iter().map(|tab| tab.id).collect();
         this.close(ids, window, cx)
     }))
+    .separator()
+    .when(changed, |menu| {
+        menu.item(item("menu.tabs.openDiff", |this, id, _, cx| {
+            if let Some(tab) = this.tabs.get(id) {
+                this.show_diff(&tab.path, cx);
+            }
+        }))
+    })
+    .item(
+        item("menu.tabs.revealInTree", |this, id, _, cx| {
+            if let Some(path) = this.tabs.get(id).map(|tab| tab.path.clone()) {
+                this.workspace
+                    .update(cx, |_, cx| cx.emit(RevealInTree(path)));
+            }
+        })
+        .disabled(gone),
+    )
     .separator()
     .item(item("common.actions.copyPath", |this, id, window, cx| {
         if let Some(path) = this.tabs.get(id).map(|tab| tab.path.slash()) {
@@ -740,8 +783,12 @@ impl Render for EditorView {
             })
             // La recherche a lieu dans le texte de l'éditeur : sans objet devant l'aperçu seul.
             .when(drawn, |view| {
-                view.on_action(cx.listener(|this, _: &FindInFile, _, cx| this.find(false, cx)))
-                    .on_action(cx.listener(|this, _: &ReplaceInFile, _, cx| this.find(true, cx)))
+                view.on_action(cx.listener(|this, _: &FindInFile, window, cx| {
+                    this.find(false, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ReplaceInFile, window, cx| {
+                    this.find(true, window, cx);
+                }))
             })
             .when(self.tabs.iter().len() > 0, |view| {
                 view.child(self.tab_bar(cx))

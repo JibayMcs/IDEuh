@@ -444,7 +444,7 @@ pub fn open_in_browser(url: &str) -> Result<()> {
 
 /// URI `file://` d'un chemin, encodée (espaces, apostrophes, accents…).
 #[cfg(not(windows))]
-fn file_uri(path: &Path) -> String {
+pub(crate) fn file_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
     for b in path.to_string_lossy().bytes() {
         match b {

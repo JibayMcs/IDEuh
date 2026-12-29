@@ -30,6 +30,7 @@ use super::{
 use crate::editor::EditorView;
 use crate::ui::explorer::ExplorerView;
 use crate::ui::explorer::tree::Tree;
+use crate::ui::refactor::RefactorView;
 
 /// Application sans fenêtre, dont tous les dossiers sont temporaires.
 struct Bench {
@@ -555,10 +556,13 @@ fn the_explorer_follows_the_project(cx: &mut TestAppContext) {
         let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
         let explorer =
             cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
-        views = Some((explorer.clone(), editor));
+        // C'est lui qui déplace les fichiers.
+        let refactor =
+            cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
+        views = Some((explorer.clone(), editor, refactor));
         gpui_component::Root::new(explorer, window, cx)
     });
-    let (explorer, editor) = views.unwrap();
+    let (explorer, editor, _refactor) = views.unwrap();
     // Attend que l'arbre réponde à `check`.
     let tree = |cx: &mut gpui::VisualTestContext, what: &str, check: &dyn Fn(&Tree) -> bool| {
         wait(cx, what, |cx| {
@@ -586,9 +590,7 @@ fn the_explorer_follows_the_project(cx: &mut TestAppContext) {
             (e.path() == Some(Path::new(&at("src/a.rs")))).then_some(())
         })
     });
-    explorer.update_in(cx, |e, window, cx| {
-        e.rename(at("src"), "lib".into(), window, cx)
-    });
+    explorer.update(cx, |e, cx| e.rename(at("src"), "lib".into(), cx));
     wait(cx, "fichier ouvert suivi", |cx| {
         editor.read_with(cx, |e, _| {
             (e.path() == Some(Path::new(&at("lib/a.rs")))).then_some(())

@@ -11,7 +11,7 @@ pub async fn clipboard_read() -> Result<ClipboardData> {
 
 #[tauri::command]
 pub async fn clipboard_copy_files(paths: Vec<String>) -> Result<()> {
-    clipboard::copy_files(paths).await
+    clipboard::copy_files(paths, false).await
 }
 
 #[tauri::command]

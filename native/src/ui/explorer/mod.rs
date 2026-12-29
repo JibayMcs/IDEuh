@@ -6,18 +6,21 @@
 //! donné à la création.
 
 mod actions;
+mod drag;
 mod icons;
 mod panel;
+#[cfg(test)]
+mod tests;
 pub mod tree;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollStrategy,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
-    actions as gpui_actions, div, img, px, uniform_list,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render,
+    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, Task,
+    UniformListScrollHandle, Window, actions as gpui_actions, div, img, px, uniform_list,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -28,9 +31,11 @@ use ideuh_core::git::{self, ChangeKind};
 use ideuh_core::platform::Slash;
 use ideuh_core::{fs, repos};
 
-use self::tree::{Reads, Row, Tree};
+use self::drag::{DraggedEntry, Ghost, Hover, highlight};
+use self::tree::{Reads, Row, Tree, is_under};
 use super::i18n::t;
 use super::icons::IconName;
+use super::refactor::Renamed;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 use crate::theme::{self, Palette};
@@ -58,14 +63,33 @@ gpui_actions!(
         CollapseOrLeave,
         Activate,
         Rename,
-        MoveToTrash
+        MoveToTrash,
+        CopyFile,
+        CutFile,
+        PasteFiles
     ]
 );
+
+/// Fichier à montrer dans l'arbre, demandé au projet : le volet s'affiche et l'arbre se déplie.
+#[derive(Debug, Clone)]
+pub struct RevealInTree(pub PathBuf);
+
+impl EventEmitter<RevealInTree> for Workspace {}
+
+/// L'explorateur a changé ce que Git ignore : les états Git sont à relire.
+pub struct IgnoreChanged;
+
+impl EventEmitter<IgnoreChanged> for ExplorerView {}
 
 /// Raccourcis de l'arbre (et de l'éditeur qu'il remplit), à déclarer une fois.
 pub fn init(cx: &mut App) {
     // Hors de la saisie d'un nom, qui garde ses flèches, sa touche Entrée et sa touche Suppr.
     let context = Some("IdeuhExplorer && !Input");
+    let [copy, cut, paste] = if cfg!(target_os = "macos") {
+        ["cmd-c", "cmd-x", "cmd-v"]
+    } else {
+        ["ctrl-c", "ctrl-x", "ctrl-v"]
+    };
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevious, context),
         KeyBinding::new("down", SelectNext, context),
@@ -76,6 +100,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Activate, context),
         KeyBinding::new("f2", Rename, context),
         KeyBinding::new("delete", MoveToTrash, context),
+        KeyBinding::new(copy, CopyFile, context),
+        KeyBinding::new(cut, CutFile, context),
+        KeyBinding::new(paste, PasteFiles, context),
     ]);
 }
 
@@ -92,7 +119,14 @@ pub struct ExplorerView {
     reading_git: Option<bool>,
     /// Faire défiler jusqu'au curseur dès que sa ligne existe (élément créé ou renommé).
     follow_cursor: bool,
-    _subscriptions: [Subscription; 4],
+    /// Dossiers des dépôts Git du projet.
+    repos: Vec<String>,
+    /// Fichier coupé puis collé, dont le déplacement n'est pas encore fait.
+    moving_cut: Option<String>,
+    hover: Hover,
+    /// Dossier survolé par un glisser, qui va se déplier.
+    opening: Option<Task<()>>,
+    _subscriptions: [Subscription; 5],
 }
 
 impl ExplorerView {
@@ -122,6 +156,9 @@ impl ExplorerView {
                     }
                 }
             }),
+            cx.subscribe(&workspace, |this, _, renamed: &Renamed, cx| {
+                this.follow_renames(&renamed.0, cx);
+            }),
             // Fichier ouvert surligné, point des modifications non enregistrées.
             cx.observe(&editor, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -142,6 +179,10 @@ impl ExplorerView {
             scroll: UniformListScrollHandle::new(),
             reading_git: None,
             follow_cursor: false,
+            repos: Vec::new(),
+            moving_cut: None,
+            hover: Hover::default(),
+            opening: None,
             _subscriptions: subscriptions,
         };
         this.follow_project(cx);
@@ -210,18 +251,22 @@ impl ExplorerView {
         };
         self.reading_git = Some(false);
         let reading = executor::spawn_blocking(move || {
-            repos::discover(Path::new(&root))
-                .into_iter()
-                .filter_map(|repo| git::status(Path::new(&repo.dir)).ok())
+            let repos = repos::discover(Path::new(&root)).into_iter();
+            let repos: Vec<String> = repos.map(|repo| repo.dir).collect();
+            let changes = repos
+                .iter()
+                .filter_map(|repo| git::status(Path::new(repo)).ok())
                 .flat_map(|status| status.changes)
                 .map(|change| (change.path, change.kind))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (repos, changes)
         });
         cx.spawn(async move |this, cx| {
-            let changes = reading.await;
+            let read = reading.await;
             let _ = this.update(cx, |this, cx| {
                 let again = this.reading_git.take() == Some(true);
-                if let (Some(tree), Ok(changes)) = (&mut this.tree, changes) {
+                if let (Some(tree), Ok((repos, changes))) = (&mut this.tree, read) {
+                    this.repos = repos;
                     tree.set_changes(changes);
                     cx.notify();
                 }
@@ -231,6 +276,30 @@ impl ExplorerView {
             });
         })
         .detach();
+    }
+
+    /// Montre un fichier du projet : ses dossiers se déplient et l'arbre prend le focus.
+    pub fn reveal_in_tree(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let path = path.slash();
+        let reads = tree.reveal(&path);
+        match tree.position(&path) {
+            Some(row) => self.scroll.scroll_to_item(row, ScrollStrategy::Center),
+            None => self.follow_cursor = tree.cursor() == Some(path.as_str()),
+        }
+        self.read(reads, cx);
+        // Après la fermeture du menu qui l'a demandé, qui rend le focus à qui l'avait.
+        cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(tree) = &mut self.tree {
+            tree.collapse_all();
+            cx.notify();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -398,6 +467,10 @@ impl ExplorerView {
             };
             Icon::new(icon).xsmall().text_color(muted)
         });
+        // Ni la racine d'un dépôt, ni ce qui est déjà ignoré.
+        let in_repo = |repo: &String| *repo != entry.path && is_under(&entry.path, repo);
+        let ignorable = !entry.ignored && self.repos.iter().any(in_repo);
+        let targeted = is_dir && self.drop_target(cx) == Some(entry.path.as_str());
         let ringed = cursor && self.focus.contains_focused(window, cx);
         let element = base
             .id(("ligne", index))
@@ -409,6 +482,7 @@ impl ExplorerView {
             })
             .child(chevron().children(chevron_icon))
             .child(icon(&entry.name, is_dir, entry.ignored));
+        let element = highlight(element, targeted, cx);
         let element = if renaming {
             element.child(name_input())
         } else {
@@ -425,10 +499,12 @@ impl ExplorerView {
         if renaming {
             return element.into_any_element();
         }
+        let dragged = DraggedEntry { path: path.clone() };
         let on_right = path.clone();
         let menu_path = path.clone();
         let view = cx.weak_entity();
         element
+            .on_drag(dragged, |entry, _, _, cx| cx.new(|_| Ghost::new(entry)))
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.clicked(&path, is_dir, event.click_count(), window, cx);
@@ -444,7 +520,9 @@ impl ExplorerView {
                     cx.notify();
                 }),
             )
-            .context_menu(move |menu, _, _| actions::entry_menu(menu, &view, &menu_path, is_dir))
+            .context_menu(move |menu, _, _| {
+                actions::entry_menu(menu, &view, &menu_path, is_dir, ignorable)
+            })
             .into_any_element()
     }
 }
@@ -480,7 +558,9 @@ impl Render for ExplorerView {
         )
         .track_scroll(&self.scroll)
         .size_full();
-        div()
+        let root = self.tree.as_ref().map(Tree::root);
+        let targeted = root.is_some() && self.drop_target(cx) == root;
+        highlight(div(), targeted, cx)
             .id("explorateur")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -509,6 +589,29 @@ impl Render for ExplorerView {
                     this.trash(path, is_dir, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &CopyFile, window, cx| {
+                if let Some((path, _)) = this.current() {
+                    this.copy_file(path, false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CutFile, window, cx| {
+                if let Some((path, _)) = this.current() {
+                    this.copy_file(path, true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PasteFiles, window, cx| {
+                let dir = match (this.current(), &this.tree) {
+                    (Some((path, true)), _) => path,
+                    (Some((path, false)), _) => tree::parent(&path).to_string(),
+                    (None, Some(tree)) => tree.root().to_string(),
+                    (None, None) => return,
+                };
+                this.paste(dir, window, cx);
+            }))
+            .on_drag_move(cx.listener(Self::entry_dragged))
+            .on_drag_move(cx.listener(Self::files_dragged))
+            .on_drop(cx.listener(Self::entry_dropped))
+            .on_drop(cx.listener(Self::files_dropped))
             // Échap dans la saisie d'un nom, que le champ laisse remonter.
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.cancel_edit(cx);

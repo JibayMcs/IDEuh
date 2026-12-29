@@ -5,9 +5,6 @@ use gpui::{Action, App, Context, Entity, InteractiveElement, Window};
 use gpui_component::WindowExt;
 use gpui_component::dock::DockPlacement;
 use gpui_component::notification::Notification;
-use ideuh_core::claude_cli::{McpState, mcp_list};
-use ideuh_core::core::executor;
-use ideuh_core::platform::Slash;
 
 use super::super::commands::{
     AbortGitOperation, CloseAllTabs, CommitAndPush, CompactConversation, FocusCommit,
@@ -18,8 +15,6 @@ use super::super::commands::{
 };
 use super::super::git::changes::ChangesView;
 use super::super::git::conflicts::ask_abort;
-use super::super::graph::flatten;
-use super::super::i18n::{t, t_with};
 use super::super::run;
 use super::super::titlebar;
 use super::super::workspace::{View, WorkspaceView};
@@ -91,8 +86,8 @@ pub fn listen<E: InteractiveElement>(element: E, project: &Entity<WorkspaceView>
             });
         },
     );
-    let element = on(element, project, |project, _: &RecheckMcp, window, cx| {
-        recheck_mcp(project, window, cx)
+    let element = on(element, project, |project, _: &RecheckMcp, _, cx| {
+        project.mcp().update(cx, |mcp, cx| mcp.check(cx));
     });
     let element = on(element, project, |project, _: &CloseAllTabs, window, cx| {
         project
@@ -212,44 +207,4 @@ fn git<E: InteractiveElement>(element: E, project: &Entity<WorkspaceView>) -> E 
             ask_abort(&git, window, cx);
         },
     )
-}
-
-/// Teste les serveurs MCP du projet et annonce combien répondent.
-fn recheck_mcp(project: &WorkspaceView, window: &mut Window, cx: &mut App) {
-    let workspace = project.workspace().read(cx);
-    let Some(root) = workspace.root().map(Slash::slash) else {
-        return;
-    };
-    let core = workspace.core().clone();
-    window.push_notification(Notification::info(t("mcp.launching")), cx);
-    let listing = executor::spawn(async move { mcp_list(&core, &root).await });
-    window
-        .spawn(cx, async move |cx| {
-            let result = flatten(listing.await);
-            let _ = cx.update(|window, cx| {
-                let note = match result {
-                    Ok(servers) if servers.is_empty() => Notification::info(t("mcp.none")),
-                    Ok(servers) => {
-                        let count = |state| servers.iter().filter(|s| s.state == state).count();
-                        let ko = count(McpState::Failed);
-                        let text = t_with(
-                            "mcp.summary",
-                            &[
-                                ("ok", &count(McpState::Connected).to_string()),
-                                ("ko", &ko.to_string()),
-                            ],
-                        );
-                        match ko {
-                            0 => Notification::success(text),
-                            _ => Notification::warning(text),
-                        }
-                    }
-                    Err(error) => {
-                        Notification::error(t_with("mcp.errorTitle", &[("error", &error)]))
-                    }
-                };
-                window.push_notification(note, cx);
-            });
-        })
-        .detach();
 }

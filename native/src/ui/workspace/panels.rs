@@ -10,7 +10,7 @@ use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::super::conversations::ConversationsView;
 use super::super::debug::{DebugView, ShowPanel};
-use super::super::explorer::ExplorerView;
+use super::super::explorer::{ExplorerView, IgnoreChanged, RevealInTree};
 use super::super::git::changes::ChangesView;
 use super::super::git::history::HistoryView;
 use super::super::graph::pages::OpenPage;
@@ -111,6 +111,23 @@ fn open_requested(
         .detach();
 }
 
+/// Montre dans l'arbre les fichiers demandés par les autres vues.
+fn reveal_in_tree(
+    layout: &Entity<Layout>,
+    workspace: &Entity<Workspace>,
+    explorer: &Entity<ExplorerView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (layout, explorer) = (layout.downgrade(), explorer.downgrade());
+    window
+        .subscribe(workspace, cx, move |_, file: &RevealInTree, window, cx| {
+            let _ = layout.update(cx, |layout, cx| layout.show(View::Files, window, cx));
+            let _ = explorer.update(cx, |tree, cx| tree.reveal_in_tree(&file.0, window, cx));
+        })
+        .detach();
+}
+
 /// Affiche un panneau quand il demande à être vu, par l'événement `E` de `from`.
 fn reveal_requested<P: 'static + EventEmitter<E>, E: 'static>(
     layout: &Entity<Layout>,
@@ -157,6 +174,7 @@ fn reveal_center(
 pub struct Views {
     pub dock: Entity<DockArea>,
     pub layout: Entity<Layout>,
+    pub explorer: Entity<ExplorerView>,
     pub editor: Entity<EditorView>,
     pub center: Entity<CenterTabs>,
     pub changes: Entity<ChangesView>,
@@ -174,6 +192,14 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
     let changes = cx.new(|cx| ChangesView::new(workspace.clone(), editor.clone(), window, cx));
+    editor.update(cx, |editor, _| editor.set_changes(changes.downgrade()));
+    {
+        let git = changes.read(cx).git().downgrade();
+        cx.subscribe(&explorer, move |_, _: &IgnoreChanged, cx| {
+            let _ = git.update(cx, |git, cx| git.refresh(cx));
+        })
+        .detach();
+    }
     let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
     let history = {
@@ -197,7 +223,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let problems = cx.new(|cx| ProblemsView::new(workspace.clone(), editor.clone(), cx));
     let panels: Panels = [
         panel_handle(center),
-        panel_handle(explorer),
+        panel_handle(explorer.clone()),
         panel_handle(changes.clone()),
         panel_handle(history),
         panel_handle(tasks.clone()),
@@ -212,10 +238,12 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
+    reveal_in_tree(&layout, workspace, &explorer, window, cx);
     reveal_center(&layout, workspace, &editor, window, cx);
     Views {
         dock: area,
         layout,
+        explorer,
         editor,
         center: tabs,
         changes,

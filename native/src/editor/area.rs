@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    SharedString, Subscription, Task, Window, px,
+    SharedString, Subscription, Task, WeakEntity, Window, px,
 };
 use gpui_component::WindowExt;
 use gpui_component::input::{
@@ -35,9 +35,11 @@ use super::providers::{self, SharedPath};
 use super::tabs::{Side, Tabs, renamed};
 use super::{languages, large, lines, syntax, text};
 use crate::app::{self, Workspace};
+use crate::ui::git::changes::ChangesView;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::lsp::LspProject;
 use crate::ui::markdown::{self, ModeState};
+use crate::ui::media::{self, MediaKind, MediaView};
 
 /// Lignes gardées visibles autour du curseur.
 const SURROUNDING_LINES: usize = 3;
@@ -188,6 +190,10 @@ pub(super) struct File {
     /// Chemin de l'onglet, pour les fournisseurs de l'éditeur.
     path: SharedPath,
     pub problems: Problems,
+    /// Vue d'un fichier qui ne se montre pas en texte, ou pas seulement (SVG, PDF).
+    pub media: Option<MediaView>,
+    /// Le texte est montré, bien qu'une vue existe.
+    pub source: bool,
     /// Aperçu d'un fichier Markdown.
     pub markdown: Option<Pane>,
     _events: [Subscription; 3],
@@ -243,14 +249,17 @@ pub struct EditorView {
     pub(super) restored: bool,
     pub(super) saved: EditorTabs,
     pub(super) saving: Option<Task<()>>,
+    /// Panneau des modifications, qui sait lesquelles ont un diff à montrer.
+    changes: Option<WeakEntity<ChangesView>>,
     _subscriptions: [Subscription; 6],
 }
 
 impl Focusable for EditorView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match self.drawn_state(cx) {
-            Some(state) => state.focus_handle(cx),
-            None => self.focus.clone(),
+        match (self.active_media(), self.drawn_state(cx)) {
+            (Some(media), _) => media.focus_handle(cx),
+            (None, Some(state)) => state.focus_handle(cx),
+            (None, None) => self.focus.clone(),
         }
     }
 }
@@ -318,6 +327,7 @@ impl EditorView {
             restored: false,
             saved: EditorTabs::default(),
             saving: None,
+            changes: None,
             _subscriptions: subscriptions,
         };
         this.restore(window, cx);
@@ -371,6 +381,100 @@ impl EditorView {
         self.state(self.path()?)
     }
 
+    pub fn set_changes(&mut self, changes: WeakEntity<ChangesView>) {
+        self.changes = Some(changes);
+    }
+
+    /// Le fichier a des modifications à montrer par [`Self::show_diff`].
+    pub fn has_diff(&self, path: &Path, cx: &App) -> bool {
+        let changes = self.changes.as_ref().and_then(WeakEntity::upgrade);
+        changes.is_some_and(|changes| {
+            let git = changes.read(cx).git().read(cx);
+            git.change(&path.slash()).is_some()
+        })
+    }
+
+    /// Ouvre le diff du fichier avec HEAD, s'il est modifié.
+    pub fn show_diff(&self, path: &Path, cx: &mut App) {
+        if let Some(changes) = &self.changes {
+            let _ = changes.update(cx, |changes, cx| changes.show_diff(&path.slash(), cx));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Images et autres médias
+    // -----------------------------------------------------------------------
+
+    /// Vue affichée à la place du texte, si le fichier de l'onglet actif en a une.
+    pub fn active_media(&self) -> Option<&MediaView> {
+        let tab = self.tabs.active()?;
+        let media = tab.data.media.as_ref()?;
+        let shown = match self.docs.status(&tab.path.slash()) {
+            Some(DocStatus::Ready) => !tab.data.source,
+            Some(DocStatus::Error { .. }) => false,
+            // Relecture : la vue reste en place.
+            _ => true,
+        };
+        shown.then_some(media)
+    }
+
+    /// Le fichier affiché se montre au choix en texte ou en image : le texte est-il montré ?
+    pub(super) fn source_choice(&self) -> Option<bool> {
+        let tab = self.tabs.active()?;
+        let ready = self.docs.status(&tab.path.slash()) == Some(DocStatus::Ready);
+        (ready && tab.data.media.is_some()).then_some(tab.data.source)
+    }
+
+    /// Montre le texte du fichier affiché, ou son aperçu.
+    pub(super) fn show_source(
+        &mut self,
+        source: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source_choice().is_none_or(|now| now == source) {
+            return;
+        }
+        let id = self.tabs.active().map(|tab| tab.id);
+        if let Some(tab) = id.and_then(|id| self.tabs.get_mut(id)) {
+            tab.data.source = source;
+            let id = tab.id;
+            self.follow_media(id, cx);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Crée, met à jour ou retire la vue d'un fichier, selon ce que la lecture en a dit.
+    fn follow_media(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(id) else { return };
+        let path = tab.path.clone();
+        let wanted = match self.docs.status(&path.slash()) {
+            Some(DocStatus::Ready) => media::is_also_text(&path),
+            Some(DocStatus::Binary) => true,
+            Some(DocStatus::TooLarge { .. }) => MediaKind::of(&path) != MediaKind::Unknown,
+            _ => return,
+        };
+        // L'aperçu d'un fichier modifié montre ce qui sera enregistré.
+        let text = (tab.data.dirty && wanted && !tab.data.source)
+            .then(|| tab.data.state.read(cx).text().to_string());
+        let media = match &tab.data.media {
+            _ if !wanted => None,
+            Some(media) => {
+                // Le texte est montré : l'aperçu sera relu quand on y reviendra.
+                if !tab.data.source {
+                    media.reload(text, cx);
+                }
+                return;
+            }
+            None => Some(MediaView::new(&self.core, &path, text, cx)),
+        };
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.data.media = media;
+        }
+        cx.notify();
+    }
+
     // -----------------------------------------------------------------------
     // Ouverture
     // -----------------------------------------------------------------------
@@ -393,6 +497,8 @@ impl EditorView {
             && target.is_some()
         {
             tab.data.target = target;
+            // Un endroit du texte est demandé : c'est lui qu'il faut montrer.
+            tab.data.source = true;
         }
         self.asked(id, cx);
         self.going = None;
@@ -421,6 +527,10 @@ impl EditorView {
     }
 
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(media) = self.active_media() {
+            media.focus_handle(cx).focus(window, cx);
+            return;
+        }
         match self.drawn_state(cx).cloned() {
             Some(state) => state.update(cx, |state, cx| state.focus(window, cx)),
             None => self.focus.focus(window, cx),
@@ -493,6 +603,8 @@ impl EditorView {
             asked: false,
             path: shared,
             problems: Problems::default(),
+            media: None,
+            source: false,
             markdown: None,
             _events: events,
         }
@@ -653,10 +765,17 @@ impl EditorView {
         let (path, key) = (tab.path.clone(), tab.path.slash());
         let state = tab.data.state.clone();
         cx.notify();
-        let Some(content) = self.docs.opened(&key, content) else {
+        // Le focus attendait le fichier.
+        let shown = self.tabs.active().is_some_and(|tab| tab.id == id);
+        let waiting = shown && self.focus.is_focused(window);
+        let content = self.docs.opened(&key, content).map(|text| text.to_string());
+        self.follow_media(id, cx);
+        let Some(content) = content else {
+            if waiting {
+                self.focus_active(window, cx);
+            }
             return;
         };
-        let content = content.to_string();
         let tab_size = text::indentation(&content, self.options.tab_size);
         self.adapt(id, &content, window, cx);
         state.update(cx, |state, cx| {
@@ -668,9 +787,7 @@ impl EditorView {
             pane.stale = true;
         }
         self.go_to_target(id, cx);
-        // Le focus attendait le texte.
-        let shown = self.tabs.active().is_some_and(|tab| tab.id == id);
-        if shown && self.focus.is_focused(window) {
+        if waiting {
             self.focus_active(window, cx);
         }
         cx.emit(EditorEvent::Loaded { path });
@@ -920,6 +1037,14 @@ impl EditorView {
                 tab.data.dirty = dirty;
                 self.declare_unsaved(cx);
             }
+        }
+        // Un SVG relu, enregistré ou modifié ailleurs que dans son texte : l'aperçu suit.
+        if self
+            .tabs
+            .get(id)
+            .is_some_and(|tab| tab.data.media.is_some())
+        {
+            self.follow_media(id, cx);
         }
     }
 
@@ -1204,7 +1329,10 @@ impl EditorView {
             if let Some(tab) = self.tabs.get_mut(id) {
                 tab.path = to.clone();
                 tab.data.path.replace(to.clone());
+                // Sa vue lisait l'ancien chemin.
+                tab.data.media = None;
             }
+            self.follow_media(id, cx);
             self.follow_language(id, cx);
             // Lecture partie avec l'ancien nom : à refaire.
             if self.docs.status(&to.slash()) == Some(DocStatus::Loading) {

@@ -748,6 +748,105 @@ fn a_renamed_file_keeps_its_marks(cx: &mut TestAppContext) {
     assert_eq!(bench.text("b.env", cx), "un\ndeux\n");
 }
 
+/// Une image et un binaire remplacent « binaire » par leur vue ; un SVG se montre en image et en
+/// texte.
+#[gpui::test]
+fn images_and_other_files_have_their_view(cx: &mut TestAppContext) {
+    use crate::ui::media::{MediaKind, MediaView};
+
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"#;
+    let (bench, cx) = open(&[("a.txt", "un\n"), ("logo.svg", svg)], &[], None, cx);
+    let png = |width, height| {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([9, 9, 9, 255]));
+        image.save(bench.at("grande.png")).unwrap();
+    };
+    png(3000, 200);
+    std::fs::write(bench.at("film.mp4"), [0_u8; 64]).unwrap();
+    let show = |name: &str, target: Option<Target>, cx: &mut VisualTestContext| {
+        let path = bench.at(name);
+        bench
+            .editor
+            .update_in(cx, |e, window, cx| e.open_at(path, target, window, cx));
+    };
+    let media =
+        |cx: &mut VisualTestContext| bench.editor.read_with(cx, |e, _| e.active_media().cloned());
+    let size = |cx: &mut VisualTestContext| match media(cx)? {
+        MediaView::Image(view) => view.read_with(cx, |v, _| v.size()),
+        MediaView::Card(_) => None,
+    };
+
+    show("grande.png", None, cx);
+    wait(cx, "image lue", |cx| {
+        (size(cx)? == (3000, 200)).then_some(())
+    });
+    let Some(MediaView::Image(view)) = media(cx) else {
+        panic!("visionneuse attendue");
+    };
+    let zoom = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.viewport().placed().zoom);
+    let fitted = zoom(cx);
+    assert!(fitted < 1.);
+    // Le focus a suivi : les touches vont à la visionneuse.
+    cx.simulate_keystrokes("1");
+    assert_eq!(zoom(cx), 1.);
+    // Glisser déplace, la molette zoome autour du pointeur.
+    let x = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.viewport().placed().x);
+    let (before, center) = (x(cx), view.read_with(cx, |v, _| v.area().center()));
+    let to = center + point(px(-30.), px(0.));
+    let button = gpui::MouseButton::Left;
+    cx.simulate_mouse_down(center, button, Modifiers::none());
+    cx.simulate_mouse_move(to, button, Modifiers::none());
+    cx.simulate_mouse_up(to, button, Modifiers::none());
+    assert_eq!(x(cx), before - 30.);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(100.))),
+        ..Default::default()
+    });
+    assert!(zoom(cx) > 1.1);
+    cx.simulate_keystrokes("0");
+    assert_eq!(zoom(cx), fitted);
+
+    // Changée sur le disque : relue, dans la même vue.
+    png(50, 60);
+    let changed = [bench.at("grande.png").slash()];
+    bench
+        .editor
+        .update_in(cx, |e, window, cx| e.disk_changed(&changed, window, cx));
+    wait(cx, "image relue", |cx| {
+        (size(cx)? == (50, 60)).then_some(())
+    });
+
+    show("film.mp4", None, cx);
+    wait(cx, "carte", |cx| match media(cx)? {
+        MediaView::Card(card) => {
+            assert_eq!(card.read_with(cx, |c, _| c.kind()), MediaKind::Video);
+            Some(())
+        }
+        MediaView::Image(_) => None,
+    });
+
+    // Un SVG : l'image d'abord, le texte si on y cherche une ligne.
+    show("logo.svg", None, cx);
+    wait(cx, "aperçu", |cx| (size(cx)? == (40, 20)).then_some(()));
+    show("logo.svg", Some((1, 2).into()), cx);
+    assert!(media(cx).is_none());
+    cx.simulate_input("x");
+    assert_eq!(bench.tabs(cx), "grande.png film.mp4 [logo.svg*]");
+    // L'aperçu suit le texte modifié.
+    let edited = svg.replace("40", "70");
+    bench.editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&bench.at("logo.svg"), &edited, window, cx);
+        e.show_source(false, window, cx);
+    });
+    wait(cx, "aperçu modifié", |cx| {
+        (size(cx)? == (70, 20)).then_some(())
+    });
+
+    show("a.txt", None, cx);
+    bench.loaded("a.txt", cx);
+    assert!(media(cx).is_none());
+}
+
 /// Un fichier Markdown : les trois modes par les commandes, le mode retenu, le défilement suivi, la
 /// frappe et les liens.
 #[gpui::test]
