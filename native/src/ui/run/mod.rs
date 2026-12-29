@@ -1,5 +1,6 @@
-//! « Relire et fusionner » : ce que contient le run d'un dépôt, puis sa fusion dans la branche de
-//! l'utilisateur. Le résultat est annoncé par le cœur (`RunMerge`), et affiché par le panneau.
+//! Vue du run d'un dépôt (« Relire et fusionner ») : les tâches intégrées et leurs vérifications,
+//! les fichiers modifiés, la fusion dans la branche de l'utilisateur, ou l'abandon du run. Le
+//! résultat d'une fusion est annoncé par le cœur (`RunMerge`), et affiché par le panneau Tâches.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -9,21 +10,23 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::DialogButtonProps;
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::{Core, executor};
 use ideuh_core::error::Result;
 use ideuh_core::integration::{self, ItemStatus, RunInfo};
 use ideuh_core::platform::Slash;
 use ideuh_core::repos;
 
-use super::state::{item_tone, status_key};
 use crate::app::Workspace;
 use crate::ui::graph::flatten;
 use crate::ui::graph::tone_color;
-use crate::ui::i18n::{t, t_with};
+use crate::ui::i18n::{t, t_count, t_with};
+use crate::ui::tasks::confirm_then;
+use crate::ui::tasks::state::{item_tone, status_key};
 
 /// Un run, et ce qui décide de sa fusion.
 struct Review {
@@ -32,6 +35,8 @@ struct Review {
     files: Vec<String>,
     /// Pourquoi la fusion est impossible pour l'instant.
     refusal: Option<SharedString>,
+    /// Abandon et clôture à la main possibles : la file est au repos et le projet piloté ici.
+    closable: bool,
 }
 
 async fn read(core: Core, root: String, repo: String, read_only: bool) -> Result<Option<Review>> {
@@ -62,6 +67,7 @@ async fn read(core: Core, root: String, repo: String, read_only: bool) -> Result
         None
     };
     Ok(Some(Review {
+        closable: !run.processing && !read_only,
         run,
         files: files.into_iter().map(|file| file.rel_path).collect(),
         refusal,
@@ -106,7 +112,8 @@ fn show(core: Core, root: String, review: Review, window: &mut Window, cx: &mut 
                 ],
             ))
             .width(px(620.))
-            .child(content(&review, &cleanup, cx));
+            .child(content(&review, &cleanup, cx))
+            .child(closing(&core, &root, &review));
         if review.refusal.is_some() {
             return alert
                 .button_props(DialogButtonProps::default().ok_text(t("common.actions.close")));
@@ -132,6 +139,77 @@ fn show(core: Core, root: String, review: Review, window: &mut Window, cx: &mut 
     });
 }
 
+/// Nombre de vérifications réussies d'une tâche du run.
+fn passed(item: &integration::RunItem) -> Option<SharedString> {
+    let results = item.results.as_ref()?;
+    let count = results.iter().filter(|gate| gate.passed).count();
+    let count = i64::try_from(count).unwrap_or(i64::MAX);
+    Some(t_count("tasks.run.gatesPassed", count, &[]))
+}
+
+/// Vérifications en échec d'une tâche du run, nommées.
+fn failed(item: &integration::RunItem) -> Option<SharedString> {
+    let results = item.results.as_ref()?;
+    let gates: Vec<&str> = results
+        .iter()
+        .filter(|gate| !gate.passed)
+        .map(|gate| gate.name.as_str())
+        .collect();
+    let gates = (!gates.is_empty()).then(|| gates.join(", "))?;
+    Some(t_with("native.run.gatesFailed", &[("gates", &gates)]))
+}
+
+/// Abandonner le run, ou le clore comme déjà fusionné ailleurs : après confirmation.
+fn closing(core: &Core, root: &str, review: &Review) -> impl IntoElement + use<> {
+    let run = &review.run;
+    let values = [("branch", run.branch.as_str()), ("target", &run.target)];
+    let actions = [
+        (
+            "abandonner-run",
+            "tasks.run.abandon",
+            t_with("tasks.run.abandonConfirm", &values),
+            false,
+        ),
+        (
+            "run-deja-fusionne",
+            "tasks.run.markMerged",
+            t_with("tasks.run.markMergedConfirm", &values),
+            true,
+        ),
+    ];
+    let buttons = actions.map(|(id, label, question, merged)| {
+        let (core, root, repo) = (core.clone(), root.to_string(), run.repo.clone());
+        Button::new(id)
+            .small()
+            .ghost()
+            .label(t(label))
+            .disabled(!review.closable)
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let (core, root, repo) = (core.clone(), root.clone(), repo.clone());
+                confirm_then(question.clone(), t(label), window, cx, move |window, cx| {
+                    let (core, root, repo) = (core.clone(), root.clone(), Some(repo.clone()));
+                    let work = executor::spawn(async move {
+                        if merged {
+                            integration::run_mark_merged(&core, &root, repo).await
+                        } else {
+                            integration::run_abandon(&core, &root, repo).await
+                        }
+                    });
+                    window
+                        .spawn(cx, async move |cx| {
+                            if let Err(error) = flatten(work.await) {
+                                let note = Notification::error(error);
+                                let _ = cx.update(|window, cx| window.push_notification(note, cx));
+                            }
+                        })
+                        .detach();
+                });
+            })
+    });
+    h_flex().gap_2().justify_start().children(buttons)
+}
+
 fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let items = &review.run.items;
@@ -155,8 +233,18 @@ fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElem
                         h_flex()
                             .gap_2()
                             .child(div().flex_1().min_w_0().truncate().child(title))
+                            .children(
+                                passed(item)
+                                    .map(|gates| div().text_xs().text_color(muted).child(gates)),
+                            )
                             .child(div().text_xs().text_color(color).child(status)),
                     )
+                    .children(failed(item).map(|failures| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(failures)
+                    }))
                     .children(message.map(|message| {
                         div()
                             .text_xs()

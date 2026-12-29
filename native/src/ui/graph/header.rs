@@ -27,8 +27,9 @@ use super::sync::Action;
 use super::{GraphView, kind_key};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::run;
 use crate::ui::settings::assistant_name;
-use crate::ui::tasks::{confirm, merge};
+use crate::ui::tasks::confirm;
 
 /// Types de nœuds, dans l'ordre de la barre d'ajout.
 const KINDS: [NodeKind; 9] = [
@@ -325,7 +326,7 @@ impl GraphView {
                     .label(label)
                     .disabled(read_only)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        merge::review(&this.workspace, repo.clone(), window, cx);
+                        run::review(&this.workspace, repo.clone(), window, cx);
                     }))
             }))
     }

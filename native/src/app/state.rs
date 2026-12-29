@@ -20,7 +20,7 @@ use std::sync::mpsc;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task,
 };
-use ideuh_core::core::{Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor, question};
+use ideuh_core::core::{Core, CoreEvent, ProjectEvent, Scope, WorkspaceId, executor};
 use ideuh_core::error::Result;
 use ideuh_core::lease::{self, Holder};
 use ideuh_core::platform::{Canonicalize, Slash};
@@ -28,6 +28,7 @@ use ideuh_core::project::{self, ProjectInfo};
 use ideuh_core::settings::{Settings, settings_path, settings_save_to};
 use ideuh_core::tabs::{self, TabsInfo};
 
+use super::asks::{AutoAccepted, PendingAsk};
 use super::closing::Closing;
 use super::host::{self, Request, Requests, ViewRequest};
 use crate::ui::i18n::t;
@@ -46,6 +47,8 @@ pub struct AppState {
     pub(super) closing: Option<Closing>,
     /// Change à chaque demande ou abandon de fermeture : une réponse périmée est ignorée.
     pub(super) close_ticket: u64,
+    /// Questions du cœur en attente (voir [`super::asks`]).
+    pub(super) asks: Vec<PendingAsk>,
     /// Le panneau des réglages remplace le contenu de l'onglet.
     settings_open: bool,
     /// Changements de réglages à enregistrer, dans l'ordre, par un seul fil.
@@ -114,6 +117,7 @@ impl AppState {
                 core,
                 workspaces: HashMap::new(),
                 window: None,
+                asks: Vec::new(),
                 closing: None,
                 close_ticket: 0,
                 _requests: reading,
@@ -206,15 +210,18 @@ impl AppState {
     }
 
     fn distribute(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
-        // Aucune vue ne pose encore ces questions : un refus immédiat, avant le routage, car le
-        // cœur ne l'envoie qu'aux onglets ouverts et l'agent attendrait quinze minutes sinon. À
-        // remplacer par le dialogue (J6).
-        if let CoreEvent::Project {
-            event: ProjectEvent::McpAsk(ask),
-            ..
-        } = &event
-        {
-            question::reply(&self.core, ask.id, false);
+        // Les questions MCP sont prises avant le routage : le cœur ne les envoie qu'aux onglets
+        // ouverts, et l'agent attendrait quinze minutes sans boîte.
+        if let CoreEvent::Project { event, .. } = &event {
+            match event {
+                ProjectEvent::McpAsk(ask) => return self.asked(ask.clone(), cx),
+                ProjectEvent::McpExpired { id } => return self.ask_expired(*id, cx),
+                ProjectEvent::McpAuto(question) => {
+                    cx.emit(AutoAccepted(question.clone()));
+                    return;
+                }
+                _ => {}
+            }
         }
         let targets = match event.scope() {
             Scope::App => {
@@ -458,7 +465,6 @@ impl Workspace {
                 ProjectEvent::LeaseWarning(reason) => {
                     self.lease_warning = reason.clone().map(Into::into)
                 }
-                // Les questions MCP sont refusées dans `AppState::distribute`.
                 _ => {}
             }
         }

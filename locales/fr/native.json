@@ -129,5 +129,33 @@
   "notifications": {
     "sound": "Son des alertes",
     "sound_hint": "Joue le son du système avec chaque alerte de bureau."
+  },
+  "ask": {
+    "remaining": "Sans réponse, la demande est abandonnée dans {time}."
+  },
+  "gates": {
+    "orphanHeld": "Vérification orpheline ({unit}) : ses ressources restent réservées tant qu'elle tourne.",
+    "orphanReleased": "Vérification orpheline ({unit}) terminée : ses ressources sont rendues."
+  },
+  "node": {
+    "files": "Fichiers",
+    "reject": "Refuser",
+    "rejectHint": "Refuser ce nœud : ses dépendants restent bloqués",
+    "giveBack": "Rendre la main",
+    "giveBackHint": "Fermer la session : le nœud reprend (vérifications puis intégration)",
+    "busy": "L'agent travaille : arrêtez-le ou prenez la main avant de lui écrire.",
+    "noWorktree": "Le worktree de la tâche n'existe plus.",
+    "noDiff": "Aucune modification.",
+    "truncated": "Diff trop long : la suite n'est pas montrée.",
+    "sessionMissing": "La tâche de ce nœud n'existe plus.",
+    "point": "Point {number}",
+    "severity": {
+      "blocker": "BLOQUANT",
+      "major": "MAJEUR",
+      "minor": "mineur"
+    }
+  },
+  "run": {
+    "gatesFailed": "Vérifications en échec : {gates}"
   }
 }
