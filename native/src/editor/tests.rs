@@ -1072,3 +1072,45 @@ fn a_changed_image_is_read_again_by_the_preview(cx: &mut TestAppContext) {
     workspace.update(cx, |_, cx| cx.emit(event));
     shows(20, cx);
 }
+
+/// L'en-tête d'un fichier au chemin long reste dans la fenêtre, avec sa bascule Markdown, et
+/// l'aperçu d'un texte avec image suit le choix fait là.
+#[gpui::test]
+fn the_header_holds_a_long_path_and_the_markdown_switch(cx: &mut TestAppContext) {
+    use crate::ui::markdown::Mode;
+
+    let folder = "un-dossier-au-nom-vraiment-tres-long-pour-l-en-tete/".repeat(3);
+    let path = format!("{folder}un-compte-rendu-au-nom-interminable-qui-deborde.md");
+    let text = "# Titre\n\n![schéma](image.png)\n";
+    let files = [(path.as_str(), text)];
+    let (bench, cx) = open(&files, &[], None, cx);
+    bench.show(&path, None, cx);
+    let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} absent"))
+    };
+    let window = cx.update(|window, _| window.viewport_size());
+    for selector in [
+        "chemin-du-fichier",
+        "markdown-source",
+        "markdown-split",
+        "markdown-preview",
+    ] {
+        let found = bounds(selector, cx);
+        assert!(found.right() <= window.width, "{selector} : {found:?}");
+        assert!(found.size.width > px(0.), "{selector}");
+    }
+    let split = bounds("markdown-split", cx);
+    cx.simulate_click(split.center(), Modifiers::default());
+    cx.run_until_parked();
+    let mode = bench.editor.read_with(cx, |e, cx| e.markdown_mode(cx));
+    assert_eq!(mode, Mode::Split);
+    wait(cx, "aperçu avec image", |cx| {
+        cx.update(|window, _| window.refresh());
+        let preview = bench.editor.read_with(cx, |e, _| e.preview().cloned())?;
+        let blocks = preview.read_with(cx, |p, _| p.document().blocks.len());
+        (blocks == 2).then_some(())
+    });
+}

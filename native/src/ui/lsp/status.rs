@@ -11,13 +11,23 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::progress::Progress;
-use gpui_component::{ActiveTheme, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 use ideuh_core::lsp_client::client::{ClientState, ClientStatus};
 use ideuh_core::settings::AnalysisMode;
 use ideuh_core::toolchain::{Language, LanguageStatus};
 
 use super::install::size_text;
 use super::{LspProject, language_of, log, reason_text, running};
+
+/// Ouvre le journal du serveur d'un langage.
+pub(in crate::ui) fn show_log(
+    lsp: &Entity<LspProject>,
+    language: &'static Language,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    log::show(lsp, language, window, cx);
+}
 use crate::app;
 use crate::ui::commands::OpenSettings;
 use crate::ui::i18n::{t, t_with};
@@ -94,10 +104,36 @@ pub fn chip(lsp: &Entity<LspProject>, path: &Path, cx: &App) -> Option<AnyElemen
     let installed = project
         .language_status(language.id)
         .is_some_and(|l| l.installed);
+    let theme = cx.theme();
+    // Absent et pas en cours d'installation : le dire, et pouvoir retrouver la proposition.
+    if project.installing(language.id).is_none() && project.missing(path).is_some() {
+        let lsp = lsp.clone();
+        let content = h_flex()
+            .gap_1p5()
+            .child(
+                Icon::new(IconName::CircleQuestionMark)
+                    .xsmall()
+                    .text_color(theme.warning),
+            )
+            .child(language.name)
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(t("lsp.chip.missing")),
+            );
+        let chip = Button::new("serveur-absent")
+            .ghost()
+            .xsmall()
+            .tooltip(t("lsp.chip.missingHint"))
+            .child(content)
+            .on_click(move |_, _, cx| {
+                lsp.update(cx, |lsp, cx| lsp.restore_offer(language.id, cx));
+            });
+        return Some(chip.into_any_element());
+    }
     if status.is_none() && !installed {
         return None;
     }
-    let theme = cx.theme();
     let color = match status.map(|status| status.state) {
         Some(ClientState::Ready) => theme.success,
         Some(ClientState::Starting) => theme.warning,
@@ -199,6 +235,8 @@ pub fn banner(lsp: &Entity<LspProject>, path: &Path, cx: &App) -> Option<AnyElem
         .px_3()
         .py_1()
         .text_sm()
+        .border_b_1()
+        .border_color(theme.border)
         .bg(theme.muted);
     let button =
         |id: &'static str,
@@ -214,35 +252,35 @@ pub fn banner(lsp: &Entity<LspProject>, path: &Path, cx: &App) -> Option<AnyElem
     let Some(install) = project.installing(language.id) else {
         project.offer(path)?;
         let (components, size) = missing(project.language_status(language.id)?);
-        let offer = t_with(
-            "lsp.banner.offer",
-            &[("components", &components), ("size", &size)],
+        let absent = t_with(
+            "lsp.banner.absent",
+            &[
+                ("name", language.name),
+                ("components", &components),
+                ("size", &size),
+            ],
         );
-        let support = t_with("lsp.banner.support", &[("name", language.name)]);
         return Some(
-            bar.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(SharedString::from(format!("{support}{offer}"))),
-            )
-            .child(
-                button("installer-langage", "lsp.actions.install", |lsp, id, cx| {
-                    lsp.install(id, cx)
-                })
-                .primary(),
-            )
-            .child(button(
-                "pas-maintenant",
-                "lsp.actions.notNow",
-                |lsp, id, cx| lsp.dismiss_offer(id, cx),
-            ))
-            .into_any_element(),
+            bar.child(Icon::new(IconName::Info).text_color(theme.info))
+                .child(div().flex_1().min_w_0().child(absent))
+                .child(
+                    button("installer-langage", "lsp.actions.install", |lsp, id, cx| {
+                        lsp.install(id, cx)
+                    })
+                    .outline(),
+                )
+                .child(
+                    button("pas-maintenant", "lsp.banner.later", |lsp, id, cx| {
+                        lsp.dismiss_offer(id, cx)
+                    })
+                    .ghost(),
+                )
+                .into_any_element(),
         );
     };
     let bar = match &install.error {
         Some(error) => bar
-            .child(gpui_component::Icon::new(IconName::CircleX).text_color(theme.danger))
+            .child(Icon::new(IconName::CircleX).text_color(theme.danger))
             .child(
                 div()
                     .flex_1()

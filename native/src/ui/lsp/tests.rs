@@ -911,3 +911,34 @@ fn the_server_stops_before_it_is_uninstalled(cx: &mut TestAppContext) {
     state.update(cx, |_, cx| cx.emit(ToolchainChange::Changed("rust")));
     wait(cx, "serveur relancé", |cx| client(cx).then_some(()));
 }
+
+/// Un langage sans serveur n'est pas « sans problème » ; « Plus tard » écarte la proposition, qui
+/// se retrouve, sans que rien ne soit installé.
+#[gpui::test]
+fn a_missing_server_is_told_apart_and_offered_again(cx: &mut TestAppContext) {
+    FakeServer::install(cx);
+    let (bench, cx) = Bench::open(&[("main.rs", MAIN), ("a.php", "x\n")], "main.rs", cx);
+    let (main, php) = (bench.at("main.rs"), bench.at("a.php"));
+    let mode = AnalysisMode::OnDemand;
+    let health = |path: &PathBuf, cx: &mut VisualTestContext| {
+        bench
+            .lsp
+            .read_with(cx, |lsp, _| lsp.health(Some(path), mode))
+    };
+    wait(cx, "analyse prête", |cx| {
+        matches!(health(&main, cx), Health::Ready(_)).then_some(())
+    });
+    assert!(matches!(health(&php, cx), Health::Missing(l) if l.id == "php"));
+
+    let offered =
+        |cx: &mut VisualTestContext| bench.lsp.read_with(cx, |lsp, _| lsp.offer(&php).is_some());
+    assert!(offered(cx));
+    bench.lsp.update(cx, |lsp, cx| lsp.dismiss_offer("php", cx));
+    assert!(!offered(cx));
+    assert!(matches!(health(&php, cx), Health::Missing(_)));
+    bench.lsp.update(cx, |lsp, cx| lsp.restore_offer("php", cx));
+    assert!(offered(cx));
+    bench.lsp.read_with(cx, |lsp, _| {
+        assert!(lsp.installing("php").is_none());
+    });
+}

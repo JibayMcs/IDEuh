@@ -8,5 +8,26 @@
     "off": "Code analysis is disabled.",
     "noServer": "No active language server: click in a file to start analysis.",
     "none": "No problems reported by the active servers."
+  },
+  "state": {
+    "offTitle": "Code analysis is off",
+    "offDetail": "No diagnostics are computed: the project is not checked.",
+    "startingTitle": "Starting analysis…",
+    "startingDetail": "Diagnostics arrive once the server is ready.",
+    "missingTitle": "No language server for {name}",
+    "missingDetail": "The server is not installed: no diagnostics received, the project is not checked.",
+    "failedTitle": "{name} server unavailable",
+    "idleTitle": "No active language server",
+    "idleDetail": "No diagnostics received. Click in a supported file or start the analysis.",
+    "readyTitle": "No problems reported",
+    "readyDetail": "Analysis ready: {servers}",
+    "filtered": "All problems are hidden by the filters."
+  },
+  "actions": {
+    "configure": "Configure {name}",
+    "start": "Start analysis",
+    "restart": "Restart server",
+    "log": "Show log",
+    "preferences": "Preferences"
   }
 }

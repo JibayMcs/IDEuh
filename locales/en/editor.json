@@ -50,6 +50,15 @@
   "markdown": {
     "source": "Markdown source",
     "split": "Source and preview side by side (synced scrolling)",
-    "preview": "Preview only"
+    "preview": "Preview only",
+    "sourceLabel": "Source",
+    "splitLabel": "Side by side",
+    "previewLabel": "Preview"
+  },
+  "header": {
+    "changes": "Changes",
+    "modified": "modified",
+    "gone": "deleted on disk",
+    "conflict": "also changed on disk"
   }
 }

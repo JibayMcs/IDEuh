@@ -7,7 +7,9 @@
   "banner": {
     "support": "Support {name}",
     "offer": " : {components}, installés dans IDEuh ({size} à télécharger). Rien n'est installé sur le système.",
-    "npmPackages": " + paquets npm"
+    "npmPackages": " + paquets npm",
+    "absent": "{name} · {components} est absent ({size} à télécharger, installé dans IDEuh seulement)",
+    "later": "Plus tard"
   },
   "log": {
     "title": "Journal du serveur {name}",
@@ -41,7 +43,9 @@
     "idle": "en veille",
     "systemServer": "{server} (serveur du système)",
     "analysisOff": "Analyse du code désactivée",
-    "idleHint": "Analyse en veille : cliquez ou tapez dans le fichier pour la démarrer"
+    "idleHint": "Analyse en veille : cliquez ou tapez dans le fichier pour la démarrer",
+    "missing": "serveur absent",
+    "missingHint": "Aucune analyse : le serveur de ce langage n'est pas installé. Cliquez pour le proposer à nouveau."
   },
   "menu": {
     "system": "{server} · système",
