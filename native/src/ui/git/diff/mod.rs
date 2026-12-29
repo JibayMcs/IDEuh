@@ -25,6 +25,7 @@ use super::GitProject;
 use super::changes::ChangesView;
 use crate::ui::graph::flatten;
 use crate::ui::graph::pages::OpenPage;
+use crate::ui::i18n::t_with;
 use crate::ui::icons::IconName;
 
 actions!(ideuh_diff, [NextBlock, PreviousBlock]);
@@ -62,6 +63,12 @@ pub fn page(
     } else if let Rev::Conversation { id, .. } = &source.from {
         let title = format!("{name} ({})", source.from.label());
         (format!("review:{id}:{}", source.path), title)
+    } else if source.to == Rev::Disk {
+        let since = t_with(
+            "native.git.diff.since",
+            &[("version", &source.from.label())],
+        );
+        (format!("task:{}", source.path), format!("{name} ({since})"))
     } else {
         let id = match &source.to {
             Rev::Commit { id, .. } => id.as_str(),

@@ -74,6 +74,7 @@
       "inCommit": "Dans le prochain commit",
       "nextBlock": "Bloc suivant (F7)",
       "previousBlock": "Bloc précédent (Maj+F7)",
+      "since": "depuis {version}",
       "split": "Deux colonnes",
       "to": "Version d'arrivée",
       "unified": "En ligne",

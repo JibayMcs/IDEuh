@@ -74,6 +74,7 @@
       "inCommit": "In the next commit",
       "nextBlock": "Next block (F7)",
       "previousBlock": "Previous block (Shift+F7)",
+      "since": "since {version}",
       "split": "Side by side",
       "to": "Modified version",
       "unified": "Inline",

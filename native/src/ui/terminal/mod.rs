@@ -63,6 +63,8 @@ struct Tab {
     bypass: bool,
     /// Simple shell, le seul à revenir à la réouverture du projet.
     shell: bool,
+    /// Worktree où ce shell a été ouvert ; il n'existera peut-être plus à la réouverture.
+    worktree: Option<String>,
     /// La cloche a sonné hors de la vue de l'utilisateur.
     bell: bool,
     _events: Subscription,
@@ -283,6 +285,7 @@ impl TerminalsPanel {
             run: None,
             bypass: false,
             shell,
+            worktree: None,
             bell: false,
             _events: events,
         }
@@ -293,6 +296,36 @@ impl TerminalsPanel {
         if let Some(cwd) = self.root(cx) {
             let tab = self.tab(Launch::Shell { cwd }, None, None, window, cx);
             self.push(tab, window, cx);
+        }
+    }
+
+    /// Shell dans le worktree d'une tâche ; déjà ouvert, il est montré.
+    pub fn open_worktree(
+        &mut self,
+        cwd: &str,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.of_worktree(cwd) {
+            return self.show(index, window, cx);
+        }
+        let launch = Launch::Shell { cwd: cwd.into() };
+        let mut tab = self.tab(launch, Some(title), None, window, cx);
+        tab.shell = false;
+        tab.worktree = Some(cwd.into());
+        self.push(tab, window, cx);
+    }
+
+    fn of_worktree(&self, cwd: &str) -> Option<usize> {
+        let there = |tab: &Tab| tab.worktree.as_deref() == Some(cwd);
+        self.tabs.iter().position(there)
+    }
+
+    /// Ferme le shell d'un worktree qui va être supprimé.
+    pub fn close_worktree(&mut self, cwd: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_worktree(cwd) {
+            self.close_tab(index, window, cx);
         }
     }
 

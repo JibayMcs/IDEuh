@@ -111,7 +111,8 @@ impl ChangesView {
     pub(super) fn kept(&self, cx: &Context<Self>) -> Kept {
         let view = self.filter.conversations.as_ref();
         let Some(view) = view
-            .filter(|_| self.is_filtered())
+            // Tout ce que montre une tâche suivie vient d'elle.
+            .filter(|_| self.is_filtered() && self.git.read(cx).focused().is_none())
             .and_then(WeakEntity::upgrade)
         else {
             return Kept::All;
