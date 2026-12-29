@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::alerts::AlertKind;
 use crate::assistants::Assistant;
@@ -844,7 +844,13 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
         }
         // Les marques de points de pause restent : une fin pendant la pause manuelle pose la pause
         // de point à la reprise (voir pause_point).
-        set_status(&db, id, GraphStatus::Running, None)
+        set_status(&db, id, GraphStatus::Running, None)?;
+        // La reprise manuelle lève aussi une pause de quota : la boucle, qui tourne encore, repart. Un
+        // quota toujours dépassé reposera la pause à sa prochaine lecture.
+        if let Some(runner) = existing_runner(root, id) {
+            runner.quota_paused.store(false, Ordering::SeqCst);
+        }
+        Ok(())
     })?;
     let runner = runner(root, id);
     // Une pause éventuelle doit être finie (nœuds remis en état, boucle sortie, arrêts en cours
@@ -1035,12 +1041,11 @@ fn schedule(ctx: &Ctx) -> Result<()> {
 }
 
 /// Résultat d'un passage de l'ordonnanceur ; `None` si la base était occupée par une autre écriture
-/// (SQLITE_BUSY) : le passage est à refaire au suivant, le graphe n'est pas mis en pause pour si peu.
+/// ([`Error::is_busy`]) : le passage est à refaire au suivant, le graphe n'est pas mis en pause pour si peu.
 fn unless_busy<T>(ctx: &Ctx, pass: Result<T>) -> Result<Option<T>> {
     match pass {
         Ok(v) => Ok(Some(v)),
-        // Texte fixe de SQLite pour ce code, seul reste de l'erreur d'origine (voir `tasks::sql`).
-        Err(e) if e.to_string().contains("database is locked") => {
+        Err(e) if e.is_busy() => {
             eprintln!("[ideuh] graphe {} : base occupée, passage remis au suivant", ctx.graph);
             Ok(None)
         }
@@ -1144,7 +1149,11 @@ fn apply_quota(ctx: &Ctx, graph: &Graph, name: &str, worst: u32) -> Result<bool>
         } else {
             (GraphStatus::Paused, GraphStatus::Running, None)
         };
-        if !switch_status(&ctx.db()?, ctx.graph, from, to, message)? {
+        let db = ctx.db()?;
+        // Levée sur un graphe déjà en cours (repris entre-temps) : reste à rendre la main à la boucle.
+        if !switch_status(&db, ctx.graph, from, to, message)?
+            && (over || load_graph(&db, ctx.graph)?.status != GraphStatus::Running)
+        {
             return Ok(false);
         }
         quota_paused.store(over, Ordering::SeqCst);
@@ -1844,9 +1853,10 @@ crate::sql_enum::sql_enum! {
 /// travail validé à la main part à l'intégration : l'appelant lance alors la file et le suivi
 /// du nœud (`start_integration`), graphe en pause ou non.
 ///
-/// Le travail git (commit et mise en file pour « done », suppression du worktree pour « reset ») se
-/// fait hors du plan, qu'il retiendrait longtemps : le nœud est réservé pendant ce temps
-/// ([`Reserved`]), puis tout est relu et écrit sous le plan.
+/// Le travail git (commit et ouverture du run pour « done », suppression du worktree pour « reset »)
+/// se fait hors du plan, qu'il retiendrait longtemps : le nœud est réservé pendant ce temps
+/// ([`Reserved`]), puis tout est relu et écrit sous le plan. Pour « done », la mise en file et l'état
+/// du nœud s'écrivent dans une même transaction : l'un ne va jamais sans l'autre.
 pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) -> Result<bool> {
     let _lease = crate::lease::ensure(root)?;
     if !matches!(action, NodeAction::Done | NodeAction::Reset) {
@@ -1866,10 +1876,7 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
         Ok((n, Reserved::take(root, id, nodes)?))
     })?;
     let validated = if action == NodeAction::Done {
-        Some(Validated {
-            before: n.state,
-            outcome: hand_validated(root, &n)?,
-        })
+        Some(hand_validated(root, &n)?)
     } else {
         if let Some(t) = &n.task_id {
             #[cfg(test)]
@@ -1883,6 +1890,13 @@ pub(crate) fn node_action(root: &Path, id: i64, node: &str, action: NodeAction) 
 
 /// Nœuds tenus le temps d'une décision qui travaille hors du plan : comptés comme lancés, ils ne
 /// démarrent pas, ne s'éditent pas et refusent toute autre décision.
+///
+/// Autres effets, tant que la réservation dure (le temps du commit ou de la suppression) :
+/// - chaque nœud réservé occupe une place de parallélisme ([`launch`]), et ses verrous de fichiers
+///   retiennent les nœuds prêts qui les recouvrent ;
+/// - la remise en état d'une pause ([`stop_halted`]) et la reprise qui la suit ([`start`]) attendent
+///   qu'elle se termine, comme elles attendent le fil d'un nœud : 60 s au plus, puis elles continuent ;
+/// - l'exécution n'est pas libérée ([`release`]) et le projet compte comme actif ([`has_activity`]).
 struct Reserved {
     root: PathBuf,
     id: i64,
@@ -1933,8 +1947,10 @@ fn refuse_active(root: &Path, id: i64, node: &str) -> Result<()> {
 struct Validated {
     /// État du nœud avant ce travail.
     before: NodeState,
-    /// État et message à écrire.
-    outcome: (NodeState, Option<&'static str>),
+    /// Message à écrire.
+    message: Option<&'static str>,
+    /// Mise en file à écrire avec l'état « integrating » ; sans elle, rien à intégrer : « merged ».
+    entry: Option<crate::integration::QueueEntry>,
 }
 
 /// Le nœud, s'il peut recevoir cette décision.
@@ -1972,6 +1988,13 @@ fn node_action_held(
     validated: Option<Validated>,
 ) -> Result<bool> {
     let db = open_db(root)?;
+    // « Terminé » écrit la file et le nœud ensemble. Écriture réservée dès la lecture : ce qui est relu
+    // ici ne change plus avant d'être écrit. Un refus ou une erreur annule tout.
+    let tx = if action == NodeAction::Done {
+        Some(Transaction::new_unchecked(&db, TransactionBehavior::Immediate).map_err(sql)?)
+    } else {
+        None
+    };
     let graph = load_graph(&db, id)?;
     let n = decidable(&graph, node, action)?;
     if action == NodeAction::CancelClimb {
@@ -1998,21 +2021,24 @@ fn node_action_held(
             NodeState::Ready
         }
         NodeAction::Done => {
-            let Some(Validated { before, outcome }) = validated else {
+            let Some(done) = validated else {
                 return Err(Error::msg("travail validé à la main non préparé"));
             };
             // La file d'intégration ou une annulation a pu changer le nœud pendant ce travail.
-            if n.state != before {
+            if n.state != done.before {
                 return Err(Error::msg(format!(
                     "« {node} » a changé d'état pendant la validation ({}) : relisez-le avant de décider",
                     n.state.as_str()
                 )));
             }
-            let (state, note) = outcome;
-            // Seul « mis en file » rend le nœud « integrating » : c'est le cas où l'intégration part.
-            queued = state == NodeState::Integrating;
-            message = note;
-            state
+            message = done.message;
+            if let Some(entry) = &done.entry {
+                crate::integration::queue_held(&db, entry)?;
+                queued = true;
+                NodeState::Integrating
+            } else {
+                NodeState::Merged
+            }
         }
         NodeAction::Skip => NodeState::Skipped,
         NodeAction::Reject => NodeState::Failed,
@@ -2041,23 +2067,33 @@ fn node_action_held(
         pause_point::forget_rejected(&db, id, node)?;
     }
     log_event(&db, id, Some(node), action.as_str(), "décision de l'utilisateur")?;
+    if let Some(tx) = tx {
+        tx.commit().map_err(sql)?;
+    }
     Ok(queued)
 }
 
 /// « Terminé » sur un nœud : pour une tâche avec worktree, le travail validé à la main est
-/// commité puis mis dans la file d'intégration du run (les gates de l'agent ne sont pas
-/// relancées, celles de l'intégration oui). Le nœud passe `integrating` (graphe en pause ou non)
+/// commité ici, puis mis dans la file d'intégration du run par [`node_action_held`], avec l'état du
+/// nœud (les gates de l'agent ne sont pas relancées, celles de l'intégration oui). Le nœud passe `integrating` (graphe en pause ou non)
 /// et n'est `merged` qu'une fois réellement fusionnée (voir [`follow_integration`]). Sans travail
 /// à intégrer, ou sans dépôt, `merged` tout de suite. Worktree supprimé alors que sa branche a
 /// des commits : refusé, rien n'est déclaré intégré à tort. Tout est vérifié avant le commit :
 /// un refus de la file ne laisse pas un travail commité sur un nœud inchangé. Hors du plan : git
 /// peut durer.
-fn hand_validated(root: &Path, n: &GraphNode) -> Result<(NodeState, Option<&'static str>)> {
+fn hand_validated(root: &Path, n: &GraphNode) -> Result<Validated> {
     #[cfg(test)]
     assert_outside_plan("validation du travail à la main");
     use crate::tasks::worktree::{WorkCommit, commit_work};
+    let nothing = |message| {
+        Ok(Validated {
+            before: n.state,
+            message,
+            entry: None,
+        })
+    };
     let Some(task_id) = n.task_id.as_deref().filter(|_| n.kind.uses_repo()) else {
-        return Ok((NodeState::Merged, None));
+        return nothing(None);
     };
     let db = &open_db(root)?;
     let row = crate::tasks::find(db, task_id)?;
@@ -2065,7 +2101,7 @@ fn hand_validated(root: &Path, n: &GraphNode) -> Result<(NodeState, Option<&'sta
     let task = crate::tasks::info(db, root, (&workdir, &sub), &row);
     if !task.exists {
         if task.ahead == 0 {
-            return Ok((NodeState::Merged, Some("rien à intégrer")));
+            return nothing(Some("rien à intégrer"));
         }
         return Err(Error::msg(format!(
             "le worktree de « {} » n'existe plus, alors que sa branche a {} commit(s) non intégré(s) : \
@@ -2074,7 +2110,7 @@ fn hand_validated(root: &Path, n: &GraphNode) -> Result<(NodeState, Option<&'sta
         )));
     }
     if task.ahead == 0 && task.uncommitted == 0 {
-        return Ok((NodeState::Merged, Some("rien à intégrer")));
+        return nothing(Some("rien à intégrer"));
     }
     if crate::integration::item_status(root, task_id)? == Some(crate::integration::ItemStatus::Integrated) {
         return Err(Error::msg(format!("« {} » est déjà intégrée au run", task.title)));
@@ -2088,11 +2124,11 @@ fn hand_validated(root: &Path, n: &GraphNode) -> Result<(NodeState, Option<&'sta
             return Err(Error::msg(why));
         }
     }
-    crate::integration::enqueue_held(root, task_id)?;
-    Ok((
-        NodeState::Integrating,
-        Some("Validée à la main : travail commité, intégration en cours dans le run"),
-    ))
+    Ok(Validated {
+        before: n.state,
+        message: Some("Validée à la main : travail commité, intégration en cours dans le run"),
+        entry: Some(crate::integration::prepare_entry(root, task_id)?),
+    })
 }
 
 /// Fin du suivi d'une intégration lancée à la main. Un nœud bloqué attend une décision : il
@@ -3239,6 +3275,62 @@ mod tests {
         crate::test_util::remove_dir(root.parent().unwrap());
     }
 
+    /// Graphe repris (déjà « en cours ») alors que la pause de quota est encore notée : la baisse du
+    /// quota la lève quand même, au lieu de la laisser posée pour toujours.
+    #[test]
+    fn a_quota_drop_clears_the_pause_of_a_graph_already_running() {
+        let nodes = [small_node("a", NodeKind::Human, None, &[])];
+        let (root, id, core, _recorder) = project_with_core("quota-running", &nodes);
+        let db = open_db(&root).unwrap();
+        let run = Arc::new(Runner::default());
+        let ctx = test_ctx(&core, &root, id, &run);
+        let mut graph = load_graph(&db, id).unwrap();
+        graph.config.pause_at = 80;
+        run.quota_paused.store(true, Ordering::SeqCst);
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        assert!(apply_quota(&ctx, &graph, "Claude", 10).unwrap());
+        assert!(!run.quota_paused.load(Ordering::SeqCst));
+        assert_eq!(load_graph(&db, id).unwrap().status, GraphStatus::Running);
+        // La pause de quota peut se poser à nouveau.
+        apply_quota(&ctx, &graph, "Claude", 90).unwrap();
+        assert!(run.quota_paused.load(Ordering::SeqCst));
+        drop(db);
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Reprise manuelle pendant une pause de quota, boucle toujours en marche : les nœuds prêts
+    /// démarrent.
+    #[test]
+    fn a_manual_resume_lifts_the_quota_pause() {
+        let nodes = [
+            small_node("h", NodeKind::Human, None, &[]),
+            small_node("k", NodeKind::Human, None, &["h"]),
+        ];
+        let (root, id, core, _recorder) = project_with_core("quota-resume", &nodes);
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        let run = existing_runner(&root, id).unwrap();
+        let db = open_db(&root).unwrap();
+        with_plan(&root, id, || {
+            run.quota_paused.store(true, Ordering::SeqCst);
+            set_status(&db, id, GraphStatus::Paused, Some("Quota")).unwrap();
+        });
+        node_action(&root, id, "h", NodeAction::Done).unwrap();
+        let waiting = ("ready".to_string(), Some("en attente : quota".to_string()));
+        assert!(wait_until(|| node_row(&root, id, "k") == waiting));
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(!run.quota_paused.load(Ordering::SeqCst));
+        assert!(
+            wait_until(|| node_row(&root, id, "k").0 == "blocked"),
+            "le graphe repart"
+        );
+        assert_eq!(load_graph(&db, id).unwrap().status, GraphStatus::Running);
+        pause(&root, id).unwrap();
+        assert!(wait_until(|| existing_runner(&root, id).is_none()));
+        drop((db, run));
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
     /// Lecture des marques : aucune écriture sans marque à réarmer, et une base occupée ne fait que
     /// remettre le passage au suivant.
     #[test]
@@ -3275,6 +3367,7 @@ mod tests {
         assert_eq!(pause_point::reached(&db, id).unwrap(), ["a"]);
         // Toute autre erreur reste une erreur.
         assert!(unless_busy::<()>(&ctx, Err(Error::msg("graphe introuvable"))).is_err());
+        assert!(unless_busy::<()>(&ctx, Err(Error::msg("database is locked"))).is_err());
         drop((db, writer));
         crate::test_util::remove_dir(root.parent().unwrap());
     }
@@ -3330,6 +3423,32 @@ mod tests {
         assert_eq!(done.join().unwrap(), Ok(true));
         assert_eq!(node_row(&root, id, "a").0, "integrating");
         assert!(existing_runner(&root, id).is_none(), "nœud rendu");
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// L'écriture finale de « Terminé » échoue : la tâche n'est pas en file non plus, et valider à
+    /// nouveau reprend le travail déjà commité.
+    #[test]
+    fn a_failed_hand_validation_leaves_nothing_queued() {
+        let (root, id, task_id) = done_fixture("rollback");
+        let db = open_db(&root).unwrap();
+        let row = crate::tasks::find(&db, &task_id).unwrap();
+        let task = crate::tasks::info(&db, &root, (&root, Path::new("")), &row);
+        std::fs::write(Path::new(&task.worktree).join("new.txt"), "travail").unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refus BEFORE UPDATE OF state ON graph_nodes WHEN NEW.state = 'integrating'
+             BEGIN SELECT RAISE(ABORT, 'refusé'); END",
+        )
+        .unwrap();
+        let queued = || crate::integration::item_status(&root, &task_id).unwrap();
+        let err = node_action(&root, id, "a", NodeAction::Done).unwrap_err().to_string();
+        assert!(err.contains("refusé"), "{err}");
+        assert_eq!((node_row(&root, id, "a").0.as_str(), queued()), ("blocked", None));
+        db.execute_batch("DROP TRIGGER refus").unwrap();
+        assert!(node_action(&root, id, "a", NodeAction::Done).unwrap());
+        assert_eq!(node_row(&root, id, "a").0, "integrating");
+        assert_eq!(queued(), Some(crate::integration::ItemStatus::Queued));
         drop(db);
         crate::test_util::remove_dir(root);
     }

@@ -167,7 +167,8 @@ d'abord le graphe affiché. `CenterTabs::active()` donne le `GraphView` affiché
   propose « Appliquer » (un seul `graph_save`, refusé par le cœur pour ce qui a déjà démarré) ou
   « Abandonner ». Une relecture garde ces modifications (`edit::with_local_edits`), et fermer
   l'onglet aussi ; elles sont perdues en quittant. Positions, réglages, titre et objectif restent
-  enregistrés aussitôt.
+  enregistrés aussitôt. L'enregistrement automatique ne se fie pas au statut affiché : si le graphe a
+  été repris entre-temps, le cœur ne l'écrit pas (`save_unless_running`) et le bandeau apparaît.
 
 Un seul nœud sélectionné ouvre son panneau (`ui/node/`), à droite du canevas :
 

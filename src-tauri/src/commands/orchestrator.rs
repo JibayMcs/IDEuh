@@ -49,9 +49,10 @@ pub async fn graph_save(
     id: i64,
     nodes: Vec<NodeEdit>,
     base: Option<Vec<NodeEdit>>,
+    unless_running: Option<bool>,
     core: State<'_, Core>,
-) -> Result<Planned> {
-    store::graph_save(&core, &root, id, nodes, base).await
+) -> Result<Option<Planned>> {
+    store::graph_save(&core, &root, id, nodes, base, unless_running.unwrap_or(false)).await
 }
 
 #[tauri::command]

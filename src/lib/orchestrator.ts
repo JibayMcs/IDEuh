@@ -512,7 +512,13 @@ async function sendEdits(id: number, auto: boolean): Promise<boolean> {
   const nodes = plainEdits(data.graph.nodes);
   const revision = revisions.get(id);
   try {
-    const out = await api.graphSave(root, id, nodes, unwrap(base));
+    const out = await api.graphSave(root, id, nodes, unwrap(base), auto);
+    if (!out) {
+      // Repris sans que l'interface le sache encore : rien n'est écrit, même attente.
+      setUnapplied(id, !!bases[id]);
+      await loadGraph(id);
+      return true;
+    }
     setGraphs(id, "errors", out.errors);
     // Modifications ignorées (nœud déjà démarré) : affichées dans l'éditeur jusqu'à la suivante.
     setGraphs(id, "warnings", out.warnings ?? []);

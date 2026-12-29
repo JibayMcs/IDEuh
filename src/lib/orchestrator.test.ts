@@ -191,6 +191,29 @@ describe("éditeur", () => {
     expect(backend.argsOf("graph_save")).toHaveLength(1);
   });
 
+  it("graphe repris à l'insu de l'interface : le cœur retient, la modification attend « Appliquer »", async () => {
+    vi.useFakeTimers();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let status: Graph["status"] = "paused";
+    const backend = mockBackend({
+      graph_get: () => planned(23, [node("a")], status),
+      graph_save: ({ unlessRunning }) => (unlessRunning ? null : planned(23, [], status)),
+    });
+    await orch.loadGraph(23);
+    orch.editNodes(23, (nodes) => [{ ...nodes[0], title: "Changé" }]);
+    status = "running";
+    await vi.advanceTimersByTimeAsync(500);
+    expect(backend.argsOf("graph_save")[0]).toMatchObject({ unlessRunning: true });
+    expect(orch.unapplied[23]).toBe(true);
+    expect(orch.graphs[23].graph).toMatchObject({ status: "running", nodes: [{ title: "Changé" }] });
+    expect(errors).not.toHaveBeenCalled();
+
+    expect(await orch.applyEdits(23)).toBe(true);
+    const sent = backend.argsOf("graph_save")[1];
+    expect(sent).toMatchObject({ unlessRunning: false, nodes: [{ title: "Changé" }], base: [{ title: "Nœud a" }] });
+    expect(orch.unapplied[23]).toBe(false);
+  });
+
   it("déplacement : position affichée et enregistrée", () => {
     orch.setGraphs(2, planned(2, [node("a"), node("b")]));
     const backend = mockBackend({ graph_positions: () => null });

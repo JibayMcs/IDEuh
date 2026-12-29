@@ -10,6 +10,9 @@ pub enum Error {
     Git(#[from] git2::Error),
     #[error("json : {0}")]
     Json(#[from] serde_json::Error),
+    /// Erreur de la base d'un projet : le code SQLite reste lisible ([`Error::is_busy`]).
+    #[error("base des tâches : {0}")]
+    Db(rusqlite::Error),
     #[error("{0}")]
     Msg(String),
 }
@@ -17,6 +20,12 @@ pub enum Error {
 impl Error {
     pub fn msg(m: impl Into<String>) -> Self {
         Self::Msg(m.into())
+    }
+
+    /// Base occupée par une autre écriture (`SQLITE_BUSY`, `SQLITE_LOCKED`) : à refaire plus tard.
+    pub fn is_busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        matches!(self, Self::Db(e) if matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)))
     }
 }
 
@@ -33,4 +42,24 @@ pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 
     crate::core::executor::spawn_blocking(f)
         .await
         .map_err(|e| Error::msg(e.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::sql;
+
+    /// Le code SQLite décide, pas le texte ; le texte affiché ne change pas.
+    #[test]
+    fn a_busy_database_is_known_by_its_sqlite_code() {
+        let failure = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some("texte".into()));
+        for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {
+            assert!(sql(failure(code)).is_busy());
+        }
+        assert!(!sql(failure(rusqlite::ffi::SQLITE_CONSTRAINT)).is_busy());
+        assert!(!sql(rusqlite::Error::QueryReturnedNoRows).is_busy());
+        assert!(!Error::msg("database is locked").is_busy());
+        let shown = sql(failure(rusqlite::ffi::SQLITE_BUSY)).to_string();
+        assert_eq!(shown, "base des tâches : texte");
+    }
 }
