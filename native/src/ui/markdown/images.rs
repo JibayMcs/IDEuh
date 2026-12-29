@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, ElementId, Entity, EntityId, Global, ImageCacheError, ImageSource,
-    RenderImage, SharedUri, Subscription, SvgRenderer, Task, WeakEntity, Window,
+    RenderImage, SharedUri, Subscription, Task, WeakEntity, Window,
 };
 use ideuh_core::core::{Core, CoreEvent, ProjectEvent};
 use ideuh_core::guard;
@@ -156,12 +156,10 @@ impl Images {
         }
         self.reading = Some(cx.spawn(async move |this, cx| {
             while let Ok(Some((key, picture))) = this.update(cx, |this, _| this.next()) {
-                let Ok((core, renderer)) =
-                    this.read_with(cx, |this, cx| (this.core.clone(), cx.svg_renderer()))
-                else {
+                let Ok(core) = this.read_with(cx, |this, _| this.core.clone()) else {
                     break;
                 };
-                let work = cx.background_spawn(async move { read(&core, &picture, &renderer) });
+                let work = cx.background_spawn(async move { read(&core, &picture) });
                 let (file, shown) = work.await;
                 if this
                     .update(cx, |this, cx| this.done(key, file, shown, cx))
@@ -333,7 +331,7 @@ fn failed(reason: impl Into<String>) -> Shown {
 }
 
 /// Lit et décode une image, et dit quel fichier a été lu. Bloquant.
-fn read(core: &Core, picture: &Picture, renderer: &SvgRenderer) -> (Option<PathBuf>, Shown) {
+fn read(core: &Core, picture: &Picture) -> (Option<PathBuf>, Shown) {
     let shown = |result: Result<_, String>| result.or_else(failed);
     match picture {
         // Un document ne fait pas lire hors du projet : le cœur en juge.
@@ -341,7 +339,7 @@ fn read(core: &Core, picture: &Picture, renderer: &SvgRenderer) -> (Option<PathB
             Ok(file) => {
                 // Lire un tube nommé attendrait sans fin.
                 let image = match file.is_absolute() && file.is_file() {
-                    true => decode::file(&file, renderer),
+                    true => decode::file(&file),
                     false => Err(format!("{} : fichier introuvable", file.display())),
                 };
                 (Some(file), shown(image))
@@ -350,7 +348,7 @@ fn read(core: &Core, picture: &Picture, renderer: &SvgRenderer) -> (Option<PathB
         },
         Picture::Data(url) => {
             let image = match data(url) {
-                Some(bytes) => decode::document(&bytes, renderer),
+                Some(bytes) => decode::document(&bytes),
                 None => Err("adresse data: illisible".into()),
             };
             (None, shown(image))

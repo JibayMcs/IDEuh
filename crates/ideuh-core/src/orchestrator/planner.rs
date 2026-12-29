@@ -15,6 +15,7 @@ use crate::claude_cli::{Oneshot, Tools};
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
+use crate::platform::Canonicalize;
 use crate::process::Cancel;
 use crate::tasks::{open_db, sql};
 
@@ -227,10 +228,17 @@ struct Job {
 /// Planification annoncée ; elle ne l'est plus une fois ceci détruit.
 struct Planning(Arc<Job>);
 
+/// Forme résolue d'une racine, commune au démarrage, à l'annulation, à [`is_planning`] et à
+/// [`stop_planning`] : une racine à lien symbolique ou à barre finale désigne le même projet.
+/// Un seul accès disque par appel, à l'entrée ; les boucles travaillent sur cette forme.
+fn resolved(root: &Path) -> PathBuf {
+    root.canonical().unwrap_or_else(|_| root.components().collect())
+}
+
 impl Planning {
     fn start(root: &Path) -> Self {
         let job = Arc::new(Job {
-            root: root.to_path_buf(),
+            root: resolved(root),
             cancel: Cancel::new(),
             stopped: AtomicBool::new(false),
         });
@@ -259,12 +267,22 @@ fn jobs() -> MutexGuard<'static, Vec<Arc<Job>>> {
 
 /// Le Planner travaille pour ce projet.
 pub fn is_planning(root: &Path) -> bool {
+    running_under(&resolved(root))
+}
+
+/// [`is_planning`] pour une racine déjà résolue : sans accès disque.
+fn running_under(root: &Path) -> bool {
     jobs().iter().any(|job| job.root == root)
 }
 
 /// Demande l'arrêt du Planner de ce projet, sans l'attendre. Sans contrôle d'accès : le projet peut
 /// déjà avoir quitté les onglets.
 pub fn cancel_planning(root: &Path) {
+    cancel_under(&resolved(root));
+}
+
+/// [`cancel_planning`] pour une racine déjà résolue : sans accès disque.
+fn cancel_under(root: &Path) {
     for job in jobs().iter().filter(|job| job.root == root) {
         job.stopped.store(true, Ordering::SeqCst);
         job.cancel.cancel();
@@ -275,11 +293,12 @@ pub fn cancel_planning(root: &Path) {
 /// Bloquant, et sans contrôle d'accès comme [`cancel_planning`].
 pub fn stop_planning(root: &Path, patience: Duration) -> bool {
     let deadline = Instant::now() + patience;
-    while is_planning(root) {
+    let root = resolved(root);
+    while running_under(&root) {
         if Instant::now() >= deadline {
             return false;
         }
-        cancel_planning(root);
+        cancel_under(&root);
         std::thread::sleep(STOP_POLL);
     }
     true
@@ -513,6 +532,35 @@ mod tests {
         drop(other);
         assert!(stopping.join().unwrap());
         assert!(!is_planning(&root));
+    }
+
+    #[test]
+    fn a_planning_is_found_under_any_spelling_of_its_root() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-planner-root-{}", uuid::Uuid::new_v4()));
+        let real = tmp.join("projet");
+        std::fs::create_dir_all(&real).unwrap();
+        let real = real.canonical().unwrap();
+        let slashed = PathBuf::from(format!("{}/", real.display()));
+        // Démarré avec une barre finale : la forme résolue est celle que voient les autres appels.
+        let planning = Planning::start(&slashed);
+        assert!(is_planning(&real) && is_planning(&slashed));
+        assert!(!stop_planning(&real, STOP_POLL), "encore en cours");
+        drop(planning);
+        assert!(!is_planning(&real));
+
+        #[cfg(unix)]
+        {
+            let link = tmp.join("lien");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let planning = Planning::start(&link.join(""));
+            assert!(is_planning(&real) && is_planning(&link));
+            // L'annulation par la racine réelle atteint le Planner démarré par le lien.
+            cancel_planning(&real);
+            assert!(planning.check().is_err_and(|e| e.is_cancelled()));
+            drop(planning);
+            assert!(!is_planning(&real));
+        }
+        crate::test_util::remove_dir(tmp);
     }
 
     /// Planner sous Codex (réseau, compte) : `cargo test planner_codex_live -- --ignored`.

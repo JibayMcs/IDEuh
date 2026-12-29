@@ -1,5 +1,6 @@
 //! Actions du panneau, menées par le cœur hors du fil principal. Leur échec est une notification.
 
+use std::path::Path;
 use std::time::Duration;
 
 use gpui::{App, ClipboardItem, Context, Entity, SharedString, Window};
@@ -8,6 +9,7 @@ use gpui_component::button::ButtonVariant;
 use gpui_component::notification::Notification;
 use ideuh_core::core::executor;
 use ideuh_core::error::Result;
+use ideuh_core::git::current_branch;
 use ideuh_core::git_model::messages::GitOp;
 use ideuh_core::git_model::queue::Failure;
 use ideuh_core::handoff::{self, Activity};
@@ -399,8 +401,9 @@ impl TasksView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (dir, target) = repo.map(|repo| (repo.dir, repo.branch)).unzip();
-        let target = target.flatten().unwrap_or_else(|| "HEAD".into());
+        let (dir, branch) = repo.map(|repo| (repo.dir, repo.branch)).unzip();
+        let branch = branch.flatten();
+        let target = branch.clone().unwrap_or_else(|| "HEAD".into());
         let working = self.is_working(&task.session, cx);
         // Ceux du projet, que la fusion change sur le disque, et ceux de la tâche, qu'elle ne
         // prendrait pas.
@@ -422,6 +425,14 @@ impl TasksView {
             window,
             cx,
             move |this, window, cx| {
+                // La branche du dépôt a changé pendant la question : rien ne se fusionne.
+                if let Some(dir) = &dir
+                    && current_branch(Path::new(dir)) != branch
+                {
+                    let note = Notification::warning(t("native.git.branchChanged"));
+                    window.push_notification(note, cx);
+                    return;
+                }
                 // L'agent s'est remis au travail pendant la question : elle ne le disait pas.
                 if !working && this.is_working(&task.session, cx) {
                     let (view, id) = (cx.weak_entity(), task.id.clone());

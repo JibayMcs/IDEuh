@@ -118,6 +118,9 @@ impl PtySession {
 const HANGUP_GRACE: Duration = Duration::from_secs(3);
 #[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_millis(1500);
+/// Délai total, pour tous les terminaux ensemble, à la fermeture : au-delà, SIGKILL.
+#[cfg(unix)]
+const SHUTDOWN_PATIENCE: Duration = Duration::from_secs(2);
 /// Relève de la fin d'un programme.
 #[cfg(unix)]
 const END_POLL: Duration = Duration::from_millis(20);
@@ -363,10 +366,33 @@ impl PtyManager {
         let _ = asked;
     }
 
+    /// Arrête tous les terminaux, à la fermeture de l'application. Sous Unix, attend leur fin
+    /// réelle, [`SHUTDOWN_PATIENCE`] au plus pour tous ensemble, puis SIGKILL sur ce qui reste, par
+    /// les mêmes contrôles que [`PtySession::signal`].
     pub fn kill_all(&self) {
-        let ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
-        for id in ids {
-            self.kill(id);
+        #[cfg(windows)]
+        {
+            let ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
+            for id in ids {
+                self.kill(id);
+            }
+        }
+        #[cfg(unix)]
+        {
+            let sessions: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+            for session in &sessions {
+                session.lock().unwrap().stop();
+            }
+            let deadline = Instant::now() + SHUTDOWN_PATIENCE;
+            while Instant::now() < deadline && sessions.iter().any(|s| !s.lock().unwrap().ended) {
+                std::thread::sleep(END_POLL);
+            }
+            for session in &sessions {
+                let mut session = session.lock().unwrap();
+                if !session.ended {
+                    session.signal(libc::SIGKILL);
+                }
+            }
         }
     }
 
