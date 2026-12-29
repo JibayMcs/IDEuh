@@ -29,6 +29,10 @@ use crate::tasks::{open_db, sql};
 const ENV_PAUSE_NODES: usize = 2;
 
 const TICK: Duration = Duration::from_secs(2);
+/// Contrôle du budget disque pendant un graphe.
+const BUDGET_EVERY: Duration = Duration::from_secs(120);
+/// Début du message d'un graphe dont le projet dépasse son budget disque.
+const BUDGET_PREFIX: &str = "Budget disque dépassé";
 
 /// Exécution d'un graphe : partagée entre la boucle d'ordonnancement et les fils des nœuds.
 #[derive(Default)]
@@ -57,6 +61,10 @@ pub struct Runner {
     locks_warned: Mutex<HashSet<String>>,
     /// Échecs d'environnement vus ce coup-ci (signature de l'échec) et nœuds touchés.
     env_failures: Mutex<HashMap<String, std::collections::BTreeSet<String>>>,
+    /// Un contrôle du budget disque est en cours.
+    budget_checking: AtomicBool,
+    /// Le dépassement du budget est déjà signalé (une alerte par dépassement).
+    budget_alerted: AtomicBool,
 }
 
 /// Exécutions en cours, par projet et graphe.
@@ -693,8 +701,89 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
     Ok(())
 }
 
+/// Contrôle du budget disque en arrière-plan : parcourir des dizaines de Go ne retient pas
+/// l'ordonnancement.
+fn watch_budget(ctx: &Ctx) {
+    let limit = ctx.core.settings.get().tasks.disk_budget();
+    if limit == 0 || ctx.runner.budget_checking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        if let Some(_lease) = crate::lease::pin(&ctx.root)
+            && let Err(e) = check_budget(&ctx, limit)
+        {
+            eprintln!("[ideuh] budget disque : {e}");
+        }
+        ctx.runner.budget_checking.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Applique le budget, puis tient le message du graphe à jour : dépassement signalé une fois,
+/// effacé quand le projet repasse sous son budget.
+fn check_budget(ctx: &Ctx, limit: u64) -> Result<()> {
+    let Some(budget) = crate::tasks::lifecycle::enforce_budget(&ctx.root, limit)? else {
+        return Ok(());
+    };
+    let db = ctx.db()?;
+    let human = crate::disk::human;
+    if budget.freed > 0 {
+        let text = format!(
+            "budget disque : {} libérés (builds des tâches terminées)",
+            human(budget.freed)
+        );
+        log_event(&db, ctx.graph, None, "disk", &text)?;
+    }
+    if !budget.exceeded() {
+        ctx.runner.budget_alerted.store(false, Ordering::SeqCst);
+        let cleared = db
+            .execute(
+                "UPDATE graphs SET message = NULL WHERE id = ?1 AND status = 'running' AND message LIKE ?2",
+                params![ctx.graph, format!("{BUDGET_PREFIX}%")],
+            )
+            .map_err(sql)?;
+        if cleared > 0 {
+            ctx.changed();
+        }
+        return Ok(());
+    }
+    if ctx.runner.budget_alerted.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let message = format!(
+        "{BUDGET_PREFIX} : .ideuh/ occupe {} pour {} permis, même sans les builds des tâches terminées. \
+         Fusionnez ou abandonnez le run, nettoyez le projet, ou relevez disk_budget_gb.",
+        human(budget.used),
+        human(budget.limit)
+    );
+    log_event(&db, ctx.graph, None, "warning", &message)?;
+    db.execute(
+        "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'running'",
+        params![message, ctx.graph],
+    )
+    .map_err(sql)?;
+    let title = ctx.graph()?.title;
+    ctx.alert(AlertKind::Action, &format!("IDEuh : budget disque ({title})"), &message);
+    ctx.changed();
+    Ok(())
+}
+
+/// Nœud terminé : les builds de sa tâche partent si plus rien ne peut la reprendre.
+fn release_node_builds(ctx: &Ctx, node: &str) {
+    let task = ctx.graph().ok().and_then(|g| {
+        g.nodes
+            .into_iter()
+            .find(|n| n.id == node && n.state.is_done())
+            .and_then(|n| n.task_id)
+    });
+    if let Some(task) = task {
+        crate::tasks::lifecycle::release_builds(&ctx.root, &task);
+    }
+}
+
 fn schedule(ctx: &Ctx) -> Result<()> {
     let mut last_quota: Option<Instant> = None;
+    let mut last_budget: Option<Instant> = None;
     loop {
         if ctx.runner.stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -705,6 +794,11 @@ fn schedule(ctx: &Ctx) -> Result<()> {
             && !(graph.status == GraphStatus::Paused && ctx.runner.quota_paused.load(Ordering::SeqCst))
         {
             return Ok(());
+        }
+
+        if last_budget.is_none_or(|t| t.elapsed() >= BUDGET_EVERY) {
+            last_budget = Some(Instant::now());
+            watch_budget(ctx);
         }
 
         // Dépendances intégrées : le nœud est prêt.
@@ -846,6 +940,7 @@ fn spawn_node(ctx: &Ctx, node: String) {
                     let _ = ctx.block(&node, AlertKind::Error, &msg);
                 }
             }
+            release_node_builds(&ctx, &node);
             ctx.runner.pids.lock().unwrap().remove(&node);
             ctx.runner.active.lock().unwrap().remove(&node);
             release(&ctx.root, ctx.graph);
@@ -1583,6 +1678,11 @@ pub(crate) fn end_integration(
     if n == 0 {
         return Ok(());
     }
+    if state == NodeState::Merged
+        && let Some(task) = node_of(&load_graph(&db, id)?, node)?.task_id
+    {
+        crate::tasks::lifecycle::release_builds(root, &task);
+    }
     if state == NodeState::Blocked {
         let why = message.as_deref().unwrap_or_default();
         let text = format!("intégration du travail validé à la main bloquée : {why}");
@@ -2134,6 +2234,36 @@ mod tests {
         let (_, cwd) = crate::integration::open_or_create(&root, "").unwrap();
         assert_eq!(std::fs::read_to_string(cwd.join("new.txt")).unwrap(), "travail");
         crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn exceeded_budget_alerts_once_and_leaves_active_nodes() {
+        let (root, id, core, recorder) = project_with_core("budget", &[small_node("a", NodeKind::Agent, None, &[])]);
+        let big = root.join(".ideuh/media/gros");
+        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+        std::fs::write(&big, vec![7u8; 2 << 20]).unwrap();
+        open_db(&root)
+            .unwrap()
+            .execute("UPDATE graphs SET status = 'running' WHERE id = ?1", [id])
+            .unwrap();
+        let ctx = Ctx {
+            core,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: Default::default(),
+        };
+        recorder.take_calls();
+        check_budget(&ctx, 1 << 20).unwrap();
+        check_budget(&ctx, 1 << 20).unwrap();
+        assert!(graph_message(&root, id).starts_with(BUDGET_PREFIX));
+        let alerts = recorder.take_calls().into_iter().filter(|c| c.starts_with("notify "));
+        assert_eq!(alerts.count(), 1, "une alerte par dépassement");
+        assert!(big.exists(), "seuls les builds sont supprimés");
+        // Repassé sous le budget : le message disparaît.
+        check_budget(&ctx, 1 << 30).unwrap();
+        assert_eq!(graph_message(&root, id), "");
+        crate::test_util::remove_dir(root.parent().unwrap());
     }
 
     /// Projet Git temporaire ouvert dans un onglet d'un contexte sans Tauri, et son graphe. Les

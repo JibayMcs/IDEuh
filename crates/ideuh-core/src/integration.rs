@@ -556,6 +556,8 @@ fn process_item(
         params![sha, chrono::Utc::now().timestamp(), run.id, task_id],
     )
     .map_err(sql)?;
+    // Tâche d'un graphe : son nœud n'est pas encore terminé, l'ordonnanceur s'en chargera.
+    crate::tasks::lifecycle::release_builds(root, task_id);
     Ok(())
 }
 
@@ -1105,6 +1107,7 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
 fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
     let wt = run_worktree(root, &run.repo, run.number);
     if wt.exists() {
+        crate::tasks::lifecycle::clear_targets(&wt);
         git(
             workdir,
             &["worktree", "remove", "--force", &wt.to_string_lossy()],

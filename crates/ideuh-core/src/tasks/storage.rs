@@ -210,7 +210,8 @@ fn trim_over(dir: &Path, limit: u64) -> u64 {
 }
 
 /// Ménage à l'ouverture du projet (en arrière-plan) : journaux des graphes disparus ou trop
-/// anciens, dossier de build partagé au-delà de sa limite.
+/// anciens, dossier de build partagé au-delà de sa limite, builds des tâches terminées au-delà
+/// du budget disque.
 pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
     // Le ménage d'un projet piloté par une autre instance lui revient.
     if !root.join(STATE_DIR).join("ideuh.db").exists() {
@@ -225,6 +226,9 @@ pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
     let freed = trim_shared_target(root, &settings.tasks);
     if freed > 0 {
         eprintln!("[ideuh] dossier de build partagé vidé ({} Mio)", freed >> 20);
+    }
+    if let Err(e) = super::lifecycle::enforce_budget(root, settings.tasks.disk_budget()) {
+        eprintln!("[ideuh] budget disque : {e}");
     }
 }
 

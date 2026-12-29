@@ -319,6 +319,9 @@ pub struct Tasks {
     pub shared_build_dir: bool,
     /// Taille au-delà de laquelle ce dossier est vidé (Gio, 0 = jamais).
     pub build_dir_max_gb: u32,
+    /// Budget disque de `.ideuh/` par projet (Gio, 0 = aucun), contrôlé pendant les graphes :
+    /// au-delà, les builds des tâches terminées sont supprimés, puis une alerte part.
+    pub disk_budget_gb: u32,
     /// Chemin de Codex CLI, pour les agents sous Codex ou un modèle local ; vide = détection.
     pub codex_binary: String,
     /// Projets Cargo : compilations des agents et des vérifications sans informations de débogage
@@ -341,6 +344,11 @@ pub struct Tasks {
 }
 
 impl Tasks {
+    /// Budget disque en octets (0 = aucun).
+    pub fn disk_budget(&self) -> u64 {
+        u64::from(self.disk_budget_gb) << 30
+    }
+
     /// Vérifications qui tournent en même temps.
     pub fn test_slots(&self) -> usize {
         if self.serial_tests {
@@ -367,6 +375,7 @@ impl Default for Tasks {
             review_model: "sonnet".into(),
             shared_build_dir: false,
             build_dir_max_gb: 20,
+            disk_budget_gb: 0,
             codex_binary: String::new(),
             slim_rust_profile: true,
             cargo_build_jobs: 0,
@@ -1013,6 +1022,10 @@ review_model = {review_model}
 # (Cargo compare des dates, et relâche son verrou avant de lancer les tests). Sans effet sous Windows.
 shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
+# Budget disque de .ideuh/ par projet, en Gio (0 = aucun), vérifié à l'ouverture et pendant les
+# graphes : au-delà, les builds des tâches terminées sont supprimés, puis une alerte vous prévient.
+# Les nœuds actifs ne sont jamais touchés.
+disk_budget_gb = {disk_budget_gb}
 # Projets Cargo : environnement commun aux agents et aux vérifications, sauf variable déjà fixée
 # dans .ideuh/worktree.toml. slim_rust_profile : ni débogage ni compilation incrémentale
 # (CARGO_INCREMENTAL, CARGO_PROFILE_DEV_DEBUG et CARGO_PROFILE_TEST_DEBUG à 0).
@@ -1148,6 +1161,7 @@ claude_enabled = {plugins_claude}
         review_model = q(&s.tasks.review_model),
         shared_build_dir = s.tasks.shared_build_dir,
         build_dir_max_gb = s.tasks.build_dir_max_gb,
+        disk_budget_gb = s.tasks.disk_budget_gb,
         codex_binary = q(&s.tasks.codex_binary),
         slim_rust_profile = s.tasks.slim_rust_profile,
         cargo_build_jobs = s.tasks.cargo_build_jobs,
@@ -1398,6 +1412,7 @@ mod tests {
         s.appearance.show_system = false;
         s.assistants.correction_rungs = vec![0, 2];
         s.tasks.serial_tests = false;
+        s.tasks.disk_budget_gb = 40;
         s.tasks.allow_mcp = false;
         s.tasks.agent_model = "claude-opus-5-5".into();
         s.tasks.planner_model = "sonnet".into();

@@ -184,6 +184,13 @@ fn copy_all(from: &Path, to: &Path) -> Result<()> {
     Ok(crate::platform::copy_tree(from, to, false)?)
 }
 
+/// Oublie qu'un worktree a été préparé (ses dépendances viennent d'être supprimées).
+pub(crate) fn forget_prepared(git_root: &Path) {
+    if let Ok(repo) = git2::Repository::open(git_root) {
+        let _ = std::fs::remove_file(repo.path().join(PREPARED));
+    }
+}
+
 /// Prépare un worktree une fois (copies, liens physiques, `setup`) ; renvoie ce qui a été fait.
 /// `git_root` : racine du worktree (son dossier Git garde la marque) ; `target` : le dossier du
 /// projet dans le worktree.
