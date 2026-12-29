@@ -135,6 +135,11 @@ impl MainWindow {
     }
 
     #[cfg(test)]
+    pub fn settings(&self) -> Option<Entity<SettingsView>> {
+        self.settings.clone()
+    }
+
+    #[cfg(test)]
     pub fn icons(&self) -> Entity<ProjectIcons> {
         self.icons.clone()
     }

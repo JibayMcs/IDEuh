@@ -1,10 +1,13 @@
 //! Installation du support d'un langage par la boîte à outils du cœur : proposition, avancement,
 //! échec. Rien n'est installé hors d'IDEuh.
 
+use std::fmt::Display;
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::{Context, SharedString};
-use ideuh_core::core::{Closed, Sink, executor};
+use ideuh_core::core::{Closed, Core, Sink, executor};
+use ideuh_core::error::Result as CoreResult;
 use ideuh_core::lsp_client::document::editor_language;
 use ideuh_core::toolchain::{
     InstallEvent, Language, LanguageStatus, toolchain_install, toolchain_status,
@@ -15,11 +18,29 @@ use crate::ui::i18n::{t, t_with};
 
 /// Installation en cours, ou qui a échoué.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Install {
+pub(in crate::ui) struct Install {
     pub text: SharedString,
     /// Part téléchargée, si elle est connue.
     pub ratio: Option<f32>,
     pub error: Option<SharedString>,
+}
+
+impl Install {
+    pub fn preparing() -> Self {
+        Self {
+            text: t("lsp.install.preparing"),
+            ratio: None,
+            error: None,
+        }
+    }
+
+    pub fn failed(error: SharedString) -> Self {
+        Self {
+            text: t("lsp.install.failed"),
+            ratio: None,
+            error: Some(error),
+        }
+    }
 }
 
 struct Progress(smol::channel::Sender<InstallEvent>);
@@ -30,8 +51,36 @@ impl Sink<InstallEvent> for Progress {
     }
 }
 
+/// Installe ce qui manque à un langage. Les étapes arrivent par le canal, qui se ferme à la fin.
+pub(in crate::ui) fn run(
+    core: &Core,
+    id: &'static str,
+) -> (
+    smol::channel::Receiver<InstallEvent>,
+    executor::Task<CoreResult<()>>,
+) {
+    let core = core.clone();
+    let (sender, events) = smol::channel::unbounded();
+    let installing =
+        executor::spawn(
+            async move { toolchain_install(&core, id, Arc::new(Progress(sender))).await },
+        );
+    (events, installing)
+}
+
+/// Message d'un travail de fond qui a échoué ou s'est interrompu.
+pub(in crate::ui) fn failure<E: Display>(
+    result: Result<CoreResult<()>, E>,
+) -> Option<SharedString> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e.to_string().into()),
+        Err(e) => Some(e.to_string().into()),
+    }
+}
+
 /// Taille en Mo ou Go.
-pub(super) fn size_text(bytes: u64) -> SharedString {
+pub(in crate::ui) fn size_text(bytes: u64) -> SharedString {
     let mega = bytes as f64 / 1024. / 1024.;
     if mega >= 1024. {
         t_with("lsp.size.gb", &[("n", &format!("{:.1}", mega / 1024.))])
@@ -40,9 +89,14 @@ pub(super) fn size_text(bytes: u64) -> SharedString {
     }
 }
 
-/// Texte et part faite d'une étape ; `None` si elle n'a rien de nouveau à dire. `name` : nom
-/// affiché d'un composant.
-fn step(event: &InstallEvent, name: impl Fn(&str) -> String) -> Option<Install> {
+/// Texte et part faite d'une étape ; `None` si elle n'a rien de nouveau à dire. `languages` donne
+/// le nom affiché des composants.
+pub(in crate::ui) fn step(event: &InstallEvent, languages: &[LanguageStatus]) -> Option<Install> {
+    let name = |id: &str| {
+        let mut components = languages.iter().flat_map(|l| &l.components);
+        let known = components.find(|component| component.id == id);
+        known.map_or(id, |component| component.name).to_string()
+    };
     let (text, ratio) = match event {
         InstallEvent::Download {
             component,
@@ -95,12 +149,6 @@ impl LspProject {
         self.languages.iter().find(|language| language.id == id)
     }
 
-    fn component_name(&self, id: &str) -> String {
-        let mut components = self.languages.iter().flat_map(|l| &l.components);
-        let known = components.find(|component| component.id == id);
-        known.map_or(id, |component| component.name).to_string()
-    }
-
     pub(super) fn installing(&self, id: &str) -> Option<&Install> {
         self.installs.get(id)
     }
@@ -127,42 +175,24 @@ impl LspProject {
         if self.installs.get(id).is_some_and(|i| i.error.is_none()) {
             return;
         }
-        let preparing = Install {
-            text: t("lsp.install.preparing"),
-            ratio: None,
-            error: None,
-        };
-        self.installs.insert(id, preparing);
+        self.installs.insert(id, Install::preparing());
         cx.notify();
-        let core = self.core.clone();
-        let (sender, events) = smol::channel::unbounded();
-        let installing = executor::spawn(async move {
-            toolchain_install(&core, id, std::sync::Arc::new(Progress(sender))).await
-        });
+        let (events, installing) = run(&self.core, id);
         cx.spawn(async move |this, cx| {
             // Le canal se ferme avec l'installation.
             while let Ok(event) = events.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(install) = step(&event, |id| this.component_name(id)) {
+                    if let Some(install) = step(&event, &this.languages) {
                         this.installs.insert(id, install);
                         cx.notify();
                     }
                 });
             }
-            let failure = match installing.await {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(e) => Some(e.to_string()),
-            };
+            let failure = failure(installing.await);
             let _ = this.update(cx, |this, cx| {
                 match failure {
                     Some(error) => {
-                        let failed = Install {
-                            text: t("lsp.install.failed"),
-                            ratio: None,
-                            error: Some(error.into()),
-                        };
-                        this.installs.insert(id, failed);
+                        this.installs.insert(id, Install::failed(error));
                     }
                     None => {
                         this.installs.remove(id);
@@ -188,15 +218,15 @@ mod tests {
             received: 5 << 20,
             total: 20 << 20,
         };
-        let install = step(&event, |id| id.to_uppercase()).unwrap();
+        let install = step(&event, &[]).unwrap();
         assert_eq!(install.ratio, Some(0.25));
-        for part in ["RUST-ANALYZER", "5", "20"] {
+        for part in ["rust-analyzer", "5", "20"] {
             assert!(install.text.contains(part), "{}", install.text);
         }
         let done = InstallEvent::Done {
             component: "rust-analyzer".into(),
         };
-        assert_eq!(step(&done, str::to_string), None);
+        assert_eq!(step(&done, &[]), None);
         assert!(size_text(5 << 29).contains("2.5"));
     }
 }

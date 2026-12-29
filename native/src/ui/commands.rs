@@ -5,6 +5,7 @@
 use gpui::{App, KeyBinding, KeystrokeEvent, Window, actions};
 use gpui_component::input::{GoToDefinition, ShowCompletions, ShowSignatureHelp};
 
+use super::settings;
 use crate::app::commands::keymap::{Keymap, Layout, combo_of};
 use crate::app::{self, CloseTarget};
 
@@ -109,6 +110,11 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let Some(combo) = combo_of(&event.keystroke, layout) else {
         return;
     };
+    // Raccourci en cours de saisie dans les réglages : la combinaison lui revient.
+    if settings::keys::capture(&combo, cx) {
+        cx.stop_propagation();
+        return;
+    }
     let Some(command) = keymap(cx).command_for(&combo) else {
         return;
     };

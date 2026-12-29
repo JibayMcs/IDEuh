@@ -516,7 +516,10 @@ dans `ideuh_core::i18n`, comme dans `src/lib/i18n.ts`. Le module est dans le cœ
 ### Un réglage
 
 Une ligne dans `FIELDS` (`ui/settings/fields.rs`) : section, clés du libellé et de l'aide, lecture et
-écriture. La vue suit. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
+écriture. La vue suit. Ce qui n'est pas une simple valeur a son fichier dans `ui/settings/` : raccourcis
+(`keys.rs`), paliers (`ladder.rs`), serveurs de langage (`languages.rs`), extension Claude et MCP
+(`claude_plugin.rs`). Pendant la saisie d'un raccourci, `ui::commands` donne chaque combinaison aux
+réglages au lieu de la commande. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
 `render`. Hors de ce panneau, `AppState::update_settings` enregistre un changement ; les vues
 apprennent le résultat par `CoreEvent::SettingsChanged`.
 
@@ -575,8 +578,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Refactorisations : déplacer un fichier dans l'explorateur ne propose pas de mettre à jour les imports.
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
   définitions (F12 ouvre la première). L'import d'un symbole n'est ajouté que pour les 12 premières
-  propositions de la complétion. Les réglages par langage (serveur du système) restent à modifier dans
-  `settings.toml`.
+  propositions de la complétion.
 - Graphes : modèles de graphe, Planner, statistiques, options d'apparence et export en image,
   repli et redimensionnement des cartes.
 - Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
