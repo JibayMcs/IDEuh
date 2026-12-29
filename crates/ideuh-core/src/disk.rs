@@ -195,6 +195,21 @@ pub fn cleanup(root: &Path, approved: &[String]) -> Result<Cleanup> {
     out
 }
 
+/// Place réellement libérée en supprimant `dir` : un fichier à liens physiques gardés ailleurs
+/// n'y compte pas.
+pub(crate) fn owned_bytes(dir: &Path) -> u64 {
+    walk::Freed::default().of(dir)
+}
+
+/// Plus de la moitié du contenu de `dir` est partagée avec l'extérieur (liens physiques).
+pub(crate) fn mostly_linked(dir: &Path) -> bool {
+    let (mut seen, mut total) = (Seen::default(), 0);
+    walk(dir, (), &mut |_, _, _, ()| Some(()), &mut |(), f| {
+        total += seen.count(&f)
+    });
+    owned_bytes(dir) * 2 < total
+}
+
 /// Taille lisible (Kio, Mio, Gio).
 pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["o", "Kio", "Mio", "Gio", "Tio"];

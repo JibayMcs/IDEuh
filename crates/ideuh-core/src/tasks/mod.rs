@@ -194,6 +194,7 @@ pub struct GraphLink {
 }
 
 pub(crate) mod baseline;
+pub(crate) mod lifecycle;
 #[cfg(test)]
 mod merge_tests;
 pub(crate) mod migrate;
