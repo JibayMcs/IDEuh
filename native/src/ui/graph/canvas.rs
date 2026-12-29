@@ -22,6 +22,28 @@ use crate::ui::i18n::t_with;
 const ZOOM_SPEED: f64 = 0.0009;
 /// Pixels d'un cran de molette.
 const LINE: Pixels = px(100.);
+/// Écart maximal, en pixels, entre deux clics d'un double clic.
+const SAME_SPOT: f64 = 4.;
+
+/// Dernier clic posé sur le canevas : ce qu'il visait, et où.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Press {
+    hit: Hit,
+    at: At,
+}
+
+/// Cible d'un double clic. Le clic précédent ne vaut que s'il a eu lieu au même endroit ; dans
+/// tous les cas il est oublié, pour qu'un double clic ne vise jamais une ancienne cible.
+fn double_target(pressed: &mut Option<Press>, at: At, hit: impl FnOnce(At) -> Hit) -> Hit {
+    match pressed.take() {
+        Some(press)
+            if (press.at.0 - at.0).abs() <= SAME_SPOT && (press.at.1 - at.1).abs() <= SAME_SPOT =>
+        {
+            press.hit
+        }
+        _ => hit(at),
+    }
+}
 
 fn local(position: Point<Pixels>, bounds: Bounds<Pixels>) -> At {
     let at = position - bounds.origin;
@@ -123,6 +145,7 @@ impl GraphView {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = &mut self.board else { return };
+        self.pressed = None;
         let key = &event.keystroke;
         let plain = !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform;
         match key.key.as_str() {
@@ -157,7 +180,7 @@ impl GraphView {
         let Some(board) = &mut self.board else { return };
         if event.click_count == 2 {
             // Le premier clic a pu ouvrir le panneau du nœud, et donc déplacer le graphe.
-            match self.pressed.take().unwrap_or_else(|| board.hit(at)) {
+            match double_target(&mut self.pressed, at, |at| board.hit(at)) {
                 Hit::Thumb(node, rank) => {
                     let item = board.media(&node).get(rank).map(|item| item.id);
                     if let Some(item) = item {
@@ -174,7 +197,10 @@ impl GraphView {
         }
         let keys = event.modifiers;
         let toggle = keys.control || keys.platform || keys.shift;
-        self.pressed = Some(board.hit(at));
+        self.pressed = Some(Press {
+            hit: board.hit(at),
+            at,
+        });
         board.press(at, toggle, keys.shift);
         cx.notify();
     }
@@ -184,6 +210,7 @@ impl GraphView {
         if event.pressed_button != Some(MouseButton::Left) {
             self.mouse_up(at, cx);
         } else if self.board.as_mut().is_some_and(|board| board.drag(at)) {
+            self.pressed = None;
             cx.notify();
         }
     }
@@ -195,6 +222,8 @@ impl GraphView {
 
     fn wheel(&mut self, event: &ScrollEvent, at: At, cx: &mut Context<Self>) {
         let delta = f64::from(f32::from(event.delta.pixel_delta(LINE).y));
+        // La vue a bougé : le clic d'avant ne vise plus ce qu'il visait.
+        self.pressed = None;
         if let Some(board) = &mut self.board {
             board.zoom((delta * ZOOM_SPEED).exp(), at);
             cx.notify();
@@ -270,4 +299,48 @@ fn listen(view: &Entity<GraphView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, win
             entity.update(cx, |view, cx| view.wheel(event, at, cx));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(id: &str) -> Hit {
+        Hit::Card(id.into())
+    }
+
+    #[test]
+    fn a_double_click_aims_at_the_first_click_only_on_the_same_spot() {
+        // Même endroit : la cible du premier clic, qui a pu ouvrir un panneau et bouger le graphe.
+        let mut pressed = Some(Press {
+            hit: card("a"),
+            at: (10., 10.),
+        });
+        assert_eq!(
+            double_target(&mut pressed, (11., 10.), |_| Hit::Nothing),
+            card("a")
+        );
+        assert_eq!(pressed, None, "le clic est oublié");
+
+        // Un autre endroit : ce qui est sous le pointeur, jamais l'ancien clic.
+        let mut pressed = Some(Press {
+            hit: card("a"),
+            at: (10., 10.),
+        });
+        assert_eq!(
+            double_target(&mut pressed, (300., 200.), |_| card("b")),
+            card("b")
+        );
+        assert_eq!(pressed, None);
+    }
+
+    #[test]
+    fn nothing_remembered_means_what_is_under_the_pointer() {
+        let mut pressed = None;
+        assert_eq!(
+            double_target(&mut pressed, (5., 5.), |_| card("c")),
+            card("c")
+        );
+        assert_eq!(pressed, None);
+    }
 }

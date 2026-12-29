@@ -349,7 +349,7 @@ impl GraphView {
             none.child(t("native.graph.decisionsNone"))
         });
         let rows = listed.into_iter().enumerate().map(|(index, node)| {
-            let state = state_style::node(node.state);
+            let state = state_style::node_of(node.kind, node.state);
             let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
             let title = one_line(&node.title);
             let title = if title.is_empty() {

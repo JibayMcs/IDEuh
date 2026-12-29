@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 pub type At = (f64, f64);
 
 pub const ZOOM_MIN: f64 = 0.2;
+/// Borne basse de « Tout voir » : un graphe large s'y réduit jusqu'à ses silhouettes, et ne sort
+/// pas de l'écran. Le zoom d'ouverture, lui, reste à la taille de lecture.
+pub const FIT_MIN: f64 = 0.05;
 pub const ZOOM_MAX: f64 = 2.;
 /// Corps du titre d'une carte, et taille par défaut du texte de l'interface.
 pub const TITLE_SIZE: f64 = 13.;
@@ -100,7 +103,7 @@ impl Camera {
         let height = (world.y2 - world.y1).max(1.);
         let zoom = ((across.1 - across.0) / width)
             .min((down.1 - down.0) / height)
-            .clamp(ZOOM_MIN, max.max(ZOOM_MIN));
+            .clamp(FIT_MIN, max.max(FIT_MIN));
         // Au milieu même quand le plus petit zoom ne suffit pas à tout montrer.
         Self {
             x: (across.0 + across.1 - (world.x1 + world.x2) * zoom) / 2.,
@@ -131,9 +134,11 @@ impl Camera {
         }
     }
 
-    /// Zoom qui laisse immobile le point `at` de l'écran.
+    /// Zoom qui laisse immobile le point `at` de l'écran. Un zoom déjà plus petit que `ZOOM_MIN`
+    /// (après « Tout voir ») ne saute pas à `ZOOM_MIN` : il reste son plancher.
     pub fn zoomed(self, factor: f64, at: At) -> Self {
-        let zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        let floor = ZOOM_MIN.min(self.zoom);
+        let zoom = (self.zoom * factor).clamp(floor, ZOOM_MAX);
         let (x, y) = self.to_world(at);
         Self {
             x: at.0 - x * zoom,
@@ -249,6 +254,47 @@ mod tests {
             assert_eq!(whole(camera, world, SIZE), whole_graph, "{width}");
             assert!(camera.zoom * TITLE_SIZE >= 12. - 1e-9);
         }
+    }
+
+    #[test]
+    fn tout_voir_shows_a_200_node_graph_whole() {
+        // Vingt colonnes de dix cartes : la largeur impose un zoom sous 0,2.
+        let camera = Camera::overall(HUGE, SIZE, 1.);
+        assert!(
+            camera.zoom < ZOOM_MIN && camera.zoom >= FIT_MIN,
+            "{camera:?}"
+        );
+        assert!(whole(camera, HUGE, SIZE));
+        let view = camera.view(SIZE);
+        let (left, right) = (view.x1 - HUGE.x1, HUGE.x2 - view.x2);
+        assert!((left - right).abs() < 1e-6, "centré : {left} {right}");
+        // Un graphe encore plus large : la borne tient, et le graphe déborde sans quitter le centre.
+        let wider = Rect {
+            x2: 200_000.,
+            ..HUGE
+        };
+        let camera = Camera::overall(wider, SIZE, 1.);
+        assert_eq!(camera.zoom, FIT_MIN);
+        assert!(!whole(camera, wider, SIZE));
+        // Le zoom d'ouverture ne change pas : un graphe qui n'a pas de titre lisible se cadre
+        // autour de sa cible, à la taille de lecture.
+        assert_eq!(Camera::opening(card(3000., 500.), HUGE, SIZE, 13.).zoom, 1.);
+    }
+
+    #[test]
+    fn zooming_keeps_the_fit_floor_and_the_usual_minimum() {
+        let fitted = Camera {
+            x: 0.,
+            y: 0.,
+            zoom: 0.1,
+        };
+        assert_eq!(fitted.zoomed(0.5, (0., 0.)).zoom, 0.1);
+        assert!((fitted.zoomed(2., (0., 0.)).zoom - 0.2).abs() < 1e-9);
+        let usual = Camera {
+            zoom: ZOOM_MIN,
+            ..fitted
+        };
+        assert_eq!(usual.zoomed(0.1, (0., 0.)).zoom, ZOOM_MIN);
     }
 
     #[test]

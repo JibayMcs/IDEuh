@@ -49,7 +49,7 @@ use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
 pub use self::window::NodeWindow;
 use self::window::place_buttons;
-use self::work_diff::{Origin, Work};
+use self::work_diff::{Origin, RunReview, Work};
 use super::graph::{GraphView, flatten, kind_icon, kind_key};
 use super::i18n::{t, t_count, t_with};
 use super::markdown::blocks::hard_breaks;
@@ -240,6 +240,11 @@ pub struct NodePanel {
     toggled: HashSet<(u64, String)>,
     live: Vec<LivePhase>,
     files: Files,
+    /// Run d'une validation, lu hors du fil principal ; `None` tant qu'il n'est pas lu ou s'il ne
+    /// l'est pas.
+    review: Option<RunReview>,
+    /// Numéro de la dernière lecture du run : une plus ancienne est ignorée.
+    review_ticket: u64,
     /// État et tentatives au dernier dessin : un changement fait relire l'onglet.
     seen: Option<(NodeState, u32)>,
     scroll: ScrollHandle,
@@ -332,6 +337,8 @@ impl NodePanel {
             toggled: HashSet::new(),
             live: Vec::new(),
             files: Files::Unread,
+            review: None,
+            review_ticket: 0,
             seen: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -596,6 +603,30 @@ impl NodePanel {
         }
     }
 
+    /// Relit le run d'une validation, en tâche de fond : la dernière lecture seule compte.
+    fn load_review(&mut self, data: &NodeData, cx: &mut Context<Self>) {
+        let Some(Work::Run(repo)) = data.work() else {
+            self.review = None;
+            return;
+        };
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
+        self.review_ticket += 1;
+        let ticket = self.review_ticket;
+        let reading = executor::spawn(work_diff::read_review(core, root, repo));
+        cx.spawn(async move |this, cx| {
+            let result = flatten(reading.await);
+            let _ = this.update(cx, |this, cx| {
+                if this.review_ticket == ticket {
+                    this.review = result.ok();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn load_files(&mut self, cx: &mut Context<Self>) {
         if matches!(self.files, Files::Reading) {
             return;
@@ -830,7 +861,7 @@ impl NodePanel {
         let node = &data.node;
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let state = state_style::node(node.state);
+        let state = state_style::node_of(node.kind, node.state);
         let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
         let title = data.title();
         let mut facts = Vec::new();
@@ -1165,9 +1196,13 @@ impl Render for NodePanel {
         self.form = None;
         self.follow_review(&data, window, cx);
         let now = (data.node.state, data.node.attempts);
+        let first = self.seen.is_none();
         let changed = self.seen.replace(now).is_some_and(|seen| seen != now);
         if std::mem::take(&mut self.unread) || changed {
             self.refresh(cx);
+        }
+        if data.node.kind == NodeKind::Approval && (first || changed) {
+            self.load_review(&data, cx);
         }
         let tabs = Self::tabs(&data);
         if !tabs.contains(&self.tab) {
