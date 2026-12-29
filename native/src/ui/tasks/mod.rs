@@ -26,7 +26,7 @@ use ideuh_core::orchestrator::store::graph_list;
 use ideuh_core::platform::Slash;
 use ideuh_core::tasks::{Step, TaskStep, task_list};
 
-pub use self::confirm::{confirm, confirm_then};
+pub use self::confirm::{confirm, confirm_as, confirm_then};
 use self::form::Form;
 use self::state::Lists;
 use super::graph::flatten;

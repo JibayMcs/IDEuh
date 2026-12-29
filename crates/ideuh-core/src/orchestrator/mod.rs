@@ -566,6 +566,13 @@ impl NodeState {
     pub fn is_editable(self) -> bool {
         matches!(self, NodeState::Pending | NodeState::Ready)
     }
+
+    /// Compté comme fusionné dans l'avancement d'un graphe (liste des graphes et en-tête du
+    /// natif). Un nœud ignoré ne retient plus rien. La requête SQL de `list_graphs` suit la même
+    /// règle : la modifier ici impose de la modifier aussi là.
+    pub fn counts_as_merged(self) -> bool {
+        matches!(self, NodeState::Merged | NodeState::Skipped)
+    }
 }
 
 crate::sql_enum::sql_enum! {

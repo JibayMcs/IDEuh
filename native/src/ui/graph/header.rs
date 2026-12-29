@@ -273,7 +273,8 @@ impl GraphView {
                             "orchestrator.edit"
                         }))
                         .selected(editing)
-                        .tooltip(t("orchestrator.editHint"))
+                        // Pas d'édition pendant que le graphe tourne (voir `Board::can_edit`).
+                        .tooltip(t("orchestrator.editHintStopped"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_editing(!editing, cx);
                         })),
@@ -724,7 +725,10 @@ impl GraphView {
                 } else {
                     &landing.repo
                 };
-                text = format!("{repo} : {text}").into();
+                text = t_with(
+                    "orchestrator.landing.named",
+                    &[("repo", repo), ("text", &text)],
+                );
             }
             out.push(line(icon, color, text));
         }

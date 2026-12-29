@@ -174,6 +174,10 @@ impl GraphView {
             ProjectEvent::GraphMedia { graph_id } if *graph_id == self.id => {
                 self.schedule_media(cx);
             }
+            // Point de pause posé ou retiré à la fin d'un nœud : la relecture rapporte le nouvel état.
+            ProjectEvent::GraphPauseAfter { graph_id, .. } if *graph_id == self.id => {
+                self.schedule_reload(cx);
+            }
             ProjectEvent::GraphActivity {
                 graph_id,
                 node_id,
@@ -378,10 +382,12 @@ impl GraphView {
         cx.notify();
     }
 
-    /// L'onglet se ferme : ce qui attend est enregistré tout de suite.
-    pub fn flush(&mut self, cx: &mut Context<Self>) {
+    /// L'onglet se ferme : ce qui attend est enregistré tout de suite. Faux si des modifications
+    /// restent non enregistrées (projet pas prêt) : la vue va être détruite avec elles.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         self.commit_names(cx);
         self.save(cx);
+        !self.sync.unsaved()
     }
 
     fn add(&mut self, kind: NodeKind, cx: &mut Context<Self>) {

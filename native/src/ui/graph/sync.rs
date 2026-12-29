@@ -62,6 +62,8 @@ pub struct Sync {
     reading: Option<bool>,
     /// Une lecture a été écartée ou demandée pendant une écriture.
     stale: bool,
+    /// Incrémenté à chaque écriture : une lecture lancée avant ne vaut plus rien à son arrivée.
+    generation: u64,
     reading_media: Option<bool>,
     save_timer: Option<Task<()>>,
     reload_timer: Option<Task<()>>,
@@ -90,6 +92,22 @@ impl Sync {
     /// Une action de l'utilisateur est en route.
     pub fn acting(&self) -> bool {
         self.action.is_some()
+    }
+
+    /// Des modifications attendent encore d'être enregistrées.
+    pub(super) fn unsaved(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Une écriture part : les lectures lancées jusque-là sont périmées.
+    fn begin_write(&mut self) {
+        self.writing = true;
+        self.generation += 1;
+    }
+
+    /// Une lecture lancée à `started` a été doublée par une écriture depuis.
+    fn superseded(&self, started: u64) -> bool {
+        self.generation != started
     }
 
     #[cfg(all(test, unix))]
@@ -197,20 +215,30 @@ impl GraphView {
         };
         self.sync.stale = false;
         self.sync.reading = Some(false);
-        let id = self.id;
+        let (id, started) = (self.id, self.sync.generation);
         let reading = executor::spawn(async move { graph_get(&core, &root, id).await });
         cx.spawn(async move |this, cx| {
             let result = flatten(reading.await);
             let _ = this.update(cx, |this, cx| {
                 let again = this.sync.reading.take() == Some(true);
-                match result {
-                    // Modifié pendant la lecture : elle est déjà périmée.
-                    Ok(_) if this.busy() => this.sync.stale = true,
-                    Ok(planned) => this.apply(planned, cx),
-                    Err(error) => this.error = Some(error.into()),
-                }
-                if again {
+                if this.sync.superseded(started) {
+                    // Une écriture a commencé pendant la lecture : ce qu'elle a lu peut être
+                    // antérieur, il ne doit pas revenir à l'affichage. Refaite tout de suite.
                     this.reload(cx);
+                } else {
+                    match result {
+                        // Modifié pendant la lecture : elle est déjà périmée.
+                        Ok(_) if this.busy() => this.sync.stale = true,
+                        Ok(planned) => this.apply(planned, cx),
+                        // Le graphe affiché reste à l'écran : l'erreur doit se voir.
+                        Err(error) if this.board.is_some() => {
+                            this.show(Notification::error(error), cx);
+                        }
+                        Err(error) => this.error = Some(error.into()),
+                    }
+                    if again {
+                        this.reload(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -303,7 +331,7 @@ impl GraphView {
         let pending = std::mem::take(&mut self.sync.pending);
         let write = Write::new(pending, action, board);
         let sent = write.nodes.as_ref().map(|(nodes, _)| nodes.clone());
-        self.sync.writing = true;
+        self.sync.begin_write();
         let id = self.id;
         let sending = executor::spawn(async move { write.send(&core, &root, id).await });
         // Onglet fermé entre-temps : la vue vit jusqu'à ce que tout soit enregistré.
@@ -390,5 +418,22 @@ pub(in crate::ui) fn flatten<T, E: std::fmt::Display>(
     match joined {
         Ok(result) => result.map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Sync;
+
+    #[test]
+    fn a_read_started_before_a_write_is_superseded() {
+        let mut sync = Sync::default();
+        let started = sync.generation;
+        assert!(!sync.superseded(started));
+        sync.begin_write();
+        assert!(sync.writing);
+        assert!(sync.superseded(started));
+        // Une lecture lancée après cette écriture reste valable.
+        assert!(!sync.superseded(sync.generation));
     }
 }

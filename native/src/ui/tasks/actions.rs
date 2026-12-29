@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gpui::{ClipboardItem, Context, Entity, Window};
 use gpui_component::WindowExt;
+use gpui_component::button::ButtonVariant;
 use gpui_component::notification::Notification;
 use ideuh_core::core::executor;
 use ideuh_core::error::Result;
@@ -15,7 +16,7 @@ use ideuh_core::tasks::{
 };
 
 use super::TasksView;
-use super::confirm::confirm;
+use super::confirm::{confirm, confirm_as};
 use super::form::{Form, FormEvent};
 use super::state::{Lists, is_unmerged};
 use crate::ui::graph::flatten;
@@ -233,7 +234,9 @@ impl TasksView {
                 &[("title", &title), ("branch", &branch), ("target", &target)],
             );
             let (accept, view) = (t("tasks.actions.merge"), cx.weak_entity());
-            confirm(
+            // Une fusion ne perd rien de ce qui est déjà là : bouton ordinaire, pas rouge.
+            confirm_as(
+                ButtonVariant::Primary,
                 question,
                 accept,
                 view,
