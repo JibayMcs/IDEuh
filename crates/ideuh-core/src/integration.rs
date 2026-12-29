@@ -232,6 +232,11 @@ fn set_item(db: &Connection, run: i64, task: &str, status: ItemStatus, message: 
 /// y retourne en fin de file.
 pub fn enqueue(root: &Path, id: &str) -> Result<()> {
     let _lease = crate::lease::ensure(root)?;
+    enqueue_held(root, id)
+}
+
+/// [`enqueue`], bail tenu par l'appelant (qui peut tenir aussi un plan, voir `with_plan`).
+pub(crate) fn enqueue_held(root: &Path, id: &str) -> Result<()> {
     let db = open_db(root)?;
     let row = find(&db, id)?;
     let (workdir, sub) = repo_paths(root, &row.repo)?;

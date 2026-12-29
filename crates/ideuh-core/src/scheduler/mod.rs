@@ -97,6 +97,12 @@ static PLAN_LOCKS: LazyLock<Mutex<PlanLocks>> = LazyLock::new(Default::default);
 /// ici (édition, greffe d'un relais, correction, décision), comme l'ordonnanceur quand il décide
 /// de démarrer un nœud : un nœud ne démarre donc jamais pendant qu'on le modifie, et une
 /// modification n'en écrase pas une autre. Non réentrant ; à ne pas tenir pendant une attente.
+///
+/// **Ordre des verrous, le même partout : le bail du projet ([`crate::lease::ensure`],
+/// [`crate::lease::pin`]), puis le plan, puis les verrous d'un [`Runner`].** Qui a besoin du bail le
+/// prend avant d'appeler `with_plan` et le garde jusqu'après ; rien de ce qui tourne dans `f` ne le
+/// prend (les fonctions `*_held` comptent sur celui de leur appelant). Les tests le vérifient à
+/// chaque prise de bail ([`assert_outside_plan`]).
 pub(crate) fn with_plan<T>(root: &Path, id: i64, f: impl FnOnce() -> T) -> T {
     let lock = PLAN_LOCKS
         .lock()
@@ -105,7 +111,41 @@ pub(crate) fn with_plan<T>(root: &Path, id: i64, f: impl FnOnce() -> T) -> T {
         .or_default()
         .clone();
     let _plan = lock.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    let _held = PlanHeld::enter();
     f()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Ce fil tient un plan ([`with_plan`]).
+    static PLAN_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marque le fil comme tenant un plan, jusqu'à sa destruction (même sur une panique).
+#[cfg(test)]
+struct PlanHeld;
+
+#[cfg(test)]
+impl PlanHeld {
+    fn enter() -> Self {
+        assert_outside_plan("un second plan");
+        PLAN_HELD.set(true);
+        PlanHeld
+    }
+}
+
+#[cfg(test)]
+impl Drop for PlanHeld {
+    fn drop(&mut self) {
+        PLAN_HELD.set(false);
+    }
+}
+
+/// Tests : échoue si ce fil tient un plan, alors que `what` doit se faire hors de lui.
+#[cfg(test)]
+pub(crate) fn assert_outside_plan(what: &str) {
+    assert!(!PLAN_HELD.get(), "{what} sous le verrou de plan (voir with_plan)");
 }
 
 /// Un graphe du projet a-t-il encore une boucle ou un fil de nœud dans cette instance ?
@@ -342,11 +382,21 @@ impl Ctx {
     /// retient pas l'appelant ; non confirmée, elle est dite dans le message du graphe.
     fn pause_run(&self, message: String) -> Result<()> {
         set_status(&self.db()?, self.graph, GraphStatus::Paused, Some(&message))?;
-        // Plus aucun nœud ne démarre dès maintenant, sans attendre l'arrêt.
+        self.halt();
+        self.stop_paused(message);
+        Ok(())
+    }
+
+    /// Plus aucun nœud ne démarre dès maintenant, sans attendre l'arrêt des nœuds lancés.
+    fn halt(&self) {
         self.runner.quota_paused.store(false, Ordering::SeqCst);
         self.runner.stop.store(true, Ordering::SeqCst);
         self.runner.closing.store(true, Ordering::SeqCst);
         self.runner.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// Arrête en arrière-plan ce qui tourne encore dans un graphe déjà en pause avec `message`.
+    fn stop_paused(&self, message: String) {
         let (root, id, runner) = (self.root.clone(), self.graph, self.runner.clone());
         std::thread::spawn(move || {
             let Ok(db) = open_db(&root) else { return };
@@ -360,7 +410,6 @@ impl Ctx {
             }
         });
         self.changed();
-        Ok(())
     }
 
     /// Résultat d'un nœud (rapport d'exploration, de relecture, de vérification).
@@ -730,10 +779,11 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
         set_status(&db, id, GraphStatus::Running, None)
     })?;
     let runner = runner(root, id);
-    // Une pause éventuelle doit être finie (nœuds remis en état) avant de repartir.
+    // Une pause éventuelle doit être finie (nœuds remis en état, boucle sortie) avant de repartir :
+    // une boucle encore en train de sortir laisserait le graphe « en cours » sans personne.
     let t0 = Instant::now();
     while runner.closing.load(Ordering::SeqCst)
-        && !runner.active.lock().unwrap().is_empty()
+        && (runner.scheduling.load(Ordering::SeqCst) || !runner.active.lock().unwrap().is_empty())
         && t0.elapsed() < Duration::from_secs(60)
     {
         std::thread::sleep(Duration::from_millis(200));
@@ -741,9 +791,15 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
     if runner.closing.swap(false, Ordering::SeqCst) {
         db.execute(&interrupt_sql(), [id]).map_err(sql)?;
     }
-    runner.stop.store(false, Ordering::SeqCst);
-    runner.cancelled.store(false, Ordering::SeqCst);
-    let already = runner.scheduling.swap(true, Ordering::SeqCst);
+    // Relue et réservée d'un seul tenant : l'exécution attendue a pu être libérée ([`release`]).
+    let (runner, already) = {
+        let mut runners = RUNNERS.lock().unwrap();
+        let runner = runners.entry((root.to_path_buf(), id)).or_default().clone();
+        runner.stop.store(false, Ordering::SeqCst);
+        runner.cancelled.store(false, Ordering::SeqCst);
+        let already = runner.scheduling.swap(true, Ordering::SeqCst);
+        (runner, already)
+    };
     drop(migration);
     if already {
         return Ok(());
@@ -856,6 +912,8 @@ fn release_node_builds(ctx: &Ctx, node: &str) {
 enum Next {
     /// Le graphe ne tourne plus.
     Stop,
+    /// Point de pause atteint : la pause est enregistrée, reste à l'annoncer hors du plan.
+    Paused(pause_point::Reached),
     /// Des nœuds viennent de devenir prêts : relire.
     Again,
     /// Graphe lu, à jour.
@@ -875,6 +933,11 @@ fn schedule(ctx: &Ctx) -> Result<()> {
         }
         let graph = match with_plan(&ctx.root, ctx.graph, || advance(ctx))? {
             Next::Stop => return Ok(()),
+            // Hors du plan : note d'intégration, arrêt des agents, alerte.
+            Next::Paused(reached) => {
+                pause_point::announce(ctx, reached);
+                return Ok(());
+            }
             Next::Again => continue,
             Next::Go(graph) => graph,
         };
@@ -905,8 +968,8 @@ fn advance(ctx: &Ctx) -> Result<Next> {
     let finished = graph.nodes.iter().all(|n| n.state.is_done());
     // Avant de libérer les dépendants : rien ne part après un nœud marqué. Sur le dernier nœud,
     // le graphe est simplement terminé.
-    if !finished && pause_point::pause_if_reached(ctx, &db, &graph)? {
-        return Ok(Next::Stop);
+    if !finished && let Some(reached) = pause_point::pause_if_reached(ctx, &db, &graph)? {
+        return Ok(Next::Paused(reached));
     }
 
     // Dépendances intégrées : le nœud est prêt.
@@ -1018,6 +1081,10 @@ fn launch(ctx: &Ctx) -> Result<()> {
         spawn_node(ctx, n.id.clone());
         started.push(n);
         slots -= 1;
+    }
+    // Lancés, même si leur état ne change pas tout de suite : l'interface ne les édite plus.
+    if !started.is_empty() {
+        ctx.changed();
     }
     Ok(())
 }
@@ -1437,6 +1504,9 @@ pub(crate) fn with_integration_note(root: &Path, id: i64, message: &str) -> Stri
 
 /// Une gate d'intégration d'une tâche du graphe tourne-t-elle (la pause ne l'arrête pas) ?
 pub(crate) fn integration_running(root: &Path, id: i64) -> bool {
+    // Attend le registre des vérifications : jamais sous le plan.
+    #[cfg(test)]
+    assert_outside_plan("recherche d'une intégration en cours");
     crate::tasks::verify::is_running(&[crate::tasks::verify::integration_key(root, id)])
 }
 
@@ -1763,7 +1833,7 @@ fn hand_validated(root: &Path, db: &Connection, n: &GraphNode) -> Result<(NodeSt
             return Err(Error::msg(why));
         }
     }
-    crate::integration::enqueue(root, task_id)?;
+    crate::integration::enqueue_held(root, task_id)?;
     Ok((
         NodeState::Integrating,
         Some("Validée à la main : travail commité, intégration en cours dans le run"),
@@ -1921,6 +1991,7 @@ mod tests {
             review: None,
             instruction: None,
             pause_after: false,
+            launched: false,
             since: None,
         }
     }
@@ -2583,6 +2654,119 @@ mod tests {
         assert!(wait_until(
             || graph().status == GraphStatus::Done && existing_runner(&root, id).is_none()
         ));
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Reprise demandée dès que la pause est enregistrée, pendant que ses suites (hors du plan) se
+    /// font encore : le graphe repart vraiment, et la pause n'a été déclenchée qu'une fois.
+    #[test]
+    fn a_pause_point_fires_once_even_when_resumed_at_once() {
+        let nodes = [
+            small_node("a", NodeKind::Shell, Some("echo a > a.out"), &[]),
+            small_node("b", NodeKind::Shell, Some("echo b > b.out"), &["a"]),
+        ];
+        let (root, id, core, recorder) = project_with_core("pause-once", &nodes);
+        pause_point::set(&root, id, "a", true).unwrap();
+        recorder.take_events();
+        let db = open_db(&root).unwrap();
+        let status = || load_graph(&db, id).unwrap().status;
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| status() == GraphStatus::Paused));
+        // Pause et marque retirée : enregistrées ensemble.
+        assert!(!load_graph(&db, id).unwrap().nodes[0].pause_after);
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(
+            wait_until(|| status() == GraphStatus::Done && existing_runner(&root, id).is_none()),
+            "{:?}",
+            status()
+        );
+        let pauses: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM graph_events WHERE graph_id = ?1 AND node_id IS NULL AND kind = 'paused'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pauses, 1);
+        let announced = graph_events(&recorder, &root);
+        assert_eq!(announced.iter().filter(|e| **e == "graph:pauseAfter").count(), 1);
+        drop(db);
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Point de pause et enregistrements en parallèle : tous prennent le bail puis le plan (vérifié
+    /// à chaque prise de bail par [`assert_outside_plan`]), aucun n'attend l'autre sans fin.
+    #[test]
+    fn pause_points_and_edits_share_one_lock_order() {
+        use crate::orchestrator::save_graph;
+        use crate::orchestrator::store::{rename_graph, save_changes};
+        let nodes = [
+            small_node("a", NodeKind::Human, None, &[]),
+            small_node("b", NodeKind::Human, None, &["a"]),
+        ];
+        let (root, id, _core, _recorder) = project_with_core("lock-order", &nodes);
+        type Work = fn(&Path, i64, usize) -> Result<()>;
+        let works: [Work; 4] = [
+            |root, id, i| pause_point::set(root, id, "a", i.is_multiple_of(2)),
+            |root, id, _| save_graph(root, id, &edits_of(root, id)).map(drop),
+            |root, id, _| {
+                let edits = edits_of(root, id);
+                save_changes(root, id, &edits, &edits).map(drop)
+            },
+            |root, id, i| rename_graph(root, id, &format!("g{i}"), ""),
+        ];
+        let (done, finished) = std::sync::mpsc::channel();
+        for work in works {
+            let (root, done) = (root.clone(), done.clone());
+            std::thread::spawn(move || {
+                let result = (0..20).try_for_each(|i| work(&root, id, i));
+                let _ = done.send(result.map_err(|e| e.to_string()));
+            });
+        }
+        drop(done);
+        for _ in works {
+            // Délai dépassé : interblocage ; canal fermé : un fil a paniqué (ordre non respecté).
+            let result = finished.recv_timeout(Duration::from_secs(60));
+            assert_eq!(result, Ok(Ok(())));
+        }
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// Prêt en base, mais son fil est lancé : l'interface le sait, et l'enregistrement le refuse.
+    #[test]
+    fn a_launched_node_is_reported_and_not_editable() {
+        use crate::graph_model::edit::node_editable;
+        use crate::orchestrator::{save_graph, store::load_live};
+        let nodes = [
+            small_node("a", NodeKind::Human, None, &[]),
+            small_node("b", NodeKind::Human, None, &[]),
+        ];
+        let (root, id, _core, _recorder) = project_with_core("launched", &nodes);
+        let db = open_db(&root).unwrap();
+        db.execute("UPDATE graph_nodes SET state = 'ready' WHERE graph_id = ?1", [id])
+            .unwrap();
+        set_status(&db, id, GraphStatus::Paused, None).unwrap();
+        runner(&root, id).active.lock().unwrap().insert("a".into());
+        let editable = |graph: &Graph| -> Vec<bool> {
+            let nodes = graph.nodes.iter();
+            nodes
+                .map(|n| node_editable(graph.status, n.state, n.launched))
+                .collect()
+        };
+        assert_eq!(editable(&load_live(&root, id).unwrap()), [false, true]);
+        let mut edits = edits_of(&root, id);
+        for e in &mut edits {
+            e.task.goal = "autre chose".into();
+        }
+        let saved = save_graph(&root, id, &edits).unwrap();
+        assert_eq!((saved.warnings.len(), saved.warnings[0].node.as_str()), (1, "a"));
+        assert_eq!(editable(&saved.graph), [false, true]);
+        edits.remove(0);
+        let err = save_graph(&root, id, &edits).unwrap_err().to_string();
+        assert!(err.contains("déjà démarré"), "{err}");
+        runner(&root, id).active.lock().unwrap().clear();
+        release(&root, id);
+        drop(db);
         crate::test_util::remove_dir(root.parent().unwrap());
     }
 

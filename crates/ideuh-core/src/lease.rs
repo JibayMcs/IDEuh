@@ -298,7 +298,11 @@ impl Registry {
 ///
 /// À la reprise d'un bail d'abord refusé, les graphes laissés « en cours » par l'ancien
 /// détenteur sont remis en pause avant que quiconque n'agisse (le verrou du registre est tenu).
+///
+/// Se prend avant le plan d'un graphe, jamais sous lui : voir `scheduler::with_plan`.
 fn take(root: &Path, create: bool) -> std::result::Result<Pin, Holder> {
+    #[cfg(test)]
+    crate::scheduler::assert_outside_plan("prise du bail");
     // Projet disparu : rien à protéger, et le dossier ne doit pas être recréé.
     if !root.is_dir() {
         return Ok(Pin(None));

@@ -716,7 +716,7 @@ export default function Canvas(props: {
     // Glisser un nœud du groupe déplace tout le groupe (sauf ses nœuds verrouillés) ; sinon le nœud seul.
     const editable = (m: string) => {
       const node = byId().get(m);
-      return !!node && nodeEditable(props.status, node.state);
+      return !!node && nodeEditable(props.status, node);
     };
     const members =
       group().has(id) && group().size > 1 ? [...group()].filter((m) => layout().nodes.has(m) && editable(m)) : [id];
@@ -1147,7 +1147,7 @@ export default function Canvas(props: {
                     selected={props.selected === node().id || group().has(node().id)}
                     invalid={props.invalid.has(node().id)}
                     status={props.status}
-                    locked={!nodeEditable(props.status, node().state)}
+                    locked={!nodeEditable(props.status, node())}
                     editing={props.editing}
                     config={props.config}
                     onPointerDown={(e) => onNodeDown(node().id, e)}

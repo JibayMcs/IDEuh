@@ -621,6 +621,9 @@ pub struct GraphNode {
     pub instruction: Option<String>,
     /// Point de pause : le graphe se met en pause quand ce nœud se termine.
     pub pause_after: bool,
+    /// L'ordonnanceur a lancé son fil : démarré, même si `state` est encore « prêt ». Rempli pour
+    /// l'interface ; toujours faux dans un graphe lu de la base seule.
+    pub launched: bool,
     /// Dernier changement d'état (secondes Unix) : chronos de l'interface.
     pub since: Option<i64>,
 }
@@ -784,6 +787,7 @@ pub(super) mod tests {
             review: None,
             instruction: None,
             pause_after: false,
+            launched: false,
             since: None,
         };
         let config = GraphConfig {

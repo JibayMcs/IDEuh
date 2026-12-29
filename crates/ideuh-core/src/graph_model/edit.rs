@@ -278,9 +278,10 @@ pub fn can_edit(status: GraphStatus) -> bool {
     status.is_editable()
 }
 
-/// Nœud encore modifiable.
-pub fn node_editable(status: GraphStatus, state: NodeState) -> bool {
-    status == GraphStatus::Draft || (status.is_editable() && state.is_editable())
+/// Nœud encore modifiable. `launched` : l'ordonnanceur a lancé son fil (`GraphNode::launched`), il
+/// a démarré même si son état est encore « prêt ». C'est la règle qu'applique l'enregistrement.
+pub fn node_editable(status: GraphStatus, state: NodeState, launched: bool) -> bool {
+    status == GraphStatus::Draft || (status.is_editable() && state.is_editable() && !launched)
 }
 
 /// Applique une modification aux nœuds d'un graphe, pour l'affichage immédiat : les nœuds
@@ -301,6 +302,7 @@ pub fn edit_nodes(current: &[GraphNode], change: impl FnOnce(Vec<EditNode>) -> V
                 review: old.and_then(|o| o.review.clone()),
                 instruction: old.and_then(|o| o.instruction.clone()),
                 pause_after: old.is_some_and(|o| o.pause_after),
+                launched: old.is_some_and(|o| o.launched),
                 since: None,
                 task: n.task,
                 model: n.model,
@@ -487,12 +489,15 @@ mod tests {
         assert!(can_edit(GraphStatus::Paused));
         assert!(can_edit(GraphStatus::Running));
         assert!(!can_edit(GraphStatus::Done));
-        assert!(node_editable(GraphStatus::Draft, NodeState::Merged));
-        assert!(node_editable(GraphStatus::Paused, NodeState::Ready));
-        assert!(!node_editable(GraphStatus::Paused, NodeState::Blocked));
-        assert!(node_editable(GraphStatus::Running, NodeState::Pending));
-        assert!(!node_editable(GraphStatus::Running, NodeState::Running));
-        assert!(!node_editable(GraphStatus::Done, NodeState::Pending));
+        assert!(node_editable(GraphStatus::Draft, NodeState::Merged, false));
+        assert!(node_editable(GraphStatus::Paused, NodeState::Ready, false));
+        assert!(!node_editable(GraphStatus::Paused, NodeState::Blocked, false));
+        assert!(node_editable(GraphStatus::Running, NodeState::Pending, false));
+        assert!(!node_editable(GraphStatus::Running, NodeState::Running, false));
+        assert!(!node_editable(GraphStatus::Done, NodeState::Pending, false));
+        // Prêt, mais son fil est lancé : démarré.
+        assert!(!node_editable(GraphStatus::Running, NodeState::Ready, true));
+        assert!(!node_editable(GraphStatus::Paused, NodeState::Ready, true));
     }
 
     #[test]
