@@ -45,6 +45,7 @@
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "git": {
+    "blameSaved": "Texte enregistré : les modifications en cours dans l'éditeur n'y sont pas.",
     "renamedFrom": "Renommé depuis {path}",
     "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait."
   },

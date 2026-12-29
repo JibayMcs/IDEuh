@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Textarea;
-use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
@@ -23,6 +23,7 @@ use super::ChangesView;
 use crate::theme::{self, Palette};
 use crate::ui::explorer::file_icon;
 use crate::ui::git::LastFetch;
+use crate::ui::git::repo_switch::repo_switch;
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 
@@ -34,7 +35,10 @@ fn count(n: usize) -> i64 {
 }
 
 /// Lettre, clé du nom et couleur d'un état.
-fn kind(kind: ChangeKind, colors: &Palette) -> (&'static str, &'static str, Hsla) {
+pub(in crate::ui::git) fn kind(
+    kind: ChangeKind,
+    colors: &Palette,
+) -> (&'static str, &'static str, Hsla) {
     let (letter, key, hex) = match kind {
         ChangeKind::Modified => ("M", "git.kinds.modified", colors.git_modified),
         ChangeKind::Added => ("A", "git.kinds.added", colors.git_added),
@@ -115,66 +119,13 @@ fn fetch_hint(last: Option<&LastFetch>) -> SharedString {
 }
 
 impl ChangesView {
-    fn repo_label(&self, repo: &str, cx: &Context<Self>) -> SharedString {
-        if !repo.is_empty() {
-            return repo.to_string().into();
-        }
-        let root = self.workspace.read(cx).root();
-        let name = root.and_then(|root| root.file_name());
-        name.map_or_else(
-            || ".".into(),
-            |name| name.to_string_lossy().into_owned().into(),
-        )
-    }
-
-    /// Choix du dépôt, si le projet en a plusieurs.
-    fn repo_switch(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let git = self.git.read(cx);
-        if git.repos().len() < 2 {
-            return None;
-        }
-        let current = git.active().unwrap_or_default().to_string();
-        let locked = git.busy().is_some() || self.generating.is_some();
-        let options: Vec<(SharedString, String)> = git
-            .repos()
-            .iter()
-            .map(|repo| (self.repo_label(&repo.id, cx), repo.id.clone()))
-            .collect();
-        let label = self.repo_label(&current, cx);
-        let git = self.git.clone();
-        Some(
-            Button::new("depot")
-                .small()
-                .outline()
-                .icon(IconName::GitFork)
-                .label(label)
-                .tooltip(t("repos.switchHint"))
-                .disabled(locked)
-                .dropdown_menu(move |menu, _, _| {
-                    options.iter().fold(menu, |menu, (name, repo)| {
-                        let (git, repo) = (git.clone(), repo.clone());
-                        let item = PopupMenuItem::new(name.clone()).checked(repo == current);
-                        menu.item(item.on_click(move |_, _, cx| {
-                            git.update(cx, |git, cx| git.select(&repo, cx));
-                        }))
-                    })
-                }),
-        )
-    }
-
     /// Branche, écart avec la branche distante, récupérer, tirer, pousser, mettre de côté.
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let repo_switch = self.repo_switch(cx);
+        let repo_switch = repo_switch(&self.git, self.generating.is_some(), cx);
         let git = self.git.read(cx);
         let status = git.status();
         let busy = git.busy().is_some();
         let muted = cx.theme().muted_foreground;
-        let branch = status.branch.clone().unwrap_or_default();
-        let hint = match &status.upstream {
-            _ if status.detached => t_with("git.branchMenu.detached", &[("name", &branch)]),
-            Some(upstream) => t_with("git.branchMenu.currentTracking", &[("upstream", upstream)]),
-            None => t("git.branchMenu.currentNoUpstream"),
-        };
         let gap = |id: &'static str, icon: IconName, key: &str, commits: usize| {
             let hint = t_count(key, count(commits), &[]);
             (commits > 0).then(|| {
@@ -232,16 +183,7 @@ impl ChangesView {
             .px_2()
             .py_1()
             .children(repo_switch)
-            .child(
-                h_flex()
-                    .id("branche")
-                    .gap_1()
-                    .min_w_0()
-                    .text_sm()
-                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                    .child(Icon::new(IconName::GitBranch).xsmall())
-                    .child(div().min_w_0().truncate().child(branch)),
-            )
+            .child(self.branches.clone())
             .children(ahead)
             .children(behind)
             .child(div().flex_1())
@@ -539,7 +481,12 @@ impl Render for ChangesView {
         if !git.status().is_repo {
             let muted = theme.muted_foreground;
             return body
-                .child(h_flex().px_2().py_1().children(self.repo_switch(cx)))
+                .child(
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .children(repo_switch(&self.git, false, cx)),
+                )
                 .child(div().p_3().text_color(muted).child(t("git.notRepo")));
         }
         let banner = git.status().operation.as_deref().map(|operation| {

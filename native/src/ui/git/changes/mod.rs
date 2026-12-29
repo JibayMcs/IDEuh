@@ -7,11 +7,11 @@
 //! principal ; les règles du commit sont celles du brouillon du cœur (`git_model::draft`).
 
 mod actions;
-mod diff;
-mod render;
+pub(super) mod diff;
+pub(super) mod render;
 mod stash;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::time::Duration;
 
@@ -27,6 +27,7 @@ use ideuh_core::git_model::draft::Draft;
 
 use self::stash::StashView;
 use super::GitProject;
+use super::branches::BranchButton;
 use crate::app::{self, Workspace};
 use crate::editor::EditorView;
 use crate::ui::i18n::t;
@@ -49,6 +50,7 @@ pub struct ChangesView {
     /// Rédaction du message en cours ; son numéro écarte le résultat d'une rédaction annulée.
     generating: Option<u64>,
     generations: u64,
+    branches: Entity<BranchButton>,
     /// Mises de côté, quand elles sont affichées.
     stash: Option<Entity<StashView>>,
     scroll: UniformListScrollHandle,
@@ -64,6 +66,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Self {
         let git = cx.new(|cx| GitProject::new(workspace.clone(), cx));
+        let branches = cx.new(|cx| BranchButton::new(git.clone(), cx));
         let message =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(t("git.commit.placeholder")));
         let state = app::state(cx);
@@ -98,6 +101,7 @@ impl ChangesView {
             message,
             generating: None,
             generations: 0,
+            branches,
             stash: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),

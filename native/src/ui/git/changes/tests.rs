@@ -26,9 +26,10 @@ use crate::app::{self, AppState, Status};
 use crate::editor::EditorView;
 use crate::ui;
 use crate::ui::git::GitProject;
+use crate::ui::git::branches::BranchButton;
 
 /// Lance `git` et rend sa sortie, sans la configuration de l'utilisateur.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(in crate::ui::git) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -54,7 +55,7 @@ fn identity(dir: &Path) {
 }
 
 /// Dépôt avec un commit : `a.txt`, dix lignes.
-fn repository(dir: &Path) {
+pub(in crate::ui::git) fn repository(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
     identity(dir);
@@ -64,7 +65,7 @@ fn repository(dir: &Path) {
 }
 
 /// Lignes 1 à 10, certaines remplacées.
-fn lines(changed: &[(usize, &str)]) -> String {
+pub(in crate::ui::git) fn lines(changed: &[(usize, &str)]) -> String {
     let line = |n| match changed.iter().find(|(number, _)| *number == n) {
         Some((_, text)) => format!("{text}\n"),
         None => format!("{n}\n"),
@@ -72,16 +73,16 @@ fn lines(changed: &[(usize, &str)]) -> String {
     (1..=10).map(line).collect()
 }
 
-struct Opened {
-    view: Entity<ChangesView>,
-    git: Entity<GitProject>,
-    core: Core,
+pub(in crate::ui::git) struct Opened {
+    pub view: Entity<ChangesView>,
+    pub git: Entity<GitProject>,
+    pub core: Core,
     _base: tempfile::TempDir,
 }
 
 /// Ouvre un projet que `prepare` remplit, et son panneau. `assistant` : script lancé à la place de
 /// Claude.
-fn open<'a>(
+pub(in crate::ui::git) fn open<'a>(
     cx: &'a mut TestAppContext,
     assistant: &str,
     prepare: impl FnOnce(&Path),
@@ -149,7 +150,11 @@ fn open<'a>(
 }
 
 /// Fait tourner gpui, délais compris, jusqu'à ce que `check` soit vrai.
-fn wait(cx: &mut VisualTestContext, what: &str, check: impl Fn(&mut VisualTestContext) -> bool) {
+pub(in crate::ui::git) fn wait(
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
@@ -166,13 +171,13 @@ fn wait(cx: &mut VisualTestContext, what: &str, check: impl Fn(&mut VisualTestCo
 }
 
 /// Fin de l'opération en cours, état relu compris.
-fn idle(cx: &mut VisualTestContext, git: &Entity<GitProject>, before: u64) {
+pub(in crate::ui::git) fn idle(cx: &mut VisualTestContext, git: &Entity<GitProject>, before: u64) {
     wait(cx, "opération", |cx| {
         git.read_with(cx, |g, _| g.busy().is_none() && g.revision() > before)
     });
 }
 
-fn press(cx: &mut VisualTestContext, key: &'static str) {
+pub(in crate::ui::git) fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -183,13 +188,21 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     frame(cx);
 }
 
-fn frame(cx: &mut VisualTestContext) {
+pub(in crate::ui::git) fn frame(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }
 
+/// Répond oui à une question dont l'action ne perd rien : Entrée suffit.
+pub(in crate::ui::git) fn confirm(cx: &mut VisualTestContext) {
+    frame(cx);
+    frame(cx);
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+    press(cx, "enter");
+}
+
 /// Répond oui à la question affichée : le premier bouton, choisi par Entrée, annule.
-fn accept(cx: &mut VisualTestContext) {
+pub(in crate::ui::git) fn accept(cx: &mut VisualTestContext) {
     frame(cx);
     frame(cx);
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
@@ -198,7 +211,15 @@ fn accept(cx: &mut VisualTestContext) {
 }
 
 impl Opened {
-    fn revision(&self, cx: &mut VisualTestContext) -> u64 {
+    pub fn branches(&self, cx: &mut VisualTestContext) -> Entity<BranchButton> {
+        self.view.read_with(cx, |v, _| v.branches.clone())
+    }
+
+    pub fn editor(&self, cx: &mut VisualTestContext) -> Entity<EditorView> {
+        self.view.read_with(cx, |v, _| v.editor.clone())
+    }
+
+    pub fn revision(&self, cx: &mut VisualTestContext) -> u64 {
         self.git.read_with(cx, |g, _| g.revision())
     }
 
