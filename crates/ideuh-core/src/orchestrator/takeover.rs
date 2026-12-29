@@ -49,20 +49,30 @@ fn take(core: &Core, root: &Path, id: i64, node: String, wait: Duration) -> Resu
     let session = session_of(root, id, &node)?;
     scheduler::take_over(root, id, &node)?;
     scheduler::emit_changed(core, root, id);
-    let deadline = Instant::now() + wait;
-    while is_active(root, id, &node)? && Instant::now() < deadline {
-        std::thread::sleep(STOP_POLL.min(wait));
-    }
+    // Inscrite avant l'attente : une fermeture de session pendant l'attente relance le nœud.
     core.takeovers.lock().insert(
         session.clone(),
         Taken {
             root: root.to_path_buf(),
             graph: id,
-            node,
+            node: node.clone(),
         },
     );
+    if let Err(e) = wait_stop(root, id, &node, wait) {
+        core.takeovers.lock().remove(&session);
+        return Err(e);
+    }
     scheduler::emit_changed(core, root, id);
     Ok(session)
+}
+
+/// Attend l'arrêt du tour du nœud, au plus `wait`.
+fn wait_stop(root: &Path, id: i64, node: &str, wait: Duration) -> Result<()> {
+    let deadline = Instant::now() + wait;
+    while is_active(root, id, node)? && Instant::now() < deadline {
+        std::thread::sleep(STOP_POLL.min(wait));
+    }
+    Ok(())
 }
 
 /// Session de l'agent d'un nœud.
@@ -231,6 +241,28 @@ mod tests {
 
         crate::hooks::announce(&core, end(SESSION, "SessionEnd"));
         assert_eq!(taken_back(&recorder), Some(None));
+        assert_ne!(state(&root, id), "blocked", "le nœud reprend");
+        assert!(core.takeovers.lock().is_empty(), "une seule reprise");
+        crate::lease::tests::forget(&root);
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
+    /// La session se ferme pendant l'attente de l'arrêt du tour : le nœud reprend quand même.
+    #[test]
+    fn a_session_closed_during_the_wait_resumes_the_node() {
+        let (root, id, core, recorder) = project();
+        let closer = {
+            let (core, root) = (core.clone(), root.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                block(&root, id);
+                on_hook(&core, &end(SESSION, "SessionEnd"));
+            })
+        };
+        let session = take(&core, &root, id, "a".into(), Duration::from_secs(20)).unwrap();
+        closer.join().unwrap();
+        assert_eq!(session, SESSION);
+        assert_eq!(taken_back(&recorder), Some(None), "la reprise est annoncée");
         assert_ne!(state(&root, id), "blocked", "le nœud reprend");
         assert!(core.takeovers.lock().is_empty(), "une seule reprise");
         crate::lease::tests::forget(&root);

@@ -208,6 +208,8 @@ struct System {
     installed: AtomicBool,
     calls: Mutex<Vec<String>>,
     breakpoints: BTreeMap<String, Vec<u32>>,
+    /// Chaque réécriture des points d'arrêt, dans l'ordre.
+    saved: Mutex<Vec<BTreeMap<String, Vec<u32>>>>,
     build_error: Mutex<Option<String>>,
 }
 
@@ -218,6 +220,7 @@ impl System {
             installed: AtomicBool::new(true),
             calls: Default::default(),
             breakpoints: BTreeMap::new(),
+            saved: Default::default(),
             build_error: Default::default(),
         }
     }
@@ -299,6 +302,10 @@ impl Backend for System {
 
     fn breakpoints(&self, _root: &str) -> BTreeMap<String, Vec<u32>> {
         self.breakpoints.clone()
+    }
+
+    fn save_breakpoints(&self, _root: &str, lines: BTreeMap<String, Vec<u32>>) {
+        self.saved.lock().unwrap().push(lines);
     }
 }
 

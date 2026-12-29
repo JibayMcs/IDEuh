@@ -103,4 +103,13 @@ impl Backend for CoreBackend {
             Err(_) => BTreeMap::new(),
         }
     }
+
+    fn save_breakpoints(&self, root: &str, lines: BTreeMap<String, Vec<u32>>) {
+        let Ok(dir) = self.core.paths.data_dir() else {
+            return;
+        };
+        if let Err(e) = local_store::save_breakpoints(&dir.join(local_store::FILE), root, &lines) {
+            eprintln!("[ideuh] points d'arrêt non enregistrés : {e}");
+        }
+    }
 }

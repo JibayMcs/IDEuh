@@ -52,6 +52,21 @@ fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
     Ok(result?)
 }
 
+/// Réécrit les points d'arrêt d'un projet dans le fichier, sans toucher aux autres clés. Même
+/// format que l'interface : `ideuh.breakpoints:<racine>` = `{ fichier: [lignes] }`, sans fichier
+/// vide. Un fichier illisible n'est pas écrasé.
+pub fn save_breakpoints(path: &Path, root: &str, lines: &BTreeMap<String, Vec<u32>>) -> Result<()> {
+    let mut entries: BTreeMap<String, String> = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} : {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let lines: BTreeMap<&String, &Vec<u32>> = lines.iter().filter(|(_, l)| !l.is_empty()).collect();
+    let value = serde_json::to_string(&lines).map_err(|e| Error::msg(e.to_string()))?;
+    entries.insert(format!("{PREFIX}breakpoints:{root}"), value);
+    write(path, entries)
+}
+
 // Lecture : utilisée par la version native ; dans la version Tauri, seulement par les tests.
 
 /// Contenu du fichier. Une clé inconnue, ou dont la valeur est illisible, est gardée brute
@@ -398,6 +413,44 @@ mod tests {
         let s = parse(all.clone());
         assert_eq!(s.unknown, all);
         assert_eq!((s.layout, s.lang), (None, None));
+    }
+
+    /// Format de l'interface (`{ fichier: [lignes] }`), sans fichier vide ; les autres clés
+    /// restent intactes et lisibles.
+    #[test]
+    fn breakpoints_are_saved_in_the_interface_format() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        write(
+            &path,
+            entries(&[
+                ("ideuh.lang", "en"),
+                ("ideuh.breakpoints:/autre", r#"{"/autre/a.rs":[1]}"#),
+            ]),
+        )
+        .unwrap();
+        let lines = BTreeMap::from([
+            ("/p/a.rs".to_string(), vec![3, 8]),
+            ("/p/vide.rs".to_string(), Vec::new()),
+        ]);
+        save_breakpoints(&path, "/p", &lines).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let store = read(&path).unwrap().unwrap();
+        save_breakpoints(&path, "/p", &BTreeMap::new()).unwrap();
+        let cleared = read(&path).unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let raw: BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
+        assert_eq!(raw["ideuh.breakpoints:/p"], r#"{"/p/a.rs":[3,8]}"#);
+        assert_eq!(raw["ideuh.lang"], "en");
+        assert_eq!(raw["ideuh.breakpoints:/autre"], r#"{"/autre/a.rs":[1]}"#);
+        assert_eq!(
+            store.breakpoints["/p"],
+            BTreeMap::from([("/p/a.rs".to_string(), vec![3, 8])])
+        );
+        assert!(store.unknown.is_empty(), "{:?}", store.unknown);
+        assert_eq!(cleared.breakpoints["/p"], BTreeMap::new());
+        assert_eq!(cleared.lang, Some(Lang::En));
     }
 
     #[test]
