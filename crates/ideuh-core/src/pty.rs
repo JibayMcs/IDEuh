@@ -314,6 +314,16 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         })),
     );
 
+    // Session d'une tâche : l'enchaînement automatique y tape ses rapports (tasks/auto.rs).
+    let session = req
+        .env
+        .iter()
+        .find(|(k, _)| k == crate::tasks::SESSION_VAR)
+        .map(|(_, session)| (core.auto.clone(), session.clone()));
+    if let Some((auto, session)) = &session {
+        auto.opened(session, id);
+    }
+
     // Un seul fil : lecture, puis fin du processus. `send` ne doit pas bloquer longtemps, sans
     // quoi la sortie du processus attend.
     let sessions = state.sessions.clone();
@@ -345,6 +355,9 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         }
         let code = child.wait().ok().map(|s| s.exit_code());
         sessions.lock().unwrap().remove(&id);
+        if let Some((auto, session)) = session {
+            auto.closed(&session, id);
+        }
         drop(watching);
         let oom = scope.as_ref().zip(pid).map_or(Oom::No, |(scope, pid)| {
             scope.watch(pid);

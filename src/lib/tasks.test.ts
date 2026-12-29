@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Finding, GateResult, RunInfo, TaskInfo, VerifyOutcome } from "./api";
-import { mockBackend } from "../test/backend";
+import type { RunInfo, TaskInfo } from "./api";
+import { emit, mockBackend } from "../test/backend";
 
 vi.mock("./claude", async (original) => ({
   ...(await original<typeof import("./claude")>()),
@@ -8,7 +8,6 @@ vi.mock("./claude", async (original) => ({
 }));
 
 const { submitToClaude } = await import("./claude");
-const { setSettingsStore } = await import("./settings");
 const { setState, state } = await import("./store");
 const tasks = await import("./tasks");
 
@@ -54,26 +53,6 @@ const run = (items: RunInfo["items"]): RunInfo => ({
   processing: false,
 });
 
-const gate = (name: string, passed: boolean): GateResult => ({
-  name,
-  command: "",
-  passed,
-  code: passed ? 0 : 1,
-  durationMs: 0,
-  output: "",
-});
-
-const outcome = (extra: Partial<VerifyOutcome>): VerifyOutcome => ({
-  skipped: false,
-  passed: true,
-  results: [],
-  attempts: 0,
-  maxAttempts: 3,
-  repair: null,
-  needsHuman: false,
-  ...extra,
-});
-
 beforeEach(() => {
   vi.clearAllMocks();
   setState({
@@ -85,7 +64,6 @@ beforeEach(() => {
     toast: null,
     focusTask: null,
   });
-  setSettingsStore("tasks", "review", "off");
   localStorage.clear();
 });
 
@@ -199,79 +177,110 @@ describe("création", () => {
   });
 });
 
-describe("vérification", () => {
-  const backend = (out: VerifyOutcome) =>
-    mockBackend({
-      task_verify: () => out,
-      task_list: () => [task("a")],
-      run_list: () => [],
-      repo_list: () => [],
-    });
+describe("étapes annoncées par le cœur", () => {
+  const step = (extra: object) => emit("tasks:step", { taskId: "a", title: "Tâche a", ...extra });
 
-  it("réussite : notification, plus de gate en cours", async () => {
-    backend(outcome({ results: [gate("types", true), gate("tests", true)] }));
-    await tasks.verifyTask(task("a"));
-    expect(state.toast).toContain("Tâche a");
-    expect(tasks.gateRun.a).toBeUndefined();
+  it("fin de tour d'un agent : aucune décision ici, le cœur est seul pilote", async () => {
+    const backend = mockBackend({});
+    setState("tasks", [task("a")]);
+    for (const event of ["SessionStart", "UserPromptSubmit", "Notification", "Stop"])
+      emit("claude:hook", { sessionId: "s-a", event });
+    // Vérifiée : la relecture automatique est aussi l'affaire du cœur.
+    step({ step: "verified", count: 2 });
+    step({ step: "repairSent", gates: ["tests"], attempt: 1, max: 3 });
+    await Promise.resolve();
+    const started = backend.calls.map((c) => c.cmd).filter((c) => /^(task_|desktop_|run_)/.test(c));
+    expect(started).toEqual([]);
     expect(submitToClaude).not.toHaveBeenCalled();
   });
 
-  it("échec avec réparation : le rapport part à l'agent de la tâche", async () => {
-    backend(outcome({ passed: false, results: [gate("tests", false)], repair: "Corrige les tests", attempts: 1 }));
-    await tasks.verifyTask(task("a"), { repair: true });
-    expect(submitToClaude).toHaveBeenCalledWith("s-a", "Corrige les tests");
-    expect(state.toast).toContain("tests");
+  it("gate en cours, puis plus rien", () => {
+    emit("tasks:gate", { taskId: "a", gate: "tests" });
+    expect(tasks.gateRun.a).toBe("tests");
+    emit("tasks:gate", { taskId: "a", gate: null });
+    expect(tasks.gateRun.a).toBeUndefined();
   });
 
-  it("vérification automatique sans changement : rien à signaler", async () => {
-    backend(outcome({ skipped: true }));
-    await tasks.verifyTask(task("a"), { auto: true });
+  it("relecture en cours, puis finie, sans message", () => {
+    step({ step: "reviewStarted" });
+    expect(tasks.reviewRun.a).toBe(true);
+    step({ step: "reviewEnded" });
+    expect(tasks.reviewRun.a).toBeUndefined();
     expect(state.toast).toBeNull();
   });
 
-  it("une seule vérification à la fois par tâche", async () => {
-    let finish!: (o: VerifyOutcome) => void;
-    const b = mockBackend({
-      task_verify: () => new Promise<VerifyOutcome>((r) => (finish = r)),
-      task_list: () => [],
-      run_list: () => [],
-      repo_list: () => [],
-    });
-    const first = tasks.verifyTask(task("a"));
-    await tasks.verifyTask(task("a"));
-    expect(b.argsOf("task_verify")).toHaveLength(1);
-    finish(outcome({}));
-    await first;
+  it.each([
+    [{ step: "verified", count: 2 }, /2/],
+    [{ step: "verifyFailed", gates: ["types", "tests"] }, /types, tests/],
+    [{ step: "repairSent", gates: ["tests"], attempt: 1, max: 3 }, /tests.*1\/3/],
+    [{ step: "needsHuman", max: 3 }, /3/],
+    [{ step: "approved", count: 1 }, /\b1\b/],
+    [{ step: "reviewRepairSent", count: 1 }, /\b1 (point|issue)\b/],
+    [{ step: "reviewChanges", count: 2 }, /\b2 (points|issues)\b/],
+  ])("message de l'étape %o", (s, shown) => {
+    step(s);
+    expect(state.toast).toContain("Tâche a");
+    expect(state.toast).toMatch(shown);
+  });
+
+  it("étape automatique impossible : l'erreur est montrée", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    step({ step: "failed", message: "gates.toml illisible" });
+    expect(state.toast).toContain("gates.toml illisible");
   });
 });
 
-describe("relecture", () => {
-  it("les points externes et mineurs ne comptent pas parmi ceux à corriger", async () => {
-    const finding = (severity: Finding["severity"]): Finding => ({
-      severity,
-      file: "a",
-      line: null,
-      title: "t",
-      detail: "d",
-    });
-    mockBackend({
-      task_review: () => ({
-        skipped: false,
-        review: {
-          verdict: "changes",
-          summary: "",
-          findings: [finding("blocker"), finding("external"), finding("minor")],
-        },
-        approved: false,
-        repair: "Corrige",
-        needsHuman: false,
-      }),
-      task_list: () => [task("a")],
-      run_list: () => [],
-      repo_list: () => [],
-    });
-    await tasks.reviewTask(task("a"), { repair: true });
-    expect(submitToClaude).toHaveBeenCalledWith("s-a", "Corrige");
-    expect(state.toast).toMatch(/\b1 (point|issue)\b/);
+describe("actions manuelles", () => {
+  const git = { git_status: () => ({ isRepo: true, branch: "main", changes: [] }) };
+
+  it("vérification et relecture demandées au cœur, sans réparation", async () => {
+    const backend = mockBackend({ task_verify: () => null, task_review: () => null });
+    await tasks.verifyTask(task("a"));
+    await tasks.reviewTask(task("a"));
+    const args = { root: "/p", id: "a", options: { auto: false, repair: false } };
+    expect(backend.calls).toEqual([
+      { cmd: "task_verify", args },
+      { cmd: "task_review", args },
+    ]);
+  });
+
+  it("nouvelle tentative : compteur remis à zéro, puis vérification avec réparation", async () => {
+    const backend = mockBackend({ task_retry: () => null, task_verify: () => null });
+    await tasks.retryTask(task("a"));
+    expect(backend.calls.map((c) => c.cmd)).toEqual(["task_retry", "task_verify"]);
+    expect(backend.argsOf("task_verify")[0]).toMatchObject({ options: { auto: false, repair: true } });
+  });
+
+  it("une annulation ne se signale pas, une erreur si", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let error = "annulé";
+    mockBackend({ task_verify: () => Promise.reject(error) });
+    await tasks.verifyTask(task("a"));
+    expect(state.toast).toBeNull();
+    error = "worktree disparu";
+    await tasks.verifyTask(task("a"));
+    expect(state.toast).toContain("worktree disparu");
+  });
+
+  it.each([
+    ["task_request_repair", tasks.requestRepair],
+    ["task_send_review", tasks.sendReview],
+    ["task_ask_integration", tasks.askToIntegrate],
+  ])("%s : le cœur transmet le message, la session s'ouvre", async (cmd, action) => {
+    const backend = mockBackend({ [cmd]: () => null, ...git });
+    setState({ claudeTabs: [], activeClaude: null });
+    await action(task("a"));
+    expect(backend.argsOf(cmd)).toEqual([{ root: "/p", id: "a" }]);
+    expect(state.activeClaude).toBe("s-a");
+    expect(submitToClaude).not.toHaveBeenCalled();
+  });
+
+  it("message impossible à composer : la session ne s'ouvre pas", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockBackend({ task_request_repair: () => Promise.reject("aucune vérification en échec") });
+    setState({ claudeTabs: [], activeClaude: null });
+    await tasks.requestRepair(task("a"));
+    expect(state.toast).toContain("aucune vérification en échec");
+    expect(state.activeClaude).toBeNull();
   });
 });

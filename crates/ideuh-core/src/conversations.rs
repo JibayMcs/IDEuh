@@ -403,6 +403,13 @@ pub async fn conversations(core: &Core, root: &str) -> Result<Vec<Conversation>>
     list(&guard::check(core, root)?, &core.titles, &core.contexts, pref)
 }
 
+/// Titre affiché d'une conversation du projet ; `None` si elle n'est pas dans sa liste.
+pub(crate) fn title_of(core: &Core, root: &Path, id: &str) -> Option<String> {
+    let pref = core.settings.get().claude.context_window;
+    let all = list(root, &core.titles, &core.contexts, pref).ok()?;
+    all.into_iter().find(|c| c.id == id).map(|c| c.title)
+}
+
 pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Option<AssistantId>) -> Result<String> {
     let root = guard::check(core, root)?;
     let id = uuid::Uuid::new_v4().to_string();

@@ -48,6 +48,12 @@ fn socket_path() -> PathBuf {
     crate::platform::runtime_dir().join(format!("ideuh-{}.sock", std::process::id()))
 }
 
+/// Événement d'une session d'agent : annoncé à l'interface, puis suite automatique (tasks/auto.rs).
+pub(crate) fn announce(core: &Core, event: HookEvent) {
+    core.emit(CoreEvent::ClaudeHook(event.clone()));
+    crate::tasks::auto::on_hook(core, &event);
+}
+
 /// Démarre l'écoute. Un échec n'empêche pas l'application de fonctionner :
 /// on perd seulement les indicateurs d'état.
 ///
@@ -74,7 +80,7 @@ pub fn start(core: &Core, mcp: impl Fn(crate::mcp::Call, UnixStream) + Clone + S
                     continue;
                 }
                 if let Ok(event) = serde_json::from_str::<HookEvent>(&line) {
-                    core.emit(CoreEvent::ClaudeHook(event));
+                    announce(&core, event);
                 } else if let Ok(McpRequest { mcp }) = serde_json::from_str(&line) {
                     // Appel d'outil du MCP (mcp.rs) : il peut attendre l'utilisateur.
                     let answer = answer.clone();

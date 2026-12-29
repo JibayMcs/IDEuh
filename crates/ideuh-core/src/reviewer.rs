@@ -258,12 +258,6 @@ pub struct ReviewOutcome {
     pub needs_human: bool,
 }
 
-pub async fn task_review(core: &Core, root: &str, id: String, options: ReviewOptions) -> Result<ReviewOutcome> {
-    let root = guard::check(core, root)?;
-    let settings = core.settings.get();
-    blocking(move || review(&root, &id, &options, &settings)).await
-}
-
 pub fn task_review_cancel(id: String) {
     if let Some(cancel) = RUNNING.lock().unwrap().get(&id) {
         cancel.cancel();

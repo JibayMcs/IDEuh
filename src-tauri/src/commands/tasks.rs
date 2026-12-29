@@ -6,9 +6,7 @@ use ideuh_core::core::Core;
 use ideuh_core::error::Result;
 use ideuh_core::gates::GatesConfig;
 use ideuh_core::git::CommitFile;
-use ideuh_core::tasks::{
-    self, Created, NewTask, TaskInfo, TaskLaunch, VerificationDetails, VerifyOptions, VerifyOutcome,
-};
+use ideuh_core::tasks::{self, Created, NewTask, TaskInfo, TaskLaunch, VerificationDetails, VerifyOptions};
 
 #[tauri::command]
 pub async fn task_list(root: String, core: State<'_, Core>) -> Result<Vec<TaskInfo>> {
@@ -41,12 +39,7 @@ pub async fn task_launch(root: String, id: String, core: State<'_, Core>) -> Res
 }
 
 #[tauri::command]
-pub async fn task_verify(
-    root: String,
-    id: String,
-    options: VerifyOptions,
-    core: State<'_, Core>,
-) -> Result<VerifyOutcome> {
+pub async fn task_verify(root: String, id: String, options: VerifyOptions, core: State<'_, Core>) -> Result<()> {
     tasks::task_verify(&core, &root, id, options).await
 }
 
@@ -61,8 +54,8 @@ pub async fn task_verification(root: String, id: String, core: State<'_, Core>) 
 }
 
 #[tauri::command]
-pub async fn task_repair_message(root: String, id: String, core: State<'_, Core>) -> Result<String> {
-    tasks::task_repair_message(&core, &root, id).await
+pub async fn task_request_repair(root: String, id: String, core: State<'_, Core>) -> Result<()> {
+    tasks::task_request_repair(&core, &root, id).await
 }
 
 #[tauri::command]

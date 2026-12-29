@@ -100,6 +100,8 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     env.extend(command.env);
     // Session d'agent : dans son propre scope, comme un tour sans interface (voir pty.rs).
     env.push((crate::platform::AGENT_SCOPE_VAR.into(), row.title.clone()));
+    // Le terminal qui la lance lui est rattaché : les rapports y sont tapés (voir auto.rs).
+    env.push((SESSION_VAR.into(), row.session_id.clone()));
     Ok(TaskLaunch {
         program: command.program,
         args: command.args,
