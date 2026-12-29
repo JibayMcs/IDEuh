@@ -540,3 +540,22 @@ fn marks_are_drawn_clicked_and_follow_the_text(cx: &mut TestAppContext) {
     assert_eq!(bench.tabs(cx), "");
     assert_eq!(line(&path, Layer::Debug, cx), 2);
 }
+
+/// Une instruction incomplète au milieu d'un fichier imbrique tout le reste dans l'arbre
+/// syntaxique, et le calcul des plis s'y appelait une fois par niveau (`large.rs`).
+#[gpui::test]
+fn a_ten_megabyte_file_opens_without_analysis(cx: &mut TestAppContext) {
+    let line = "fn ligne() -> usize { 0 } // ligne du banc des gros fichiers\n";
+    let content = line.repeat(10_000_000 / line.len());
+    let (bench, cx) = open(&[("gros.rs", &content)], &[], None, cx);
+    bench.show("gros.rs", None, cx);
+    let large = |cx: &mut VisualTestContext| {
+        bench
+            .editor
+            .read_with(cx, |e, _| e.is_large(&bench.at("gros.rs")))
+    };
+    assert!(large(cx));
+    cx.simulate_input("let x = ");
+    cx.run_until_parked();
+    assert_eq!(bench.text("gros.rs", cx).len(), content.len() + 8);
+}

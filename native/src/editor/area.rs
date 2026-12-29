@@ -27,10 +27,10 @@ use ideuh_core::settings::Settings;
 
 use super::gutter::{Annotation, Edit, FileMarks, GutterArea, Layer, LineMark, Provider};
 use super::lsp::Problem;
-use super::panel::GoToLine;
+use super::panel::{self, GoToLine};
 use super::providers::{self, SharedPath};
 use super::tabs::{Side, Tabs, renamed};
-use super::{languages, lines, text};
+use super::{languages, large, lines, text};
 use crate::app::{self, Workspace};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::lsp::LspProject;
@@ -130,6 +130,20 @@ pub struct SideText {
 }
 
 impl SideText {
+    /// Remplace le texte affiché, sans analyse s'il est gros. `path` donne le langage.
+    pub fn set_text(&self, path: &Path, text: String, window: &mut Window, cx: &mut App) {
+        let language = languages::of(path);
+        self.state.update(cx, |state, cx| {
+            // Le mode précédent n'est pas retenu : le langage est reposé à chaque texte.
+            state.set_highlighter(language, cx);
+            if lines::handles(language) {
+                state.set_highlighter_factory(lines::factory(), cx);
+            }
+            large::adapt(state, &text, false, language, window, cx);
+            state.set_value(text, window, cx);
+        });
+    }
+
     /// Remplace les marques d'une couche.
     pub fn set_marks(&self, layer: Layer, marks: Vec<LineMark>, cx: &mut App) {
         self.marks.borrow_mut().set(layer, marks);
@@ -146,6 +160,8 @@ impl SideText {
 pub(super) struct File {
     pub state: Entity<EditorState>,
     pub language: &'static str,
+    /// Trop gros pour l'analyse syntaxique et les plis (`large.rs`).
+    pub large: bool,
     /// Modifications non enregistrées.
     pub dirty: bool,
     /// Le fichier a été supprimé ou renommé sur le disque : l'onglet est gardé à cause de ses
@@ -450,6 +466,7 @@ impl EditorView {
         File {
             state,
             language,
+            large: false,
             dirty: false,
             gone: false,
             ticket: 0,
@@ -618,6 +635,7 @@ impl EditorView {
         };
         let content = content.to_string();
         let tab_size = text::indentation(&content, self.options.tab_size);
+        self.adapt(id, &content, window, cx);
         state.update(cx, |state, cx| {
             state.set_tab_size(tab_size, cx);
             state.set_value(content, window, cx);
@@ -643,7 +661,14 @@ impl EditorView {
             let Some(tab) = this.tabs.get(id) else { return };
             let key = tab.path.slash();
             let change = match &content {
-                Ok(content) if discard => this.docs.discard(&key, content),
+                Ok(content) if discard => {
+                    // Un binaire ou un fichier trop gros laisse le tampon tel quel : le dire.
+                    if let Some(reason) = panel::unreadable(content) {
+                        let failed = t_with("native.editor.reloadFailed", &[("reason", &reason)]);
+                        window.push_notification(Notification::error(failed), cx);
+                    }
+                    this.docs.discard(&key, content)
+                }
                 Ok(content) => this.docs.disk_changed(&key, content),
                 Err(e) => {
                     // Supprimé ou illisible : le tampon reste, l'enregistrer recrée le fichier.
@@ -660,7 +685,9 @@ impl EditorView {
             if let DiskChange::Reloaded(new) = change {
                 let state = this.tabs.get(id).map(|tab| tab.data.state.clone());
                 if let Some(state) = state {
-                    replace(&state, &new.to_string(), window, cx);
+                    let new = new.to_string();
+                    this.adapt(id, &new, window, cx);
+                    replace(&state, &new, window, cx);
                 }
             }
             this.update_dirty(id, cx);
@@ -807,10 +834,21 @@ impl EditorView {
         };
         tab.data.reveal = None;
         let path = tab.path.clone();
+        if !tab.data.large && large::is_large_rope(state.read(cx).text()) {
+            tab.data.large = true;
+            let language = tab.data.language;
+            state.update(cx, |state, cx| large::stop_analysis(state, language, cx));
+        }
         let text = state.read(cx).text();
         self.docs.edited(&path.slash(), text.clone(), text.len());
         self.update_dirty(id, cx);
         cx.emit(EditorEvent::Edited { path });
+    }
+
+    /// Vrai si le fichier est ouvert en mode « gros fichier ».
+    #[cfg(test)]
+    pub fn is_large(&self, path: &Path) -> bool {
+        self.tabs.find(path).is_some_and(|tab| tab.data.large)
     }
 
     /// Le fichier de l'onglet n'existe plus sur le disque (supprimé ou renommé), alors qu'il a des
@@ -1108,6 +1146,17 @@ impl EditorView {
         self.changed(cx);
     }
 
+    /// Passe un onglet en mode « gros fichier », ou l'en sort, avant qu'il reçoive `content`.
+    fn adapt(&mut self, id: u64, content: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        let (was_large, language) = (tab.data.large, tab.data.language);
+        tab.data.large = tab.data.state.update(cx, |state, cx| {
+            large::adapt(state, content, was_large, language, window, cx)
+        });
+    }
+
     /// Le nom d'un fichier a changé : son langage aussi, peut-être.
     fn follow_language(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(id) else {
@@ -1115,7 +1164,8 @@ impl EditorView {
         };
         let language = languages::of(&tab.path);
         let known = std::mem::replace(&mut tab.data.language, language);
-        if known == language {
+        // Un gros fichier n'a pas de coloration à changer (sauf à quitter celle ligne par ligne).
+        if known == language || (tab.data.large && !lines::handles(known)) {
             return;
         }
         let (path, state) = (tab.path.clone(), tab.data.state.clone());
@@ -1137,6 +1187,9 @@ impl EditorView {
         };
         let tab_size = text::indentation(&content, self.options.tab_size);
         let focused = state.focus_handle(cx).is_focused(window);
+        file.large = file.state.update(cx, |state, cx| {
+            large::adapt(state, &content, false, language, window, cx)
+        });
         file.state.update(cx, |state, cx| {
             state.set_tab_size(tab_size, cx);
             state.set_value(content, window, cx);

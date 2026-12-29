@@ -202,6 +202,27 @@ Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une li
 viennent de la dernière couche qui en a. Les marques valent aussi pour un fichier fermé et suivent
 leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregistrer.
 
+#### Gros fichiers
+
+gpui-component calcule les plis par une fonction récursive, un appel par niveau de l'arbre
+syntaxique. Une instruction incomplète en cours de frappe suffit à tree-sitter pour imbriquer tout le
+reste du fichier (profondeur 5 800 sur un fichier Rust d'1 Mo, contre 3 quand il est valide) : la
+pile de 2 Mio des fils de gpui débordait. Deux parades :
+
+- `stack.rs`, appelé en tête de `main`, porte à 64 Mio la pile des fils créés par gpui (Linux) ;
+- `editor/large.rs` : au-delà de 20 000 lignes ou 2 Mo, ni analyse syntaxique ni plis, et la barre
+  d'état le signale (« gros fichier »). Le mode vaut aussi après un collage qui franchit le seuil, et
+  pour les versions d'un conflit. Les seuils de Monaco (version Tauri) sont plus larges.
+
+Mesure du 29/12/2026 (`--bench-editor`, build release, écran virtuel xvfb avec rendu logiciel,
+machine occupée par d'autres compilations), en millisecondes, du clavier à l'image soumise :
+
+| Fichier                             | Ouverture | Frappe médiane / p95 | Défilement médiane / p95 |
+| ----------------------------------- | --------- | -------------------- | ------------------------ |
+| 1 Mo, 11 750 lignes, avec analyse   | 67        | 17 / 39              | 14 / 19                  |
+| 1 Mo, 19 700 lignes, avec analyse   | 59        | 19 / 58              | 15 / 39                  |
+| 10 Mo, 114 857 lignes, gros fichier | 53        | 15 / 28              | 14 / 18                  |
+
 ### Serveurs de langage
 
 `ui::lsp::LspProject` (`EditorView::lsp()`) porte les serveurs d'un projet : ceux de
@@ -467,12 +488,11 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
-- Éditeur : mesure de la frappe sur 10 Mo non faite. Sous un écran virtuel (xvfb), le banc
-  `--bench-editor` (build release) tient sur un fichier de 56 Ko, mais le thread de travail
-  déborde sa pile dès 1 Mo (fichier synthétique de même longueur de lignes), et à 10 Mo. Non vérifié
-  sur le code d'avant cette correction : la cause reste à trouver. Le banc garde son fichier de
-  10 000 lignes. Le coût de la frappe dans un onglet, lui, n'est pas mesuré. Le prototype lit et
-  écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus refusé).
+- Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Hors
+  Linux, les plis s'arrêtent à 2 000 lignes : la pile des fils de gpui n'y est pas réglable, et un
+  fichier très imbriqué pourrait encore la faire déborder (non essayé sous Windows ni macOS). Le
+  prototype lit et écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus
+  refusé).
   Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
   l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ou une page ouverts,
   les onglets de fichiers restent sous les leurs au lieu de partager leur barre.

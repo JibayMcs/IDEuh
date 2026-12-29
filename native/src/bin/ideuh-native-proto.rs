@@ -9,13 +9,14 @@ use gpui::{
     App, AppContext, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode};
-use ideuh_native::{editor, graph, shell, terminal};
+use ideuh_native::{editor, graph, shell, stack, terminal};
 
 const EXIT_AFTER_FIRST_FRAME: &str = "--exit-after-first-frame";
 
 fn main() -> ExitCode {
     // Origine de la mesure de démarrage : à prendre avant tout le reste.
     let started = Instant::now();
+    stack::enlarge_threads();
 
     let usage = || {
         eprintln!(

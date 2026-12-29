@@ -19,6 +19,7 @@ mod columns;
 mod file;
 mod gutter;
 mod languages;
+mod large;
 mod lines;
 mod lsp;
 mod options;
