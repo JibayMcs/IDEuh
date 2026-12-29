@@ -46,13 +46,13 @@ use ideuh_core::core::{Core, CoreEvent, ProjectEvent};
 use ideuh_core::graph_model::edit::{EditNode, LinkRefusal};
 use ideuh_core::graph_model::layout::{MERGE, OBJECTIVE};
 use ideuh_core::integration::MergeStep;
-use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState, read_only_dirs};
+use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, read_only_dirs};
 use ideuh_core::platform::Slash;
 
-pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
+pub(super) use self::header::{AUTONOMIES, autonomy_key};
 pub(super) use self::models::model_menu;
 pub(super) use self::node_work::find_task;
-pub use self::paint::{Tone, kind_icon, tone, tone_color};
+pub use self::paint::kind_icon;
 use self::panel::{Detached, PanelState};
 use self::revision::Revision;
 use self::scene::{CardText, Wraps};
@@ -67,6 +67,7 @@ use super::node::form::to_lines;
 use super::node::{Draft, NodeData, NodePanel, Place};
 use super::orchestrate::planner::Planner;
 use crate::app::{Status, Workspace};
+use crate::ui::state_style;
 
 pub struct GraphView {
     workspace: Entity<Workspace>,
@@ -495,7 +496,7 @@ impl GraphView {
             foot = format!("{foot} · {attempts} {}", node.attempts);
         }
         CardText {
-            state: state_label(node.state),
+            state: state_style::node(node.state).label(),
             model: one_line(&model),
             title: one_line(&node.title),
             detail: one_line(&detail),
@@ -744,10 +745,6 @@ fn excerpt(text: &str, length: usize) -> SharedString {
         .collect::<Vec<_>>()
         .join(" ")
         .into()
-}
-
-pub fn state_label(state: NodeState) -> SharedString {
-    t(&format!("orchestrator.state.{}", state.as_str()))
 }
 
 /// Nom d'un type de nœud dans les clés de traduction.

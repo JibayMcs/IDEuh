@@ -46,15 +46,14 @@ use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
 pub use self::window::NodeWindow;
 use self::window::place_buttons;
-use super::graph::{
-    GraphView, find_task, flatten, kind_icon, kind_key, state_label, tone, tone_color,
-};
+use super::graph::{GraphView, find_task, flatten, kind_icon, kind_key};
 use super::i18n::{t, t_count, t_with};
 use super::markdown::blocks::hard_breaks;
 use super::run;
 use super::tasks::confirm;
 use crate::app::terminals::TerminalRequest;
 use crate::app::{Status, Workspace};
+use crate::ui::state_style;
 
 const WIDTH: f32 = 440.;
 /// Attente avant de relire le journal : l'agent s'annonce à chaque outil.
@@ -750,7 +749,8 @@ impl NodePanel {
     fn head(&self, data: &NodeData, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let node = &data.node;
         let theme = cx.theme();
-        let color = tone_color(tone(node.state), cx);
+        let state = state_style::node(node.state);
+        let color = state.color(cx);
         let title = if node.title.trim().is_empty() {
             t(&format!("orchestrator.kind.{}", kind_key(node.kind)))
         } else {
@@ -795,7 +795,13 @@ impl NodePanel {
                             .flex_wrap()
                             .gap_2()
                             .text_xs()
-                            .child(div().text_color(color).child(state_label(node.state)))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_color(color)
+                                    .child(state.icon(cx).xsmall())
+                                    .child(state.label()),
+                            )
                             .child(
                                 div()
                                     .text_color(theme.muted_foreground)

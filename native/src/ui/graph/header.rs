@@ -14,12 +14,11 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::edit;
-use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::integration::RunStatus;
 use ideuh_core::orchestrator::{Graph, GraphConfig, GraphStatus, Landing, NodeKind};
 use ideuh_core::tasks::Autonomy;
 
-use super::paint::{Tone, kind_icon, tone_color};
+use super::paint::kind_icon;
 use super::state::Board;
 use super::sync::Action;
 use super::{GraphView, kind_key, model_menu};
@@ -27,6 +26,7 @@ use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::run;
 use crate::ui::settings::assistant_name;
+use crate::ui::state_style;
 use crate::ui::tasks::confirm;
 
 /// Types de nœuds, dans l'ordre de la barre d'ajout.
@@ -53,18 +53,6 @@ pub(in crate::ui) fn autonomy_key(autonomy: Autonomy) -> &'static str {
         Autonomy::Auto => "auto",
         Autonomy::Edits => "edits",
         Autonomy::Bypass => "bypass",
-    }
-}
-
-/// Icône et ton d'un graphe, les mêmes sur son onglet, sa ligne et son en-tête.
-pub(in crate::ui) fn tab_icon(state: GraphTabState) -> Option<(IconName, Tone, &'static str)> {
-    match state {
-        GraphTabState::Decision => Some((IconName::CircleAlert, Tone::Wait, "decision")),
-        GraphTabState::Running => Some((IconName::LoaderCircle, Tone::Run, "running")),
-        GraphTabState::Paused => Some((IconName::Pause, Tone::Wait, "paused")),
-        GraphTabState::Cancelled => Some((IconName::Ban, Tone::Idle, "cancelled")),
-        GraphTabState::Done => Some((IconName::CircleCheck, Tone::Ok, "done")),
-        GraphTabState::None => None,
     }
 }
 
@@ -173,12 +161,12 @@ impl GraphView {
     fn title_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let graph = board.graph();
         let status = graph.status;
-        let state = tab_icon(board.tab_state()).map(|(icon, tone, key)| {
+        let state = state_style::graph_tab(board.tab_state()).map(|state| {
             Button::new("etat-graphe")
                 .ghost()
                 .xsmall()
-                .icon(Icon::new(icon).text_color(tone_color(tone, cx)))
-                .tooltip(t(&format!("orchestrator.tabState.{key}")))
+                .icon(state.icon(cx))
+                .tooltip(state.label())
         });
         let title = if board.editing() {
             div()
@@ -205,7 +193,7 @@ impl GraphView {
             ],
         );
         let muted = cx.theme().muted_foreground;
-        let status = t(&format!("orchestrator.status.{}", status.as_str()));
+        let status = state_style::graph(status).label();
         h_flex()
             .gap_2()
             .children(state)
@@ -637,12 +625,10 @@ impl GraphView {
             };
             let run = landing.run.to_string();
             let values = [("target", landing.target.as_str()), ("run", run.as_str())];
-            let (icon, color, key) = if landing.status == RunStatus::Merged {
-                let color = tone_color(Tone::Ok, cx);
-                (IconName::GitMerge, color, "orchestrator.landing.merged")
-            } else {
-                let key = "orchestrator.landing.abandoned";
-                (IconName::Ban, theme.muted_foreground, key)
+            let state = state_style::run(landing.status);
+            let key = match landing.status {
+                RunStatus::Merged => "orchestrator.landing.merged",
+                _ => "orchestrator.landing.abandoned",
             };
             let mut text = t_with(key, &values);
             if named {
@@ -656,7 +642,7 @@ impl GraphView {
                     &[("repo", repo), ("text", &text)],
                 );
             }
-            out.push(line(icon, color, text));
+            out.push(line(state.icon, state.color(cx), text));
         }
         out
     }

@@ -317,5 +317,11 @@
   },
   "bypass": {
     "toggle": "Turn Bypass mode on or off"
+  },
+  "state": {
+    "runOpen": "open",
+    "runMerged": "merged",
+    "runAbandoned": "abandoned",
+    "toFix": "to fix"
   }
 }

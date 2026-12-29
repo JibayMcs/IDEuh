@@ -15,16 +15,17 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::core::Core;
 
+use super::GraphView;
 use super::links::Writer;
 use super::paint::Fonts;
 use super::panel::PanelState;
 use super::scene;
 use super::state::{At, Board};
 use super::view::{self, Look, PanelPrefs, SavedView};
-use super::{GraphView, Tone, tone_color};
 use crate::app::saver::Saver;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::state_style::Tone;
 
 /// Attente avant d'enregistrer la vue : un déplacement la change à chaque image.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -281,7 +282,7 @@ impl GraphView {
         let board = self.board.as_ref().filter(|board| board.shares_files())?;
         let look = board.look();
         let theme = cx.theme();
-        let (dim, wait) = (theme.muted_foreground, tone_color(Tone::Wait, cx));
+        let (dim, wait) = (theme.muted_foreground, Tone::Wait.color(cx));
         let row = |key: &str, color, dashed: bool| {
             let sample = div().w(px(20.)).h(px(1.)).border_t_1().border_color(color);
             h_flex()

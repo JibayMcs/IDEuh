@@ -3356,6 +3356,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "resvg",
+ "rusqlite",
  "serde",
  "serde_json",
  "smol",

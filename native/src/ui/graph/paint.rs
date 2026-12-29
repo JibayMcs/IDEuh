@@ -5,46 +5,26 @@ use std::collections::HashMap;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, FillOptions, FillRule, Font, FontWeight, Hsla,
-    PathBuilder, PathStyle, Pixels, Point, Rgba, ShapedLine, SharedString, TextAlign, TextRun,
+    PathBuilder, PathStyle, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
     TransformationMatrix, Window, fill, point, px, quad, size,
 };
 use gpui_component::ActiveTheme;
 use ideuh_core::graph_model::layout::{Dir, MERGE, OBJECTIVE};
 use ideuh_core::graph_model::selection::rect_between;
-use ideuh_core::orchestrator::{NodeKind, NodeState};
+use ideuh_core::orchestrator::NodeKind;
 
 use super::links::Step;
 use super::media::Thumbs;
 use super::scene::{Area, CardText, Item, Scene, Text, Wraps, tile_icon};
 use super::state::{At, Board, Camera, Gesture};
-use crate::theme;
+use crate::theme::{self, color};
 use crate::ui::icons::IconName;
+use crate::ui::state_style::Tone;
 
 /// Sous cette taille à l'écran (en pixels), un texte est illisible : il n'est pas dessiné.
 const MIN_FONT: f32 = 4.;
 /// Hauteur d'une ligne, en corps.
 pub const LINE_HEIGHT: f32 = 1.3;
-
-/// Ton d'un état : le même partout où un nœud est montré.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Idle,
-    Run,
-    /// Attend l'utilisateur.
-    Wait,
-    Ok,
-    Error,
-}
-
-pub fn tone(state: NodeState) -> Tone {
-    match state {
-        NodeState::Merged => Tone::Ok,
-        NodeState::Failed => Tone::Error,
-        NodeState::Blocked => Tone::Wait,
-        state if state.is_active() => Tone::Run,
-        _ => Tone::Idle,
-    }
-}
 
 pub fn kind_icon(kind: NodeKind) -> IconName {
     match kind {
@@ -60,14 +40,11 @@ pub fn kind_icon(kind: NodeKind) -> IconName {
     }
 }
 
-/// Une couleur de la palette du thème.
-fn color(hex: &str) -> Hsla {
-    Rgba::try_from(hex).unwrap_or_default().into()
-}
-
 /// Couleurs du canevas, prises au thème.
 pub struct Colors {
     pub bg: Hsla,
+    /// Points du fond.
+    pub dots: Hsla,
     pub panel: Hsla,
     pub hover: Hsla,
     pub border: Hsla,
@@ -77,41 +54,34 @@ pub struct Colors {
     pub ok: Hsla,
     pub wait: Hsla,
     pub danger: Hsla,
+    tones: [(Tone, Hsla); Tone::ALL.len()],
     pub shadow: Hsla,
 }
 
 impl Colors {
     pub fn new(cx: &App) -> Self {
-        let p = theme::palette(cx);
+        let r = theme::roles(cx);
         Self {
-            bg: color(p.bg),
-            panel: color(p.bg_panel),
-            hover: color(p.bg_hover),
-            border: color(p.border_soft),
-            text: color(p.text),
-            dim: color(p.text_dim),
-            accent: color(p.accent),
-            ok: color(p.git_added),
-            wait: color(p.warning),
-            danger: color(p.danger),
-            shadow: color(p.shadow),
+            bg: color(r.canvas),
+            dots: color(r.canvas_dots),
+            panel: color(r.panel),
+            hover: color(r.hover),
+            border: color(r.outline),
+            text: color(r.text),
+            dim: color(r.text_dim),
+            accent: color(r.focus),
+            ok: Tone::Ok.color(cx),
+            wait: Tone::Wait.color(cx),
+            danger: Tone::Error.color(cx),
+            tones: Tone::ALL.map(|tone| (tone, tone.color(cx))),
+            shadow: color(theme::palette(cx).shadow),
         }
     }
 
     pub fn tone(&self, tone: Tone) -> Hsla {
-        match tone {
-            Tone::Idle => self.dim,
-            Tone::Run => self.accent,
-            Tone::Wait => self.wait,
-            Tone::Ok => self.ok,
-            Tone::Error => self.danger,
-        }
+        let found = self.tones.iter().find(|(known, _)| *known == tone);
+        found.map_or(self.dim, |(_, color)| *color)
     }
-}
-
-/// Couleur d'un ton hors du canevas (listes, onglets).
-pub fn tone_color(tone: Tone, cx: &App) -> Hsla {
-    Colors::new(cx).tone(tone)
 }
 
 /// Outils de dessin d'une image.
@@ -436,7 +406,7 @@ fn dots(brush: &Brush, window: &mut Window) {
         while x < width {
             let origin = brush.bounds.origin + point(pixels(x), pixels(y));
             let dot = Bounds::new(origin, size(px(1.5), px(1.5)));
-            window.paint_quad(fill(dot, brush.colors.border));
+            window.paint_quad(fill(dot, brush.colors.dots));
             x += step;
         }
         y += step;
@@ -495,31 +465,5 @@ pub fn end_label(id: &str) -> Option<&'static str> {
         OBJECTIVE => Some("orchestrator.objective"),
         MERGE => Some("orchestrator.merge"),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_state_has_its_tone() {
-        assert_eq!(tone(NodeState::Pending), Tone::Idle);
-        assert_eq!(tone(NodeState::Escalated), Tone::Idle);
-        for state in NodeState::ACTIVE {
-            assert_eq!(tone(state), Tone::Run, "{state:?}");
-        }
-        assert_eq!(tone(NodeState::Blocked), Tone::Wait);
-        assert_eq!(tone(NodeState::Failed), Tone::Error);
-        assert_eq!(tone(NodeState::Merged), Tone::Ok);
-    }
-
-    #[test]
-    fn theme_colors_are_read() {
-        for palette in [&theme::DARK, &theme::LIGHT] {
-            for hex in [palette.bg, palette.shadow, palette.git_added] {
-                assert!(Rgba::try_from(hex).is_ok(), "{hex}");
-            }
-        }
     }
 }

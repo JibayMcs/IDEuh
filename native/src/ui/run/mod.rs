@@ -23,10 +23,9 @@ use ideuh_core::repos;
 
 use crate::app::Workspace;
 use crate::ui::graph::flatten;
-use crate::ui::graph::tone_color;
 use crate::ui::i18n::{t, t_count, t_with};
+use crate::ui::state_style;
 use crate::ui::tasks::confirm_then;
-use crate::ui::tasks::state::{item_tone, status_key};
 
 #[cfg(test)]
 mod tests;
@@ -246,8 +245,7 @@ fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElem
             .iter()
             .filter(same)
             .map(|item| {
-                let color = tone_color(item_tone(item.status), cx);
-                let status = t(&format!("tasks.run.status.{}", status_key(item.status)));
+                let state = state_style::item(item.status);
                 let title = SharedString::from(item.title.clone());
                 let message = item.message.clone().filter(|_| !integrated);
                 v_flex()
@@ -259,7 +257,15 @@ fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElem
                                 passed(item)
                                     .map(|gates| div().text_xs().text_color(muted).child(gates)),
                             )
-                            .child(div().text_xs().text_color(color).child(status)),
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(state.color(cx))
+                                    .child(state.icon(cx).xsmall())
+                                    .child(state.label()),
+                            ),
                     )
                     .children(failed(item).map(|failures| {
                         div()

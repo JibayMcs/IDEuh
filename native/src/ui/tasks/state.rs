@@ -9,7 +9,7 @@ use ideuh_core::integration::{ItemStatus, RunInfo, RunItem};
 use ideuh_core::orchestrator::{GraphStatus, GraphSummary};
 use ideuh_core::tasks::TaskInfo;
 
-use crate::ui::graph::Tone;
+use crate::ui::state_style::{self, StateStyle, TaskMark, Tone};
 
 #[derive(Default)]
 pub struct Lists {
@@ -25,12 +25,14 @@ pub struct Lists {
 /// Pastille d'une tâche.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Badge {
-    /// Texte tel quel : la gate en cours.
-    Gate(String),
-    /// Clé de traduction.
-    Key(&'static str),
+    /// Vérification : la gate en cours, ou celles en échec, par leur nom.
+    Gate(TaskMark, String),
+    /// État de la tâche.
+    Mark(TaskMark),
     /// Points relevés par la relecture.
     Points(usize),
+    /// Place dans la file d'intégration.
+    Item(ItemStatus),
 }
 
 /// Détail d'une tâche, déplié sous sa ligne.
@@ -42,15 +44,45 @@ pub enum Detail {
 }
 
 impl Badge {
+    /// Son mot, son icône et sa couleur.
+    pub fn style(&self) -> StateStyle {
+        match self {
+            Self::Gate(mark, _) | Self::Mark(mark) => state_style::task(*mark),
+            Self::Points(_) => state_style::task(TaskMark::ToFix),
+            Self::Item(status) => state_style::item(*status),
+        }
+    }
+
     /// Détail que la pastille ouvre.
     pub fn detail(&self) -> Option<Detail> {
         match self {
-            Self::Gate(_) => Some(Detail::Checks),
+            Self::Gate(..) => Some(Detail::Checks),
             Self::Points(_) => Some(Detail::Review),
-            Self::Key(key) if key.starts_with("tasks.verify.") => Some(Detail::Checks),
-            Self::Key(key) if key.starts_with("tasks.review.") => Some(Detail::Review),
-            Self::Key(_) => None,
+            Self::Mark(mark) => match mark {
+                TaskMark::NeedsHuman
+                | TaskMark::VerifyWaiting
+                | TaskMark::Verifying
+                | TaskMark::Verified
+                | TaskMark::VerifyFailed => Some(Detail::Checks),
+                TaskMark::Reviewing | TaskMark::Reviewed | TaskMark::ToFix => Some(Detail::Review),
+                TaskMark::Gone | TaskMark::Merged => None,
+            },
+            Self::Item(_) => None,
         }
+    }
+}
+
+/// Une pastille et son âge : un résultat antérieur au dernier changement de la tâche est grisé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub badge: Badge,
+    pub outdated: bool,
+}
+
+impl Shown {
+    pub fn style(&self) -> StateStyle {
+        let style = self.badge.style();
+        if self.outdated { style.faded() } else { style }
     }
 }
 
@@ -219,52 +251,56 @@ impl Lists {
         }
         let item = self.item(&task.id)?;
         let message = item.message.as_deref().filter(|text| !text.is_empty())?;
-        (item.status != ItemStatus::Integrated).then(|| (message, item_tone(item.status)))
+        (item.status != ItemStatus::Integrated)
+            .then(|| (message, state_style::item(item.status).tone))
     }
 
-    /// Pastilles d'une tâche, la plus importante d'abord. Un résultat antérieur au dernier
-    /// changement de la tâche est grisé.
-    pub fn badges(&self, task: &TaskInfo) -> Vec<(Badge, Tone)> {
+    /// Pastilles d'une tâche, la plus importante d'abord.
+    pub fn badges(&self, task: &TaskInfo) -> Vec<Shown> {
         let mut out = Vec::new();
+        let mut add = |badge, current: bool| {
+            out.push(Shown {
+                badge,
+                outdated: !current,
+            });
+        };
         if !task.exists {
-            out.push((Badge::Key("tasks.card.gone"), Tone::Idle));
+            add(Badge::Mark(TaskMark::Gone), true);
         }
         if task.needs_human {
-            out.push((Badge::Key("tasks.verify.human"), Tone::Wait));
+            add(Badge::Mark(TaskMark::NeedsHuman), true);
         }
         if let Some(gate) = self.gates.get(&task.id) {
-            // Ce qu'elle attend est dit en entier sous la tâche ([`Self::reason`]).
-            let badge = if is_wait(gate) {
-                Badge::Key("tasks.verify.waiting")
+            // Ce qu'elle attend est dit en entier sous la tâche ([`Self::reason`]) ; « … » : annoncée,
+            // pas encore commencée.
+            let badge = if is_wait(gate) || gate == "…" {
+                Badge::Mark(TaskMark::VerifyWaiting)
             } else {
-                Badge::Gate(gate.clone())
+                Badge::Gate(TaskMark::Verifying, gate.clone())
             };
-            out.push((badge, Tone::Run));
+            add(badge, true);
         } else if let Some(done) = &task.verification {
-            let (badge, tone) = if done.passed {
-                (Badge::Key("tasks.verify.ok"), Tone::Ok)
+            let badge = if done.passed {
+                Badge::Mark(TaskMark::Verified)
             } else {
-                (Badge::Gate(done.failed.join(", ")), Tone::Error)
+                Badge::Gate(TaskMark::VerifyFailed, done.failed.join(", "))
             };
-            out.push((badge, if done.current { tone } else { Tone::Idle }));
+            add(badge, done.current);
         }
         if self.reviewing.contains(&task.id) {
-            out.push((Badge::Key("tasks.review.running"), Tone::Run));
+            add(Badge::Mark(TaskMark::Reviewing), true);
         } else if let Some(review) = &task.review {
-            let (badge, tone) = if review.approved {
-                (Badge::Key("tasks.review.ok"), Tone::Ok)
+            let badge = if review.approved {
+                Badge::Mark(TaskMark::Reviewed)
             } else {
-                (Badge::Points(review.blockers + review.majors), Tone::Wait)
+                Badge::Points(review.blockers + review.majors)
             };
-            out.push((badge, if review.current { tone } else { Tone::Idle }));
+            add(badge, review.current);
         }
         if let Some(item) = self.item(&task.id) {
-            out.push((
-                Badge::Key(status_label(item.status)),
-                item_tone(item.status),
-            ));
+            add(Badge::Item(item.status), true);
         } else if task.merged && task.ahead > 0 {
-            out.push((Badge::Key("tasks.card.merged"), Tone::Ok));
+            add(Badge::Mark(TaskMark::Merged), true);
         }
         out
     }
@@ -284,33 +320,6 @@ pub fn counts(run: &RunInfo) -> [usize; 3] {
     out
 }
 
-pub fn status_key(status: ItemStatus) -> &'static str {
-    let label = status_label(status);
-    label.rsplit('.').next().unwrap_or(label)
-}
-
-fn status_label(status: ItemStatus) -> &'static str {
-    match status {
-        ItemStatus::Queued => "tasks.run.status.queued",
-        ItemStatus::Merging => "tasks.run.status.merging",
-        ItemStatus::Verifying => "tasks.run.status.verifying",
-        ItemStatus::Integrated => "tasks.run.status.integrated",
-        ItemStatus::Conflict => "tasks.run.status.conflict",
-        ItemStatus::Failed => "tasks.run.status.failed",
-        ItemStatus::Blocked => "tasks.run.status.blocked",
-    }
-}
-
-pub fn item_tone(status: ItemStatus) -> Tone {
-    match status {
-        ItemStatus::Integrated => Tone::Ok,
-        ItemStatus::Merging | ItemStatus::Verifying => Tone::Run,
-        ItemStatus::Queued => Tone::Idle,
-        ItemStatus::Conflict | ItemStatus::Failed => Tone::Error,
-        ItemStatus::Blocked => Tone::Wait,
-    }
-}
-
 /// Coût en dollars, dans la langue de l'interface : « 0,42 $ », « $0.42 ».
 pub fn cost(usd: f64, lang: Lang) -> String {
     let amount = format!("{usd:.2}");
@@ -327,6 +336,13 @@ mod tests {
     use ideuh_core::orchestrator::NodeState;
     use ideuh_core::reviewer::ReviewSummary;
     use ideuh_core::tasks::{Autonomy, GraphLink, VerifySummary};
+
+    fn fresh(badge: Badge) -> Shown {
+        Shown {
+            badge,
+            outdated: false,
+        }
+    }
 
     fn task(id: &str, graph: Option<(i64, NodeState)>) -> TaskInfo {
         TaskInfo {
@@ -472,8 +488,8 @@ mod tests {
         assert_eq!(
             lists.badges(&task),
             [
-                (Badge::Key("tasks.verify.human"), Tone::Wait),
-                (Badge::Gate("clippy".into()), Tone::Error),
+                fresh(Badge::Mark(TaskMark::NeedsHuman)),
+                fresh(Badge::Gate(TaskMark::VerifyFailed, "clippy".into())),
             ]
         );
         // La vérification en cours remplace le dernier résultat.
@@ -483,11 +499,10 @@ mod tests {
         assert_eq!(
             lists.badges(&task),
             [
-                (Badge::Gate("vitest".into()), Tone::Run),
-                (Badge::Key("tasks.run.status.verifying"), Tone::Run),
+                fresh(Badge::Gate(TaskMark::Verifying, "vitest".into())),
+                fresh(Badge::Item(ItemStatus::Verifying)),
             ]
         );
-        assert_eq!(status_key(ItemStatus::Conflict), "conflict");
     }
 
     #[test]
@@ -512,13 +527,18 @@ mod tests {
         assert_eq!(
             badges,
             [
-                (Badge::Key("tasks.verify.ok"), Tone::Idle),
-                (Badge::Points(3), Tone::Wait),
+                Shown {
+                    badge: Badge::Mark(TaskMark::Verified),
+                    outdated: true,
+                },
+                fresh(Badge::Points(3)),
             ]
         );
-        let details: Vec<_> = badges.iter().map(|(badge, _)| badge.detail()).collect();
+        let tones: Vec<_> = badges.iter().map(|shown| shown.style().tone).collect();
+        assert_eq!(tones, [Tone::Idle, Tone::Wait]);
+        let details: Vec<_> = badges.iter().map(|shown| shown.badge.detail()).collect();
         assert_eq!(details, [Some(Detail::Checks), Some(Detail::Review)]);
-        assert_eq!(Badge::Key("tasks.card.merged").detail(), None);
+        assert_eq!(Badge::Mark(TaskMark::Merged).detail(), None);
     }
 
     #[test]
@@ -600,8 +620,8 @@ mod tests {
         for wait in waits {
             lists.gates.insert("a".into(), wait.clone());
             assert_eq!(lists.reason(&task), Some((wait.as_str(), Tone::Idle)));
-            let badge = Badge::Key("tasks.verify.waiting");
-            assert_eq!(lists.badges(&task), [(badge, Tone::Run)]);
+            let badge = Badge::Mark(TaskMark::VerifyWaiting);
+            assert_eq!(lists.badges(&task), [fresh(badge)]);
         }
         // Une gate qui tourne n'est pas une attente.
         lists.gates.insert("a".into(), "tests".into());

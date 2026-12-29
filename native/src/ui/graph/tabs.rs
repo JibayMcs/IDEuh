@@ -15,9 +15,7 @@ use gpui_component::{Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
-use super::header::tab_icon;
 use super::pages::{OpenPage, Page};
-use super::paint::tone_color;
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
 use crate::ui::git::Question;
@@ -25,6 +23,7 @@ use crate::ui::git::conflicts::ConflictsPage;
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
 use crate::ui::orchestrate::planner::Planner;
+use crate::ui::state_style;
 
 /// Demande d'ouvrir un graphe du projet dans l'éditeur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,8 +334,8 @@ impl CenterTabs {
                 Some(title) if !title.is_empty() => SharedString::from(title.to_string()),
                 _ => format!("#{}", view.id()).into(),
             };
-            let icon = match board.and_then(|board| tab_icon(board.tab_state())) {
-                Some((icon, tone, _)) => Icon::new(icon).text_color(tone_color(tone, cx)),
+            let icon = match board.and_then(|board| state_style::graph_tab(board.tab_state())) {
+                Some(state) => state.icon(cx),
                 None => Icon::new(IconName::Workflow),
             };
             Tab::new()
