@@ -2,7 +2,7 @@
 // Orchestrateur (palier 3) : objectifs → plan du Planner → graphe de tâches, ouvert dans un
 // onglet de l'éditeur, approuvé puis exécuté par l'ordonnanceur du backend.
 import { createSignal } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createStore, reconcile, unwrap } from "solid-js/store";
 import { listen } from "./events";
 import { ask } from "./dialogs";
 import {
@@ -57,7 +57,7 @@ export async function loadGraph(id: number) {
   if (!root) return;
   try {
     const planned = await api.graphGet(root, id);
-    setGraphs(id, reconcile(bases.has(id) ? withLocalEdits(id, planned) : planned));
+    setGraphs(id, reconcile(bases[id] ? withLocalEdits(id, planned) : planned));
   } catch (e) {
     reportError(e);
     // Graphe introuvable (supprimé, ou onglet restauré d'un autre projet) : son onglet
@@ -118,7 +118,7 @@ export async function replanGraph(id: number, feedback: string) {
   if (!root || planning()) return;
   setPlanning({ objective: graphs[id]?.graph.objective ?? "", since: Date.now() });
   // Dernières modifications enregistrées d'abord : le Planner part du graphe affiché.
-  if (bases.has(id)) await saveGraph(id);
+  if (bases[id]) await saveGraph(id);
   try {
     setGraphs(id, reconcile(await api.graphReplan(root, id, feedback)));
     await refreshGraphs();
@@ -270,7 +270,7 @@ async function graphCall(run: (root: string) => Promise<unknown>, id: number): P
 
 export async function runGraph(id: number) {
   // Dernières modifications enregistrées avant le lancement, sinon le graphe partirait sans.
-  if (bases.has(id) && !(await saveGraph(id))) return false;
+  if (bases[id] && !(await saveGraph(id))) return false;
   return graphCall((root) => api.graphRun(root, id), id);
 }
 export const pauseGraph = (id: number) => graphCall((root) => api.graphPause(root, id), id);
@@ -376,7 +376,7 @@ export const canPauseAfter = (graphStatus: Graph["status"], nodeState: NodeState
 /** Pose ou retire le point de pause « à la fin de ce nœud ». */
 export async function setPauseAfter(id: number, node: string, enabled: boolean) {
   // Nœud tout juste ajouté au brouillon : enregistré d'abord, sinon le cœur ne le connaît pas.
-  if (saveTimers.has(id) && !(await saveGraph(id))) return false;
+  if (saveTimers.has(id) && !(await saveGraph(id, true))) return false;
   return graphCall((root) => api.graphNodePauseAfter(root, id, node, enabled), id);
 }
 
@@ -386,13 +386,20 @@ listen<{ graphId: number; nodeId: string; enabled: boolean }>("graph:pauseAfter"
 });
 
 const saveTimers = new Map<number, number>();
-/** Nœuds tels que le cœur les a donnés avant les modifications pas encore enregistrées. */
-const bases = new Map<number, EditNode[]>();
+/**
+ * Nœuds tels que le cœur les a donnés avant les modifications pas encore enregistrées.
+ * Réactif : l'interface en déduit les nœuds que le cœur ne connaît pas encore.
+ */
+const [bases, setBases] = createStore<Record<number, EditNode[] | undefined>>({});
 /** Compte les modifications : dit si d'autres sont arrivées pendant un enregistrement. */
 const revisions = new Map<number, number>();
 
 /** Graphes en cours dont les modifications attendent « Appliquer ». */
 export const [unapplied, setUnapplied] = createStore<Record<number, boolean>>({});
+
+/** Nœud ajouté ici à un graphe en cours et pas encore appliqué : le cœur ne le connaît pas. */
+export const notApplied = (id: number, node: string) =>
+  graphs[id]?.graph.status === "running" && !!bases[id] && !bases[id].some((n) => n.id === node);
 
 const plainEdits = (nodes: GraphNode[]) => JSON.parse(JSON.stringify(editable(nodes))) as EditNode[];
 /** Contenu d'un nœud sans sa position (enregistrée à part, à tout moment). */
@@ -420,7 +427,7 @@ function withLocalEdits(id: number, planned: Planned): Planned {
   const local = graphs[id]?.graph.nodes;
   if (!local) return planned;
   const mine = new Map(plainEdits(local).map((n) => [n.id, n]));
-  const base = new Map((bases.get(id) ?? []).map((n) => [n.id, n]));
+  const base = new Map((bases[id] ?? []).map((n) => [n.id, n]));
   const nodes: GraphNode[] = [];
   const fresh: EditNode[] = [];
   for (const server of planned.graph.nodes) {
@@ -442,7 +449,7 @@ function withLocalEdits(id: number, planned: Planned): Planned {
   const known = new Set(planned.graph.nodes.map((n) => n.id));
   // Ajoutés ici ; un nœud supprimé dans le cœur disparaît.
   for (const n of mine.values()) if (!known.has(n.id) && !base.has(n.id)) nodes.push({ ...n, ...runFields() });
-  bases.set(id, fresh);
+  setBases(id, fresh);
   return { ...planned, graph: { ...planned.graph, nodes } };
 }
 
@@ -454,7 +461,7 @@ function withLocalEdits(id: number, planned: Planned): Planned {
 export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[]) {
   const data = graphs[id];
   if (!data || readOnly()) return;
-  if (!bases.has(id)) bases.set(id, plainEdits(data.graph.nodes));
+  if (!bases[id]) setBases(id, plainEdits(data.graph.nodes));
   revisions.set(id, (revisions.get(id) ?? 0) + 1);
   const next = change(editable(data.graph.nodes));
   const byId = new Map(data.graph.nodes.map((n) => [n.id, n]));
@@ -475,38 +482,46 @@ export function editNodes(id: number, change: (nodes: EditNode[]) => EditNode[])
   }
   saveTimers.set(
     id,
-    window.setTimeout(() => void saveGraph(id), 400),
+    window.setTimeout(() => void saveGraph(id, true), 400),
   );
 }
 
 const saves = new Map<number, Promise<boolean>>();
-/** Enregistre les modifications du graphe, un enregistrement à la fois ; false s'il est refusé. */
-function saveGraph(id: number): Promise<boolean> {
+/**
+ * Enregistre les modifications du graphe, un enregistrement à la fois ; false s'il est refusé.
+ * `auto` : enregistrement non demandé par l'utilisateur, retenu si le graphe est en cours.
+ */
+function saveGraph(id: number, auto = false): Promise<boolean> {
   clearTimeout(saveTimers.get(id));
   saveTimers.delete(id);
-  const save = (saves.get(id) ?? Promise.resolve(true)).then(() => sendEdits(id));
+  const save = (saves.get(id) ?? Promise.resolve(true)).then(() => sendEdits(id, auto));
   saves.set(id, save);
   return save;
 }
 
-async function sendEdits(id: number): Promise<boolean> {
+async function sendEdits(id: number, auto: boolean): Promise<boolean> {
   const root = state.project?.root;
   const data = graphs[id];
-  const base = bases.get(id);
+  const base = bases[id];
   if (!root || !data || !base) return true;
+  // Graphe repris depuis la modification : elle attend désormais « Appliquer ».
+  if (auto && data.graph.status === "running") {
+    setUnapplied(id, true);
+    return true;
+  }
   const nodes = plainEdits(data.graph.nodes);
   const revision = revisions.get(id);
   try {
-    const out = await api.graphSave(root, id, nodes, base);
+    const out = await api.graphSave(root, id, nodes, unwrap(base));
     setGraphs(id, "errors", out.errors);
     // Modifications ignorées (nœud déjà démarré) : affichées dans l'éditeur jusqu'à la suivante.
     setGraphs(id, "warnings", out.warnings ?? []);
     if (revisions.get(id) !== revision) {
       // D'autres modifications sont arrivées pendant l'enregistrement : elles restent à faire.
-      bases.set(id, nodes);
+      setBases(id, nodes);
       return true;
     }
-    bases.delete(id);
+    setBases(id, undefined);
     const applied = unapplied[id];
     setUnapplied(id, false);
     if (applied) {
@@ -517,9 +532,10 @@ async function sendEdits(id: number): Promise<boolean> {
     return true;
   } catch (e) {
     reportError(e);
-    // Graphe en cours : rien n'est enregistré, les modifications restent à corriger.
-    if (!unapplied[id]) {
-      bases.delete(id);
+    // Graphe en cours : rien n'est enregistré, les modifications restent à corriger. De même si
+    // d'autres sont arrivées pendant l'envoi : revenir à l'état du cœur les effacerait.
+    if (!unapplied[id] && revisions.get(id) === revision) {
+      setBases(id, undefined);
       await loadGraph(id);
     }
     return false;
@@ -533,7 +549,7 @@ export const applyEdits = (id: number) => saveGraph(id);
 export async function discardEdits(id: number) {
   clearTimeout(saveTimers.get(id));
   saveTimers.delete(id);
-  bases.delete(id);
+  setBases(id, undefined);
   setUnapplied(id, false);
   await loadGraph(id);
 }
