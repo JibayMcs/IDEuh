@@ -30,6 +30,22 @@ pub(crate) fn day(at: NaiveDateTime, lang: Lang) -> String {
     }
 }
 
+/// « 05/10/26 », « 10/05/26 ».
+pub(crate) fn short_date(at: NaiveDateTime, lang: Lang) -> String {
+    match lang {
+        Lang::Fr => at.format("%d/%m/%y").to_string(),
+        Lang::En => at.format("%m/%d/%y").to_string(),
+    }
+}
+
+/// « 05/10/2026 13:49:00 », « 10/5/2026, 1:49:00 PM ».
+pub fn full_date_time(at: NaiveDateTime, lang: Lang) -> String {
+    match lang {
+        Lang::Fr => at.format("%d/%m/%Y %H:%M:%S").to_string(),
+        Lang::En => at.format("%-m/%-d/%Y, %-I:%M:%S %p").to_string(),
+    }
+}
+
 /// « il y a 5 min », « hier », puis la date, comme `src/lib/time.ts`.
 pub fn relative_time(at: DateTime<Utc>, lang: Lang) -> String {
     relative_time_at(at, Utc::now(), lang)

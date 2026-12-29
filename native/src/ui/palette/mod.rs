@@ -1,4 +1,5 @@
-//! Palette de commandes (Ctrl+Maj+P), recherche de fichier (Ctrl+P) et de symbole (Ctrl+T) : une
+//! Palette de commandes (Ctrl+Maj+P), recherche de fichier (Ctrl+P) et de symbole (Ctrl+T), plan du
+//! fichier (Ctrl+F12) : une
 //! liste filtrée par la saisie, au clavier ou à la souris. Une nouvelle à chaque ouverture ; ce
 //! qu'on y choisit est émis, [`tools::Tools`] s'en charge.
 
@@ -14,16 +15,17 @@ use gpui::{
     Action, App, AppContext, Context, Entity, EventEmitter, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div,
-    px,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
 use ideuh_core::core::{Core, executor};
-use ideuh_core::index::{self, SymbolHit};
+use ideuh_core::index::{self, Symbol, SymbolHit};
 use ideuh_core::platform::Slash;
 
 use super::i18n::t;
 use super::icons::IconName;
+use super::symbols::{IndexIndicator, kind_icon, outline_filter};
 use crate::app::commands::fuzzy::fuzzy_search;
 use crate::app::commands::{self, Command, OpenFile};
 
@@ -67,13 +69,22 @@ pub enum Mode {
     Symbols {
         core: Core,
         root: PathBuf,
+        /// État de l'index, au pied de la liste.
+        index: Entity<IndexIndicator>,
     },
+    /// Plan du fichier ouvert, d'après son texte (enregistré ou non).
+    Outline { path: PathBuf, text: String },
 }
 
 enum Item {
     Command(usize),
-    File { path: String, positions: Vec<usize> },
+    File {
+        path: String,
+        positions: Vec<usize>,
+    },
     Symbol(SymbolHit),
+    /// Rang dans le plan du fichier.
+    Outline(usize),
 }
 
 pub enum PickerEvent {
@@ -94,6 +105,11 @@ pub struct Picker {
     input: Entity<InputState>,
     /// Tous les fichiers du projet, une fois listés.
     files: Option<Arc<Vec<String>>>,
+    /// Plan du fichier, une fois analysé.
+    outline: Option<Vec<Symbol>>,
+    /// L'index était en cours à son dernier état connu.
+    indexing: bool,
+    _index: Option<Subscription>,
     items: Vec<Item>,
     selected: usize,
     scroll: ScrollHandle,
@@ -111,6 +127,7 @@ impl Picker {
             Mode::Commands { .. } => "palette.placeholder",
             Mode::Files { .. } => "palette.quickOpen.placeholder",
             Mode::Symbols { .. } => "symbols.placeholder",
+            Mode::Outline { .. } => "native.symbols.outlinePlaceholder",
         });
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
@@ -119,10 +136,24 @@ impl Picker {
             _ => {}
         });
         input.update(cx, |input, cx| input.focus(window, cx));
+        // Indexation finie pendant que la liste est ouverte : la recherche est refaite.
+        let index = match &mode {
+            Mode::Symbols { index, .. } => Some(cx.observe(index, |this: &mut Self, index, cx| {
+                let indexing = index.read(cx).status().is_some_and(|s| s.indexing);
+                if std::mem::replace(&mut this.indexing, indexing) && !indexing {
+                    this.refresh(cx);
+                }
+                cx.notify();
+            })),
+            _ => None,
+        };
         let mut this = Self {
             mode,
             input,
             files: None,
+            outline: None,
+            indexing: false,
+            _index: index,
             items: Vec::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -131,6 +162,7 @@ impl Picker {
             _input: subscription,
         };
         this.list_files(cx);
+        this.parse_outline(cx);
         this.refresh(cx);
         this
     }
@@ -147,6 +179,20 @@ impl Picker {
             let _ = this.update(cx, |this, cx| {
                 let files = listed.ok().and_then(Result::ok).unwrap_or_default();
                 this.files = Some(Arc::new(files));
+                this.refresh(cx);
+            });
+        }));
+    }
+
+    fn parse_outline(&mut self, cx: &mut Context<Self>) {
+        let Mode::Outline { path, text } = &self.mode else {
+            return;
+        };
+        let parsing = executor::spawn(index::index_outline(path.slash(), text.clone()));
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let parsed = parsing.await;
+            let _ = this.update(cx, |this, cx| {
+                this.outline = Some(parsed.ok().and_then(Result::ok).unwrap_or_default());
                 this.refresh(cx);
             });
         }));
@@ -188,7 +234,19 @@ impl Picker {
                     Some(_) => "palette.quickOpen.empty",
                 });
             }
-            Mode::Symbols { core, root } => {
+            Mode::Outline { .. } => {
+                let found = self.outline.as_deref().map(|s| outline_filter(s, &query));
+                self.items = found
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Item::Outline)
+                    .collect();
+                self.hint = t(match self.outline {
+                    None => "native.symbols.parsing",
+                    Some(_) => "symbols.hint.none",
+                });
+            }
+            Mode::Symbols { core, root, .. } => {
                 if query.is_empty() {
                     self.loading = None;
                     self.items.clear();
@@ -231,6 +289,12 @@ impl Picker {
             (Mode::Commands { entries, .. }, &Item::Command(e)) => entries[e].command.id.into(),
             (_, Item::File { path, .. }) => path.clone(),
             (_, Item::Symbol(hit)) => hit.symbol.name.to_string(),
+            (_, &Item::Outline(i)) => self
+                .outline
+                .iter()
+                .flatten()
+                .nth(i)
+                .map_or_else(String::new, |symbol| symbol.name.to_string()),
             _ => String::new(),
         };
         self.items.iter().map(label).collect()
@@ -273,6 +337,18 @@ impl Picker {
                 },
                 recent: None,
             },
+            (Mode::Outline { path, .. }, Some(&Item::Outline(i))) => {
+                let Some(symbol) = self.outline.as_ref().and_then(|s| s.get(i)) else {
+                    return;
+                };
+                PickerEvent::Open {
+                    file: OpenFile {
+                        path: path.clone(),
+                        position: Some((symbol.line, symbol.col)),
+                    },
+                    recent: None,
+                }
+            }
             _ => return,
         };
         cx.emit(event);
@@ -308,10 +384,22 @@ impl Picker {
                         positions,
                     )))
             }
+            (Mode::Outline { .. }, &Item::Outline(i)) => {
+                let symbols = self.outline.as_deref().unwrap_or_default();
+                let Some(symbol) = symbols.get(i) else {
+                    return row;
+                };
+                // Les membres sont décalés sous leur conteneur.
+                row.when(symbol.container.is_some(), |row| row.pl_8())
+                    .child(Icon::new(kind_icon(symbol.kind)).text_color(muted))
+                    .child(div().flex_1().child(symbol.name.to_string()))
+                    .child(div().text_color(muted).child(symbol.line.to_string()))
+            }
             (Mode::Symbols { root, .. }, Item::Symbol(hit)) => {
                 let path = hit.path.strip_prefix(&root.slash()).unwrap_or(&hit.path);
                 let place = format!("{}:{}", path.trim_start_matches('/'), hit.symbol.line);
-                row.child(div().child(hit.symbol.name.to_string()))
+                row.child(Icon::new(kind_icon(hit.symbol.kind)).text_color(muted))
+                    .child(div().child(hit.symbol.name.to_string()))
                     .children(
                         hit.symbol
                             .container
@@ -365,6 +453,10 @@ impl Render for Picker {
             })
             .collect();
         let empty = rows.is_empty();
+        let footer = match &self.mode {
+            Mode::Symbols { index, .. } => Some(index.read(cx).text()),
+            _ => None,
+        };
         v_flex()
             .w(px(640.))
             .max_w_full()
@@ -414,6 +506,16 @@ impl Render for Picker {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
+            .children(footer.filter(|text| !text.is_empty()).map(|text| {
+                div()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(muted)
+                    .child(text)
+            }))
     }
 }
 

@@ -6,6 +6,7 @@ import {
   abortOperation,
   cancelGeneration,
   commit,
+  commitBlocked,
   draft,
   generateMessage,
   generating,
@@ -196,7 +197,7 @@ export function Changes() {
 
 function CommitBox(props: { checked: number }) {
   const busy = () => !!gitBusy();
-  const canCommit = () => !busy() && !!draft.message.trim() && (props.checked > 0 || draft.amend);
+  const canCommit = () => !busy() && !commitBlocked() && !!draft.message.trim() && (props.checked > 0 || draft.amend);
   return (
     <div class="commit-box">
       <textarea
@@ -242,10 +243,19 @@ function CommitBox(props: { checked: number }) {
           </svg>
         </button>
         <span class="spacer" />
-        <button disabled={!canCommit()} onClick={() => void commit(true)} title={t("git.commit.commitAndPushTitle")}>
+        <button
+          disabled={!canCommit()}
+          onClick={() => void commit(true)}
+          title={commitBlocked() ?? t("git.commit.commitAndPushTitle")}
+        >
           {t("git.commit.commitAndPush")}
         </button>
-        <button class="primary" disabled={!canCommit()} onClick={() => void commit(false)}>
+        <button
+          class="primary"
+          disabled={!canCommit()}
+          onClick={() => void commit(false)}
+          title={commitBlocked() ?? undefined}
+        >
           {draft.amend ? t("git.commit.amend") : t("git.commit.commit")}
         </button>
       </div>

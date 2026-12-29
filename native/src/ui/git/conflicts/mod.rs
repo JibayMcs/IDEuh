@@ -1,0 +1,515 @@
+//! Résolution des conflits, dans un onglet du centre : fichiers en conflit, et pour chacun la
+//! version actuelle, le résultat (le fichier lui-même, modifiable) et la version entrante. Un
+//! conflit se règle en gardant l'une, l'autre ou les deux, ou à la main ; le fichier sans conflit
+//! restant est ensuite marqué résolu.
+//!
+//! Le découpage et la résolution des blocs sont ceux du cœur (`git_model::conflicts`), le texte est
+//! celui de l'éditeur : annulable, et enregistré avant d'être marqué résolu.
+
+mod ops;
+mod render;
+#[cfg(all(test, unix))]
+pub(super) mod tests;
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use gpui_component::WindowExt;
+use gpui_component::input::{EditorState, RopeExt};
+use gpui_component::notification::Notification;
+use ideuh_core::core::executor;
+use ideuh_core::git_cli::{ConflictSides, git_conflict_sides};
+use ideuh_core::git_model::conflicts::{
+    Choice, ConflictBlock, RegionKind, parse_conflicts, resolve_in,
+};
+use ideuh_core::git_model::file_diff::unix_lines;
+
+use self::ops::ask_side;
+pub use self::ops::{Side, ask_abort};
+pub(in crate::ui::git) use self::ops::{announce, banner};
+use super::GitProject;
+use crate::editor::{EditorEvent, EditorView, Layer, LineMark, SideText};
+use crate::ui::git::diff::margins::region_color;
+use crate::ui::graph::flatten;
+use crate::ui::graph::pages::OpenPage;
+use crate::ui::i18n::t;
+use crate::ui::icons::IconName;
+
+/// Page des conflits du projet, sur le fichier `path` s'il est donné.
+pub fn page(
+    git: &Entity<GitProject>,
+    editor: &Entity<EditorView>,
+    path: Option<String>,
+) -> OpenPage {
+    let (git, editor, wanted) = (git.clone(), editor.clone(), path.clone());
+    OpenPage {
+        key: "conflits".into(),
+        title: t("conflicts.title"),
+        icon: IconName::GitMerge,
+        build: Rc::new(move |window, cx| {
+            let (git, editor, path) = (git.clone(), editor.clone(), path.clone());
+            let view = cx.new(|cx| ConflictsPage::new(git, editor, path, window, cx));
+            let focus = view.focus_handle(cx);
+            (view.into(), focus)
+        }),
+        again: Rc::new(move |view, window, cx| {
+            if let (Some(path), Ok(view)) = (&wanted, view.clone().downcast::<ConflictsPage>()) {
+                view.update(cx, |page, cx| page.select(path.clone(), window, cx));
+            }
+        }),
+    }
+}
+
+/// Ouvre l'onglet des conflits.
+pub fn open(
+    git: &Entity<GitProject>,
+    editor: &Entity<EditorView>,
+    path: Option<String>,
+    cx: &mut App,
+) {
+    let page = page(git, editor, path);
+    let workspace = git.read(cx).workspace().clone();
+    workspace.update(cx, |_, cx| cx.emit(page));
+}
+
+/// Fichier affiché.
+struct Shown {
+    path: String,
+    /// Supprimé du dossier de travail : il n'y a pas de résultat à écrire.
+    missing: bool,
+    /// Versions du conflit ; `None` tant qu'elles ne sont pas lues.
+    sides: Option<ConflictSides>,
+    ours: SideText,
+    theirs: SideText,
+    /// Conflits qui restent dans le texte de l'éditeur.
+    blocks: Vec<ConflictBlock>,
+    /// Conflit montré, parmi `blocks`.
+    current: usize,
+    /// Le conflit courant est à montrer dès que les éditeurs sont dessinés.
+    reveal: bool,
+}
+
+pub struct ConflictsPage {
+    git: Entity<GitProject>,
+    editor: Entity<EditorView>,
+    shown: Option<Shown>,
+    /// Fichier à marquer résolu une fois enregistré.
+    resolving: Option<PathBuf>,
+    revision: u64,
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl ConflictsPage {
+    pub fn new(
+        git: Entity<GitProject>,
+        editor: Entity<EditorView>,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = [
+            cx.observe_in(&git, window, |this, _, window, cx| {
+                this.git_changed(window, cx);
+            }),
+            cx.subscribe_in(&editor, window, Self::editor_event),
+        ];
+        let revision = git.read(cx).revision();
+        let mut this = Self {
+            git,
+            editor,
+            shown: None,
+            resolving: None,
+            revision,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        match path {
+            Some(path) => this.select(path, window, cx),
+            None => this.select_next(window, cx),
+        }
+        this
+    }
+
+    /// Une résolution est commencée et pas encore marquée : fermer la page la laisserait en plan.
+    pub fn in_progress(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let mut conflicted = self.git.read(cx).conflicted();
+        self.resolving.is_some() || conflicted.any(|c| editor.is_dirty(Path::new(&c.path)))
+    }
+
+    fn is_conflicted(&self, path: &str, cx: &App) -> bool {
+        self.git.read(cx).conflicted().any(|c| c.path == path)
+    }
+
+    /// Montre le premier fichier encore en conflit, s'il en reste.
+    fn select_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.git.read(cx).conflicted().next();
+        if let Some(path) = next.map(|change| change.path.clone()) {
+            self.select(path, window, cx);
+        }
+    }
+
+    pub fn select(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.shown.as_ref().is_some_and(|shown| shown.path == path) {
+            // Son onglet a pu être fermé entre-temps.
+            return self.load(window, cx);
+        }
+        self.resolving = None;
+        let file = Path::new(&path);
+        let missing = !file.exists();
+        let [ours, theirs] = self.editor.update(cx, |editor, cx| {
+            [(); 2].map(|()| editor.side_text(file, window, cx))
+        });
+        self.shown = Some(Shown {
+            path,
+            missing,
+            sides: None,
+            ours,
+            theirs,
+            blocks: Vec::new(),
+            current: 0,
+            reveal: true,
+        });
+        self.read_sides(window, cx);
+        self.load(window, cx);
+        self.count(cx);
+    }
+
+    /// Ouvre le fichier dans l'éditeur, sans quitter cette page.
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_ref().filter(|shown| !shown.missing) else {
+            return;
+        };
+        let path = PathBuf::from(&shown.path);
+        self.editor
+            .update(cx, |editor, cx| editor.load(path, window, cx));
+    }
+
+    fn read_sides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let git = self.git.read(cx);
+        let (Some(shown), Some(dir)) = (&self.shown, git.dir()) else {
+            return;
+        };
+        let (core, dir, path) = (git.core(cx), dir.to_string(), shown.path.clone());
+        let wanted = path.clone();
+        let reading = executor::spawn(async move { git_conflict_sides(&core, &dir, path).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = flatten(reading.await);
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(shown) = this.shown.as_mut().filter(|shown| shown.path == wanted) else {
+                    return;
+                };
+                let sides = match result {
+                    Ok(sides) => sides,
+                    Err(error) => {
+                        window.push_notification(Notification::error(error), cx);
+                        return;
+                    }
+                };
+                let sides = ConflictSides {
+                    base: sides.base,
+                    ours: sides.ours.map(unix_lines),
+                    theirs: sides.theirs.map(unix_lines),
+                };
+                // Résolu depuis : les versions lues avant restent affichées.
+                let settled = sides.ours.is_none() && sides.theirs.is_none();
+                if shown.sides.as_ref() == Some(&sides) || (settled && shown.sides.is_some()) {
+                    return;
+                }
+                for (side, text) in [(&shown.ours, &sides.ours), (&shown.theirs, &sides.theirs)] {
+                    let text = text.clone().unwrap_or_default();
+                    side.set_text(Path::new(&wanted), text, window, cx);
+                }
+                shown.sides = Some(sides);
+                shown.reveal = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn git_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let revision = self.git.read(cx).revision();
+        if self.revision == revision {
+            return;
+        }
+        self.revision = revision;
+        let conflicted = match &self.shown {
+            Some(shown) => self.is_conflicted(&shown.path, cx),
+            None => false,
+        };
+        if conflicted {
+            self.read_sides(window, cx);
+        } else {
+            // Résolu : au suivant.
+            self.select_next(window, cx);
+        }
+    }
+
+    fn editor_event(
+        &mut self,
+        _: &Entity<EditorView>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = &mut self.shown else { return };
+        let file = Path::new(&shown.path);
+        match event {
+            EditorEvent::Loaded { path } if path == file => {
+                shown.reveal = true;
+                self.count(cx);
+            }
+            EditorEvent::Edited { path } if path == file => {
+                // Le texte enregistré n'est plus celui que l'on voulait marquer résolu.
+                self.resolving = None;
+                self.count(cx);
+            }
+            EditorEvent::Closed { path } if path == file => {
+                self.resolving = None;
+                self.count(cx);
+            }
+            EditorEvent::Saved { path } if self.resolving.as_ref() == Some(path) => {
+                self.resolving = None;
+                let path = shown.path.clone();
+                self.git
+                    .update(cx, |git, cx| git.mark_resolved(path, window, cx));
+            }
+            _ => {}
+        }
+    }
+
+    /// Éditeur du fichier affiché, une fois lu.
+    fn result(&self, cx: &App) -> Option<Entity<EditorState>> {
+        let shown = self.shown.as_ref()?;
+        self.editor.read(cx).state(Path::new(&shown.path)).cloned()
+    }
+
+    /// Relit les conflits qui restent dans le texte.
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let text = self.result(cx).map(|state| state.read(cx).value());
+        if let Some(shown) = &mut self.shown {
+            shown.blocks = text.map_or_else(Vec::new, |text| parse_conflicts(&text));
+            shown.current = shown.current.min(shown.blocks.len().saturating_sub(1));
+            // Plus rien à montrer : les deux autres versions perdent leurs couleurs.
+            shown.reveal |= shown.blocks.is_empty();
+            cx.notify();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Conflits du fichier
+    // -----------------------------------------------------------------------
+
+    /// Montre le conflit suivant ou précédent, en boucle.
+    fn go(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(shown) = &mut self.shown else { return };
+        let count = shown.blocks.len();
+        if count > 0 {
+            let step = if next { 1 } else { count - 1 };
+            shown.current = (shown.current + step) % count;
+            shown.reveal = true;
+            cx.notify();
+        }
+    }
+
+    /// Règle le conflit courant ; Ctrl+Z dans le résultat le ramène.
+    pub fn accept(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.result(cx) else { return };
+        let Some(shown) = &mut self.shown else { return };
+        if shown.blocks.is_empty() {
+            return;
+        }
+        let text = resolve_in(&state.read(cx).value(), shown.current, choice);
+        shown.reveal = true;
+        let path = PathBuf::from(&shown.path);
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text(&path, &text, window, cx);
+        });
+        self.count(cx);
+    }
+
+    /// Sélectionne le conflit courant dans le résultat, pour l'écrire à la main.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.result(cx) else { return };
+        let block = self.shown.as_ref().and_then(|s| s.blocks.get(s.current));
+        let lines = block.map(|block| block.start..block.end + 1);
+        state.update(cx, |state, cx| {
+            if let Some(lines) = lines {
+                select_lines(state, lines, cx);
+            }
+            state.focus(window, cx);
+        });
+    }
+
+    /// Le fichier peut être marqué résolu.
+    fn can_resolve(&self, cx: &App) -> bool {
+        self.shown.as_ref().is_some_and(|shown| {
+            shown.blocks.is_empty()
+                && (shown.missing || self.result(cx).is_some())
+                && self.resolving.is_none()
+                && self.is_conflicted(&shown.path, cx)
+        })
+    }
+
+    /// Marque le fichier résolu, après l'avoir enregistré s'il le faut.
+    pub fn mark_resolved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_ref().filter(|_| self.can_resolve(cx)) else {
+            return;
+        };
+        let path = shown.path.clone();
+        if self.editor.read(cx).is_dirty(Path::new(&path)) {
+            self.resolving = Some(path.into());
+            self.save(window, cx);
+        } else {
+            self.git
+                .update(cx, |git, cx| git.mark_resolved(path, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = &self.shown else { return };
+        let path = Path::new(&shown.path);
+        self.editor
+            .update(cx, |editor, cx| editor.save_path(path, window, cx));
+    }
+
+    fn take_all(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        // Versions pas encore lues : on ne sait pas si ce côté supprime le fichier.
+        if let Some(shown) = &self.shown
+            && let Some(sides) = &shown.sides
+        {
+            // Un côté absent n'a pas de version du fichier : il le supprime.
+            let deleted = match side {
+                Side::Ours => sides.ours.is_none(),
+                Side::Theirs => sides.theirs.is_none(),
+            };
+            ask_side(
+                &self.git,
+                &self.editor,
+                &shown.path,
+                side,
+                deleted,
+                window,
+                cx,
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Défilement
+    // -----------------------------------------------------------------------
+
+    /// Montre le conflit courant dans les trois textes, une fois dessinés : avant, ils ne savent
+    /// pas défiler.
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.result(cx);
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.reveal) else {
+            return;
+        };
+        let (Some(result), Some(sides)) = (result, &shown.sides) else {
+            // La lecture en cours redessinera la page.
+            return;
+        };
+        let painted = |state: &Entity<EditorState>| state.read(cx).visible_row_range().is_some();
+        let both = [
+            (&shown.ours, &sides.ours, RegionKind::Ours),
+            (&shown.theirs, &sides.theirs, RegionKind::Theirs),
+        ];
+        let mut texts = both.iter().filter(|(_, text, _)| text.is_some());
+        if !painted(&result) || !texts.all(|(side, ..)| painted(&side.state)) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            return;
+        }
+        let text = result.read(cx).value();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let block = shown.blocks.get(shown.current);
+        let mut targets = Vec::new();
+        targets.extend(block.map(|block| (result.clone(), block.start as u32)));
+        let mut marked = Vec::new();
+        for (side, text, kind) in both {
+            let Some(text) = text.as_ref().filter(|_| block.is_some()) else {
+                marked.push(Vec::new());
+                continue;
+            };
+            let text: Vec<&str> = text.split('\n').collect();
+            let found = side_lines(&lines, &shown.blocks, shown.current, kind, &text);
+            targets.push((side.state.clone(), found.start as u32));
+            let color = region_color(kind, cx);
+            let marks = found.map(|line| LineMark::new(line as u32).background(color));
+            marked.push(marks.collect());
+        }
+        for (side, marks) in [&shown.ours, &shown.theirs].into_iter().zip(marked) {
+            side.set_marks(Layer::Conflicts, marks, cx);
+        }
+        shown.reveal = false;
+        let editor = self.editor.clone();
+        cx.defer(move |cx| {
+            editor.update(cx, |editor, cx| {
+                for (state, line) in targets {
+                    editor.show_line(&state, line, cx);
+                }
+            });
+        });
+    }
+}
+
+/// Sélectionne des lignes (à partir de 1, fin exclue), ce qui les montre.
+fn select_lines(state: &mut EditorState, lines: Range<usize>, cx: &mut Context<EditorState>) {
+    let text = state.text();
+    let offset = |line: usize| match line.saturating_sub(1) {
+        row if row < text.lines_len() => text.line_start_offset(row),
+        _ => text.len(),
+    };
+    let range = offset(lines.start)..offset(lines.end);
+    state.set_selected_range(range, cx);
+}
+
+/// Lignes d'un côté (à partir de 1, fin exclue) qui répondent au conflit `index` de `text`. Les
+/// conflits déjà réglés à la main ont pu décaler les lignes : on cherche le même texte au plus près
+/// de l'endroit attendu.
+fn side_lines(
+    text: &[&str],
+    blocks: &[ConflictBlock],
+    index: usize,
+    kind: RegionKind,
+    side: &[&str],
+) -> Range<usize> {
+    let region = |block: &ConflictBlock| {
+        let mut regions = block.regions().into_iter();
+        let found = regions.find(|region| region.kind == kind);
+        found.map_or(0..0, |region| region.lines)
+    };
+    let block = &blocks[index];
+    let extra: usize = blocks[..index]
+        .iter()
+        .map(|block| block.end + 1 - block.start - region(block).len())
+        .sum();
+    let expected = block.start.saturating_sub(extra).max(1);
+    let own = region(block);
+    let line = |number: usize| text.get(number - 1).copied().unwrap_or_default();
+    // Un côté vide se place après la ligne qui précède le conflit.
+    let (wanted, before): (Vec<&str>, usize) = match own.is_empty() {
+        true if block.start > 1 => (vec![line(block.start - 1)], 1),
+        true => return expected..expected,
+        false => (own.clone().map(line).collect(), 0),
+    };
+    let starts = 0..(side.len() + 1).saturating_sub(wanted.len());
+    let start = starts
+        .filter(|start| side[*start..].starts_with(&wanted))
+        .min_by_key(|start| (start + 1 + before).abs_diff(expected))
+        .map_or(expected, |start| start + 1 + before);
+    start..start + own.len()
+}
+
+impl Focusable for ConflictsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}

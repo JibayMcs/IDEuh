@@ -1140,7 +1140,7 @@ fn run_all_in(
         start_sccache(env, &|| cancel.requested());
         if cancel.requested() {
             cancel.finished();
-            return Err(Error::msg("annulé"));
+            return Err(Error::Cancelled);
         }
         let acquired = cancel.wait(|cancelled| {
             pool.acquire(&gate.request(), cancelled, |wait| {
@@ -1155,7 +1155,7 @@ fn run_all_in(
             Ok(Some(lease)) => lease,
             Ok(None) => {
                 cancel.finished();
-                return Err(Error::msg("annulé"));
+                return Err(Error::Cancelled);
             }
             // Problème d'infrastructure : la gate échoue, les autres résultats sont gardés.
             Err(e) => {
@@ -1276,7 +1276,7 @@ fn run_all_in(
             }),
         );
         match result.cause {
-            GateCause::Cancelled => return Err(Error::msg("annulé")),
+            GateCause::Cancelled => return Err(Error::Cancelled),
             // Annulation dont le nettoyage a échoué : à dire, pas à taire.
             GateCause::CleanupFailed if cancel.was_cancelled() => {
                 return Err(Error::msg(format!(
@@ -1291,7 +1291,7 @@ fn run_all_in(
     // Annulée après la dernière gate : l'annulation n'est pas perdue non plus.
     if cancel.requested() {
         cancel.finished();
-        return Err(Error::msg("annulé"));
+        return Err(Error::Cancelled);
     }
     Ok(results)
 }

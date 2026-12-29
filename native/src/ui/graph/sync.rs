@@ -450,7 +450,9 @@ impl GraphView {
         let finding = executor::spawn_blocking(move || repos::ids(Path::new(&root)));
         cx.spawn(async move |this, cx| {
             let ids = finding.await.unwrap_or_default();
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
+                this.repos.clone_from(&ids);
+                cx.notify();
                 if !ids.iter().any(String::is_empty) {
                     this.repo = ids.into_iter().next().unwrap_or_default();
                 }

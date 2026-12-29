@@ -44,8 +44,60 @@
     "usage_unavailable": "{name} quota unavailable: {error}",
     "handoff_no_session": "Open a conversation to hand it off"
   },
+  "git": {
+    "blameSaved": "Saved text: the changes being made in the editor are not included.",
+    "conflicts": {
+      "close": {
+        "title": "Resolution in progress",
+        "message": "Some conflicts are being resolved and are not marked as resolved yet. Your changes stay in the editor, but the merge is not finished.",
+        "ok": "Close anyway"
+      },
+      "deletedSide": "File deleted in this version",
+      "edit": "Edit",
+      "files_one": "{count} conflicted file",
+      "files_other": "{count} conflicted files",
+      "next": "Next conflict",
+      "none": "No conflicted file.",
+      "notOpen": "This file is not open in the editor.",
+      "position": "Conflict {index} of {count}",
+      "previous": "Previous conflict"
+    },
+    "diff": {
+      "disk": "Disk",
+      "from": "Original version",
+      "inCommit": "In the next commit",
+      "nextBlock": "Next block (F7)",
+      "previousBlock": "Previous block (Shift+F7)",
+      "split": "Side by side",
+      "to": "Modified version",
+      "unified": "Inline",
+      "versus": "to",
+      "wholeFile": "Whole file"
+    },
+    "rebase": {
+      "older": "Include the previous commit",
+      "open": "Interactive rebase",
+      "confirm": {
+        "title": "Start the rebase?",
+        "removed": "These commits will be deleted or squashed into the previous commit:",
+        "pushed": "These commits are already pushed: the rebase rewrites them, and publishing them will need a forced push.",
+        "ok": "Start the rebase"
+      }
+    },
+    "renamedFrom": "Renamed from {path}",
+    "stashMoved": "The stash list changed in the meantime: nothing was done.",
+    "unsaved": {
+      "title": "Unsaved files",
+      "text": "These files have unsaved changes in the editor, which Git cannot see. Their text will not follow the changes made on disk:",
+      "ok": "Continue anyway",
+      "abort": "These conflicted files have unsaved changes in the editor; they will no longer match the restored file:"
+    }
+  },
   "graph": {
-    "notReady": "The project is not ready: the action was not started."
+    "notReady": "The project is not ready: the action was not started.",
+    "unappliedClosed": "The graph is over: these changes can no longer be applied.",
+    "unappliedPaused": "The graph is paused: your changes are not applied yet.",
+    "readOnlyExample": "~/projects/other-project"
   },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
@@ -115,9 +167,26 @@
   "editor": {
     "noFile": "No file open",
     "modified": "modified",
+    "reloadFailed": "Could not reload: {reason}",
+    "largeFile": "large file: no highlighting or folding",
     "position": "line {line}, column {column}",
     "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
-    "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
+    "goToLine": "Go to line",
+    "goToLinePlaceholder": "line or line:column",
+    "find": "Find in file",
+    "replace": "Replace in file",
+    "unsavedFiles": "Close without saving these files? Their changes will be lost."
+  },
+  "debug": {
+    "show": "Show debugger",
+    "start": "Debug or continue",
+    "restart": "Restart debugging",
+    "toggleBreakpoint": "Toggle breakpoint",
+    "conditionIgnored": "{file}:{line}: condition not supported by this debugger, it always stops",
+    "copyConsole": "Copy console",
+    "idleHint": "Pick a configuration, then \"Debug\" (F5).",
+    "noBreakpoints": "Click in the editor margin, next to the line numbers, or press F9.",
+    "notReady": "The project is not ready yet: try again in a moment."
   },
   "terminal": {
     "newer": "Newer match (Shift+Enter)",
@@ -164,5 +233,19 @@
     "gatesFailed": "Failed checks: {gates}",
     "processing": "The integration queue is running: merging will be possible once it is done.",
     "readOnly": "Project opened read-only (driven by another instance): merge from that one."
+  },
+  "symbols": {
+    "outlinePlaceholder": "Go to a symbol in this file…",
+    "parsing": "Analyzing the file…"
+  },
+  "refactor": {
+    "stale": "Files changed since the preview: nothing was modified.",
+    "busy": "A refactoring is already running.",
+    "changed": "“{{path}}” changed during the operation: it was cancelled."
+  },
+  "lsp": {
+    "format": "Format document",
+    "noFormatter": "No language server is ready to format this file.",
+    "stale": "The text changed in the meantime: nothing was modified."
   }
 }

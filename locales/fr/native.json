@@ -44,8 +44,60 @@
     "usage_unavailable": "Quota {name} indisponible : {error}",
     "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
+  "git": {
+    "blameSaved": "Texte enregistré : les modifications en cours dans l'éditeur n'y sont pas.",
+    "conflicts": {
+      "close": {
+        "title": "Résolution en cours",
+        "message": "Des conflits sont en cours de résolution et pas encore marqués résolus. Les modifications restent dans l'éditeur, mais la fusion n'est pas terminée.",
+        "ok": "Fermer quand même"
+      },
+      "deletedSide": "Fichier supprimé dans cette version",
+      "edit": "Éditer",
+      "files_one": "{count} fichier en conflit",
+      "files_other": "{count} fichiers en conflit",
+      "next": "Conflit suivant",
+      "none": "Aucun fichier en conflit.",
+      "notOpen": "Ce fichier n'est pas ouvert dans l'éditeur.",
+      "position": "Conflit {index} sur {count}",
+      "previous": "Conflit précédent"
+    },
+    "diff": {
+      "disk": "Disque",
+      "from": "Version de départ",
+      "inCommit": "Dans le prochain commit",
+      "nextBlock": "Bloc suivant (F7)",
+      "previousBlock": "Bloc précédent (Maj+F7)",
+      "split": "Deux colonnes",
+      "to": "Version d'arrivée",
+      "unified": "En ligne",
+      "versus": "vers",
+      "wholeFile": "Fichier entier"
+    },
+    "rebase": {
+      "older": "Inclure le commit précédent",
+      "open": "Rebase interactif",
+      "confirm": {
+        "title": "Lancer le rebase ?",
+        "removed": "Ces commits seront supprimés ou fondus dans le commit précédent :",
+        "pushed": "Ces commits sont déjà poussés : le rebase les réécrit, et leur publication demandera un push forcé.",
+        "ok": "Lancer le rebase"
+      }
+    },
+    "renamedFrom": "Renommé depuis {path}",
+    "stashMoved": "La liste des stashs a changé entre-temps : rien n'a été fait.",
+    "unsaved": {
+      "title": "Fichiers non enregistrés",
+      "text": "Ces fichiers ont des modifications non enregistrées dans l'éditeur, que Git ne voit pas. Leur texte ne suivra pas les changements faits sur le disque :",
+      "ok": "Continuer quand même",
+      "abort": "Ces fichiers en conflit ont des modifications non enregistrées dans l'éditeur ; elles ne correspondront plus au fichier rétabli :"
+    }
+  },
   "graph": {
-    "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée."
+    "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée.",
+    "unappliedClosed": "Le graphe est terminé : ces modifications ne peuvent plus être appliquées.",
+    "unappliedPaused": "Le graphe est en pause : vos modifications ne sont pas encore appliquées.",
+    "readOnlyExample": "~/projets/autre-projet"
   },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
@@ -115,9 +167,26 @@
   "editor": {
     "noFile": "Aucun fichier ouvert",
     "modified": "modifié",
+    "reloadFailed": "Rechargement impossible : {reason}",
+    "largeFile": "gros fichier : sans coloration ni plis",
     "position": "ligne {line}, colonne {column}",
     "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
-    "unsavedClose": "Modifications non enregistrées : Ctrl+S, ou Ctrl+W à nouveau pour les abandonner"
+    "goToLine": "Aller à la ligne",
+    "goToLinePlaceholder": "ligne ou ligne:colonne",
+    "find": "Rechercher dans le fichier",
+    "replace": "Remplacer dans le fichier",
+    "unsavedFiles": "Fermer sans enregistrer ces fichiers ? Leurs modifications seront perdues."
+  },
+  "debug": {
+    "show": "Afficher le débogage",
+    "start": "Déboguer ou continuer",
+    "restart": "Relancer le débogage",
+    "toggleBreakpoint": "Poser ou retirer un point d'arrêt",
+    "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
+    "copyConsole": "Copier la console",
+    "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
+    "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9.",
+    "notReady": "Le projet n'est pas encore prêt : réessayez dans un instant."
   },
   "terminal": {
     "newer": "Occurrence plus récente (Maj+Entrée)",
@@ -164,5 +233,19 @@
     "gatesFailed": "Vérifications en échec : {gates}",
     "processing": "La file d'intégration est en cours : la fusion sera possible quand elle aura fini.",
     "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci."
+  },
+  "symbols": {
+    "outlinePlaceholder": "Aller à un symbole du fichier…",
+    "parsing": "Analyse du fichier…"
+  },
+  "refactor": {
+    "stale": "Des fichiers ont changé depuis l’aperçu : rien n’a été modifié.",
+    "busy": "Une refactorisation est déjà en cours.",
+    "changed": "« {{path}} » a changé pendant l'opération : elle est abandonnée."
+  },
+  "lsp": {
+    "format": "Formater le document",
+    "noFormatter": "Aucun serveur de langage prêt ne sait formater ce fichier.",
+    "stale": "Le texte a changé entre-temps : rien n'a été modifié."
   }
 }

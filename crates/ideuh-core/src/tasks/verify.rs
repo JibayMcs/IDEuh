@@ -374,7 +374,7 @@ pub fn verify_with(
             ),
             None => {
                 cancel.finished();
-                Err(Error::msg("annulé"))
+                Err(Error::Cancelled)
             }
         }
     };
@@ -593,7 +593,7 @@ pub(crate) fn also_failing_on_base(
             || cancel.requested(),
         ) {
             Some(_slot) => super::baseline::reference(root, Path::new(&task.cwd), &base_sha, &wanted, cfg, &cancel),
-            None => Err(Error::msg("annulé")),
+            None => Err(Error::Cancelled),
         };
         drop(reg);
         Ok(failing_on_base(&failed, &base?))

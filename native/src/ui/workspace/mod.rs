@@ -7,16 +7,19 @@
 mod panels;
 
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div,
 };
 use gpui_component::dock::DockArea;
 use gpui_component::{ActiveTheme, Icon};
 use ideuh_core::lease::Holder;
 
 use super::conversations::ConversationsView;
+use super::debug::{DebugView, StatusChanged};
 use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
+use super::refactor::RefactorView;
 use super::tasks::TasksView;
 use super::terminal::TerminalsPanel;
 use crate::app::Workspace;
@@ -30,6 +33,9 @@ pub struct WorkspaceView {
     tasks: Entity<TasksView>,
     terminals: Entity<TerminalsPanel>,
     conversations: Entity<ConversationsView>,
+    debug: Entity<DebugView>,
+    /// Aperçu des refactorisations, par-dessus le dock.
+    refactor: Entity<RefactorView>,
 }
 
 impl WorkspaceView {
@@ -41,9 +47,17 @@ impl WorkspaceView {
             center,
             tasks,
             conversations,
+            debug,
             terminals,
         } = panels::dock(&workspace, window, cx);
+        // Les commandes de débogage écoutées par la fenêtre dépendent de l'état de la session.
+        cx.subscribe(&debug, |_, _, _: &StatusChanged, cx| cx.notify())
+            .detach();
+        let refactor =
+            cx.new(|cx| RefactorView::new(workspace.clone(), editor.clone(), window, cx));
+        cx.observe(&refactor, |_, _, cx| cx.notify()).detach();
         Self {
+            refactor,
             workspace,
             dock,
             editor,
@@ -51,7 +65,12 @@ impl WorkspaceView {
             tasks,
             terminals,
             conversations,
+            debug,
         }
+    }
+
+    pub fn refactor(&self) -> &Entity<RefactorView> {
+        &self.refactor
     }
 
     pub fn dock(&self) -> &Entity<DockArea> {
@@ -77,6 +96,15 @@ impl WorkspaceView {
 
     pub fn conversations(&self) -> &Entity<ConversationsView> {
         &self.conversations
+    }
+
+    pub fn debug(&self) -> &Entity<DebugView> {
+        &self.debug
+    }
+
+    /// Affiche le volet Terminal, à la place de ceux qui partagent le bas du dock.
+    pub fn show_terminals(&self, window: &mut Window, cx: &mut App) {
+        panels::show_bottom(&self.dock, self.terminals.entity_id(), window, cx);
     }
 }
 
@@ -109,6 +137,7 @@ impl Render for WorkspaceView {
         let workspace = self.workspace.read(cx);
         let theme = cx.theme();
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -125,6 +154,7 @@ impl Render for WorkspaceView {
                     .child(text)
             }))
             .child(div().flex_1().min_h_0().child(self.dock.clone()))
+            .child(self.refactor.clone())
     }
 }
 

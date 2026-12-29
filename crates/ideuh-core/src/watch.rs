@@ -279,6 +279,34 @@ mod tests {
         crate::test_util::remove_dir(dir);
     }
 
+    /// Un enregistrement remplace le fichier par un autre (renommage) : il est vu à chaque fois.
+    #[test]
+    fn an_atomic_write_is_seen() {
+        let dir = std::env::temp_dir().join(format!("ideuh-watch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _w = watch_tree(
+            &dir,
+            Duration::from_millis(100),
+            |_| false,
+            move |p| {
+                let _ = tx.send(p);
+            },
+        )
+        .unwrap();
+        while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
+        for text in ["y", "z"] {
+            crate::fs::write_text_atomic(&file, text).unwrap();
+            let paths = rx.recv_timeout(Duration::from_secs(3)).expect("écriture non détectée");
+            assert!(paths.contains(&file), "{paths:?}");
+            while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
+        }
+        crate::test_util::remove_dir(dir);
+    }
+
     #[test]
     fn tree_skips_dirs_and_follows_new_ones() {
         let dir = std::env::temp_dir().join(format!("ideuh-tree-{}", uuid::Uuid::new_v4()));

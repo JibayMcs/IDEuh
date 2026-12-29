@@ -1,8 +1,8 @@
-//! Volets du dock d'un projet : l'explorateur, les tâches, l'éditeur, les conversations et les terminaux.
+//! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux, les problèmes et le débogage.
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Window, div, px,
+    App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::dock::{
@@ -10,10 +10,14 @@ use gpui_component::dock::{
 };
 
 use super::super::conversations::ConversationsView;
+use super::super::debug::{DebugView, ShowPanel};
 use super::super::explorer::ExplorerView;
+use super::super::git::changes::ChangesView;
+use super::super::git::history::HistoryView;
 use super::super::graph::tabs::CenterTabs;
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
+use super::super::problems::ProblemsView;
 use super::super::tasks::TasksView;
 use super::super::terminal::{Reveal, TerminalsPanel};
 use crate::app::commands::OpenFile;
@@ -98,33 +102,36 @@ fn open_requested(
     window
         .subscribe(workspace, cx, move |_, file: &OpenFile, window, cx| {
             let _ = editor.update(cx, |editor, cx| {
-                editor.request_open(file.path.clone(), window, cx);
-                // Pas si le fichier courant, non enregistré, attend une confirmation.
-                if let Some((line, column)) = file.position
-                    && editor.path() == Some(file.path.as_path())
-                {
-                    editor.go_to(line, column, window, cx);
-                }
+                let target = file.position.map(Into::into);
+                editor.open_at(file.path.clone(), target, window, cx);
             });
         })
         .detach();
 }
 
-/// Déplie le volet du bas quand un terminal demande à être vu.
-fn reveal_requested(
+/// Déplie le bas du dock et y affiche un volet.
+pub fn show_bottom(area: &Entity<DockArea>, panel: EntityId, window: &mut Window, cx: &mut App) {
+    area.update(cx, |area, cx| {
+        if !area.is_dock_open(DockPlacement::Bottom) {
+            area.toggle_dock(DockPlacement::Bottom, window, cx);
+        }
+        area.select_panel(panel.into(), window, cx);
+    });
+}
+
+/// Affiche un volet du bas quand il demande à être vu, par l'événement `E`.
+fn reveal_requested<P: Panel + EventEmitter<E>, E: 'static>(
     area: &Entity<DockArea>,
-    terminals: &Entity<TerminalsPanel>,
+    panel: &Entity<P>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let area = area.downgrade();
     window
-        .subscribe(terminals, cx, move |_, _: &Reveal, window, cx| {
-            let _ = area.update(cx, |area, cx| {
-                if !area.is_dock_open(DockPlacement::Bottom) {
-                    area.toggle_dock(DockPlacement::Bottom, window, cx);
-                }
-            });
+        .subscribe(panel, cx, move |panel, _: &E, window, cx| {
+            if let Some(area) = area.upgrade() {
+                show_bottom(&area, panel.entity_id(), window, cx);
+            }
         })
         .detach();
 }
@@ -136,6 +143,7 @@ pub struct Views {
     pub center: Entity<CenterTabs>,
     pub tasks: Entity<TasksView>,
     pub conversations: Entity<ConversationsView>,
+    pub debug: Entity<DebugView>,
     pub terminals: Entity<TerminalsPanel>,
 }
 
@@ -143,12 +151,19 @@ pub struct Views {
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
-    let editor = cx.new(|cx| EditorView::embedded(window, cx));
+    let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
+    let changes = cx.new(|cx| ChangesView::new(workspace.clone(), editor.clone(), window, cx));
     let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
-    reveal_requested(&area, &terminals, window, cx);
+    let history = {
+        let git = changes.read(cx).git().clone();
+        cx.new(|cx| HistoryView::new(git, editor.clone(), window, cx))
+    };
+    let debug = cx.new(|cx| DebugView::new(workspace.clone(), editor.clone(), window, cx));
+    reveal_requested::<_, Reveal>(&area, &terminals, window, cx);
+    reveal_requested::<_, ShowPanel>(&area, &debug, window, cx);
     let tabs = cx.new(|cx| CenterTabs::new(workspace.clone(), editor.clone(), window, cx));
     let tasks = {
         let (tabs, terminals) = (tabs.clone(), terminals.clone());
@@ -165,9 +180,15 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let center = DockLayout::tabs().panel_view(panel_handle(center), cx);
     let files = DockLayout::tabs()
         .panel_view(panel_handle(explorer), cx)
+        .panel_view(panel_handle(changes), cx)
+        .panel_view(panel_handle(history), cx)
         .panel_view(panel_handle(tasks.clone()), cx);
     let right = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
-    let bottom = DockLayout::tabs().panel_view(panel_handle(terminals.clone()), cx);
+    let problems = cx.new(|cx| ProblemsView::new(workspace.clone(), editor.clone(), cx));
+    let bottom = DockLayout::tabs()
+        .panel_view(panel_handle(terminals.clone()), cx)
+        .panel_view(panel_handle(problems), cx)
+        .panel_view(panel_handle(debug.clone()), cx);
     let docks = [
         (DockPlacement::Left, files, 260.),
         (DockPlacement::Right, right, 360.),
@@ -186,6 +207,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         center: tabs,
         tasks,
         conversations,
+        debug,
         terminals,
     }
 }

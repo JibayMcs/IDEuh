@@ -90,6 +90,8 @@ impl EventEmitter<CommandFailed> for AppState {}
 impl AppState {
     /// Crée l'état et commence à lire les demandes du cœur, y compris celles déjà en attente.
     pub fn start(core: Core, requests: Requests, cx: &mut App) -> Entity<Self> {
+        #[cfg(test)]
+        super::test_slot::hold(&core, cx);
         let state = cx.new(|cx: &mut Context<Self>| {
             let reading = cx.spawn(async move |this, cx| {
                 while let Ok(request) = requests.recv().await {
@@ -139,6 +141,10 @@ impl AppState {
     /// Projet (ou accueil) d'un onglet ; `None` tant que l'onglet n'a pas été activé.
     pub fn workspace(&self, id: &WorkspaceId) -> Option<&Entity<Workspace>> {
         self.workspaces.get(id)
+    }
+
+    pub fn workspaces(&self) -> impl Iterator<Item = &Entity<Workspace>> {
+        self.workspaces.values()
     }
 
     pub fn active(&self) -> Option<&Entity<Workspace>> {
@@ -383,6 +389,8 @@ pub struct Workspace {
     status: Status,
     lease: Option<Holder>,
     lease_warning: Option<SharedString>,
+    /// Fichiers de l'éditeur non enregistrés : la fermeture les protège.
+    unsaved: Vec<PathBuf>,
 }
 
 impl EventEmitter<CoreEvent> for Workspace {}
@@ -396,6 +404,7 @@ impl Workspace {
             status: Status::Empty,
             lease: None,
             lease_warning: None,
+            unsaved: Vec::new(),
         }
     }
 
@@ -426,6 +435,15 @@ impl Workspace {
     /// Raison pour laquelle le bail n'a pas pu être pris.
     pub fn lease_warning(&self) -> Option<&SharedString> {
         self.lease_warning.as_ref()
+    }
+
+    /// Fichiers de l'éditeur non enregistrés.
+    pub fn unsaved(&self) -> &[PathBuf] {
+        &self.unsaved
+    }
+
+    pub fn set_unsaved(&mut self, files: Vec<PathBuf>) {
+        self.unsaved = files;
     }
 
     /// Ouvre un projet dans cet onglet, par le cœur.

@@ -12,14 +12,16 @@ use gpui_component::dock::DockPlacement;
 use ideuh_core::core::WorkspaceId;
 
 use super::super::commands::{
-    CloseTab, NewConversation, NewTerminal, QuickOpen, SearchFiles, SearchSymbols, ShowPalette,
-    ToggleClaude, ToggleFiles, ToggleTerminal, keymap,
+    CloseTab, FileSymbols, NewConversation, NewTerminal, QuickOpen, RenameSymbol, SearchFiles,
+    SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles, ToggleTerminal, UndoRefactor, keymap,
 };
 use super::super::search::{SearchEvent, SearchView};
+use super::super::symbols::IndexIndicator;
 use super::super::workspace::WorkspaceView;
 use super::{Entry, Mode, Picker, PickerEvent};
 use crate::app::commands::{COMMANDS, OpenFile};
 use crate::app::{AppState, Status, Workspace};
+use crate::editor::EditorView;
 
 /// Commandes et fichiers récents gardés, le temps de l'exécution.
 const REMEMBERED: usize = 20;
@@ -141,16 +143,36 @@ impl Tools {
         self.open(mode, window, cx);
     }
 
+    /// Plan du fichier ouvert dans l'éditeur.
+    pub fn file_symbols(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = editor.read(cx);
+        let Some(path) = editor.path().map(PathBuf::from) else {
+            return;
+        };
+        // Le texte n'est pas encore lu : rien à lister.
+        let Some(state) = editor.active_state() else {
+            return;
+        };
+        let text = state.read(cx).value().to_string();
+        self.open(Mode::Outline { path, text }, window, cx);
+    }
+
     pub fn search_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.project(cx) else {
             return;
         };
+        let index = IndexIndicator::new(&workspace, cx);
         let workspace = workspace.read(cx);
         let Some(root) = workspace.root().map(PathBuf::from) else {
             return;
         };
         let core = workspace.core().clone();
-        self.open(Mode::Symbols { core, root }, window, cx);
+        self.open(Mode::Symbols { core, root, index }, window, cx);
     }
 
     fn open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,15 +225,21 @@ impl Tools {
         }
     }
 
-    /// Affiche la recherche du projet actif et y place le curseur.
-    pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Affiche la recherche du projet actif et y place le curseur. La sélection de l'éditeur,
+    /// sur une ligne, devient la recherche.
+    pub fn show_search(
+        &mut self,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close(window, cx);
         let Some(workspace) = self.project(cx) else {
             return;
         };
         let id = workspace.read(cx).id().clone();
         let search = self.searches.entry(id.clone()).or_insert_with(|| {
-            let view = cx.new(|cx| SearchView::new(workspace, window, cx));
+            let view = cx.new(|cx| SearchView::new(workspace, editor.clone(), window, cx));
             let events = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
                 let SearchEvent::Close = event;
                 if let Some(search) = this.searches.get_mut(&id)
@@ -229,9 +257,16 @@ impl Tools {
             }
         });
         search.shown = true;
-        search
-            .view
-            .update(cx, |view, cx| view.focus_query(window, cx));
+        let state = editor.read(cx).active_state();
+        let selection = state.map_or_else(String::new, |state| {
+            state.read(cx).selected_value().to_string()
+        });
+        search.view.update(cx, |view, cx| {
+            if !selection.is_empty() && !selection.contains('\n') {
+                view.set_query(selection, window, cx);
+            }
+            view.focus_query(window, cx);
+        });
         cx.notify();
     }
 }
@@ -281,8 +316,11 @@ pub fn listen<E: InteractiveElement>(
     );
     let (editor, conversations) = (project.clone(), project.clone());
     let (toggled, terminals) = (project.clone(), project.clone());
+    let (outline, searched) = (project.clone(), project.clone());
+    let (renaming, undoing) = (project.clone(), project.clone());
+    let outlined = tools.clone();
     element
-        // Ctrl+W ferme d'abord le graphe affiché, puis le fichier ouvert, comme la version Tauri ; sans fichier, la
+        // Ctrl+W ferme d'abord le graphe affiché, puis le fichier affiché, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.
         .on_action(move |_: &CloseTab, window, cx| {
             let project = editor.read(cx);
@@ -307,7 +345,20 @@ pub fn listen<E: InteractiveElement>(
             symbols.update(cx, |tools, cx| tools.search_symbols(window, cx));
         })
         .on_action(move |_: &SearchFiles, window, cx| {
-            search.update(cx, |tools, cx| tools.show_search(window, cx));
+            let editor = searched.read(cx).editor().clone();
+            search.update(cx, |tools, cx| tools.show_search(&editor, window, cx));
+        })
+        .on_action(move |_: &FileSymbols, window, cx| {
+            let editor = outline.read(cx).editor().clone();
+            outlined.update(cx, |tools, cx| tools.file_symbols(&editor, window, cx));
+        })
+        .on_action(move |_: &RenameSymbol, window, cx| {
+            let refactor = renaming.read(cx).refactor().clone();
+            refactor.update(cx, |view, cx| view.rename_symbol(window, cx));
+        })
+        .on_action(move |_: &UndoRefactor, window, cx| {
+            let refactor = undoing.read(cx).refactor().clone();
+            refactor.update(cx, |view, cx| view.undo(window, cx));
         })
         .on_action(move |_: &ToggleFiles, window, cx| left(window, cx))
         .on_action(move |_: &ToggleClaude, window, cx| right(window, cx))
@@ -317,6 +368,9 @@ pub fn listen<E: InteractiveElement>(
             let project = toggled.read(cx);
             if project.dock().read(cx).is_dock_open(DockPlacement::Bottom) {
                 let terminals = project.terminals().clone();
+                toggled
+                    .clone()
+                    .update(cx, |project, cx| project.show_terminals(window, cx));
                 terminals.update(cx, |terminals, cx| terminals.focus_active(window, cx));
             }
         })

@@ -222,6 +222,9 @@ pub struct Board {
     unapplied: bool,
     /// Compte les modifications des nœuds : dit s'il y en a eu pendant un enregistrement.
     revision: u64,
+    /// Change avec les nœuds ou les réglages, d'où que vienne le changement : ce qui en découle
+    /// n'est refait qu'alors.
+    version: u64,
     /// Cartes à dessiner, refaites quand la disposition ou la sélection change.
     cards: Vec<CardBox>,
     errors: Vec<String>,
@@ -250,6 +253,7 @@ impl Board {
             server: planned.graph.nodes.clone(),
             unapplied: false,
             revision: 0,
+            version: 0,
             cards: Vec::new(),
             errors: planned.errors,
             warnings: planned.warnings,
@@ -316,6 +320,10 @@ impl Board {
         self.revision
     }
 
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Tout ce qui était en attente est enregistré.
     pub fn applied(&mut self) {
         if std::mem::take(&mut self.unapplied) {
@@ -335,6 +343,7 @@ impl Board {
 
     /// À appeler après tout changement des nœuds.
     fn refresh(&mut self) {
+        self.version += 1;
         self.index = self
             .graph
             .nodes
@@ -515,15 +524,22 @@ impl Board {
         graph_tab_state(Some(self.graph.status), &states)
     }
 
+    /// Ce nœud est connu du cœur : un nœud ajouté ici et pas encore enregistré ne l'est pas.
+    pub fn known(&self, id: &str) -> bool {
+        self.server.iter().any(|n| n.id == id)
+    }
+
+    /// Avancement d'après les nœuds du cœur : ceux ajoutés ou supprimés ici sans être enregistrés
+    /// n'y changent rien.
     pub fn progress(&self) -> Progress {
         let count = |check: fn(NodeState) -> bool| {
-            let nodes = self.graph.nodes.iter();
+            let nodes = self.server.iter();
             nodes.filter(|n| check(n.state)).count()
         };
         Progress {
             // La règle du cœur, comme dans la liste des graphes.
             merged: count(NodeState::counts_as_merged),
-            total: self.graph.nodes.len(),
+            total: self.server.len(),
             active: count(NodeState::is_active),
             blocked: count(|s| matches!(s, NodeState::Blocked | NodeState::Failed)),
         }
@@ -992,6 +1008,34 @@ impl Board {
         }
     }
 
+    /// Change le contenu d'un nœud (formulaire). Rien à faire si la valeur est déjà là.
+    pub fn update_node(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut EditNode),
+    ) -> Result<Option<Change>, Refusal> {
+        if !self.editing {
+            return Ok(None);
+        }
+        let Some(before) = self.node(id).map(EditNode::of) else {
+            return Ok(None);
+        };
+        self.editable(&[id.to_string()])?;
+        let mut after = before.clone();
+        change(&mut after);
+        if after == before {
+            return Ok(None);
+        }
+        Ok(Some(self.edit(|mut nodes| {
+            for node in nodes.iter_mut().filter(|n| n.task.id == id) {
+                // La place vient de la disposition, pas du formulaire.
+                (after.x, after.y) = (node.x, node.y);
+                node.clone_from(&after);
+            }
+            nodes
+        })))
+    }
+
     /// Fait dépendre `to` de `from`.
     fn link(&mut self, from: &str, to: &str) -> Result<Change, Refusal> {
         self.editable(&[to.to_string()])?;
@@ -1036,7 +1080,9 @@ impl Board {
     ) -> bool {
         let before = self.graph.config.clone();
         change(&mut self.graph.config);
-        before != self.graph.config
+        let changed = before != self.graph.config;
+        self.version += u64::from(changed);
+        changed
     }
 
     /// Change le titre et l'objectif ; vrai s'ils ont changé. Un titre vide est ignoré.

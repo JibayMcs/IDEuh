@@ -928,15 +928,16 @@ pub async fn graph_create(core: &Core, root: &str, title: String, objective: Str
 /// inactif, sans quoi la lecture suivante le remettrait en pause (graphe orphelin).
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_set_status(root: &Path, id: i64, status: GraphStatus) -> Result<()> {
+    // Avant le statut : une lecture concurrente entre les deux verrait un graphe orphelin.
+    if status == GraphStatus::Running {
+        crate::scheduler::test_idle_runner(root, id);
+    }
     open_db(root)?
         .execute(
             "UPDATE graphs SET status = ?1 WHERE id = ?2",
             params![status.as_str(), id],
         )
         .map_err(sql)?;
-    if status == GraphStatus::Running {
-        crate::scheduler::test_idle_runner(root, id);
-    }
     Ok(())
 }
 

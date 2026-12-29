@@ -37,6 +37,11 @@ use crate::theme::{self, Palette};
 
 pub use icons::load as load_icon;
 
+/// Icône d'un fichier d'après son nom, à donner à `img`.
+pub fn file_icon(name: &str, dark: bool) -> &'static str {
+    icons::asset_path(name, false, false, dark)
+}
+
 const KEY_CONTEXT: &str = "IdeuhExplorer";
 /// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
 const ROW_HEIGHT: f32 = 24.;
@@ -376,7 +381,7 @@ impl ExplorerView {
         let open = editor
             .path()
             .is_some_and(|open| open == Path::new(&entry.path));
-        let dirty = open && editor.is_modified();
+        let dirty = !is_dir && editor.is_dirty(Path::new(&entry.path));
         let cursor = tree.cursor() == Some(entry.path.as_str());
         let renaming =
             matches!(tree.edit(), Some(tree::Edit::Rename { path }) if *path == entry.path);

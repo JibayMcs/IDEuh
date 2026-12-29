@@ -188,8 +188,15 @@ pub async fn git_conflict_sides(root: String, path: String, core: State<'_, Core
 }
 
 #[tauri::command]
-pub async fn git_take_side(root: String, path: String, side: String, core: State<'_, Core>) -> Result<()> {
-    git_cli::git_take_side(&core, &root, path, side).await
+pub async fn git_take_side(
+    root: String,
+    path: String,
+    side: String,
+    allow_delete: Option<bool>,
+    core: State<'_, Core>,
+) -> Result<()> {
+    // Sans confirmation explicite de l'interface, rien n'est supprimé.
+    git_cli::git_take_side(&core, &root, path, side, allow_delete.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -228,8 +235,8 @@ pub async fn git_generate_message(
 }
 
 #[tauri::command]
-pub fn git_generate_cancel() {
-    git_cli::git_generate_cancel()
+pub fn git_generate_cancel(root: String) {
+    git_cli::git_generate_cancel(&root)
 }
 
 #[tauri::command]

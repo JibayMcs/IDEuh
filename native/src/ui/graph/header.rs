@@ -16,6 +16,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt, h_flex, v_flex,
 };
 use ideuh_core::assistants::AssistantId;
+use ideuh_core::graph_model::edit;
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::integration::RunStatus;
 use ideuh_core::orchestrator::{Graph, GraphConfig, GraphStatus, Landing, NodeKind};
@@ -158,7 +159,9 @@ impl GraphView {
                 .child(self.config_row(board, cx))
                 .children(self.notices(board, cx))
                 .when(board.editing(), |header| {
-                    header.child(self.edit_row(board, cx))
+                    header
+                        .child(self.read_only_row(board, cx))
+                        .child(self.edit_row(board, cx))
                 })
                 .into_any_element(),
         )
@@ -335,6 +338,7 @@ impl GraphView {
                         .disabled(invalid || read_only || acting)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.commit_names(cx);
+                            this.commit_read_only(cx);
                             this.act(Action::Run, cx);
                         })),
                 )
@@ -742,6 +746,13 @@ impl GraphView {
     /// Modifications d'un graphe en cours, à appliquer ou à abandonner.
     fn unapplied_banner(&self, board: &Board, cx: &mut Context<Self>) -> AnyElement {
         let writing = self.sync.writing();
+        let status = board.graph().status;
+        let possible = edit::can_edit(status);
+        let text = t(match status {
+            GraphStatus::Running => "orchestrator.unapplied",
+            GraphStatus::Paused | GraphStatus::Draft => "native.graph.unappliedPaused",
+            _ => "native.graph.unappliedClosed",
+        });
         h_flex()
             .gap_2()
             .text_xs()
@@ -750,16 +761,18 @@ impl GraphView {
                     .small()
                     .text_color(cx.theme().warning),
             )
-            .child(div().flex_1().min_w_0().child(t("orchestrator.unapplied")))
-            .child(
-                Button::new("appliquer")
-                    .xsmall()
-                    .primary()
-                    .icon(IconName::Check)
-                    .label(t("orchestrator.apply"))
-                    .disabled(writing || board.read_only())
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_edits(cx))),
-            )
+            .child(div().flex_1().min_w_0().child(text))
+            .when(possible, |banner| {
+                banner.child(
+                    Button::new("appliquer")
+                        .xsmall()
+                        .primary()
+                        .icon(IconName::Check)
+                        .label(t("orchestrator.apply"))
+                        .disabled(writing || board.read_only())
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_edits(cx))),
+                )
+            })
             .child(
                 Button::new("abandonner")
                     .xsmall()
@@ -770,6 +783,31 @@ impl GraphView {
                     .on_click(cx.listener(|this, _, _, cx| this.discard_edits(cx))),
             )
             .into_any_element()
+    }
+
+    /// Dossiers en lecture seule de tous les agents du graphe ; fixés une fois le graphe lancé.
+    fn read_only_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let fixed = board.read_only() || board.graph().status != GraphStatus::Draft;
+        let theme = cx.theme();
+        v_flex()
+            .gap_1()
+            .text_xs()
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(t("orchestrator.config.readOnlyPaths")),
+            )
+            .child(
+                Textarea::new(&self.read_only_dirs)
+                    .small()
+                    .h(px(44.))
+                    .disabled(fixed),
+            )
+            .children(
+                self.read_only_error
+                    .clone()
+                    .map(|error| div().text_color(theme.danger).child(error)),
+            )
     }
 
     fn edit_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -1,7 +1,7 @@
 # Licences des dépendances
 
 Liste générée à partir de `native/Cargo.lock` : `cargo metadata --locked`, champ `license` de
-chaque `Cargo.toml`, à la date du 29/12/2026. Le projet lui-même est sous MIT. Les 879 dépendances
+chaque `Cargo.toml`, à la date du 29/12/2026. Le projet lui-même est sous MIT. Les 899 dépendances
 (hors `ideuh-native` et `ideuh-core`) sont toutes issues de crates.io et déclarent une licence.
 
 ## Icônes
@@ -19,7 +19,8 @@ accompagnent toute redistribution.
 
 ## Synthèse
 
-- Aucun paquet sans licence déclarée.
+- Aucun paquet sans licence déclarée. `tree-sitter-graphql` la donne par son fichier `LICENSE` (MIT)
+  et non par le champ `license` ; il est compté avec MIT.
 - Aucun paquet n'impose seul une licence GPL, LGPL ou AGPL. Deux expressions proposent une
   option GPL ou LGPL à côté d'une option permissive : `self_cell` (Apache-2.0 OR GPL-2.0-only),
   `r-efi` (MIT OR Apache-2.0 OR LGPL-2.1-or-later). Le projet retient l'option permissive
@@ -46,9 +47,9 @@ accompagnent toute redistribution.
 | Licence déclarée                                                                                                                      | Paquets |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ------: |
 | `MIT OR Apache-2.0`                                                                                                                   |     383 |
-| `MIT`                                                                                                                                 |     205 |
+| `MIT`                                                                                                                                 |     222 |
 | `Apache-2.0 OR MIT`                                                                                                                   |      67 |
-| `Apache-2.0`                                                                                                                          |      39 |
+| `Apache-2.0`                                                                                                                          |      40 |
 | `MIT/Apache-2.0`                                                                                                                      |      39 |
 | `Unicode-3.0`                                                                                                                         |      22 |
 | `Zlib OR Apache-2.0 OR MIT`                                                                                                           |      21 |
@@ -71,6 +72,7 @@ accompagnent toute redistribution.
 | `MIT / Apache-2.0`                                                                                                                    |       2 |
 | `MIT OR Apache-2.0 OR LGPL-2.1-or-later`                                                                                              |       2 |
 | `MIT OR Zlib OR Apache-2.0`                                                                                                           |       2 |
+| `MIT or Apache-2.0`                                                                                                                   |       2 |
 | `Unlicense/MIT`                                                                                                                       |       2 |
 | `(Apache-2.0 OR MIT) AND BSD-3-Clause`                                                                                                |       1 |
 | `(MIT OR Apache-2.0) AND NCSA`                                                                                                        |       1 |
@@ -769,24 +771,44 @@ accompagnent toute redistribution.
 | tracing-core                     | 0.1.37                        | `MIT`                                                                                                                                 |
 | trash                            | 5.4.2                         | `MIT`                                                                                                                                 |
 | tree-sitter                      | 0.27.3                        | `MIT`                                                                                                                                 |
+| tree-sitter-astro-next           | 0.1.1                         | `MIT or Apache-2.0`                                                                                                                   |
+| tree-sitter-bash                 | 0.23.3                        | `MIT`                                                                                                                                 |
 | tree-sitter-c                    | 0.24.2                        | `MIT`                                                                                                                                 |
 | tree-sitter-c-sharp              | 0.23.5                        | `MIT`                                                                                                                                 |
+| tree-sitter-cmake                | 0.7.6                         | `MIT`                                                                                                                                 |
 | tree-sitter-cpp                  | 0.23.4                        | `MIT`                                                                                                                                 |
+| tree-sitter-css                  | 0.23.2                        | `MIT`                                                                                                                                 |
+| tree-sitter-diff                 | 0.1.0                         | `MIT`                                                                                                                                 |
+| tree-sitter-elixir               | 0.3.5                         | `Apache-2.0`                                                                                                                          |
+| tree-sitter-embedded-template    | 0.23.2                        | `MIT`                                                                                                                                 |
 | tree-sitter-gdscript             | 6.1.0                         | `MIT`                                                                                                                                 |
 | tree-sitter-go                   | 0.25.0                        | `MIT`                                                                                                                                 |
+| tree-sitter-graphql              | 0.1.0                         | `MIT`                                                                                                                                 |
+| tree-sitter-html                 | 0.23.2                        | `MIT`                                                                                                                                 |
 | tree-sitter-java                 | 0.23.5                        | `MIT`                                                                                                                                 |
 | tree-sitter-javascript           | 0.23.1                        | `MIT`                                                                                                                                 |
 | tree-sitter-javascript           | 0.25.0                        | `MIT`                                                                                                                                 |
+| tree-sitter-jsdoc                | 0.23.2                        | `MIT`                                                                                                                                 |
 | tree-sitter-json                 | 0.24.8                        | `MIT`                                                                                                                                 |
 | tree-sitter-kotlin-ng            | 1.1.0                         | `MIT`                                                                                                                                 |
 | tree-sitter-language             | 0.1.9                         | `MIT`                                                                                                                                 |
+| tree-sitter-lua                  | 0.4.1                         | `MIT`                                                                                                                                 |
+| tree-sitter-make                 | 1.1.1                         | `MIT`                                                                                                                                 |
 | tree-sitter-md                   | 0.5.4                         | `MIT`                                                                                                                                 |
 | tree-sitter-php                  | 0.24.2                        | `MIT`                                                                                                                                 |
+| tree-sitter-proto                | 0.2.0                         | `MIT`                                                                                                                                 |
 | tree-sitter-python               | 0.25.0                        | `MIT`                                                                                                                                 |
 | tree-sitter-ruby                 | 0.23.1                        | `MIT`                                                                                                                                 |
 | tree-sitter-rust                 | 0.24.2                        | `MIT`                                                                                                                                 |
+| tree-sitter-scala                | 0.23.4                        | `MIT`                                                                                                                                 |
+| tree-sitter-sequel               | 0.3.13                        | `MIT`                                                                                                                                 |
+| tree-sitter-svelte-next          | 0.1.1                         | `MIT or Apache-2.0`                                                                                                                   |
+| tree-sitter-swift                | 0.7.6                         | `MIT`                                                                                                                                 |
 | tree-sitter-tags                 | 0.27.3                        | `MIT`                                                                                                                                 |
+| tree-sitter-toml-ng              | 0.7.0                         | `MIT`                                                                                                                                 |
 | tree-sitter-typescript           | 0.23.2                        | `MIT`                                                                                                                                 |
+| tree-sitter-yaml                 | 0.7.2                         | `MIT`                                                                                                                                 |
+| tree-sitter-zig                  | 1.1.2                         | `MIT`                                                                                                                                 |
 | tree_magic_mini                  | 3.2.2                         | `MIT`                                                                                                                                 |
 | triomphe                         | 0.1.17                        | `MIT OR Apache-2.0`                                                                                                                   |
 | try-lock                         | 0.2.5                         | `MIT`                                                                                                                                 |
