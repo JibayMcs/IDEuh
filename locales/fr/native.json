@@ -239,6 +239,7 @@
     "parsing": "Analyse du fichier…"
   },
   "refactor": {
+    "importsNotUpdated": "Fichier déplacé sans mettre à jour les imports : {{error}}",
     "stale": "Des fichiers ont changé depuis l’aperçu : rien n’a été modifié.",
     "busy": "Une refactorisation est déjà en cours.",
     "changed": "« {{path}} » a changé pendant l'opération : elle est abandonnée."

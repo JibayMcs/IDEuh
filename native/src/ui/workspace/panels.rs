@@ -11,7 +11,7 @@ use gpui_component::dock::{
 
 use super::super::conversations::ConversationsView;
 use super::super::debug::{DebugView, ShowPanel};
-use super::super::explorer::ExplorerView;
+use super::super::explorer::{ExplorerView, IgnoreChanged, RevealInTree};
 use super::super::git::changes::ChangesView;
 use super::super::git::history::HistoryView;
 use super::super::graph::tabs::CenterTabs;
@@ -109,14 +109,44 @@ fn open_requested(
         .detach();
 }
 
-/// Déplie le bas du dock et y affiche un volet.
-pub fn show_bottom(area: &Entity<DockArea>, panel: EntityId, window: &mut Window, cx: &mut App) {
+/// Déplie un côté du dock et y affiche un volet.
+fn show(
+    area: &Entity<DockArea>,
+    side: DockPlacement,
+    panel: EntityId,
+    window: &mut Window,
+    cx: &mut App,
+) {
     area.update(cx, |area, cx| {
-        if !area.is_dock_open(DockPlacement::Bottom) {
-            area.toggle_dock(DockPlacement::Bottom, window, cx);
+        if !area.is_dock_open(side) {
+            area.toggle_dock(side, window, cx);
         }
         area.select_panel(panel.into(), window, cx);
     });
+}
+
+/// Déplie le bas du dock et y affiche un volet.
+pub fn show_bottom(area: &Entity<DockArea>, panel: EntityId, window: &mut Window, cx: &mut App) {
+    show(area, DockPlacement::Bottom, panel, window, cx);
+}
+
+/// Montre dans l'arbre les fichiers demandés par les autres vues.
+fn reveal_in_tree(
+    workspace: &Entity<Workspace>,
+    area: &Entity<DockArea>,
+    explorer: &Entity<ExplorerView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (area, explorer) = (area.downgrade(), explorer.downgrade());
+    window
+        .subscribe(workspace, cx, move |_, file: &RevealInTree, window, cx| {
+            if let (Some(area), Some(explorer)) = (area.upgrade(), explorer.upgrade()) {
+                show(&area, DockPlacement::Left, explorer.entity_id(), window, cx);
+                explorer.update(cx, |tree, cx| tree.reveal_in_tree(&file.0, window, cx));
+            }
+        })
+        .detach();
 }
 
 /// Affiche un volet du bas quand il demande à être vu, par l'événement `E`.
@@ -139,6 +169,7 @@ fn reveal_requested<P: Panel + EventEmitter<E>, E: 'static>(
 /// Le dock d'un projet et les vues de ses volets que le reste de la fenêtre commande.
 pub struct Views {
     pub dock: Entity<DockArea>,
+    pub explorer: Entity<ExplorerView>,
     pub editor: Entity<EditorView>,
     pub center: Entity<CenterTabs>,
     pub tasks: Entity<TasksView>,
@@ -155,6 +186,15 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
     let changes = cx.new(|cx| ChangesView::new(workspace.clone(), editor.clone(), window, cx));
+    reveal_in_tree(workspace, &area, &explorer, window, cx);
+    editor.update(cx, |editor, _| editor.set_changes(changes.downgrade()));
+    {
+        let git = changes.read(cx).git().downgrade();
+        cx.subscribe(&explorer, move |_, _: &IgnoreChanged, cx| {
+            let _ = git.update(cx, |git, cx| git.refresh(cx));
+        })
+        .detach();
+    }
     let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
     let terminals = cx.new(|cx| TerminalsPanel::new(workspace.clone(), window, cx));
     let history = {
@@ -179,7 +219,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     });
     let center = DockLayout::tabs().panel_view(panel_handle(center), cx);
     let files = DockLayout::tabs()
-        .panel_view(panel_handle(explorer), cx)
+        .panel_view(panel_handle(explorer.clone()), cx)
         .panel_view(panel_handle(changes), cx)
         .panel_view(panel_handle(history), cx)
         .panel_view(panel_handle(tasks.clone()), cx);
@@ -203,6 +243,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     });
     Views {
         dock: area,
+        explorer,
         editor,
         center: tabs,
         tasks,

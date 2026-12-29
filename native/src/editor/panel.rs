@@ -24,7 +24,7 @@ use super::gutter::GutterArea;
 use super::tabs::Side;
 use super::text;
 use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
-use crate::ui::explorer::file_icon;
+use crate::ui::explorer::{RevealInTree, file_icon};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::lsp;
@@ -194,7 +194,7 @@ impl EditorView {
                 }
             })
             .context_menu(move |index, popup, _, cx| match menu.upgrade() {
-                Some(view) => tab_menu(popup, view.read(cx), &menu, index),
+                Some(view) => tab_menu(popup, view.read(cx), &menu, index, cx),
                 None => popup,
             })
     }
@@ -645,11 +645,13 @@ fn tab_menu(
     view: &EditorView,
     this: &WeakEntity<EditorView>,
     index: usize,
+    cx: &App,
 ) -> PopupMenu {
     type Act = fn(&mut EditorView, u64, &mut Window, &mut Context<EditorView>);
-    let Some(id) = view.tabs.at(index).map(|tab| tab.id) else {
+    let Some(tab) = view.tabs.at(index) else {
         return menu;
     };
+    let (id, gone, changed) = (tab.id, tab.data.gone, view.has_diff(&tab.path, cx));
     let count = view.tabs.iter().len();
     let item = |label: &str, act: Act| {
         let this = this.clone();
@@ -687,6 +689,23 @@ fn tab_menu(
         let ids = this.tabs.iter().map(|tab| tab.id).collect();
         this.close(ids, window, cx)
     }))
+    .separator()
+    .when(changed, |menu| {
+        menu.item(item("menu.tabs.openDiff", |this, id, _, cx| {
+            if let Some(tab) = this.tabs.get(id) {
+                this.show_diff(&tab.path, cx);
+            }
+        }))
+    })
+    .item(
+        item("menu.tabs.revealInTree", |this, id, _, cx| {
+            if let Some(path) = this.tabs.get(id).map(|tab| tab.path.clone()) {
+                this.workspace
+                    .update(cx, |_, cx| cx.emit(RevealInTree(path)));
+            }
+        })
+        .disabled(gone),
+    )
     .separator()
     .item(item("common.actions.copyPath", |this, id, window, cx| {
         if let Some(path) = this.tabs.get(id).map(|tab| tab.path.slash()) {

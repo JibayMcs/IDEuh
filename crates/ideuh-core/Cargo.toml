@@ -70,10 +70,17 @@ url = "2"
 # dans Cargo.lock.
 ring = "0.17"
 
+# Fichiers copiés vers les gestionnaires de fichiers (clipboard/linux.rs) : les crates d'arboard.
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = "0.9"
+x11rb = "0.13"
+
 # Windows : socket Unix (AF_UNIX) des hooks et du MCP, processus et ressources de la machine
 # (ce que Linux donne par `/proc`). Voir platform.rs.
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1"
+# Fichiers coupés (clipboard.rs) : la crate d'arboard.
+clipboard-win = "5.4"
 dunce = "1"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 # Job Objects : l'arbre des gates est arrêté d'un bloc, sans viser un PID (platform.rs).
