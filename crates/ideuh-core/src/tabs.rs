@@ -305,6 +305,17 @@ pub fn activate(core: &Core, label: &WorkspaceId) -> Result<()> {
     Ok(())
 }
 
+/// Nouvel ordre des onglets de projet (glisser-déposer dans la barre) : ceux de `labels` d'abord,
+/// dans cet ordre, puis les autres. L'ordre est enregistré pour le lancement suivant.
+pub fn reorder(core: &Core, labels: &[WorkspaceId]) {
+    let mut inner = core.tabs.lock();
+    inner.tabs.sort_by_key(|t| {
+        let position = labels.iter().position(|l| l == &t.label);
+        position.unwrap_or(usize::MAX)
+    });
+    changed(core, &inner);
+}
+
 /// Onglets de projet dont la vue existe (destinataires des changements d'un onglet global).
 pub fn loaded_labels(core: &Core) -> Vec<WorkspaceId> {
     let inner = core.tabs.lock();

@@ -31,10 +31,13 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/instance.rs`                | instance unique                                                           |
 | `src/app/host.rs`                    | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
 | `src/app/state.rs`                   | `AppState` et `Workspace` : onglets, projets, distribution des événements |
+| `src/app/home.rs`                    | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`                   | tests de l'application sans affichage                                     |
 | `src/ui/mod.rs`                      | initialisation des vues, ouverture de la fenêtre principale               |
 | `src/ui/main_window.rs`              | barre des onglets et contenu de l'onglet actif                            |
-| `src/ui/home.rs`, `workspace.rs`     | accueil ; projet d'un onglet                                              |
+| `src/ui/tabs/`                       | barre des onglets de projet                                               |
+| `src/ui/home/`                       | accueil : cartes, graphique des poids, confirmation du nettoyage          |
+| `src/ui/workspace/`                  | projet d'un onglet et son dock à trois volets                             |
 | `src/ui/commands.rs`                 | commandes globales et raccourcis                                          |
 | `src/ui/i18n.rs`, `locales/*.json`   | traductions                                                               |
 | `src/ui/icons.rs`                    | icônes Lucide embarquées                                                  |
@@ -86,12 +89,12 @@ impl GraphList {
 }
 ```
 
-Une vue de projet se place dans `WorkspaceView` (`ui/workspace.rs`), qui vit aussi longtemps que son
+Une vue de projet se place dans `WorkspaceView` (`ui/workspace/`, les volets du dock dans `panels.rs`), qui vit aussi longtemps que son
 onglet : l'état d'une vue survit au changement d'onglet. Une vue de toute l'application (réglages,
 palette) se place dans `MainWindow` et s'abonne à `AppState`.
 
 Une lecture du cœur se fait hors du fil principal, puis revient par `cx.spawn` (exemple :
-`HomeView::reload`). `executor::spawn_blocking` pour une fonction ordinaire, `executor::spawn` pour
+`Home::reload`). `executor::spawn_blocking` pour une fonction ordinaire, `executor::spawn` pour
 une fonction `async` du cœur : ses futures ont besoin de son exécuteur, pas de celui de gpui.
 
 ### Une commande
@@ -129,8 +132,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
-- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt avec une explication, au
-  lieu de laisser l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
+- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt, au lieu de laisser
+  l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture de la fenêtre : elle ne demande pas confirmation (fermer un onglet occupé, si).
 - Dialogue d'enregistrement : gpui ne permet ni titre ni filtre par type de fichier.
