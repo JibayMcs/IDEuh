@@ -206,6 +206,16 @@ impl AppState {
     }
 
     fn distribute(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        // Aucune vue ne pose encore ces questions : un refus immédiat, avant le routage, car le
+        // cœur ne l'envoie qu'aux onglets ouverts et l'agent attendrait quinze minutes sinon. À
+        // remplacer par le dialogue (J6).
+        if let CoreEvent::Project {
+            event: ProjectEvent::McpAsk(ask),
+            ..
+        } = &event
+        {
+            question::reply(&self.core, ask.id, false);
+        }
         let targets = match event.scope() {
             Scope::App => {
                 if let CoreEvent::TabsChanged(tabs) = &event {
@@ -448,9 +458,7 @@ impl Workspace {
                 ProjectEvent::LeaseWarning(reason) => {
                     self.lease_warning = reason.clone().map(Into::into)
                 }
-                // Aucune vue ne pose encore ces questions : un refus immédiat, plutôt que de
-                // laisser l'agent attendre quinze minutes. À remplacer par le dialogue.
-                ProjectEvent::McpAsk(ask) => question::reply(&self.core, ask.id, false),
+                // Les questions MCP sont refusées dans `AppState::distribute`.
                 _ => {}
             }
         }

@@ -190,14 +190,26 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.
-- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt, au lieu de laisser
-  l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
+- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt dans
+  `AppState::distribute`, onglet ouvert ou non, au lieu de laisser l'agent attendre. À remplacer par un
+  dialogue (J6).
+- Événements du cœur reçus mais ignorés (ni vue, ni dialogue) :
+  - passation : `handoff:changed`, `handoff:resume`, `handoff:failed` ;
+  - graphes : `graph:changed`, `graph:media`, `graph:activity`, `graph:open`, `graph:takenBack` ;
+  - tâches : `tasks:queue`, `tasks:gate`, `tasks:step` ;
+  - fusion de run : `run:merge` ;
+  - questions : `mcp:expired` (à refermer), `mcp:auto` (à signaler) ;
+  - divers : `conversations:changed`, `claude:hook`, `update:available`, `web:changed`,
+    `index:status`, `gates:orphan`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.
 - Dialogue d'enregistrement : gpui ne permet ni titre ni filtre par type de fichier.
 - X11 : gpui demande l'activation de la fenêtre sans horodatage ; GNOME peut la signaler au lieu de la
   mettre au premier plan.
+
+Seuls `tabs:changed`, `settings:changed`, `settings:error`, `fs:changed` (explorateur),
+`lease:changed`, `lease:warning` et `mcp:ask` sont traités.
 
 ## Vérifications
 
