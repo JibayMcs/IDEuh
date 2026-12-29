@@ -140,7 +140,7 @@ impl ExplorerView {
             return;
         }
         // Le fichier ouvert et modifié garde son nom : ses modifications seraient perdues.
-        if self.unsaved_under(&path, cx) {
+        if self.editor.read(cx).unsaved_under(Path::new(&path)) > 0 {
             window.push_notification(Notification::warning(t("files.saveBeforeRename")), cx);
             return;
         }
@@ -154,9 +154,9 @@ impl ExplorerView {
                 fs::fs_rename(&core, &from, &name)
             }
         });
-        self.run(work, window, cx, move |this, renamed, _, cx| {
+        self.run(work, window, cx, move |this, renamed, window, cx| {
             this.editor.update(cx, |editor, cx| {
-                editor.renamed(Path::new(&path), Path::new(&renamed), cx)
+                editor.renamed(Path::new(&path), Path::new(&renamed), window, cx)
             });
             if let Some(tree) = &mut this.tree {
                 let reads = tree.renamed(&path, &renamed);
@@ -177,9 +177,10 @@ impl ExplorerView {
     ) {
         let core = self.workspace.read(cx).core().clone();
         let mut message = t_with("files.trash.message", &[("path", &path)]).to_string();
-        if self.unsaved_under(&path, cx) {
+        let unsaved = self.editor.read(cx).unsaved_under(Path::new(&path));
+        if unsaved > 0 {
             message.push('\n');
-            message.push_str(&t_count("files.trash.dirty", 1, &[]));
+            message.push_str(&t_count("files.trash.dirty", unsaved as i64, &[]));
         }
         let request = Confirm {
             title: t(if is_dir {
@@ -211,15 +212,6 @@ impl ExplorerView {
                 }
             });
         });
-    }
-
-    /// Le fichier ouvert dans l'éditeur est sous `path` et n'est pas enregistré.
-    fn unsaved_under(&self, path: &str, cx: &Context<Self>) -> bool {
-        let editor = self.editor.read(cx);
-        editor.is_modified()
-            && editor
-                .path()
-                .is_some_and(|open| open.starts_with(Path::new(path)))
     }
 
     pub fn copy_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {

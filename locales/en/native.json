@@ -124,7 +124,11 @@
     "modified": "modified",
     "position": "line {line}, column {column}",
     "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
-    "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
+    "goToLine": "Go to line",
+    "goToLinePlaceholder": "line or line:column",
+    "find": "Find in file",
+    "replace": "Replace in file",
+    "unsavedFiles": "Close without saving these files? Their changes will be lost."
   },
   "terminal": {
     "newer": "Newer match (Shift+Enter)",

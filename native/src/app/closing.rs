@@ -11,6 +11,7 @@ use std::time::Duration;
 use gpui::{Context, SharedString};
 use ideuh_core::core::{Confirm, Core, WorkspaceId, executor};
 use ideuh_core::orchestrator::activity::{self, ProjectActivity};
+use ideuh_core::platform::Slash;
 use ideuh_core::tabs;
 
 use super::state::AppState;
@@ -82,13 +83,31 @@ fn busy_projects(core: &Core, target: &CloseTarget) -> Vec<ProjectActivity> {
 enum Verdict {
     Refused(Closing),
     Allowed,
-    /// L'utilisateur a renoncé (terminaux d'un onglet).
+    /// L'utilisateur a renoncé (fichiers non enregistrés, terminaux d'un onglet).
     Abandoned,
 }
 
-/// Interroge le cœur. Bloquant : un onglet sans graphe mais aux terminaux occupés demande
-/// confirmation ici.
-fn examine(core: &Core, target: &CloseTarget) -> Verdict {
+/// Interroge le cœur. Bloquant : des fichiers non enregistrés, puis un onglet sans graphe mais aux
+/// terminaux occupés, demandent confirmation ici.
+fn examine(core: &Core, target: &CloseTarget, unsaved: &[PathBuf]) -> Verdict {
+    // D'abord : une fois un graphe en cours signalé, forcer ou mettre en pause ferme sans repasser
+    // par ici.
+    if !unsaved.is_empty() {
+        let files: Vec<String> = unsaved.iter().map(|path| path.slash()).collect();
+        let agreed = core.host.confirm(Confirm {
+            title: t("editor.unsaved.title").into(),
+            message: format!(
+                "{}\n\n{}",
+                t("native.editor.unsavedFiles"),
+                files.join("\n")
+            ),
+            accept: t("editor.unsaved.ok").into(),
+            cancel: t("common.actions.cancel").into(),
+        });
+        if !agreed {
+            return Verdict::Abandoned;
+        }
+    }
     let terminals = match target {
         CloseTarget::Application => Vec::new(),
         CloseTarget::Tab(id) => core
@@ -135,7 +154,8 @@ impl AppState {
         self.close_ticket += 1;
         let ticket = self.close_ticket;
         let asked = target.clone();
-        self.background(cx, move |core| Ok(examine(core, &asked)))
+        let unsaved = self.unsaved(&target, cx);
+        self.background(cx, move |core| Ok(examine(core, &asked, &unsaved)))
             .on_done(cx, move |this, verdict, cx| {
                 if this.close_ticket != ticket {
                     return;
@@ -149,6 +169,18 @@ impl AppState {
                     Verdict::Abandoned => this.cancel_close(cx),
                 }
             });
+    }
+
+    /// Fichiers non enregistrés que la fermeture perdrait.
+    fn unsaved(&self, target: &CloseTarget, cx: &Context<Self>) -> Vec<PathBuf> {
+        let concerned = self.workspaces().map(|workspace| workspace.read(cx));
+        let concerned = concerned.filter(|workspace| match target {
+            CloseTarget::Application => true,
+            CloseTarget::Tab(id) => workspace.id() == id,
+        });
+        let mut files: Vec<PathBuf> = concerned.flat_map(|w| w.unsaved().to_vec()).collect();
+        files.sort();
+        files
     }
 
     /// Ferme un onglet, sauf si son projet travaille.

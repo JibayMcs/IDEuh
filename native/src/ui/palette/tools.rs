@@ -154,7 +154,11 @@ impl Tools {
         let Some(path) = editor.path().map(PathBuf::from) else {
             return;
         };
-        let text = editor.state().read(cx).value().to_string();
+        // Le texte n'est pas encore lu : rien à lister.
+        let Some(state) = editor.active_state() else {
+            return;
+        };
+        let text = state.read(cx).value().to_string();
         self.open(Mode::Outline { path, text }, window, cx);
     }
 
@@ -253,12 +257,10 @@ impl Tools {
             }
         });
         search.shown = true;
-        let selection = editor
-            .read(cx)
-            .state()
-            .read(cx)
-            .selected_value()
-            .to_string();
+        let state = editor.read(cx).active_state();
+        let selection = state.map_or_else(String::new, |state| {
+            state.read(cx).selected_value().to_string()
+        });
         search.view.update(cx, |view, cx| {
             if !selection.is_empty() && !selection.contains('\n') {
                 view.set_query(selection, window, cx);
@@ -318,7 +320,7 @@ pub fn listen<E: InteractiveElement>(
     let (renaming, undoing) = (project.clone(), project.clone());
     let outlined = tools.clone();
     element
-        // Ctrl+W ferme d'abord le graphe affiché, puis le fichier ouvert, comme la version Tauri ; sans fichier, la
+        // Ctrl+W ferme d'abord le graphe affiché, puis le fichier affiché, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.
         .on_action(move |_: &CloseTab, window, cx| {
             let project = editor.read(cx);

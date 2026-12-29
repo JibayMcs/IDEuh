@@ -33,6 +33,7 @@ use super::branches::BranchButton;
 use crate::editor::EditorView;
 use crate::ui::graph::flatten;
 use crate::ui::i18n::t;
+use blame::BlameMargin;
 
 /// Commits lus à la fois.
 const PAGE: usize = 300;
@@ -107,7 +108,7 @@ fn body(message: &str) -> &str {
 
 pub struct HistoryView {
     git: Entity<GitProject>,
-    editor: Entity<EditorView>,
+    blame: Entity<BlameMargin>,
     /// Fichier affiché dans l'éditeur.
     edited: Option<PathBuf>,
     branch_button: Entity<BranchButton>,
@@ -134,7 +135,7 @@ pub struct HistoryView {
     name: Entity<InputState>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl HistoryView {
@@ -147,6 +148,7 @@ impl HistoryView {
         let filter =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("history.filterPlaceholder")));
         let name = cx.new(|cx| InputState::new(window, cx));
+        let blame = cx.new(|cx| BlameMargin::new(git.clone(), editor.clone(), window, cx));
         let subscriptions = [
             cx.observe(&git, |this, _, cx| {
                 this.sync(cx);
@@ -160,6 +162,7 @@ impl HistoryView {
                     cx.notify();
                 }
             }),
+            cx.observe(&blame, |_, _, cx| cx.notify()),
             cx.subscribe(&filter, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.arrange(cx);
@@ -175,7 +178,7 @@ impl HistoryView {
         let branch_button = cx.new(|cx| BranchButton::new(git.clone(), cx));
         Self {
             git,
-            editor,
+            blame,
             edited,
             branch_button,
             active: false,

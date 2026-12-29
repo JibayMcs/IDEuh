@@ -100,13 +100,8 @@ fn open_requested(
     window
         .subscribe(workspace, cx, move |_, file: &OpenFile, window, cx| {
             let _ = editor.update(cx, |editor, cx| {
-                editor.request_open(file.path.clone(), window, cx);
-                // Pas si le fichier courant, non enregistré, attend une confirmation.
-                if let Some((line, column)) = file.position
-                    && editor.path() == Some(file.path.as_path())
-                {
-                    editor.go_to(line, column, window, cx);
-                }
+                let target = file.position.map(Into::into);
+                editor.open_at(file.path.clone(), target, window, cx);
             });
         })
         .detach();
@@ -145,7 +140,7 @@ pub struct Views {
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
-    let editor = cx.new(|cx| EditorView::embedded(window, cx));
+    let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
     let changes = cx.new(|cx| ChangesView::new(workspace.clone(), editor.clone(), window, cx));

@@ -9,12 +9,13 @@ use gpui::{
     AppContext, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
     VisualTestContext, div, point, px, size,
 };
+use gpui_component::WindowExt;
 use ideuh_core::git::ALL_BRANCHES;
 use ideuh_core::platform::Slash;
 
-use super::blame::BlameView;
 use super::commit_diff::{CommitDiff, Source};
 use super::{HistoryView, New, PAGE, Row};
+use crate::editor::{EditorEvent, GutterArea};
 use crate::ui::git::changes::diff;
 use crate::ui::git::changes::tests::{Opened, accept, confirm, git, open, repository, wait};
 
@@ -315,17 +316,28 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
         );
     });
 
-    // Annotations du fichier sur le disque, lignes non commitées comprises.
-    let project = opened.git.clone();
-    let blame = cx.update(|_, cx| cx.new(|cx| BlameView::new(project, dir, path, false, cx)));
-    wait(cx, "annotations", |cx| {
-        blame.read_with(cx, |b, _| b.content.is_some())
+    // Annotations du fichier sur le disque, lignes non commitées comprises, dans la marge.
+    let file = root.join("z.txt");
+    let editor = opened.editor(cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| e.request_open(file.clone(), window, cx));
     });
-    draw(&blame, cx);
+    wait(cx, "fichier ouvert", |cx| {
+        editor.read_with(cx, |e, _| e.active_state().is_some())
+    });
+    let view = history(&opened, cx);
+    let blame = view.read_with(cx, |v, _| v.blame.clone());
+    let toggle = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.update(cx, |v, cx| v.annotate(&file, window, cx)));
+    };
+    toggle(cx);
+    wait(cx, "annotations", |cx| {
+        blame.read_with(cx, |b, _| b.notes(&file).is_some())
+    });
+    let first = id(&root, "HEAD~1")[..7].to_string();
     blame.read_with(cx, |b, _| {
-        let notes = &b.content.as_ref().unwrap().notes;
+        let notes = b.notes(&file).unwrap();
         assert_eq!(notes.len(), 11);
-        let first = id(&root, "HEAD~1")[..7].to_string();
         let label = |line: usize| notes[line].label.as_deref();
         assert!(label(0).unwrap().starts_with(&first));
         // Ligne 2 remise à sa valeur d'avant, mais pas commitée.
@@ -333,4 +345,27 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
         assert!(label(2).is_some() && label(3).is_none());
         assert!(notes[10].detail.is_none());
     });
+    draw(&editor, cx);
+
+    // Un clic montre le commit de la ligne ; rien pour une ligne pas encore commitée.
+    let click = |line: u32, cx: &mut VisualTestContext| {
+        let (path, area) = (file.clone(), GutterArea::Annotations);
+        editor.update(cx, |_, cx| {
+            cx.emit(EditorEvent::GutterClicked { path, line, area })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.notifications(cx).len())
+    };
+    let before = cx.update(|window, cx| window.notifications(cx).len());
+    assert_eq!(click(2, cx), before);
+    assert_eq!(click(4, cx), before + 1);
+
+    // Tout est commité : elles sont relues.
+    git(&root, &["commit", "-q", "-am", "la suite"]);
+    wait(cx, "annotations relues", |cx| {
+        blame.read_with(cx, |b, _| b.notes(&file).unwrap()[10].detail.is_some())
+    });
+
+    toggle(cx);
+    assert!(!blame.read_with(cx, |b, _| b.is_shown(&file)));
 }

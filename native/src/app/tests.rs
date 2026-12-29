@@ -552,7 +552,7 @@ fn the_explorer_follows_the_project(cx: &mut TestAppContext) {
 
     let mut views = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let editor = cx.new(|cx| EditorView::embedded(window, cx));
+        let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
         let explorer =
             cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
         views = Some((explorer.clone(), editor));

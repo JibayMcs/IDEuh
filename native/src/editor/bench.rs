@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AsyncWindowContext, Entity, Keystroke, Modifiers, Window};
 use gpui_component::input::Position;
 
-use super::view::EditorView;
+use super::proto::ProtoView;
 
 const LINES: usize = 10_000;
 const KEYSTROKES: usize = 200;
@@ -35,7 +35,7 @@ struct Sample {
     frame: Duration,
 }
 
-pub fn start(view: Entity<EditorView>, path: Option<PathBuf>, window: &mut Window, cx: &mut App) {
+pub fn start(view: Entity<ProtoView>, path: Option<PathBuf>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let code = match run(view, path, cx).await {
@@ -55,7 +55,7 @@ pub fn start(view: Entity<EditorView>, path: Option<PathBuf>, window: &mut Windo
 }
 
 async fn run(
-    view: Entity<EditorView>,
+    view: Entity<ProtoView>,
     path: Option<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {

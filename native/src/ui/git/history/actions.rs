@@ -2,13 +2,9 @@
 
 use std::path::Path;
 
-use gpui::{AppContext, ClipboardItem, Context, Focusable, SharedString, Window};
-use gpui_component::WindowExt;
-use gpui_component::notification::Notification;
+use gpui::{AppContext, ClipboardItem, Context, Focusable, Window};
 use ideuh_core::git::CommitInfo;
-use ideuh_core::platform::Slash;
 
-use super::blame::BlameView;
 use super::commit_diff::{CommitDiff, Source};
 use super::{Form, HistoryView, New};
 use crate::ui::git::GitProject;
@@ -143,19 +139,9 @@ impl HistoryView {
         CommitDiff::open(view, title.into(), window, cx);
     }
 
-    /// Montre les annotations d'un fichier.
+    /// Montre ou masque les annotations d'un fichier ouvert, dans la marge de l'éditeur.
     pub fn annotate(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.git.read(cx).repo_of(path) else {
-            window.push_notification(Notification::warning(t("git.notRepo")), cx);
-            return;
-        };
-        let dir = repo.dir.clone();
-        let relative = path.strip_prefix(&dir).unwrap_or(path).slash();
-        let title = SharedString::from(relative);
-        let editor = self.editor.read(cx);
-        let unsaved = editor.path() == Some(path) && editor.is_modified();
-        let (git, path) = (self.git.clone(), path.slash());
-        let view = cx.new(|cx| BlameView::new(git, dir, path, unsaved, cx));
-        BlameView::open(view, title, window, cx);
+        self.blame
+            .update(cx, |blame, cx| blame.toggle(path, window, cx));
     }
 }

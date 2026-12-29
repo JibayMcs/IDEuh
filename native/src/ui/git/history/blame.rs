@@ -1,40 +1,33 @@
-//! Annotations d'un fichier (blame) : commit, auteur et date de chaque groupe de lignes, à côté du
-//! texte, dans une boîte. Les groupes et leurs étiquettes viennent du cœur (`git_model::blame`).
+//! Annotations d'un fichier (blame) dans la marge de l'éditeur : commit, auteur et date en tête de
+//! chaque groupe de lignes. Les groupes et leurs étiquettes viennent du cœur (`git_model::blame`).
 //!
-//! C'est un panneau à part tant que l'éditeur n'a pas de marge d'annotations : [`annotate`] donne
-//! déjà, ligne par ligne, ce qu'il faudra y poser.
+//! Relues quand l'état Git change ou que le fichier est enregistré. Entre les deux, l'éditeur les
+//! déplace avec leurs lignes. Un clic dans la colonne montre le commit de la ligne.
 
-use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, div, px, uniform_list,
-};
-use gpui_component::scroll::Scrollbar;
-use gpui_component::spinner::Spinner;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex};
-use ideuh_core::core::{Core, executor};
-use ideuh_core::error::Result;
-use ideuh_core::fs::{FileContent, read_file};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, Entity, Hsla, SharedString, Subscription, Window};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme, Theme, WindowExt};
+use ideuh_core::core::executor;
 use ideuh_core::git::{Blame, git_blame};
 use ideuh_core::git_model::blame::{blocks, is_uncommitted, label};
 use ideuh_core::i18n::Lang;
+use ideuh_core::platform::Slash;
 
 use super::render::date_time;
+use crate::editor::{Annotation, EditorEvent, EditorView, GutterArea};
 use crate::ui::git::GitProject;
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{lang, t};
-
-const ROW_HEIGHT: f32 = 20.;
-/// Largeur de la colonne des annotations, comme la marge de la version Tauri.
-const LABEL_WIDTH: f32 = 230.;
 
 /// Annotation d'une ligne.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Note {
     /// Étiquette, sur la première ligne d'un groupe seulement.
     pub label: Option<SharedString>,
-    /// Détail du commit au survol ; rien pour une ligne pas encore commitée.
+    /// Détail du commit, au clic ; rien pour une ligne pas encore commitée.
     pub detail: Option<SharedString>,
 }
 
@@ -59,187 +52,189 @@ pub(super) fn annotate(blame: &Blame, lang: Lang) -> Vec<Note> {
     notes
 }
 
-#[derive(Default)]
-pub(super) struct Content {
-    pub notes: Vec<Note>,
-    lines: Vec<SharedString>,
-    /// Pourquoi il n'y a rien à montrer.
-    error: Option<SharedString>,
-}
-
-async fn read(core: Core, dir: String, path: String) -> Result<Content> {
-    let blame = git_blame(&core, &dir, path.clone()).await?;
-    let FileContent::Text { content } = read_file(&core, &path).await? else {
-        return Ok(Content {
-            error: Some(t("editor.diffUnavailable")),
-            ..Content::default()
-        });
+/// Ce que l'éditeur affiche : les étiquettes, chacune à sa ligne.
+fn margin(notes: &[Note], color: Hsla) -> Vec<Annotation> {
+    let label = |(line, note): (u32, &Note)| {
+        let text = note.label.clone()?;
+        Some(Annotation { line, text, color })
     };
-    Ok(Content {
-        notes: annotate(&blame, lang()),
-        lines: content
-            .lines()
-            .map(|line| line.replace('\t', "    ").into())
-            .collect(),
-        error: None,
-    })
+    (1..).zip(notes).filter_map(label).collect()
 }
 
-pub struct BlameView {
+/// Fichier annoté.
+#[derive(Default)]
+struct Shown {
+    /// Une par ligne du fichier enregistré ; `None` tant qu'elles ne sont pas lues.
+    notes: Option<Vec<Note>>,
+    /// Numéro de la dernière lecture lancée : une plus ancienne est ignorée.
+    ticket: u64,
+}
+
+/// Annotations des fichiers ouverts d'un projet.
+pub(super) struct BlameMargin {
     git: Entity<GitProject>,
-    dir: String,
-    path: String,
-    /// L'éditeur a des modifications qui ne sont pas dans le fichier annoté.
-    unsaved: bool,
-    /// État Git pour lequel le contenu a été lu.
-    revision: Option<u64>,
-    pub(super) content: Option<Content>,
-    scroll: UniformListScrollHandle,
-    _changes: Subscription,
+    editor: Entity<EditorView>,
+    shown: HashMap<PathBuf, Shown>,
+    /// État Git pour lequel elles ont été lues.
+    revision: u64,
+    ticket: u64,
+    _subscriptions: [Subscription; 3],
 }
 
-impl BlameView {
-    /// `dir` : dossier du dépôt qui contient `path`.
+impl BlameMargin {
     pub fn new(
         git: Entity<GitProject>,
-        dir: String,
-        path: String,
-        unsaved: bool,
+        editor: Entity<EditorView>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let changes = cx.observe(&git, |this, _, cx| this.reload(cx));
-        let mut this = Self {
+        let mut color = cx.theme().muted_foreground;
+        let subscriptions = [
+            cx.observe_in(&git, window, |this, git, window, cx| {
+                let revision = git.read(cx).revision();
+                if this.revision != revision {
+                    this.revision = revision;
+                    this.reload(window, cx);
+                }
+            }),
+            cx.subscribe_in(&editor, window, Self::editor_event),
+            // La couleur est donnée à l'éditeur avec le texte.
+            cx.observe_global_in::<Theme>(window, move |this, window, cx| {
+                let now = cx.theme().muted_foreground;
+                if color != now {
+                    color = now;
+                    this.reload(window, cx);
+                }
+            }),
+        ];
+        let revision = git.read(cx).revision();
+        Self {
             git,
-            dir,
-            path,
-            unsaved,
-            revision: None,
-            content: None,
-            scroll: UniformListScrollHandle::new(),
-            _changes: changes,
-        };
-        this.reload(cx);
-        this
+            editor,
+            shown: HashMap::new(),
+            revision,
+            ticket: 0,
+            _subscriptions: subscriptions,
+        }
     }
 
-    pub fn open(view: Entity<Self>, title: SharedString, window: &mut Window, cx: &mut App) {
-        let width = (window.viewport_size().width * 0.9).min(px(1300.));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(title.clone()).w(width).child(view.clone())
-        });
+    pub fn is_shown(&self, path: &Path) -> bool {
+        self.shown.contains_key(path)
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let git = self.git.read(cx);
-        let revision = git.revision();
-        if self.revision == Some(revision) {
+    #[cfg(all(test, unix))]
+    pub fn notes(&self, path: &Path) -> Option<&[Note]> {
+        self.shown.get(path)?.notes.as_deref()
+    }
+
+    /// Montre ou masque les annotations d'un fichier ouvert.
+    pub fn toggle(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_shown(path) {
+            return self.hide(path, cx);
+        }
+        if self.git.read(cx).repo_of(path).is_none() {
+            window.push_notification(Notification::warning(t("git.notRepo")), cx);
             return;
         }
-        self.revision = Some(revision);
-        let reading = executor::spawn(read(git.core(cx), self.dir.clone(), self.path.clone()));
-        cx.spawn(async move |this, cx| {
+        if self.editor.read(cx).is_dirty(path) {
+            window.push_notification(Notification::info(t("native.git.blameSaved")), cx);
+        }
+        self.shown.insert(path.to_path_buf(), Shown::default());
+        self.load(path, window, cx);
+        cx.notify();
+    }
+
+    fn hide(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.shown.remove(path).is_some() {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_annotations(path, Vec::new(), cx)
+            });
+            cx.notify();
+        }
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<_> = self.shown.keys().cloned().collect();
+        for path in paths {
+            self.load(&path, window, cx);
+        }
+    }
+
+    fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let git = self.git.read(cx);
+        let Some(dir) = git.repo_of(path).map(|repo| repo.dir.clone()) else {
+            return self.hide(path, cx);
+        };
+        let core = git.core(cx);
+        let Some(shown) = self.shown.get_mut(path) else {
+            return;
+        };
+        self.ticket += 1;
+        let ticket = self.ticket;
+        shown.ticket = ticket;
+        let (path, file) = (path.to_path_buf(), path.slash());
+        let reading = executor::spawn(async move { git_blame(&core, &dir, file).await });
+        cx.spawn_in(window, async move |this, cx| {
             let result = flatten(reading.await);
-            let _ = this.update(cx, |this, cx| {
-                // Une lecture plus récente est partie.
-                if this.revision != Some(revision) {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(shown) = this.shown.get_mut(&path).filter(|s| s.ticket == ticket) else {
+                    return;
+                };
+                let blame = match result {
+                    Ok(blame) => blame,
+                    Err(error) => {
+                        this.hide(&path, cx);
+                        window.push_notification(Notification::error(error), cx);
+                        return;
+                    }
+                };
+                // Celles affichées ont suivi la frappe, pas celles du disque : on attend
+                // l'enregistrement.
+                if shown.notes.is_some() && this.editor.read(cx).is_dirty(&path) {
                     return;
                 }
-                this.content = Some(result.unwrap_or_else(|error| Content {
-                    error: Some(error.into()),
-                    ..Content::default()
-                }));
+                let notes = annotate(&blame, lang());
+                let labels = margin(&notes, cx.theme().muted_foreground);
+                shown.notes = Some(notes);
+                this.editor
+                    .update(cx, |editor, cx| editor.set_annotations(&path, labels, cx));
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(content) = &self.content else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let note = content.notes.get(index);
-        let label = note.and_then(|note| note.label.clone());
-        let mut margin = div()
-            .id(("annotation", index))
-            .w(px(LABEL_WIDTH))
-            .h_full()
-            .flex_none()
-            .px_2()
-            .truncate()
-            .bg(theme.muted)
-            .text_color(muted);
-        // Un filet sépare les groupes.
-        if label.is_some() && index > 0 {
-            margin = margin.border_t_1().border_color(theme.border);
+    fn editor_event(
+        &mut self,
+        editor: &Entity<EditorView>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::Saved { path } => self.load(path, window, cx),
+            EditorEvent::Closed { path } => self.hide(path, cx),
+            EditorEvent::Renamed { from, to } => {
+                if self.is_shown(from) {
+                    self.hide(from, cx);
+                    self.shown.insert(to.clone(), Shown::default());
+                    self.load(to, window, cx);
+                }
+            }
+            // Les lignes d'un texte modifié ne sont plus celles qui ont été annotées.
+            EditorEvent::GutterClicked {
+                path,
+                line,
+                area: GutterArea::Annotations,
+            } if !editor.read(cx).is_dirty(path) => {
+                let notes = self.shown.get(path).and_then(|shown| shown.notes.as_ref());
+                let note = notes.and_then(|notes| notes.get(line.checked_sub(1)? as usize));
+                if let Some(detail) = note.and_then(|note| note.detail.clone()) {
+                    window.push_notification(Notification::info(detail), cx);
+                }
+            }
+            _ => {}
         }
-        if let Some(detail) = note.and_then(|note| note.detail.clone()) {
-            margin =
-                margin.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx));
-        }
-        h_flex()
-            .h(px(ROW_HEIGHT))
-            .gap_2()
-            .child(margin.children(label))
-            .child(
-                div()
-                    .w(px(44.))
-                    .flex_none()
-                    .text_right()
-                    .text_color(muted)
-                    .child((index + 1).to_string()),
-            )
-            .children(
-                content
-                    .lines
-                    .get(index)
-                    .map(|line| div().whitespace_nowrap().child(line.clone())),
-            )
-            .into_any_element()
-    }
-}
-
-impl Render for BlameView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (family, muted) = (theme.mono_font_family.clone(), theme.muted_foreground);
-        let body = div()
-            .h(window.viewport_size().height * 0.7)
-            .flex()
-            .flex_col()
-            .gap_1();
-        let Some(content) = &self.content else {
-            return body.child(Spinner::new().small());
-        };
-        if let Some(error) = &content.error {
-            return body.text_color(theme.danger).child(error.clone());
-        }
-        let unsaved = self.unsaved.then(|| {
-            let text = t("native.git.blameSaved");
-            div().text_sm().text_color(muted).child(text)
-        });
-        let list = uniform_list(
-            "lignes-annotees",
-            content.lines.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|index| this.row(index, cx)).collect()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .size_full();
-        body.children(unsaved).child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .font_family(family)
-                .text_xs()
-                .child(list)
-                .child(Scrollbar::vertical(&self.scroll)),
-        )
     }
 }
 
@@ -268,5 +263,7 @@ mod tests {
         let detail = notes[1].detail.as_deref().unwrap();
         assert!(detail.starts_with("Résumé\n\nabc1234 · Ada · "), "{detail}");
         assert_eq!(notes[2].detail, None);
+        let shown = margin(&notes, gpui::black());
+        assert_eq!(shown.iter().map(|a| a.line).collect::<Vec<_>>(), [1, 3]);
     }
 }

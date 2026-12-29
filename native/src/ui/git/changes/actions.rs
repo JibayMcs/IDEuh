@@ -325,8 +325,7 @@ impl ChangesView {
 
     /// Le fichier a, dans l'éditeur, des modifications que Git ne voit pas.
     fn has_unsaved_text(&self, path: &str, cx: &Context<Self>) -> bool {
-        let editor = self.editor.read(cx);
-        editor.is_modified() && editor.path() == Some(Path::new(path))
+        self.editor.read(cx).is_dirty(Path::new(path))
     }
 
     pub(super) fn excluded_hunks(&self, path: &str) -> &[Hunk] {

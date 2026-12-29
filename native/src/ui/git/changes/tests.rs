@@ -129,7 +129,7 @@ pub(in crate::ui::git) fn open<'a>(
     let (_, cx) = cx.add_window_view({
         let slot = slot.clone();
         move |window, cx| {
-            let editor = cx.new(|cx| EditorView::embedded(window, cx));
+            let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
             let view = cx.new(|cx| ChangesView::new(workspace, editor, window, cx));
             *slot.borrow_mut() = Some(view.clone());
             Root::new(view, window, cx)

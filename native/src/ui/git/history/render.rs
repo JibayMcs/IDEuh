@@ -15,7 +15,9 @@ use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuIte
 use gpui_component::scroll::Scrollbar;
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Colorize, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Colorize, Disableable, Icon, Selectable, Sizable, h_flex, v_flex,
+};
 use ideuh_core::git::{ALL_BRANCHES, CommitInfo};
 use ideuh_core::i18n::Lang;
 use ideuh_core::i18n::dates::{full_date_time, relative_time};
@@ -392,6 +394,11 @@ impl HistoryView {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let no_file = self.edited.is_none();
+        let blame = self.blame.read(cx);
+        let annotated = self
+            .edited
+            .as_ref()
+            .is_some_and(|path| blame.is_shown(path));
         v_flex()
             .gap_1()
             .px_2()
@@ -420,7 +427,12 @@ impl HistoryView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::UserPen)
-                            .tooltip(t("blame.show"))
+                            .selected(annotated)
+                            .tooltip(t(if annotated {
+                                "blame.hide"
+                            } else {
+                                "blame.show"
+                            }))
                             .disabled(no_file)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(file) = this.edited.clone() {

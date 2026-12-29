@@ -122,7 +122,89 @@ pub fn save_terminals(core: &Core, root: &str, count: u32) -> Result<()> {
     set_terminals(&core.paths.data_dir()?.join(FILE), root, count)
 }
 
+/// Fichiers ouverts dans l'éditeur, dans l'ordre des onglets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditorTabs {
+    pub files: Vec<String>,
+    /// Fichier affiché ; `None` si c'est un onglet d'une autre sorte, ou aucun.
+    pub active: Option<String>,
+}
+
+/// Onglet de fichier dans une session.
+const FILE_TAB: &str = "file";
+
+/// Onglets de fichiers de la session d'un projet, sans les fichiers disparus.
+pub fn editor_tabs(core: &Core, root: &str) -> Result<EditorTabs> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    let Some(session) = store.and_then(|mut store| store.sessions.remove(root)) else {
+        return Ok(EditorTabs::default());
+    };
+    let active = session.active_tab;
+    let tabs: Vec<SessionTab> = session.tabs.into_iter().filter(|t| t.kind == FILE_TAB).collect();
+    let files: Vec<String> = tabs.iter().map(|tab| tab.path.clone()).collect();
+    let alive = crate::fs::paths_exist(core, &files);
+    let tabs = tabs.into_iter().zip(alive).filter(|(_, alive)| *alive);
+    let mut found = EditorTabs::default();
+    for (tab, _) in tabs {
+        if active.as_ref() == Some(&tab.id) {
+            found.active = Some(tab.path.clone());
+        }
+        if !found.files.contains(&tab.path) {
+            found.files.push(tab.path);
+        }
+    }
+    Ok(found)
+}
+
+/// Enregistre les onglets de fichiers dans la session d'un projet. Les onglets d'une autre sorte
+/// (diff, graphe, page web…) gardent leur place, comme le reste de la session.
+pub fn save_editor_tabs(core: &Core, root: &str, tabs: &EditorTabs) -> Result<()> {
+    set_editor_tabs(&core.paths.data_dir()?.join(FILE), root, tabs)
+}
+
+fn set_editor_tabs(path: &Path, root: &str, tabs: &EditorTabs) -> Result<()> {
+    let id = |file: &String| format!("{FILE_TAB}:{file}");
+    change_session(path, root, |session| {
+        let known = match session.remove("tabs") {
+            Some(Value::Array(known)) => known,
+            _ => Vec::new(),
+        };
+        let mut files = tabs
+            .files
+            .iter()
+            .map(|file| serde_json::json!({ "id": id(file), "kind": FILE_TAB, "path": file }));
+        // Chaque place d'un fichier reçoit le suivant ; les places en trop disparaissent.
+        let mut list: Vec<Value> = known
+            .into_iter()
+            .filter_map(|tab| match tab["kind"] == FILE_TAB {
+                true => files.next(),
+                false => Some(tab),
+            })
+            .collect();
+        list.extend(files);
+        let active = match &tabs.active {
+            Some(file) => Some(id(file)),
+            // Pas de fichier affiché : l'onglet actif d'une autre sorte le reste.
+            None => session
+                .get("activeTab")
+                .and_then(Value::as_str)
+                .filter(|active| list.iter().any(|t| t["kind"] != FILE_TAB && t["id"] == *active))
+                .map(str::to_string),
+        };
+        session.insert("tabs".into(), Value::Array(list));
+        session.insert("activeTab".into(), active.into());
+    })
+}
+
 fn set_terminals(path: &Path, root: &str, count: u32) -> Result<()> {
+    change_session(path, root, |session| {
+        session.insert("terminals".into(), count.into());
+    })
+}
+
+/// Change la session d'un projet, ses champs inconnus gardés tels quels. Une session illisible
+/// n'est pas écrasée.
+fn change_session(path: &Path, root: &str, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     let invalid = |e: serde_json::Error| Error::msg(format!("session de {root} : {e}"));
     change(path, |entries| {
         let key = format!("{PREFIX}session:{root}");
@@ -134,7 +216,7 @@ fn set_terminals(path: &Path, root: &str, count: u32) -> Result<()> {
                 _ => Map::new(),
             },
         };
-        session.insert("terminals".into(), count.into());
+        edit(&mut session);
         entries.insert(key, Value::Object(session).to_string());
         Ok(())
     })
@@ -562,6 +644,35 @@ mod tests {
         assert_eq!(store.sessions["/p"].terminals, 3);
         assert_eq!(store.sessions["/neuf"].terminals, 2);
         assert!(raw["ideuh.session:/neuf"].contains("\"tabs\":[]"));
+    }
+
+    /// Les onglets de fichiers changent, les autres gardent leur place.
+    #[test]
+    fn editor_tabs_are_saved_among_the_other_tabs() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        let session = r#"{"tabs":[{"id":"file:/p/a","kind":"file","path":"/p/a"},{"id":"graph:1","kind":"graph","path":"1"},{"id":"file:/p/b","kind":"file","path":"/p/b"}],"activeTab":"graph:1","terminals":2}"#;
+        write(&path, entries(&[("ideuh.session:/p", session)])).unwrap();
+        let save = |files: &[&str], active: Option<&str>| {
+            let tabs = EditorTabs {
+                files: files.iter().map(|f| f.to_string()).collect(),
+                active: active.map(str::to_string),
+            };
+            set_editor_tabs(&path, "/p", &tabs).unwrap();
+            let session = read(&path).unwrap().unwrap().sessions.remove("/p").unwrap();
+            let ids: Vec<String> = session.tabs.into_iter().map(|t| t.id).collect();
+            (ids.join(" "), session.active_tab, session.terminals)
+        };
+        let graph = Some("graph:1".to_string());
+        assert_eq!(
+            save(&["/p/b", "/p/a", "/p/c"], None),
+            ("file:/p/b graph:1 file:/p/a file:/p/c".into(), graph, 2)
+        );
+        let active = Some("file:/p/c".to_string());
+        assert_eq!(save(&["/p/c"], Some("/p/c")), ("file:/p/c graph:1".into(), active, 2));
+        // L'onglet actif a disparu.
+        assert_eq!(save(&[], None), ("graph:1".into(), None, 2));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
