@@ -20,7 +20,7 @@ use ideuh_core::documents::Status as DocStatus;
 use ideuh_core::fs::FileContent;
 use ideuh_core::platform::Slash;
 
-use super::area::{EditorEvent, EditorView};
+use super::area::{EditorEvent, EditorView, Requested};
 use super::gutter::GutterArea;
 use super::markdown::Leader;
 use super::tabs::Side;
@@ -160,7 +160,9 @@ impl EditorView {
     // Onglets
     // -----------------------------------------------------------------------
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Onglets des fichiers, posés par le volet central à côté de ceux des graphes. `shown` : un
+    /// fichier est à l'écran, et non un graphe ou une page.
+    pub fn tab_bar(&self, shown: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (dark, dirty, conflict) = (theme.is_dark(), theme.foreground, theme.warning);
         let mut items = Vec::new();
@@ -205,10 +207,11 @@ impl EditorView {
                     ),
             );
         }
-        let shown = self.tabs.active().and_then(|tab| self.tabs.index(tab.id));
+        let active = self.tabs.active().filter(|_| shown);
+        let active = active.and_then(|tab| self.tabs.index(tab.id));
         let menu = cx.weak_entity();
         TabBar::new("fichiers-ouverts")
-            .selected_index(shown.unwrap_or(0))
+            .when_some(active, |bar, index| bar.selected_index(index))
             .max_width(px(TAB_WIDTH))
             .track_scroll(&self.bar_scroll)
             .menu(true)
@@ -219,6 +222,8 @@ impl EditorView {
                     this.asked(id, cx);
                     this.activate(id, window, cx);
                     this.focus_active(window, cx);
+                    // Un graphe pouvait être à l'écran.
+                    cx.emit(Requested);
                 }
             }))
             .on_reorder({
@@ -833,9 +838,6 @@ impl Render for EditorView {
                 .on_action(cx.listener(|this, _: &ReplaceInFile, window, cx| {
                     this.find(true, window, cx);
                 }))
-            })
-            .when(self.tabs.iter().len() > 0, |view| {
-                view.child(self.tab_bar(cx))
             })
             .children(self.file_header(cx))
             .children(

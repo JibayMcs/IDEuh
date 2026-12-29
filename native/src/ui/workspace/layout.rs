@@ -11,6 +11,7 @@ use gpui_component::dock::{
 
 use super::arrangement::{Arrangement, Tree, View, ZONES};
 use crate::app;
+use crate::ui::style::Frame;
 
 pub type Panels = HashMap<View, Arc<dyn BasePanelView>>;
 
@@ -21,6 +22,8 @@ pub struct Layout {
     arrangement: Arrangement,
     /// Zone dessinée à la place du centre, quand il est vide.
     fill: Option<DockPlacement>,
+    /// Première ouverture : rien n'est enregistré, et l'utilisateur n'a encore rien changé.
+    untouched: bool,
 }
 
 impl Layout {
@@ -36,12 +39,15 @@ impl Layout {
             }
         })
         .detach();
-        let arrangement = Arrangement::from_file(app::state(cx).read(cx).layout());
+        let saved = Arrangement::from_file(app::state(cx).read(cx).layout());
+        let untouched = saved.is_none();
+        let frame = Frame::of(window.viewport_size());
         let mut this = Self {
             area,
             panels,
-            arrangement,
+            arrangement: saved.unwrap_or_else(|| Arrangement::first(frame)),
             fill: None,
+            untouched,
         };
         this.apply(window, cx);
         this
@@ -49,6 +55,18 @@ impl Layout {
 
     pub fn arrangement(&self) -> &Arrangement {
         &self.arrangement
+    }
+
+    /// Le projet a des conversations. À la première ouverture, leur zone se déplie ; ensuite, ce que
+    /// l'utilisateur a choisi prime. Rien n'est enregistré : ce n'est pas un choix.
+    pub fn found_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.untouched || self.arrangement.is_shown(View::Claude) {
+            return;
+        }
+        let before = self.arrangement.clone();
+        self.arrangement.show(View::Claude);
+        self.toggle_docks(&before, window, cx);
+        cx.notify();
     }
 
     /// Met un panneau à l'écran, où qu'il soit rangé.
@@ -109,6 +127,20 @@ impl Layout {
         self.area
             .update(cx, |area, cx| area.set_zoomed_out(window, cx));
         true
+    }
+
+    /// Range un panneau dans une autre zone, comme le ferait un glisser-déposer.
+    #[cfg(test)]
+    pub fn move_to(
+        &mut self,
+        view: View,
+        placement: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(window, cx, |arrangement| {
+            arrangement.move_to(view, placement)
+        });
     }
 
     pub fn toggle_zone(
@@ -255,7 +287,8 @@ impl Layout {
         cx.notify();
     }
 
-    fn save(&self, cx: &mut Context<Self>) {
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.untouched = false;
         // Échec impossible : des noms, des nombres et des booléens.
         if let Ok(native) = serde_json::to_value(&self.arrangement) {
             app::state(cx).update(cx, |state, cx| state.save_layout(native, cx));

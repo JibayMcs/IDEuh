@@ -146,7 +146,7 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(picker(cx).is_none());
     let right = dock.read_with(cx, |dock, _| dock.is_dock_open(DockPlacement::Right));
-    assert!(!right, "volet de Claude replié par la palette");
+    assert!(right, "volet de Claude déplié par la palette");
 
     // Ctrl+Maj+F : résultats, puis Échap.
     cx.simulate_keystrokes("ctrl-shift-f");

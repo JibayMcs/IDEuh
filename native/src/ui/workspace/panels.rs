@@ -5,10 +5,10 @@ use gpui::{
     IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::dock::{BasePanel, DockArea, DockSkin, Panel, PanelEvent, panel_handle};
+use gpui_component::dock::{BasePanel, DockArea, Panel, PanelEvent, panel_handle};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
-use super::super::conversations::ConversationsView;
+use super::super::conversations::{ConversationsView, Found};
 use super::super::debug::{DebugView, ShowPanel};
 use super::super::explorer::{ExplorerView, IgnoreChanged, RevealInTree};
 use super::super::git::changes::ChangesView;
@@ -21,6 +21,7 @@ use super::super::problems::ProblemsView;
 use super::super::tasks::{ShowChanges, TasksView};
 use super::super::terminal::{Reveal, TerminalsPanel};
 use super::arrangement::View;
+use super::chrome;
 use super::layout::{Layout, Panels};
 use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
@@ -55,6 +56,15 @@ impl BasePanel for Center {
 impl Panel for Center {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         t("native.dock.editor")
+    }
+
+    /// Seul au centre, ses propres onglets suffisent : « Éditeur » n'y apprend rien.
+    fn title_bar(&self, _: &App) -> bool {
+        false
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
     }
 }
 
@@ -187,7 +197,7 @@ pub struct Views {
 /// Le dock d'un projet, dans la disposition enregistrée.
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
-    let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
+    let area = chrome::dock_area(format!("projet-{id}"), window, cx);
     let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
@@ -245,6 +255,14 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
     reveal_requested::<_, ShowChanges>(&layout, &tasks, View::Changes, window, cx);
+    {
+        let layout = layout.downgrade();
+        window
+            .subscribe(&conversations, cx, move |_, _: &Found, window, cx| {
+                let _ = layout.update(cx, |layout, cx| layout.found_sessions(window, cx));
+            })
+            .detach();
+    }
     reveal_in_tree(&layout, workspace, &explorer, window, cx);
     reveal_center(&layout, workspace, &editor, window, cx);
     Views {
