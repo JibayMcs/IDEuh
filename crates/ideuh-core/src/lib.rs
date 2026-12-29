@@ -32,6 +32,7 @@ pub mod integration;
 pub mod lease;
 pub mod local_store;
 pub mod lsp;
+pub mod lsp_client;
 pub mod mcp;
 pub mod media;
 pub mod orchestrator;
