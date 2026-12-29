@@ -25,6 +25,12 @@ pub enum Launch {
         cwd: String,
         env: Vec<(String, String)>,
     },
+    /// Une ligne de commande lancée par le shell de l'utilisateur (configuration d'exécution).
+    Line {
+        line: String,
+        cwd: String,
+        env: Vec<(String, String)>,
+    },
     /// La session d'une tâche ou d'un nœud de graphe, dans son worktree. Sa commande est
     /// redemandée au cœur à chaque lancement.
     Task {
@@ -37,6 +43,7 @@ pub enum Launch {
 
 impl Launch {
     async fn request(self, core: &Core, size: GridSize) -> Result<SpawnRequest> {
+        let mut shell_command = None;
         let (program, args, cwd, env) = match self {
             Self::Shell { cwd } => (None, Vec::new(), cwd, Vec::new()),
             Self::Command {
@@ -45,6 +52,10 @@ impl Launch {
                 cwd,
                 env,
             } => (Some(program), args, cwd, env),
+            Self::Line { line, cwd, env } => {
+                shell_command = Some(line);
+                (None, Vec::new(), cwd, env)
+            }
             Self::Task { root, id, .. } => {
                 let task = tasks::task_launch(core, &root, id).await?;
                 (Some(task.program), task.args, task.cwd, task.env)
@@ -57,7 +68,7 @@ impl Launch {
             cols: size.columns,
             rows: size.lines,
             env,
-            shell_command: None,
+            shell_command,
         })
     }
 }
@@ -173,8 +184,9 @@ pub fn spawn(
         let output = feed.clone();
         let launched = async {
             let request = launch.request(&core, setup.size).await?;
-            // Fermé pendant la préparation : rien à lancer.
+            // Arrêté ou fermé pendant la préparation : rien à lancer.
             if pty.state().killed {
+                output.tell(Msg::Exited(None));
                 return Ok(());
             }
             blocking(move || {

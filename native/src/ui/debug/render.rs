@@ -90,8 +90,14 @@ impl DebugView {
             menu = menu.label(error.clone());
         }
         let groups = self.configs.groups();
+        let edit = {
+            let view = view.clone();
+            PopupMenuItem::new(t("run.edit")).on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.edit_configs(window, cx));
+            })
+        };
         if groups.is_empty() {
-            return menu.label(t("run.none"));
+            return menu.label(t("run.none")).separator().item(edit);
         }
         let selected = self.configs.selected().map(|c| c.id.clone());
         for (title, configs) in groups {
@@ -106,7 +112,7 @@ impl DebugView {
                 menu = menu.item(item);
             }
         }
-        menu
+        menu.separator().item(edit)
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -156,6 +162,20 @@ impl DebugView {
             (_, DebugStatus::Stopped) => t("debug.status.stopped"),
         };
         let name = (!idle).then(|| self.state.name.clone());
+        // Sans débogueur : lancer (ou relancer) la configuration choisie, et l'arrêter.
+        let run_hint = match config {
+            Some(c) if self.running => t_with("run.restart", &[("name", &c.name)]),
+            Some(c) => t_with("run.run", &[("name", &c.name)]),
+            None => t("run.none"),
+        };
+        let launch = button("lancer", IconName::CirclePlay, run_hint, "run.start")
+            .disabled(config.is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx)));
+        let halt = self.running.then(|| {
+            let label = t("run.stop");
+            button("arreter-lancement", IconName::CircleStop, label, "run.stop")
+                .on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))
+        });
         h_flex()
             .flex_none()
             .gap_1()
@@ -164,6 +184,8 @@ impl DebugView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(choice)
+            .child(launch)
+            .children(halt)
             .child(
                 button("deboguer", IconName::Bug, start_hint, "debug.start")
                     .disabled(!can_debug)

@@ -206,7 +206,10 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         let git = changes.read(cx).git().clone();
         cx.new(|cx| HistoryView::new(git, editor.clone(), window, cx))
     };
-    let debug = cx.new(|cx| DebugView::new(workspace.clone(), editor.clone(), window, cx));
+    let debug = {
+        let (editor, terminals) = (editor.clone(), terminals.clone());
+        cx.new(|cx| DebugView::new(workspace.clone(), editor, terminals, window, cx))
+    };
     let tabs = cx.new(|cx| CenterTabs::new(workspace.clone(), editor.clone(), window, cx));
     let tasks = {
         let (tabs, terminals) = (tabs.clone(), terminals.clone());

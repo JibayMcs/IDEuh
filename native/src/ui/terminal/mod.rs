@@ -23,6 +23,7 @@ use gpui_component::WindowExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::notification::Notification;
 use ideuh_core::core::{CoreEvent, executor};
+use ideuh_core::run::RunConfig;
 use ideuh_core::settings::Settings;
 use ideuh_core::tasks::TaskInfo;
 use ideuh_core::{guard, local_store};
@@ -56,6 +57,8 @@ struct Tab {
     title: Option<SharedString>,
     /// Session de la conversation ou de la tâche.
     session: Option<String>,
+    /// Configuration d'exécution que l'onglet a lancée.
+    run: Option<String>,
     /// Simple shell, le seul à revenir à la réouverture du projet.
     shell: bool,
     /// La cloche a sonné hors de la vue de l'utilisateur.
@@ -254,7 +257,10 @@ impl TerminalsPanel {
         let (core, owner) = (workspace.core().clone(), workspace.id().clone());
         // Fichiers des liens : le dossier de lancement (worktree d'une tâche), puis le projet.
         let launched_in = match &launch {
-            Launch::Shell { cwd } | Launch::Command { cwd, .. } | Launch::Task { cwd, .. } => cwd,
+            Launch::Shell { cwd }
+            | Launch::Command { cwd, .. }
+            | Launch::Line { cwd, .. }
+            | Launch::Task { cwd, .. } => cwd,
         };
         let shell = matches!(launch, Launch::Shell { .. });
         let mut dirs = vec![PathBuf::from(launched_in)];
@@ -272,6 +278,7 @@ impl TerminalsPanel {
             name: None,
             title,
             session,
+            run: None,
             shell,
             bell: false,
             _events: events,
@@ -284,6 +291,74 @@ impl TerminalsPanel {
             let tab = self.tab(Launch::Shell { cwd }, None, None, window, cx);
             self.push(tab, window, cx);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Configurations d'exécution
+    // -----------------------------------------------------------------------
+
+    /// Lance une configuration sans déboguer. Déjà ouverte, elle repart à la place de son
+    /// onglet.
+    pub fn run_config(&mut self, config: &RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut cwd) = self.root(cx).map(PathBuf::from) else {
+            return;
+        };
+        if !config.cwd.is_empty() {
+            cwd.push(&config.cwd);
+        }
+        let env = config.env.iter().map(|(k, v)| (k.clone(), v.clone()));
+        let launch = Launch::Line {
+            line: config.command.clone(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            env: env.collect(),
+        };
+        let title = config.name.clone().into();
+        let mut tab = self.tab(launch, Some(title), None, window, cx);
+        tab.run = Some(config.id.clone());
+        // Un projet en arrière-plan n'affiche pas l'onglet : le programme part quand même.
+        tab.view
+            .update(cx, |view, cx| view.start_unseen(window, cx));
+        match self.of_run(&config.id) {
+            Some(index) => {
+                // L'ancien programme s'arrête avec sa vue.
+                tab.name = self.tabs[index].name.take();
+                self.tabs[index] = tab;
+                self.drop_search(cx);
+                self.show(index, window, cx);
+                self.changed(cx);
+            }
+            None => self.push(tab, window, cx),
+        }
+    }
+
+    fn of_run(&self, id: &str) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.run.as_deref() == Some(id))
+    }
+
+    /// La configuration tourne, ou va être lancée.
+    pub fn is_run_active(&self, id: &str, cx: &App) -> bool {
+        self.of_run(id)
+            .is_some_and(|index| !self.tabs[index].view.read(cx).is_stopped())
+    }
+
+    /// Arrête l'exécution d'une configuration ; son onglet reste ouvert, Entrée la relance.
+    pub fn stop_run(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self.of_run(id) {
+            self.tabs[index].view.update(cx, |view, cx| view.stop(cx));
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn run_contents(&self, id: &str, cx: &App) -> Option<String> {
+        let index = self.of_run(id)?;
+        Some(self.tabs[index].view.read(cx).contents())
     }
 
     /// Session d'une tâche ou d'un nœud de graphe, dans son worktree (`tasks::task_launch`).
