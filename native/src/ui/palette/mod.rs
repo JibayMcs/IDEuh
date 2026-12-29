@@ -3,6 +3,8 @@
 //! liste filtrée par la saisie, au clavier ou à la souris. Une nouvelle à chaque ouverture ; ce
 //! qu'on y choisit est émis, [`tools::Tools`] s'en charge.
 
+mod offer;
+mod project;
 #[cfg(test)]
 mod tests;
 pub mod tools;
@@ -27,7 +29,7 @@ use super::i18n::t;
 use super::icons::IconName;
 use super::symbols::{IndexIndicator, kind_icon, outline_filter};
 use crate::app::commands::fuzzy::fuzzy_search;
-use crate::app::commands::{self, Category, Command, OpenFile};
+use crate::app::commands::{self, Command, OpenFile};
 
 /// Fichiers proposés au plus, comme la version Tauri.
 const FILES: usize = 50;
@@ -37,40 +39,27 @@ const RECENT_FILES: usize = 20;
 
 /// Commande proposée, avec son titre et son raccourci au moment de l'ouverture.
 pub struct Entry {
-    id: &'static str,
-    action: Box<dyn Action>,
+    command: &'static Command,
     category: SharedString,
     title: SharedString,
     shortcut: Option<SharedString>,
 }
 
 impl Entry {
-    pub fn new(command: &'static Command, shortcut: Option<&String>) -> Self {
+    /// `title` : celui du moment (voir [`offer`]).
+    pub fn new(command: &'static Command, title: SharedString, shortcut: Option<&String>) -> Self {
         Self {
-            id: command.id,
-            action: command.action(),
+            command,
             category: t(command.category.key()),
-            title: t(command.title),
+            title,
             shortcut: shortcut.map(|s| s.clone().into()),
         }
     }
 
-    /// Commande hors du registre, dont le raccourci ne se personnalise pas. `id` ne sert qu'à la
-    /// retrouver parmi les dernières lancées.
-    pub fn unregistered(
-        id: &'static str,
-        title: &str,
-        category: Category,
-        shortcut: Option<&'static str>,
-        action: Box<dyn Action>,
-    ) -> Self {
-        Self {
-            id,
-            action,
-            category: t(category.key()),
-            title: t(title),
-            shortcut: shortcut.map(Into::into),
-        }
+    /// Cette commande est celle qu'un historique nomme : par son identifiant, ou à la façon de la
+    /// version Tauri.
+    fn is_named(&self, name: &str) -> bool {
+        self.command.id == name || format!("{}: {}", self.category, self.title) == name
     }
 }
 
@@ -78,7 +67,7 @@ pub enum Mode {
     Commands {
         entries: Vec<Entry>,
         /// Dernières commandes lancées, la plus récente en tête.
-        recent: Vec<&'static str>,
+        recent: Vec<String>,
     },
     Files {
         core: Core,
@@ -113,11 +102,7 @@ pub enum PickerEvent {
         id: &'static str,
         action: Box<dyn Action>,
     },
-    /// `recent` : chemin relatif d'un fichier choisi par Ctrl+P.
-    Open {
-        file: OpenFile,
-        recent: Option<String>,
-    },
+    Open(OpenFile),
 }
 
 pub struct Picker {
@@ -225,9 +210,14 @@ impl Picker {
             Mode::Commands { entries, recent } => {
                 let texts: Vec<(&str, &str, &str)> = entries
                     .iter()
-                    .map(|e| (e.id, e.category.as_ref(), e.title.as_ref()))
+                    .map(|e| (e.command.id, e.category.as_ref(), e.title.as_ref()))
                     .collect();
-                let found = commands::filter(&texts, &query, recent);
+                let named = |name: &String| entries.iter().find(|e| e.is_named(name));
+                let recent: Vec<&str> = recent
+                    .iter()
+                    .filter_map(|name| Some(named(name)?.command.id))
+                    .collect();
+                let found = commands::filter(&texts, &query, &recent);
                 self.items = found.into_iter().map(Item::Command).collect();
                 self.hint = t("palette.empty");
             }
@@ -306,7 +296,7 @@ impl Picker {
     #[cfg(test)]
     pub fn labels(&self) -> Vec<String> {
         let label = |item: &Item| match (&self.mode, item) {
-            (Mode::Commands { entries, .. }, &Item::Command(e)) => entries[e].id.into(),
+            (Mode::Commands { entries, .. }, &Item::Command(e)) => entries[e].command.id.into(),
             (_, Item::File { path, .. }) => path.clone(),
             (_, Item::Symbol(hit)) => hit.symbol.name.to_string(),
             (_, &Item::Outline(i)) => self
@@ -337,37 +327,30 @@ impl Picker {
     fn accept(&mut self, index: usize, cx: &mut Context<Self>) {
         let event = match (&self.mode, self.items.get(index)) {
             (Mode::Commands { entries, .. }, Some(&Item::Command(entry))) => {
-                let command = &entries[entry];
+                let command = entries[entry].command;
                 PickerEvent::Run {
                     id: command.id,
-                    action: command.action.boxed_clone(),
+                    action: command.action(),
                 }
             }
-            (Mode::Files { root, .. }, Some(Item::File { path, .. })) => PickerEvent::Open {
-                file: OpenFile {
+            (Mode::Files { root, .. }, Some(Item::File { path, .. })) => {
+                PickerEvent::Open(OpenFile {
                     path: root.join(path),
                     position: None,
-                },
-                recent: Some(path.clone()),
-            },
-            (_, Some(Item::Symbol(hit))) => PickerEvent::Open {
-                file: OpenFile {
-                    path: PathBuf::from(&hit.path),
-                    position: Some((hit.symbol.line, hit.symbol.col)),
-                },
-                recent: None,
-            },
+                })
+            }
+            (_, Some(Item::Symbol(hit))) => PickerEvent::Open(OpenFile {
+                path: PathBuf::from(&hit.path),
+                position: Some((hit.symbol.line, hit.symbol.col)),
+            }),
             (Mode::Outline { path, .. }, Some(&Item::Outline(i))) => {
                 let Some(symbol) = self.outline.as_ref().and_then(|s| s.get(i)) else {
                     return;
                 };
-                PickerEvent::Open {
-                    file: OpenFile {
-                        path: path.clone(),
-                        position: Some((symbol.line, symbol.col)),
-                    },
-                    recent: None,
-                }
+                PickerEvent::Open(OpenFile {
+                    path: path.clone(),
+                    position: Some((symbol.line, symbol.col)),
+                })
             }
             _ => return,
         };
@@ -376,7 +359,13 @@ impl Picker {
 
     fn row(&self, item: &Item, cx: &App) -> gpui::Div {
         let muted = cx.theme().muted_foreground;
-        let row = h_flex().w_full().gap_2().px_3().py_1().overflow_hidden();
+        let row = h_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .overflow_hidden();
         match (&self.mode, item) {
             (Mode::Commands { entries, .. }, &Item::Command(entry)) => {
                 let entry = &entries[entry];

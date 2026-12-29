@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Action, App, Context, EventEmitter, KeyBinding, Window, actions};
+use gpui::{Context, EventEmitter, Window};
 use ideuh_core::conversations;
 use ideuh_core::core::executor;
 use ideuh_core::handoff;
@@ -16,43 +16,6 @@ use ideuh_core::platform::Slash;
 
 use super::ConversationsView;
 use crate::app::Workspace;
-
-actions!(ideuh_mention, [SendToClaude, SendActiveFile]);
-
-/// Le raccourci de la version Tauri, dans l'éditeur seulement.
-pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "ctrl-alt-k",
-        SendToClaude,
-        Some("IdeuhFiles"),
-    )]);
-}
-
-/// Identifiant, clé du titre, raccourci et action.
-type Command = (
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    Box<dyn Action>,
-);
-
-/// Commandes proposées par la palette, en plus de celles du registre.
-pub fn commands() -> [Command; 2] {
-    [
-        (
-            "claude.sendSelection",
-            "editor.sendToClaude",
-            Some("Ctrl+Alt+K"),
-            Box::new(SendToClaude),
-        ),
-        (
-            "claude.sendActiveFile",
-            "palette.cmd.sendActiveFile",
-            None,
-            Box::new(SendActiveFile),
-        ),
-    ]
-}
 
 /// Le champ de saisie de l'assistant s'affiche un peu après l'annonce de la session.
 const SETTLE: Duration = Duration::from_millis(400);

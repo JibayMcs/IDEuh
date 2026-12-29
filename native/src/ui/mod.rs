@@ -28,6 +28,8 @@ pub mod symbols;
 pub mod tabs;
 pub mod tasks;
 pub mod terminal;
+pub mod titlebar;
+pub mod web;
 pub mod workspace;
 
 use gpui::{
@@ -60,7 +62,6 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     explorer::init(cx);
     terminal::init(cx);
     git::init(cx);
-    conversations::mention::init(cx);
 }
 
 /// Fenêtre principale agrandie, comme celle de la version Tauri.

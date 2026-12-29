@@ -25,8 +25,10 @@ use super::gutter::GutterArea;
 use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
-use crate::ui::commands::{self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, keymap};
-use crate::ui::conversations::mention::{Mention, SendToClaude, selected_lines};
+use crate::ui::commands::{
+    self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, SendToClaude, keymap,
+};
+use crate::ui::conversations::mention::{Mention, selected_lines};
 use crate::ui::explorer::{RevealInTree, file_icon};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;

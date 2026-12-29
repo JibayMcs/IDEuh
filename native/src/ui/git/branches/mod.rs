@@ -42,7 +42,7 @@ impl BranchButton {
         }
     }
 
-    fn toggle(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = open.then(|| {
             let git = self.git.clone();
             let menu = cx.new(|cx| BranchMenu::new(git, window, cx));

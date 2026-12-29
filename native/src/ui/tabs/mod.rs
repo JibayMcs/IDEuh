@@ -19,6 +19,8 @@ use super::commands::{NewTab, OpenSettings};
 use super::i18n::t;
 use super::icons::IconName;
 use super::main_window::project_name;
+use super::titlebar;
+use super::workspace::WorkspaceView;
 use crate::app::AppState;
 
 pub use icons::ProjectIcons;
@@ -31,9 +33,11 @@ fn title(root: Option<&str>) -> SharedString {
     }
 }
 
+/// `project` : le projet à l'écran, dont les panneaux ont leurs commandes à droite.
 pub fn tab_bar(
     state: &Entity<AppState>,
     icons: &Entity<ProjectIcons>,
+    project: Option<&Entity<WorkspaceView>>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let icons = icons.read(cx);
@@ -86,6 +90,7 @@ pub fn tab_bar(
         .suffix(
             h_flex()
                 .px_1()
+                .child(titlebar::controls(project, cx))
                 .child(
                     Button::new("reglages")
                         .ghost()

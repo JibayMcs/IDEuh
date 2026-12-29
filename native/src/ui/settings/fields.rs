@@ -12,17 +12,29 @@ pub enum Section {
     Editor,
     Terminal,
     Assistants,
+    Claude,
+    ClaudePlugin,
+    Git,
     Tasks,
+    Files,
+    Keys,
+    Languages,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 12] = [
         Section::General,
         Section::Appearance,
         Section::Editor,
         Section::Terminal,
         Section::Assistants,
+        Section::Claude,
+        Section::ClaudePlugin,
+        Section::Git,
         Section::Tasks,
+        Section::Files,
+        Section::Keys,
+        Section::Languages,
     ];
 
     pub fn title(self) -> &'static str {
@@ -32,7 +44,13 @@ impl Section {
             Section::Editor => "prefs.sections.editor",
             Section::Terminal => "prefs.sections.terminal",
             Section::Assistants => "prefs.sections.assistants",
+            Section::Claude => "prefs.sections.claude",
+            Section::ClaudePlugin => "native.settings.claudePlugin",
+            Section::Git => "prefs.sections.git",
             Section::Tasks => "prefs.sections.tasks",
+            Section::Files => "prefs.sections.files",
+            Section::Keys => "prefs.sections.keys",
+            Section::Languages => "prefs.sections.languages",
         }
     }
 }
@@ -63,6 +81,21 @@ pub enum Kind {
         /// Clé du message si la valeur est refusée.
         check: fn(&str) -> Option<&'static str>,
     },
+    /// Texte sur plusieurs lignes.
+    Area {
+        rows: u16,
+        placeholder: &'static str,
+        get: fn(&Settings) -> String,
+        set: fn(&mut Settings, String),
+        /// Clé du bouton qui remet la valeur par défaut, s'il y en a un.
+        reset: Option<&'static str>,
+    },
+}
+
+/// Une valeur par ligne, lignes vides ignorées.
+fn lines(text: &str) -> Vec<String> {
+    let lines = text.lines().map(str::trim);
+    lines.filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
 pub struct Field {
@@ -113,6 +146,19 @@ macro_rules! text {
             get: |s| s$(.$f)+.clone(),
             set: |s, v| s$(.$f)+ = v,
             check: $check,
+        })
+    };
+}
+
+/// Liste éditée une entrée par ligne.
+macro_rules! lines {
+    ($section:ident, $($f:ident).+, $rows:literal, $placeholder:literal, $label:literal, $hint:expr, $reset:expr) => {
+        field!($section, $label, $hint, stringify!($($f).+), Kind::Area {
+            rows: $rows,
+            placeholder: $placeholder,
+            get: |s| s$(.$f)+.join("\n"),
+            set: |s, v| s$(.$f)+ = lines(&v),
+            reset: $reset,
         })
     };
 }
@@ -211,13 +257,6 @@ pub static FIELDS: &[Field] = &[
         "native.notifications.sound",
         Some("native.notifications.sound_hint")
     ),
-    number!(
-        General,
-        git.auto_fetch_minutes,
-        0..=1440,
-        "prefs.git.autoFetch",
-        Some("prefs.git.autoFetchHint")
-    ),
     // Apparence
     choice!(
         Appearance,
@@ -273,7 +312,6 @@ pub static FIELDS: &[Field] = &[
         Some("prefs.editor.tabSizeHint")
     ),
     toggle!(Editor, editor.word_wrap, "prefs.editor.wordWrap", None),
-    toggle!(Editor, editor.minimap, "prefs.editor.minimap", None),
     // Terminal
     number!(
         Terminal,
@@ -294,12 +332,6 @@ pub static FIELDS: &[Field] = &[
         1000..=1000000,
         "prefs.terminal.scrollback",
         Some("prefs.terminal.scrollbackHint")
-    ),
-    toggle!(
-        Terminal,
-        terminal.webgl_renderer,
-        "prefs.terminal.webgl",
-        Some("prefs.terminal.webglHint")
     ),
     // Assistants
     assistant!(
@@ -353,12 +385,6 @@ pub static FIELDS: &[Field] = &[
     ),
     text!(
         Assistants,
-        claude.binary,
-        "prefs.claude.binary",
-        Some("prefs.claude.binaryHint")
-    ),
-    text!(
-        Assistants,
         assistants.codex_model,
         "prefs.assistants.codexModel",
         Some("prefs.assistants.codexModelHint")
@@ -368,6 +394,131 @@ pub static FIELDS: &[Field] = &[
         tasks.codex_binary,
         "prefs.tasks.codexBinary",
         Some("prefs.tasks.codexBinaryHint")
+    ),
+    // Claude
+    toggle!(
+        Claude,
+        claude.trust_projects,
+        "prefs.claude.trustProjects",
+        Some("prefs.claude.trustProjectsHint")
+    ),
+    text!(
+        Claude,
+        claude.binary,
+        "prefs.claude.binary",
+        Some("prefs.claude.binaryHint")
+    ),
+    lines!(
+        Claude,
+        claude.args,
+        4,
+        "--model sonnet\n--effort high",
+        "prefs.claude.args",
+        Some("prefs.claude.argsHint"),
+        None
+    ),
+    lines!(
+        Claude,
+        claude.bypass_args,
+        3,
+        "",
+        "prefs.claude.bypassArgs",
+        Some("prefs.claude.bypassArgsHint"),
+        Some("prefs.claude.resetBypass")
+    ),
+    choice!(
+        Claude,
+        claude.context_window,
+        "prefs.claude.contextWindow",
+        Some("prefs.claude.contextWindowHint"),
+        &[
+            ("auto", "prefs.claude.contextWindowAuto"),
+            ("200k", "native.settings.context200k"),
+            ("1m", "native.settings.context1m"),
+        ]
+    ),
+    number!(
+        Claude,
+        claude.handoff_timeout_min,
+        1..=120,
+        "prefs.claude.handoffTimeout",
+        Some("prefs.claude.handoffTimeoutHint")
+    ),
+    // Extension Claude d'IDEuh ; ses commandes et ses documents sont dans `claude_plugin.rs`
+    toggle!(
+        ClaudePlugin,
+        plugins.claude_enabled,
+        "native.settings.claudePluginEnabled",
+        Some("plugins.claude.newSessions")
+    ),
+    // Git
+    number!(
+        Git,
+        git.auto_fetch_minutes,
+        0..=1440,
+        "prefs.git.autoFetch",
+        Some("prefs.git.autoFetchHint")
+    ),
+    text!(
+        Git,
+        git.commit_model,
+        "prefs.git.commitModel",
+        Some("prefs.git.commitModelHint")
+    ),
+    field!(
+        Git,
+        "prefs.git.prompt",
+        Some("prefs.git.promptHint"),
+        "git.commit_prompt",
+        Kind::Area {
+            rows: 10,
+            placeholder: "",
+            get: |s| s.git.commit_prompt.clone(),
+            set: |s, v| s.git.commit_prompt = v,
+            reset: Some("prefs.git.resetPrompt"),
+        }
+    ),
+    // Fichiers
+    lines!(
+        Files,
+        files.watch_exclude,
+        8,
+        "",
+        "prefs.files.watchExclude",
+        Some("prefs.files.watchExcludeHint"),
+        None
+    ),
+    // Langages ; la liste des serveurs est dans `languages.rs`
+    choice!(
+        Languages,
+        analysis.mode,
+        "prefs.languages.analysis",
+        Some("prefs.languages.analysisHint"),
+        &[
+            ("on-demand", "prefs.languages.modeOnDemand"),
+            ("auto", "prefs.languages.modeAuto"),
+            ("off", "prefs.languages.modeOff"),
+        ]
+    ),
+    number!(
+        Languages,
+        analysis.idle_stop_minutes,
+        0..=1440,
+        "prefs.languages.idleStop",
+        Some("prefs.languages.idleStopHint")
+    ),
+    toggle!(
+        Languages,
+        analysis.index,
+        "prefs.languages.index",
+        Some("prefs.languages.indexHint")
+    ),
+    number!(
+        Languages,
+        analysis.index_max_files,
+        100..=10000000,
+        "prefs.languages.indexMax",
+        Some("prefs.languages.indexMaxHint")
     ),
     // Tâches
     toggle!(
@@ -523,13 +674,31 @@ mod tests {
                 _ => &[],
             };
             let labels = options.iter().map(|(_, label)| *label);
-            [Some(f.label), f.hint].into_iter().flatten().chain(labels)
+            let reset = match f.kind {
+                Kind::Area { reset, .. } => reset,
+                _ => None,
+            };
+            let texts = [Some(f.label), f.hint, reset];
+            texts.into_iter().flatten().chain(labels)
         });
         for key in keys.chain(Section::ALL.map(Section::title)) {
             for lang in [Lang::Fr, Lang::En] {
                 assert!(catalog().has(lang, key), "{key} ({lang:?})");
             }
         }
+    }
+
+    #[test]
+    fn lists_ignore_blank_lines() {
+        let args = field("claude.args").unwrap();
+        let Kind::Area { set, .. } = args.kind else {
+            panic!("claude.args sur plusieurs lignes");
+        };
+        let mut s = Settings::default();
+        set(&mut s, "--model sonnet\n\n  --effort high \n".into());
+        assert_eq!(s.claude.args, ["--model sonnet", "--effort high"]);
+        set(&mut s, " \n".into());
+        assert!(s.claude.args.is_empty());
     }
 
     #[test]
@@ -571,6 +740,10 @@ mod tests {
                     assert_eq!(check(&get(&s)), None, "{}", f.id);
                     set(&mut s, "8G".into());
                     assert_eq!(get(&s), "8G", "{}", f.id);
+                }
+                Kind::Area { get, set, .. } => {
+                    set(&mut s, "--un\n--deux 2".into());
+                    assert_eq!(get(&s), "--un\n--deux 2", "{}", f.id);
                 }
             }
             // Chaque champ a sa ligne dans le fichier : sinon il serait perdu au redémarrage.

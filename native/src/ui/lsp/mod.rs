@@ -6,7 +6,7 @@
 //! Démarrage, mise en veille, choix du serveur : tout est décidé par le cœur, avec les réglages
 //! communs aux deux versions.
 
-mod install;
+pub(in crate::ui) mod install;
 mod log;
 mod status;
 #[cfg(test)]
@@ -31,7 +31,7 @@ use ideuh_core::toolchain::{Language, LanguageStatus};
 
 use self::install::Install;
 use super::i18n::{lang, t, t_with};
-use crate::app::{self, Status, Workspace};
+use crate::app::{self, AppState, Status, Workspace};
 pub use status::{banner, chip};
 
 /// Lignes de journal gardées par serveur.
@@ -78,6 +78,17 @@ pub enum LspUpdate {
 }
 
 impl EventEmitter<LspUpdate> for LspProject {}
+
+/// La boîte à outils change depuis les réglages, pour tous les projets ouverts.
+#[derive(Debug, Clone)]
+pub enum ToolchainChange {
+    /// Un langage va être désinstallé : son serveur s'arrête, l'envoyeur étant gardé jusque-là.
+    Removing(&'static str, smol::channel::Sender<()>),
+    /// Un langage vient d'être installé ou désinstallé.
+    Changed(&'static str),
+}
+
+impl EventEmitter<ToolchainChange> for AppState {}
 
 /// Message d'un serveur, en route vers le fil principal. Un seul canal : l'ordre est gardé.
 enum Message {
@@ -176,7 +187,7 @@ pub struct LspProject {
     installs: HashMap<&'static str, Install>,
     sender: smol::channel::Sender<Message>,
     _reading: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 /// Serveurs réels, sauf dans les tests, qui ne lancent jamais ceux de la machine.
@@ -230,6 +241,25 @@ impl LspProject {
                     cx.notify();
                 }
             }),
+            cx.subscribe(
+                &app::state(cx),
+                |this, _, change: &ToolchainChange, cx| match change {
+                    ToolchainChange::Removing(id, stopping) => {
+                        if let Some(servers) = this.servers.clone() {
+                            let (id, stopping) = (*id, stopping.clone());
+                            executor::spawn(async move {
+                                servers.stop(id, None).await;
+                                drop(stopping);
+                            });
+                        }
+                    }
+                    ToolchainChange::Changed(id) => {
+                        this.installs.remove(id);
+                        this.restart(id);
+                        this.read_languages(cx);
+                    }
+                },
+            ),
             // Onglet fermé ou application quittée : les serveurs s'arrêtent proprement.
             cx.on_release(|this, _| {
                 if let Some(servers) = this.servers.take() {
@@ -468,7 +498,8 @@ impl LspProject {
         self.logs.get(language).map_or(0, |log| log.version)
     }
 
-    fn start_now(&self, language: &Language) {
+    /// Démarre le serveur d'un langage, à la demande de l'utilisateur.
+    pub fn start_now(&self, language: &Language) {
         if let (Some(servers), Some(name)) = (&self.servers, language.monaco.first()) {
             servers.activate(name, StartReason::Menu);
         }
@@ -478,6 +509,27 @@ impl LspProject {
         if let Some(servers) = self.servers.clone() {
             executor::spawn(async move { servers.sleep(id).await });
         }
+    }
+
+    /// Met en veille tous les serveurs démarrés.
+    pub fn sleep_all(&self) {
+        let Some(servers) = &self.servers else {
+            return;
+        };
+        for (id, _) in self.statuses.iter().filter(|(_, status)| running(status)) {
+            let (servers, id) = (servers.clone(), id.clone());
+            executor::spawn(async move { servers.sleep(&id).await });
+        }
+    }
+
+    /// Langage de `path` dont le serveur est installé mais ne tourne pas.
+    pub fn startable(&self, path: &Path) -> Option<&'static Language> {
+        let language = language_of(path)?;
+        let installed = self
+            .language_status(language.id)
+            .is_some_and(|l| l.installed);
+        let idle = !self.status(language.id).is_some_and(running);
+        (installed && idle).then_some(language)
     }
 
     fn restart(&self, id: &'static str) {

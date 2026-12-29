@@ -33,6 +33,7 @@ pub mod hooks;
 pub mod i18n;
 pub mod index;
 pub mod integration;
+pub mod layout;
 pub mod lease;
 pub mod local_store;
 pub mod lsp;

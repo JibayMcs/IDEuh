@@ -8,24 +8,27 @@ use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Styled, Subscription, Window, div,
 };
-use gpui_component::dock::DockPlacement;
-use ideuh_core::core::WorkspaceId;
+use ideuh_core::core::{Core, WorkspaceId, executor};
+use ideuh_core::local_store;
 
 use super::super::commands::{
-    CloseTab, FileSymbols, NewConversation, NewTerminal, QuickOpen, RenameSymbol, SearchFiles,
-    SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles, ToggleTerminal, UndoRefactor, keymap,
+    CloseTab, FileSymbols, NewConversation, NewTerminal, OpenUrl, QuickOpen, RenameSymbol,
+    SearchFiles, SearchSymbols, SendActiveFile, ShowPalette, ToggleBypass, UndoRefactor, keymap,
 };
-use super::super::conversations::mention::{self, SendActiveFile};
 use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
+use super::super::titlebar;
+use super::super::web;
 use super::super::workspace::WorkspaceView;
+use super::offer::offer;
 use super::{Entry, Mode, Picker, PickerEvent};
-use crate::app::commands::{COMMANDS, Category, OpenFile};
+use crate::app::commands::{COMMANDS, OpenFile};
+use crate::app::saver::Saver;
 use crate::app::{AppState, Status, Workspace};
 use crate::editor::EditorView;
 
-/// Commandes et fichiers récents gardés, le temps de l'exécution.
-const REMEMBERED: usize = 20;
+/// Commandes récentes gardées, comme la version Tauri.
+const REMEMBERED: usize = 12;
 
 struct Opened {
     picker: Entity<Picker>,
@@ -50,8 +53,11 @@ pub struct Tools {
     /// Réglages affichés au dernier changement de l'état.
     settings_open: bool,
     searches: HashMap<WorkspaceId, Search>,
-    recent_commands: Vec<&'static str>,
-    recent_files: HashMap<PathBuf, Vec<String>>,
+    /// Dernières commandes lancées, la plus récente en tête (`ideuh.recentCommands`).
+    recent_commands: Vec<String>,
+    /// Elles ont été lues : avant, les enregistrer effacerait les anciennes.
+    recent_read: bool,
+    saver: Saver<Vec<String>>,
 }
 
 impl Tools {
@@ -85,6 +91,8 @@ impl Tools {
             this.window_focus.focus(window, cx)
         })
         .detach();
+        let core = state.read(cx).core().clone();
+        read_recent_commands(core.clone(), cx);
         Self {
             state,
             window_focus,
@@ -92,7 +100,10 @@ impl Tools {
             settings_open: false,
             searches: HashMap::new(),
             recent_commands: Vec::new(),
-            recent_files: HashMap::new(),
+            recent_read: false,
+            saver: Saver::new("commandes récentes", move |recent: Vec<String>| {
+                local_store::save_recent_commands(&core, &recent)
+            }),
         }
     }
 
@@ -114,27 +125,36 @@ impl Tools {
         search.shown.then(|| search.view.clone())
     }
 
-    pub fn show_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `project` : celui à l'écran.
+    pub fn show_palette(
+        &mut self,
+        project: Option<&Entity<WorkspaceView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Disponibilité lue depuis le focus courant, avant que la palette ne le prenne.
         self.close(window, cx);
         let map = keymap(cx);
-        let registered = COMMANDS
+        let project = project.map(|project| project.read(cx));
+        let entries = COMMANDS
             .iter()
             .filter(|command| command.id != "palette")
             .filter(|command| window.is_action_available(command.action().as_ref(), cx))
-            .map(|command| Entry::new(command, map.combos(command.id).first()));
-        let mentions = mention::commands().into_iter();
-        let mentions = mentions
-            .filter(|(.., action)| window.is_action_available(action.as_ref(), cx))
-            .map(|(id, title, shortcut, action)| {
-                Entry::unregistered(id, title, Category::Claude, shortcut, action)
-            });
-        let entries = registered.chain(mentions).collect();
+            .filter_map(|command| {
+                let title = offer(command, project, cx)?;
+                Some(Entry::new(command, title, map.combos(command.id).first()))
+            })
+            .collect();
         let recent = self.recent_commands.clone();
         self.open(Mode::Commands { entries, recent }, window, cx);
     }
 
-    pub fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn quick_open(
+        &mut self,
+        view: &Entity<WorkspaceView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace) = self.project(cx) else {
             return;
         };
@@ -144,7 +164,7 @@ impl Tools {
         };
         let mode = Mode::Files {
             core: workspace.core().clone(),
-            recent: self.recent_files.get(&root).cloned().unwrap_or_default(),
+            recent: view.read(cx).recents().read(cx).relative(&root),
             root,
         };
         self.open(mode, window, cx);
@@ -214,19 +234,16 @@ impl Tools {
         match event {
             PickerEvent::Dismiss => {}
             PickerEvent::Run { id, action } => {
-                remember(&mut self.recent_commands, *id);
+                remember(&mut self.recent_commands, id.to_string());
+                if self.recent_read {
+                    self.saver.save(self.recent_commands.clone());
+                }
                 window.dispatch_action(action.boxed_clone(), cx);
             }
-            PickerEvent::Open { file, recent } => {
+            PickerEvent::Open(file) => {
                 let Some(workspace) = self.project(cx) else {
                     return;
                 };
-                if let Some(path) = recent
-                    && let Some(root) = workspace.read(cx).root()
-                {
-                    let recents = self.recent_files.entry(root.into()).or_default();
-                    remember(recents, path.clone());
-                }
                 open_file(&workspace, file.clone(), cx);
             }
         }
@@ -278,6 +295,30 @@ impl Tools {
     }
 }
 
+/// Lit les commandes récentes ; celles lancées entre-temps restent en tête.
+fn read_recent_commands(core: Core, cx: &mut Context<Tools>) {
+    let reading = executor::spawn_blocking(move || local_store::recent_commands(&core));
+    cx.spawn(async move |this, cx| {
+        let saved = match reading.await {
+            Ok(Ok(saved)) => saved,
+            Ok(Err(e)) => return eprintln!("[ideuh] commandes récentes non lues : {e}"),
+            Err(_) => return,
+        };
+        let _ = this.update(cx, |this, _| {
+            let early = std::mem::replace(&mut this.recent_commands, saved);
+            this.recent_read = true;
+            if early.is_empty() {
+                return;
+            }
+            for id in early.into_iter().rev() {
+                remember(&mut this.recent_commands, id);
+            }
+            this.saver.save(this.recent_commands.clone());
+        });
+    })
+    .detach();
+}
+
 fn is_project(workspace: &Entity<Workspace>, cx: &gpui::App) -> bool {
     workspace.read(cx).root().is_some()
 }
@@ -302,28 +343,22 @@ pub fn listen<E: InteractiveElement>(
     project: Option<&Entity<WorkspaceView>>,
     cx: &gpui::App,
 ) -> E {
-    let palette = tools.clone();
-    let element = element.on_action(move |_: &ShowPalette, window, cx| {
-        palette.update(cx, |tools, cx| tools.show_palette(window, cx));
-    });
+    let (palette, shown) = (tools.clone(), project.cloned());
+    let element = element
+        .on_action(move |_: &ShowPalette, window, cx| {
+            palette.update(cx, |tools, cx| {
+                tools.show_palette(shown.as_ref(), window, cx)
+            });
+        })
+        .on_action(|_: &OpenUrl, window, cx| web::ask(window, cx))
+        .on_action(|_: &ToggleBypass, window, cx| titlebar::toggle_bypass(window, cx));
     let Some(project) = project else {
         return element;
     };
+    let element = super::project::listen(element, project);
     let (files, symbols, search) = (tools.clone(), tools.clone(), tools.clone());
-    let toggle = |placement: DockPlacement| {
-        let dock = project.clone();
-        move |window: &mut Window, cx: &mut gpui::App| {
-            let dock = dock.read(cx).dock().clone();
-            dock.update(cx, |dock, cx| dock.toggle_dock(placement, window, cx));
-        }
-    };
-    let (left, right, bottom) = (
-        toggle(DockPlacement::Left),
-        toggle(DockPlacement::Right),
-        toggle(DockPlacement::Bottom),
-    );
     let (editor, conversations) = (project.clone(), project.clone());
-    let (toggled, terminals) = (project.clone(), project.clone());
+    let (opened, terminals) = (project.clone(), project.clone());
     let (outline, searched) = (project.clone(), project.clone());
     let (renaming, undoing) = (project.clone(), project.clone());
     let outlined = tools.clone();
@@ -362,7 +397,7 @@ pub fn listen<E: InteractiveElement>(
             conversations.update(cx, |view, cx| view.create(None, window, cx));
         })
         .on_action(move |_: &QuickOpen, window, cx| {
-            files.update(cx, |tools, cx| tools.quick_open(window, cx));
+            files.update(cx, |tools, cx| tools.quick_open(&opened, window, cx));
         })
         .on_action(move |_: &SearchSymbols, window, cx| {
             symbols.update(cx, |tools, cx| tools.search_symbols(window, cx));
@@ -382,20 +417,6 @@ pub fn listen<E: InteractiveElement>(
         .on_action(move |_: &UndoRefactor, window, cx| {
             let refactor = undoing.read(cx).refactor().clone();
             refactor.update(cx, |view, cx| view.undo(window, cx));
-        })
-        .on_action(move |_: &ToggleFiles, window, cx| left(window, cx))
-        .on_action(move |_: &ToggleClaude, window, cx| right(window, cx))
-        .on_action(move |_: &ToggleTerminal, window, cx| {
-            bottom(window, cx);
-            // Déplié, le volet reçoit aussitôt la saisie.
-            let project = toggled.read(cx);
-            if project.dock().read(cx).is_dock_open(DockPlacement::Bottom) {
-                let terminals = project.terminals().clone();
-                toggled
-                    .clone()
-                    .update(cx, |project, cx| project.show_terminals(window, cx));
-                terminals.update(cx, |terminals, cx| terminals.focus_active(window, cx));
-            }
         })
         .on_action(move |_: &NewTerminal, window, cx| {
             let terminals = terminals.read(cx).terminals().clone();
