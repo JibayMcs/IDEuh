@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::{
-    AnyView, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    AnyView, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::notification::Notification;
@@ -14,9 +14,11 @@ use ideuh_core::core::{CoreEvent, WorkspaceId};
 
 use super::home::HomeView;
 use super::palette::tools::{self, Tools};
+use super::settings::SettingsView;
 use super::tabs::tab_bar;
 use super::workspace::WorkspaceView;
 use crate::app::{AppState, CommandFailed, Status, host};
+use crate::theme;
 
 pub struct MainWindow {
     state: Entity<AppState>,
@@ -27,8 +29,10 @@ pub struct MainWindow {
     projects: HashMap<WorkspaceId, Entity<WorkspaceView>>,
     /// Palette et recherche.
     tools: Entity<Tools>,
+    /// Panneau des réglages, le temps qu'il est affiché.
+    settings: Option<Entity<SettingsView>>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 6],
 }
 
 impl MainWindow {
@@ -39,6 +43,14 @@ impl MainWindow {
         let subscriptions = [
             cx.observe_window_activation(window, |_, window, _| {
                 host::window_changed(true, window.is_window_active());
+            }),
+            // Thème « system » : il suit celui du bureau.
+            cx.observe_window_appearance(window, |this, window, cx| {
+                let appearance = this.state.read(cx).core().settings.get().appearance;
+                theme::apply(&appearance, window.appearance(), cx);
+            }),
+            cx.observe_in(&state, window, |this, state, window, cx| {
+                this.sync_settings(state.read(cx).settings_open(), window, cx);
             }),
             cx.observe(&state, |this, state, cx| {
                 // Onglets fermés : leurs vues partent avec eux.
@@ -67,7 +79,10 @@ impl MainWindow {
         focus.focus(window, cx);
         let tools = cx.new(|cx| Tools::new(state.clone(), focus.clone(), window, cx));
         cx.observe(&tools, |_, _, cx| cx.notify()).detach();
+        let appearance = state.read(cx).core().settings.get().appearance;
+        theme::apply(&appearance, window.appearance(), cx);
         Self {
+            settings: None,
             home: cx.new(|cx| HomeView::new(state.clone(), window, cx)),
             home_shown: false,
             tools,
@@ -88,8 +103,27 @@ impl MainWindow {
         self.projects.get(id).cloned()
     }
 
-    /// Vue de l'onglet actif, créée à son premier affichage.
+    /// Crée ou retire le panneau des réglages ; en se fermant, il enregistre ce qui est encore
+    /// en cours de saisie.
+    fn sync_settings(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open && self.settings.is_none() {
+            let state = self.state.clone();
+            let settings = cx.new(|cx| SettingsView::new(state, window, cx));
+            settings.focus_handle(cx).focus(window, cx);
+            self.settings = Some(settings);
+        } else if !open && let Some(settings) = self.settings.take() {
+            settings.update(cx, |settings, cx| settings.commit_all(window, cx));
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// Les réglages, sinon la vue de l'onglet actif, créée à son premier affichage.
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        if let Some(settings) = &self.settings {
+            // Au retour, l'accueil relira les projets récents.
+            self.home_shown = false;
+            return settings.clone().into();
+        }
         let project = self
             .state
             .read(cx)
@@ -124,10 +158,14 @@ pub(super) fn project_name(root: &Path) -> SharedString {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content(window, cx);
-        let project = (!self.home_shown)
+        // Réglages affichés : le projet est caché, ses commandes et sa recherche avec lui.
+        let settings_shown = self.settings.is_some();
+        let project = (!self.home_shown && !settings_shown)
             .then(|| self.projects.get(&self.state.read(cx).tabs().active))
             .flatten();
-        let search = self.tools.read(cx).search_panel(cx);
+        let search = (!settings_shown)
+            .then(|| self.tools.read(cx).search_panel(cx))
+            .flatten();
         let root = tools::listen(div(), &self.tools, project);
         root.relative()
             .track_focus(&self.focus)

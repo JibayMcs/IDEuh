@@ -2,7 +2,7 @@
 //! sert au clavier, aux boutons et à la palette. Identifiants, titres et raccourcis sont au
 //! registre (`app::commands`), que `[keys]` de `settings.toml` permet de personnaliser.
 
-use gpui::{App, KeystrokeEvent, Window, actions};
+use gpui::{App, KeyBinding, KeystrokeEvent, Window, actions};
 
 use crate::app;
 use crate::app::commands::keymap::{Keymap, Layout, combo_of};
@@ -21,6 +21,7 @@ actions!(
         ToggleClaude,
         ToggleTerminal,
         OpenSettings,
+        CloseSettings,
         // Pas encore portées : sans écouteur, leur raccourci reste libre.
         FileSymbols,
         SaveFile,
@@ -39,10 +40,23 @@ pub fn init(cx: &mut App) {
     // Avant tout élément, comme la phase de capture de la version Tauri : les champs de saisie et
     // l'éditeur ne prennent pas ces combinaisons.
     cx.intercept_keystrokes(intercept).detach();
+    // Propre au panneau des réglages, hors registre : la version Tauri ne le personnalise pas.
+    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
+    cx.on_action(|_: &OpenSettings, cx| {
+        app::state(cx).update(cx, |state, cx| state.show_settings(true, cx))
+    });
+    cx.on_action(|_: &CloseSettings, cx| {
+        app::state(cx).update(cx, |state, cx| state.show_settings(false, cx))
+    });
     cx.on_action(|_: &OpenFolder, cx| app::state(cx).update(cx, |state, cx| state.pick_folder(cx)));
     cx.on_action(|_: &NewTab, cx| app::state(cx).update(cx, |state, cx| state.new_tab(cx)));
     cx.on_action(|_: &CloseTab, cx| {
         app::state(cx).update(cx, |state, cx| {
+            // Réglages affichés : ce sont eux que l'on ferme, pas le projet caché dessous.
+            if state.settings_open() {
+                state.show_settings(false, cx);
+                return;
+            }
             let active = state.tabs().active.clone();
             state.close_tab(active, cx);
         })

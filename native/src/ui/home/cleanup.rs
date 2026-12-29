@@ -16,10 +16,10 @@ use crate::app::{CleanupPlan, Home};
 
 fn kind_key(kind: RecoverKind) -> &'static str {
     match kind {
-        RecoverKind::IntegratedTask => "cleanup.integrated_task",
-        RecoverKind::ClosedRun => "cleanup.closed_run",
-        RecoverKind::StaleBuild => "cleanup.stale_build",
-        RecoverKind::Orphan => "cleanup.orphan",
+        RecoverKind::IntegratedTask => "native.cleanup.integrated_task",
+        RecoverKind::ClosedRun => "native.cleanup.closed_run",
+        RecoverKind::StaleBuild => "native.cleanup.stale_build",
+        RecoverKind::Orphan => "native.cleanup.orphan",
     }
 }
 
@@ -45,7 +45,7 @@ pub fn confirm(home: Entity<Home>, plan: Arc<CleanupPlan>, window: &mut Window, 
                 .child(div().text_color(muted).child(human(item.bytes)))
         });
         let summary = t_with(
-            "cleanup.summary",
+            "native.cleanup.summary",
             &[
                 ("count", &plan.items.len().to_string()),
                 ("size", &human(plan.bytes)),
@@ -53,7 +53,7 @@ pub fn confirm(home: Entity<Home>, plan: Arc<CleanupPlan>, window: &mut Window, 
         );
         let (home, approved) = (home.clone(), plan.clone());
         alert
-            .title(t_with("cleanup.title", &[("name", &plan.name)]))
+            .title(t_with("native.cleanup.title", &[("name", &plan.name)]))
             .description(summary)
             .child(
                 div()
@@ -68,9 +68,9 @@ pub fn confirm(home: Entity<Home>, plan: Arc<CleanupPlan>, window: &mut Window, 
             )
             .button_props(
                 DialogButtonProps::default()
-                    .ok_text(t("cleanup.accept"))
+                    .ok_text(t("native.cleanup.accept"))
                     .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(t("common.cancel")),
+                    .cancel_text(t("common.actions.cancel")),
             )
             .confirm()
             .on_ok(move |_, _, cx| {

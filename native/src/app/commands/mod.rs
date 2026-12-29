@@ -29,8 +29,8 @@ impl Category {
         match self {
             Self::File => "palette.category.file",
             Self::View => "palette.category.view",
-            Self::Claude => "dock.claude",
-            Self::Terminal => "dock.terminal",
+            Self::Claude => "native.dock.claude",
+            Self::Terminal => "native.dock.terminal",
         }
     }
 }
@@ -86,7 +86,7 @@ pub static COMMANDS: &[Command] = commands![
     "web.open", "prefs.keys.cmd.web.open", View, OpenWebPage, false, [];
     "web.toggle", "prefs.keys.cmd.web.toggle", View, ToggleWebPage, false, ["Ctrl+Alt+B"];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
-    "tab.new", "tab.new", File, NewTab, false, [];
+    "tab.new", "native.tab.new", File, NewTab, false, [];
 ];
 
 /// Fichier à montrer dans l'éditeur, demandé par Ctrl+P ou la recherche : émis par le

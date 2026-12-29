@@ -12,13 +12,17 @@ export interface Backend {
   argsOf(cmd: string): Record<string, unknown>[];
 }
 
+/** Demandes envoyées d'office par les stores, sans réponse attendue (l'état revient par un
+ *  événement) : ouvrir une session demande son état de passation. */
+const passive: Record<string, Handler> = { handoff_refresh: () => undefined };
+
 /** Remplace `invoke` : une commande sans gestionnaire échoue, comme sans backend. */
 export function mockBackend(handlers: Record<string, Handler>): Backend {
   const calls: Backend["calls"] = [];
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     const a = (args ?? {}) as Record<string, unknown>;
     calls.push({ cmd, args: a });
-    const h = handlers[cmd];
+    const h = handlers[cmd] ?? passive[cmd];
     if (!h) throw new Error(`commande non simulée : ${cmd}`);
     return h(a);
   });

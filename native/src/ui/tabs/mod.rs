@@ -12,7 +12,7 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{Sizable, h_flex};
 use ideuh_core::core::WorkspaceId;
 
-use super::commands::NewTab;
+use super::commands::{NewTab, OpenSettings};
 use super::i18n::t;
 use super::icons::IconName;
 use super::main_window::project_name;
@@ -22,7 +22,7 @@ use crate::app::AppState;
 fn title(root: Option<&str>) -> SharedString {
     match root {
         Some(root) => project_name(Path::new(root)),
-        None => t("home.tab"),
+        None => t("native.home.tab"),
     }
 }
 
@@ -49,7 +49,7 @@ pub fn tab_bar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
                         .ghost()
                         .xsmall()
                         .icon(IconName::X)
-                        .tooltip(t("tab.close"))
+                        .tooltip(t("native.tab.close"))
                         .on_click(move |_, _, cx| {
                             // Sans cela, le clic activerait aussi l'onglet qu'il ferme.
                             cx.stop_propagation();
@@ -71,13 +71,25 @@ pub fn tab_bar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
             moving.update(cx, |state, cx| state.move_tab(from, to, cx));
         })
         .suffix(
-            h_flex().px_1().child(
-                Button::new("nouvel-onglet")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip(t("tab.new"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(NewTab), cx)),
-            ),
+            h_flex()
+                .px_1()
+                .child(
+                    Button::new("reglages")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Settings)
+                        .tooltip(t("native.settings.open"))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSettings), cx)
+                        }),
+                )
+                .child(
+                    Button::new("nouvel-onglet")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .tooltip(t("native.tab.new"))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(NewTab), cx)),
+                ),
         )
 }

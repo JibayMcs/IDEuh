@@ -29,12 +29,12 @@ fn color(category: Category, cx: &App) -> Hsla {
 
 fn label(category: Category) -> SharedString {
     t(match category {
-        Category::Project => "disk.project",
-        Category::Ideuh => "disk.ideuh",
-        Category::Worktrees => "disk.worktrees",
-        Category::Target => "disk.target",
-        Category::NodeModules => "disk.node_modules",
-        Category::Vendor => "disk.vendor",
+        Category::Project => "native.disk.project",
+        Category::Ideuh => "native.disk.ideuh",
+        Category::Worktrees => "native.disk.worktrees",
+        Category::Target => "native.disk.target",
+        Category::NodeModules => "native.disk.node_modules",
+        Category::Vendor => "native.disk.vendor",
     })
 }
 

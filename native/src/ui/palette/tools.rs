@@ -44,6 +44,8 @@ pub struct Tools {
     /// Focus de la fenêtre, quand il n'y a rien de mieux à qui le rendre.
     window_focus: FocusHandle,
     picker: Option<Opened>,
+    /// Réglages affichés au dernier changement de l'état.
+    settings_open: bool,
     searches: HashMap<WorkspaceId, Search>,
     recent_commands: Vec<&'static str>,
     recent_files: HashMap<PathBuf, Vec<String>>,
@@ -61,8 +63,16 @@ impl Tools {
             this.searches
                 .retain(|id, _| state.workspace(id).is_some_and(|w| is_project(w, cx)));
             let active = state.tabs().active.clone();
+            let settings_open = state.settings_open();
             if this.picker.as_ref().is_some_and(|open| open.tab != active) {
                 this.close(window, cx);
+            }
+            // Réglages ouverts ou refermés sous la palette : elle disparaît, et le focus reste
+            // là où la fenêtre vient de le mettre.
+            if this.settings_open != settings_open {
+                this.settings_open = settings_open;
+                this.picker = None;
+                cx.notify();
             }
         })
         .detach();
@@ -76,6 +86,7 @@ impl Tools {
             state,
             window_focus,
             picker: None,
+            settings_open: false,
             searches: HashMap::new(),
             recent_commands: Vec::new(),
             recent_files: HashMap::new(),

@@ -37,10 +37,10 @@ impl Kind {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Editor => "dock.editor",
-            Self::Files => "dock.files",
-            Self::Claude => "dock.claude",
-            Self::Terminal => "dock.terminal",
+            Self::Editor => "native.dock.editor",
+            Self::Files => "native.dock.files",
+            Self::Claude => "native.dock.claude",
+            Self::Terminal => "native.dock.terminal",
         }
     }
 
@@ -105,8 +105,10 @@ impl Render for Placeholder {
         let workspace = self.workspace.read(cx);
         let name = workspace.root().map(project_name).unwrap_or_default();
         let state = match workspace.status() {
-            Status::Opening => Some(t("workspace.opening")),
-            Status::Failed(reason) => Some(t_with("workspace.failed", &[("reason", reason)])),
+            Status::Opening => Some(t("native.workspace.opening")),
+            Status::Failed(reason) => {
+                Some(t_with("native.workspace.failed", &[("reason", reason)]))
+            }
             Status::Empty | Status::Ready => None,
         };
         body.child(
@@ -121,7 +123,7 @@ impl Render for Placeholder {
             if let Some((line, column)) = file.position {
                 path = format!("{path}:{line}:{column}");
             }
-            div().child(t_with("workspace.requestedFile", &[("path", &path)]))
+            div().child(t_with("native.workspace.requestedFile", &[("path", &path)]))
         }))
     }
 }

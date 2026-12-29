@@ -19,7 +19,7 @@ use ideuh_core::core::executor;
 use ideuh_core::platform::Slash;
 use ideuh_core::search::{self, SearchMatch, SearchQuery, SearchResult};
 
-use super::i18n::{t, t_with};
+use super::i18n::{t, t_count};
 use super::icons::IconName;
 use super::palette::tools::open_file;
 use crate::app::Workspace;
@@ -245,18 +245,14 @@ impl SearchView {
         if result.files.is_empty() {
             return t("search.noResults");
         }
-        let count = |key: &str, n: usize| {
-            let form = if n > 1 { "other" } else { "one" };
-            t_with(&format!("{key}_{form}"), &[("count", &n.to_string())])
-        };
         let truncated = match result.truncated {
             true => t("search.truncated"),
             false => SharedString::default(),
         };
         format!(
             "{}{}{truncated}",
-            count("search.results", result.total),
-            count("search.inFiles", result.files.len())
+            t_count("search.results", result.total as i64, &[]),
+            t_count("search.inFiles", result.files.len() as i64, &[])
         )
         .into()
     }

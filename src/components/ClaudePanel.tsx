@@ -19,7 +19,6 @@ import {
   newConversation,
   openClaude,
   refreshConversations,
-  setPluginLoaded,
   visibleConversations,
   wakeClaude,
 } from "../lib/conversations";
@@ -35,7 +34,6 @@ import Terminal from "./Terminal";
 import { copyText } from "../lib/clipboard";
 import { Claude, List } from "./Icon";
 import { GitFork, Handshake } from "./Icon";
-import { handoffPending } from "../lib/handoff";
 
 /** Pastille d'activité : tourne quand Claude travaille, orange quand il attend une réponse. */
 export function ActivityDot(props: { id: string }) {
@@ -200,7 +198,6 @@ export function ClaudeBody() {
     const task = taskBySession(id);
     const spec = task ? await api.taskLaunch(root(), task.id) : await api.conversationLaunch(root(), id);
     setSessions(id, (s) => ({ generation: s?.generation ?? 0, bypass: spec.bypass, options: optionsKey() }));
-    setPluginLoaded(id, spec.plugin);
     void (task ? refreshTasks() : refreshConversations());
     return spec;
   };
@@ -250,7 +247,7 @@ export function ClaudeBody() {
         </div>
       </Show>
 
-      <Show when={state.activeClaude && handoffs[state.activeClaude] && handoffPending(handoffs[state.activeClaude]!)}>
+      <Show when={state.activeClaude && handoffs[state.activeClaude]?.running}>
         <div class="banner">
           {t("claude.handoff.running")}
           <button onClick={() => cancelHandoff(state.activeClaude!)}>{t("claude.handoff.cancel")}</button>

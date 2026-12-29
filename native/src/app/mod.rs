@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Entity};
-use gpui_component::{Theme, ThemeMode};
 use ideuh_core::core::{APP_ID, AppPaths, Core, CoreEvent, CoreParts};
 use ideuh_core::settings::SettingsState;
 use ideuh_core::{hooks, lease, mcp, resources, settings, tabs};
@@ -65,7 +64,6 @@ fn claim(paths: &AppPaths, args: &[String]) -> ideuh_core::error::Result<Claim> 
 
 fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
     gpui_component::init(cx);
-    Theme::change(ThemeMode::Dark, None, cx);
     // Nom des notifications, et identité de l'application dans la barre des tâches de Windows.
     cx.set_app_identity(&format!("{APP_ID}.native"), "IDEuh");
     cx.on_window_closed(|cx, _| {

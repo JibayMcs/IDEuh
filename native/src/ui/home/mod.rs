@@ -39,16 +39,16 @@ impl HomeView {
                         return;
                     }
                     HomeEvent::NothingToClean(name) => {
-                        Notification::info(t_with("cleanup.nothing", &[("name", name)]))
+                        Notification::info(t_with("native.cleanup.nothing", &[("name", name)]))
                     }
                     HomeEvent::Cleaned { name, freed, kept } if kept.is_empty() => {
                         Notification::success(t_with(
-                            "cleanup.done",
+                            "native.cleanup.done",
                             &[("name", name), ("size", &human(*freed))],
                         ))
                     }
                     HomeEvent::Cleaned { name, freed, kept } => Notification::warning(t_with(
-                        "cleanup.partial",
+                        "native.cleanup.partial",
                         &[
                             ("name", name),
                             ("size", &human(*freed)),
@@ -92,7 +92,7 @@ impl HomeView {
                 Button::new("ouvrir-dossier")
                     .primary()
                     .icon(IconName::FolderOpen)
-                    .label(t("home.open_folder"))
+                    .label(t("native.home.open_folder"))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)),
             )
             .child(
@@ -100,13 +100,13 @@ impl HomeView {
                     .gap_1()
                     .child(sort(
                         "tri-date",
-                        "home.sort_date",
+                        "native.home.sort_date",
                         IconName::Clock,
                         Sort::Date,
                     ))
                     .child(sort(
                         "tri-poids",
-                        "home.sort_weight",
+                        "native.home.sort_weight",
                         IconName::HardDrive,
                         Sort::Weight,
                     ))
@@ -115,7 +115,7 @@ impl HomeView {
                             .ghost()
                             .small()
                             .icon(IconName::RefreshCw)
-                            .tooltip(t("home.refresh"))
+                            .tooltip(t("native.home.refresh"))
                             .disabled(home.measuring())
                             .on_click(move |_, _, cx| {
                                 refresh.update(cx, |home, cx| home.reload(true, cx));
@@ -150,16 +150,16 @@ impl HomeView {
             }
         };
         let clean_label = if recoverable > 0 {
-            t_with("home.clean_size", &[("size", &human(recoverable))])
+            t_with("native.home.clean_size", &[("size", &human(recoverable))])
         } else {
-            t("home.clean")
+            t("native.home.clean")
         };
         let weight = match report {
             Some(report) => div().child(human(report.total)).into_any_element(),
             None => div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(t("home.measuring"))
+                .child(t("native.home.measuring"))
                 .into_any_element(),
         };
         v_flex()
@@ -220,7 +220,7 @@ impl HomeView {
                 div()
                     .text_xs()
                     .text_color(theme.warning)
-                    .child(t_with("home.warning", &[("reason", &warning)]))
+                    .child(t_with("native.home.warning", &[("reason", &warning)]))
             }))
             .into_any_element()
     }
@@ -250,13 +250,13 @@ impl Render for HomeView {
                         .justify_between()
                         .flex_wrap()
                         .gap_3()
-                        .child(div().text_lg().child(t("home.recent")))
+                        .child(div().text_lg().child(t("native.home.recent")))
                         .child(chart::legend(cx)),
                 )
                 .children(empty.then(|| {
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t("home.no_recent"))
+                        .child(t("native.home.no_recent"))
                 }))
                 .children(cards),
         )

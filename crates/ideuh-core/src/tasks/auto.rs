@@ -255,7 +255,7 @@ impl Drop for Busy<'_> {
 
 /// Transmet un message à une session et le valide ; il attend si elle n'est pas prête. Bloque le
 /// temps de la frappe.
-fn submit(core: &Core, session: &str, text: String) {
+pub(crate) fn submit(core: &Core, session: &str, text: String) {
     let pty = {
         let mut state = core.auto.lock();
         let live = state.sessions.entry(session.to_string()).or_default();
@@ -445,7 +445,7 @@ pub async fn task_review(core: &Core, root: &str, id: String, options: ReviewOpt
 
 /// Rappel envoyé par Claude Code une minute après la fin d'un tour (« Claude is waiting for your
 /// input ») : la session est au repos, ce n'est pas une demande de permission.
-fn is_idle_reminder(event: &HookEvent) -> bool {
+pub(crate) fn is_idle_reminder(event: &HookEvent) -> bool {
     event.notification_type.as_deref() == Some("idle_prompt")
         || event
             .message
@@ -602,6 +602,11 @@ fn task_in(core: &Core, root: &Path, session: &str) -> Result<Option<SessionTask
             session: row.session_id,
         },
     }))
+}
+
+/// `session` est celle d'une tâche du projet `root`.
+pub(crate) fn is_task_session(core: &Core, root: &Path, session: &str) -> bool {
+    matches!(task_in(core, root, session), Ok(Some(_)))
 }
 
 /// Titre d'une session interactive pour ses alertes ; `None` : session d'un graphe, ou inconnue

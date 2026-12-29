@@ -1,6 +1,7 @@
 /* @refresh reload */
 // Traductions de l'interface : un fichier JSON par domaine et par langue
-// (src/locales/<langue>/<domaine>.json). Clé = « domaine.chemin.dans.le.json ».
+// (locales/<langue>/<domaine>.json, à la racine, partagés
+// avec la version native : crates/ideuh-core/src/i18n reprend la même logique). Clé = « domaine.chemin.dans.le.json ».
 // `npm run i18n:check` vérifie que le français et l'anglais ont les mêmes clés et que
 // toutes les clés utilisées dans le code existent.
 import { createEffect, createMemo, createRoot } from "solid-js";
@@ -19,7 +20,7 @@ function flatten(dict: Dict, prefix: string, out: Record<string, string>) {
   }
 }
 
-const files = import.meta.glob<{ default: Dict }>("../locales/*/*.json", { eager: true });
+const files = import.meta.glob<{ default: Dict }>("../../locales/*/*.json", { eager: true });
 for (const [path, mod] of Object.entries(files)) {
   const m = path.match(/locales\/(fr|en)\/([\w-]+)\.json$/);
   if (m) flatten(mod.default, m[2], catalogs[m[1] as Lang]);

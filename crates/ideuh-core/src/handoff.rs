@@ -6,6 +6,12 @@
 //! substitués dans les prompts à la génération, d'où un dossier de plugin par projet,
 //! réécrit à chaque lancement seulement s'il a changé.
 
+mod live;
+mod machine;
+
+pub use live::*;
+pub use machine::*;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};

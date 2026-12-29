@@ -58,6 +58,10 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
     let state = cx.update(|cx| {
         gpui_component::init(cx);
         let state = AppState::start(core.clone(), requests, cx);
+        // Jamais le fichier de l'utilisateur.
+        state.update(cx, |state, _| {
+            state.set_settings_file(base.path().join("settings.toml"))
+        });
         ui::init(&state, cx);
         state
     });
@@ -153,6 +157,17 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
             .read_with(cx, |tools, cx| tools.search_panel(cx))
             .is_none()
     );
+
+    // Ctrl+, ouvre les réglages : le projet caché n'obéit plus, Ctrl+W les referme.
+    let settings_open = |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.settings_open());
+    cx.simulate_keystrokes("ctrl-,");
+    cx.run_until_parked();
+    assert!(settings_open(cx));
+    cx.simulate_keystrokes("ctrl-p");
+    assert!(picker(cx).is_none());
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(!settings_open(cx));
 
     // Le focus est revenu : les raccourcis répondent toujours.
     cx.simulate_keystrokes("ctrl-shift-p");
