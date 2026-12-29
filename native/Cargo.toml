@@ -46,6 +46,8 @@ tree-sitter-rust = "0.24.0"
 tree-sitter-typescript = "0.23.2"
 
 # Images et utilitaires
+# Heure locale des étapes des vérifications (déjà utilisé par le cœur).
+chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

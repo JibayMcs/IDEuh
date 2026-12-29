@@ -41,6 +41,8 @@ pub struct LiveNote {
 pub struct LivePhase {
     /// `verify`, `repair`, `review`, `queue`, `shell` ou `integrate:<branche>`.
     pub kind: String,
+    /// Début, en millisecondes Unix (0 : inconnu).
+    pub at: u64,
     pub notes: Vec<LiveNote>,
     pub gates: Vec<LiveGate>,
 }
@@ -86,6 +88,7 @@ pub fn parse_live(text: &str) -> Vec<LivePhase> {
             open = false;
             phases.push(LivePhase {
                 kind,
+                at,
                 ..Default::default()
             });
         } else if let Some(name) = string("start") {
@@ -162,6 +165,7 @@ mod tests {
         let phases = parse_live(&text);
         let kinds: Vec<&str> = phases.iter().map(|p| p.kind.as_str()).collect();
         assert_eq!(kinds, ["verify", "integrate:ideuh/run-3"]);
+        assert_eq!((phases[0].at, phases[1].at), (1000, 9000));
         assert_eq!(phases[0].notes[0].kind, "waiting");
         let gates: Vec<_> = phases[0]
             .gates

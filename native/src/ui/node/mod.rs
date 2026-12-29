@@ -116,6 +116,8 @@ pub struct NodePanel {
     chat: Vec<ChatEntry>,
     /// Outils du journal dépliés.
     unfolded: HashSet<usize>,
+    /// Gates (début et nom) dont la sortie a été dépliée ou repliée à la main.
+    toggled: HashSet<(u64, String)>,
     live: Vec<LivePhase>,
     files: Files,
     /// État et tentatives au dernier dessin : un changement fait relire l'onglet.
@@ -200,6 +202,7 @@ impl NodePanel {
             goal_open: false,
             chat: Vec::new(),
             unfolded: HashSet::new(),
+            toggled: HashSet::new(),
             live: Vec::new(),
             files: Files::Unread,
             seen: None,
