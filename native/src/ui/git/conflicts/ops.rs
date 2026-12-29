@@ -1,14 +1,16 @@
-//! Opération arrêtée sur un conflit : la reprendre, l'abandonner, et résoudre ses fichiers. Le
-//! bandeau est commun au panneau des modifications et à la page des conflits.
+//! Opération arrêtée sur un conflit : la reprendre, l'abandonner, et résoudre ses fichiers. Ses
+//! boutons sont communs au panneau des modifications, à la page des conflits et à celle qui explique
+//! le blocage du commit ([`super::blocked`]).
 
 use std::path::Path;
 
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
+    App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex};
+use gpui_component::{Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::git::{ChangeKind, FileChange};
 use ideuh_core::git_cli::{git_abort, git_mark_resolved, git_take_side};
 use ideuh_core::git_model::messages::{
@@ -17,9 +19,11 @@ use ideuh_core::git_model::messages::{
 use ideuh_core::git_rebase::{RebaseOutcome, git_continue};
 
 use crate::editor::EditorView;
+use crate::theme::{self, color};
 use crate::ui::git::{GitProject, Question, named};
-use crate::ui::i18n::{lang, t, t_with};
+use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::style::{RADIUS_CARD, SPACE_MD, SPACE_SM, SPACE_XS};
 
 /// Côté pris en entier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,81 +199,134 @@ pub(super) fn ask_side(
     });
 }
 
-/// Bandeau de l'opération en cours : la continuer, l'abandonner. `resolve` : bouton qui mène à la
-/// page des conflits, là où l'on n'y est pas.
+/// Titre d'une opération en cours : « Fusion en cours ».
+pub(super) fn operation_title(operation: &str) -> SharedString {
+    if is_resumable(operation) {
+        t(&format!("native.git.operation.title.{operation}"))
+    } else {
+        operation_banner(operation, lang()).into()
+    }
+}
+
+/// Ce qui empêche le commit pendant une opération que l'on peut reprendre.
+pub(in crate::ui::git) fn commit_locked(git: &GitProject) -> Option<SharedString> {
+    let label = operation_label(git.resumable()?, lang());
+    let text = t_with("native.git.operation.commitLocked", &[("op", &label)]);
+    Some(text)
+}
+
+/// Ce qu'il reste à faire, d'après le dernier état lu par Git ; `None` : rien que l'on puisse faire
+/// depuis IDEuh.
+pub(super) fn next_step(git: &GitProject) -> Option<SharedString> {
+    let conflicted: Vec<&FileChange> = git.conflicted().collect();
+    match conflicted[..] {
+        [] => {
+            let label = operation_label(git.resumable()?, lang());
+            Some(t_with("native.git.operation.ready", &[("op", &label)]))
+        }
+        [file] => {
+            let name = file_name(&file.path);
+            Some(t_with("native.git.operation.resolveIn", &[("name", name)]))
+        }
+        _ => {
+            let count = conflicted.len() as i64;
+            Some(t_count("native.git.operation.resolveFiles", count, &[]))
+        }
+    }
+}
+
+/// Bouton qui reprend l'opération ; il attend que Git ne voie plus de fichier en conflit.
+pub(super) fn continue_button(git: &Entity<GitProject>, cx: &App) -> Button {
+    let project = git.read(cx);
+    let waiting = project.busy().is_some() || project.conflicted().next().is_some();
+    let git = git.clone();
+    Button::new("continuer")
+        .icon(IconName::Play)
+        .label(t("git.continue.button"))
+        .tooltip(t("git.continue.title"))
+        .disabled(waiting)
+        .on_click(move |_, window, cx| {
+            git.update(cx, |git, cx| git.resume(window, cx));
+        })
+}
+
+/// Bouton qui abandonne l'opération, après confirmation.
+pub(super) fn abort_button(git: &Entity<GitProject>, operation: &str, cx: &App) -> Button {
+    let label = operation_label(operation, lang());
+    let busy = git.read(cx).busy().is_some();
+    let git = git.clone();
+    Button::new("abandonner")
+        .label(t_with("native.git.operation.abort", &[("op", &label)]))
+        .disabled(busy)
+        .on_click(move |_, window, cx| ask_abort(&git, window, cx))
+}
+
+/// Encart de l'opération en cours, en tête des modifications : ce qu'il reste à faire, résoudre les
+/// conflits, continuer, abandonner.
 pub(in crate::ui::git) fn banner(
     git: &Entity<GitProject>,
-    resolve: Option<&Entity<EditorView>>,
+    editor: &Entity<EditorView>,
     cx: &App,
 ) -> Option<impl IntoElement + use<>> {
     let project = git.read(cx);
     let operation = project.status().operation.as_deref();
-    let conflicts = project.conflicted().next().is_some();
-    if operation.is_none() && !(conflicts && resolve.is_some()) {
-        return None;
-    }
-    let text = match operation {
-        Some(operation) => operation_banner(operation, lang()).into(),
+    let conflicts = project.conflicted().count();
+    let title = match operation {
+        Some(operation) => operation_title(operation),
         // Une mise de côté réappliquée laisse des conflits sans opération en cours.
-        None => t("conflicts.title"),
+        None if conflicts > 0 => t("conflicts.title"),
+        None => return None,
     };
-    let busy = project.busy().is_some();
-    let resumable = project.resumable().is_some();
-    let theme = cx.theme();
-    let resolve = resolve.filter(|_| conflicts).map(|editor| {
+    let roles = theme::roles(cx);
+    let resolve = (conflicts > 0).then(|| {
         let (git, editor) = (git.clone(), editor.clone());
         Button::new("resoudre")
-            .xsmall()
+            .small()
             .primary()
-            .label(t("conflicts.open"))
+            .w_full()
+            .label(t_count(
+                "native.git.operation.resolve",
+                conflicts as i64,
+                &[],
+            ))
             .on_click(move |_, _, cx| super::open(&git, &editor, None, cx))
     });
-    let actions = resumable.then(|| {
-        let (resumed, aborted) = (git.clone(), git.clone());
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .child(
-                Button::new("continuer")
-                    .xsmall()
-                    .label(t("git.continue.button"))
-                    .tooltip(t("git.continue.title"))
-                    .disabled(busy || conflicts)
-                    .on_click(move |_, window, cx| {
-                        resumed.update(cx, |git, cx| git.resume(window, cx));
-                    }),
-            )
-            .child(
-                Button::new("abandonner")
-                    .xsmall()
-                    .danger()
-                    .label(t("git.abort.button"))
-                    .disabled(busy)
-                    .on_click(move |_, window, cx| ask_abort(&aborted, window, cx)),
-            )
+    let actions = project.resumable().map(|operation| {
+        let resume = continue_button(git, cx).small().w_full();
+        // Une seule action principale à la fois : la prochaine étape.
+        let resume = if conflicts == 0 {
+            resume.primary()
+        } else {
+            resume
+        };
+        let abort = abort_button(git, operation, cx).small().ghost().w_full();
+        [resume, abort.text_color(color(roles.failure))]
     });
-    let text = h_flex()
-        .flex_1()
-        // Dans un volet étroit, les boutons passent dessous au lieu d'écraser le texte.
-        .min_w(px(200.))
-        .gap_2()
-        .child(
-            Icon::new(IconName::TriangleAlert)
-                .small()
-                .flex_none()
-                .text_color(theme.warning),
-        )
-        .child(div().flex_1().min_w_0().child(text));
+    let attention = color(roles.attention);
     Some(
-        h_flex()
+        v_flex()
             .flex_none()
-            .flex_wrap()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .bg(theme.muted)
-            .text_sm()
-            .child(text)
-            .child(h_flex().gap_1().children(resolve).children(actions)),
+            .mx(SPACE_SM)
+            .my(SPACE_XS)
+            .p(SPACE_MD)
+            .gap(SPACE_SM)
+            .rounded(px(f32::from(RADIUS_CARD)))
+            .bg(color(roles.attention_bg))
+            .child(
+                h_flex()
+                    .gap(SPACE_SM)
+                    .text_color(attention)
+                    .child(Icon::new(IconName::GitMerge).small().flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            )
+            .children(next_step(project).map(|text| div().child(text)))
+            .children(resolve)
+            .children(actions.into_iter().flatten()),
     )
 }

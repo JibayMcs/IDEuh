@@ -8,16 +8,19 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, div, point, px, size,
+    AppContext, Entity, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, Styled,
+    TestAppContext, VisualTestContext, div, point, px, size,
 };
 use gpui_component::WindowExt;
+use gpui_component::dock::BasePanel;
 use ideuh_core::git::ALL_BRANCHES;
 
+use super::refs::{Ref, refs};
 use super::{HistoryView, New, PAGE, Row};
 use crate::editor::{EditorEvent, GutterArea};
 use crate::ui::git::changes::tests::{Opened, accept, confirm, git, open, repository, wait};
 use crate::ui::graph::pages::OpenPage;
+use crate::ui::graph::tabs::CenterTabs;
 
 fn commit(root: &Path, file: &str, text: &str, message: &str) {
     std::fs::write(root.join(file), text).unwrap();
@@ -75,6 +78,23 @@ fn titles(view: &Entity<HistoryView>, cx: &mut VisualTestContext) -> Vec<String>
     })
 }
 
+/// Commit actif, et s'il a été choisi.
+fn active(view: &Entity<HistoryView>, cx: &mut VisualTestContext) -> (String, bool) {
+    view.read_with(cx, |v, _| {
+        let details = v.details.as_ref().unwrap();
+        (details.id.clone(), details.chosen)
+    })
+}
+
+/// Attend les fichiers du commit actif.
+fn changed(view: &Entity<HistoryView>, cx: &mut VisualTestContext) {
+    wait(cx, "fichiers", |cx| {
+        view.read_with(cx, |v, _| {
+            v.details.as_ref().is_some_and(|d| d.files.is_some())
+        })
+    });
+}
+
 fn id(root: &Path, rev: &str) -> String {
     git(root, &["rev-parse", rev])
 }
@@ -92,28 +112,25 @@ fn shows_the_graph_and_the_details_of_a_commit(cx: &mut TestAppContext) {
         assert!(v.complete && v.shows_graph(cx));
     });
 
-    // Détail : suite du message, puis fichiers ; un second clic le referme.
+    // Sans choix, le commit le plus récent est actif. Un autre se choisit, avec ses fichiers et le
+    // diff du premier ; la liste, elle, ne bouge pas.
+    let first = view.read_with(cx, |v, _| v.commits[0].id.clone());
+    assert_eq!(active(&view, cx), (first, false));
     let f1 = id(&root, "v1");
-    view.update(cx, |v, cx| v.toggle(&f1, cx));
-    wait(cx, "fichiers", |cx| {
-        view.read_with(cx, |v, _| v.rows.iter().any(|r| matches!(r, Row::File(..))))
-    });
+    view.update(cx, |v, cx| v.choose(&f1, cx));
+    changed(&view, cx);
     view.read_with(cx, |v, _| {
-        let at = v.commits.iter().position(|c| c.id == f1).unwrap();
-        assert_eq!(v.commits[at].tags, ["v1"]);
-        let start = v.rows.iter().position(|r| *r == Row::Meta(at)).unwrap();
-        assert_eq!(
-            v.rows[start..start + 3],
-            [
-                Row::Meta(at),
-                Row::Body(at, "Pourquoi f1.".into()),
-                Row::File(at, 0)
-            ]
-        );
+        let details = v.details.as_ref().unwrap();
+        let files = details.files.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].rel_path, "f.txt");
+        assert!(details.diff.is_some());
+        let commit = v.commit(&f1).unwrap();
+        assert_eq!(commit.tags, ["v1"]);
+        assert_eq!(super::body(&commit.message), "Pourquoi f1.");
+        assert_eq!(v.rows.len(), 4);
     });
     draw(&view, cx);
-    view.update(cx, |v, cx| v.toggle(&f1, cx));
-    assert!(view.read_with(cx, |v, _| v.rows.len() == 4));
 
     // Filtre par tag : le graphe disparaît.
     let filter = |text: &'static str, cx: &mut VisualTestContext| {
@@ -295,10 +312,8 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
 
     // Le diff d'un fichier s'ouvre dans un onglet du centre.
     let head = id(&root, "HEAD");
-    view.update(cx, |v, cx| v.toggle(&head, cx));
-    wait(cx, "fichiers", |cx| {
-        view.read_with(cx, |v, _| v.rows.iter().any(|r| matches!(r, Row::File(..))))
-    });
+    view.update(cx, |v, cx| v.choose(&head, cx));
+    changed(&view, cx);
     let titles = Rc::<RefCell<Vec<String>>>::default();
     let (seen, workspace) = (
         titles.clone(),
@@ -309,7 +324,7 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
             seen.borrow_mut().push(page.title.to_string());
         })
     });
-    view.update(cx, |v, cx| v.show_diff(0, cx));
+    view.update(cx, |v, cx| v.open_diff(cx));
     assert_eq!(titles.borrow().len(), 1);
     assert!(titles.borrow()[0].contains("z.txt"));
 
@@ -364,4 +379,65 @@ fn shows_a_file_of_a_commit_and_its_annotations(cx: &mut TestAppContext) {
 
     toggle(cx);
     assert!(!blame.read_with(cx, |b, _| b.is_shown(&file)));
+}
+
+/// L'onglet porte la seule liste de commits, se parcourt au clavier, et suit les références choisies
+/// dans le volet.
+#[gpui::test]
+fn the_commits_are_in_a_tab_and_the_references_in_the_panel(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", merged);
+    let editor = opened.editor(cx);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let tabs =
+        cx.update(|window, cx| cx.new(|cx| CenterTabs::new(workspace, editor.clone(), window, cx)));
+    let shown =
+        |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_page().map(String::from));
+    let project = opened.git.clone();
+    let view = cx.update(|window, cx| cx.new(|cx| HistoryView::new(project, editor, window, cx)));
+
+    // Choisir le volet montre l'onglet ; fermé, il ne revient pas tout seul.
+    view.update_in(cx, |v, window, cx| v.set_active(true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx).as_deref(), Some("historique"));
+    read(&view, cx);
+    draw(&tabs, cx);
+    draw(&view, cx);
+    let rows = view.read_with(cx, |v, _| refs(&v.branches, &v.commits, v.complete));
+    let tag = Ref::Tag("v1".into());
+    assert_eq!(
+        rows[..2],
+        [Ref::All, Ref::Title("native.git.history.local")]
+    );
+    assert!(rows.contains(&Ref::Title("native.git.history.tags")) && rows.contains(&tag));
+    assert!(!rows.contains(&Ref::Head));
+
+    // Volet masqué : l'onglet ouvert suffit à garder la liste à jour.
+    view.update_in(cx, |v, window, cx| v.set_active(false, window, cx));
+    commit(&root, "n.txt", "n\n", "n1");
+    wait(cx, "commit vu", |cx| {
+        titles(&view, cx).first().is_some_and(|t| t == "n1")
+    });
+    let newest = id(&root, "HEAD");
+    assert_eq!(active(&view, cx), (newest.clone(), false));
+
+    let key = |key: &'static str, cx: &mut VisualTestContext| {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        view.update_in(cx, |v, window, cx| v.commits_key(&event, window, cx));
+    };
+    key("end", cx);
+    assert_eq!(active(&view, cx), (id(&root, "main~3"), true));
+    key("home", cx);
+    assert_eq!(active(&view, cx), (newest, true));
+
+    // Une étiquette rend son commit actif, et ramène l'onglet.
+    tabs.update_in(cx, |t, window, cx| t.close_active(window, cx));
+    assert_eq!(shown(cx), None);
+    view.update(cx, |v, cx| v.open_tag("v1", cx));
+    cx.run_until_parked();
+    assert_eq!(active(&view, cx), (id(&root, "v1"), true));
+    assert_eq!(shown(cx).as_deref(), Some("historique"));
 }

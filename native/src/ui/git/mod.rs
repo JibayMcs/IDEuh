@@ -43,13 +43,23 @@ use super::graph::flatten;
 use super::i18n::{lang, t, t_count};
 use crate::app::{Status, Workspace};
 
-actions!(ideuh_git, [CloseForm]);
+actions!(ideuh_git, [CloseForm, PushMessage]);
 
 /// Contexte d'un nom à saisir (branche, tag) : Échap l'abandonne, sans fermer ce qui l'entoure.
 const FORM_CONTEXT: &str = "IdeuhGitForm";
+/// Contexte du message de commit : le champ connaît Ctrl+Entrée, pas Ctrl+Maj+Entrée.
+const MESSAGE_CONTEXT: &str = "IdeuhCommitMessage";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseForm, Some(FORM_CONTEXT))]);
+    let push = if cfg!(target_os = "macos") {
+        "cmd-shift-enter"
+    } else {
+        "ctrl-shift-enter"
+    };
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseForm, Some(FORM_CONTEXT)),
+        KeyBinding::new(push, PushMessage, Some(MESSAGE_CONTEXT)),
+    ]);
     diff::init(cx);
 }
 
@@ -113,6 +123,8 @@ pub struct GitProject {
     applied: u64,
     fetched: Instant,
     last_fetch: Option<LastFetch>,
+    /// Fichier que montre la dernière page ouverte (diff, conflit) : sa ligne est repérée.
+    viewed: Option<String>,
     _background: Task<()>,
     _subscriptions: [Subscription; 2],
 }
@@ -214,6 +226,7 @@ impl GitProject {
             applied: 0,
             fetched: Instant::now(),
             last_fetch: None,
+            viewed: None,
             _background: background,
             _subscriptions: subscriptions,
         };
@@ -290,6 +303,26 @@ impl GitProject {
 
     pub fn last_fetch(&self) -> Option<&LastFetch> {
         self.last_fetch.as_ref()
+    }
+
+    pub fn viewed(&self) -> Option<&str> {
+        self.viewed.as_deref()
+    }
+
+    /// Une page montre ce fichier.
+    fn view(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.viewed() != Some(path) {
+            self.viewed = Some(path.to_string());
+            cx.notify();
+        }
+    }
+
+    /// La page qui montrait ce fichier est fermée.
+    fn unview(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.viewed() == Some(path) {
+            self.viewed = None;
+            cx.notify();
+        }
     }
 
     pub fn workspace(&self) -> &Entity<Workspace> {

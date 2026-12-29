@@ -12,6 +12,7 @@ use gpui::{
     AppContext, Entity, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
     VisualTestContext,
 };
+use gpui_component::dock::BasePanel;
 use gpui_component::{Root, WindowExt};
 use ideuh_core::core::{AppPaths, Core};
 use ideuh_core::git_cli::Hunk;
@@ -456,17 +457,28 @@ fn no_commit_during_an_operation(cx: &mut TestAppContext) {
     assert_eq!(blocked, Some(Refusal::OperationPending));
     assert!(!view.update(cx, |v, cx| v.can_commit(cx)));
     let head = git(&root, &["rev-parse", "HEAD"]);
+    let refusals =
+        |cx: &mut VisualTestContext| cx.update(|window, cx| window.notifications(cx).len());
+    let before = refusals(cx);
     cx.simulate_keystrokes("ctrl-enter ctrl-shift-enter");
+    assert_eq!(refusals(cx), before + 2, "le refus au clavier est dit");
     for push in [false, true] {
         view.update_in(cx, |v, window, cx| v.commit(push, window, cx));
         assert!(opened.git.read_with(cx, |g, _| g.busy().is_none()));
     }
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
 
+    // Changer de volet ne perd pas le message ; la fin de l'opération non plus.
+    for active in [false, true] {
+        view.update_in(cx, |v, window, cx| v.set_active(active, window, cx));
+        frame(cx);
+    }
+    assert_eq!(opened.message(cx), "fusion");
     git(&root, &["merge", "--abort"]);
     wait(cx, "fusion abandonnée", |cx| {
         view.update(cx, |v, cx| v.blocked(cx).is_none())
     });
+    assert_eq!(opened.message(cx), "fusion");
     assert!(view.read_with(cx, |v, _| v.is_checked(&a)));
 }
 
