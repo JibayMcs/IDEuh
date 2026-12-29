@@ -337,7 +337,7 @@ pub struct Tasks {
     pub rust_builds: u32,
     /// Limite de mémoire par nœud (« 8G ») : agent et vérifications dans un scope systemd
     /// (Linux, `systemd-run --user`). Vide = automatique pour les agents (un quart de la mémoire,
-    /// au moins 4 Go) et aucune pour les vérifications ; « none » = aucune.
+    /// au moins 4 Go) et aucune pour les vérifications ; « none » ou « 0 » = aucune.
     pub memory_max: String,
     /// Swap permis au-delà de la mémoire, dans la limite de `memory_max`.
     pub memory_swap: bool,
@@ -1048,7 +1048,7 @@ codex_binary = {codex_binary}
 # Limite de mémoire par nœud, par exemple "8G" : l'agent (session comprise) et les vérifications
 # tournent chacun dans un scope `systemd-run --user` (Linux ; sans systemd, sans effet). Vide =
 # automatique pour les agents (un quart de la mémoire, au moins 4 Go), aucune pour les
-# vérifications ; "none" = aucune limite. memory_swap = true : swap permis dans ces scopes.
+# vérifications ; "none" ou "0" = aucune limite. memory_swap = true : swap permis dans ces scopes.
 memory_max = {memory_max}
 memory_swap = {memory_swap}
 # Agent qui tourne en rond : après ce nombre de tours consécutifs sans aucun changement du

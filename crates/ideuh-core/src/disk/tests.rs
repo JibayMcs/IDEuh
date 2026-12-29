@@ -311,6 +311,49 @@ fn overview_lists_known_projects_without_waiting() {
 }
 
 #[test]
+fn a_refresh_during_a_queued_computation_is_followed_by_another() {
+    let base = temp("suite");
+    let root = base.join("projet");
+    write(&root.join("f"), 10);
+    let (core, _) = crate::core::testing::core_in(&base);
+    crate::project::push_recent(&core, &root).unwrap();
+    let root = known_projects(&core).remove(0);
+    let before = measure(&root, true);
+    let slot = slot(&root);
+    let again = || slot.state.lock().unwrap().again;
+
+    // Demandé avant que le calcul en file ne commence : il en tient compte, malgré le cache.
+    slot.state.lock().unwrap().queued = true;
+    let entry = overview(&core, true).projects.remove(0);
+    assert!(entry.computing && again(), "le rapport est dit en cours de mise à jour");
+    assert!(Arc::ptr_eq(&before, &entry.report.unwrap()));
+    compute_queued(&root, false);
+    assert!(!Arc::ptr_eq(&before, &measure(&root, false)));
+    assert!(!overview(&core, false).projects[0].computing);
+
+    // Demandé pendant le calcul (retenu ici) : un autre suit, seul à pouvoir effacer la demande.
+    let held = slot.compute.lock().unwrap();
+    {
+        let mut state = slot.state.lock().unwrap();
+        (state.queued, state.again) = (true, true);
+    }
+    let job = {
+        let root = root.clone();
+        std::thread::spawn(move || compute_queued(&root, true))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while again() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(overview(&core, true).projects[0].computing && again());
+    drop(held);
+    job.join().unwrap();
+    assert!(!again() && !overview(&core, false).projects[0].computing);
+    crate::test_util::remove_dir(base);
+}
+
+#[test]
 fn sizes_are_readable() {
     assert_eq!(human(12), "12 o");
     assert_eq!(human(1536), "1.5 Kio");

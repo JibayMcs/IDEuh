@@ -73,6 +73,7 @@ pub struct ProjectEntry {
     pub name: String,
     /// Dernier résultat connu (`None` : pas encore calculé).
     pub report: Option<Arc<ProjectDisk>>,
+    /// Un calcul est prévu ou en cours : `report` est en cours de mise à jour.
     pub computing: bool,
 }
 
@@ -91,9 +92,12 @@ struct Slot {
 
 #[derive(Default)]
 struct SlotState {
+    /// Dernier résultat, et le début de son calcul.
     report: Option<(Instant, Arc<ProjectDisk>)>,
     /// Un calcul en arrière-plan est prévu ou en cours.
     queued: bool,
+    /// Rafraîchissement demandé depuis : un nouveau calcul suit celui en cours.
+    again: bool,
 }
 
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<Slot>>>> = LazyLock::new(Default::default);
@@ -123,18 +127,38 @@ pub fn measure(root: &Path, refresh: bool) -> Arc<ProjectDisk> {
     let slot = slot(root);
     let _one = slot.compute.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, report)) = &slot.state.lock().unwrap().report {
-        // Un calcul terminé pendant l'attente vaut un rafraîchissement.
+        // Un calcul commencé pendant l'attente vaut un rafraîchissement.
         if *at >= asked || (!refresh && at.elapsed() < CACHE_TTL) {
             return report.clone();
         }
     }
+    let started = Instant::now();
     let report = Arc::new(compute(root, SystemTime::now()));
-    slot.state.lock().unwrap().report = Some((Instant::now(), report.clone()));
+    slot.state.lock().unwrap().report = Some((started, report.clone()));
     report
 }
 
+/// Calcul en arrière-plan d'un projet mis en file par [`overview`], refait tant qu'un
+/// rafraîchissement a été demandé pendant qu'il tournait.
+fn compute_queued(root: &Path, mut refresh: bool) {
+    let slot = slot(root);
+    loop {
+        // Une demande antérieure au début du calcul est servie par lui.
+        refresh |= std::mem::take(&mut slot.state.lock().unwrap().again);
+        if std::panic::catch_unwind(|| measure(root, refresh)).is_err() {
+            eprintln!("[ideuh] poids de {} : calcul interrompu", root.display());
+        }
+        let mut state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.again {
+            state.queued = false;
+            return;
+        }
+    }
+}
+
 /// Ce qui est connu de chaque projet, sans attendre : les calculs manquants ou anciens (tous
-/// avec `refresh`) partent en arrière-plan, et `computing` reste vrai jusqu'à leur fin.
+/// avec `refresh`) partent en arrière-plan, et `computing` reste vrai jusqu'à leur fin. Avec
+/// `refresh`, un projet déjà en file est recalculé à la suite.
 pub fn overview(core: &Core, refresh: bool) -> DiskOverview {
     let mut todo = Vec::new();
     let projects = known_projects(core)
@@ -143,7 +167,9 @@ pub fn overview(core: &Core, refresh: bool) -> DiskOverview {
             let slot = slot(&root);
             let mut state = slot.state.lock().unwrap();
             let fresh = state.report.as_ref().is_some_and(|(at, _)| at.elapsed() < CACHE_TTL);
-            if !state.queued && (refresh || !fresh) {
+            if state.queued {
+                state.again |= refresh;
+            } else if refresh || !fresh {
                 state.queued = true;
                 todo.push(root.clone());
             }
@@ -160,11 +186,7 @@ pub fn overview(core: &Core, refresh: bool) -> DiskOverview {
         // disque.
         std::thread::spawn(move || {
             for root in todo {
-                let done = std::panic::catch_unwind(|| measure(&root, refresh));
-                if done.is_err() {
-                    eprintln!("[ideuh] poids de {} : calcul interrompu", root.display());
-                }
-                slot(&root).state.lock().unwrap_or_else(|e| e.into_inner()).queued = false;
+                compute_queued(&root, refresh);
             }
         });
     }

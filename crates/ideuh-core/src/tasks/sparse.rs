@@ -146,9 +146,14 @@ pub(crate) fn is_sparse(worktree: &Path) -> bool {
 /// Fichiers `skip-worktree` absents du disque : libgit2 les croit supprimés, à écarter de ses
 /// statuts. Ceux qui sont présents (capture réécrite), libgit2 les croit à l'inverse inchangés :
 /// leur bit est retiré de l'index en mémoire, jamais écrit, comme le fait `git`. À appeler avant
-/// de demander un statut ou un diff à `repo`.
+/// de demander un statut ou un diff à `repo`. Hors checkout partiel, l'index n'est pas parcouru.
 pub(crate) fn hidden(repo: &Repository) -> HashSet<String> {
     let mut absent = HashSet::new();
+    // Lu par libgit2, configuration propre au worktree comprise : pas de processus `git` ici.
+    let sparse = repo.config().and_then(|c| c.get_bool("core.sparseCheckout"));
+    if !sparse.unwrap_or(false) {
+        return absent;
+    }
     let (Some(workdir), Ok(mut index)) = (repo.workdir(), repo.index()) else {
         return absent;
     };
@@ -334,6 +339,23 @@ mod tests {
                 .trim()
                 .is_empty()
         );
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Le réglage est propre au worktree : le dépôt principal n'est pas en checkout partiel, et
+    /// son index n'est pas parcouru (une entrée `skip-worktree` posée à la main n'y est pas vue).
+    #[test]
+    fn hidden_only_reads_the_index_of_a_sparse_worktree() {
+        let root = project();
+        let wt = task(&root, "Partielle", &["main.txt"]);
+        assert_eq!(hidden(&Repository::open(&wt).unwrap()).len(), 2);
+
+        let file = "docs/captures/a.png";
+        git(&root, &["update-index", "--skip-worktree", file], LOCAL_TIMEOUT).unwrap();
+        std::fs::remove_file(root.join(file)).unwrap();
+        assert!(hidden(&Repository::open(&root).unwrap()).is_empty());
+        git(&root, &["config", "core.sparseCheckout", "true"], LOCAL_TIMEOUT).unwrap();
+        assert_eq!(hidden(&Repository::open(&root).unwrap()).len(), 1);
         crate::test_util::remove_dir(root);
     }
 

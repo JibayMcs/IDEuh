@@ -41,12 +41,17 @@ static MEMORY_SWAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Valeur de `tasks.memory_max` qui supprime toute limite, celle des agents comprise.
 pub const MEMORY_NONE: &str = "none";
 
+/// Absence de limite demandée explicitement : [`MEMORY_NONE`] ou « 0 ».
+fn memory_unlimited(setting: &str) -> bool {
+    setting == MEMORY_NONE || setting == "0"
+}
+
 /// Enregistre les limites de mémoire courantes (au chargement et à chaque changement des
 /// réglages). Une vérification n'est limitée que par une valeur explicite : la limite
 /// automatique (réglage vide) ne vaut que pour les agents ([`AgentLimit::from_setting`]).
 pub fn set_memory_limits(max: &str, swap: bool) {
     let max = max.trim();
-    *MEMORY_MAX.lock().unwrap() = if max == MEMORY_NONE { "" } else { max }.to_string();
+    *MEMORY_MAX.lock().unwrap() = if memory_unlimited(max) { "" } else { max }.to_string();
     MEMORY_SWAP.store(swap, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -199,38 +204,38 @@ const AGENT_MIN_TENTHS: u64 = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentLimit {
     limits: Limits,
-    /// Calculée par IDEuh (réglage vide), et non choisie par l'utilisateur.
+    /// Calculée par IDEuh (réglage vide ou invalide), et non choisie par l'utilisateur.
     automatic: bool,
     /// Réglage invalide, ignoré : à consigner.
     warning: Option<String>,
 }
 
 impl AgentLimit {
-    /// Vide : un quart de la mémoire (`total`, en octets), au moins 4 Gio. « none » : aucune
-    /// limite, mais toujours un scope. Sinon la valeur de l'utilisateur, telle quelle.
+    /// Vide : un quart de la mémoire (`total`, en octets), au moins 4 Gio. « none » ou « 0 » :
+    /// aucune limite, mais toujours un scope. Sinon la valeur de l'utilisateur, telle quelle ;
+    /// invalide, elle laisse la limite automatique, avec un avertissement.
     pub fn from_setting(setting: &str, swap: bool, total: u64) -> Self {
         let setting = setting.trim();
-        let mut warning = None;
-        let max = if setting.is_empty() {
+        let valid = memory_max_valid(setting);
+        let automatic = !valid && !memory_unlimited(setting);
+        let max = if valid {
+            setting.to_string()
+        } else if automatic {
             let tenths = (total / 4 * 10 / (1 << 30)).max(AGENT_MIN_TENTHS);
             format!("{}.{}G", tenths / 10, tenths % 10)
-        } else if setting == MEMORY_NONE {
-            String::new()
-        } else if memory_max_valid(setting) {
-            setting.to_string()
         } else {
-            warning = Some(format!(
-                "limite mémoire « {setting} » ignorée : valeur invalide (8G, 512M, 50%…), lancement sans limite"
-            ));
             String::new()
         };
+        let warning = (automatic && !setting.is_empty()).then(|| {
+            format!("limite mémoire « {setting} » ignorée : valeur invalide (8G, 512M, 50%…), limite automatique {max}")
+        });
         Self {
             limits: Limits {
                 high: memory_high(&max),
                 max,
                 swap,
             },
-            automatic: setting.is_empty(),
+            automatic,
             warning,
         }
     }
@@ -453,7 +458,9 @@ fn agent_scope_for(runner: &str, limit: &AgentLimit, own_bus: bool) -> (Option<A
     // Hors Linux, l'absence de scope est normale : seule une limite choisie mérite un avis.
     let expected = cfg!(target_os = "linux") || (!limit.automatic && !limit.limits.max.is_empty());
     let warning = expected.then(|| format!("agent lancé sans scope systemd ni limite mémoire : {why}"));
-    (None, limit.warning.clone().or(warning))
+    // Les deux avis comptent : une valeur invalide annonce une limite qui ne s'applique pas ici.
+    let warnings: Vec<String> = limit.warning.clone().into_iter().chain(warning).collect();
+    (None, (!warnings.is_empty()).then(|| warnings.join(" ; ")))
 }
 
 /// Variables qui mènent à systemd : un environnement qui les redirige empêche le scope.
@@ -514,7 +521,12 @@ pub fn wrap_agent_session(
     task: &str,
 ) -> Option<(AgentScope, String, Vec<String>)> {
     let own_bus = env.iter().any(|(k, _)| is_bus_var(k));
-    let limit = agent_scope_for(SYSTEMD_RUN, limit, own_bus).0?;
+    let (accepted, warning) = agent_scope_for(SYSTEMD_RUN, limit, own_bus);
+    // Une session n'a pas de journal de nœud : celui d'IDEuh.
+    if let Some(warning) = warning {
+        eprintln!("[ideuh] session « {task} » : {warning}");
+    }
+    let limit = accepted?;
     let scope = AgentScope::register(task);
     let mut wrapped = scope.args(&limit, task);
     wrapped.push(program.to_string());
@@ -2503,10 +2515,29 @@ mod tests {
             ("8G", Some("7.20G"))
         );
         assert_eq!(limit("50%", GIB).limits.high.as_deref(), Some("45.00%"));
-        assert_eq!(limit(MEMORY_NONE, GIB).limits, Limits::default());
-        // Invalide : ignorée, et dite.
-        let bad = limit("8 gigas", GIB);
-        assert!(bad.limits.max.is_empty() && bad.warning.is_some_and(|w| w.contains("invalide")));
+        // Seules valeurs qui retirent le plafond.
+        for none in [MEMORY_NONE, "0", " 0 "] {
+            let free = limit(none, GIB);
+            assert_eq!((free.limits, free.warning), (Limits::default(), None), "{none}");
+        }
+        // Invalide : la limite automatique la remplace, et c'est dit.
+        for bad in ["8 gigas", "8", "aucune"] {
+            let bad = limit(bad, 32 * GIB);
+            assert_eq!(bad.limits, limit("", 32 * GIB).limits);
+            let args = AgentScope::register("t").args(&bad, "t");
+            for property in ["MemoryMax=8.0G", "MemoryHigh=7.20G"] {
+                assert!(args.iter().any(|a| a == property), "{args:?}");
+            }
+            assert!(bad.killed_message().contains("automatique"));
+            // Sans scope possible, les deux avis restent.
+            let (scope, warning) = agent_scope_for("ideuh-systemd-run-absent", &bad, true);
+            assert!(scope.is_none());
+            assert!(warning.is_some_and(|w| w.contains("invalide")));
+            assert!(
+                bad.warning
+                    .is_some_and(|w| w.contains("invalide") && w.contains("8.0G"))
+            );
+        }
         // Message d'échec : la limite, et si elle vient d'IDEuh.
         assert_eq!(
             own.killed_message(),
