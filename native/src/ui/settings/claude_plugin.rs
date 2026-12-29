@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Task, Window,
-    div, px,
+    div, rems,
 };
 use gpui_component::button::Button;
 use gpui_component::notification::Notification;
@@ -287,7 +287,7 @@ impl SettingsView {
             (t("plugins.claude.handoffDoc"), &self.plugin.handoff),
             (t("plugins.claude.decisionsDoc"), &self.plugin.decisions),
         ] {
-            let field = div().w(px(320.)).child(field.element());
+            let field = div().w(rems(24.)).max_w_full().child(field.element());
             out.push(self.labelled(label, None, field, cx));
         }
         // Désactivée, l'extension n'a pas de dossier.

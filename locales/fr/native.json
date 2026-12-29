@@ -8,9 +8,13 @@
     "measuring": "Mesure en cours",
     "no_recent": "Aucun projet récent.",
     "refresh": "Mesurer à nouveau",
-    "sort_date": "Date",
+    "sort_date": "Dernière ouverture",
     "sort_weight": "Poids",
-    "warning": "Nettoyage indisponible : {reason}"
+    "warning": "Nettoyage indisponible : {reason}",
+    "sort": "Trier les projets",
+    "summary": "{count} projet(s) · {size}",
+    "summary_recoverable": "{size} récupérables",
+    "note": "Les barres partagent la même échelle. Le nettoyage affiche la liste de ce qui sera supprimé avant toute confirmation."
   },
   "conversations": {
     "activity": {
