@@ -1,12 +1,12 @@
 //! Parcours d'un dossier pour en mesurer le poids : les liens symboliques (et jonctions) ne
-//! sont jamais suivis, et un fichier à plusieurs liens physiques est identifié (inode sous Unix,
-//! identifiant de fichier sous Windows) pour n'être compté qu'une fois.
+//! sont jamais suivis, et un fichier à plusieurs liens physiques est identifié (par son
+//! inode) sous Unix pour n'être compté qu'une fois ; voir [`file_size`] pour Windows.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
 use std::path::Path;
 
-/// (périphérique ou volume, inode ou index de fichier).
+/// (périphérique, inode).
 pub(super) type FileId = (u64, u64);
 
 /// Fichier rencontré : place occupée et, s'il a plusieurs liens, identité et nombre de liens.
@@ -24,31 +24,15 @@ pub(super) fn file_size(_path: &Path, meta: &Metadata) -> FileSize {
     }
 }
 
+/// Sous Windows, les métadonnées d'un parcours ne donnent ni l'identifiant ni le nombre de liens,
+/// et ouvrir chaque fichier pour les lire coûterait trop sur un `target/` ou un `node_modules` :
+/// un fichier à plusieurs liens physiques y est compté une fois par lien (poids et place
+/// récupérable surestimés).
 #[cfg(windows)]
-pub(super) fn file_size(path: &Path, meta: &Metadata) -> FileSize {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-    // Accès 0 : les métadonnées seules, sans gêner qui tient le fichier ouvert.
-    let shared = (!meta.file_type().is_symlink())
-        .then(|| std::fs::OpenOptions::new().access_mode(0).open(path).ok())
-        .flatten()
-        .and_then(|file| {
-            // SAFETY: structure C sans invariant, la valeur nulle est valide.
-            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-            // SAFETY: descripteur ouvert le temps de l'appel, `info` valide.
-            let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
-            let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-            (ok != 0 && info.nNumberOfLinks > 1).then(|| {
-                (
-                    (u64::from(info.dwVolumeSerialNumber), index),
-                    u64::from(info.nNumberOfLinks),
-                )
-            })
-        });
+pub(super) fn file_size(_path: &Path, meta: &Metadata) -> FileSize {
     FileSize {
         bytes: meta.len(),
-        shared,
+        shared: None,
     }
 }
 

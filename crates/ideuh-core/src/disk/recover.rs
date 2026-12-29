@@ -15,6 +15,7 @@ use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::integration::{ItemStatus, RunStatus};
 use crate::orchestrator::{GraphStatus, NodeState};
 use crate::platform::Slash;
+use crate::tasks::lifecycle::worktree_in_use;
 use crate::tasks::storage::{SHARED_TARGET, building};
 use crate::tasks::{STATE_DIR, repo_paths, worktree_dirs};
 
@@ -314,9 +315,6 @@ pub(super) fn plan(root: &Path, state: &State, now: SystemTime) -> Vec<Recoverab
             }
             // Une session PTY (terminal, conversation, tâche) ouverte dans ce dossier : il reste.
             if crate::pty::open_in(&dir) {
-                if !busy {
-                    kept.push(dir);
-                }
                 continue;
             }
             if open_runs.contains(&dir) {
@@ -431,20 +429,29 @@ pub(super) fn cleanup(root: &Path, approved: &[String], now: SystemTime) -> Resu
     Ok(out)
 }
 
-fn remove(root: &Path, item: &Recoverable) -> Result<()> {
+pub(super) fn remove(root: &Path, item: &Recoverable) -> Result<()> {
     let path = Path::new(&item.path);
-    if item.kind == RecoverKind::StaleBuild && building(path) {
-        return Err(Error::msg("un build est en cours"));
-    }
-    // Occupation revérifiée juste avant la suppression : une session ouverte entre-temps, ou
-    // des modifications apparues depuis le scan, gardent le dossier.
-    if crate::pty::open_in(path) {
-        return Err(Error::msg("une session est ouverte dans ce dossier"));
-    }
+    // Occupation revérifiée juste avant la suppression : des modifications, un nœud ou une
+    // session apparus depuis le plan gardent le dossier.
     if matches!(item.kind, RecoverKind::IntegratedTask | RecoverKind::ClosedRun)
         && crate::tasks::verify::scan(path).is_none_or(|(changed, _)| changed > 0)
     {
         return Err(Error::msg("des modifications non commitées sont apparues"));
+    }
+    if item.kind == RecoverKind::IntegratedTask {
+        // Nœud relancé ou remis en attente depuis le plan.
+        let state = read_state(root)?;
+        let name = path.file_name().and_then(|n| n.to_str());
+        if state
+            .tasks
+            .iter()
+            .any(|t| Some(t.slug.as_str()) == name && state.open_tasks.contains(&t.id))
+        {
+            return Err(Error::msg("un nœud de la tâche n'est plus terminé"));
+        }
+    }
+    if let Some(reason) = worktree_in_use(root, path) {
+        return Err(Error::msg(reason));
     }
     // `remove_dir_all` ne suit ni les liens symboliques ni les jonctions : les dépendances
     // partagées du projet ne sont pas touchées.

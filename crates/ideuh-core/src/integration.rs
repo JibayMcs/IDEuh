@@ -30,7 +30,7 @@ use crate::tasks::{TaskInfo, find, info, open_db, repo_paths, sql, worktrees_dir
 
 const RUN_BRANCH: &str = "ideuh/run-";
 /// Préfixe du worktree du run : un slug de tâche ne commence jamais par `_`.
-const RUN_DIR: &str = "_run-";
+pub(crate) const RUN_DIR: &str = "_run-";
 
 #[derive(Debug, Clone)]
 struct RunRow {
@@ -1107,7 +1107,7 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
 fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
     let wt = run_worktree(root, &run.repo, run.number);
     if wt.exists() {
-        crate::tasks::lifecycle::clear_targets(&wt);
+        crate::tasks::lifecycle::clear_targets(root, &wt);
         git(
             workdir,
             &["worktree", "remove", "--force", &wt.to_string_lossy()],
