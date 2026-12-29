@@ -6,18 +6,24 @@
 //! sont dans [`tabs`].
 
 mod canvas;
+mod export;
 mod header;
+mod links;
+mod look;
 mod media;
 mod models;
 pub mod pages;
 mod paint;
+mod panel;
 mod revision;
+mod scene;
 pub mod state;
 #[cfg(test)]
 pub(super) mod state_tests;
 mod stats;
 mod sync;
 pub mod tabs;
+mod view;
 #[cfg(test)]
 mod view_tests;
 mod waiting;
@@ -44,9 +50,10 @@ use ideuh_core::platform::Slash;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
 pub(super) use self::models::model_menu;
-use self::paint::CardText;
 pub use self::paint::{Tone, kind_icon, tone, tone_color};
+use self::panel::{Detached, PanelState};
 use self::revision::Revision;
+use self::scene::{CardText, Wraps};
 use self::state::{Board, Change, Refusal};
 use self::stats::Stats;
 use self::sync::Sync;
@@ -55,7 +62,7 @@ pub(super) use self::waiting::translate_wait;
 use super::i18n::{t, t_with};
 use super::media::lightbox::{self, Lightbox};
 use super::node::form::to_lines;
-use super::node::{NodeData, NodePanel};
+use super::node::{NodeData, NodePanel, Place};
 use super::orchestrate::planner::Planner;
 use crate::app::{Status, Workspace};
 
@@ -70,6 +77,8 @@ pub struct GraphView {
     /// Dernière activité annoncée par l'agent de chaque nœud.
     activity: HashMap<String, SharedString>,
     thumbs: media::Thumbs,
+    /// Textes répartis en lignes sur les cartes agrandies.
+    wraps: Wraps,
     /// Visionneuse des médias d'un nœud, par-dessus toute la fenêtre.
     lightbox: Option<Entity<Lightbox>>,
     /// Relecture des journaux en cours, à la recherche de médias.
@@ -97,6 +106,15 @@ pub struct GraphView {
     focus: FocusHandle,
     /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
     panel: Option<Entity<NodePanel>>,
+    /// Fenêtre à part où ce panneau s'est ouvert.
+    detached: Option<Detached>,
+    /// Place du panneau flottant pendant qu'on le redimensionne : elle ne bouge plus.
+    resizing: Option<Bounds<Pixels>>,
+    /// Vue du graphe à enregistrer.
+    views: look::Views,
+    /// Lien de fichiers sous le pointeur, expliqué.
+    hint: Option<SharedString>,
+    exporting: bool,
     /// Sessions reprises en main, par nœud : « Rendre la main » les ferme.
     taken: HashMap<String, String>,
     planner: Entity<Planner>,
@@ -105,7 +123,7 @@ pub struct GraphView {
     stats: Stats,
     /// Passer en édition dès que le graphe est lu.
     edit_wanted: bool,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 9],
 }
 
 impl GraphView {
@@ -145,7 +163,14 @@ impl GraphView {
                     this.commit_names(cx);
                 }
             }),
-            cx.on_release(|this, cx| this.thumbs.clear(cx)),
+            cx.on_release(|this, cx| {
+                this.thumbs.clear(cx);
+                this.save_view_now(cx);
+            }),
+            cx.on_app_quit(|this, cx| {
+                this.save_view_now(cx);
+                std::future::ready(())
+            }),
             cx.observe(&planner, |this, _, cx| this.follow_lock(cx)),
             cx.subscribe_in(&planner, window, Self::replanned),
         ];
@@ -158,6 +183,7 @@ impl GraphView {
             texts: HashMap::new(),
             activity: HashMap::new(),
             thumbs: media::Thumbs::default(),
+            wraps: Wraps::default(),
             lightbox: None,
             scanning: false,
             sync: Sync::default(),
@@ -175,6 +201,11 @@ impl GraphView {
             hovered: None,
             focus: cx.focus_handle(),
             panel: None,
+            detached: None,
+            resizing: None,
+            views: look::Views::default(),
+            hint: None,
+            exporting: false,
             taken: HashMap::new(),
             planner,
             revision: Revision::new(window, cx),
@@ -357,25 +388,39 @@ impl GraphView {
         if board.gesture().is_some() {
             return;
         }
+        // La fenêtre à part suit elle-même la sélection.
+        if self.detached.is_some() {
+            self.panel = None;
+            return;
+        }
         let selected = board.selected_nodes();
         let wanted = match &selected[..] {
             [id] => board.node(id).map(|node| (id.clone(), node.kind)),
             _ => None,
         };
         let shown = self.panel.as_ref().map(|panel| panel.read(cx).node_id());
-        if shown == wanted.as_ref().map(|(id, _)| id.as_str()) {
-            return;
+        if shown != wanted.as_ref().map(|(id, _)| id.as_str()) {
+            let view = cx.entity();
+            self.panel = wanted.map(|(id, kind)| {
+                let (workspace, graph) = (self.workspace.clone(), self.id);
+                cx.new(|cx| NodePanel::new(workspace, &view, graph, id, kind, window, cx))
+            });
         }
-        let (workspace, graph, view) = (self.workspace.clone(), self.id, cx.entity());
-        self.panel = wanted.map(|(id, kind)| {
-            cx.new(|cx| NodePanel::new(workspace, &view, graph, id, kind, window, cx))
-        });
+        let place = if PanelState::prefs(cx).floating {
+            Place::Floating
+        } else {
+            Place::Docked
+        };
+        if let Some(panel) = &self.panel {
+            panel.update(cx, |panel, cx| panel.set_place(place, cx));
+        }
     }
 
     /// Prépare les textes des cartes après un changement du graphe.
     fn rewrite(&mut self) {
         let Some(board) = &self.board else { return };
         let graph = board.graph();
+        self.wraps.clear();
         self.texts = graph
             .nodes
             .iter()
@@ -386,6 +431,7 @@ impl GraphView {
             let text = CardText {
                 state,
                 title,
+                long: detail.clone(),
                 detail,
                 ..Default::default()
             };
@@ -437,6 +483,7 @@ impl GraphView {
             model: one_line(&model),
             title: one_line(&node.title),
             detail: one_line(&detail),
+            long: excerpt(&detail, 2000),
             foot: one_line(&foot),
         }
     }
@@ -525,6 +572,7 @@ impl GraphView {
         self.commit_names(cx);
         self.commit_read_only(cx);
         self.save(cx);
+        self.save_view_now(cx);
         // Une écriture en cours garde la vue, et reprend le reste à sa fin.
         self.sync.writing() || !self.sync.unsaved()
     }
@@ -670,7 +718,11 @@ impl GraphView {
 /// Une ligne, sans retour ni blancs répétés.
 fn one_line(text: &str) -> SharedString {
     // Seul le début se voit sur une carte.
-    let start: String = text.chars().take(400).collect();
+    excerpt(text, 400)
+}
+
+fn excerpt(text: &str, length: usize) -> SharedString {
+    let start: String = text.chars().take(length).collect();
     start
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -737,14 +789,25 @@ impl Render for GraphView {
         }
         self.follow_selection(window, cx);
         self.follow_stats(cx);
+        self.follow_view(cx);
+        let docked = self.panel.clone();
+        let docked = docked.filter(|_| !PanelState::prefs(cx).floating);
         body.children(self.header(cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(div().flex_1().min_w_0().child(self.canvas(cx)))
-                    .when_some(self.panel.clone(), |row, panel| row.child(panel)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.canvas(cx))
+                            .children(self.legend(cx))
+                            .children(self.floating(cx)),
+                    )
+                    .when_some(docked, |row, panel| row.child(panel)),
             )
             .children(
                 self.lightbox

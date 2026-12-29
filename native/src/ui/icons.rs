@@ -13,6 +13,7 @@ pub use gpui_kit_assets::IconName;
 gpui_kit_assets::icon_assets!(
     AppIcons,
     [
+        AppWindow,
         Archive,
         ArrowBigRight,
         ArrowDown,
@@ -63,6 +64,7 @@ gpui_kit_assets::icon_assets!(
         GitMerge,
         HardDrive,
         Image,
+        ImageDown,
         Info,
         Lightbulb,
         ListChecks,
@@ -81,6 +83,7 @@ gpui_kit_assets::icon_assets!(
         RefreshCw,
         Regex,
         Rows2,
+        Scaling,
         ScanEye,
         Search,
         Settings,
@@ -110,6 +113,7 @@ gpui_kit_assets::icon_assets!(
         PanelLeft,
         PanelRight,
         PanelsTopLeft,
+        PictureInPicture2,
         Puzzle,
         Replace,
         ReplaceAll,
@@ -154,6 +158,10 @@ mod tests {
     #[test]
     fn icons_used_by_the_views_are_embedded() {
         for icon in [
+            IconName::AppWindow,
+            IconName::ImageDown,
+            IconName::PictureInPicture2,
+            IconName::Scaling,
             IconName::ArrowUpFromDot,
             IconName::BadgeCheck,
             IconName::Ban,

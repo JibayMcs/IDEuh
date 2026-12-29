@@ -7,9 +7,15 @@ use ideuh_core::graph_model::layout::{MERGE, NODE_H, NODE_W, OBJECTIVE};
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::store::create_graph;
-use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState, Planned, PlannedTask};
+use ideuh_core::orchestrator::{
+    GraphStatus, Lock, LockMode, NodeKind, NodeState, Planned, PlannedTask,
+};
 
-use super::state::{At, Board, Change, Gesture, Hit, MIN_THUMB_ZOOM, Refusal, ZOOM_MAX, ZOOM_MIN};
+use super::links::Writer;
+use super::state::{
+    At, Board, Change, FOLD, Gesture, Hit, MIN_THUMB_ZOOM, NODE_H_OPEN, Refusal, ZOOM_MAX, ZOOM_MIN,
+};
+use super::view::Look;
 
 fn task(id: &str, depends: &[&str]) -> PlannedTask {
     let mut task = blank_node(NodeKind::Agent, id, id, None, "").task;
@@ -406,7 +412,7 @@ fn hidden_thumbnails_are_not_clickable() {
     let mut board = board();
     board.set_media(vec![media("a")]);
     let (x, y) = corner(&board, "a");
-    let (left, top) = Board::thumb_at(0);
+    let (left, top) = Board::thumb_at(board.body("a").1, 0);
     let thumb = (x + left + 10., y + top + 10.);
     let at = board.camera().unwrap().to_screen(thumb);
     assert_eq!(board.hit(at), Hit::Thumb("a".into(), 0));
@@ -479,4 +485,149 @@ fn a_node_is_changed_by_the_form_and_an_unsaved_one_is_not_counted() {
     board.add(NodeKind::Check, "Nouveau", "").unwrap();
     assert!(board.node("n1").is_some() && !board.known("n1") && board.known("a"));
     assert_eq!(board.progress().total, 4);
+}
+
+/// Un graphe dont « d » modifie des fichiers que « a » lit.
+pub fn sharing(root: &Path) -> Planned {
+    let mut planned = planned(root);
+    let lock = |mode| Lock {
+        pattern: "src/ui/**".into(),
+        mode,
+    };
+    for node in &mut planned.graph.nodes {
+        match node.id.as_str() {
+            "a" => node.task.locks = vec![lock(LockMode::Shared)],
+            "d" => node.task.locks = vec![lock(LockMode::Exclusive)],
+            _ => {}
+        }
+    }
+    planned
+}
+
+#[test]
+fn a_card_is_unfolded_by_its_chevron_and_resized_by_its_corner() {
+    let mut board = board();
+    let card = |board: &Board| board.cards().iter().find(|c| c.id == "a").unwrap().clone();
+    let screen = |board: &Board, at: At| board.camera().unwrap().to_screen(at);
+    let seen = board.view_revision();
+
+    let a = card(&board);
+    let (right, top, side) = FOLD;
+    let chevron = (a.x + a.w - right + side / 2., a.y + top + side / 2.);
+    let at = screen(&board, chevron);
+    assert_eq!(board.hit(at), Hit::Fold("a".into()));
+    click(&mut board, at, false);
+    assert!(board.is_open("a"));
+    assert_eq!(board.body("a").1, NODE_H_OPEN);
+    assert!(board.view_revision() > seen);
+
+    let a = card(&board);
+    let corner = (a.x + a.w - 3., a.y + a.h - 3.);
+    let (from, to) = (
+        screen(&board, corner),
+        screen(&board, (corner.0 + 80., corner.1 + 40.)),
+    );
+    assert_eq!(board.hit(from), Hit::Grip("a".into()));
+    assert_eq!(drag(&mut board, from, to), Ok(None), "rien pour le cœur");
+    let b = card(&board);
+    assert_eq!((b.x, b.y), (a.x, a.y));
+    assert!((b.w - a.w - 80.).abs() <= 8. && (b.h - a.h - 40.).abs() <= 8.);
+
+    // Abandonné en route : la taille revient.
+    let from = screen(&board, (b.x + b.w - 3., b.y + b.h - 3.));
+    board.press(from, false, false);
+    board.drag((from.0 + 90., from.1 + 90.));
+    assert_ne!(card(&board), b);
+    assert!(board.abort());
+    assert_eq!(card(&board), b);
+}
+
+#[test]
+fn the_graph_turns_from_top_to_bottom() {
+    let mut board = board();
+    let turned = Look {
+        vertical: true,
+        ..board.look()
+    };
+    assert!(matches!(board.set_look(turned), Some(Change::Positions(_))));
+    let (a, b) = (corner(&board, "a"), corner(&board, "b"));
+    assert!(b.1 > a.1 + NODE_H, "{a:?} {b:?}");
+    // La poignée passe du côté d'où partent les liens.
+    board.set_editing(true);
+    let below = (a.0 + NODE_W / 2., a.1 + NODE_H);
+    let below = board.camera().unwrap().to_screen(below);
+    assert_eq!(board.hit(below), Hit::Handle("a".into()));
+
+    // La forme des liens et l'espacement ne touchent pas au graphe.
+    let wide = Look {
+        wide: true,
+        step: true,
+        ..turned
+    };
+    assert_eq!(board.set_look(wide), None);
+    assert!(corner(&board, "b").1 - corner(&board, "a").1 > b.1 - a.1);
+    // Dans une autre instance, le sens ne change pas : il déplacerait les nœuds.
+    board.set_read_only(true);
+    assert_eq!(board.set_look(Look::default()), None);
+    assert!(board.look().vertical);
+}
+
+#[test]
+fn nodes_sharing_files_are_linked_until_hidden() {
+    let base = tempfile::tempdir().unwrap();
+    let mut board = Board::new(sharing(base.path()));
+    board.resize((1600., 900.));
+    let [arc] = board.arcs() else {
+        panic!("un seul lien : {:?}", board.arcs())
+    };
+    assert_eq!((arc.link.a.as_str(), arc.link.b.as_str()), ("a", "d"));
+    assert_eq!((arc.link.writer, arc.label.as_str()), (Writer::B, "ui"));
+    let label = (arc.at.0 + 2., arc.at.1 + 2.);
+    let at = board.camera().unwrap().to_screen(label);
+    assert!(board.arc_at(at).is_some() || board.hit(at) != Hit::Nothing);
+
+    let hidden = Look {
+        files: false,
+        ..board.look()
+    };
+    assert_eq!(board.set_look(hidden), None);
+    assert!(board.arcs().is_empty() && board.shares_files());
+}
+
+#[test]
+fn a_saved_view_comes_back_only_on_its_graph() {
+    let base = tempfile::tempdir().unwrap();
+    let planned = planned(base.path());
+    let mut board = Board::new(copy(&planned));
+    board.resize((1600., 900.));
+    board.set_look(Look {
+        vertical: true,
+        ..board.look()
+    });
+    board.toggle_fold("b");
+    board.resize_cards([("c".to_string(), (300., 120.))]);
+    board.zoom(0.8, (30., 40.));
+    let saved = board.saved_view();
+
+    let mut again = Board::new(copy(&planned));
+    again.restore(saved.clone());
+    again.resize((1600., 900.));
+    assert_eq!(again.saved_view(), saved);
+    assert_eq!(again.camera(), board.camera());
+    assert!(again.is_open("b"));
+
+    // Un autre graphe qui a repris ce numéro.
+    let mut other = Board::new(copy(&planned));
+    let mut stale = saved.clone();
+    stale.created_at += 1;
+    other.restore(stale);
+    assert_eq!(other.look(), Look::default());
+
+    // Une caméra qui ne montre plus rien est oubliée.
+    let mut lost = saved;
+    lost.camera.as_mut().unwrap().x = 1e7;
+    let mut board = Board::new(planned);
+    board.restore(lost);
+    board.resize((1600., 900.));
+    assert!(board.camera().unwrap().x < 1e4);
 }

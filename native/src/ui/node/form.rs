@@ -22,6 +22,8 @@ use ideuh_core::settings::Rung;
 
 use super::super::graph::{GraphView, kind_key};
 use super::super::i18n::{lang, t, t_with};
+use super::Place;
+use super::window::place_buttons;
 use crate::ui::icons::IconName;
 use crate::ui::settings::assistant_name;
 
@@ -229,6 +231,8 @@ impl Derived {
 pub struct NodeForm {
     view: WeakEntity<GraphView>,
     node: String,
+    /// Où est le panneau qui porte ce formulaire.
+    pub(super) place: Place,
     inputs: Vec<(Field, Entity<InputState>)>,
     areas: Vec<(Field, Entity<TextareaState>)>,
     /// « Autre… » choisi : saisie libre du modèle, de l'effort.
@@ -288,6 +292,7 @@ impl NodeForm {
         Self {
             view,
             node,
+            place: Place::Docked,
             inputs,
             areas,
             other_model: false,
@@ -693,16 +698,7 @@ impl Render for NodeForm {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t_with("orchestrator.form.title", &[("id", &self.node)])),
             )
-            .child(
-                Button::new("fermer-formulaire")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .tooltip(t("common.actions.close"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.view.update(cx, |view, cx| view.deselect(cx));
-                    })),
-            );
+            .children(place_buttons(self.place, &self.view, &self.node));
         let foot = h_flex()
             .gap_2()
             .child(
@@ -711,7 +707,12 @@ impl Render for NodeForm {
                     .icon(IconName::Copy)
                     .label(t("orchestrator.form.duplicate"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.view.update(cx, |view, cx| view.duplicate(cx));
+                        let node = this.node.clone();
+                        let _ = this.view.update(cx, |view, cx| {
+                            // La sélection a pu changer : une fenêtre à part ne la suit pas toujours.
+                            view.select(vec![node], cx);
+                            view.duplicate(cx);
+                        });
                     })),
             )
             .child(
@@ -721,9 +722,11 @@ impl Render for NodeForm {
                     .icon(IconName::Trash)
                     .label(t("orchestrator.form.delete"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let _ = this
-                            .view
-                            .update(cx, |view, cx| view.delete_selection(window, cx));
+                        let node = this.node.clone();
+                        let _ = this.view.update(cx, |view, cx| {
+                            view.select(vec![node], cx);
+                            view.delete_selection(window, cx);
+                        });
                     })),
             );
         v_flex()

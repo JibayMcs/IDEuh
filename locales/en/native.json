@@ -102,6 +102,7 @@
     }
   },
   "graph": {
+    "exportExists": "\"{path}\" already exists: type it with its .png extension to replace it",
     "notReady": "The project is not ready: the action was not started.",
     "unappliedClosed": "The graph is over: these changes can no longer be applied.",
     "unappliedPaused": "The graph is paused: your changes are not applied yet.",
@@ -246,6 +247,7 @@
     "orphanReleased": "Orphan check ({unit}) is over: its resources are released."
   },
   "node": {
+    "dock": "Dock to the right of the graph",
     "files": "Files",
     "reject": "Reject",
     "rejectHint": "Reject this node: its dependents stay blocked",

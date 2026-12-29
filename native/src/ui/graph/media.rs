@@ -14,6 +14,7 @@ use image::{Frame, RgbaImage, imageops};
 use super::GraphView;
 use super::flatten;
 use super::state::{THUMB_H, THUMB_W};
+use super::tabs::OpenGraph;
 use crate::app::commands::OpenFile;
 use crate::ui::i18n::t_count;
 use crate::ui::media::lightbox::Lightbox;
@@ -68,15 +69,19 @@ impl Thumbs {
 }
 
 /// Miniature aux proportions de la vignette, recadrée au centre. Bloquant.
-fn load(path: &Path) -> image::ImageResult<Arc<RenderImage>> {
+pub(super) fn crop(path: &Path) -> image::ImageResult<RgbaImage> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (width, height) = (THUMB_W as u32 * DENSITY, THUMB_H as u32 * DENSITY);
     let source = image::ImageReader::open(path)?
         .with_guessed_format()?
         .decode()?;
-    let mut small: RgbaImage = source
+    Ok(source
         .resize_to_fill(width, height, imageops::FilterType::Triangle)
-        .into_rgba8();
+        .into_rgba8())
+}
+
+fn load(path: &Path) -> image::ImageResult<Arc<RenderImage>> {
+    let mut small = crop(path)?;
     // gpui attend des pixels BGRA.
     for pixel in small.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -118,6 +123,19 @@ impl GraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Demandé depuis la fenêtre à part : la visionneuse couvre celle du projet.
+        if window.window_handle() != self.window {
+            let (main, view) = (self.window, cx.weak_entity());
+            let request = OpenGraph(self.id);
+            self.workspace.update(cx, |_, cx| cx.emit(request));
+            self.raise(cx);
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    let _ = view.update(cx, |view, cx| view.show_media(node, item, window, cx));
+                });
+            });
+            return;
+        }
         let Some((core, _)) = self.project(cx) else {
             return;
         };

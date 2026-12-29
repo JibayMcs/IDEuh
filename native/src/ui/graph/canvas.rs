@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::GraphView;
-use super::paint::{Scene, paint};
+use super::paint::{Drawn, paint};
 use super::state::{At, Gesture, Hit};
 
 /// Facteur de zoom par pixel de molette, comme la version Tauri.
@@ -38,8 +38,14 @@ impl GraphView {
                 canvas(
                     move |bounds, window, cx| {
                         let size = bounds.size;
-                        view.update(cx, |view, _| {
-                            view.area = bounds;
+                        view.update(cx, |view, cx| {
+                            if view.area != bounds {
+                                view.area = bounds;
+                                // Le panneau flottant se place d'après le canevas.
+                                if view.panel.is_some() {
+                                    cx.defer(|cx| cx.refresh_windows());
+                                }
+                            }
                             if let Some(board) = &mut view.board {
                                 let (w, h) = (f32::from(size.width), f32::from(size.height));
                                 board.resize((f64::from(w), f64::from(h)));
@@ -60,13 +66,14 @@ impl GraphView {
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = &self.board else { return };
-        let scene = Scene {
+        let drawn = Drawn {
             board,
             texts: &self.texts,
             activity: &self.activity,
             thumbs: &self.thumbs,
+            wraps: &self.wraps,
         };
-        let missing = paint(&scene, bounds, window, cx);
+        let missing = paint(&drawn, bounds, window, cx);
         self.load_thumbs(missing, cx);
     }
 
@@ -77,6 +84,7 @@ impl GraphView {
         match board.gesture() {
             Some(Gesture::Pan { .. } | Gesture::Cards { .. }) => return CursorStyle::ClosedHand,
             Some(Gesture::Band { .. } | Gesture::Link { .. }) => return CursorStyle::Crosshair,
+            Some(Gesture::Size { .. }) => return CursorStyle::ResizeUpLeftDownRight,
             None => {}
         }
         if !hitbox.is_hovered(window) {
@@ -84,6 +92,7 @@ impl GraphView {
         }
         match board.hit(local(window.mouse_position(), bounds)) {
             Hit::Handle(_) => CursorStyle::Crosshair,
+            Hit::Grip(_) => CursorStyle::ResizeUpLeftDownRight,
             Hit::Nothing => CursorStyle::OpenHand,
             _ => CursorStyle::PointingHand,
         }
@@ -129,6 +138,8 @@ impl GraphView {
                     }
                 }
                 Hit::Card(id) => board.center_on(&id),
+                // Le second clic compte aussi : deux clics rapides ne changent rien.
+                Hit::Fold(id) => board.toggle_fold(&id),
                 _ => {}
             }
             cx.notify();
@@ -192,9 +203,11 @@ fn listen(view: &Entity<GraphView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, win
         } else if area.is_hovered(window) {
             // Le pointeur change au-dessus d'une carte, d'une poignée ou d'un lien.
             let cursor = entity.read(cx).cursor(bounds, &area, window);
+            let hint = entity.read(cx).link_hint(local(event.position, bounds));
             entity.update(cx, |view, cx| {
-                if view.hovered != Some(cursor) {
+                if view.hovered != Some(cursor) || view.hint != hint {
                     view.hovered = Some(cursor);
+                    view.hint = hint;
                     cx.notify();
                 }
             });

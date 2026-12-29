@@ -210,12 +210,13 @@ impl GraphView {
             .gap_2()
             .children(state)
             .child(title)
+            .child(self.id_button(cx))
             .child(
                 div()
                     .flex_none()
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("#{} · {status} · {progress}", graph.id)),
+                    .child(format!("{status} · {progress}")),
             )
             .child(div().flex_1())
             .child(self.actions(board, cx))
@@ -249,17 +250,7 @@ impl GraphView {
                         }
                     })),
             )
-            .child(
-                Button::new("reorganiser")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Network)
-                    .tooltip(t("orchestrator.relayoutHint"))
-                    .disabled(read_only)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.change(|board| Ok(board.reset_layout()), cx);
-                    })),
-            )
+            .children(self.look_buttons(board, cx))
             .children(self.revision_buttons(board, cx))
             .when(board.can_edit(), |bar| {
                 bar.child(

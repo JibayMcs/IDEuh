@@ -14,6 +14,7 @@ mod media;
 mod records;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -47,6 +48,8 @@ use self::actions::{ActionNode, NodeActionId, can_pause_after, run_actions};
 use self::fix::{FindingChoice, default_choice, fix_request};
 use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
+pub use self::window::NodeWindow;
+use self::window::place_buttons;
 use super::graph::{GraphView, flatten, kind_icon, kind_key, state_label, tone, tone_color};
 use super::i18n::{t, t_count, t_with};
 use super::markdown::blocks::hard_breaks;
@@ -62,6 +65,17 @@ const CHAT_DELAY: Duration = Duration::from_millis(400);
 const LIVE_PERIOD: Duration = Duration::from_secs(1);
 /// Messages gardés dans le fil (comme `CHAT_LIMIT` côté cœur).
 const CHAT_LIMIT: usize = 600;
+
+/// Où est le panneau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// À droite du canevas.
+    Docked,
+    /// Par-dessus le canevas, à côté du nœud.
+    Floating,
+    /// Dans sa propre fenêtre.
+    Window,
+}
 
 /// Ce que le panneau montre d'un nœud, donné par le graphe.
 pub struct NodeData {
@@ -119,6 +133,7 @@ pub struct NodePanel {
     view: WeakEntity<GraphView>,
     graph: i64,
     node: String,
+    place: Place,
     tab: PanelTab,
     choices: Choices,
     instruction: Entity<TextareaState>,
@@ -210,6 +225,7 @@ impl NodePanel {
             view: view.downgrade(),
             graph,
             node,
+            place: Place::Docked,
             tab: PanelTab::Detail,
             choices: Choices::default(),
             instruction,
@@ -234,6 +250,25 @@ impl NodePanel {
 
     pub fn node_id(&self) -> &str {
         &self.node
+    }
+
+    pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.place != place {
+            self.place = place;
+            cx.notify();
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Ce qui suit s'ouvre dans la fenêtre du projet : elle passe devant celle du nœud.
+    fn raise(&self, cx: &mut Context<Self>) {
+        if self.place == Place::Window {
+            let _ = self.view.update(cx, |view, cx| view.raise(cx));
+        }
     }
 
     pub fn tab(&self) -> PanelTab {
@@ -560,6 +595,7 @@ impl NodePanel {
             bypass: task.autonomy == Autonomy::Bypass,
         };
         self.workspace.update(cx, |_, cx| cx.emit(request));
+        self.raise(cx);
     }
 
     /// Arrête le tour de l'agent et ouvre sa session ; à sa fermeture, le nœud reprend.
@@ -767,16 +803,7 @@ impl NodePanel {
                             ),
                     ),
             )
-            .child(
-                Button::new("fermer-noeud")
-                    .ghost()
-                    .xsmall()
-                    .icon(crate::ui::icons::IconName::X)
-                    .tooltip(t("common.actions.close"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.view.update(cx, |view, cx| view.deselect(cx));
-                    })),
-            )
+            .children(place_buttons(self.place, &self.view, &self.node))
     }
 
     /// Onglets qui ont un sens pour ce nœud.
@@ -915,11 +942,15 @@ impl Render for NodePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = v_flex()
             .id("panneau-noeud")
-            .w(px(WIDTH))
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(cx.theme().border)
+            .map(|panel| match self.place {
+                Place::Docked => panel
+                    .w(px(WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(cx.theme().border),
+                Place::Floating | Place::Window => panel.size_full(),
+            })
             .text_sm();
         let Some(data) = self.data(cx) else {
             return panel;
@@ -930,6 +961,7 @@ impl Render for NodePanel {
             let form = self
                 .form
                 .get_or_insert_with(|| cx.new(|cx| NodeForm::new(view, node, window, cx)));
+            form.update(cx, |form, _| form.place = self.place);
             return panel.child(form.clone());
         }
         self.form = None;

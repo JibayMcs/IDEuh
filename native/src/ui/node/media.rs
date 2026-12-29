@@ -195,6 +195,7 @@ impl NodePanel {
                         let _ = this
                             .view
                             .update(cx, |view, cx| view.open_media(&opened, cx));
+                        this.raise(cx);
                     })),
             )
             .child(

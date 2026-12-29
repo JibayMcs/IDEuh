@@ -20,6 +20,7 @@ use ideuh_core::orchestrator::{GraphConfig, NodeEdit, Planned};
 use ideuh_core::{media, repos, scheduler};
 
 use super::GraphView;
+use super::look::Kept;
 use super::state::{Board, Change};
 use crate::ui::i18n::t;
 
@@ -262,7 +263,17 @@ impl GraphView {
         self.sync.stale = false;
         self.sync.reading = Some(false);
         let (id, started) = (self.id, self.sync.generation);
-        let reading = executor::spawn(async move { graph_get(&core, &root, id).await });
+        // La présentation gardée se lit avec le graphe : il s'affiche tout de suite comme on l'a
+        // laissé.
+        let kept = self.board.is_none().then(|| Kept::files(&core, &root, id));
+        let reading = executor::spawn(async move {
+            let planned = graph_get(&core, &root, id).await?;
+            let kept = match kept.flatten() {
+                Some(files) => executor::spawn_blocking(move || files.read()).await.ok(),
+                None => None,
+            };
+            Ok((planned, kept))
+        });
         cx.spawn(async move |this, cx| {
             let result = flatten(reading.await);
             let _ = this.update(cx, |this, cx| {
@@ -275,7 +286,12 @@ impl GraphView {
                     match result {
                         // Modifié pendant la lecture : elle est déjà périmée.
                         Ok(_) if this.busy() => this.sync.stale = true,
-                        Ok(planned) => this.apply(planned, cx),
+                        Ok((planned, kept)) => {
+                            if let Some(kept) = kept {
+                                this.keep(kept, cx);
+                            }
+                            this.apply(planned, cx);
+                        }
                         // Le graphe affiché reste à l'écran : l'erreur doit se voir.
                         Err(error) if this.board.is_some() => {
                             this.show(Notification::error(error), cx);
@@ -301,6 +317,10 @@ impl GraphView {
                 if std::mem::take(&mut self.edit_wanted) {
                     board.set_editing(true);
                 }
+                if let Some(view) = self.views.read.take() {
+                    board.restore(view);
+                }
+                self.views.start(board.view_revision());
                 self.board = Some(board);
                 // Arrivés avant le graphe, les médias n'avaient pas où se poser.
                 self.reload_media(cx);

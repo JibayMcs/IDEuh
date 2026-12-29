@@ -5,12 +5,12 @@
 //! Trois repères : l'écran (relatif au coin haut gauche du canevas, en pixels), le monde
 //! (coordonnées enregistrées des cartes) et la carte.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ideuh_core::graph_model::edit::{self, EditNode, LinkRefusal, Positions};
 use ideuh_core::graph_model::layout::{
     Dir, EdgeEnds, EdgePorts, Endpoint, Endpoints, Layout, LayoutInput, LayoutOptions, MERGE,
-    NODE_H, NODE_W, OBJECTIVE, edge_ends, layout_graph,
+    NODE_H, NODE_W, OBJECTIVE, Placed, edge_ends, edge_shape, layout_graph,
 };
 use ideuh_core::graph_model::selection::{
     CardBox, Rect, moved_group, nodes_in_rect, rect_between, snap_to, snapped_offset, toggle_id,
@@ -21,6 +21,10 @@ use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::{
     Graph, GraphNode, GraphStatus, Landing, NodeKind, NodeState, NodeWarning, Planned,
 };
+use serde::{Deserialize, Serialize};
+
+use super::links::{self, Anchor, FileLink, Step, Zones};
+use super::view::{CardView, Look, SavedView};
 
 pub const ZOOM_MIN: f64 = 0.2;
 pub const ZOOM_MAX: f64 = 2.;
@@ -30,6 +34,17 @@ const GRID: f64 = 8.;
 const DRAG_THRESHOLD: f64 = 3.;
 /// Distance, en pixels, à laquelle un clic attrape un lien.
 const LINK_REACH: f64 = 7.;
+/// Taille d'une carte dépliée, sans ses vignettes.
+pub const NODE_H_OPEN: f64 = 184.;
+/// Tailles permises d'une carte, sans ses vignettes.
+const MIN_SIZE: At = (200., NODE_H);
+const MAX_SIZE: At = (640., 520.);
+/// Coin d'une carte qui la redimensionne.
+pub const GRIP: f64 = 12.;
+/// Chevron qui déplie une carte : distance au bord droit, au bord haut, et côté.
+pub const FOLD: (f64, f64, f64) = (22., 8., 13.);
+/// Hauteur de l'étiquette d'un lien de fichiers.
+pub const LABEL_H: f64 = 16.;
 /// Marge laissée autour du graphe par « Tout afficher ».
 const FIT_MARGIN: f64 = 40.;
 
@@ -47,7 +62,7 @@ pub const HANDLE_R: f64 = 6.;
 pub type At = (f64, f64);
 
 /// Position et zoom de la vue : écran = (x, y) + monde * zoom.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub x: f64,
     pub y: f64,
@@ -81,36 +96,28 @@ pub struct Link {
     pub from: String,
     pub to: String,
     pub ends: EdgeEnds,
+    pub steps: Vec<Step>,
 }
 
 impl Link {
-    /// Écart horizontal des points de contrôle de la courbe.
-    pub fn reach(&self) -> f64 {
-        ((self.ends.x2 - self.ends.x1) / 2.).max(30.)
-    }
-
-    /// Point de la courbe, `t` de 0 à 1.
-    fn point(&self, t: f64) -> At {
-        let EdgeEnds { x1, y1, x2, y2 } = self.ends;
-        let (reach, s) = (self.reach(), 1. - t);
-        let (a, b, c, d) = (s * s * s, 3. * s * s * t, 3. * s * t * t, t * t * t);
-        (
-            a * x1 + b * (x1 + reach) + c * (x2 - reach) + d * x2,
-            a * y1 + b * y1 + c * y2 + d * y2,
-        )
-    }
-
     fn distance(&self, at: At) -> f64 {
-        const STEPS: u32 = 24;
-        let mut best = f64::MAX;
-        let mut from = self.point(0.);
-        for step in 1..=STEPS {
-            let to = self.point(f64::from(step) / f64::from(STEPS));
-            best = best.min(segment_distance(at, from, to));
-            from = to;
-        }
-        best
+        let points = links::flatten(&self.steps);
+        let pairs = points.windows(2);
+        pairs.fold(f64::MAX, |best, pair| {
+            best.min(segment_distance(at, pair[0], pair[1]))
+        })
     }
+}
+
+/// Lien entre deux nœuds qui partagent des fichiers, prêt à dessiner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileArc {
+    pub link: FileLink,
+    pub steps: [Step; 2],
+    pub label: String,
+    /// Étiquette : coin haut gauche et largeur ; sa hauteur est [`LABEL_H`].
+    pub at: At,
+    pub w: f64,
 }
 
 fn segment_distance(p: At, a: At, b: At) -> f64 {
@@ -131,10 +138,28 @@ pub enum Hit {
     Handle(String),
     /// Vignette d'une carte, par son rang.
     Thumb(String, usize),
+    /// Chevron qui déplie ou replie une carte.
+    Fold(String),
+    /// Coin qui redimensionne une carte.
+    Grip(String),
     /// Carte d'un nœud, de l'objectif ou de la fusion.
     Card(String),
     Link(String, String),
     Nothing,
+}
+
+impl Hit {
+    /// La carte touchée, quelle qu'en soit la partie.
+    fn card(self) -> Option<String> {
+        match self {
+            Self::Handle(id)
+            | Self::Thumb(id, _)
+            | Self::Fold(id)
+            | Self::Grip(id)
+            | Self::Card(id) => Some(id),
+            Self::Link(..) | Self::Nothing => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +178,16 @@ pub enum Gesture {
     Band { from: At, to: At, base: Vec<String> },
     /// Lien tiré depuis une poignée jusqu'au pointeur, dans le monde.
     Link { from: String, to: At },
+    /// Carte redimensionnée par son coin.
+    Size {
+        id: String,
+        /// Position du pointeur à l'appui, à l'écran.
+        from: At,
+        /// Taille à l'appui, sans les vignettes.
+        start: At,
+        before: CardView,
+        moved: bool,
+    },
 }
 
 /// Ce que l'utilisateur a changé et qu'il faut enregistrer.
@@ -231,8 +266,18 @@ pub struct Board {
     warnings: Vec<NodeWarning>,
     invalid: BTreeSet<String>,
     media: HashMap<String, Vec<MediaItem>>,
-    /// Places choisies pour l'objectif et la fusion, propres à cet affichage.
-    ends: HashMap<String, At>,
+    look: Look,
+    /// Tailles et dépliage choisis, et places de l'objectif et de la fusion : propres à cet
+    /// affichage.
+    views: BTreeMap<String, CardView>,
+    /// Compte les changements de la vue à enregistrer.
+    view_revision: u64,
+    /// Caméra reprise d'une session précédente, pas encore vérifiée.
+    restored: bool,
+    /// Nœuds qui partagent des fichiers, et ce dont ils ont été déduits.
+    shared: Vec<FileLink>,
+    zones: Vec<Zones>,
+    arcs: Vec<FileArc>,
     layout: Layout,
     links: Vec<Link>,
     camera: Option<Camera>,
@@ -261,7 +306,13 @@ impl Board {
             index: HashMap::new(),
             invalid: BTreeSet::new(),
             media: HashMap::new(),
-            ends: HashMap::new(),
+            look: Look::default(),
+            views: BTreeMap::new(),
+            view_revision: 0,
+            restored: false,
+            shared: Vec::new(),
+            zones: Vec::new(),
+            arcs: Vec::new(),
             layout: layout_graph(&[], &LayoutOptions::default()),
             links: Vec::new(),
             camera: None,
@@ -360,6 +411,11 @@ impl Board {
         };
         self.selected_link = self.selected_link.take().filter(linked);
         self.editing &= self.can_edit();
+        let zones: Vec<Zones> = self.graph.nodes.iter().map(Zones::of).collect();
+        if zones != self.zones {
+            self.shared = links::file_links(&zones);
+            self.zones = zones;
+        }
         self.relayout();
     }
 
@@ -373,15 +429,17 @@ impl Board {
                 depends: n.depends.clone(),
                 x: n.x,
                 y: n.y,
-                w: Some(NODE_W),
+                w: Some(self.body(&n.id).0),
                 h: Some(self.height(&n.id)),
             })
             .collect();
         let end = |id: &str| {
-            let at = self.ends.get(id);
+            let view = self.views.get(id).copied().unwrap_or_default();
+            let (w, h) = self.body(id);
+            let at = view.x.zip(view.y);
             Some(Endpoint {
-                w: NODE_W,
-                h: NODE_H,
+                w,
+                h,
                 x: at.map(|at| at.0),
                 y: at.map(|at| at.1),
             })
@@ -391,15 +449,16 @@ impl Board {
                 objective: end(OBJECTIVE),
                 merge: end(MERGE),
             },
-            ..Default::default()
+            dir: self.look.dir(),
+            spacing: self.look.spacing(),
         };
         self.layout = layout_graph(&input, &options);
         self.relink();
         self.recard();
     }
 
-    /// Attaches des liens : elles s'étalent sur le bord des cartes, dans l'ordre vertical de
-    /// l'autre bout, pour que les liens se croisent le moins possible.
+    /// Attaches des liens : elles s'étalent sur le bord des cartes, dans l'ordre de l'autre bout,
+    /// pour que les liens se croisent le moins possible.
     fn relink(&mut self) {
         let edges = &self.layout.edges;
         let mut outs: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -408,9 +467,21 @@ impl Board {
             outs.entry(&edge.from).or_default().push(&edge.to);
             ins.entry(&edge.to).or_default().push(&edge.from);
         }
-        let top = |id: &str| self.layout.nodes.get(id).map_or(0., |p| p.y);
+        let (dir, style) = (self.look.dir(), self.look.style());
+        let across = |p: &Placed| if dir == Dir::Tb { p.x } else { p.y };
+        let rank_of = |id: &str| self.layout.nodes.get(id).map_or(0., across);
         for list in outs.values_mut().chain(ins.values_mut()) {
-            list.sort_by(|a, b| top(a).total_cmp(&top(b)));
+            list.sort_by(|a, b| rank_of(a).total_cmp(&rank_of(b)));
+        }
+        // Chaque source d'une couche a sa voie entre deux couches : les liens à angles droits ne se
+        // recouvrent pas.
+        let mut lanes: HashMap<usize, Vec<&str>> = HashMap::new();
+        for edge in edges {
+            let layer = self.layout.nodes.get(&edge.from).map_or(0, |p| p.layer);
+            let sources = lanes.entry(layer).or_default();
+            if !sources.contains(&edge.from.as_str()) {
+                sources.push(&edge.from);
+            }
         }
         let rank = |list: &[&str], id: &str| {
             let at = list.iter().position(|other| *other == id).unwrap_or(0);
@@ -429,20 +500,55 @@ impl Board {
                     input: rank(i, &edge.from),
                     ins: count(i),
                 };
+                let size = |id: &str| (self.body(id).0, self.height(id));
+                let ends = edge_ends(
+                    (a.x, a.y),
+                    size(&edge.from),
+                    (b.x, b.y),
+                    size(&edge.to),
+                    ports,
+                    dir,
+                );
+                let sources = &lanes[&a.layer];
+                let within = f64::from(ports.out + 1) / f64::from(ports.outs + 1);
+                let lane = (f64::from(rank(sources, &edge.from)) + within)
+                    / f64::from(count(sources).max(1));
                 Some(Link {
                     from: edge.from.clone(),
                     to: edge.to.clone(),
-                    ends: edge_ends(
-                        (a.x, a.y),
-                        (NODE_W, self.height(&edge.from)),
-                        (b.x, b.y),
-                        (NODE_W, self.height(&edge.to)),
-                        ports,
-                        Dir::Lr,
-                    ),
+                    ends,
+                    steps: links::parse_path(&edge_shape(&ends, style, dir, lane)),
                 })
             })
             .collect();
+        self.arcs = if self.look.files {
+            self.shared.iter().filter_map(|l| self.arc(l)).collect()
+        } else {
+            Vec::new()
+        };
+    }
+
+    fn arc(&self, link: &FileLink) -> Option<FileArc> {
+        let anchor = |id: &str| {
+            let placed = self.layout.nodes.get(id)?;
+            Some(Anchor {
+                at: (placed.x, placed.y),
+                size: (self.body(id).0, self.height(id)),
+                layer: placed.layer,
+            })
+        };
+        let (steps, middle) = links::arc(anchor(&link.a)?, anchor(&link.b)?, self.look.dir());
+        let label = link.label();
+        let letters = u32::try_from(label.chars().count()).unwrap_or(u32::MAX);
+        // Largeur estimée : l'étiquette se touche du pointeur sans rien savoir de la police.
+        let w = (24. + f64::from(letters) * 6.4).min(130.);
+        Some(FileArc {
+            link: link.clone(),
+            steps,
+            label,
+            at: (middle.0 - w / 2., middle.1 - LABEL_H / 2.),
+            w,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -551,12 +657,50 @@ impl Board {
         landings.filter(|landing| landing.status == RunStatus::Open)
     }
 
+    /// Taille d'une carte sans ses vignettes : celle choisie à la main, sinon selon son dépliage.
+    pub fn body(&self, id: &str) -> At {
+        let view = self.views.get(id).copied().unwrap_or_default();
+        let h = if view.open { NODE_H_OPEN } else { NODE_H };
+        (view.w.unwrap_or(NODE_W), view.h.unwrap_or(h))
+    }
+
+    /// Hauteur d'une carte, vignettes comprises.
     pub fn height(&self, id: &str) -> f64 {
-        if self.media.get(id).is_some_and(|list| !list.is_empty()) {
-            NODE_H + THUMBS_H
+        let thumbs = if self.media(id).is_empty() {
+            0.
         } else {
-            NODE_H
+            THUMBS_H
+        };
+        self.body(id).1 + thumbs
+    }
+
+    pub fn is_open(&self, id: &str) -> bool {
+        self.views.get(id).is_some_and(|view| view.open)
+    }
+
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Des nœuds partagent des fichiers, que leurs liens soient affichés ou non.
+    pub fn shares_files(&self) -> bool {
+        !self.shared.is_empty()
+    }
+
+    /// Liens de fichiers affichés.
+    pub fn arcs(&self) -> &[FileArc] {
+        &self.arcs
+    }
+
+    /// Lien de fichiers dont l'étiquette est sous le pointeur.
+    pub fn arc_at(&self, at: At) -> Option<&FileArc> {
+        let (x, y) = self.camera?.to_world(at);
+        if self.hit(at) != Hit::Nothing {
+            return None;
         }
+        self.arcs.iter().rev().find(|arc| {
+            x >= arc.at.0 && x <= arc.at.0 + arc.w && y >= arc.at.1 && y <= arc.at.1 + LABEL_H
+        })
     }
 
     /// Cartes à dessiner, dans le monde ; les sélectionnées à la fin, donc au-dessus.
@@ -583,11 +727,26 @@ impl Board {
         ))
     }
 
-    /// Place d'une vignette dans sa carte.
-    pub fn thumb_at(rank: usize) -> At {
+    /// Place d'une vignette dans une carte haute de `body` sans elles.
+    pub fn thumb_at(body: f64, rank: usize) -> At {
         #[allow(clippy::cast_precision_loss)]
         let rank = rank as f64;
-        (12. + rank * (THUMB_W + 4.), NODE_H)
+        (12. + rank * (THUMB_W + 4.), body)
+    }
+
+    /// Vignettes montrées sur une carte large de `w`.
+    pub fn thumbs_shown(&self, id: &str, w: f64) -> usize {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let room = ((w - 16.) / (THUMB_W + 4.)).max(1.) as usize;
+        self.media(id).len().min(THUMBS).min(room)
+    }
+
+    /// Centre de la poignée d'une carte, du côté d'où partent ses liens.
+    pub fn handle_at(&self, card: &CardBox) -> At {
+        match self.look.dir() {
+            Dir::Lr => (card.x + card.w, card.y + NODE_H / 2.),
+            Dir::Tb => (card.x + card.w / 2., card.y + card.h),
+        }
     }
 
     pub fn hit(&self, at: At) -> Hit {
@@ -599,10 +758,11 @@ impl Board {
         if self.editing {
             // Une poignée reste facile à saisir quand le graphe est petit à l'écran.
             let reach = (HANDLE_R + 3.).max(8. / camera.zoom);
-            let handle = cards
-                .iter()
-                .rev()
-                .find(|c| !is_end(&c.id) && (x - c.x - c.w).hypot(y - c.y - NODE_H / 2.) <= reach);
+            let near = |c: &&CardBox| {
+                let (hx, hy) = self.handle_at(c);
+                !is_end(&c.id) && (x - hx).hypot(y - hy) <= reach
+            };
+            let handle = cards.iter().rev().find(near);
             if let Some(card) = handle {
                 return Hit::Handle(card.id.clone());
             }
@@ -610,19 +770,32 @@ impl Board {
         let inside = |c: &&CardBox| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
         if let Some(card) = cards.iter().rev().find(inside) {
             // Les vignettes pas dessinées ne se cliquent pas.
-            let shown = if camera.zoom < MIN_THUMB_ZOOM {
+            let small = camera.zoom < MIN_THUMB_ZOOM;
+            let shown = if small {
                 0
             } else {
-                self.media(&card.id).len().min(THUMBS)
+                self.thumbs_shown(&card.id, card.w)
             };
+            let id = card.id.clone();
             let (x, y) = (x - card.x, y - card.y);
+            let (right, top, side) = FOLD;
+            if small {
+                return Hit::Card(id);
+            }
+            if x >= card.w - GRIP && y >= card.h - GRIP {
+                return Hit::Grip(id);
+            }
+            if !is_end(&id) && x >= card.w - right - 3. && y >= top - 5. && y <= top + side + 3. {
+                return Hit::Fold(id);
+            }
+            let body = self.body(&id).1;
             let thumb = (0..shown).find(|&rank| {
-                let (left, top) = Self::thumb_at(rank);
+                let (left, top) = Self::thumb_at(body, rank);
                 x >= left && x <= left + THUMB_W && y >= top && y <= top + THUMB_H
             });
             return match thumb {
-                Some(rank) => Hit::Thumb(card.id.clone(), rank),
-                None => Hit::Card(card.id.clone()),
+                Some(rank) => Hit::Thumb(id, rank),
+                None => Hit::Card(id),
             };
         }
         let reach = LINK_REACH / camera.zoom;
@@ -642,12 +815,32 @@ impl Board {
     /// Taille du canevas ; la première cadre tout le graphe.
     pub fn resize(&mut self, size: At) {
         self.size = size;
-        if self.camera.is_none() && size.0 > 0. && size.1 > 0. {
-            self.fit();
+        if size.0 <= 0. || size.1 <= 0. {
+            return;
+        }
+        // Une vue reprise d'un autre écran peut ne plus rien montrer.
+        let lost = std::mem::take(&mut self.restored) && !self.shows_a_card();
+        if self.camera.is_none() || lost {
+            self.frame();
         }
     }
 
+    fn shows_a_card(&self) -> bool {
+        self.view().is_some_and(|view| {
+            let mut cards = self.cards.iter();
+            cards.any(|c| {
+                c.x < view.x2 && c.x + c.w > view.x1 && c.y < view.y2 && c.y + c.h > view.y1
+            })
+        })
+    }
+
+    /// « Tout afficher ».
     pub fn fit(&mut self) {
+        self.frame();
+        self.view_revision += 1;
+    }
+
+    fn frame(&mut self) {
         let layout = &self.layout;
         let (width, height) = (layout.width.max(1.), layout.height.max(1.));
         let zoom = ((self.size.0 - 2. * FIT_MARGIN) / width)
@@ -666,14 +859,94 @@ impl Board {
             return;
         };
         self.camera = Some(Camera {
-            x: self.size.0 / 2. - (at.x + NODE_W / 2.) * zoom,
+            x: self.size.0 / 2. - (at.x + self.body(id).0 / 2.) * zoom,
             y: self.size.1 / 2. - (at.y + h / 2.) * zoom,
             zoom,
         });
+        self.view_revision += 1;
     }
 
     pub fn zoom(&mut self, factor: f64, at: At) {
         self.camera = self.camera.map(|camera| camera.zoomed(factor, at));
+        self.view_revision += 1;
+    }
+
+    // -----------------------------------------------------------------------
+    // Présentation enregistrée
+    // -----------------------------------------------------------------------
+
+    /// Change à chaque modification de ce que rend [`Board::saved_view`].
+    pub fn view_revision(&self) -> u64 {
+        self.view_revision
+    }
+
+    pub fn saved_view(&self) -> SavedView {
+        let known = |id: &str| is_end(id) || self.index.contains_key(id);
+        let cards = self.views.iter();
+        let cards = cards.filter(|(id, view)| known(id) && **view != CardView::default());
+        SavedView {
+            created_at: self.graph.created_at,
+            camera: self.camera,
+            look: self.look,
+            cards: cards.map(|(id, view)| (id.clone(), *view)).collect(),
+        }
+    }
+
+    /// Reprend une vue enregistrée, si elle est bien celle de ce graphe.
+    pub fn restore(&mut self, saved: SavedView) {
+        if saved.created_at != self.graph.created_at {
+            return;
+        }
+        self.look = saved.look;
+        self.views = saved.cards;
+        for view in self.views.values_mut() {
+            view.w = view.w.map(|w| w.clamp(MIN_SIZE.0, MAX_SIZE.0));
+            view.h = view.h.map(|h| h.clamp(MIN_SIZE.1, MAX_SIZE.1));
+        }
+        self.camera = saved.camera.map(|camera| Camera {
+            zoom: camera.zoom.clamp(ZOOM_MIN, ZOOM_MAX),
+            ..camera
+        });
+        self.restored = self.camera.is_some();
+        self.relayout();
+    }
+
+    /// Change la disposition. Un changement de sens oublie les positions choisies, qui n'y ont plus
+    /// de sens : elles sont alors à enregistrer.
+    pub fn set_look(&mut self, look: Look) -> Option<Change> {
+        let turned = look.vertical != self.look.vertical;
+        if look == self.look || (turned && self.read_only) {
+            return None;
+        }
+        self.look = look;
+        self.view_revision += 1;
+        if turned {
+            return self.reset_layout();
+        }
+        self.relayout();
+        None
+    }
+
+    /// Déplie ou replie une carte, à sa hauteur par défaut.
+    pub fn toggle_fold(&mut self, id: &str) {
+        let view = self.views.entry(id.to_string()).or_default();
+        view.open = !view.open;
+        view.h = None;
+        self.view_revision += 1;
+        self.relayout();
+    }
+
+    /// Donne leur taille à des cartes (sans les vignettes), bornée et alignée sur la grille.
+    pub fn resize_cards(&mut self, sizes: impl IntoIterator<Item = (String, At)>) {
+        for (id, (w, h)) in sizes {
+            let view = self.views.entry(id).or_default();
+            // Vers le haut : un contenu ajusté tient toujours.
+            let snap = |v: f64| (v / GRID).ceil() * GRID;
+            view.w = Some(snap(w.clamp(MIN_SIZE.0, MAX_SIZE.0)));
+            view.h = Some(snap(h.clamp(MIN_SIZE.1, MAX_SIZE.1)));
+        }
+        self.view_revision += 1;
+        self.relayout();
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
@@ -727,6 +1000,17 @@ impl Board {
         };
         self.gesture = match self.hit(at) {
             Hit::Handle(from) => Some(Gesture::Link { from, to: world }),
+            Hit::Fold(id) => {
+                self.toggle_fold(&id);
+                None
+            }
+            Hit::Grip(id) => Some(Gesture::Size {
+                from: at,
+                start: self.body(&id),
+                before: self.views.get(&id).copied().unwrap_or_default(),
+                id,
+                moved: false,
+            }),
             Hit::Card(id) | Hit::Thumb(id, _) => {
                 self.selected_link = None;
                 if toggle && !is_end(&id) {
@@ -795,7 +1079,28 @@ impl Board {
                     y: camera.y + at.1 - last.1,
                     ..camera
                 });
+                self.view_revision += 1;
                 *last = at;
+            }
+            Some(Gesture::Size {
+                id,
+                from,
+                start,
+                moved,
+                ..
+            }) => {
+                let (dx, dy) = (at.0 - from.0, at.1 - from.1);
+                *moved |= dx.hypot(dy) > DRAG_THRESHOLD;
+                if !*moved {
+                    return false;
+                }
+                let (w, h) = (start.0 + dx / camera.zoom, start.1 + dy / camera.zoom);
+                let view = self.views.entry(id.clone()).or_default();
+                view.w = Some(w.clamp(MIN_SIZE.0, MAX_SIZE.0));
+                view.h = Some(h.clamp(MIN_SIZE.1, MAX_SIZE.1));
+                // Les autres cartes ne se rangent qu'au relâchement.
+                self.relink();
+                self.recard();
             }
             Some(Gesture::Cards {
                 from,
@@ -839,11 +1144,11 @@ impl Board {
     }
 
     fn cards_unordered(&self) -> Vec<CardBox> {
-        let boxed = |p: &ideuh_core::graph_model::layout::Placed| CardBox {
+        let boxed = |p: &Placed| CardBox {
             id: p.id.clone(),
             x: p.x,
             y: p.y,
-            w: NODE_W,
+            w: self.body(&p.id).0,
             h: self.height(&p.id),
         };
         self.layout.nodes.values().map(boxed).collect()
@@ -870,8 +1175,19 @@ impl Board {
                 Ok(None)
             }
             Some(Gesture::Cards { starts, .. }) => Ok(self.drop_cards(&starts)),
-            Some(Gesture::Link { from, .. }) => match self.hit(at) {
-                Hit::Card(to) | Hit::Thumb(to, _) | Hit::Handle(to) if !is_end(&to) => {
+            Some(Gesture::Size {
+                id, moved: false, ..
+            }) => {
+                self.select(vec![id]);
+                Ok(None)
+            }
+            Some(Gesture::Size { id, .. }) => {
+                let size = self.body(&id);
+                self.resize_cards([(id, (snap_to(size.0, GRID), snap_to(size.1, GRID)))]);
+                Ok(None)
+            }
+            Some(Gesture::Link { from, .. }) => match self.hit(at).card() {
+                Some(to) if !is_end(&to) => {
                     // Relâché sur la poignée d'où il part : ce n'était qu'un clic.
                     if to == from {
                         return Ok(None);
@@ -890,7 +1206,9 @@ impl Board {
                 continue;
             };
             if is_end(id) {
-                self.ends.insert(id.clone(), at);
+                let view = self.views.entry(id.clone()).or_default();
+                (view.x, view.y) = (Some(at.0), Some(at.1));
+                self.view_revision += 1;
             } else {
                 moves.push((id.clone(), at.0, at.1));
             }
@@ -905,7 +1223,10 @@ impl Board {
     /// Abandonne le geste en cours : les cartes reviennent à leur place.
     pub fn abort(&mut self) -> bool {
         let gesture = self.gesture.take();
-        if matches!(gesture, Some(Gesture::Cards { .. })) {
+        if let Some(Gesture::Size { id, before, .. }) = &gesture {
+            self.views.insert(id.clone(), *before);
+        }
+        if matches!(gesture, Some(Gesture::Cards { .. } | Gesture::Size { .. })) {
             self.relayout();
         }
         gesture.is_some()
@@ -1065,7 +1386,9 @@ impl Board {
         if self.read_only {
             return None;
         }
-        self.ends.clear();
+        for view in self.views.values_mut() {
+            (view.x, view.y) = (None, None);
+        }
         edit::reset_layout(&mut self.server);
         let positions = edit::reset_layout(&mut self.graph.nodes);
         self.relayout();

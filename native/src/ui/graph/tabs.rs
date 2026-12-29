@@ -283,7 +283,10 @@ impl CenterTabs {
         let closed = self.graphs.remove(index);
         // Ce qui attendait d'être enregistré part maintenant. Sans projet prêt, ça ne peut pas
         // partir : c'est dit, plutôt que de le perdre en silence.
-        let saved = closed.view.update(cx, |view, cx| view.flush(cx));
+        let saved = closed.view.update(cx, |view, cx| {
+            view.close_window(cx);
+            view.flush(cx)
+        });
         let view = closed.view.read(cx);
         // Gardée aussi quand le cœur peut encore retenir ce qui part (graphe repris entre-temps).
         let held = saved && view.sync.may_hold();
