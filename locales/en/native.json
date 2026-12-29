@@ -45,6 +45,7 @@
     "handoff_no_session": "Open a conversation to hand it off"
   },
   "git": {
+    "blameSaved": "Saved text: the changes being made in the editor are not included.",
     "renamedFrom": "Renamed from {path}",
     "stashMoved": "The stash list changed in the meantime: nothing was done."
   },

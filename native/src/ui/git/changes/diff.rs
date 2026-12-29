@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -25,10 +25,10 @@ use crate::ui::graph::flatten;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 
-const ROW_HEIGHT: f32 = 22.;
+pub(in crate::ui::git) const ROW_HEIGHT: f32 = 22.;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Row {
+pub(in crate::ui::git) enum Row {
     /// En-tête du bloc d'indice donné.
     Hunk(usize),
     /// `number` : ligne dans HEAD si retirée, dans le fichier si ajoutée.
@@ -55,7 +55,7 @@ struct Source {
     kind: ChangeKind,
 }
 
-fn rows(old: &str, new: &str, hunks: &[Hunk]) -> Vec<Row> {
+pub(in crate::ui::git) fn rows(old: &str, new: &str, hunks: &[Hunk]) -> Vec<Row> {
     let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let side = |lines: &[&str], start: u32, count: u32, added| -> Vec<Row> {
         (start..start.saturating_add(count))
@@ -77,6 +77,45 @@ fn rows(old: &str, new: &str, hunks: &[Hunk]) -> Vec<Row> {
         rows.extend(side(&new, hunk.new_start, hunk.new_lines, true));
     }
     rows
+}
+
+/// Titre d'un bloc, à la façon de `git diff`.
+pub(in crate::ui::git) fn hunk_title(hunk: Hunk) -> String {
+    format!(
+        "@@ -{},{} +{},{} @@",
+        hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+    )
+}
+
+/// Une ligne retirée ou ajoutée.
+pub(in crate::ui::git) fn line(
+    added: bool,
+    number: u32,
+    text: &SharedString,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (color, sign) = if added {
+        (theme.success, "+")
+    } else {
+        (theme.danger, "-")
+    };
+    h_flex()
+        .h(px(ROW_HEIGHT))
+        .px_2()
+        .gap_2()
+        .bg(color.opacity(0.12))
+        .child(
+            div()
+                .w(px(48.))
+                .flex_none()
+                .text_right()
+                .text_color(theme.muted_foreground)
+                .child(number.to_string()),
+        )
+        .child(div().flex_none().text_color(color).child(sign))
+        .child(div().whitespace_nowrap().child(text.clone()))
+        .into_any_element()
 }
 
 async fn read(core: Core, source: Source) -> Result<Content> {
@@ -174,7 +213,7 @@ impl DiffView {
     }
 
     /// Montre le diff dans une boîte de la fenêtre.
-    pub fn open(view: Entity<Self>, window: &mut Window, cx: &mut gpui::App) {
+    pub fn open(view: Entity<Self>, window: &mut Window, cx: &mut App) {
         let title = {
             let this = view.read(cx);
             let change = this.git.read(cx).change(&this.path);
@@ -241,10 +280,7 @@ impl DiffView {
 
     fn header(&self, index: usize, hunk: Hunk, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let title = format!(
-            "@@ -{},{} +{},{} @@",
-            hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
-        );
+        let title = hunk_title(hunk);
         let row = h_flex()
             .h(px(ROW_HEIGHT))
             .px_2()
@@ -303,30 +339,7 @@ impl DiffView {
                 added,
                 number,
                 text,
-            }) => {
-                let theme = cx.theme();
-                let (color, sign) = if *added {
-                    (theme.success, "+")
-                } else {
-                    (theme.danger, "-")
-                };
-                h_flex()
-                    .h(px(ROW_HEIGHT))
-                    .px_2()
-                    .gap_2()
-                    .bg(color.opacity(0.12))
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .flex_none()
-                            .text_right()
-                            .text_color(theme.muted_foreground)
-                            .child(number.to_string()),
-                    )
-                    .child(div().flex_none().text_color(color).child(sign))
-                    .child(div().whitespace_nowrap().child(text.clone()))
-                    .into_any_element()
-            }
+            }) => line(*added, *number, text, cx),
             None => div().into_any_element(),
         }
     }

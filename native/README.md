@@ -50,7 +50,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/symbols/`       | état de l'index, icônes par genre, filtre du plan du fichier              |
 | `src/ui/refactor/`      | aperçu, application et annulation des refactorisations ; renommage        |
 | `src/ui/explorer/`      | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/git/`           | état Git du projet ; `changes/` : panneau Modifications                   |
+| `src/ui/git/`           | état Git du projet ; `changes/`, `history/`, `branches/` : ses vues       |
 | `src/ui/conversations/` | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`       | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`      | volet Terminal : onglets, recherche, cloche, persistance                  |
@@ -234,6 +234,22 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
 - **Diff** (`changes/diff.rs`) : boîte simple et en lecture seule, les blocs modifiés sans contexte ni
   coloration. Chaque bloc d'un fichier modifié peut être écarté du commit, ou annulé. Un fichier
   nouveau ou renommé y est montré en entier.
+- **Branches, tags et commits** (`ops.rs`) : les opérations de `GitProject` communes aux vues
+  (bascule, création, renommage, suppression, fusion, revert, cherry-pick, tags), avec leurs questions.
+  Une branche non fusionnée demande une seconde confirmation. Un conflit laissé par une fusion, un
+  revert ou un cherry-pick est annoncé.
+- **Menu des branches** (`branches/`) : `BranchButton`, la branche courante d'une barre, ouvre la liste
+  des branches locales et distantes ; un clic montre les actions d'une branche, un double-clic y
+  bascule.
+- **Historique** (`history/`), à côté des modifications : journal lu par pages de 300, graphe des
+  commits (voies de `git_model::commit_graph`), toutes les branches ou une seule, filtre, historique
+  du fichier ouvert. Un clic sur un commit montre son message et ses fichiers, un clic sur un fichier
+  son diff (`git::git_commit_file_diff`) ; le reste est dans le menu contextuel. Il n'est lu que
+  lorsque le panneau est affiché.
+- **Annotations** (`history/blame.rs`) : le bouton du panneau Historique montre ou masque le blame du
+  fichier ouvert dans la marge de l'éditeur (`set_annotations`), groupes et étiquettes du cœur. Il est
+  relu quand l'état Git change et à l'enregistrement ; un clic dans la colonne montre le commit de la
+  ligne, sauf tant que le texte est modifié.
 
 ### Un graphe
 
@@ -384,7 +400,9 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Git : une vraie vue de diff (contexte, deux colonnes, lignes longues), la résolution des conflits et
   les boutons « Continuer » et « Abandonner » (le bandeau dit seulement qu'une opération est en
   cours ; un fichier en conflit s'ouvre dans l'éditeur). Panneau Modifications : filtre sur la
-  conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction.
+  conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction. Historique :
+  rebase interactif depuis un commit, historique et annotations d'un fichier depuis son onglet ou
+  l'explorateur. Menu des branches : suivre la tâche d'une branche.
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.
