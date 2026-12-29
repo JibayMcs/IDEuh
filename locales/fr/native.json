@@ -41,7 +41,8 @@
     "select": "Sélectionner des conversations",
     "show": "Aller au terminal",
     "usage": "Quota {name}",
-    "usage_unavailable": "Quota {name} indisponible : {error}"
+    "usage_unavailable": "Quota {name} indisponible : {error}",
+    "handoff_no_session": "Ouvrez une conversation pour faire la passation"
   },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
@@ -114,5 +115,13 @@
     "position": "ligne {line}, colonne {column}",
     "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
     "unsavedClose": "Modifications non enregistrées : Ctrl+S, ou Ctrl+W à nouveau pour les abandonner"
+  },
+  "alerts": {
+    "quota_title": "IDEuh : quota {name} bientôt atteint",
+    "quota_body": "{limit} : {percent} % utilisés."
+  },
+  "notifications": {
+    "sound": "Son des alertes",
+    "sound_hint": "Joue le son du système avec chaque alerte de bureau."
   }
 }

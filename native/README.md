@@ -33,6 +33,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/closing.rs`                 | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
 | `src/app/state.rs`                   | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/commands/`                  | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/alerts/`                    | alerte de quota proche, son des alertes                                   |
 | `src/app/terminals.rs`               | demandes adressées au volet terminal (`TerminalRequest`)                  |
 | `src/app/home.rs`                    | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`                   | tests de l'application sans affichage                                     |
@@ -46,7 +47,8 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/palette/`                    | palette, recherche de fichier et de symbole                               |
 | `src/ui/search/`                     | recherche dans les fichiers                                               |
 | `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/conversations/`              | conversations : liste, état, jauge, reprise, suppression, quotas          |
+| `src/ui/conversations/`              | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
+| `src/ui/handoff/`                    | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
 | `src/theme/`                         | thèmes clair et sombre                                                    |
@@ -148,6 +150,18 @@ jamais : `TerminalRequest::Show` montre son onglet. Aucun assistant n'est distin
 La suppression (`conversations::delete`) met les fichiers de la session à la corbeille du système,
 sans repli sur une suppression définitive, et refuse une session ouverte.
 
+La **passation** vise la dernière conversation ouverte depuis le panneau (ou la seule ouverte) : le
+cœur envoie `/ideuh:handoff`, annonce son état (`handoff:changed`), puis `handoff:resume` fait ouvrir
+par le panneau la nouvelle conversation qui reçoit `/ideuh:reprise`. Les **commandes slash** viennent
+de `ideuh_core::slash` (`slash_commands.json`, partagé avec la version Tauri) et de
+`claude_cli::project_commands` ; la commande choisie est tapée dans la session sans être validée.
+
+### Les alertes de bureau
+
+Le cœur les décide (`ideuh_core::alerts`, réglages `[notifications]`) et le `Host` les affiche :
+agent qui attend, tour ou graphe terminé, vérification en échec. `app/alerts/` ajoute le quota proche
+(85 %, une fois par limite) et le son (`notifications.sound`, désactivé par défaut).
+
 ### Une traduction
 
 Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dépôt, **partagés avec la
@@ -207,8 +221,6 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   `AppState::distribute`, onglet ouvert ou non, au lieu de laisser l'agent attendre. À remplacer par un
   dialogue (J6).
 - Événements du cœur reçus mais ignorés (ni vue, ni dialogue) :
-  - passation : `handoff:resume`, `handoff:failed` (`handoff:changed` ne sert qu'à suivre les
-    sessions ouvertes) ;
   - graphes : `graph:changed`, `graph:media`, `graph:activity`, `graph:open`, `graph:takenBack` ;
   - tâches : `tasks:queue`, `tasks:gate`, `tasks:step` ;
   - fusion de run : `run:merge` ;
@@ -222,8 +234,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   mettre au premier plan.
 
 Seuls `tabs:changed`, `settings:changed`, `settings:error`, `fs:changed` (explorateur),
-`lease:changed`, `lease:warning`, `mcp:ask`, `conversations:changed`, `handoff:changed` et
-`claude:hook` (conversations) sont traités.
+`lease:changed`, `lease:warning`, `mcp:ask`, `conversations:changed`, `handoff:changed`,
+`handoff:resume`, `handoff:failed` et `claude:hook` (conversations) sont traités.
 
 ## Vérifications
 

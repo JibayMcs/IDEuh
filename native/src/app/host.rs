@@ -258,6 +258,17 @@ pub fn serve(request: WindowRequest, window: Option<AnyWindowHandle>, cx: &mut A
                 body: body.into(),
                 actions: Vec::new(),
             });
+            let sound = cx.has_global::<super::state::Current>()
+                && super::state(cx)
+                    .read(cx)
+                    .core()
+                    .settings
+                    .get()
+                    .notifications
+                    .sound;
+            if sound {
+                super::alerts::play_sound();
+            }
         }
         WindowRequest::Attention => {
             let _ = window.map(|w| w.update(cx, |_, window, _| window.request_attention()));

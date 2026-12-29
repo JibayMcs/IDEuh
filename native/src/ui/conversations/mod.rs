@@ -1,5 +1,6 @@
 //! Panneau des conversations d'un projet : la liste (état, jauge de contexte, poids), nouvelle
-//! conversation, reprise dans le volet terminal, renommage et suppression.
+//! conversation, reprise dans le volet terminal, renommage, suppression, passation et commandes
+//! slash.
 //!
 //! Tout vient du cœur (`ideuh_core::conversations`, à travers le trait `Assistant`) : aucun
 //! assistant n'est distingué ici. Une session s'ouvre par [`crate::app::terminals`].
@@ -7,6 +8,8 @@
 mod actions;
 mod panel;
 mod row;
+mod session;
+mod slash;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -30,7 +33,9 @@ use ideuh_core::core::{CoreEvent, ProjectEvent, executor};
 use ideuh_core::handoff::{self, Activity};
 use ideuh_core::hooks::HookEvent;
 
+use self::slash::SlashSheet;
 use self::usage::Meters;
+use super::handoff::HandoffBoard;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
 use crate::app::{self, Workspace};
@@ -53,6 +58,11 @@ pub struct ConversationsView {
     /// Sélection multiple, quand elle est active.
     selection: Option<HashSet<String>>,
     renaming: Option<String>,
+    /// Dernière conversation ouverte ou montrée d'ici.
+    active: Option<String>,
+    handoffs: HandoffBoard,
+    /// Liste des commandes slash, quand elle est ouverte à la place des conversations.
+    slash: Option<(Entity<SlashSheet>, Subscription)>,
     input: Entity<InputState>,
     meters: Entity<Meters>,
     focus: FocusHandle,
@@ -71,17 +81,32 @@ impl ConversationsView {
                 }
             }),
             // Seulement les événements de ce projet : la portée est déjà respectée.
-            cx.subscribe(&workspace, |this, _, event: &CoreEvent, cx| {
-                let CoreEvent::Project { event, .. } = event else {
-                    return;
-                };
-                match event {
-                    ProjectEvent::ConversationsChanged => this.reload(cx),
-                    // Aussi annoncé quand un terminal s'ouvre ou se ferme.
-                    ProjectEvent::HandoffChanged(_) => this.refresh_open(cx),
-                    _ => {}
-                }
-            }),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, event: &CoreEvent, window, cx| {
+                    let CoreEvent::Project { event, .. } = event else {
+                        return;
+                    };
+                    match event {
+                        ProjectEvent::ConversationsChanged => this.reload(cx),
+                        // Aussi annoncé quand un terminal s'ouvre ou se ferme.
+                        ProjectEvent::HandoffChanged(status) => {
+                            this.handoffs.update(status.clone());
+                            this.refresh_open(cx);
+                        }
+                        // La passation est écrite : la nouvelle conversation s'ouvre, le cœur lui
+                        // envoie ensuite la commande de reprise.
+                        ProjectEvent::HandoffResume { session_id } => {
+                            this.open(session_id.clone(), window, cx)
+                        }
+                        ProjectEvent::HandoffFailed(failure) => {
+                            this.handoff_failed(failure, window, cx)
+                        }
+                        _ => {}
+                    }
+                },
+            ),
             // Les hooks ne disent pas de quel projet ils viennent.
             cx.subscribe(&state, |this, _, event: &CoreEvent, cx| match event {
                 CoreEvent::ClaudeHook(hook) => this.hooked(hook, cx),
@@ -107,6 +132,9 @@ impl ConversationsView {
             busy: HashSet::new(),
             selection: None,
             renaming: None,
+            active: None,
+            handoffs: HandoffBoard::default(),
+            slash: None,
             input,
             meters,
             focus: cx.focus_handle(),
@@ -233,7 +261,9 @@ impl ConversationsView {
         let selected = self.selected();
         let count = selected.len().to_string();
         let selecting = self.selection.is_some();
+        let (handoff, slash) = self.session_buttons(cx);
         h_flex()
+            .flex_wrap()
             .gap_1()
             .px_2()
             .py_1()
@@ -267,6 +297,8 @@ impl ConversationsView {
                     }),
             )
             .child(div().flex_1())
+            .child(handoff)
+            .child(slash)
             .when(selecting, |bar| {
                 bar.child(
                     Button::new("supprimer-selection")
@@ -387,31 +419,35 @@ impl Render for ConversationsView {
                         panel.child(self.welcome(&engines, cx))
                     })
             })
+            .children(self.handoff_banners(cx))
             .children(
                 self.error
                     .clone()
                     .map(|error| div().px_2().text_color(cx.theme().danger).child(error)),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .child(Scrollbar::vertical(&self.scroll))
-                    .when(!self.loaded, |body| {
-                        body.child(
-                            h_flex()
-                                .absolute()
-                                .top_0()
-                                .gap_2()
-                                .p_2()
-                                .text_color(muted)
-                                .child(Spinner::new().small())
-                                .child(t("native.conversations.loading")),
-                        )
-                    }),
-            )
+            .map(|panel| match &self.slash {
+                Some((sheet, _)) => panel.child(div().flex_1().min_h_0().child(sheet.clone())),
+                None => panel.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(list)
+                        .child(Scrollbar::vertical(&self.scroll))
+                        .when(!self.loaded, |body| {
+                            body.child(
+                                h_flex()
+                                    .absolute()
+                                    .top_0()
+                                    .gap_2()
+                                    .p_2()
+                                    .text_color(muted)
+                                    .child(Spinner::new().small())
+                                    .child(t("native.conversations.loading")),
+                            )
+                        }),
+                ),
+            })
             .child(
                 div()
                     .border_t_1()

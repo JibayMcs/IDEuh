@@ -1,6 +1,7 @@
 //! L'application : tout ce qui n'est pas une vue.
 //!
 //! - [`run`] : démarrage et arrêt ;
+//! - [`alerts`] : alerte de quota proche et son des alertes ;
 //! - [`closing`] : fermeture protégée tant que quelque chose tourne ;
 //! - [`commands`] : registre des commandes, raccourcis et recherche floue ;
 //! - [`instance`] : instance unique ;
@@ -8,6 +9,7 @@
 //! - [`host`] : ce que le cœur demande à l'interface, et le canal vers le fil principal ;
 //! - [`state`] : projets ouverts, onglet actif, distribution des événements du cœur.
 
+pub mod alerts;
 pub mod closing;
 pub mod commands;
 pub mod home;

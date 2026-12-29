@@ -499,6 +499,8 @@ pub struct Notifications {
     pub on_action: bool,
     /// Seulement quand IDEuh n'a pas le focus.
     pub only_unfocused: bool,
+    /// Son joué avec l'alerte (version native).
+    pub sound: bool,
 }
 
 impl Default for Notifications {
@@ -509,6 +511,7 @@ impl Default for Notifications {
             on_error: true,
             on_action: true,
             only_unfocused: true,
+            sound: false,
         }
     }
 }
@@ -1067,6 +1070,8 @@ on_error = {notif_error}
 on_action = {notif_action}
 # Seulement quand IDEuh n'a pas le focus
 only_unfocused = {notif_unfocused}
+# Son joué avec chaque alerte (version native)
+sound = {notif_sound}
 
 [analysis]
 # Serveurs de langage (diagnostics, complétion, indexation) :
@@ -1159,6 +1164,7 @@ claude_enabled = {plugins_claude}
         notif_error = s.notifications.on_error,
         notif_action = s.notifications.on_action,
         notif_unfocused = s.notifications.only_unfocused,
+        notif_sound = s.notifications.sound,
         auto_verify = s.tasks.auto_verify,
         auto_repair = s.tasks.auto_repair,
         max_attempts = s.tasks.max_attempts,
