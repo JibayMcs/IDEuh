@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::{
-    AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WebPageChange, WorkspaceId,
+    AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WebPageChange, WorkspaceId, question,
 };
 use ideuh_core::git::ChangeKind;
 use ideuh_core::lease::{Acquired, Lease};
@@ -729,4 +729,40 @@ fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
         .state
         .update(cx, |s, cx| s.request_close(CloseTarget::Application, cx));
     assert_eq!(refused(&bench, cx).projects[0].root, busy);
+}
+
+/// Question MCP sur un projet sans onglet : l'application la reçoit sans panne et continue de
+/// distribuer les événements (la réponse refusée part avant le routage, sans Workspace).
+#[gpui::test]
+fn an_mcp_question_without_a_tab_is_answered(cx: &mut TestAppContext) {
+    let bench = Bench::new(cx);
+    let root = bench.base.path().join("sans-onglet");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonical().unwrap();
+    assert!(
+        tabs::list(&bench.core)
+            .tabs
+            .iter()
+            .all(|t| t.root.is_none())
+    );
+
+    let ask = question::Ask {
+        id: 4242,
+        question: question::Question::LocalChanges {
+            files: vec!["a.txt".into()],
+        },
+        timeout: 900,
+    };
+    tabs::emit_project(&bench.core, &root, ProjectEvent::McpAsk(ask));
+    cx.run_until_parked();
+
+    // Aucun onglet ne s'est ouvert, et l'état distribue toujours les événements suivants.
+    assert!(
+        tabs::list(&bench.core)
+            .tabs
+            .iter()
+            .all(|t| t.root.is_none())
+    );
+    tabs::emit_project(&bench.core, &root, ProjectEvent::LeaseChanged(None));
+    cx.run_until_parked();
 }
