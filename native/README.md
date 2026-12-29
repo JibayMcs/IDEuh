@@ -204,6 +204,24 @@ Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une li
 viennent de la dernière couche qui en a. Les marques valent aussi pour un fichier fermé et suivent
 leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregistrer.
 
+#### Markdown
+
+Un fichier `.md`, `.markdown` ou `.mdx` a trois présentations : source, côte à côte, aperçu seul (trois
+boutons au bout des onglets, commandes `markdown.*` de la palette). Le mode vaut pour tous les projets
+et se retient dans `ideuh.markdownMode`, comme dans la version Tauri.
+
+- `ui/markdown/blocks.rs` découpe le texte en blocs avec pulldown-cmark, hors du fil principal, et au
+  plus une fois toutes les 120 ms pendant la frappe. `preview.rs` les montre dans une liste : seuls
+  ceux à l'écran sont dessinés (`TextView` de gpui-component), et une frappe ne redessine que les
+  siens. Un seul bloc de code ou tableau de plusieurs milliers de lignes reste dessiné d'un tenant.
+- Chaque bloc connaît sa ligne : le côté que l'on fait défiler mène, l'autre suit
+  (`editor/markdown.rs`).
+- `links.rs` : le web s'ouvre par `Host::open_url`, un chemin relatif dans un onglet s'il est dans le
+  projet (`guard::check`, `#L12` va à la ligne), `#titre` défile ; rien d'autre ne s'ouvre. Les images
+  relatives sont lues sur le disque ; celles du web ne sont pas téléchargées.
+- Le HTML brut s'affiche comme du texte ; ses commentaires sont ignorés.
+- `ui::markdown::message` met en forme les messages d'agent du panneau de nœud.
+
 #### Gros fichiers
 
 gpui-component calcule les plis par une fonction récursive, un appel par niveau de l'arbre

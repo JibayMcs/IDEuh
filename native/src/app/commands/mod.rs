@@ -93,6 +93,10 @@ pub static COMMANDS: &[Command] = commands![
     "editor.find", "native.editor.find", File, FindInFile, false, ["Ctrl+F"];
     "editor.replace", "native.editor.replace", File, ReplaceInFile, false, ["Ctrl+H"];
     "editor.format", "native.lsp.format", File, FormatDocument, false, ["Alt+Shift+F"];
+    // Écoutées sur un fichier Markdown seulement.
+    "markdown.source", "native.markdown.source", View, MarkdownSource, false, [];
+    "markdown.split", "native.markdown.split", View, MarkdownSplit, false, [];
+    "markdown.preview", "native.markdown.preview", View, MarkdownPreview, false, [];
     "tab.close", "prefs.keys.cmd.tab.close", File, CloseTab, false, ["Ctrl+W"];
     "project.open", "prefs.keys.cmd.project.open", File, OpenFolder, false, ["Ctrl+O"];
     "orchestrator.open", "prefs.keys.cmd.orchestrator.open", Claude, Orchestrate, false, ["Ctrl+Shift+O"];

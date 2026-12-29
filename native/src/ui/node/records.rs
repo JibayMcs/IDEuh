@@ -18,6 +18,7 @@ use super::live::{LiveGate, LivePhase};
 use super::{Files, NodeData, NodePanel};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::markdown;
 
 /// Étapes et messages gardés à l'écran (les plus récents).
 const SHOWN_PHASES: usize = 8;
@@ -152,11 +153,17 @@ impl NodePanel {
                 v_flex()
                     .gap_1()
                     .child(div().text_xs().text_color(color).child(head))
-                    .child(div().child(entry.text.clone()))
+                    .child(self.formatted(entry, cx))
                     .into_any_element()
             }
-            _ => div().child(entry.text.clone()).into_any_element(),
+            _ => self.formatted(entry, cx).into_any_element(),
         }
+    }
+
+    /// Texte d'un message : gras, italique, code, liens, listes et blocs de code.
+    fn formatted(&self, entry: &ChatEntry, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let text = self.texts.get(&entry.seq).cloned().unwrap_or_default();
+        markdown::message(("message", entry.seq), text, &self.workspace, cx)
     }
 
     pub(super) fn journal(&mut self, data: &NodeData, cx: &mut Context<Self>) -> AnyElement {
