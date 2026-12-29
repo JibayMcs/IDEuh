@@ -25,7 +25,7 @@ use super::colors::{self, Palette};
 use super::element::{self, Geometry, wants_mouse};
 use super::links::{FileRef, Link, Target};
 use super::search::Search;
-use super::session::{self, GridSize, Msg, Session, Setup};
+use super::session::{self, Ended, GridSize, Msg, Prepared, Session, Setup};
 use super::{CONTEXT, bench, keys, links, mouse};
 use crate::i18n::{t, t_with};
 
@@ -34,6 +34,9 @@ use crate::i18n::{t, t_with};
 const FOCUS_REPORT_DELAY: Duration = Duration::from_millis(1500);
 /// Attente du premier affichage avant de lancer un programme sans lui.
 const UNSEEN_DELAY: Duration = Duration::from_millis(500);
+/// Attente maximale de la fin du programme remplacé : un peu plus que ce que le cœur met à forcer
+/// son arrêt (`ideuh_core::pty`).
+const REPLACED_MAX: Duration = Duration::from_secs(6);
 /// Taille d'un terminal lancé sans être affiché ; la vraie est donnée à son premier affichage.
 const UNSEEN_SIZE: GridSize = GridSize {
     columns: 80,
@@ -73,6 +76,8 @@ impl Default for Style {
 pub enum TerminalEvent {
     /// Le programme est lancé, ou relancé.
     Started,
+    /// Une conversation repart, avec ces options.
+    Prepared(Prepared),
     /// Le programme est terminé, ou n'a pas pu être lancé.
     Stopped,
     Bell,
@@ -95,6 +100,8 @@ pub struct TerminalView {
     /// Dossiers où chercher les fichiers des liens, après le dossier courant du programme.
     dirs: Vec<PathBuf>,
     pub(super) session: Option<Session>,
+    /// Programme remplacé par celui-ci, qui attend sa fin pour démarrer.
+    replaced: Option<Ended>,
     started_at: Instant,
     /// Le lancement a échoué.
     error: Option<String>,
@@ -127,6 +134,7 @@ impl TerminalView {
             embedded: false,
             dirs: Vec::new(),
             session: None,
+            replaced: None,
             started_at: Instant::now(),
             error: None,
             exited: None,
@@ -188,6 +196,19 @@ impl TerminalView {
         }
     }
 
+    /// Arrête le programme, qui va être remplacé ; rend de quoi attendre sa fin réelle.
+    pub fn retire(&mut self, cx: &mut Context<Self>) -> Option<Ended> {
+        if self.is_stopped() && self.replaced.is_none() {
+            return None;
+        }
+        self.stop(cx);
+        match &self.session {
+            Some(session) => session.ended(),
+            // Pas encore lancé : celui qu'il attendait tourne peut-être toujours.
+            None => self.replaced.clone(),
+        }
+    }
+
     pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
         if self.style != style {
             if let Some(session) = &self.session {
@@ -214,7 +235,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         // Arrêté avant d'avoir été lancé : il attend une relance.
-        if self.session.is_some() || self.is_stopped() {
+        if self.session.is_some() || self.is_stopped() || self.replaced.is_some() {
             return;
         }
         let setup = Setup {
@@ -268,8 +289,27 @@ impl TerminalView {
     }
 
     /// Lance le programme même s'il n'est pas affiché : projet en arrière-plan, fenêtre réduite.
-    pub fn start_unseen(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `replaced` : programme à la place duquel il démarre, une fois celui-ci fini.
+    pub fn start_unseen(
+        &mut self,
+        replaced: Option<Ended>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replaced = replaced.clone();
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(ended) = replaced {
+                let late = cx.background_executor().timer(REPLACED_MAX);
+                // Le canal se ferme à la fin du programme.
+                let ended = async {
+                    let _ = ended.recv().await;
+                };
+                smol::future::or(ended, late).await;
+                let _ = this.update(cx, |view, cx| {
+                    view.replaced = None;
+                    cx.notify();
+                });
+            }
             cx.background_executor().timer(UNSEEN_DELAY).await;
             // L'onglet a pu être fermé entre-temps.
             let _ = this.update_in(cx, |view, window, cx| {
@@ -293,6 +333,7 @@ impl TerminalView {
             }
             Msg::Clipboard(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Msg::Bell => cx.emit(TerminalEvent::Bell),
+            Msg::Prepared(prepared) => cx.emit(TerminalEvent::Prepared(prepared)),
             Msg::Exited(code) => {
                 self.exited = Some(code);
                 cx.emit(TerminalEvent::Stopped);

@@ -18,7 +18,7 @@ use ideuh_core::assistants::{AssistantId, AssistantRegistry, Declaration};
 use ideuh_core::core::{AppPaths, CoreEvent};
 use ideuh_core::hooks::HookEvent;
 use ideuh_core::platform::Canonicalize;
-use ideuh_core::pty::{self, PtyEvent, SpawnRequest};
+use ideuh_core::pty::{self, SpawnRequest};
 use ideuh_core::settings::{Settings, SettingsState};
 use ideuh_core::tabs;
 
@@ -28,8 +28,10 @@ use super::mention::Mention;
 use super::row::State;
 use crate::app::terminals::{TerminalCommand, TerminalRequest};
 use crate::app::{self, AppState, Status};
+use crate::terminal::Prepared;
 use crate::ui;
 use crate::ui::i18n::t;
+use crate::ui::terminal::{PasteInto, SessionPrepared};
 
 const AGENT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000002";
@@ -194,7 +196,7 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     assert_eq!(state_of(AGENT, cx), State::Starting);
 
     // Le terminal ouvert, la session se montre et ne se relance pas.
-    let (output, events) = mpsc::channel();
+    let (output, _events) = mpsc::channel();
     let spawned = SpawnRequest {
         program: Some(command.program),
         args: command.args,
@@ -322,7 +324,14 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     assert!(index.contains(AGENT) && index.contains(EMPTY), "{index}");
     assert!(!index.contains(FIRST) && !index.contains(SECOND), "{index}");
 
-    // Une mention attend que l'assistant soit prêt, puis se tape sans se valider.
+    // Une mention attend que l'assistant soit prêt, puis part au terminal, qui la colle.
+    let pasted: Rc<RefCell<Vec<PasteInto>>> = Rc::default();
+    let _pasted = cx.update(|_, cx| {
+        let pasted = pasted.clone();
+        cx.subscribe(&workspace, move |_, paste: &PasteInto, _| {
+            pasted.borrow_mut().push(paste.clone())
+        })
+    });
     let mention = Mention {
         path: root.join("src/a.rs"),
         lines: Some((3, 7)),
@@ -337,22 +346,36 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     send(cx);
     let twice = "@src/a.rs#L3-7 @src/a.rs#L3-7 ";
     assert_eq!(pending(cx).as_deref(), Some(twice));
+    // Une autorisation demandée entre-temps la retient : le texte y répondrait.
+    hook(AGENT, "Notification");
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert_eq!(state_of(AGENT, cx), State::Waiting);
+    assert_eq!(pending(cx).as_deref(), Some(twice));
+    assert!(pasted.borrow().is_empty());
+    // L'autorisation donnée, elle part.
+    hook(AGENT, "PreToolUse");
+    cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(7));
     cx.run_until_parked();
     assert_eq!(pending(cx), None);
-    // Le terminal renvoie ce qui y est tapé.
-    let mut typed = Vec::new();
-    wait(cx, "mention tapée", |_| {
-        for event in events.try_iter() {
-            if let PtyEvent::Output(bytes) = event {
-                typed.extend(bytes);
-            }
-        }
-        String::from_utf8_lossy(&typed)
-            .contains(twice)
-            .then_some(())
-    });
-
+    let sent = PasteInto {
+        session: AGENT.into(),
+        text: twice.into(),
+    };
+    assert_eq!(pasted.take(), [sent]);
+    // Prête, mais arrêtée sur une autorisation : retenue dès la demande.
+    hook(AGENT, "Notification");
+    cx.run_until_parked();
+    send(cx);
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert!(pending(cx).is_some() && pasted.borrow().is_empty());
+    hook(AGENT, "Stop");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert_eq!((pending(cx), pasted.take().len()), (None, 1));
     // Survolée, une conversation qui a des messages montre leur aperçu à côté de sa ligne.
     view.update(cx, |v, cx| {
         let agent = v.list.iter_mut().find(|c| c.id == AGENT).unwrap();
@@ -403,6 +426,21 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     assert!(again.replace && !again.bypass);
     assert_eq!(again.session.as_deref(), Some(AGENT));
     assert!(!view.read_with(cx, |v, _| v.is_bypass(AGENT)));
+
+    // Repartie d'elle-même dans son terminal : ses options sont celles de ce départ.
+    for bypass in [true, false] {
+        let prepared = Prepared {
+            bypass,
+            options: Vec::new(),
+        };
+        let event = SessionPrepared {
+            session: AGENT.into(),
+            prepared,
+        };
+        workspace.update(cx, |_, cx| cx.emit(event));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.is_bypass(AGENT)), bypass);
+    }
 
     // Terminal fermé : la conversation se referme dans la liste.
     core.pty.kill(terminal);

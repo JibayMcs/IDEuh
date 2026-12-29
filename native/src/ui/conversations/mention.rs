@@ -3,19 +3,25 @@
 //! demande.
 //!
 //! La mention va à la session active, sinon à une autre session ouverte, sinon à une nouvelle
-//! conversation. Une session qui s'ouvre la reçoit quand son assistant est prêt.
+//! conversation. Une session qui s'ouvre la reçoit quand son assistant est prêt, une session qui
+//! attend une autorisation quand elle ne l'attend plus : tapé dans sa demande, le texte y répondrait.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{Context, EventEmitter, Window};
+use gpui_component::WindowExt;
+use gpui_component::notification::Notification;
 use ideuh_core::conversations;
 use ideuh_core::core::executor;
-use ideuh_core::handoff;
+use ideuh_core::handoff::{self, Activity};
 use ideuh_core::platform::Slash;
 
 use super::ConversationsView;
 use crate::app::Workspace;
+use crate::app::terminals::TerminalRequest;
+use crate::ui::i18n::t;
+use crate::ui::terminal::PasteInto;
 
 /// Le champ de saisie de l'assistant s'affiche un peu après l'annonce de la session.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -113,8 +119,13 @@ impl ConversationsView {
     /// Tape `text` dans la session, ouverte au besoin, dès qu'elle est prête.
     fn type_into(&mut self, id: String, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_ready(&id, cx) {
-            self.insert_command(&id, text, cx);
+            self.paste(&id, text, cx);
+            self.request(TerminalRequest::Show { session: id }, cx);
             return;
+        }
+        if self.is_waiting(&id, cx) {
+            let note = Notification::info(t("native.conversations.mention_held"));
+            window.push_notification(note, cx);
         }
         // Les mentions suivantes s'ajoutent à la première.
         self.pending.entry(id.clone()).or_default().push_str(text);
@@ -124,8 +135,26 @@ impl ConversationsView {
         self.settle(cx);
     }
 
+    /// Colle `text` dans le terminal de la session, sans le valider ni prendre le focus.
+    fn paste(&self, id: &str, text: &str, cx: &mut Context<Self>) {
+        let paste = PasteInto {
+            session: id.to_string(),
+            text: text.to_string(),
+        };
+        self.workspace.update(cx, |_, cx| cx.emit(paste));
+    }
+
+    /// La session attend une réponse de l'utilisateur (autorisation), d'après le cœur ou d'après
+    /// les hooks déjà reçus ici : l'un peut être en avance sur l'autre.
+    fn is_waiting(&self, id: &str, cx: &Context<Self>) -> bool {
+        let open = handoff::open_sessions(self.workspace.read(cx).core());
+        let seen = self.statuses.get(id).map(|status| status.activity);
+        open.get(id).copied().flatten() == Some(Activity::Waiting)
+            || seen == Some(Activity::Waiting)
+    }
+
     fn is_ready(&self, id: &str, cx: &Context<Self>) -> bool {
-        if self.is_opening(id) || self.pending.contains_key(id) {
+        if self.is_opening(id) || self.pending.contains_key(id) || self.is_waiting(id, cx) {
             return false;
         }
         match handoff::open_sessions(self.workspace.read(cx).core()).get(id) {
@@ -142,9 +171,11 @@ impl ConversationsView {
         since.map_or(Duration::ZERO, |at| now.duration_since(*at))
     }
 
-    /// Programme l'envoi des mentions en attente des sessions maintenant ouvertes.
+    /// Programme l'envoi des mentions en attente des sessions maintenant ouvertes. Rappelé à chaque
+    /// hook : une session qui n'attend plus d'autorisation reçoit alors les siennes.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.pending.keys().filter(|id| !self.is_opening(id));
+        let held = |id: &&String| !self.is_opening(id) && !self.is_waiting(id, cx);
+        let waiting = self.pending.keys().filter(held);
         let due: Vec<(String, Duration)> = waiting
             .filter_map(|id| {
                 let delay = match self.open.get(id)? {
@@ -158,13 +189,14 @@ impl ConversationsView {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 let _ = this.update(cx, |this, cx| {
-                    // Relancée entre-temps : elle recevra le texte une fois rouverte.
-                    if this.is_opening(&id) {
+                    // Relancée, ou en attente d'une autorisation depuis : elle recevra le texte plus
+                    // tard.
+                    if this.is_opening(&id) || this.is_waiting(&id, cx) {
                         return;
                     }
                     if let Some(text) = this.pending.remove(&id) {
                         // Sans reprendre le focus : l'utilisateur est peut-être ailleurs.
-                        handoff::insert(this.workspace.read(cx).core(), &id, &text);
+                        this.paste(&id, &text, cx);
                     }
                 });
             })

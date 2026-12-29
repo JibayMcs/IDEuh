@@ -5,13 +5,14 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use ideuh_core::conversations;
 use ideuh_core::core::{Closed, Core, Sink, WorkspaceId, executor};
 use ideuh_core::error::{Result, blocking};
 use ideuh_core::pty::{self, PtyEvent, SpawnRequest};
 use ideuh_core::tasks;
-use smol::channel::Receiver;
+use smol::channel::{Receiver, Sender};
 
-use super::session::{Feed, GridSize, Msg, Pty, Session, Setup};
+use super::session::{Ended, Feed, GridSize, Msg, Prepared, Pty, Session, Setup};
 
 /// Ce qu'un terminal lance, et relance après la fin du programme.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,10 +40,19 @@ pub enum Launch {
         /// Son dossier, pour les liens : celui du lancement vient du cœur.
         cwd: String,
     },
+    /// Une conversation du projet. Sa commande est redemandée au cœur à chaque lancement :
+    /// permissions et options des réglages du moment, reprise de la session si elle existe.
+    Conversation { root: String, id: String },
 }
 
 impl Launch {
-    async fn request(self, core: &Core, size: GridSize) -> Result<SpawnRequest> {
+    /// Ce que le cœur doit lancer ; `prepared` reçoit les options d'une conversation.
+    async fn request(
+        self,
+        core: &Core,
+        size: GridSize,
+        prepared: impl FnOnce(Prepared),
+    ) -> Result<SpawnRequest> {
         let mut shell_command = None;
         let (program, args, cwd, env) = match self {
             Self::Shell { cwd } => (None, Vec::new(), cwd, Vec::new()),
@@ -59,6 +69,16 @@ impl Launch {
             Self::Task { root, id, .. } => {
                 let task = tasks::task_launch(core, &root, id).await?;
                 (Some(task.program), task.args, task.cwd, task.env)
+            }
+            Self::Conversation { root, id } => {
+                // Lues avant le cœur : changées entre-temps, la session sera dite à relancer.
+                let options = core.settings.get().claude.args;
+                let spec = conversations::launch(core, &root, id).await?;
+                prepared(Prepared {
+                    bypass: spec.bypass,
+                    options,
+                });
+                (Some(spec.program), spec.args, root, spec.env)
             }
         };
         Ok(SpawnRequest {
@@ -85,6 +105,7 @@ struct State {
 struct HostedPty {
     core: Core,
     state: Mutex<State>,
+    ended: Ended,
 }
 
 impl HostedPty {
@@ -142,18 +163,30 @@ impl Pty for HostedPty {
         }
     }
 
+    fn ended(&self) -> Option<Ended> {
+        Some(self.ended.clone())
+    }
+
     fn cwd(&self) -> Option<PathBuf> {
         let id = self.state().id?;
         self.core.pty.cwd(id)
     }
 }
 
-impl Sink<PtyEvent> for Feed {
+/// Sortie du programme. Lâchée sans fin annoncée (lancement impossible ou abandonné), elle ferme
+/// aussi `alive`.
+struct Output {
+    feed: Arc<Feed>,
+    alive: Sender<()>,
+}
+
+impl Sink<PtyEvent> for Output {
     fn send(&self, event: PtyEvent) -> std::result::Result<(), Closed> {
         match event {
-            PtyEvent::Output(bytes) => self.output(&bytes).then_some(()).ok_or(Closed),
+            PtyEvent::Output(bytes) => self.feed.output(&bytes).then_some(()).ok_or(Closed),
             PtyEvent::Exit { code } => {
-                self.tell(Msg::Exited(code));
+                self.alive.close();
+                self.feed.tell(Msg::Exited(code));
                 Ok(())
             }
         }
@@ -168,6 +201,7 @@ pub fn spawn(
     launch: Launch,
     setup: Setup,
 ) -> (Session, Receiver<Msg>) {
+    let (alive, ended) = smol::channel::bounded(1);
     let pty = Arc::new(HostedPty {
         core: core.clone(),
         state: Mutex::new(State {
@@ -176,17 +210,22 @@ pub fn spawn(
             size: setup.size,
             killed: false,
         }),
+        ended,
     });
     let (session, feed, messages) = Session::new(pty.clone(), setup);
     let feed = Arc::new(feed);
     let (core, owner) = (core.clone(), owner.clone());
     executor::spawn(async move {
-        let output = feed.clone();
+        let output = Arc::new(Output {
+            feed: feed.clone(),
+            alive,
+        });
         let launched = async {
-            let request = launch.request(&core, setup.size).await?;
+            let prepared = |prepared| feed.tell(Msg::Prepared(prepared));
+            let request = launch.request(&core, setup.size, prepared).await?;
             // Arrêté ou fermé pendant la préparation : rien à lancer.
             if pty.state().killed {
-                output.tell(Msg::Exited(None));
+                feed.tell(Msg::Exited(None));
                 return Ok(());
             }
             blocking(move || {
