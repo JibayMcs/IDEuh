@@ -498,6 +498,51 @@ fn merge_node(current: &NodeEdit, base: &NodeEdit, edit: &NodeEdit) -> Result<No
     Ok(node)
 }
 
+/// Dépendance de `task` ajoutée vers un nœud qui a passé le relais : posée sur le dernier relais de
+/// sa chaîne, qui porte désormais la tâche. Le nœud relayé compte comme terminé : la dépendance
+/// serait satisfaite sans que le travail soit fait. Renvoie un avertissement par lien déplacé.
+/// `known` : le nœud tel qu'enregistré ; `kept` : les nœuds gardés par l'édition.
+fn follow_relays(
+    graph: &Graph,
+    known: Option<&GraphNode>,
+    kept: &HashSet<String>,
+    task: &mut PlannedTask,
+) -> Result<Vec<NodeWarning>> {
+    let mut warnings = Vec::new();
+    let mut depends: Vec<String> = Vec::new();
+    for d in &task.depends {
+        let mut target = d.clone();
+        let relayed = graph
+            .nodes
+            .iter()
+            .any(|n| n.id == *d && n.state == NodeState::Escalated);
+        if relayed && known.is_none_or(|n| !n.depends.contains(d)) {
+            let chain = crate::scheduler::relay_chain(graph, d);
+            // Un relais de la chaîne dépend par nature de ceux qui le précèdent.
+            if !chain.iter().any(|r| r.id == task.id) {
+                let Some(last) = chain.iter().rfind(|r| kept.contains(&r.id)) else {
+                    return Err(Error::msg(format!(
+                        "« {} » ne peut pas dépendre de « {d} » : ce nœud a buté et n'a plus de relais pour \
+                         reprendre sa tâche (relancez-le d'abord)",
+                        task.id
+                    )));
+                };
+                target = last.id.clone();
+                warnings.push(NodeWarning {
+                    node: task.id.clone(),
+                    fields: vec!["depends".into()],
+                    reason: format!("« {d} » a passé le relais, la dépendance est posée sur « {target} »"),
+                });
+            }
+        }
+        if !depends.contains(&target) {
+            depends.push(target);
+        }
+    }
+    task.depends = depends;
+    Ok(warnings)
+}
+
 /// [`save_graph`], bail puis plan tenus par l'appelant ([`with_plan`]).
 pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Planned> {
     let mut db = open_db(root)?;
@@ -511,7 +556,7 @@ pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Plan
     let active = crate::scheduler::active_nodes(root, id);
     let current: HashMap<&str, &GraphNode> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let locked = |n: &GraphNode| !node_editable(graph.status, n.state, active.contains(&n.id));
-    let kept: HashSet<&str> = edits.iter().map(|e| e.task.id.as_str()).collect();
+    let kept: HashSet<String> = edits.iter().map(|e| e.task.id.clone()).collect();
     if let Some(n) = graph.nodes.iter().find(|n| locked(n) && !kept.contains(n.id.as_str())) {
         return Err(Error::msg(format!(
             "« {} » a déjà démarré : il ne peut plus être supprimé",
@@ -521,6 +566,14 @@ pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Plan
     // Dépendance d'un nœud démarré (ou ignoré) vers un nœud supprimé : retirée avec lui.
     let deleted = |id: &String| current.contains_key(id.as_str()) && !kept.contains(id.as_str());
     let mut warnings = Vec::new();
+    let mut edits = edits.to_vec();
+    for e in &mut edits {
+        // Un nœud démarré garde ses dépendances : les siennes ne sont pas reprises de l'édition.
+        let known = current.get(e.task.id.as_str());
+        if known.is_none_or(|n| !locked(n)) {
+            warnings.extend(follow_relays(&graph, known.copied(), &kept, &mut e.task)?);
+        }
+    }
     let tx = db.transaction().map_err(sql)?;
     for n in &graph.nodes {
         if !kept.contains(n.id.as_str()) {

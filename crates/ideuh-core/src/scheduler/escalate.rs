@@ -153,7 +153,7 @@ fn graft(
         ],
     )
     .map_err(sql)?;
-    // Un point de pause suit la tâche : elle se terminera avec son relais.
+    // Un point de pause suit la tâche : elle se terminera avec son relais, à valider ou non.
     pause_point::hand_over(db, graph.id, &node.id, &id)?;
     // Montée à valider : une décision à consigner, que graph_wait relève.
     if target.confirm {
@@ -206,24 +206,33 @@ impl GraphNode {
     }
 }
 
-/// Relais greffés après `from_id` (chaîne des paliers suivants), dans l'ordre. Refuse si l'un
-/// d'eux a déjà démarré : on ne défait pas un travail commencé.
-pub(super) fn relays_after<'a>(graph: &'a Graph, from_id: &str) -> Result<Vec<&'a GraphNode>> {
-    let mut chain = Vec::new();
+/// Dernier relais de la chaîne partie de `from_id`, démarré ou non : c'est lui qui porte la tâche.
+/// Les relais traversés sont rendus aussi (le dernier en fin de liste).
+pub(crate) fn relay_chain<'a>(graph: &'a Graph, from_id: &str) -> Vec<&'a GraphNode> {
+    let mut chain: Vec<&GraphNode> = Vec::new();
     let mut current = from_id;
     while let Some(relay) = graph
         .nodes
         .iter()
         .find(|r| r.climb.as_ref().is_some_and(|c| c.from == current))
+        // Une boucle dans un plan abîmé ne doit pas tourner sans fin.
+        && !chain.iter().any(|r| r.id == relay.id)
     {
-        if !unstarted(relay) {
-            return Err(Error::msg(format!(
-                "le relais « {} » a déjà démarré : il n'est pas retiré (relancez-le ou ignorez-le plutôt)",
-                relay.id
-            )));
-        }
         chain.push(relay);
         current = &relay.id;
+    }
+    chain
+}
+
+/// Relais greffés après `from_id` (chaîne des paliers suivants), dans l'ordre. Refuse si l'un
+/// d'eux a déjà démarré : on ne défait pas un travail commencé.
+pub(super) fn relays_after<'a>(graph: &'a Graph, from_id: &str) -> Result<Vec<&'a GraphNode>> {
+    let chain = relay_chain(graph, from_id);
+    if let Some(relay) = chain.iter().find(|r| !unstarted(r)) {
+        return Err(Error::msg(format!(
+            "le relais « {} » a déjà démarré : il n'est pas retiré (relancez-le ou ignorez-le plutôt)",
+            relay.id
+        )));
     }
     Ok(chain)
 }
@@ -399,6 +408,11 @@ mod tests {
 
     /// Graphe a -> b, `a` escaladé vers `a-p1` (à valider si `confirm`), `a` marqué « escalated ».
     fn climbed(confirm: bool) -> (std::path::PathBuf, i64) {
+        climbed_from(confirm, false)
+    }
+
+    /// [`climbed`], `a` portant un point de pause avant sa montée si `marked`.
+    fn climbed_from(confirm: bool, marked: bool) -> (std::path::PathBuf, i64) {
         let root = std::env::temp_dir().join(format!("ideuh-unclimb-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         git2::Repository::init(&root).unwrap();
@@ -416,6 +430,9 @@ mod tests {
             claude_ladder: vec![rung("haiku", false), rung("sonnet", confirm)],
             ..Default::default()
         };
+        if marked {
+            pause_point::set(&root, id, "a", true).unwrap();
+        }
         let db = open_db(&root).unwrap();
         let graph = load_graph(&db, id).unwrap();
         let a = node_of(&graph, "a").unwrap();
@@ -428,6 +445,88 @@ mod tests {
         )
         .unwrap();
         (root, id)
+    }
+
+    /// Montée à valider : le point de pause passe au relais sans mettre le graphe en pause, et
+    /// compte à sa vraie fin, avant que ses dépendants ne partent.
+    #[test]
+    fn a_pause_point_waits_for_the_end_of_a_relay_to_approve() {
+        let (root, id) = climbed_from(true, true);
+        let db = open_db(&root).unwrap();
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        let ctx = Ctx {
+            core: crate::core::testing::core_in(&root).0,
+            root: root.clone(),
+            graph: id,
+            settings: Settings::default(),
+            runner: Default::default(),
+        };
+        let pass = || with_plan(&root, id, || advance(&ctx)).unwrap();
+        let marked = |node: &str| node_of(&load_graph(&db, id).unwrap(), node).unwrap().pause_after;
+        // En attente d'accord : pas de pause, la marque reste sur le relais.
+        assert!(matches!(pass(), Next::Go(_)));
+        assert!(marked("a-p1") && !marked("a"));
+        // Montée acceptée, puis relais intégré : la pause se pose, « b » n'est pas parti.
+        node_action(&root, id, "a-p1", NodeAction::Retry).unwrap();
+        assert!(matches!(pass(), Next::Go(_)));
+        set_state(&db, id, "a-p1", NodeState::Merged, None).unwrap();
+        assert!(matches!(pass(), Next::Paused(_)));
+        let graph = load_graph(&db, id).unwrap();
+        assert_eq!(graph.status, GraphStatus::Paused);
+        assert_eq!(node_of(&graph, "b").unwrap().state, NodeState::Pending);
+        assert!(!marked("a-p1"));
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Dépendance ajoutée à chaud vers un nœud relayé : posée sur son relais, sinon elle serait
+    /// satisfaite tout de suite. Sans relais, l'enregistrement est refusé.
+    #[test]
+    fn a_dependency_added_on_an_escalated_node_follows_its_relay() {
+        use crate::orchestrator::{NodeEdit, save_graph};
+        let edits = |root: &Path, id: i64| -> Vec<NodeEdit> {
+            let graph = load_graph(&open_db(root).unwrap(), id).unwrap();
+            graph.nodes.iter().map(NodeEdit::of).collect()
+        };
+        let added = |id: &str, deps: &[&str]| NodeEdit {
+            task: task(id, deps),
+            model: None,
+            executor: None,
+            x: None,
+            y: None,
+        };
+        let (root, id) = climbed(false);
+        set_status(&open_db(&root).unwrap(), id, GraphStatus::Paused, None).unwrap();
+        let mut nodes = edits(&root, id);
+        // Nouveau nœud, et nœud existant à qui le lien s'ajoute (déjà lié au relais).
+        nodes.push(added("c", &["a"]));
+        nodes
+            .iter_mut()
+            .find(|e| e.task.id == "b")
+            .unwrap()
+            .task
+            .depends
+            .push("a".into());
+        let out = save_graph(&root, id, &nodes).unwrap();
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        for node in ["b", "c"] {
+            assert_eq!(node_of(&out.graph, node).unwrap().depends, ["a-p1"]);
+        }
+        assert_eq!(
+            node_of(&out.graph, "a-p1").unwrap().depends,
+            ["a"],
+            "le relais garde son lien"
+        );
+        assert!(out.warnings.iter().any(|w| w.node == "c" && w.reason.contains("a-p1")));
+
+        // Relais supprimé dans le même enregistrement : refusé, rien ne change.
+        let mut nodes = edits(&root, id);
+        nodes.retain(|e| e.task.id == "a");
+        nodes.push(added("d", &["a"]));
+        let err = save_graph(&root, id, &nodes).unwrap_err().to_string();
+        assert!(err.contains("n'a plus de relais"), "{err}");
+        assert_eq!(edits(&root, id).len(), 4);
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
