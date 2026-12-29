@@ -171,7 +171,7 @@ impl EditorView {
             }
         } else if self.modified && self.pending.as_deref() != Some(path.as_path()) {
             self.pending = Some(path);
-            self.error = Some(t("editor.unsavedSwitch"));
+            self.error = Some(t("native.editor.unsavedSwitch"));
             cx.notify();
         } else {
             self.open(&path, window, cx);
@@ -207,7 +207,7 @@ impl EditorView {
 
     fn status(&self, cx: &App) -> String {
         let Some(document) = &self.document else {
-            return t("editor.noFile").into();
+            return t("native.editor.noFile").into();
         };
         let position = self.state.read(cx).cursor_position();
         let line = (position.line + 1).to_string();
@@ -216,12 +216,15 @@ impl EditorView {
             "{}{}   {}   {}   {}",
             document.path.display(),
             if self.modified {
-                format!(" ({})", t("editor.modified"))
+                format!(" ({})", t("native.editor.modified"))
             } else {
                 String::new()
             },
             file::language(&document.path),
-            t_with("editor.position", &[("line", &line), ("column", &column)]),
+            t_with(
+                "native.editor.position",
+                &[("line", &line), ("column", &column)]
+            ),
             if document.format.crlf { "CRLF" } else { "LF" },
         )
     }

@@ -109,7 +109,7 @@ Icônes selon le type de fichier, celles de la nouvelle interface des IDE JetBra
 
 Interface en français ou en anglais : Préférences > Apparence > Langue (`[appearance] language` : `"auto"` = langue du système, `"fr"`, `"en"`), appliquée à chaud. Les messages d'erreur du backend et `settings.toml` restent en français.
 
-Traductions dans `src/locales/<langue>/<domaine>.json` (clé `domaine.chemin`, ex. `git.commit.button`), lues par `t()` (`src/lib/i18n.ts`) avec paramètres `{nom}` et pluriels (`_one` / `_other`). `npm run i18n:check` vérifie que les deux langues ont les mêmes clés et que toutes les clés utilisées existent.
+Traductions dans `locales/<langue>/<domaine>.json` (partagées avec la version native) (clé `domaine.chemin`, ex. `git.commit.button`), lues par `t()` (`src/lib/i18n.ts`) avec paramètres `{nom}` et pluriels (`_one` / `_other`). `npm run i18n:check` vérifie que les deux langues ont les mêmes clés et que toutes les clés utilisées existent.
 
 ## Sécurité et bypass
 

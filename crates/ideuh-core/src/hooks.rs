@@ -54,6 +54,8 @@ pub(crate) fn announce(core: &Core, event: HookEvent) {
     core.emit(CoreEvent::ClaudeHook(event.clone()));
     crate::orchestrator::takeover::on_hook(core, &event);
     crate::tasks::auto::on_hook(core, &event);
+    // Après l'enchaînement des tâches, qui note que la session peut recevoir du texte.
+    crate::handoff::on_hook(core, &event);
 }
 
 /// Démarre l'écoute. Un échec n'empêche pas l'application de fonctionner :

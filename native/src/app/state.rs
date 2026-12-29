@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task,
@@ -26,6 +27,7 @@ use ideuh_core::error::Result;
 use ideuh_core::lease::{self, Holder};
 use ideuh_core::platform::{Canonicalize, Slash};
 use ideuh_core::project::{self, ProjectInfo};
+use ideuh_core::settings::{Settings, settings_path, settings_save_to};
 use ideuh_core::tabs::{self, TabsInfo};
 
 use super::host::{self, Request, Requests, ViewRequest};
@@ -41,8 +43,36 @@ pub struct AppState {
     tabs: TabsInfo,
     workspaces: HashMap<WorkspaceId, Entity<Workspace>>,
     window: Option<AnyWindowHandle>,
+    /// Le panneau des réglages remplace le contenu de l'onglet.
+    settings_open: bool,
+    /// Changements de réglages à enregistrer, dans l'ordre, par un seul fil.
+    edits: mpsc::Sender<Edit>,
+    /// Fichier des réglages ; `None` si le système n'a pas de dossier de configuration.
+    settings_file: Option<PathBuf>,
     /// Lecture du canal : s'arrête avec l'état.
     _requests: Task<()>,
+}
+
+/// Changement de réglages : le fichier à écrire, et ce qu'on y change.
+struct Edit {
+    file: PathBuf,
+    mutate: Box<dyn FnOnce(&mut Settings) + Send>,
+}
+
+/// Enregistre les changements un par un, chacun sur les réglages laissés par le précédent. Le fil
+/// s'arrête avec l'état.
+fn save_edits(core: Core) -> mpsc::Sender<Edit> {
+    let (edits, queue) = mpsc::channel::<Edit>();
+    std::thread::spawn(move || {
+        for edit in queue {
+            let mut settings = core.settings.get();
+            (edit.mutate)(&mut settings);
+            if let Err(e) = settings_save_to(&core, &edit.file, settings) {
+                core.emit(CoreEvent::SettingsError(e.to_string()));
+            }
+        }
+    });
+    edits
 }
 
 /// Commande de l'utilisateur qui a échoué : message à afficher.
@@ -74,6 +104,9 @@ impl AppState {
                 }
             });
             Self {
+                settings_open: false,
+                edits: save_edits(core.clone()),
+                settings_file: settings_path().ok(),
                 tabs: tabs::list(&core),
                 core,
                 workspaces: HashMap::new(),
@@ -108,6 +141,39 @@ impl AppState {
         self.window = Some(window);
     }
 
+    pub fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    /// Montre ou referme le panneau des réglages.
+    pub fn show_settings(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.settings_open != open {
+            self.settings_open = open;
+            cx.notify();
+        }
+    }
+
+    /// Change un réglage et l'enregistre, hors du fil principal. Le résultat revient en
+    /// `SettingsChanged` ; un échec, en `SettingsError`.
+    pub fn update_settings(&self, mutate: impl FnOnce(&mut Settings) + Send + 'static) {
+        let Some(file) = self.settings_file.clone() else {
+            self.core
+                .emit(CoreEvent::SettingsError(t("native.settings.noFile").into()));
+            return;
+        };
+        // Échec impossible : le fil vit tant que l'état.
+        let _ = self.edits.send(Edit {
+            file,
+            mutate: Box::new(mutate),
+        });
+    }
+
+    /// Autre fichier que celui de l'utilisateur, pour les tests.
+    #[cfg(test)]
+    pub(crate) fn set_settings_file(&mut self, file: PathBuf) {
+        self.settings_file = Some(file);
+    }
+
     fn view(&mut self, request: ViewRequest, cx: &mut Context<Self>) {
         match request {
             ViewRequest::Open { id, root } => {
@@ -123,7 +189,10 @@ impl AppState {
                 // `tabs::restore` n'annonce pas les onglets : ils se lisent ici.
                 self.tabs = tabs::list(&self.core);
             }
-            ViewRequest::Show(id) => self.tabs.active = id,
+            ViewRequest::Show(id) => {
+                self.tabs.active = id;
+                self.settings_open = false;
+            }
             ViewRequest::Close(id) => {
                 self.workspaces.remove(&id);
             }
@@ -158,6 +227,7 @@ impl AppState {
     /// Ouvre un dossier : dans l'onglet actif s'il est vide, sinon dans un onglet à lui. Déjà
     /// ouvert, son onglet est activé.
     pub fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.show_settings(false, cx);
         self.background(cx, move |core| {
             let root = path.canonical()?;
             let tabs = tabs::list(core);
@@ -167,9 +237,14 @@ impl AppState {
                 .tabs
                 .iter()
                 .find(|t| t.label == tabs.active && t.loaded && t.root.is_none());
-            match empty.filter(|_| !known) {
+            match empty {
                 // `project_open` rattache le dossier à l'onglet.
-                Some(tab) => Ok(Some((tab.label.clone(), root))),
+                Some(tab) if !known => Ok(Some((tab.label.clone(), root))),
+                // Déjà ouvert ailleurs : on y va, et l'accueil d'où l'on vient disparaît.
+                Some(tab) => {
+                    tabs::open_folder(core, Some(&root))?;
+                    tabs::close(core, &tab.label).map(|()| None)
+                }
                 None => tabs::open_folder(core, Some(&root)).map(|_| None),
             }
         })
@@ -184,7 +259,7 @@ impl AppState {
 
     /// Demande un dossier à l'utilisateur et l'ouvre.
     pub fn pick_folder(&mut self, cx: &mut Context<Self>) {
-        let title = t("home.open_folder");
+        let title = t("native.home.open_folder");
         self.background(cx, move |core| core.host.pick_folder(&title))
             .on_done(cx, |this, picked, cx| {
                 if let Some(path) = picked {
@@ -195,13 +270,31 @@ impl AppState {
 
     /// Onglet vide, sur l'accueil.
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.show_settings(false, cx);
         self.background(cx, |core| tabs::open_folder(core, None))
             .on_done(cx, |_, _, _| {});
     }
 
     pub fn activate(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        self.show_settings(false, cx);
         self.background(cx, move |core| tabs::activate(core, &id))
             .on_done(cx, |_, _, _| {});
+    }
+
+    /// Déplace l'onglet de la position `from` à la position `to` (glisser-déposer).
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let mut labels: Vec<WorkspaceId> =
+            self.tabs.tabs.iter().map(|tab| tab.label.clone()).collect();
+        if from == to || from >= labels.len() || to >= labels.len() {
+            return;
+        }
+        let moved = labels.remove(from);
+        labels.insert(to, moved);
+        self.background(cx, move |core| {
+            tabs::reorder(core, &labels);
+            Ok(())
+        })
+        .on_done(cx, |_, _, _| {});
     }
 
     /// Ferme un onglet, après confirmation si quelque chose y tourne encore.
@@ -210,10 +303,10 @@ impl AppState {
             let busy = tabs::busy(core, &id);
             let agreed = busy.is_empty()
                 || core.host.confirm(Confirm {
-                    title: t("tab.close_busy").into(),
+                    title: t("native.tab.close_busy").into(),
                     message: busy.join("\n"),
-                    accept: t("tab.close").into(),
-                    cancel: t("common.cancel").into(),
+                    accept: t("native.tab.close").into(),
+                    cancel: t("common.actions.cancel").into(),
                 });
             if agreed {
                 tabs::close(core, &id)

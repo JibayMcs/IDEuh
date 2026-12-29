@@ -128,6 +128,8 @@ pub struct LaunchSpec {
     pub bypass: bool,
     /// Plugin intégré d'IDEuh chargé au lancement (`/ideuh:handoff` disponible).
     pub plugin: bool,
+    /// Variables du terminal : elles le rattachent à la session ([`crate::handoff`]).
+    pub env: Vec<(String, String)>,
 }
 
 /// Titre extrait d'un transcript, avec la (mtime, taille) du fichier au moment de la lecture.
@@ -411,22 +413,38 @@ pub(crate) fn title_of(core: &Core, root: &Path, id: &str) -> Option<String> {
 }
 
 pub async fn create(core: &Core, root: &str, title: Option<String>, engine: Option<AssistantId>) -> Result<String> {
-    let root = guard::check(core, root)?;
+    create_in(core, &guard::check(core, root)?, title, engine)
+}
+
+/// [`create`] pour un projet déjà vérifié.
+pub(crate) fn create_in(
+    core: &Core,
+    root: &Path,
+    title: Option<String>,
+    engine: Option<AssistantId>,
+) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let entry = IndexEntry {
         title: title.filter(|t| !t.trim().is_empty()),
-        branch: crate::git::status(&root).ok().and_then(|s| s.branch),
+        branch: crate::git::status(root).ok().and_then(|s| s.branch),
         engine: engine
             .unwrap_or(core.settings.get().assistants.conversations)
             .assistant()
             .conversation_engine(),
         ..IndexEntry::new(id.clone())
     };
-    update_index(&root, |idx| {
+    update_index(root, |idx| {
         idx.sessions.push(entry);
         Ok(())
     })?;
     Ok(id)
+}
+
+/// Assistant d'une conversation du projet ; `None` si elle est inconnue.
+pub(crate) fn engine_of(root: &Path, id: &str) -> Option<AssistantId> {
+    let index = load_index(root).unwrap_or_default();
+    let known = index.sessions.iter().find(|s| s.id == id);
+    known.map(|s| s.engine).or_else(|| external_engine(root, id))
 }
 
 /// Session lancée hors de l'IDE par un outil qui choisit ses identifiants : son assistant. Les
@@ -504,11 +522,13 @@ pub async fn launch(core: &Core, root: &str, id: String) -> Result<LaunchSpec> {
             });
         }),
     );
+    crate::handoff::launched(core, &root, &entry.id, entry.engine, command.plugin);
     Ok(LaunchSpec {
         program: command.program,
         args: command.args,
         bypass,
         plugin: command.plugin,
+        env: vec![(crate::handoff::CONVERSATION_VAR.into(), entry.id.clone())],
     })
 }
 

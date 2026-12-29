@@ -10,7 +10,23 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 pub use gpui_kit_assets::IconName;
 
-gpui_kit_assets::icon_assets!(AppIcons, [ChevronDown, ChevronRight, LockKeyhole, X]);
+gpui_kit_assets::icon_assets!(
+    AppIcons,
+    [
+        Bot,
+        ChevronDown,
+        ChevronRight,
+        Clock,
+        Files,
+        HardDrive,
+        LockKeyhole,
+        RefreshCw,
+        Settings,
+        SquareTerminal,
+        Trash,
+        X
+    ]
+);
 
 /// Icônes de l'application, puis celles dont les composants de gpui-component ont besoin.
 pub struct Assets;
@@ -42,12 +58,20 @@ mod tests {
     #[test]
     fn icons_used_by_the_views_are_embedded() {
         for icon in [
+            IconName::Bot,
             IconName::ChevronDown,
             IconName::ChevronRight,
+            IconName::Clock,
+            IconName::Files,
             IconName::Folder,
             IconName::FolderOpen,
+            IconName::HardDrive,
             IconName::LockKeyhole,
             IconName::Plus,
+            IconName::Settings,
+            IconName::RefreshCw,
+            IconName::SquareTerminal,
+            IconName::Trash,
             IconName::TriangleAlert,
             IconName::X,
         ] {

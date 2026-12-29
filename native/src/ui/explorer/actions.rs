@@ -13,7 +13,7 @@ use ideuh_core::{fs, guard};
 
 use super::ExplorerView;
 use super::tree::{Edit, file_name, is_under, parent};
-use crate::ui::i18n::{t, t_with};
+use crate::ui::i18n::{t, t_count, t_with};
 
 impl ExplorerView {
     /// Ouvre un fichier dans l'éditeur du projet, qui prend le focus.
@@ -179,7 +179,7 @@ impl ExplorerView {
         let mut message = t_with("files.trash.message", &[("path", &path)]).to_string();
         if self.unsaved_under(&path, cx) {
             message.push('\n');
-            message.push_str(&t_with("files.trash.dirty_one", &[("count", "1")]));
+            message.push_str(&t_count("files.trash.dirty", 1, &[]));
         }
         let request = Confirm {
             title: t(if is_dir {

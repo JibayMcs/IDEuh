@@ -1,0 +1,98 @@
+//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche, Claude à
+//! droite, terminal en bas) autour de l'éditeur. Chaque onglet a son dock : tailles, volets
+//! repliés et contenu survivent au changement d'onglet. Les volets Claude et terminal sont vides pour
+//! l'instant.
+
+mod panels;
+
+use gpui::{
+    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+};
+use gpui_component::dock::DockArea;
+use gpui_component::{ActiveTheme, Icon};
+use ideuh_core::lease::Holder;
+
+use super::i18n::t_with;
+use super::icons::IconName;
+use crate::app::Workspace;
+
+pub struct WorkspaceView {
+    workspace: Entity<Workspace>,
+    dock: Entity<DockArea>,
+}
+
+impl WorkspaceView {
+    pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        let dock = panels::dock(&workspace, window, cx);
+        Self { workspace, dock }
+    }
+
+    pub fn dock(&self) -> &Entity<DockArea> {
+        &self.dock
+    }
+}
+
+/// ` (application, PID n)`, sans ce que le fichier du bail ne dit pas (encore vide, par exemple).
+fn who(holder: &Holder) -> String {
+    let app = Some(holder.app.clone()).filter(|app| !app.is_empty());
+    let pid = (holder.pid != 0).then(|| format!("PID {}", holder.pid));
+    let known: Vec<String> = app.into_iter().chain(pid).collect();
+    if known.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", known.join(", "))
+    }
+}
+
+/// Bandeau du bail : qui pilote le projet, ou pourquoi on ne le sait pas.
+fn banner(workspace: &Workspace) -> Option<(IconName, SharedString)> {
+    if let Some(holder) = workspace.driven_elsewhere() {
+        let who = who(holder);
+        let text = t_with("native.lease.driven_elsewhere", &[("who", &who)]);
+        return Some((IconName::LockKeyhole, text));
+    }
+    let reason = workspace.lease_warning()?;
+    let text = t_with("native.lease.unavailable", &[("reason", reason)]);
+    Some((IconName::TriangleAlert, text))
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = self.workspace.read(cx);
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(banner(workspace).map(|(icon, text)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .bg(theme.muted)
+                    .child(Icon::new(icon).text_color(theme.warning))
+                    .child(text)
+            }))
+            .child(div().flex_1().min_h_0().child(self.dock.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_holders_are_not_shown() {
+        let holder = |pid, app: &str| Holder {
+            pid,
+            app: app.into(),
+        };
+        assert_eq!(who(&holder(7, "IDEuh")), " (IDEuh, PID 7)");
+        assert_eq!(who(&holder(7, "")), " (PID 7)");
+        assert_eq!(who(&holder(0, "")), "");
+    }
+}

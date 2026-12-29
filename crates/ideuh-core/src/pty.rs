@@ -314,14 +314,15 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         })),
     );
 
-    // Session d'une tâche : l'enchaînement automatique y tape ses rapports (tasks/auto.rs).
-    let session = req
-        .env
-        .iter()
-        .find(|(k, _)| k == crate::tasks::SESSION_VAR)
-        .map(|(_, session)| (core.auto.clone(), session.clone()));
-    if let Some((auto, session)) = &session {
-        auto.opened(session, id);
+    // Session d'agent (tâche ou conversation) : les rapports et les commandes de passation y sont
+    // tapés (tasks/auto.rs, handoff/live.rs).
+    let session = req.env.iter().find_map(|(k, session)| {
+        let task = k == crate::tasks::SESSION_VAR;
+        (task || k == crate::handoff::CONVERSATION_VAR).then(|| (core.clone(), session.clone(), task))
+    });
+    if let Some((core, session, task)) = &session {
+        core.auto.opened(session, id);
+        crate::handoff::opened(core, session, id, *task);
     }
 
     // Un seul fil : lecture, puis fin du processus. `send` ne doit pas bloquer longtemps, sans
@@ -355,8 +356,9 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         }
         let code = child.wait().ok().map(|s| s.exit_code());
         sessions.lock().unwrap().remove(&id);
-        if let Some((auto, session)) = session {
-            auto.closed(&session, id);
+        if let Some((core, session, _)) = session {
+            core.auto.closed(&session, id);
+            crate::handoff::closed(&core, &session, id);
         }
         drop(watching);
         let oom = scope.as_ref().zip(pid).map_or(Oom::No, |(scope, pid)| {

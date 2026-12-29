@@ -31,13 +31,18 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/instance.rs`                | instance unique                                                           |
 | `src/app/host.rs`                    | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
 | `src/app/state.rs`                   | `AppState` et `Workspace` : onglets, projets, distribution des événements |
+| `src/app/home.rs`                    | `Home` : projets récents, poids disque, nettoyage                         |
 | `src/app/tests.rs`                   | tests de l'application sans affichage                                     |
 | `src/ui/mod.rs`                      | initialisation des vues, ouverture de la fenêtre principale               |
 | `src/ui/main_window.rs`              | barre des onglets et contenu de l'onglet actif                            |
-| `src/ui/home.rs`, `workspace.rs`     | accueil ; projet d'un onglet                                              |
+| `src/ui/tabs/`                       | barre des onglets de projet                                               |
+| `src/ui/home/`                       | accueil : cartes, graphique des poids, confirmation du nettoyage          |
+| `src/ui/workspace/`                  | projet d'un onglet et son dock à trois volets                             |
 | `src/ui/commands.rs`                 | commandes globales et raccourcis                                          |
 | `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/i18n.rs`, `locales/*.json`   | traductions                                                               |
+| `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
+| `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
+| `src/theme/`                         | thèmes clair et sombre                                                    |
 | `src/ui/icons.rs`                    | icônes Lucide embarquées                                                  |
 | `src/{shell,editor,terminal,graph}*` | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
@@ -87,12 +92,12 @@ impl GraphList {
 }
 ```
 
-Une vue de projet se place dans `WorkspaceView` (`ui/workspace.rs`), qui vit aussi longtemps que son
+Une vue de projet se place dans `WorkspaceView` (`ui/workspace/`, les volets du dock dans `panels.rs`), qui vit aussi longtemps que son
 onglet : l'état d'une vue survit au changement d'onglet. Une vue de toute l'application (réglages,
 palette) se place dans `MainWindow` et s'abonne à `AppState`.
 
 Une lecture du cœur se fait hors du fil principal, puis revient par `cx.spawn` (exemple :
-`HomeView::reload`). `executor::spawn_blocking` pour une fonction ordinaire, `executor::spawn` pour
+`Home::reload`). `executor::spawn_blocking` pour une fonction ordinaire, `executor::spawn` pour
 une fonction `async` du cœur : ses futures ont besoin de son exécuteur, pas de celui de gpui.
 
 ### Une commande
@@ -104,9 +109,32 @@ vue, avec `.key_context(...)` et `.on_action(cx.listener(...))`.
 
 ### Une traduction
 
-La même clé dans `locales/fr.json` et `locales/en.json` (un test compare les deux), puis `t("ma.cle")`,
-ou `t_with("ma.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`. Aucun texte affiché en dur
-dans une vue.
+Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dépôt, **partagés avec la
+version Tauri** : réutiliser une clé existante quand le texte est le même ; un texte propre au natif
+va dans `native.json`. La même clé dans `fr` et `en`, puis `t("domaine.cle")`,
+`t_with("domaine.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`, ou `t_count` pour un
+pluriel (`<clé>_one` / `<clé>_other`). `npm run i18n:check` vérifie les deux interfaces. Aucun texte
+affiché en dur dans une vue.
+
+Le chargement, le repli (français, puis anglais, puis la clé), l'interpolation et les pluriels sont
+dans `ideuh_core::i18n`, comme dans `src/lib/i18n.ts`. Le module est dans le cœur plutôt qu'ici pour
+être testé sans interface et servir aussi aux textes du cœur.
+
+### Un réglage
+
+Une ligne dans `FIELDS` (`ui/settings/fields.rs`) : section, clés du libellé et de l'aide, lecture et
+écriture. La vue suit. Le réglage lui-même se déclare dans `settings.rs` du cœur, avec sa ligne dans
+`render`. Hors de ce panneau, `AppState::update_settings` enregistre un changement ; les vues
+apprennent le résultat par `CoreEvent::SettingsChanged`.
+
+Rien n'est perdu à l'écriture : le cœur reprend de l'ancien fichier les clés qu'il ne connaît pas, et
+copie un fichier illisible à côté (`settings.toml.invalide`) avant de le remplacer.
+
+### Une couleur
+
+`theme/mod.rs` reprend les variables de `src/styles/00-theme.css` (un test les compare) et les pose
+sur le thème de gpui-component : `cx.theme()` suffit le plus souvent, `theme::palette(cx)` donne le
+reste (états Git, Claude…). Ne pas écrire de couleur dans une vue.
 
 ### Une icône
 
@@ -134,9 +162,8 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.
-
-- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt avec une explication, au
-  lieu de laisser l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
+- Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt, au lieu de laisser
+  l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture de la fenêtre : elle ne demande pas confirmation (fermer un onglet occupé, si).
 - Dialogue d'enregistrement : gpui ne permet ni titre ni filtre par type de fichier.

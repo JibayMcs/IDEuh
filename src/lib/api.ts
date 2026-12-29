@@ -156,6 +156,8 @@ export interface LaunchSpec {
   bypass: boolean;
   /** Plugin intégré d'IDEuh chargé au lancement (commandes /ideuh:handoff et /ideuh:reprise). */
   plugin: boolean;
+  /** Variables du terminal (une tâche a les siennes, avec son dossier). */
+  env: [string, string][];
 }
 
 export type McpState = "connected" | "failed" | "needs-auth" | "unknown";
@@ -202,6 +204,23 @@ export interface SpawnRequest {
   shellCommand?: string;
   cols: number;
   rows: number;
+}
+
+/** Raison pour laquelle la passation est impossible (`Blocker`, handoff/machine.rs). */
+export type HandoffBlocker = "taskSession" | "notClaude" | "notReady" | "noPlugin" | "busy" | "inProgress";
+
+/** Ce que le cœur annonce d'une session (`handoff:changed`). */
+export interface HandoffStatus {
+  sessionId: string;
+  blocker: HandoffBlocker | null;
+  running: boolean;
+}
+
+/** Échec d'une passation (`handoff:failed`). */
+export interface HandoffFailure {
+  reason: "timeout" | "unrecognized" | "lost" | "resumeNotReady" | "error";
+  minutes: number;
+  message: string | null;
 }
 
 /** Documents de passation du projet (`.ideuh/handoff.toml`), relatifs à la racine. */
@@ -699,7 +718,6 @@ export interface NewTask {
 
 export interface TaskLaunch extends LaunchSpec {
   cwd: string;
-  env: [string, string][];
 }
 
 /** Genre d'une définition de l'index de projet. */
@@ -1016,6 +1034,10 @@ export const api = {
   gatesEdit: (root: string) => invoke<string>("gates_edit", { root }),
   claudePluginInfo: (root: string) => invoke<ClaudePluginInfo>("claude_plugin_info", { root }),
   claudePluginReveal: (root: string) => invoke<void>("claude_plugin_reveal", { root }),
+  handoffStart: (id: string) => invoke<void>("handoff_start", { id }),
+  handoffCancel: (id: string) => invoke<void>("handoff_cancel", { id }),
+  /** Demande l'état de la session : il arrive par `handoff:changed`. */
+  handoffRefresh: (root: string, id: string) => invoke<void>("handoff_refresh", { root, id }),
   handoffPathsSave: (root: string, paths: HandoffPaths) => invoke<HandoffPaths>("handoff_paths_save", { root, paths }),
 };
 

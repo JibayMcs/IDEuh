@@ -1,5 +1,6 @@
 // Vérifie les traductions : mêmes clés en français et en anglais, et toute clé utilisée
-// dans le code (`t("domaine.cle")`) présente. Usage : npm run i18n:check
+// dans le code (`t("domaine.cle")`, TypeScript et version native) présente.
+// Usage : npm run i18n:check
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,8 +16,8 @@ const flatten = (dict, prefix, out) => {
 const keys = {};
 for (const lang of LANGS) {
   keys[lang] = new Map();
-  for (const file of readdirSync(`src/locales/${lang}`).filter((f) => f.endsWith(".json"))) {
-    flatten(JSON.parse(readFileSync(`src/locales/${lang}/${file}`, "utf8")), file.replace(/\.json$/, ""), keys[lang]);
+  for (const file of readdirSync(`locales/${lang}`).filter((f) => f.endsWith(".json"))) {
+    flatten(JSON.parse(readFileSync(`locales/${lang}/${file}`, "utf8")), file.replace(/\.json$/, ""), keys[lang]);
   }
 }
 
@@ -46,15 +47,23 @@ for (const lang of LANGS) {
   }
 }
 
-const walk = (dir) =>
+const walk = (dir, keep) =>
   readdirSync(dir).flatMap((f) => {
     const p = join(dir, f);
-    return statSync(p).isDirectory() ? walk(p) : /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f) ? [p] : [];
+    return statSync(p).isDirectory() ? walk(p, keep) : keep(f) ? [p] : [];
   });
+// Sources des deux interfaces, sans leurs tests. En Rust : `t`, `t_with` et `t_count`, sur la
+// partie qui précède le module de tests.
+const sources = [
+  ...walk("src", (f) => /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f)).map((file) => [file, readFileSync(file, "utf8")]),
+  ...walk("native/src", (f) => f.endsWith(".rs") && f !== "tests.rs").map((file) => [
+    file,
+    readFileSync(file, "utf8").split("#[cfg(test)]\nmod tests {")[0],
+  ]),
+];
 const used = new Set();
-for (const file of walk("src")) {
-  const text = readFileSync(file, "utf8");
-  for (const m of text.matchAll(/\bt\(\s*["'`]([\w.-]+)["'`]/g)) {
+for (const [file, text] of sources) {
+  for (const m of text.matchAll(/\bt(?:_with|_count)?\(\s*["'`]([\w.-]+)["'`]/g)) {
     used.add(m[1]);
     const k = m[1];
     if (!keys.fr.has(k) && !keys.fr.has(`${k}_one`) && !keys.fr.has(`${k}_other`))

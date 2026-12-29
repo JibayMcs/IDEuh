@@ -1,0 +1,66 @@
+{
+  "home": {
+    "open_folder": "Open a folder",
+    "recent": "Recent projects",
+    "tab": "Home",
+    "clean": "Clean up",
+    "clean_size": "Clean up ({size})",
+    "measuring": "Measuring",
+    "no_recent": "No recent project.",
+    "refresh": "Measure again",
+    "sort_date": "Date",
+    "sort_weight": "Size",
+    "warning": "Cleanup unavailable: {reason}"
+  },
+  "lease": {
+    "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
+    "unavailable": "Protection against another instance unavailable: {reason}"
+  },
+  "tab": {
+    "close": "Close tab",
+    "close_busy": "Closing the tab stops what is still running in it",
+    "new": "New tab"
+  },
+  "workspace": {
+    "failed": "Could not open: {reason}",
+    "opening": "Opening the project"
+  },
+  "settings": {
+    "open": "Settings",
+    "close": "Close (Esc)",
+    "number": "Whole number between {min} and {max}",
+    "noFile": "No configuration folder: the settings cannot be saved."
+  },
+  "cleanup": {
+    "accept": "Delete",
+    "closed_run": "Worktree of a finished run",
+    "done": "{name}: {size} freed.",
+    "integrated_task": "Worktree of a merged task",
+    "nothing": "Nothing to clean up in {name}.",
+    "orphan": "Orphan worktree",
+    "partial": "{name}: {size} freed. Kept items:\n{kept}",
+    "stale_build": "Stale build folder",
+    "summary": "{count} item(s) will be permanently deleted, freeing {size}.",
+    "title": "Clean up {name}"
+  },
+  "disk": {
+    "ideuh": ".ideuh",
+    "node_modules": "node_modules",
+    "project": "Project",
+    "target": "target",
+    "vendor": "vendor",
+    "worktrees": "Worktrees"
+  },
+  "dock": {
+    "claude": "Claude",
+    "editor": "Editor",
+    "files": "Files",
+    "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "No file open",
+    "modified": "modified",
+    "position": "line {line}, column {column}",
+    "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them"
+  }
+}

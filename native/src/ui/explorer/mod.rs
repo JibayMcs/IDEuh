@@ -17,12 +17,12 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollStrategy,
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
-    actions as gpui_actions, div, img, px, rgb, uniform_list,
+    actions as gpui_actions, div, img, px, uniform_list,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
-use gpui_component::{ActiveTheme, Icon, Sizable};
+use gpui_component::{ActiveTheme, Colorize, Icon, Sizable};
 use ideuh_core::core::{CoreEvent, ProjectEvent, executor};
 use ideuh_core::git::{self, ChangeKind};
 use ideuh_core::platform::Slash;
@@ -33,6 +33,7 @@ use super::i18n::t;
 use super::icons::IconName;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
+use crate::theme::{self, Palette};
 
 pub use icons::load as load_icon;
 
@@ -322,6 +323,7 @@ impl ExplorerView {
             theme.primary,
         );
         let (foreground, dark) = (theme.foreground, theme.mode.is_dark());
+        let colors = theme::palette(cx);
         let Some(tree) = &self.tree else {
             return div().into_any_element();
         };
@@ -380,7 +382,7 @@ impl ExplorerView {
         let renaming =
             matches!(tree.edit(), Some(tree::Edit::Rename { path }) if *path == entry.path);
         let color = match tree.change(&entry.path) {
-            Some(change) => git_color(change, dark),
+            Some(change) => git_color(change, colors),
             None if entry.ignored => muted,
             None => foreground,
         };
@@ -443,16 +445,16 @@ impl ExplorerView {
     }
 }
 
-/// Couleurs des états Git de la version Tauri (`src/styles/00-theme.css`).
-fn git_color(change: ChangeKind, dark: bool) -> Hsla {
-    let (on_dark, on_light) = match change {
-        ChangeKind::Modified | ChangeKind::Renamed => (0x6c9bf3, 0x0a65d0),
-        ChangeKind::Added => (0x73bd79, 0x3c8b3f),
-        ChangeKind::Untracked => (0xd5756c, 0xc4392c),
-        ChangeKind::Deleted => (0x6f737a, 0x8c8c8c),
-        ChangeKind::Conflicted => (0xe55765, 0xc4392c),
+/// Couleur d'un état Git, prise dans la palette du thème.
+fn git_color(change: ChangeKind, colors: &Palette) -> Hsla {
+    let hex = match change {
+        ChangeKind::Modified | ChangeKind::Renamed => colors.git_modified,
+        ChangeKind::Added => colors.git_added,
+        ChangeKind::Untracked => colors.git_untracked,
+        ChangeKind::Deleted => colors.git_deleted,
+        ChangeKind::Conflicted => colors.git_conflicted,
     };
-    rgb(if dark { on_dark } else { on_light }).into()
+    Hsla::parse_hex(hex).unwrap_or_default()
 }
 
 impl Focusable for ExplorerView {
@@ -522,7 +524,7 @@ impl Render for ExplorerView {
                 });
                 match root {
                     Some(root) => actions::root_menu(menu, &view, &root),
-                    None => menu.item(PopupMenuItem::label(t("workspace.opening"))),
+                    None => menu.item(PopupMenuItem::label(t("native.workspace.opening"))),
                 }
             })
     }
