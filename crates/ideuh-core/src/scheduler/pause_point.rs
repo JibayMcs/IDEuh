@@ -20,9 +20,10 @@ const STOPPED: i64 = 2;
 /// États où un nœud est terminé pour son point de pause.
 ///
 /// `blocked` et `failed` comptent comme une fin : chacun attend une décision de l'utilisateur
-/// (reprise, validation, relais à valider…) et aucun ne repart seul. Un relais d'escalade ne passe
-/// pas par là : le point de pause du nœud qui a buté est déplacé sur le relais avant que le nœud
-/// d'origine ne passe `escalated` ([`super::escalate`]).
+/// (reprise, validation…) et aucun ne repart seul. Une escalade ne passe pas par là : le point de
+/// pause du nœud qui a buté est déplacé sur le relais avant que le nœud d'origine ne passe
+/// `escalated` ([`super::escalate`]). Une montée à valider non plus : le relais, créé `blocked`,
+/// porte une marque [`STOPPED`] et la pause attend sa vraie fin.
 const ENDED: &str = "'merged', 'skipped', 'blocked', 'failed'";
 
 /// Règle de pose d'un point de pause, la même que `canPauseAfter` côté interface
@@ -96,15 +97,25 @@ pub async fn graph_node_pause_after(core: &Core, root: &str, id: i64, node: Stri
     Ok(())
 }
 
-/// Nœuds marqués qui viennent de se terminer.
+/// Nœuds marqués qui viennent de se terminer. N'écrit que s'il y a une marque à réarmer : appelée
+/// deux fois par passage de l'ordonnanceur, elle ne prend pas le verrou d'écriture pour rien.
 pub(super) fn reached(db: &Connection, id: i64) -> Result<Vec<String>> {
     // Nœud arrêté au moment où il a été marqué, et reparti (ou validé) depuis.
-    db.execute(
-        "UPDATE graph_nodes SET pause_after = ?1
-         WHERE graph_id = ?2 AND pause_after = ?3 AND state NOT IN ('blocked', 'failed')",
-        params![ARMED, id, STOPPED],
-    )
-    .map_err(sql)?;
+    const RESTARTED: &str = "graph_id = ?1 AND pause_after = ?2 AND state NOT IN ('blocked', 'failed')";
+    let restarted: bool = db
+        .query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE {RESTARTED})"),
+            params![id, STOPPED],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    if restarted {
+        db.execute(
+            &format!("UPDATE graph_nodes SET pause_after = ?3 WHERE {RESTARTED}"),
+            params![id, STOPPED, ARMED],
+        )
+        .map_err(sql)?;
+    }
     db.prepare(&format!(
         "SELECT node_id FROM graph_nodes
          WHERE graph_id = ?1 AND pause_after = ?2 AND state IN ({ENDED}) ORDER BY position"
@@ -148,24 +159,23 @@ pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Res
         titles.join(", ")
     );
     let tx = db.unchecked_transaction().map_err(sql)?;
-    // Annulé ou mis en pause depuis la lecture (ni l'annulation ni la pause manuelle ne prennent le
-    // plan) : rien n'est écrit, la marque reste pour la reprise.
-    let live = tx
-        .execute(
-            "UPDATE graphs SET status = 'paused' WHERE id = ?1 AND status = 'running'",
-            [ctx.graph],
-        )
-        .map_err(sql)?;
-    if live == 0 {
+    // Plus en cours depuis la lecture (fermeture d'IDEuh, qui ne prend pas le plan) : rien n'est
+    // écrit, la marque reste pour la reprise.
+    if !switch_status(
+        &tx,
+        ctx.graph,
+        GraphStatus::Running,
+        GraphStatus::Paused,
+        Some(&message),
+    )? {
         return Ok(None);
     }
-    set_status(&tx, ctx.graph, GraphStatus::Paused, Some(&message))?;
     for node in &nodes {
         write(&tx, ctx.graph, node, 0)?;
     }
     tx.commit().map_err(sql)?;
     // Encore sous le plan : une reprise, qui le prend, attend alors la fin de cette pause.
-    ctx.halt();
+    ctx.runner.halt();
     Ok(Some(Reached {
         title: graph.title.clone(),
         nodes,
@@ -212,15 +222,29 @@ pub(super) fn forget_ended(db: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Le relais `to` reprend la tâche de `from`, et son point de pause avec.
+/// Le relais `to` reprend la tâche de `from`, et son point de pause avec. Montée à valider (relais
+/// créé arrêté) : la marque attend qu'il parte, sinon le graphe se mettrait en pause aussitôt et la
+/// vraie fin du relais passerait inaperçue.
 pub(super) fn hand_over(db: &Connection, id: i64, from: &str, to: &str) -> Result<()> {
     db.execute(
-        "UPDATE graph_nodes SET pause_after = ?1 WHERE graph_id = ?2 AND node_id = ?3
-         AND EXISTS (SELECT 1 FROM graph_nodes WHERE graph_id = ?2 AND node_id = ?4 AND pause_after != 0)",
-        params![ARMED, id, to, from],
+        "UPDATE graph_nodes SET pause_after = CASE WHEN state IN ('blocked', 'failed') THEN ?1 ELSE ?2 END
+         WHERE graph_id = ?3 AND node_id = ?4
+         AND EXISTS (SELECT 1 FROM graph_nodes WHERE graph_id = ?3 AND node_id = ?5 AND pause_after != 0)",
+        params![STOPPED, ARMED, id, to, from],
     )
     .map_err(sql)?;
     write(db, id, from, 0)
+}
+
+/// Nœud refusé : il ne repartira pas de lui-même, une marque qui attendait sa reprise n'a plus
+/// d'objet. Une marque armée reste : elle dit que cette fin n'a pas encore été prise en compte.
+pub(super) fn forget_rejected(db: &Connection, id: i64, node: &str) -> Result<()> {
+    db.execute(
+        "UPDATE graph_nodes SET pause_after = 0 WHERE graph_id = ?1 AND node_id = ?2 AND pause_after = ?3",
+        params![id, node, STOPPED],
+    )
+    .map_err(sql)?;
+    Ok(())
 }
 
 /// Relais retiré : son point de pause revient au nœud `keep`, arrêté, pour quand il repartira.
