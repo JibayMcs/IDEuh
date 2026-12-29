@@ -282,7 +282,7 @@ pub fn listen<E: InteractiveElement>(
     let (editor, conversations) = (project.clone(), project.clone());
     let (toggled, terminals) = (project.clone(), project.clone());
     element
-        // Ctrl+W ferme d'abord le graphe affiché, puis le fichier ouvert, comme la version Tauri ; sans fichier, la
+        // Ctrl+W ferme d'abord le graphe affiché, puis le fichier affiché, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.
         .on_action(move |_: &CloseTab, window, cx| {
             let project = editor.read(cx);

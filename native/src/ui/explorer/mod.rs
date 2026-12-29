@@ -35,7 +35,7 @@ use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 use crate::theme::{self, Palette};
 
-pub use icons::load as load_icon;
+pub use icons::{asset_path as file_icon, load as load_icon};
 
 const KEY_CONTEXT: &str = "IdeuhExplorer";
 /// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
@@ -376,7 +376,7 @@ impl ExplorerView {
         let open = editor
             .path()
             .is_some_and(|open| open == Path::new(&entry.path));
-        let dirty = open && editor.is_modified();
+        let dirty = !is_dir && editor.is_dirty(Path::new(&entry.path));
         let cursor = tree.cursor() == Some(entry.path.as_str());
         let renaming =
             matches!(tree.edit(), Some(tree::Edit::Rename { path }) if *path == entry.path);

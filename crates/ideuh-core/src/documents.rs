@@ -9,7 +9,8 @@
 //! 2. frappe : [`Documents::edited`] ;
 //! 3. enregistrement : [`Documents::to_save`], écriture, [`Documents::saved`] ;
 //! 4. fichier modifié sur le disque : lecture, [`Documents::disk_changed`] ;
-//! 5. conflit tranché pour le disque : lecture, [`Documents::discard`].
+//! 5. conflit tranché pour le disque : lecture, [`Documents::discard`] ; pour le tampon :
+//!    [`Documents::keep`].
 //!
 //! `T` est le texte de l'éditeur : `String`, ou une corde (« rope ») dont la copie et la
 //! comparaison sont peu coûteuses.
@@ -74,8 +75,9 @@ struct Buffer<T> {
     /// Dernière version lue ou écrite sur le disque.
     saved: T,
     format: Format,
-    /// Modifié sur le disque alors que le tampon a des modifications non enregistrées.
-    conflict: bool,
+    /// Version du disque, quand il a changé alors que le tampon a des modifications non
+    /// enregistrées.
+    conflict: Option<(T, Format)>,
 }
 
 #[derive(Debug)]
@@ -153,7 +155,7 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
                         saved: text.clone(),
                         text,
                         format,
-                        conflict: false,
+                        conflict: None,
                     })
                 }
                 Ok(FileContent::Binary) => Doc::Binary,
@@ -197,7 +199,12 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     }
 
     pub fn has_conflict(&self, path: &str) -> bool {
-        self.buffer(path).is_some_and(|b| b.conflict)
+        self.buffer(path).is_some_and(|b| b.conflict.is_some())
+    }
+
+    /// Les fins de ligne du fichier sont des CRLF.
+    pub fn is_crlf(&self, path: &str) -> bool {
+        self.buffer(path).is_some_and(|b| b.format.crlf)
     }
 
     /// Texte de l'éditeur après une modification.
@@ -224,7 +231,7 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     pub fn saved(&mut self, path: &str, text: T) {
         if let Some(buffer) = self.buffer_mut(path) {
             buffer.saved = text;
-            buffer.conflict = false;
+            buffer.conflict = None;
         }
     }
 
@@ -241,6 +248,24 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
         self.reread(path, content, true)
     }
 
+    /// Conflit tranché pour le tampon : la version du disque est connue, et ne sera plus signalée.
+    /// Le tampon reste à enregistrer.
+    pub fn keep(&mut self, path: &str) {
+        if let Some(buffer) = self.buffer_mut(path)
+            && let Some((disk, format)) = buffer.conflict.take()
+        {
+            buffer.saved = disk;
+            buffer.format = format;
+        }
+    }
+
+    /// Le fichier `old` s'appelle maintenant `new` : son tampon suit, tel quel.
+    pub fn renamed(&mut self, old: &str, new: &str) {
+        if let Some(doc) = self.0.remove(old) {
+            self.0.insert(new.to_string(), doc);
+        }
+    }
+
     fn reread(&mut self, path: &str, content: &FileContent, discard: bool) -> DiskChange<T> {
         let (Some(buffer), FileContent::Text { content }) = (self.buffer_mut(path), content) else {
             return DiskChange::Unchanged;
@@ -251,23 +276,23 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
         if buffer.text == disk {
             buffer.saved = disk;
             buffer.format = format;
-            buffer.conflict = false;
+            buffer.conflict = None;
             return DiskChange::Unchanged;
         }
         if !discard && buffer.text != buffer.saved {
             // Fichier réécrit à l'identique, ou revenu à la version connue : rien à trancher.
-            buffer.conflict = disk != buffer.saved;
-            return if buffer.conflict {
-                DiskChange::Conflict
-            } else {
-                DiskChange::Unchanged
-            };
+            if disk == buffer.saved {
+                buffer.conflict = None;
+                return DiskChange::Unchanged;
+            }
+            buffer.conflict = Some((disk, format));
+            return DiskChange::Conflict;
         }
         *buffer = Buffer {
             text: disk.clone(),
             saved: disk.clone(),
             format,
-            conflict: false,
+            conflict: None,
         };
         DiskChange::Reloaded(disk)
     }
@@ -394,6 +419,24 @@ mod tests {
         assert_eq!(save.content, "local");
         docs.saved(P, save.text);
         assert!(!docs.has_conflict(P) && !docs.is_dirty(P));
+
+        // Gardé : la même version du disque ne redemande rien, une autre si.
+        let mut docs = conflict();
+        docs.keep(P);
+        assert!(!docs.has_conflict(P) && docs.is_dirty(P));
+        assert_eq!(docs.disk_changed(P, &file("disque")), DiskChange::Unchanged);
+        assert_eq!(docs.disk_changed(P, &file("autre")), DiskChange::Conflict);
+        assert_eq!(docs.text(P).unwrap(), "local");
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_buffer() {
+        let mut docs = open("a");
+        docs.edited(P, "local".into());
+        docs.renamed(P, "/p/b.rs");
+        assert_eq!(docs.status(P), None);
+        assert!(docs.is_dirty("/p/b.rs"));
+        assert_eq!(docs.text("/p/b.rs").unwrap(), "local");
     }
 
     #[test]

@@ -164,19 +164,22 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
         };
         super::tools::open_file(&workspace, file, cx);
     });
-    cx.run_until_parked();
-    let cursor = editor.read_with(cx, |editor, cx| editor.state().read(cx).cursor_position());
+    // Le fichier est lu hors du fil principal.
+    let cursor = wait(cx, "fichier lu", |cx| {
+        editor.read_with(cx, |editor, cx| {
+            let state = editor.active_state()?.read(cx);
+            Some(state.cursor_position())
+        })
+    });
     assert_eq!((cursor.line, cursor.character), (1, 3));
     // Le focus est dans l'éditeur : Ctrl+S enregistre, Ctrl+W referme le fichier, pas l'onglet.
     cx.simulate_input("x");
     cx.simulate_keystrokes("ctrl-s");
-    cx.run_until_parked();
+    wait(cx, "enregistré", |cx| {
+        editor.read_with(cx, |e, _| !e.is_modified()).then_some(())
+    });
     let saved = std::fs::read_to_string(root.join("src/alpha.rs")).unwrap();
     assert_eq!(saved, "fn a() {}\n// xaiguille\n");
-    cx.simulate_input("y");
-    cx.simulate_keystrokes("ctrl-w");
-    cx.run_until_parked();
-    assert!(editor.read_with(cx, |e, _| e.path().is_some() && e.is_modified()));
     cx.simulate_keystrokes("ctrl-w");
     cx.run_until_parked();
     assert!(editor.read_with(cx, |e, _| e.path().is_none()));

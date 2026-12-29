@@ -1,0 +1,612 @@
+//! Dessin de l'éditeur : barre des onglets, bandeau de conflit, aller à la ligne, texte et sa
+//! colonne d'annotations, barre d'état.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
+    TextRun, WeakEntity, Window, canvas, div, img, point, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{
+    Editor, EditorState, Escape, GutterColumn, Input, InputEvent, InputHitArea, InputState,
+};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::notification::Notification;
+use gpui_component::tab::{Tab, TabBar};
+use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
+use ideuh_core::documents::Status as DocStatus;
+use ideuh_core::platform::Slash;
+
+use super::area::{EditorEvent, EditorView};
+use super::gutter::GutterArea;
+use super::tabs::Side;
+use super::text;
+use crate::ui::commands::{self, FindInFile, ReplaceInFile, SaveFile, keymap};
+use crate::ui::explorer::file_icon;
+use crate::ui::i18n::{t, t_with};
+use crate::ui::icons::IconName;
+
+const KEY_CONTEXT: &str = "IdeuhFiles";
+/// Largeur maximale d'un onglet : un nom plus long est coupé.
+const TAB_WIDTH: f32 = 220.;
+/// Caractères affichés dans la colonne d'annotations, au plus.
+const ANNOTATION_CHARS: usize = 40;
+
+/// Raccourcis rappelés quand aucun fichier n'est ouvert.
+const WELCOME_KEYS: &[(&str, &str)] = &[
+    ("view.files", "editor.shortcuts.explorer"),
+    ("view.claude", "common.views.claude"),
+    ("view.terminal", "common.views.terminal"),
+    ("file.quickOpen", "editor.shortcuts.findFile"),
+    ("symbol.search", "editor.shortcuts.findSymbol"),
+    ("search.files", "editor.shortcuts.findInFiles"),
+    ("palette", "editor.shortcuts.commandPalette"),
+    ("claude.new", "editor.shortcuts.newConversation"),
+    ("terminal.new", "editor.shortcuts.newTerminal"),
+    ("app.preferences", "editor.shortcuts.preferences"),
+];
+
+/// Saisie de « aller à la ligne ».
+pub(super) struct GoToLine {
+    input: Entity<InputState>,
+    /// La saisie n'est pas une position.
+    wrong: bool,
+    _events: Subscription,
+}
+
+impl EditorView {
+    // -----------------------------------------------------------------------
+    // Commandes
+    // -----------------------------------------------------------------------
+
+    /// Ouvre la recherche du fichier affiché, avec ou sans remplacement.
+    pub fn find(&mut self, replace: bool, cx: &mut Context<Self>) {
+        if let Some(state) = self.active_state() {
+            state.update(cx, |state, cx| state.open_search(replace, cx));
+        }
+    }
+
+    /// Demande la ligne où aller.
+    pub fn ask_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_state().is_none() {
+            return;
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("native.editor.goToLinePlaceholder"))
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let events = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    match text::parse_position(&input.read(cx).value()) {
+                        Some((line, column)) => this.go_to(line, column, window, cx),
+                        None => {
+                            if let Some(going) = &mut this.going {
+                                going.wrong = true;
+                            }
+                        }
+                    }
+                }
+                InputEvent::Change => {
+                    if let Some(going) = &mut this.going {
+                        going.wrong = false;
+                    }
+                }
+                _ => return,
+            }
+            cx.notify();
+        });
+        self.going = Some(GoToLine {
+            input,
+            wrong: false,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn relative(&self, path: &std::path::Path, cx: &App) -> String {
+        let root = self.workspace.read(cx).root();
+        let relative = root.and_then(|root| path.strip_prefix(root).ok());
+        relative.unwrap_or(path).slash()
+    }
+
+    fn copy(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = t_with("files.copied", &[("text", &text)]);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        window.push_notification(Notification::info(copied), cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Onglets
+    // -----------------------------------------------------------------------
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (dark, dirty, conflict) = (theme.is_dark(), theme.muted_foreground, theme.warning);
+        let mut items = Vec::new();
+        for tab in self.tabs.iter() {
+            let id = tab.id;
+            let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
+            let icon = img(file_icon(&name, false, false, dark)).size(px(14.));
+            // Pastille d'un fichier modifié ; en couleur d'alerte s'il l'est aussi sur le disque.
+            let mark = tab.data.dirty.then(|| match self.has_conflict(&tab.path) {
+                true => conflict,
+                false => dirty,
+            });
+            let close = Button::new(("fermer-fichier", id))
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .tooltip(t("native.tab.close"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // Sans cela, le clic activerait aussi l'onglet qui prend la place.
+                    cx.stop_propagation();
+                    this.close(vec![id], window, cx);
+                }));
+            items.push(
+                Tab::new()
+                    .label(name.into_owned())
+                    .prefix(h_flex().pl_2().child(icon))
+                    .suffix(
+                        h_flex()
+                            .pr_1()
+                            .gap_1()
+                            .children(mark.map(|color| {
+                                div().size(px(6.)).flex_none().rounded_full().bg(color)
+                            }))
+                            .child(close),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.close(vec![id], window, cx)),
+                    ),
+            );
+        }
+        let shown = self.tabs.active().and_then(|tab| self.tabs.index(tab.id));
+        let menu = cx.weak_entity();
+        TabBar::new("fichiers-ouverts")
+            .selected_index(shown.unwrap_or(0))
+            .max_width(px(TAB_WIDTH))
+            .track_scroll(&self.bar_scroll)
+            .menu(true)
+            .children(items)
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                if let Some(id) = this.tabs.at(*index).map(|tab| tab.id) {
+                    this.going = None;
+                    this.activate(id, window, cx);
+                    this.focus_active(window, cx);
+                }
+            }))
+            .on_reorder({
+                let this = cx.weak_entity();
+                move |from, to, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.tabs.reorder(from, to);
+                        this.changed(cx);
+                    });
+                }
+            })
+            .context_menu(move |index, popup, _, cx| match menu.upgrade() {
+                Some(view) => tab_menu(popup, view.read(cx), &menu, index),
+                None => popup,
+            })
+    }
+
+    // -----------------------------------------------------------------------
+    // Contenu
+    // -----------------------------------------------------------------------
+
+    /// Le fichier a changé sur le disque alors qu'il est modifié ici.
+    fn conflict_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let path = self.path().filter(|path| self.has_conflict(path))?;
+        let (reloaded, kept) = (path.to_path_buf(), path.to_path_buf());
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .bg(theme.muted)
+                .child(Icon::new(IconName::TriangleAlert).text_color(theme.warning))
+                .child(div().flex_1().min_w_0().child(t("editor.conflict.message")))
+                .child(
+                    Button::new("recharger")
+                        .small()
+                        .label(t("editor.conflict.reload"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.reload(&reloaded, window, cx);
+                            this.focus_active(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("garder")
+                        .small()
+                        .label(t("editor.conflict.keep"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.keep(&kept, cx);
+                            this.focus_active(window, cx);
+                        })),
+                ),
+        )
+    }
+
+    fn line_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let going = self.going.as_ref()?;
+        let danger = cx.theme().danger;
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_sm()
+                .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                    this.going = None;
+                    this.focus_active(window, cx);
+                    cx.notify();
+                }))
+                .child(t("native.editor.goToLine"))
+                .child(
+                    div()
+                        .w(px(180.))
+                        .when(going.wrong, |field| field.text_color(danger))
+                        .child(Input::new(&going.input).small()),
+                ),
+        )
+    }
+
+    fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tab) = self.tabs.active() else {
+            return welcome(cx).into_any_element();
+        };
+        let message = match self.docs.status(&tab.path.slash()) {
+            Some(DocStatus::Ready) => return self.text(&tab.data.state, window, cx),
+            Some(DocStatus::Binary) => t("editor.binary"),
+            Some(DocStatus::TooLarge { size }) => {
+                let size = format!("{:.1}", size as f64 / 1024. / 1024.);
+                t_with("editor.tooLarge", &[("size", &size)])
+            }
+            Some(DocStatus::Error { message }) => message.to_string().into(),
+            Some(DocStatus::Loading) | None => t("editor.loading"),
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(message)
+            .into_any_element()
+    }
+
+    fn text(
+        &self,
+        state: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let options = self.options;
+        let width = self.annotations_width(window, cx);
+        let editor = Editor::new(state)
+            .h_full()
+            .appearance(false)
+            .bordered(false)
+            .text_size(px(options.font_size))
+            .line_height(px(options.line_height));
+        div()
+            .relative()
+            .size_full()
+            .pl(width)
+            // En capture : l'éditeur y verrait un clic dans le texte.
+            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.gutter_clicked(event, cx);
+            }))
+            .child(editor)
+            .when(width > px(0.), |body| {
+                // Après l'éditeur : les lignes sont alors à leur place de cette image.
+                body.child(self.annotations(state, width, cx))
+            })
+            .into_any_element()
+    }
+
+    /// Largeur de la colonne d'annotations ; nulle sans annotation.
+    fn annotations_width(&self, window: &mut Window, cx: &App) -> Pixels {
+        let Some(marks) = self.path().and_then(|path| self.file_marks(path)) else {
+            return px(0.);
+        };
+        let marks = marks.borrow();
+        let longest = marks.annotations.iter().map(|a| a.text.chars().count());
+        let Some(longest) = longest.max() else {
+            return px(0.);
+        };
+        let font = gpui::font(cx.theme().mono_font_family.clone());
+        let size = px(self.options.font_size);
+        let text = window.text_system();
+        let letter = text.advance(text.resolve_font(&font), size, 'm');
+        let letter = letter.map_or(size * 0.6, |advance| advance.width);
+        letter * (longest.min(ANNOTATION_CHARS) + 2) as f32
+    }
+
+    fn annotations(
+        &self,
+        state: &Entity<EditorState>,
+        width: Pixels,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let marks = self.path().and_then(|path| self.file_marks(path));
+        let (state, options) = (state.clone(), self.options);
+        let font = gpui::font(cx.theme().mono_font_family.clone());
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let Some(marks) = marks else { return };
+                for note in &marks.borrow().annotations {
+                    let row = note.line.saturating_sub(1) as usize;
+                    let Some(line) = state.read(cx).row_bounds(row) else {
+                        continue;
+                    };
+                    let text: String = note.text.chars().take(ANNOTATION_CHARS).collect();
+                    // Le dessin d'une seule ligne refuse les retours.
+                    let text = SharedString::from(text.replace(['\n', '\r'], " "));
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        color: note.color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let size = px(options.font_size);
+                    let shaped = window.text_system().shape_line(text, size, &[run], None);
+                    let origin = point(bounds.left() + px(8.), line.top());
+                    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                        let _ = shaped.paint(
+                            origin,
+                            px(options.line_height),
+                            gpui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(width)
+        .h_full()
+    }
+
+    fn gutter_clicked(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let (Some(state), Some(path)) = (self.active_state(), self.path()) else {
+            return;
+        };
+        let state = state.read(cx);
+        let clicked = match state.hit_test(event.position) {
+            Some(hit) => match hit.area {
+                InputHitArea::Gutter { column, .. }
+                    if !matches!(
+                        column,
+                        Some(GutterColumn::LineNumbers | GutterColumn::FoldIcons)
+                    ) =>
+                {
+                    hit.row
+                        .filter(|_| !hit.spacer)
+                        .map(|row| (row, GutterArea::Icons))
+                }
+                _ => None,
+            },
+            // À gauche de l'éditeur : la colonne d'annotations.
+            None => state.visible_row_range().and_then(|mut rows| {
+                let row = rows.find(|row| {
+                    state.row_bounds(*row).is_some_and(|line| {
+                        let y = event.position.y;
+                        event.position.x < line.left() && y >= line.top() && y < line.bottom()
+                    })
+                });
+                row.map(|row| (row, GutterArea::Annotations))
+            }),
+        };
+        if let Some((row, area)) = clicked {
+            let path = path.to_path_buf();
+            let line = row as u32 + 1;
+            cx.stop_propagation();
+            cx.emit(EditorEvent::GutterClicked { path, line, area });
+        }
+    }
+
+    /// Une position demandée avant le premier dessin est montrée juste après.
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.active_state().cloned() else {
+            return;
+        };
+        let id = self.tabs.active().map(|tab| tab.id);
+        let Some(tab) = id.and_then(|id| self.tabs.get_mut(id)) else {
+            return;
+        };
+        let Some(range) = tab.data.reveal.clone() else {
+            return;
+        };
+        if state.read(cx).visible_row_range().is_none() {
+            // Pas encore dessiné : à l'image suivante.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            return;
+        }
+        tab.data.reveal = None;
+        cx.defer_in(window, move |_, _, cx| {
+            state.update(cx, |state, cx| {
+                // Le curseur a bougé depuis : l'utilisateur est ailleurs.
+                if state.selected_range() == range {
+                    state.set_selected_range(range, cx);
+                }
+            });
+        });
+    }
+
+    fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+        let mut parts = Vec::new();
+        if let Some(tab) = self.tabs.active() {
+            let modified = match tab.data.dirty {
+                true => format!(" ({})", t("native.editor.modified")),
+                false => String::new(),
+            };
+            parts.push(format!("{}{modified}", self.relative(&tab.path, cx)));
+        }
+        if let (Some(tab), Some(state)) = (self.tabs.active(), self.active_state()) {
+            let cursor = state.read(cx).cursor_position();
+            let line = (cursor.line + 1).to_string();
+            let column = (cursor.character + 1).to_string();
+            let position = [("line", line.as_str()), ("column", column.as_str())];
+            parts.push(t_with("native.editor.position", &position).into());
+            parts.push(tab.data.language.to_string());
+            let crlf = self.docs.is_crlf(&tab.path.slash());
+            parts.push(if crlf { "CRLF" } else { "LF" }.to_string());
+        }
+        let mut parts = parts.into_iter();
+        let path = parts.next().unwrap_or_default();
+        h_flex()
+            .flex_none()
+            .gap_4()
+            .px_2()
+            .py_0p5()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().flex_1().min_w_0().truncate().child(path))
+            .children(parts.map(|part| div().flex_none().child(part)))
+    }
+}
+
+/// Aucun fichier ouvert : les raccourcis utiles.
+fn welcome(cx: &App) -> impl IntoElement + use<> {
+    let map = keymap(cx);
+    let theme = cx.theme();
+    let keys = WELCOME_KEYS.iter().filter_map(|(command, label)| {
+        let combo = map.combos(command).first()?.to_string();
+        Some(
+            h_flex()
+                .w(px(340.))
+                .justify_between()
+                .child(t(label))
+                .child(
+                    div()
+                        .px_1p5()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .child(combo),
+                ),
+        )
+    });
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .children(keys)
+}
+
+fn tab_menu(
+    menu: PopupMenu,
+    view: &EditorView,
+    this: &WeakEntity<EditorView>,
+    index: usize,
+) -> PopupMenu {
+    type Act = fn(&mut EditorView, u64, &mut Window, &mut Context<EditorView>);
+    let Some(id) = view.tabs.at(index).map(|tab| tab.id) else {
+        return menu;
+    };
+    let count = view.tabs.iter().len();
+    let item = |label: &str, act: Act| {
+        let this = this.clone();
+        PopupMenuItem::new(t(label)).on_click(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| act(this, id, window, cx));
+        })
+    };
+    menu.item(item("menu.tabs.close", |this, id, window, cx| {
+        this.close(vec![id], window, cx)
+    }))
+    .item(
+        item("menu.tabs.closeOthers", |this, id, window, cx| {
+            this.close_beside(id, Side::Others, window, cx)
+        })
+        .disabled(count < 2),
+    )
+    .item(
+        item("menu.tabs.closeLeft", |this, id, window, cx| {
+            this.close_beside(id, Side::Left, window, cx)
+        })
+        .disabled(index == 0),
+    )
+    .item(
+        item("menu.tabs.closeRight", |this, id, window, cx| {
+            this.close_beside(id, Side::Right, window, cx)
+        })
+        .disabled(index + 1 >= count),
+    )
+    .item(item("menu.tabs.closeUnmodified", |this, _, window, cx| {
+        let tabs = this.tabs.iter().filter(|tab| !tab.data.dirty);
+        let ids = tabs.map(|tab| tab.id).collect();
+        this.close(ids, window, cx)
+    }))
+    .item(item("menu.tabs.closeAll", |this, _, window, cx| {
+        let ids = this.tabs.iter().map(|tab| tab.id).collect();
+        this.close(ids, window, cx)
+    }))
+    .separator()
+    .item(item("common.actions.copyPath", |this, id, window, cx| {
+        if let Some(path) = this.tabs.get(id).map(|tab| tab.path.slash()) {
+            this.copy(path, window, cx);
+        }
+    }))
+    .item(item(
+        "common.actions.copyRelativePath",
+        |this, id, window, cx| {
+            if let Some(path) = this.tabs.get(id).map(|tab| this.relative(&tab.path, cx)) {
+                this.copy(path, window, cx);
+            }
+        },
+    ))
+}
+
+impl Render for EditorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reveal(window, cx);
+        let ready = self.active_state().is_some();
+        v_flex()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            // Sans texte affiché, ces commandes n'ont pas d'objet : leur raccourci reste libre.
+            .when(ready, |view| {
+                view.on_action(cx.listener(|this, _: &SaveFile, window, cx| {
+                    this.save(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &commands::GoToLine, window, cx| {
+                    this.ask_line(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &FindInFile, _, cx| this.find(false, cx)))
+                .on_action(cx.listener(|this, _: &ReplaceInFile, _, cx| this.find(true, cx)))
+            })
+            .when(self.tabs.iter().len() > 0, |view| {
+                view.child(self.tab_bar(cx))
+            })
+            .children(self.conflict_banner(cx))
+            .children(self.line_bar(cx))
+            .child(div().flex_1().min_h_0().child(self.body(window, cx)))
+            .when(self.tabs.iter().len() > 0, |view| {
+                view.child(self.status_bar(cx))
+            })
+    }
+}

@@ -26,9 +26,12 @@ actions!(
         OpenSettings,
         CloseSettings,
         Quit,
+        SaveFile,
+        GoToLine,
+        FindInFile,
+        ReplaceInFile,
         // Pas encore portées : sans écouteur, leur raccourci reste libre.
         FileSymbols,
-        SaveFile,
         Orchestrate,
         OpenWebPage,
         ToggleWebPage,
