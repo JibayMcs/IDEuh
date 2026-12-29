@@ -154,6 +154,17 @@ pub(crate) fn agent_system_prompt(
     if extra_prompt.is_empty() {
         system += " Committe ton travail sur cette branche, avec des messages clairs, quand il est \
                    terminé : il sera ensuite fusionné dans le projet.";
+        // Session manuelle sur un worktree partiel : elle doit savoir ce qui manque et comment le
+        // reprendre (le nœud de graphe reçoit la même note dans son prompt).
+        let absent = super::sparse::excluded_dirs(Path::new(&task.worktree));
+        if !absent.is_empty() {
+            system += &format!(
+                " Checkout partiel : dossiers versionnés non extraits dans ce worktree : {}. Ils ne \
+                 sont pas supprimés. S'il te les faut : `git sparse-checkout add /<chemin depuis la \
+                 racine du dépôt>/`.",
+                absent.join(", ")
+            );
+        }
     } else {
         system = format!("{system}\n\n{extra_prompt}");
     }

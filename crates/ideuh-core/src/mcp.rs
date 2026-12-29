@@ -9,6 +9,7 @@
 //! permissions : l'interface les valide alors seule (et le signale).
 
 use crate::core::{Core, ProjectEvent};
+use crate::disk::ProjectEntry;
 use crate::platform::net::UnixStream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -988,24 +989,69 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
     }
 }
 
+/// Attente maximale d'un `disk_usage` sur tous les projets : au-delà, ce qui calcule encore est
+/// rendu sans poids, marqué `computing`, et `partial` est vrai.
+const DISK_ALL_WAIT: Duration = Duration::from_secs(15);
+
 /// Poids des projets (disk_usage) : celui visé, ou tous les projets connus (`all`).
 fn disk_usage(core: &Core, root: &Path, a: &Value) -> Result<Value> {
     let flag = |key: &str| a[key].as_bool().unwrap_or(false);
-    let roots = if flag("all") {
-        crate::disk::known_projects(core)
+    let entries: Vec<ProjectEntry> = if flag("all") {
+        disk_usage_all(core, flag("refresh"))
     } else {
-        vec![root.to_path_buf()]
+        let report = crate::disk::measure(root, flag("refresh"));
+        vec![ProjectEntry {
+            root: report.root.clone(),
+            name: report.name.clone(),
+            report: Some(report),
+            computing: false,
+        }]
     };
-    let mut reports: Vec<_> = roots.iter().map(|r| crate::disk::measure(r, flag("refresh"))).collect();
-    reports.sort_by_key(|r| std::cmp::Reverse(r.total));
-    let total: u64 = reports.iter().map(|r| r.total).sum();
-    let recoverable: u64 = reports.iter().map(|r| r.recoverable_bytes).sum();
-    let projects: Vec<Value> = reports.iter().map(|r| disk_view(r, flag("detail"))).collect();
+    let partial = entries.iter().any(|e| e.computing);
+    let mut sized: Vec<&ProjectEntry> = entries.iter().filter(|e| e.report.is_some()).collect();
+    sized.sort_by_key(|e| std::cmp::Reverse(e.report.as_ref().map_or(0, |r| r.total)));
+    let total: u64 = sized.iter().filter_map(|e| e.report.as_ref()).map(|r| r.total).sum();
+    let recoverable: u64 = sized
+        .iter()
+        .filter_map(|e| e.report.as_ref())
+        .map(|r| r.recoverable_bytes)
+        .sum();
+    let mut projects: Vec<Value> = sized
+        .iter()
+        .filter_map(|e| Some((e, e.report.as_deref()?)))
+        .map(|(e, r)| {
+            let mut view = disk_view(r, flag("detail"));
+            if e.computing {
+                // Poids connu, mais un nouveau calcul est en cours : valeur d'avant.
+                view["computing"] = json!(true);
+            }
+            view
+        })
+        .collect();
+    projects.extend(
+        entries
+            .iter()
+            .filter(|e| e.report.is_none())
+            .map(|e| json!({ "project": e.root, "name": e.name, "computing": e.computing })),
+    );
     Ok(json!({
         "total": crate::disk::human(total),
         "recoverable": crate::disk::human(recoverable),
+        "partial": partial,
         "projects": projects,
     }))
+}
+
+/// Tous les projets connus, sans attendre plus que [`DISK_ALL_WAIT`] : le cache sert, et les
+/// calculs manquants tournent en arrière-plan (voir `disk::overview`).
+fn disk_usage_all(core: &Core, refresh: bool) -> Vec<ProjectEntry> {
+    let deadline = Instant::now() + DISK_ALL_WAIT;
+    let mut entries = crate::disk::overview(core, refresh).projects;
+    while entries.iter().any(|e| e.computing) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        entries = crate::disk::overview(core, false).projects;
+    }
+    entries
 }
 
 /// Un projet pour Claude : tailles lisibles, ventilation et éléments seulement avec `detail`.

@@ -312,6 +312,13 @@ pub(super) fn plan(root: &Path, state: &State, now: SystemTime) -> Vec<Recoverab
                 }
                 continue;
             }
+            // Une session PTY (terminal, conversation, tâche) ouverte dans ce dossier : il reste.
+            if crate::pty::open_in(&dir) {
+                if !busy {
+                    kept.push(dir);
+                }
+                continue;
+            }
             if open_runs.contains(&dir) {
                 if !busy {
                     kept.push(dir);
@@ -428,6 +435,16 @@ fn remove(root: &Path, item: &Recoverable) -> Result<()> {
     let path = Path::new(&item.path);
     if item.kind == RecoverKind::StaleBuild && building(path) {
         return Err(Error::msg("un build est en cours"));
+    }
+    // Occupation revérifiée juste avant la suppression : une session ouverte entre-temps, ou
+    // des modifications apparues depuis le scan, gardent le dossier.
+    if crate::pty::open_in(path) {
+        return Err(Error::msg("une session est ouverte dans ce dossier"));
+    }
+    if matches!(item.kind, RecoverKind::IntegratedTask | RecoverKind::ClosedRun)
+        && crate::tasks::verify::scan(path).is_none_or(|(changed, _)| changed > 0)
+    {
+        return Err(Error::msg("des modifications non commitées sont apparues"));
     }
     // `remove_dir_all` ne suit ni les liens symboliques ni les jonctions : les dépendances
     // partagées du projet ne sont pas touchées.

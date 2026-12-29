@@ -176,6 +176,28 @@ fn integrated_tasks_and_orphans_are_cleaned_but_never_active_or_dirty_ones() {
     crate::test_util::remove_dir(root);
 }
 
+/// Tâche intégrée dont une session PTY tourne encore (dans un sous-dossier) : rien ne part, et
+/// le worktree reste intact tant que la session est ouverte.
+#[test]
+fn a_worktree_with_an_open_session_is_kept_even_when_integrated() {
+    let root = repository("session");
+    let done = integrated_task(&root, "ouverte");
+    write(&done.join("src/big"), 1 << 20);
+    let session = crate::pty::open_dir(&done.join("src"));
+    assert!(planned(&root, later()).is_empty());
+    let out = recover::cleanup(&root, &[done.slash()], later()).unwrap();
+    assert!(out.removed.is_empty() && out.kept.len() == 1);
+    assert!(done.join("src/big").exists());
+    // Session terminée : la tâche intégrée redevient récupérable.
+    drop(session);
+    assert_eq!(
+        planned(&root, later()),
+        vec![(RecoverKind::IntegratedTask, ".ideuh/worktrees/ouverte".to_string())]
+    );
+    crate::lease::tests::forget(&root);
+    crate::test_util::remove_dir(root);
+}
+
 #[test]
 fn closed_runs_and_stale_builds_are_recoverable() {
     let root = repository("runs");

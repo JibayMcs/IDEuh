@@ -140,6 +140,10 @@ const LIGHT_CARGO: [&str; 9] = [
     "fmt", "metadata", "tree", "clean", "update", "fetch", "audit", "deny", "machete",
 ];
 
+/// Options de Cargo qui prennent leur valeur dans le mot suivant (`cargo -C dir test`). Le
+/// `+toolchain` tient en un seul mot : il n'est pas listé.
+const CARGO_OPTIONS_WITH_VALUE: [&str; 5] = ["-C", "--manifest-path", "--config", "-Z", "--target-dir"];
+
 /// La commande lance-t-elle une compilation Rust (`cargo`, `cross`) ?
 fn compiles_rust(command: &str) -> bool {
     let mut words = command
@@ -148,7 +152,16 @@ fn compiles_rust(command: &str) -> bool {
     while let Some(word) = words.next() {
         let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
         if matches!(program.trim_end_matches(".exe"), "cargo" | "cross") {
-            let sub = words.find(|w| !w.starts_with(['-', '+']));
+            // Sous-commande : premier mot qui n'est ni une option ni la valeur d'une option.
+            let mut sub = None;
+            while let Some(w) = words.next() {
+                if CARGO_OPTIONS_WITH_VALUE.contains(&w) {
+                    words.next();
+                } else if !w.starts_with(['-', '+']) {
+                    sub = Some(w);
+                    break;
+                }
+            }
             if sub.is_some_and(|s| !LIGHT_CARGO.contains(&s)) {
                 return true;
             }
@@ -1601,7 +1614,6 @@ mod tests {
         dir
     }
 
-    /// Résultats enregistrés avant l'ajout de `cause` : la cause se déduit de `passed`.
     #[test]
     fn rust_gates_share_the_machine_build_slots() {
         for heavy in [
@@ -1610,6 +1622,9 @@ mod tests {
             "cd x && ~/.cargo/bin/cargo build",
             "cargo fmt --check && cargo check",
             "sh -c 'cargo nextest run'",
+            "cargo -C dir test",
+            "cargo --manifest-path x/Cargo.toml build",
+            "cargo -Z unstable-options --target-dir t check",
         ] {
             assert!(compiles_rust(heavy), "{heavy}");
         }
@@ -1618,6 +1633,8 @@ mod tests {
             "cargo fmt --all --check",
             "cargo --version",
             "echo cargos build",
+            "cargo -C dir fmt --check",
+            "cargo --manifest-path x/Cargo.toml metadata",
         ] {
             assert!(!compiles_rust(light), "{light}");
         }
@@ -1635,6 +1652,7 @@ mod tests {
         assert!(resources::valid_name(RUST_BUILD));
     }
 
+    /// Résultats enregistrés avant l'ajout de `cause` : la cause se déduit de `passed`.
     #[test]
     fn old_results_derive_their_cause() {
         let old = |passed: bool| {

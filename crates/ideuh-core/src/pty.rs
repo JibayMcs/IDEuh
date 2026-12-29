@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -11,7 +12,38 @@ use serde::{Deserialize, Serialize};
 use crate::core::{Closed, Core, Sink, StreamSink, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::guard;
-use crate::platform::{AGENT_SCOPE_VAR, AgentLimit, AgentScope, Oom};
+use crate::platform::{AGENT_SCOPE_VAR, AgentLimit, AgentScope, Canonicalize, Oom};
+
+/// Dossiers de travail des sessions PTY encore ouvertes, par jeton. Le nettoyage du disque s'y
+/// fie : un worktree où tourne un terminal, une conversation ou une session de tâche ne part pas.
+static OPEN_DIRS: LazyLock<Mutex<HashMap<u64, PathBuf>>> = LazyLock::new(Default::default);
+static NEXT_OPEN: AtomicU64 = AtomicU64::new(1);
+
+/// Une session PTY ouverte dans `dir` : tenue par le fil de lecture jusqu'à la fin du processus.
+pub(crate) struct OpenDir(u64);
+
+impl Drop for OpenDir {
+    fn drop(&mut self) {
+        OPEN_DIRS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+pub(crate) fn open_dir(dir: &Path) -> OpenDir {
+    let token = NEXT_OPEN.fetch_add(1, Ordering::Relaxed);
+    let dir = dir.canonical().unwrap_or_else(|_| dir.to_path_buf());
+    OPEN_DIRS.lock().unwrap_or_else(|e| e.into_inner()).insert(token, dir);
+    OpenDir(token)
+}
+
+/// Une session PTY tourne dans `dir` ou un de ses sous-dossiers.
+pub(crate) fn open_in(dir: &Path) -> bool {
+    let dir = dir.canonical().unwrap_or_else(|_| dir.to_path_buf());
+    OPEN_DIRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|cwd| cwd.starts_with(&dir))
+}
 
 /// Message du flux d'un PTY. La sortie est brute : une interface qui veut du texte la décode
 /// elle-même (`commands/pty.rs` pour la version Tauri).
@@ -228,7 +260,8 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
             cmd
         }
     };
-    cmd.cwd(guard::check(core, &req.cwd)?);
+    let cwd = guard::check(core, &req.cwd)?;
+    cmd.cwd(&cwd);
     for (var, value) in crate::process::child_env_fixes() {
         match value {
             Some(v) => cmd.env(var, v),
@@ -284,7 +317,10 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
     // Un seul fil : lecture, puis fin du processus. `send` ne doit pas bloquer longtemps, sans
     // quoi la sortie du processus attend.
     let sessions = state.sessions.clone();
+    // Tenu jusqu'à la fin du processus : le disque ne retire pas ce dossier entre-temps.
+    let open = open_dir(&cwd);
     std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || {
+        let _open = open;
         let mut buf = [0u8; 64 * 1024];
         loop {
             match reader.read(&mut buf) {
