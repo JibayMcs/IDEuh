@@ -361,9 +361,11 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
   (`git_model::draft`). Pendant une fusion, un rebase, un cherry-pick ou un revert, ou si un fichier
   coché est en conflit, les boutons de commit sont désactivés et la raison est écrite au-dessus
   (`Draft::can_commit`) ; « Continuer » conclut l'opération. Un fichier qui entre en conflit est
-  décoché, puis recoché une fois résolu s'il l'était avant.
+  décoché, puis recoché une fois résolu s'il l'était avant. Le filtre « seulement cette conversation »
+  (`filter.rs`, retenu dans `ideuh.changesFilter`) ne change pas ce que prend le commit : les fichiers
+  cochés qu'il masque sont annoncés.
 - **Diff** (`diff/`) : un onglet du centre par fichier (`diff::open`, `Source::working` ou
-  `Source::commit`), avec le composant `Diff` de gpui-component : deux colonnes ou une seule, contexte
+  `Source::commit`, `Source::conversation`), avec le composant `Diff` de gpui-component : deux colonnes ou une seule, contexte
   ou fichier entier, F7 et Maj+F7 d'un bloc à l'autre, et les deux versions au choix (disque, HEAD,
   commits du fichier). Sous chaque bloc d'un fichier modifié : l'écarter du commit, ou l'annuler. Les
   blocs et le patch affiché viennent du cœur (`git_model::file_diff`).
@@ -506,7 +508,19 @@ Le panneau (`ui/conversations/`) demande la commande au cœur (`conversations::l
 `app::terminals::TerminalRequest` sur le `Workspace` ; le volet terminal ouvre l'onglet avec
 l'environnement donné, qui rattache le terminal à la session. `handoff::open_sessions` dit ensuite
 quelles sessions sont ouvertes, et `claude:hook` ce qu'elles font. Une session ouverte ne se relance
-jamais : `TerminalRequest::Show` montre son onglet. Aucun assistant n'est distingué dans le panneau.
+que sur demande (`TerminalCommand::replace`) : `TerminalRequest::Show` montre son onglet. En retour, le
+volet terminal émet `SessionShown` : la session affichée devient l'active du projet.
+
+- **Relance** (`relaunch.rs`) : chaque session garde le bypass et les options de Claude de son
+  lancement. S'ils ne sont plus ceux des réglages, un bandeau propose de la relancer dans son onglet.
+  Le bypass d'une session se voit sur sa ligne et sur son onglet.
+- **Fichiers modifiés** (`files.rs`) : dépliés sous la conversation (`review::conversation_files`),
+  relus quand elle avance. Un clic ouvre le diff depuis son début (`Rev::Conversation`).
+- **Aperçu** (`preview.rs`) : au survol, les derniers messages (`conversations::tail`).
+- **Envoyer à Claude** (`mention.rs`) : une vue émet `Mention` sur le `Workspace`. Le texte
+  (`@src/a.rs#L3-7 `) est tapé sans être validé dans la session active, sinon dans une autre session
+  ouverte, sinon dans une nouvelle conversation, une fois l'assistant prêt. Dans
+  l'éditeur : Ctrl+Alt+K (`editor.sendToClaude`).
 
 La suppression (`conversations::delete`) met les fichiers de la session à la corbeille du système,
 sans repli sur une suppression définitive, et refuse une session ouverte.

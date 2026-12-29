@@ -7,7 +7,7 @@
 //! démarre qu'au premier affichage de son terminal.
 
 mod panel;
-mod tabs;
+pub(super) mod tabs;
 #[cfg(test)]
 mod tests;
 
@@ -24,12 +24,12 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::notification::Notification;
 use ideuh_core::core::{CoreEvent, executor};
 use ideuh_core::settings::Settings;
-use ideuh_core::tasks::TaskInfo;
+use ideuh_core::tasks::{Autonomy, TaskInfo};
 use ideuh_core::{guard, local_store};
 
 use super::i18n::{t, t_with};
 use crate::app::commands::OpenFile;
-use crate::app::terminals::{TerminalCommand, TerminalRequest};
+use crate::app::terminals::{SessionShown, TerminalCommand, TerminalRequest};
 use crate::app::{self, Status, Workspace};
 use crate::terminal::hosted::{self, Launch};
 use crate::terminal::{self, Style, TerminalEvent, TerminalView};
@@ -56,6 +56,8 @@ struct Tab {
     title: Option<SharedString>,
     /// Session de la conversation ou de la tâche.
     session: Option<String>,
+    /// Session lancée sans demande de permissions.
+    bypass: bool,
     /// Simple shell, le seul à revenir à la réouverture du projet.
     shell: bool,
     /// La cloche a sonné hors de la vue de l'utilisateur.
@@ -272,6 +274,7 @@ impl TerminalsPanel {
             name: None,
             title,
             session,
+            bypass: false,
             shell,
             bell: false,
             _events: events,
@@ -290,15 +293,18 @@ impl TerminalsPanel {
     pub fn open_task(&mut self, task: &TaskInfo, window: &mut Window, cx: &mut Context<Self>) {
         let title = task.title.clone().into();
         let session = task.session_id.clone();
-        self.open_task_session(&task.id, &task.cwd, title, session, window, cx);
+        let bypass = task.autonomy == Autonomy::Bypass;
+        self.open_task_session(&task.id, &task.cwd, title, session, bypass, window, cx);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "champs de la demande")]
     fn open_task_session(
         &mut self,
         id: &str,
         cwd: &str,
         title: SharedString,
         session: String,
+        bypass: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -308,7 +314,7 @@ impl TerminalsPanel {
                 id: id.to_string(),
                 cwd: cwd.to_string(),
             };
-            self.open_session(launch, title, Some(session), window, cx);
+            self.open_session(launch, title, Some(session), bypass, window, cx);
         }
     }
 
@@ -326,6 +332,8 @@ impl TerminalsPanel {
                 args,
                 cwd,
                 env,
+                bypass,
+                replace,
             }) => {
                 let launch = Launch::Command {
                     program,
@@ -333,15 +341,20 @@ impl TerminalsPanel {
                     cwd,
                     env,
                 };
-                self.open_session(launch, title, session, window, cx);
+                let running = session.as_deref().and_then(|s| self.of_session(s));
+                match running.filter(|_| replace) {
+                    Some(index) => self.replace(index, launch, title, bypass, window, cx),
+                    None => self.open_session(launch, title, session, bypass, window, cx),
+                }
             }
             TerminalRequest::Task {
                 id,
                 cwd,
                 title,
                 session,
+                bypass,
             } => {
-                self.open_task_session(&id, &cwd, title, session, window, cx);
+                self.open_task_session(&id, &cwd, title, session, bypass, window, cx);
             }
             TerminalRequest::Close { session } => self.close_session(&session, window, cx),
             TerminalRequest::Show { session } => {
@@ -364,6 +377,7 @@ impl TerminalsPanel {
         launch: Launch,
         title: SharedString,
         session: Option<String>,
+        bypass: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -374,7 +388,8 @@ impl TerminalsPanel {
             self.show(index, window, cx);
             return;
         }
-        let tab = self.tab(launch, Some(title), session, window, cx);
+        let mut tab = self.tab(launch, Some(title), session, window, cx);
+        tab.bypass = bypass;
         // Une passation ouvre sa reprise sans que le projet soit forcément affiché.
         tab.view
             .update(cx, |view, cx| view.start_unseen(window, cx));
@@ -386,6 +401,38 @@ impl TerminalsPanel {
             }
             None => self.push(tab, window, cx),
         }
+    }
+
+    /// Relance une session dans son onglet, qui garde son nom et sa place. L'onglet affiché et le
+    /// focus ne changent pas : plusieurs sessions peuvent être relancées d'un coup.
+    fn replace(
+        &mut self,
+        index: usize,
+        launch: Launch,
+        title: SharedString,
+        bypass: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.tabs[index]
+            .view
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        if index == self.active {
+            self.drop_search(cx);
+        }
+        let session = self.tabs[index].session.clone();
+        let mut tab = self.tab(launch, Some(title), session, window, cx);
+        tab.bypass = bypass;
+        tab.name = self.tabs[index].name.take();
+        // Son terminal n'est peut-être pas affiché ; le délai laisse l'ancien programme s'arrêter.
+        tab.view
+            .update(cx, |view, cx| view.start_unseen(window, cx));
+        self.tabs[index] = tab;
+        if focused {
+            self.focus_active(window, cx);
+        }
+        self.changed(cx);
     }
 
     fn push(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -419,7 +466,21 @@ impl TerminalsPanel {
         if self.on_screen(cx) {
             self.focus_active(window, cx);
         }
+        self.announce(cx);
         cx.notify();
+    }
+
+    /// Dit au projet quelle session est affichée ; un simple shell ne change pas la dernière.
+    fn announce(&self, cx: &mut Context<Self>) {
+        let shown = self.tabs.get(self.active).and_then(|tab| {
+            Some(SessionShown {
+                session: tab.session.clone()?,
+                title: tab.title.clone().unwrap_or_default(),
+            })
+        });
+        if let Some(shown) = shown {
+            self.workspace.update(cx, |_, cx| cx.emit(shown));
+        }
     }
 
     /// Donne le focus au terminal affiché.
@@ -445,6 +506,7 @@ impl TerminalsPanel {
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         if shown {
             self.search = None;
+            self.announce(cx);
         }
         if focused {
             self.focus_active(window, cx);

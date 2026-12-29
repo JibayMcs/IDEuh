@@ -13,7 +13,8 @@ use ideuh_core::local_store;
 
 use super::super::commands::{
     CloseTab, FileSymbols, NewConversation, NewTerminal, OpenUrl, Orchestrate, QuickOpen,
-    RenameSymbol, SearchFiles, SearchSymbols, ShowPalette, ToggleBypass, UndoRefactor, keymap,
+    RenameSymbol, SearchFiles, SearchSymbols, SendActiveFile, ShowPalette, ToggleBypass,
+    UndoRefactor, keymap,
 };
 use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
@@ -341,6 +342,7 @@ pub fn listen<E: InteractiveElement>(
     element: E,
     tools: &Entity<Tools>,
     project: Option<&Entity<WorkspaceView>>,
+    cx: &gpui::App,
 ) -> E {
     let (palette, shown) = (tools.clone(), project.cloned());
     let element = element
@@ -362,6 +364,21 @@ pub fn listen<E: InteractiveElement>(
     let (renaming, undoing) = (project.clone(), project.clone());
     let outlined = tools.clone();
     let orchestrated = project.clone();
+    // Un graphe ou une page à la place de l'éditeur : son fichier n'est pas celui que l'on voit.
+    let sent = {
+        let project = project.read(cx);
+        let center = project.center().read(cx);
+        let hidden = center.active().is_some() || center.active_page().is_some();
+        let editor = project.editor();
+        let file = editor.read(cx).path().filter(|_| !hidden);
+        file.map(|_| editor.clone())
+    };
+    let element = match sent {
+        Some(editor) => element.on_action(move |_: &SendActiveFile, _, cx| {
+            editor.update(cx, |editor, cx| editor.send_file(cx));
+        }),
+        None => element,
+    };
     element
         // Ctrl+W ferme d'abord le graphe affiché, puis le fichier affiché, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.

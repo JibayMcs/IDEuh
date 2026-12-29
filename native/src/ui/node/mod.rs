@@ -41,7 +41,7 @@ use ideuh_core::orchestrator::{
 use ideuh_core::platform::Slash;
 use ideuh_core::reviewer;
 use ideuh_core::scheduler::{self, ChatEntry, NodeAction, interact, pause_point};
-use ideuh_core::tasks::{TaskInfo, task_list};
+use ideuh_core::tasks::{Autonomy, TaskInfo, task_list};
 
 use self::actions::{ActionNode, NodeActionId, can_pause_after, run_actions};
 use self::fix::{FindingChoice, default_choice, fix_request};
@@ -557,6 +557,7 @@ impl NodePanel {
             cwd: task.cwd,
             title: task.title.into(),
             session: task.session_id,
+            bypass: task.autonomy == Autonomy::Bypass,
         };
         self.workspace.update(cx, |_, cx| cx.emit(request));
     }
