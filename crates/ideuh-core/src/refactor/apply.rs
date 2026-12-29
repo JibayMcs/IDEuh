@@ -142,24 +142,11 @@ fn failed(what: &str, path: &Path, e: impl std::fmt::Display) -> Error {
 
 /// Écrit par un fichier temporaire renommé : jamais de fichier à moitié écrit.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let real = path.canonical().map_err(|e| failed("lecture de", path, e))?;
-    let permissions = fs::metadata(&real)
-        .map_err(|e| failed("lecture de", path, e))?
-        .permissions();
-    if permissions.readonly() {
+    let metadata = fs::metadata(path).map_err(|e| failed("lecture de", path, e))?;
+    if metadata.permissions().readonly() {
         return Err(failed("écriture de", path, "fichier en lecture seule"));
     }
-    let parent = real
-        .parent()
-        .ok_or_else(|| failed("écriture de", path, "sans dossier"))?;
-    let tmp = parent.join(format!(".ideuh-tmp-{}", uuid::Uuid::new_v4()));
-    let written = fs::write(&tmp, data)
-        .and_then(|()| fs::set_permissions(&tmp, permissions))
-        .and_then(|()| fs::rename(&tmp, &real));
-    written.map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        failed("écriture de", path, e)
-    })
+    crate::fs::write_atomic(path, data).map_err(|e| failed("écriture de", path, e))
 }
 
 #[cfg(unix)]

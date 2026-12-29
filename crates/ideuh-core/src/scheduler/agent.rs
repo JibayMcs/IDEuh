@@ -345,7 +345,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         crate::integration::spawn_worker(ctx.core.clone(), ctx.root.clone(), ctx.settings.clone());
         let outcome = loop {
             if ctx.runner.cancelled.load(Ordering::SeqCst) {
-                return Err(Error::msg("annulé"));
+                return Err(Error::Cancelled);
             }
             use crate::integration::ItemStatus;
             match crate::integration::item_status(&ctx.root, &task_id)? {
@@ -674,7 +674,7 @@ fn agent_turn_once(ctx: &Ctx, node: &str, task_id: &str, prompt: &str, kind: Tur
     crate::turns::end(&db, turn_id, outcome, &usage)?;
     let stderr = err_reader.join().unwrap_or_default();
     match killed.load(Ordering::SeqCst) {
-        1 => return Err(Error::msg("annulé")),
+        1 => return Err(Error::Cancelled),
         2 => return Err(Error::msg("tour de l'agent trop long : arrêté")),
         _ => {}
     }

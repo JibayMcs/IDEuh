@@ -496,7 +496,7 @@ impl Ctx {
     fn wait_running(&self) -> Result<()> {
         loop {
             if self.runner.cancelled.load(Ordering::SeqCst) {
-                return Err(Error::msg("annulé"));
+                return Err(Error::Cancelled);
             }
             let status: GraphStatus = self
                 .db()?
@@ -505,7 +505,7 @@ impl Ctx {
             match status {
                 GraphStatus::Running if !self.runner.quota_paused.load(Ordering::SeqCst) => return Ok(()),
                 GraphStatus::Running | GraphStatus::Paused => std::thread::sleep(TICK),
-                _ => return Err(Error::msg("annulé")),
+                _ => return Err(Error::Cancelled),
             }
         }
     }
@@ -1239,11 +1239,10 @@ fn spawn_node(ctx: &Ctx, node: String) {
                 let _ = ctx.block(&node, AlertKind::Action, TAKEN_OVER);
             } else if stopped {
                 let _ = ctx.block(&node, AlertKind::Action, STOPPED);
-            } else if let Err(e) = result {
-                let msg = e.to_string();
-                if msg != "annulé" {
-                    let _ = ctx.block(&node, AlertKind::Error, &msg);
-                }
+            } else if let Err(e) = result
+                && !e.is_cancelled()
+            {
+                let _ = ctx.block(&node, AlertKind::Error, &e.to_string());
             }
             release_node_builds(&ctx, &node);
             ctx.runner.pids.lock().unwrap().remove(&node);
@@ -2860,7 +2859,7 @@ mod tests {
         ];
         let (root, id, core, _recorder) = project_with_core("hot", &nodes);
         start(&core, &root, id, &Settings::default()).unwrap();
-        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        assert!(wait_until(|| awaits_decision(&root, id, "h")));
         let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
         assert_eq!(status(), GraphStatus::Running);
 
@@ -3072,7 +3071,7 @@ mod tests {
         let (root, id, core, _recorder) = project_with_core("pause-stopped", &nodes);
         let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
         start(&core, &root, id, &Settings::default()).unwrap();
-        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        assert!(wait_until(|| awaits_decision(&root, id, "h")));
         pause_point::set(&root, id, "h", true).unwrap();
         // Plusieurs passages de l'ordonnanceur : la marque n'a pas compté.
         std::thread::sleep(Duration::from_secs(3));
@@ -3191,7 +3190,7 @@ mod tests {
         run.active.lock().unwrap().clear();
         resume.join().unwrap().unwrap();
         assert_eq!(run.stopping.load(Ordering::SeqCst), 0);
-        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        assert!(wait_until(|| awaits_decision(&root, id, "h")));
         // Arrêt tardif (reprise lassée d'attendre) : il ne repose pas les drapeaux.
         let db = open_db(&root).unwrap();
         let current = existing_runner(&root, id).unwrap();
@@ -3308,7 +3307,7 @@ mod tests {
         ];
         let (root, id, core, _recorder) = project_with_core("quota-resume", &nodes);
         start(&core, &root, id, &Settings::default()).unwrap();
-        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        assert!(wait_until(|| awaits_decision(&root, id, "h")));
         let run = existing_runner(&root, id).unwrap();
         let db = open_db(&root).unwrap();
         with_plan(&root, id, || {
@@ -3482,7 +3481,7 @@ mod tests {
         let (root, id, core, _recorder) = project_with_core("pause-survives", &nodes);
         let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
         start(&core, &root, id, &Settings::default()).unwrap();
-        assert!(wait_until(|| node_row(&root, id, "h").0 == "blocked"));
+        assert!(wait_until(|| awaits_decision(&root, id, "h")));
         pause_point::set(&root, id, "h", true).unwrap();
         assert!(pause(&root, id).unwrap());
         assert!(wait_until(|| status() == GraphStatus::Paused));
@@ -4073,6 +4072,12 @@ mod tests {
                 r.get(0)
             })
             .unwrap()
+    }
+
+    /// Le nœud attend une décision et accepte une action : son état est écrit en base un peu avant que
+    /// son fil se termine, et une action est refusée entre les deux.
+    fn awaits_decision(root: &Path, id: i64, node: &str) -> bool {
+        node_row(root, id, node).0 == "blocked" && !active_nodes(root, id).contains(node)
     }
 
     fn wait_until(what: impl Fn() -> bool) -> bool {

@@ -129,22 +129,35 @@ export async function setAmend(on: boolean) {
   }
 }
 
+/**
+ * Pourquoi l'état du dépôt interdit un commit (même règle que `Draft::can_commit` du cœur) : une
+ * opération en cours se conclut par « Continuer », un fichier en conflit doit d'abord être résolu.
+ */
+export function commitBlocked(): string | null {
+  if (state.git.operation && OPERATIONS.includes(state.git.operation)) return t("git.commit.operationPending");
+  if (state.git.changes.some((c) => c.kind === "conflicted" && isChecked(c.path))) return t("git.commit.conflicted");
+  return null;
+}
+
 export async function commit(push = false) {
+  const blocked = commitBlocked();
+  if (blocked) return notify(blocked);
   const paths = checkedPaths();
   if (!draft.message.trim()) return notify(t("git.commit.noMessage"));
   if (!paths.length && !draft.amend) return notify(t("git.commit.noFiles"));
-  const amend = draft.amend;
+  const { amend, message } = draft;
   // Fichiers dont des blocs sont écartés : commités en partie.
   const partial = paths.filter((p) => draft.hunks[p]?.length).map((p) => ({ path: p, excluded: [...draft.hunks[p]!] }));
   const whole = paths.filter((p) => !draft.hunks[p]?.length);
   const summary = await op(amend ? t("git.busy.amend") : t("git.busy.commit"), (root) =>
-    api.gitCommit(root, draft.message, whole, amend, partial),
+    api.gitCommit(root, message, whole, amend, partial),
   );
   if (summary === undefined) return;
   // Les fichiers décochés le restent ; on oublie ceux qui n'ont plus de modification.
   const remaining = new Set(state.git.changes.map((c) => c.path));
   setDraft({
-    message: "",
+    // Un message écrit pendant le commit est gardé pour le suivant.
+    message: draft.message === message ? "" : draft.message,
     amend: false,
     hunks: {},
     excluded: Object.fromEntries(
@@ -162,6 +175,8 @@ export async function commit(push = false) {
 // ---------------------------------------------------------------------------
 
 export const [generating, setGenerating] = createSignal(false);
+/** Dépôt dont le message est en cours de rédaction : c'est la sienne que l'on arrête. */
+let generatingFor: string | undefined;
 
 export async function generateMessage() {
   const root = gitRoot();
@@ -169,6 +184,7 @@ export async function generateMessage() {
   const paths = checkedPaths();
   if (!paths.length && !draft.amend) return notify(t("git.generate.noFiles"));
   setGenerating(true);
+  generatingFor = root;
   try {
     const { message, truncated } = await api.gitGenerateMessage(root, paths, draft.amend);
     setDraft("message", message);
@@ -180,7 +196,9 @@ export async function generateMessage() {
   }
 }
 
-export const cancelGeneration = () => void api.gitGenerateCancel();
+export const cancelGeneration = () => {
+  if (generating() && generatingFor) void api.gitGenerateCancel(generatingFor);
+};
 
 // ---------------------------------------------------------------------------
 // Fichiers
@@ -362,10 +380,22 @@ export async function revertCommit(id: string, summary: string) {
   if (state.git.operation === "revert") notify(t("git.conflictsToResolve", { view: t("common.views.changes") }));
 }
 
-/** Conflit : tout un côté pour le fichier, qui est alors marqué résolu. */
+/**
+ * Conflit : tout un côté pour le fichier, qui est alors marqué résolu. Un côté qui a supprimé le
+ * fichier le retire du disque : la question le dit, et le cœur refuse sans cet accord.
+ */
 export async function takeSide(path: string, side: "ours" | "theirs") {
   if (docState.dirty[path]) return notify(t("git.hunks.saveFirst"));
-  const ok = await ask(t(`conflicts.takeAllConfirm.${side}`, { name: basename(path) }), {
+  const root = gitRoot();
+  if (!root) return;
+  let deleted: boolean;
+  try {
+    deleted = (await api.gitConflictSides(root, path))[side] === null;
+  } catch (e) {
+    return reportError(e);
+  }
+  const question = deleted ? "takeAllDelete" : "takeAllConfirm";
+  const ok = await ask(t(`conflicts.${question}.${side}`, { name: basename(path) }), {
     title: t("conflicts.title"),
     kind: "warning",
     okLabel: t(`conflicts.takeAll.${side}`),
@@ -374,7 +404,7 @@ export async function takeSide(path: string, side: "ours" | "theirs") {
   if (ok)
     await op(
       t("git.busy.applying"),
-      (root) => api.gitTakeSide(root, path, side),
+      (root) => api.gitTakeSide(root, path, side, deleted),
       () => t("conflicts.resolved", { name: basename(path) }),
     );
 }

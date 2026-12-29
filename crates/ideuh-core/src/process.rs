@@ -546,7 +546,7 @@ impl<'a> Run<'a> {
         }
         let status = status?;
         if cancelled && !status.success() {
-            return Err(Error::msg("annulé"));
+            return Err(Error::Cancelled);
         }
         Ok(Finished {
             success: status.success(),

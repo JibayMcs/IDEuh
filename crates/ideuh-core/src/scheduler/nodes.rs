@@ -66,7 +66,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     );
     // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
     if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err(Error::msg("annulé"));
+        return Err(Error::Cancelled);
     }
     let cancel = registration.cancel.clone();
     ctx.set(&node.id, NodeState::Verifying, None)?;
@@ -122,7 +122,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             },
             || cancel.requested(),
         ) else {
-            return Err(Error::msg("annulé"));
+            return Err(Error::Cancelled);
         };
         crate::tasks::baseline::run_gates(
             &ctx.root,
@@ -519,7 +519,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let registration = crate::tasks::verify::Registration::with(&key, cancel_with_graph(ctx));
     // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
     if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err(Error::msg("annulé"));
+        return Err(Error::Cancelled);
     }
     let cancel = registration.cancel.clone();
     let mut waited = false;
@@ -530,7 +530,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     if !crate::gates::wait_resources(&gate, &cancel, |g| {
         gate_progress(ctx, &node.id, NodeState::Running, g, &mut waited)
     })? {
-        return Err(Error::msg("annulé"));
+        return Err(Error::Cancelled);
     }
     let lock = crate::integration::run_lock(&ctx.root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

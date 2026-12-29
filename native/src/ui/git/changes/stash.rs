@@ -14,6 +14,7 @@ use ideuh_core::error::{Error, Result};
 use ideuh_core::git::{StashInfo, git_stash_list};
 use ideuh_core::git_cli::{git_stash_action, git_stash_push};
 use ideuh_core::git_model::messages::GitOp;
+use ideuh_core::git_model::stash::is_in_place;
 
 use crate::ui::git::{GitProject, Question};
 use crate::ui::graph::flatten;
@@ -31,16 +32,13 @@ pub struct StashView {
     _subscriptions: [Subscription; 2],
 }
 
-/// Agit sur une mise de côté, si elle est toujours à sa place : la pile est commune à tous les
-/// worktrees, et un autre outil a pu y toucher depuis l'affichage de la liste.
-async fn act(core: Core, dir: String, seen: (usize, String, i64), action: &str) -> Result<String> {
-    let (index, message, time) = seen;
+/// Agit sur une mise de côté, si elle est toujours celle affichée.
+async fn act(core: Core, dir: String, seen: StashInfo, action: &str) -> Result<String> {
     let list = git_stash_list(&core, &dir).await?;
-    let same = |s: &StashInfo| s.index == index && s.message == message && s.time == time;
-    if !list.iter().any(same) {
+    if !is_in_place(&list, &seen) {
         return Err(Error::msg(t("native.git.stashMoved").to_string()));
     }
-    git_stash_action(&core, &dir, index, action.to_string()).await?;
+    git_stash_action(&core, &dir, seen.index, action.to_string()).await?;
     Ok(String::new())
 }
 
@@ -155,7 +153,7 @@ impl StashView {
         let Some(stash) = self.list.iter().find(|s| s.index == index) else {
             return;
         };
-        let seen = (stash.index, stash.message.clone(), stash.time);
+        let seen = stash.clone();
         let action = match op {
             GitOp::StashPop => "pop",
             GitOp::StashDrop => "drop",

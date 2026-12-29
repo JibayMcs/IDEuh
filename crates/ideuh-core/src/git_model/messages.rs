@@ -229,6 +229,10 @@ pub enum Refusal {
     NothingToDescribe,
     /// Le fichier a des modifications non enregistrées, que Git ne verrait pas.
     Unsaved,
+    /// Fusion, rebase, cherry-pick ou revert en cours : seul « Continuer » le conclut.
+    OperationPending,
+    /// Un fichier coché est en conflit.
+    Conflicted,
 }
 
 impl Refusal {
@@ -238,6 +242,8 @@ impl Refusal {
             Self::NoFiles => "git.commit.noFiles",
             Self::NothingToDescribe => "git.generate.noFiles",
             Self::Unsaved => "git.hunks.saveFirst",
+            Self::OperationPending => "git.commit.operationPending",
+            Self::Conflicted => "git.commit.conflicted",
         };
         t(lang, key, &[])
     }
@@ -255,7 +261,7 @@ impl Failure {
 
 /// Texte d'une erreur ; `None` pour une annulation demandée (génération du message arrêtée).
 pub fn error_text(error: &Error) -> Option<String> {
-    Some(error.to_string()).filter(|text| text != "annulé")
+    (!error.is_cancelled()).then(|| error.to_string())
 }
 
 fn last_line(output: &str) -> &str {
@@ -319,6 +325,8 @@ mod tests {
             Refusal::NoFiles,
             Refusal::NothingToDescribe,
             Refusal::Unsaved,
+            Refusal::OperationPending,
+            Refusal::Conflicted,
         ];
         for lang in [Fr, En] {
             let texts = all
@@ -399,6 +407,8 @@ mod tests {
             "Opération Git en cours : Push…"
         );
         assert_eq!(Failure::Failed(Error::msg("refusé")).message(Fr).unwrap(), "refusé");
-        assert_eq!(Failure::Failed(Error::msg("annulé")).message(Fr), None);
+        assert_eq!(Failure::Failed(Error::Cancelled).message(Fr), None);
+        // Un texte qui y ressemble reste une erreur à dire.
+        assert!(Failure::Failed(Error::msg("annulé")).message(Fr).is_some());
     }
 }

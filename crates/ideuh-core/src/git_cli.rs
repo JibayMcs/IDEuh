@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use git2::{BranchType, Repository};
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
+use crate::git_model::messages::is_resumable;
 use crate::guard;
 use crate::platform::Slash;
 use crate::process::{Cancel, Run, child_env};
@@ -25,8 +27,32 @@ const GENERATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Au-delà, le diff envoyé à Claude est tronqué.
 const MAX_DIFF: usize = 60_000;
 
-/// Génération du message de commit en cours (bouton « Annuler »).
-static GENERATION: Cancel = Cancel::new();
+/// Générations de message de commit en cours, avec le dépôt de chacune (bouton « Annuler ») : en
+/// arrêter une ne touche pas à celle d'un autre projet.
+static GENERATIONS: Mutex<Vec<(String, Arc<Cancel>)>> = Mutex::new(Vec::new());
+
+/// Génération en cours ; l'abandonner la retire de [`GENERATIONS`].
+struct Generation(Arc<Cancel>);
+
+impl Generation {
+    fn start(root: &str) -> Self {
+        let cancel = Arc::new(Cancel::new());
+        // Armée dès maintenant : une annulation reçue avant le premier travail n'est pas perdue.
+        cancel.wait(|_| ());
+        generations().push((root.to_string(), cancel.clone()));
+        Self(cancel)
+    }
+}
+
+impl Drop for Generation {
+    fn drop(&mut self) {
+        generations().retain(|(_, cancel)| !Arc::ptr_eq(cancel, &self.0));
+    }
+}
+
+fn generations() -> MutexGuard<'static, Vec<(String, Arc<Cancel>)>> {
+    GENERATIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub(crate) fn git_cmd(root: &Path) -> Command {
     let mut cmd = Command::new("git");
@@ -99,10 +125,6 @@ fn relative(workdir: &Path, paths: &[String]) -> Result<Vec<String>> {
         })
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// Commit
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Blocs (hunks) d'un fichier modifié
@@ -212,10 +234,37 @@ pub async fn git_revert_hunk(core: &Core, root: &str, path: String, hunk: Hunk) 
         }
         let new = std::fs::read_to_string(workdir.join(&rel))?;
         let content = compose(&head_content(&workdir, &rel), &new, &hunks, |h| *h != hunk);
-        std::fs::write(workdir.join(&rel), content)?;
-        Ok(())
+        crate::fs::write_text_atomic(&workdir.join(&rel), &content)
     })
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Commit
+// ---------------------------------------------------------------------------
+
+/// Refuse un commit pendant une fusion, un rebase, un cherry-pick ou un revert (seul
+/// [`crate::git_rebase::git_continue`] les conclut), ou si un des fichiers est en conflit : `git add`
+/// le marquerait résolu avec ses marqueurs. À appeler avant de toucher à l'index. Même règle que
+/// [`crate::git_model::draft::Draft::can_commit`].
+fn check_can_commit(workdir: &Path, paths: &[String]) -> Result<()> {
+    let repo = Repository::open(workdir)?;
+    if let Some(operation) = crate::git::pending_operation(&repo).filter(|op| is_resumable(op)) {
+        return Err(Error::msg(format!(
+            "commit impossible : opération en cours ({operation}), à continuer ou à abandonner"
+        )));
+    }
+    for conflict in repo.index()?.conflicts()? {
+        let conflict = conflict?;
+        let sides = [conflict.ancestor, conflict.our, conflict.their];
+        for side in sides.into_iter().flatten() {
+            let path = String::from_utf8_lossy(&side.path);
+            if paths.iter().any(|p| *p == path) {
+                return Err(Error::msg(format!("commit impossible : {path} est en conflit")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Fichier commité en partie : les blocs écartés restent dans le dossier de travail.
@@ -264,6 +313,11 @@ pub fn commit_partial(
     }
     let workdir = workdir(root)?;
     let rel = relative(&workdir, paths)?;
+    let mut all = rel.clone();
+    for f in partial {
+        all.extend(relative(&workdir, std::slice::from_ref(&f.path))?);
+    }
+    check_can_commit(&workdir, &all)?;
     let index = std::env::temp_dir().join(format!("ideuh-index-{}", uuid::Uuid::new_v4()));
     let index_env = index.slash();
     let run = |args: &[&str], stdin: Option<&[u8]>| -> Result<String> {
@@ -342,10 +396,6 @@ pub fn commit_partial(
     result?;
     // Index réel : les fichiers commités reprennent la version du nouveau HEAD (le reste
     // de leurs modifications redevient non indexé).
-    let mut all = rel.clone();
-    for f in partial {
-        all.extend(relative(&workdir, std::slice::from_ref(&f.path))?);
-    }
     git_paths(&workdir, &["reset", "-q"], &all)?;
     git(&workdir, &["log", "-1", "--format=%h %s"], LOCAL_TIMEOUT).map(|s| s.trim().to_string())
 }
@@ -359,6 +409,7 @@ pub fn commit(root: &Path, message: &str, paths: &[String], amend: bool) -> Resu
     }
     let workdir = workdir(root)?;
     let rel = relative(&workdir, paths)?;
+    check_can_commit(&workdir, &rel)?;
     // Nouveaux fichiers et suppressions doivent être connus de l'index pour `--only`.
     if !rel.is_empty() {
         git_paths(&workdir, &add_args(&workdir, &["-A"]), &rel)?;
@@ -580,7 +631,12 @@ pub async fn git_branch_create(
 
 pub async fn git_branch_rename(core: &Core, root: &str, old: String, new: String) -> Result<()> {
     let root = guard::check(core, root)?;
-    blocking(move || git(&workdir(&root)?, &["branch", "-m", &old, new.trim()], LOCAL_TIMEOUT).map(|_| ())).await
+    blocking(move || rename_branch(&workdir(&root)?, &old, new.trim())).await
+}
+
+/// `--` : un nom qui commence par un tiret est refusé par Git comme nom, jamais lu comme une option.
+fn rename_branch(dir: &Path, old: &str, new: &str) -> Result<()> {
+    git(dir, &["branch", "-m", "--", old, new], LOCAL_TIMEOUT).map(|_| ())
 }
 
 /// Supprime une branche locale ; sans `force`, Git refuse si elle n'est pas fusionnée.
@@ -589,7 +645,7 @@ pub async fn git_branch_delete(core: &Core, root: &str, name: String, force: boo
     blocking(move || {
         git(
             &workdir(&root)?,
-            &["branch", if force { "-D" } else { "-d" }, &name],
+            &["branch", if force { "-D" } else { "-d" }, "--", &name],
             LOCAL_TIMEOUT,
         )
         .map(|_| ())
@@ -597,8 +653,9 @@ pub async fn git_branch_delete(core: &Core, root: &str, name: String, force: boo
     .await
 }
 
-/// Vrai si la pointe de la branche `name` n'est pas atteinte depuis HEAD : `git branch -d` la
-/// refuse, et seul ce cas justifie de proposer de la supprimer quand même.
+/// Vrai si `git branch -d` refuse la branche `name` parce que des commits manquent ailleurs, seul cas
+/// qui justifie de proposer de la supprimer quand même. Comme Git : sa pointe n'est pas atteinte
+/// depuis la branche distante qu'elle suit, ou depuis HEAD si elle n'en suit pas.
 pub async fn git_branch_unmerged(core: &Core, root: &str, name: String) -> Result<bool> {
     let root = guard::check(core, root)?;
     blocking(move || unmerged(&workdir(&root)?, &name)).await
@@ -606,9 +663,13 @@ pub async fn git_branch_unmerged(core: &Core, root: &str, name: String) -> Resul
 
 fn unmerged(dir: &Path, name: &str) -> Result<bool> {
     let repo = Repository::open(dir)?;
-    let tip = repo.find_branch(name, BranchType::Local)?.get().peel_to_commit()?.id();
-    let head = repo.head()?.peel_to_commit()?.id();
-    Ok(tip != head && !repo.graph_descendant_of(head, tip)?)
+    let branch = repo.find_branch(name, BranchType::Local)?;
+    let tip = branch.get().peel_to_commit()?.id();
+    let reference = match branch.upstream() {
+        Ok(upstream) => upstream.get().peel_to_commit()?.id(),
+        Err(_) => repo.head()?.peel_to_commit()?.id(),
+    };
+    Ok(tip != reference && !repo.graph_descendant_of(reference, tip)?)
 }
 
 /// Fusionne une branche dans la branche courante. En cas de conflit, la fusion reste en
@@ -751,8 +812,9 @@ pub async fn git_conflict_sides(core: &Core, root: &str, path: String) -> Result
 }
 
 /// Résout un conflit en prenant tout un côté (`ours` ou `theirs`), puis le marque résolu. Un côté qui
-/// a supprimé le fichier le supprime.
-pub async fn git_take_side(core: &Core, root: &str, path: String, side: String) -> Result<()> {
+/// a supprimé le fichier le retire du disque, avec ses retouches : refusé sans `allow_delete`, à ne
+/// donner qu'après une confirmation qui l'annonce. Un fichier qui n'est plus en conflit est refusé.
+pub async fn git_take_side(core: &Core, root: &str, path: String, side: String, allow_delete: bool) -> Result<()> {
     let root = guard::check(core, root)?;
     let (flag, stage) = match side.as_str() {
         "ours" => ("--ours", "2"),
@@ -762,18 +824,27 @@ pub async fn git_take_side(core: &Core, root: &str, path: String, side: String) 
     blocking(move || {
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?;
-        take_side(&workdir, &rel, flag, stage)
+        take_side(&workdir, &rel, flag, stage, allow_delete)
     })
     .await
 }
 
-fn take_side(workdir: &Path, rel: &[String], flag: &str, stage: &str) -> Result<()> {
+fn take_side(workdir: &Path, rel: &[String], flag: &str, stage: &str, allow_delete: bool) -> Result<()> {
     // `<mode> <sha> <étape>\t<chemin>` pour chaque version présente ; aucune : plus en conflit.
     let versions = git(workdir, &["ls-files", "--unmerged", "--", &rel[0]], LOCAL_TIMEOUT)?;
+    if versions.is_empty() {
+        return Err(Error::msg(format!("{} n'est plus en conflit", rel[0])));
+    }
     let mut stages = versions
         .lines()
         .filter_map(|line| line.split('\t').next()?.split(' ').nth(2));
-    if !versions.is_empty() && !stages.any(|found| found == stage) {
+    if !stages.any(|found| found == stage) {
+        if !allow_delete {
+            return Err(Error::msg(format!(
+                "ce côté a supprimé {} : le prendre retire le fichier du disque, à confirmer d'abord",
+                rel[0]
+            )));
+        }
         return git(workdir, &["rm", "--quiet", "--force", "--", &rel[0]], LOCAL_TIMEOUT).map(|_| ());
     }
     git_paths(workdir, &["checkout", flag], rel)?;
@@ -865,11 +936,14 @@ pub struct Generated {
 }
 
 pub async fn git_generate_message(core: &Core, root: &str, paths: Vec<String>, amend: bool) -> Result<Generated> {
+    let key = root.to_string();
     let root = guard::check(core, root)?;
     let settings = core.settings.get();
+    let generation = Generation::start(&key);
     blocking(move || {
+        let cancel = &*generation.0;
         // Une annulation reçue pendant la lecture du diff est gardée : l'assistant n'est pas lancé.
-        let _batch = GENERATION.batch();
+        let _batch = cancel.batch();
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, &paths)?;
         let (diff, truncated) = diff_for(&workdir, &rel, amend)?;
@@ -895,8 +969,8 @@ pub async fn git_generate_message(core: &Core, root: &str, paths: Vec<String>, a
             prompt += "\n(diff tronqué : seul le début est montré, le résumé --stat couvre tout)";
         }
 
-        if GENERATION.requested() {
-            return Err(Error::msg("annulé"));
+        if cancel.requested() {
+            return Err(Error::Cancelled);
         }
         let out = crate::claude_cli::Oneshot {
             what: "message de commit",
@@ -906,7 +980,7 @@ pub async fn git_generate_message(core: &Core, root: &str, paths: Vec<String>, a
             tools: crate::claude_cli::Tools::None,
             schema: None,
             timeout: GENERATE_TIMEOUT,
-            cancel: Some(&GENERATION),
+            cancel: Some(cancel),
             record: None,
         }
         .run(&settings, &workdir, &prompt)?;
@@ -927,8 +1001,11 @@ fn clean_message(text: &str) -> String {
     t.trim().to_string()
 }
 
-pub fn git_generate_cancel() {
-    GENERATION.cancel();
+/// Arrête la rédaction en cours pour le dépôt `root`, tel que donné à [`git_generate_message`].
+pub fn git_generate_cancel(root: &str) {
+    for (_, cancel) in generations().iter().filter(|(of, _)| of == root) {
+        cancel.cancel();
+    }
 }
 
 /// Diff des fichiers cochés par rapport à HEAD (ou au parent de HEAD pour un amend),
@@ -1083,7 +1160,167 @@ mod tests {
         assert!(unmerged(&tmp, "perdue").unwrap());
         assert!(!unmerged(&tmp, "fusionnee").unwrap());
         assert!(unmerged(&tmp, "absente").is_err());
+
+        // Branche suivie : c'est elle qui compte pour Git, pas HEAD.
+        git(&tmp, &["branch", "publiee", "perdue"], LOCAL_TIMEOUT).unwrap();
+        git(
+            &tmp,
+            &["branch", "-q", "--set-upstream-to=publiee", "perdue"],
+            LOCAL_TIMEOUT,
+        )
+        .unwrap();
+        assert!(!unmerged(&tmp, "perdue").unwrap());
+        git(
+            &tmp,
+            &["branch", "-q", "--set-upstream-to=fusionnee", "publiee"],
+            LOCAL_TIMEOUT,
+        )
+        .unwrap();
+        assert!(unmerged(&tmp, "publiee").unwrap());
+        // Et Git est du même avis.
+        assert!(git(&tmp, &["branch", "-d", "publiee"], LOCAL_TIMEOUT).is_err());
+        git(&tmp, &["branch", "-d", "perdue"], LOCAL_TIMEOUT).unwrap();
         crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn a_branch_name_is_never_read_as_an_option() {
+        let (tmp, _repo) = repo();
+        std::fs::write(tmp.join("a.txt"), "a").unwrap();
+        commit(&tmp, "init", &[tmp.join("a.txt").slash()], false).unwrap();
+        git(&tmp, &["branch", "x"], LOCAL_TIMEOUT).unwrap();
+        git(&tmp, &["branch", "y"], LOCAL_TIMEOUT).unwrap();
+        // Lu comme une option, `-f` renommerait la branche courante par-dessus `y`.
+        assert!(rename_branch(&tmp, "-f", "y").is_err());
+        rename_branch(&tmp, "x", "z").unwrap();
+        let names: Vec<String> = crate::git::branches(&tmp)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert!(
+            names.contains(&"y".into()) && names.contains(&"z".into()) && names.len() == 3,
+            "{names:?}"
+        );
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Dépôt où « autre » et la branche courante changent la même ligne de `a.txt` ; `b.txt` est
+    /// modifié et pas commité.
+    fn diverged() -> PathBuf {
+        let (tmp, _repo) = repo();
+        let p = |n: &str| tmp.join(n).slash();
+        let run = |args: &[&str]| git(&tmp, args, LOCAL_TIMEOUT).unwrap();
+        std::fs::write(tmp.join("a.txt"), "base\n").unwrap();
+        std::fs::write(tmp.join("b.txt"), "b\n").unwrap();
+        commit(&tmp, "init", &[p("a.txt"), p("b.txt")], false).unwrap();
+        run(&["branch", "autre"]);
+        std::fs::write(tmp.join("a.txt"), "nôtre\n").unwrap();
+        commit(&tmp, "nôtre", &[p("a.txt")], false).unwrap();
+        run(&["checkout", "-q", "autre"]);
+        std::fs::write(tmp.join("a.txt"), "leur\n").unwrap();
+        commit(&tmp, "leur", &[p("a.txt")], false).unwrap();
+        run(&["checkout", "-q", "-"]);
+        tmp
+    }
+
+    /// Le commit de `paths` est refusé de toutes les façons, sans toucher à HEAD ni à l'index.
+    fn assert_refused(tmp: &Path, paths: &[String]) {
+        let state = || {
+            let run = |args: &[&str]| git(tmp, args, LOCAL_TIMEOUT).unwrap();
+            (run(&["rev-parse", "HEAD"]), run(&["ls-files", "--stage"]))
+        };
+        let before = state();
+        let partial: Vec<PartialFile> = paths
+            .iter()
+            .map(|path| PartialFile {
+                path: path.clone(),
+                excluded: Vec::new(),
+            })
+            .collect();
+        for amend in [false, true] {
+            assert!(commit(tmp, "m", paths, amend).is_err());
+            assert!(commit_partial(tmp, "m", &[], &partial, amend).is_err());
+        }
+        assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn no_commit_while_an_operation_is_stopped() {
+        let stops: [(&[&str], &str); 4] = [
+            (&["merge", "autre"], "merge"),
+            (&["rebase", "autre"], "rebase"),
+            (&["rebase", "--apply", "autre"], "rebase"),
+            (&["cherry-pick", "autre"], "cherry-pick"),
+        ];
+        for (start, operation) in stops {
+            let tmp = diverged();
+            let p = |n: &str| tmp.join(n).slash();
+            assert!(git(&tmp, start, LOCAL_TIMEOUT).is_err());
+            let status = crate::git::status(&tmp).unwrap();
+            assert_eq!(status.operation.as_deref(), Some(operation));
+            std::fs::write(tmp.join("b.txt"), "b2\n").unwrap();
+            assert_refused(&tmp, &[p("a.txt")]);
+            // Même un fichier sans rapport, et même une fois le conflit résolu.
+            assert_refused(&tmp, &[p("b.txt")]);
+            std::fs::write(tmp.join("a.txt"), "résolu\n").unwrap();
+            git(&tmp, &["add", "a.txt"], LOCAL_TIMEOUT).unwrap();
+            assert_refused(&tmp, &[p("a.txt")]);
+            crate::test_util::remove_dir(tmp);
+        }
+    }
+
+    /// La seule façon de conclure une fusion garde ses deux parents.
+    #[test]
+    fn continuing_a_merge_keeps_both_parents() {
+        let tmp = diverged();
+        assert!(git(&tmp, &["merge", "autre"], LOCAL_TIMEOUT).is_err());
+        take_side(&tmp, &["a.txt".into()], "--ours", "2", false).unwrap();
+        crate::git_rebase::continue_operation(&tmp, "merge").unwrap();
+        assert_eq!(crate::git::log(&tmp, 0, 1, None).unwrap()[0].parents.len(), 2);
+        commit(&tmp, "m", &[], true).unwrap();
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Une mise de côté réappliquée laisse un conflit sans opération en cours : le fichier en conflit
+    /// est refusé, les autres partent sans toucher au conflit.
+    #[test]
+    fn a_conflict_left_by_a_stash_is_not_committed() {
+        let tmp = diverged();
+        let p = |n: &str| tmp.join(n).slash();
+        let run = |args: &[&str]| git(&tmp, args, LOCAL_TIMEOUT);
+        std::fs::write(tmp.join("a.txt"), "de côté\n").unwrap();
+        stash_push(&tmp, "", false).unwrap();
+        std::fs::write(tmp.join("a.txt"), "entre-temps\n").unwrap();
+        commit(&tmp, "entre-temps", &[p("a.txt")], false).unwrap();
+        assert!(run(&["stash", "pop"]).is_err());
+        assert_eq!(crate::git::status(&tmp).unwrap().operation, None);
+        assert_refused(&tmp, &[p("a.txt")]);
+
+        let conflict = run(&["ls-files", "--unmerged"]).unwrap();
+        assert_ne!(conflict, "");
+        std::fs::write(tmp.join("b.txt"), "b2\n").unwrap();
+        commit(&tmp, "b seul", &[p("b.txt")], false).unwrap();
+        assert_eq!(run(&["ls-files", "--unmerged"]).unwrap(), conflict);
+        assert_eq!(run(&["show", "HEAD:a.txt"]).unwrap(), "entre-temps\n");
+        // Résolu : il part comme les autres.
+        std::fs::write(tmp.join("a.txt"), "résolu\n").unwrap();
+        run(&["add", "a.txt"]).unwrap();
+        commit(&tmp, "a", &[p("a.txt")], false).unwrap();
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn cancelling_a_message_leaves_the_other_repositories_alone() {
+        let (a, b) = (Generation::start("/annuler/a"), Generation::start("/annuler/b"));
+        git_generate_cancel("/annuler/a");
+        assert!(a.0.requested() && !b.0.requested());
+        drop(a);
+        // La suivante du même dépôt n'hérite pas de l'annulation.
+        let a = Generation::start("/annuler/a");
+        assert!(!a.0.requested());
+        drop((a, b));
+        assert!(!generations().iter().any(|(root, _)| root.starts_with("/annuler/")));
     }
 
     #[test]
@@ -1212,10 +1449,23 @@ mod tests {
         commit(&tmp, "nôtre", &[p("a.txt")], false).unwrap();
         for (flag, stage, kept) in [("--ours", "2", true), ("--theirs", "3", false)] {
             assert!(run(&["merge", "autre"]).is_err());
-            take_side(&tmp, &rel, flag, stage).unwrap();
+            if !kept {
+                // Sans accord explicite : refusé, le fichier et ses retouches restent.
+                std::fs::write(tmp.join("a.txt"), "retouché\n").unwrap();
+                assert!(take_side(&tmp, &rel, flag, stage, false).is_err());
+                assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "retouché\n");
+                assert_ne!(run(&["ls-files", "--unmerged"]).unwrap(), "");
+            }
+            take_side(&tmp, &rel, flag, stage, !kept).unwrap();
             assert_eq!(tmp.join("a.txt").exists(), kept);
             assert_eq!(run(&["ls-files", "--unmerged"]).unwrap(), "");
-            run(&["merge", "--abort"]).unwrap();
+            // Plus en conflit : le fichier n'est pas remplacé.
+            if kept {
+                std::fs::write(tmp.join("a.txt"), "retouché\n").unwrap();
+                assert!(take_side(&tmp, &rel, flag, stage, true).is_err());
+                assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "retouché\n");
+            }
+            run(&["reset", "--hard", "-q"]).unwrap();
         }
         crate::test_util::remove_dir(tmp);
     }

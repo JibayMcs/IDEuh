@@ -7,7 +7,9 @@
 //! - [`file_diff`] : blocs et patch entre deux textes ;
 //! - [`blame`] : annotations regroupées par commit ;
 //! - [`queue`] : une opération Git à la fois ;
-//! - [`draft`] : brouillon de commit d'un dépôt ;
+//! - [`draft`] : brouillon de commit d'un dépôt, et quand il peut partir ;
+//! - [`rebase_plan`] : liste d'un rebase interactif, valable ou risquée ;
+//! - [`stash`] : mise de côté toujours à sa place ;
 //! - [`messages`] : textes affichés (opération en cours, réussite, refus, erreur).
 //!
 //! Les commandes elles-mêmes sont dans [`crate::git`], [`crate::git_cli`] et
@@ -21,3 +23,5 @@ pub mod draft;
 pub mod file_diff;
 pub mod messages;
 pub mod queue;
+pub mod rebase_plan;
+pub mod stash;
